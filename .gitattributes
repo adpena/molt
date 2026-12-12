@@ -231,6 +231,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/operator/basic_ops.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/operator/getter_objects.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/operator/sequence_ops.rs" merge=binary
+"/runtime/molt-runtime/src/attached_exports_generated/builtins/patterns.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/platform.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/platform_env_ffi.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/bootstrap_loader.rs" merge=binary
