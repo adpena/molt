@@ -25,7 +25,7 @@ use crate::catalog_generated::{
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
-use molt_python_identity::{IdentityMask, builtin_identity};
+use molt_python_identity::{IdentityMask, PythonIdentity, builtin_identity};
 
 /// `PythonNamespaceWriteConstruct`. The derived order is irrelevant:
 /// rows sort by [`WriteConstruct::name`], as Python sorts the literal.
@@ -167,7 +167,15 @@ const CANDIDATE_CALLS: [&str; 9] = [
     "__import__",
 ];
 const GLOBALS_ATTRIBUTES: [&str; 2] = ["__globals__", "f_globals"];
-const NAMESPACE_BUILTINS: [&str; 3] = ["globals", "vars", "locals"];
+fn namespace_accessor(name: &str) -> Option<PythonIdentity> {
+    use PythonIdentity::{BUILTIN_GETATTR, BUILTIN_GLOBALS, BUILTIN_LOCALS, BUILTIN_VARS};
+    let (identity, _) = builtin_identity(name)?;
+    matches!(
+        identity,
+        BUILTIN_GETATTR | BUILTIN_GLOBALS | BUILTIN_LOCALS | BUILTIN_VARS
+    )
+    .then_some(identity)
+}
 const CODE_ATTRIBUTES: [&str; 5] = ["__code__", "f_code", "gi_code", "cr_code", "ag_code"];
 const CODE_YIELDING_ATTRIBUTES: [&str; 3] = ["co_consts", "replace", "__replace__"];
 /// Alias and conditional-expression hops followed before a value is kept.
@@ -1448,12 +1456,12 @@ impl<'t> Collector<'t> {
             let direct_call = site.parent.is_some_and(|parent| {
                 call_parts(tree, parent).is_some_and(|(func, _, _)| func == node)
             });
-            if NAMESPACE_BUILTINS.contains(&id)
+            if let Some(accessor) = namespace_accessor(id)
                 && !self.references.contains_key(id)
                 && !direct_call
                 && self.resolves_to_builtin(node)
             {
-                self.namespace_builtin_use(node, site, id);
+                self.namespace_builtin_use(node, site, accessor);
             }
             let Some(spelling) = self.references.get(id).cloned() else {
                 continue;
@@ -1471,9 +1479,11 @@ impl<'t> Collector<'t> {
                 );
             }
             let (module_name, member) = spelling.rsplit_once('.').unwrap_or(("", &spelling));
-            if module_name == "builtins" && NAMESPACE_BUILTINS.contains(&member) {
-                if !(direct_call && CANDIDATE_CALLS.contains(&id)) {
-                    self.namespace_builtin_use(node, site, member);
+            if module_name == "builtins"
+                && let Some(accessor) = namespace_accessor(member)
+            {
+                if !(direct_call && namespace_accessor(id) == Some(accessor)) {
+                    self.namespace_builtin_use(node, site, accessor);
                 }
                 continue;
             }
@@ -1485,9 +1495,9 @@ impl<'t> Collector<'t> {
                     ctx: Ctx::Load,
                 } = tree.node(owner)
                 && *value == node
-                && NAMESPACE_BUILTINS.contains(&&**attr)
+                && let Some(accessor) = namespace_accessor(attr)
             {
-                self.namespace_builtin_use(owner, site, attr);
+                self.namespace_builtin_use(owner, site, accessor);
                 continue;
             }
             if &*spelling == "importlib.import_module" {
@@ -2006,30 +2016,82 @@ impl<'t> Collector<'t> {
         !self.module_declarations().bound.contains(name)
     }
 
-    /// `_namespace_builtin_use`.
-    fn namespace_builtin_use(&mut self, value: NodeId, site: Site, builtin: &str) {
+    /// Follow the selected attribute to its consumer, including imported getters.
+    fn getter_use(&mut self, site: Site, args: &[NodeId]) {
+        let tree = self.tree;
+        if args.len() < 2 || args[..2].iter().any(|&arg| is_starred(tree, arg)) {
+            self.frame_locals_use(site);
+            return;
+        }
+        let attribute = literal_string(tree, Some(args[1]));
+        // A dynamically selected field can be a live frame mapping.
+        // The consumer still has to write it or pass it to a writer.
+        if attribute.is_none() {
+            self.frame_locals_use(site);
+        }
+        match attribute {
+            Some(attribute) if GLOBALS_ATTRIBUTES.contains(&attribute) => {
+                self.namespace_use(site, None)
+            }
+            Some(attribute) if CODE_ATTRIBUTES.contains(&attribute) => self.code_use(site),
+            Some("__dict__") => {
+                let (is_module, module) = self.module_receiver(args[0]);
+                if is_module {
+                    self.namespace_use(site, module);
+                }
+            }
+            Some(crate::module_names::MODULE_BUILTINS) => {
+                self.namespace_use(site, Some("builtins".into()))
+            }
+            _ if attribute.is_none_or(|attribute| namespace_accessor(attribute).is_some()) => {
+                let (is_module, module) = self.module_receiver(args[0]);
+                if is_module && module.as_deref() == Some("builtins") {
+                    self.escaped_namespace_builtin(site);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn namespace_builtin_use(&mut self, value: NodeId, site: Site, builtin: PythonIdentity) {
         let tree = self.tree;
         if let Some(call) = tree.parent(value)
             && let Some((func, args, keywords)) = call_parts(tree, call)
             && func == value
         {
+            let parent = tree.parent(call);
+            let call_site = Site {
+                node: call,
+                parent,
+                grandparent: parent.and_then(|node| tree.parent(node)),
+                ..site
+            };
+            if builtin == PythonIdentity::BUILTIN_GETATTR {
+                self.getter_use(call_site, args);
+                return;
+            }
             if !args.is_empty() || !keywords.is_empty() {
-                if builtin == "vars" {
+                if builtin == PythonIdentity::BUILTIN_VARS {
                     self.escaped_namespace_builtin(site);
                 }
                 return;
             }
-            if builtin == "globals" || site.module_scope {
-                let call_parent = tree.parent(call);
-                let call_site = Site {
-                    node: call,
-                    parent: call_parent,
-                    grandparent: call_parent.and_then(|parent| tree.parent(parent)),
-                    ..site
-                };
+            if builtin == PythonIdentity::BUILTIN_GLOBALS || site.module_scope {
                 self.reaches_own_namespace(call);
                 self.own_namespace_use(call_site);
             }
+            return;
+        }
+        // The result of an escaped getter is no longer visible here. A
+        // consumer can ask it for the frame proxy and write through it.
+        if builtin == PythonIdentity::BUILTIN_GETATTR {
+            self.record(
+                None,
+                None,
+                WriteConstruct::FrameLocals,
+                site,
+                RecordExtra::default(),
+            );
             return;
         }
         self.escaped_namespace_builtin(site);
@@ -2251,11 +2313,6 @@ impl<'t> Collector<'t> {
                     && matches!(ops[0], CmpOp::In | CmpOp::NotIn)
                     && comparators[0] == value
                     && dunder(Some(*left))
-            }
-            Node::Call { func, args, .. }
-                if name_id(tree, *func) == Some("isinstance") && args.first() == Some(&value) =>
-            {
-                true
             }
             Node::Assign {
                 targets,
@@ -2501,38 +2558,7 @@ impl<'t> Collector<'t> {
             return;
         };
         match func {
-            "getattr" if args.len() >= 2 => {
-                let attribute = literal_string(tree, Some(args[1]));
-                // A dynamically selected field can be a live frame mapping.
-                // The consumer still has to write it or pass it to a writer.
-                if attribute.is_none() {
-                    self.frame_locals_use(site);
-                }
-                match attribute {
-                    Some(attribute) if GLOBALS_ATTRIBUTES.contains(&attribute) => {
-                        self.namespace_use(site, None)
-                    }
-                    Some(attribute) if CODE_ATTRIBUTES.contains(&attribute) => self.code_use(site),
-                    Some("__dict__") => {
-                        let (is_module, module) = self.module_receiver(args[0]);
-                        if is_module {
-                            self.namespace_use(site, module);
-                        }
-                    }
-                    Some(crate::module_names::MODULE_BUILTINS) => {
-                        self.namespace_use(site, Some("builtins".into()))
-                    }
-                    _ if attribute
-                        .is_none_or(|attribute| NAMESPACE_BUILTINS.contains(&attribute)) =>
-                    {
-                        let (is_module, module) = self.module_receiver(args[0]);
-                        if is_module && module.as_deref() == Some("builtins") {
-                            self.escaped_namespace_builtin(site);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            "getattr" => self.getter_use(site, args),
             "setattr" | "delattr" if !args.is_empty() => {
                 let (is_module, module) = self.module_receiver(args[0]);
                 let name = if args.len() > 1 && !args[..2].iter().any(|&arg| is_starred(tree, arg))

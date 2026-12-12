@@ -1686,7 +1686,8 @@ def test_inplace_write_reaches_function_builtins_before_attribute_store() -> Non
             "    ns = getattr(caller, 'f_globals', None)\n"
             "    if isinstance(ns, dict):\n"
             "        return ns.get('__name__')\n",
-            set(),
+            # An instance check can call user code with the mapping.
+            {None},
         ),
         # An alias that reads a non-dunder key is a reflection.
         (

@@ -683,6 +683,17 @@ def test_frame_locals_writer_joins_and_binds_the_policy() -> None:
     [
         # Uses that may write through the proxy, or hand it to code that may.
         ("import sys\ndef f():\n    sys._getframe(1).f_locals['x'] = 1\n", 1),
+        ("def f(frame, key):\n    getattr(frame, key)['x'] = 1\n", 1),
+        (
+            "import builtins\ndef f(frame, key):\n    builtins.getattr(frame, key)['x'] = 1\n",
+            1,
+        ),
+        (
+            "from builtins import getattr as read\ndef f(frame, key):\n    read(frame, key)['x'] = 1\n",
+            1,
+        ),
+        ("read = getattr\n", 1),
+        ("def f(frame, key):\n    return getattr(frame, key)['x']\n", 0),
         ("def f(frame):\n    return getattr(frame, 'f_locals')\n", 1),
         (
             "import operator\nread = operator.attrgetter('f_locals')\n",
