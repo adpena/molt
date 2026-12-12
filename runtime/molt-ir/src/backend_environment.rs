@@ -410,19 +410,33 @@ mod tests {
         assert!(parse(serde_json::json!({"MOLT_BACKEND_COMPILER_FINGERPRINT": "x"})).is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
-    fn process_capture_refuses_non_utf8_for_presence_only_settings() {
-        use std::os::unix::ffi::OsStringExt;
+    fn process_capture_refuses_non_unicode_settings_before_daemon_or_cache_admission() {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800])
+        };
 
-        let key = BackendEnv::MOLT_DEBUG_LOWER_FUNC;
-        let error = BackendEnvironment::from_process_settings([(
-            key.name().into(),
-            OsString::from_vec(vec![0xff]),
-        )])
-        .unwrap_err();
-        assert!(matches!(&error, BackendEnvironmentRefusal::NonUnicode(actual) if *actual == key));
-        assert!(error.to_string().contains(key.name()));
+        for key in [
+            BackendEnv::MOLT_DEBUG_LOWER_FUNC,
+            BackendEnv::MOLT_STDLIB_OBJ,
+            BackendEnv::MOLT_BACKEND_BATCH_SIZE,
+        ] {
+            let error =
+                BackendEnvironment::from_process_settings([(key.name().into(), invalid.clone())])
+                    .unwrap_err();
+            assert!(
+                matches!(&error, BackendEnvironmentRefusal::NonUnicode(actual) if *actual == key)
+            );
+            assert!(error.to_string().contains(key.name()));
+        }
     }
 
     #[test]

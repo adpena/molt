@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import functools
 import json
 import re
 import runpy
@@ -26,9 +25,6 @@ SRC_ROOT = ROOT / "src"
 from molt.compiler_analysis.python_imports import (  # noqa: E402
     UnresolvedStaticImportError,
 )
-from molt.cli import module_graph_cache  # noqa: E402
-from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction  # noqa: E402
-from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise  # noqa: E402
 from molt.stdlib_intrinsic_policy import (  # noqa: E402
     INTRINSIC_CALL_NAMES,
     STATUS_INTRINSIC,
@@ -39,11 +35,9 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     STATUS_STUB,
     UNAVAILABLE_STDLIB_MODULES,
     classify_stdlib_module_statuses,
-    stdlib_namespace_inventory,
     intrinsic_names_from_nodes,
 )
 from molt.stdlib_intrinsic_policy import StdlibIntrinsicClassification  # noqa: E402
-from molt.stdlib_intrinsic_policy import StdlibModuleIntrinsicFacts  # noqa: E402
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
 from molt.target_python import (  # noqa: E402
     _DEFAULT_TARGET_PYTHON_VERSION,
@@ -751,49 +745,6 @@ def main() -> int:
         )
 
 
-def _intrinsic_source_facts(
-    module_name: str,
-    path: Path,
-    namespace_premise: PythonNamespacePremise,
-    *,
-    target_python: TargetPythonVersion,
-) -> StdlibModuleIntrinsicFacts:
-    """The compiler's content-keyed facts cache: builds and this gate share it."""
-    return module_graph_cache._stdlib_intrinsic_source_facts(
-        module_name,
-        path,
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-    )
-
-
-def _classify_stdlib_modules(
-    module_paths: dict[str, Path], target_python: TargetPythonVersion
-) -> StdlibIntrinsicClassification:
-    with _source_tree_fingerprint_transaction():
-        inventory = stdlib_namespace_inventory(
-            module_paths,
-            target_python=target_python,
-            namespace_provider=functools.partial(
-                module_graph_cache._stdlib_intrinsic_namespace_summary,
-                target_python=target_python,
-            ),
-        )
-        module_graph_cache.warm_stdlib_intrinsic_source_facts(
-            module_paths,
-            target_python=target_python,
-            namespace_premises=inventory.premises,
-        )
-        return classify_stdlib_module_statuses(
-            module_paths,
-            target_python=target_python,
-            facts_provider=functools.partial(
-                _intrinsic_source_facts, target_python=target_python
-            ),
-            namespace_inventory=inventory,
-        )
-
-
 def _module_audits(
     classification: StdlibIntrinsicClassification,
     module_paths: dict[str, Path],
@@ -835,7 +786,9 @@ def _stdlib_module_audits(
         module_paths[module] = path
         if STDLIB_PROGRESS_MARKER_RE.search(path.read_text(encoding="utf-8")):
             progress_marker_modules.add(module)
-    classification = _classify_stdlib_modules(module_paths, target_python)
+    classification = classify_stdlib_module_statuses(
+        module_paths, target_python=target_python
+    )
     audits = _module_audits(
         classification,
         module_paths,
@@ -924,8 +877,8 @@ def _run_audit(args: argparse.Namespace) -> int:
         if errors:
             failures.append((path, errors))
 
-    intrinsic_classification = _classify_stdlib_modules(
-        module_paths, _parse_target_python_version(args.target_python)
+    intrinsic_classification = classify_stdlib_module_statuses(
+        module_paths, target_python=_parse_target_python_version(args.target_python)
     )
     unresolved_intrinsic_imports = intrinsic_classification.unresolved_imports_payload()
     if unresolved_intrinsic_imports:

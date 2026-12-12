@@ -1798,6 +1798,7 @@ because the Molt provider does that importer's work.
 | `_py_warnings` | `warnings` | `_warnings` and the `molt_warnings_*` Rust intrinsics behind the patched `warnings` |
 | `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
 | `_missing_stdlib_info` | `traceback` | Absent by design. CPython's build writes it to describe that build's disabled extensions; pinned `traceback.py` imports it inside `try`/`except ImportError` |
+| CPython's generated POSIX build table | `sysconfig` | [Molt derives configuration from the running binary](sysconfig_build_values.md). Only the exact stdlib source loaded by the oracle's `sysconfig` as its build variables must be absent. Program roots and other sources still require ordinary resolution. |
 
 Three more stated classes count in the differential's summary, not as
 failures. "Unavailable (HF-855)": a module, or a data directory inside a

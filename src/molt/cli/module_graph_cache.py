@@ -25,7 +25,7 @@ from molt.compiler_analysis.python_binding_facts import (
     ResolvedInitializer,
 )
 
-import functools
+from contextlib import ExitStack
 import hashlib
 import os
 import sys
@@ -45,7 +45,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from itertools import pairwise
 from threading import Lock
-from typing import Any, NamedTuple, cast, get_args
+from typing import Any, NamedTuple, TypedDict, cast, get_args
 
 from molt.cli.frontend_record_files import (
     FrontendRecord,
@@ -117,7 +117,6 @@ from molt.compiler_analysis.python_imports import (
     ModuleImportState,
     StaticImportPlan,
     StaticImportRequest,
-    UnresolvedStaticImportError,
 )
 
 
@@ -740,158 +739,17 @@ def _decode_namespace_premise_cache_identity(
     )
 
 
-def _intrinsic_source_identity(
-    snapshot: _module_source.PythonSourceSnapshot,
-    module_name: str,
-    target_python: TargetPythonVersion,
-    namespace_premise: PythonNamespacePremise | None,
-) -> dict[str, Any]:
-    return {
-        "schema": "molt.stdlib-intrinsic-source.v11",
-        "source_sha256": snapshot.sha256,
-        "compiler_fingerprint": _frontend_semantic_tooling_fingerprint(),
-        "module_name": module_name,
-        "is_package": snapshot.path.name == "__init__.py",
-        "target_python": target_python.tag,
-        "namespace_premise": _namespace_premise_cache_identity(namespace_premise),
-        "parser": [sys.implementation.name, sys.version],
-    }
-
-
-def _intrinsic_facts_record_key(identity: Mapping[str, object]) -> str:
-    # One record per source: the latest premise's facts replace the previous
-    # ones, and a read admits them only under its own premise.
-    inputs = {
-        key: value for key, value in identity.items() if key != "namespace_premise"
-    }
-    encoded = encode_frontend_payload(inputs, sort_keys=True)
-    return hashlib.sha256(encoded).hexdigest()[:24]
-
-
-def _stdlib_intrinsic_namespace_summary(
-    module_name: str,
-    path: Path,
-    *,
-    target_python: TargetPythonVersion,
-) -> PythonNamespaceSummary:
-    """Read syntax-only facts without requiring or inventing a graph premise."""
-    return _intrinsic_policy.stdlib_module_namespace_summary(
-        module_name, path, target_python=target_python
-    )
-
-
-@_source_tree_fingerprint_transaction()
-def _stdlib_intrinsic_source_facts(
-    module_name: str,
-    path: Path,
-    namespace_premise: PythonNamespacePremise | None = None,
-    *,
-    target_python: TargetPythonVersion,
-    operation_counts: MutableMapping[str, int] | None = None,
-) -> _intrinsic_policy.StdlibModuleIntrinsicFacts:
-    """Reuse a per-module source analysis, never a resolved graph or verdict."""
-
-    def count(event: str) -> None:
-        if operation_counts is not None:
-            key = f"intrinsic_source_{event}"
-            operation_counts[key] = operation_counts.get(key, 0) + 1
-
-    count("requests")
-    try:
-        snapshot = _module_source.PythonSourceSnapshot.capture(path)
-    except OSError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}, "
-            f"Python {target_python.short}) cannot read source: {exc}"
-        ) from exc
-    identity = _intrinsic_source_identity(
-        snapshot, module_name, target_python, namespace_premise
-    )
-    record_key = _intrinsic_facts_record_key(identity)
-    record = _read_intrinsic_facts_record(record_key)
-    payload = _decode_source_record_json(None if record is None else record.payload)
-    if payload is not None and payload.get("identity") == identity:
-        try:
-            if (
-                _decode_namespace_premise_cache_identity(
-                    payload["identity"]["namespace_premise"]
-                )
-                != namespace_premise
-            ):
-                raise ValueError("intrinsic metadata namespace premise mismatch")
-            scan = _read_persisted_import_scan_record(
-                path,
-                module_name=module_name,
-                is_package=path.name == "__init__.py",
-                import_scan_mode="full",
-                namespace_premise=namespace_premise,
-                snapshot=snapshot,
-                target_python=target_python,
-                purpose=SourceImportPurpose.INVENTORY,
-            )
-            if scan is None:
-                raise ValueError("intrinsic metadata lacks current source requests")
-            facts = _decode_intrinsic_source_facts(
-                payload.get("facts"),
-                path,
-                scan,
-                _intrinsic_policy.stdlib_module_namespace_summary(
-                    module_name,
-                    path,
-                    target_python=target_python,
-                    source=snapshot.content,
-                ),
-            )
-        except ValueError:
-            # A malformed cache is a miss. Source analysis errors still escape.
-            count("rejected")
-        else:
-            count("hits")
-            assert record is not None
-            record.refresh()
-            return facts
-    count("misses")
-    facts = _intrinsic_policy.stdlib_module_intrinsic_facts(
-        module_name,
-        path,
-        target_python=target_python,
-        source=snapshot.content,
-        namespace_premise=namespace_premise,
-    )
-    # The key and result describe the same captured bytes even if the pathname
-    # changes during analysis. A subsequent read admits only its fresh digest.
-    store = shared_source_records()
-    try:
-        _write_persisted_import_scan(
-            path,
-            module_name=module_name,
-            is_package=path.name == "__init__.py",
-            import_scan_mode="full",
-            namespace_premise=namespace_premise,
-            scan=facts.import_evidence.source_scan,
-            snapshot=snapshot,
-            target_python=target_python,
-            purpose=SourceImportPurpose.INVENTORY,
-        )
-    except OSError as exc:
-        failure: str | None = str(exc)
-    else:
-        stored = store.put(
-            "intrinsic-facts",
-            record_key,
-            encode_frontend_payload(
-                {"identity": identity, "facts": _encode_intrinsic_source_facts(facts)}
-            ),
-            generation=_frontend_semantic_tooling_fingerprint(),
-        )
-        failure = None if stored else f"{store.path} is unavailable"
-    if failure is not None:
-        count("publication_failures")
-        print(
-            f"molt: warning: cannot cache intrinsic source facts for {path}: {failure}",
-            file=sys.stderr,
-        )
-    return facts
+class _IntrinsicSourceIdentity(TypedDict):
+    schema: str
+    source_sha256: str
+    intrinsic_provider: bool
+    producer: str | None
+    compiler_fingerprint: str
+    module_name: str
+    is_package: bool
+    target_python: str
+    namespace_premise: dict[str, object] | None
+    parser: list[str]
 
 
 # A worker costs about 0.3 s to start and import the analysis; a module costs
@@ -902,69 +760,206 @@ _INTRINSIC_FACTS_BYTES_PER_WORKER = 256 * 1024 * 1024
 _INTRINSIC_FACTS_MEMORY_HEADROOM_BYTES = 1024 * 1024 * 1024
 
 
-def _warm_stdlib_intrinsic_source_facts_batch(
-    batch: tuple[tuple[str, str, PythonNamespacePremise | None], ...],
-    target_python: TargetPythonVersion,
-) -> None:
-    # One transaction captures the tooling fingerprint once for the batch.
-    with _source_tree_fingerprint_transaction():
-        for module_name, path, namespace_premise in batch:
-            _stdlib_intrinsic_source_facts(
-                module_name,
-                Path(path),
-                target_python=target_python,
-                namespace_premise=namespace_premise,
-            )
+class _IntrinsicAnalysis(NamedTuple):
+    name: str
+    path: Path
+    source: bytes
+    target: TargetPythonVersion
+    premise: PythonNamespacePremise | None
+    summary: PythonNamespaceSummary
+
+    def analyze(self) -> _intrinsic_policy.StdlibModuleIntrinsicFacts:
+        return _intrinsic_policy.stdlib_module_intrinsic_facts(
+            self.name,
+            self.path,
+            source=self.source,
+            target_python=self.target,
+            namespace_premise=self.premise,
+            namespace_summary=self.summary,
+        )
 
 
-def warm_stdlib_intrinsic_source_facts(
-    module_paths: Mapping[str, Path],
+def _stdlib_intrinsic_source_facts(
+    module_name: str,
+    path: Path,
+    namespace_premise: PythonNamespacePremise | None = None,
     *,
     target_python: TargetPythonVersion,
-    namespace_premises: Mapping[str, PythonNamespacePremise] | None = None,
-) -> None:
-    """Fill the per-module facts cache in parallel when the set is large.
+    operation_counts: MutableMapping[str, int] | None = None,
+) -> _intrinsic_policy.StdlibModuleIntrinsicFacts:
+    """Reuse a per-module source analysis, never a resolved graph or verdict."""
 
-    Each module's facts bind its bytes and verified namespace premise, so workers
-    may compute them in any order; the caller then classifies from the cache. A
-    set too small to amortize worker start-up is left to the caller's serial pass.
-    """
-    from molt import host_capacity
-
-    work = [
-        (
-            name,
-            os.fspath(path),
-            None if namespace_premises is None else namespace_premises.get(name),
-        )
-        for name, path in sorted(module_paths.items())
-        if path.suffix == ".py"
-    ]
-    workers = min(
-        len(work) // _INTRINSIC_FACTS_MODULES_PER_WORKER,
-        host_capacity.worker_count(
-            bytes_per_worker=_INTRINSIC_FACTS_BYTES_PER_WORKER,
-            headroom_bytes=_INTRINSIC_FACTS_MEMORY_HEADROOM_BYTES,
-        ),
+    inventory = _intrinsic_policy.stdlib_namespace_inventory(
+        {module_name: path}, target_python=target_python
     )
-    if workers <= 1:
-        return
-    # One interleaved batch a worker spreads the large modules across workers.
-    batches = [tuple(work[index::workers]) for index in range(workers)]
-    with ProcessPoolExecutor(
-        max_workers=workers,
-        mp_context=compiler_process.worker_context(),
-        initializer=compiler_process.worker_initializer,
-        initargs=(_input_report.worker_log_dir(),),
-    ) as pool:
-        for _ in pool.map(
-            functools.partial(
-                _warm_stdlib_intrinsic_source_facts_batch,
-                target_python=target_python,
+    return stdlib_intrinsic_source_facts_inventory(
+        inventory, {module_name: namespace_premise}, operation_counts=operation_counts
+    )[module_name]
+
+
+@_source_tree_fingerprint_transaction()
+def stdlib_intrinsic_source_facts_inventory(
+    inventory: _intrinsic_policy.StdlibNamespaceInventory,
+    namespace_premises: Mapping[str, PythonNamespacePremise | None],
+    *,
+    operation_counts: MutableMapping[str, int] | None = None,
+) -> dict[str, _intrinsic_policy.StdlibModuleIntrinsicFacts]:
+    """The parent owns Rust facts, cache admission and publication. Workers
+    analyze only misses, from the same bytes that established the namespace."""
+    from molt import host_capacity
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    if (
+        inventory.snapshots
+        and inventory.producer != default_syntax_facts_table().producer_fingerprint()
+    ):
+        raise ValueError("stdlib namespace inventory belongs to a different compiler")
+
+    def count(event: str) -> None:
+        if operation_counts is not None:
+            key = f"intrinsic_source_{event}"
+            operation_counts[key] = operation_counts.get(key, 0) + 1
+
+    target_python = inventory.target_python
+    results: dict[str, _intrinsic_policy.StdlibModuleIntrinsicFacts] = {}
+    misses: list[_IntrinsicAnalysis] = []
+    publication: dict[str, tuple[str, _IntrinsicSourceIdentity]] = {}
+    for module_name, snapshot in inventory.snapshots.items():
+        path = snapshot.path
+        namespace_premise = namespace_premises[module_name]
+        summary = inventory.summaries[module_name]
+        count("requests")
+        identity: _IntrinsicSourceIdentity = {
+            "schema": "molt.stdlib-intrinsic-source.v12",
+            "source_sha256": snapshot.sha256,
+            "intrinsic_provider": path.name == "_intrinsics.py",
+            "producer": inventory.producer,
+            "compiler_fingerprint": _frontend_semantic_tooling_fingerprint(),
+            "module_name": module_name,
+            "is_package": path.name == "__init__.py",
+            "target_python": target_python.tag,
+            "namespace_premise": _namespace_premise_cache_identity(namespace_premise),
+            "parser": [sys.implementation.name, sys.version],
+        }
+        # Keep one current premise per source. The read checks its full identity.
+        inputs = {k: v for k, v in identity.items() if k != "namespace_premise"}
+        record_key = hashlib.sha256(
+            encode_frontend_payload(inputs, sort_keys=True)
+        ).hexdigest()[:24]
+        record = _read_intrinsic_facts_record(record_key)
+        payload = _decode_source_record_json(None if record is None else record.payload)
+        if payload is not None and payload.get("identity") == identity:
+            try:
+                if (
+                    _decode_namespace_premise_cache_identity(
+                        payload["identity"]["namespace_premise"]
+                    )
+                    != namespace_premise
+                ):
+                    raise ValueError("intrinsic metadata namespace premise mismatch")
+                scan = _read_persisted_import_scan_record(
+                    path,
+                    module_name=module_name,
+                    is_package=path.name == "__init__.py",
+                    import_scan_mode="full",
+                    namespace_premise=namespace_premise,
+                    snapshot=snapshot,
+                    target_python=target_python,
+                    purpose=SourceImportPurpose.INVENTORY,
+                )
+                if scan is None:
+                    raise ValueError("intrinsic metadata lacks current source requests")
+                facts = _decode_intrinsic_source_facts(
+                    payload.get("facts"), path, scan, summary
+                )
+            except ValueError:
+                # A malformed cache is a miss. Source analysis errors still escape.
+                count("rejected")
+            else:
+                count("hits")
+                assert record is not None
+                record.refresh()
+                results[module_name] = facts
+                continue
+        count("misses")
+        misses.append(
+            _IntrinsicAnalysis(
+                module_name,
+                path,
+                snapshot.content,
+                target_python,
+                namespace_premise,
+                summary,
+            )
+        )
+        publication[module_name] = record_key, identity
+    if not misses:
+        return results
+
+    workers = len(misses) // _INTRINSIC_FACTS_MODULES_PER_WORKER
+    if workers > 1:
+        workers = min(
+            workers,
+            host_capacity.worker_count(
+                bytes_per_worker=_INTRINSIC_FACTS_BYTES_PER_WORKER,
+                headroom_bytes=_INTRINSIC_FACTS_MEMORY_HEADROOM_BYTES,
             ),
-            batches,
-        ):
-            pass
+        )
+    with ExitStack() as stack:
+        if workers > 1:
+            pool = stack.enter_context(
+                ProcessPoolExecutor(
+                    max_workers=workers,
+                    mp_context=compiler_process.worker_context(),
+                    initializer=compiler_process.worker_initializer,
+                    initargs=(_input_report.worker_log_dir(),),
+                )
+            )
+            analyzed = pool.map(_IntrinsicAnalysis.analyze, misses)
+        else:
+            analyzed = map(_IntrinsicAnalysis.analyze, misses)
+        store = shared_source_records()
+        for job, facts in zip(misses, analyzed, strict=True):
+            module_name, path, namespace_premise = job.name, job.path, job.premise
+            snapshot = inventory.snapshots[module_name]
+            record_key, identity = publication[module_name]
+            results[module_name] = facts
+            # The key and result describe the same captured bytes even if the pathname
+            # changes during analysis. A subsequent read admits only its fresh digest.
+            try:
+                _write_persisted_import_scan(
+                    path,
+                    module_name=module_name,
+                    is_package=path.name == "__init__.py",
+                    import_scan_mode="full",
+                    namespace_premise=namespace_premise,
+                    scan=facts.import_evidence.source_scan,
+                    snapshot=snapshot,
+                    target_python=target_python,
+                    purpose=SourceImportPurpose.INVENTORY,
+                )
+            except OSError as exc:
+                failure: str | None = str(exc)
+            else:
+                stored = store.put(
+                    "intrinsic-facts",
+                    record_key,
+                    encode_frontend_payload(
+                        {
+                            "identity": identity,
+                            "facts": _encode_intrinsic_source_facts(facts),
+                        }
+                    ),
+                    generation=_frontend_semantic_tooling_fingerprint(),
+                )
+                failure = None if stored else f"{store.path} is unavailable"
+            if failure is not None:
+                count("publication_failures")
+                print(
+                    f"molt: warning: cannot cache intrinsic source facts for {path}: {failure}",
+                    file=sys.stderr,
+                )
+    return {name: results[name] for name in inventory.snapshots}
 
 
 def _resolved_module_cache_key(path_str: str, *parts: str) -> str:
