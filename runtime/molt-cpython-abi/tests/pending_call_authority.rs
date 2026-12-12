@@ -156,7 +156,10 @@ fn lifecycle_and_target_projection_form_one_attached_main_capability() {
     let root = repo_root();
     let authority =
         fs::read_to_string(root.join("runtime/molt-cpython-abi/src/api/pending_calls.rs")).unwrap();
-    let hooks = fs::read_to_string(root.join("runtime/molt-cpython-abi/src/hooks.rs")).unwrap();
+    let hooks = fs::read_to_string(
+        root.join("runtime/molt-cpython-abi/src/runtime_hooks_layout_generated.rs"),
+    )
+    .unwrap();
     let runtime_hooks =
         fs::read_to_string(root.join("runtime/molt-runtime/src/cpython_abi_hooks.rs")).unwrap();
     assert!(authority.contains("AttachedMainRuntimeContext::current()"));

@@ -1207,7 +1207,7 @@ mod bridge_concurrency_tests {
                     let ordinal = thread_index * 2_000 + iteration + 1;
                     let address = 0x1_0000usize + ordinal * 16;
                     let heap_bits = MoltObject::from_ptr(address as *mut u8).bits();
-                    let value = 1_000 + (thread_index * 2_000 + iteration) as i64;
+                    let value = molt_codegen_abi::CPYTHON_LONG_SMALL_MAX + ordinal as i64;
                     let numeric_bits = MoltObject::from_int(value).bits();
                     // Exercise both heap-handle and non-small numeric managed
                     // views through the one publication/release authority.

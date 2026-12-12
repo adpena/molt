@@ -188,6 +188,16 @@ unsafe extern "C" fn fx_object_set_item(object: u64, _: u64, _: *const u64) -> i
     }
     -1
 }
+unsafe extern "C" fn fx_dict_snapshot(
+    bits: u64,
+    output: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    let status = unsafe { support::fake_runtime::dict_snapshot(bits, output) };
+    if status == 0 && is_fixture_dict(bits) {
+        unsafe { (*output).used = fx_dict_len(bits) as isize };
+    }
+    status
+}
 unsafe extern "C" fn fx_dict_len(bits: u64) -> usize {
     if is_fixture_dict(bits) {
         ENTRIES.lock().unwrap().iter().flatten().count()
@@ -220,6 +230,7 @@ fn install() -> support::AbiTestThreadStateTransaction {
     hooks.dict_resolve = resolve_fixture_dict;
     hooks.dict_get = fx_dict_get;
     hooks.dict_len = fx_dict_len;
+    hooks.dict_snapshot = fx_dict_snapshot;
     hooks.dict_op = fx_dict_op;
     hooks.foreign_new = fx_foreign_new;
     support::enter_runtime_class_abi_test(hooks)

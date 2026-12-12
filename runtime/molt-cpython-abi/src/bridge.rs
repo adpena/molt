@@ -579,7 +579,7 @@ impl ExceptionViewState {
     }
 }
 
-/// Owns one exactly sized CPython 3.12 exception object. The enum is the sole
+/// Owns one exactly sized CPython exception object. The enum is the sole
 /// allocation authority; no typed exception may fall back to a base-sized
 /// sidecar while advertising a larger `tp_basicsize`.
 enum ExceptionAllocation {
@@ -656,46 +656,33 @@ impl ExceptionAllocation {
         }
     }
 
-    unsafe fn base(&self) -> &PyBaseExceptionObject {
-        unsafe {
-            match self {
-                Self::Base(object) => &*object.get(),
-                Self::Group(object) => &(*object.get()).base,
-                Self::Syntax(object) => &(*object.get()).base,
-                Self::Import(object) => &(*object.get()).base,
-                Self::Unicode(object) => &(*object.get()).base,
-                Self::SystemExit(object) => &(*object.get()).base,
-                Self::OSError(object) => &(*object.get()).base,
-                Self::StopIteration(object) => &(*object.get()).base,
-                Self::NameError(object) => &(*object.get()).base,
-                Self::AttributeError(object) => &(*object.get()).base,
-            }
+    // Preserve the provenance of the full allocation when visiting typed
+    // fields beyond the common base. Every generated layout is repr(C).
+    fn allocation(&self) -> *mut PyBaseExceptionObject {
+        match self {
+            Self::Base(object) => object.get().cast(),
+            Self::Group(object) => object.get().cast(),
+            Self::Syntax(object) => object.get().cast(),
+            Self::Import(object) => object.get().cast(),
+            Self::Unicode(object) => object.get().cast(),
+            Self::SystemExit(object) => object.get().cast(),
+            Self::OSError(object) => object.get().cast(),
+            Self::StopIteration(object) => object.get().cast(),
+            Self::NameError(object) => object.get().cast(),
+            Self::AttributeError(object) => object.get().cast(),
         }
+    }
+
+    unsafe fn base(&self) -> &PyBaseExceptionObject {
+        unsafe { &*self.allocation() }
     }
 
     unsafe fn base_mut(&mut self) -> &mut PyBaseExceptionObject {
-        unsafe {
-            match self {
-                Self::Base(object) => &mut *object.get(),
-                Self::Group(object) => &mut (*object.get()).base,
-                Self::Syntax(object) => &mut (*object.get()).base,
-                Self::Import(object) => &mut (*object.get()).base,
-                Self::Unicode(object) => &mut (*object.get()).base,
-                Self::SystemExit(object) => &mut (*object.get()).base,
-                Self::OSError(object) => &mut (*object.get()).base,
-                Self::StopIteration(object) => &mut (*object.get()).base,
-                Self::NameError(object) => &mut (*object.get()).base,
-                Self::AttributeError(object) => &mut (*object.get()).base,
-            }
-        }
+        unsafe { &mut *self.allocation() }
     }
 
     fn py_obj(&self) -> *mut PyObject {
-        unsafe {
-            std::ptr::from_ref(self.base())
-                .cast_mut()
-                .cast::<PyObject>()
-        }
+        self.allocation().cast()
     }
 
     unsafe fn state(&self) -> ExceptionViewState {
@@ -711,63 +698,22 @@ impl ExceptionAllocation {
                 base.cause,
             ];
             state.suppress_context = base.suppress_context;
+            for (index, policy) in state.layout_kind.field_policies().iter().enumerate() {
+                if let Some(slot) = crate::abi_types::exception_typed_object_slot(
+                    self.allocation(),
+                    state.layout_kind,
+                    policy.field,
+                ) {
+                    state.typed[index] = *slot;
+                }
+            }
             match self {
-                Self::Base(_) => {}
-                Self::Group(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.msg;
-                    state.typed[1] = object.excs;
-                }
-                Self::Syntax(object) => {
-                    let object = &*object.get();
-                    state.typed[..8].copy_from_slice(&[
-                        object.msg,
-                        object.filename,
-                        object.lineno,
-                        object.offset,
-                        object.end_lineno,
-                        object.end_offset,
-                        object.text,
-                        object.print_file_and_line,
-                    ]);
-                }
-                Self::Import(object) => {
-                    let object = &*object.get();
-                    state.typed[..4].copy_from_slice(&[
-                        object.msg,
-                        object.name,
-                        object.path,
-                        object.name_from,
-                    ]);
-                }
                 Self::Unicode(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.encoding;
-                    state.typed[1] = object.object;
-                    state.typed[4] = object.reason;
-                    state.unicode_start = object.start;
-                    state.unicode_end = object.end;
+                    state.unicode_start = (*object.get()).start;
+                    state.unicode_end = (*object.get()).end;
                 }
-                Self::SystemExit(object) => state.typed[0] = (*object.get()).code,
-                Self::OSError(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.myerrno;
-                    state.typed[1] = object.strerror;
-                    state.typed[2] = object.filename;
-                    state.typed[3] = object.filename2;
-                    #[cfg(windows)]
-                    {
-                        state.typed[4] = object.winerror;
-                    }
-                    state.os_error_written = object.written;
-                }
-                Self::StopIteration(object) => state.typed[0] = (*object.get()).value,
-                Self::NameError(object) => state.typed[0] = (*object.get()).name,
-                Self::AttributeError(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.obj;
-                    state.typed[1] = object.name;
-                }
+                Self::OSError(object) => state.os_error_written = (*object.get()).written,
+                _ => {}
             }
         }
         state
@@ -787,59 +733,22 @@ impl ExceptionAllocation {
             base.context = state.base[4];
             base.cause = state.base[5];
             base.suppress_context = state.suppress_context;
+            for (index, policy) in state.layout_kind.field_policies().iter().enumerate() {
+                if let Some(slot) = crate::abi_types::exception_typed_object_slot(
+                    self.allocation(),
+                    state.layout_kind,
+                    policy.field,
+                ) {
+                    *slot = state.typed[index];
+                }
+            }
             match self {
-                Self::Base(_) => {}
-                Self::Group(object) => {
-                    let object = &mut *object.get();
-                    object.msg = state.typed[0];
-                    object.excs = state.typed[1];
-                }
-                Self::Syntax(object) => {
-                    let object = &mut *object.get();
-                    object.msg = state.typed[0];
-                    object.filename = state.typed[1];
-                    object.lineno = state.typed[2];
-                    object.offset = state.typed[3];
-                    object.end_lineno = state.typed[4];
-                    object.end_offset = state.typed[5];
-                    object.text = state.typed[6];
-                    object.print_file_and_line = state.typed[7];
-                }
-                Self::Import(object) => {
-                    let object = &mut *object.get();
-                    object.msg = state.typed[0];
-                    object.name = state.typed[1];
-                    object.path = state.typed[2];
-                    object.name_from = state.typed[3];
-                }
                 Self::Unicode(object) => {
-                    let object = &mut *object.get();
-                    object.encoding = state.typed[0];
-                    object.object = state.typed[1];
-                    object.start = state.unicode_start;
-                    object.end = state.unicode_end;
-                    object.reason = state.typed[4];
+                    (*object.get()).start = state.unicode_start;
+                    (*object.get()).end = state.unicode_end;
                 }
-                Self::SystemExit(object) => (*object.get()).code = state.typed[0],
-                Self::OSError(object) => {
-                    let object = &mut *object.get();
-                    object.myerrno = state.typed[0];
-                    object.strerror = state.typed[1];
-                    object.filename = state.typed[2];
-                    object.filename2 = state.typed[3];
-                    #[cfg(windows)]
-                    {
-                        object.winerror = state.typed[4];
-                    }
-                    object.written = state.os_error_written;
-                }
-                Self::StopIteration(object) => (*object.get()).value = state.typed[0],
-                Self::NameError(object) => (*object.get()).name = state.typed[0],
-                Self::AttributeError(object) => {
-                    let object = &mut *object.get();
-                    object.obj = state.typed[0];
-                    object.name = state.typed[1];
-                }
+                Self::OSError(object) => (*object.get()).written = state.os_error_written,
+                _ => {}
             }
         }
         Some(old)

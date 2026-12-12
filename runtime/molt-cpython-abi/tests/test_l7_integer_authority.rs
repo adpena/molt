@@ -919,7 +919,7 @@ fn number_conversions_preserve_exact_carriers_and_normalize_bool() {
     let _abi_test = init();
     // A mortal carrier is required to prove the new-reference increment;
     // cached small integers are immortal and intentionally ignore INCREF.
-    let integer = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
+    let integer = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(support::MORTAL_LONG) };
     let before = unsafe { (*integer).refcount.get() };
     let same_integer = unsafe { molt_cpython_abi::api::abstract_number::PyNumber_Long(integer) };
     assert_eq!(same_integer, integer);

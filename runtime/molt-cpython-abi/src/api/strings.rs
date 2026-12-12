@@ -2239,14 +2239,13 @@ pub fn allocate_native_bytearray_backing(
         return None;
     }
     unsafe {
-        backing.write(PyBytesObject {
-            ob_base: PyVarObject {
-                ob_base: PyObject::new(1, &raw mut crate::abi_types::PyBytes_Type),
-                ob_size: capacity,
-            },
-            ob_shash: std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET),
-            ob_sval: [0],
-        });
+        // Initialize in place. A whole-struct write may copy uninitialized
+        // trailing padding over the calloc'ed flexible byte payload.
+        (*backing).ob_base = PyVarObject {
+            ob_base: PyObject::new(1, &raw mut crate::abi_types::PyBytes_Type),
+            ob_size: capacity,
+        };
+        (*backing).ob_shash = std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET);
         Some(crate::api::refcount::OwnedPyObject::from_owned(
             backing.cast(),
         ))

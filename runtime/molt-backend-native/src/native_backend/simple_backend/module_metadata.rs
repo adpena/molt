@@ -340,6 +340,9 @@ impl NativeFinalFunctions {
                     &signatures,
                 );
                 crate::tir::type_refine::refine_types(&mut body);
+                crate::tir::passes::native_call_expansion::lower_positional_runtime_calls(
+                    &mut body,
+                );
                 (function.is_extern, body)
             })
             .collect();

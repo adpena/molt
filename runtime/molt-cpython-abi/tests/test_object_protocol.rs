@@ -146,7 +146,7 @@ fn test_object_self_iter_returns_new_reference_to_same_object() {
     let _guard = init();
     // A mortal carrier proves the new-reference increment; cached small ints
     // are immortal and intentionally ignore INCREF.
-    let py = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
+    let py = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(support::MORTAL_LONG) };
     let initial_refcnt = unsafe { (*py).refcount.get() };
     let iter = unsafe { molt_cpython_abi::api::object::PyObject_SelfIter(py) };
     assert_eq!(iter, py);

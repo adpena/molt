@@ -57,7 +57,7 @@ fn installed_stub_equivalent_producers_never_select_physical_fallback() {
             (&raw mut PyExc_SystemError).cast()
         );
         errors::PyErr_Clear();
-        let number = numbers::PyLong_FromLong(1000);
+        let number = numbers::PyLong_FromLong(support::MORTAL_LONG);
         assert!(
             !number.is_null(),
             "physical construction requires no runtime identity"
@@ -68,7 +68,7 @@ fn installed_stub_equivalent_producers_never_select_physical_fallback() {
             (&raw mut PyExc_SystemError).cast()
         );
         assert_eq!((*number).refcount.get(), 1);
-        assert_eq!(numbers::PyLong_AsLong(number), 1000);
+        assert_eq!(numbers::PyLong_AsLong(number), support::MORTAL_LONG);
         errors::PyErr_Clear();
         refcount::Py_DECREF(number);
     }

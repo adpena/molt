@@ -607,21 +607,18 @@ unsafe fn foreign_bytearray_fixture(
     }
     .cast::<molt_cpython_abi::abi_types::PyByteArrayObject>();
     assert!(!object.is_null());
-    let bytes = unsafe { molt_cpython_abi::api::memory::PyMem_Calloc(1, len as usize + 1) }
-        .cast::<std::ffi::c_char>();
-    assert!(!bytes.is_null());
     unsafe {
         molt_cpython_abi::api::memory::PyObject_Init(
             object.cast(),
             &raw mut molt_cpython_abi::abi_types::PyByteArray_Type,
         );
+        assert_eq!(
+            molt_cpython_abi::api::strings::PyByteArray_Resize(object.cast(), len),
+            0
+        );
         if len != 0 {
-            std::ptr::copy_nonoverlapping(data, bytes, len as usize);
+            std::ptr::copy_nonoverlapping(data, (*object).ob_start, len as usize);
         }
-        (*object).ob_base.ob_size = len;
-        (*object).ob_alloc = len + 1;
-        (*object).ob_bytes = bytes;
-        (*object).ob_start = bytes;
     }
     object.cast()
 }
