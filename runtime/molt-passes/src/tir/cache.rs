@@ -24,8 +24,8 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
-use std::io::{Read, Write};
-use std::ops::Range;
+use std::io::{self, Read, Write};
+use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -113,6 +113,7 @@ pub struct CompilationCache {
 
     /// Resident ownership: payloads, keys, quarantine paths and entry storage.
     resident: ResidentCache<Arc<str>, ResidentEntry>,
+    artifact_header: Vec<u8>,
 
     /// Maximum ordinary artifacts a trim leaves on disk.
     max_entries: usize,
@@ -121,12 +122,115 @@ pub struct CompilationCache {
     telemetry: CompilationCacheTelemetry,
 }
 
+/// The verified payload of a cache artifact. A disk hit retains its read
+/// buffer and exposes only the admitted payload range.
+#[derive(Clone, Debug)]
+pub struct CachedArtifact(Arc<CachePayload>);
+
+impl CachedArtifact {
+    pub(crate) fn from_published_payload(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(CachePayload {
+            bytes,
+            payload_start: 0,
+        }))
+    }
+
+    pub(crate) fn allocation_bytes(&self) -> usize {
+        self.0
+            .bytes
+            .capacity()
+            .saturating_add(std::mem::size_of::<CachePayload>())
+            .saturating_add(2 * std::mem::size_of::<usize>())
+    }
+}
+
+impl Deref for CachedArtifact {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.payload()
+    }
+}
+
+#[derive(Debug)]
+struct CachePayload {
+    bytes: Vec<u8>,
+    payload_start: usize,
+}
+
+impl CachePayload {
+    fn payload(&self) -> &[u8] {
+        &self.bytes[self.payload_start..]
+    }
+}
+
 /// A resident artifact payload.
 #[derive(Debug)]
 struct ResidentEntry {
-    data: Arc<[u8]>,
+    data: CachedArtifact,
     /// Precomputed so the quarantine probe on a warm hit allocates nothing.
     poison_path: PathBuf,
+    disk_check: Option<Box<ResidentDiskCheck>>,
+}
+
+impl ResidentEntry {
+    fn matches_disk(&mut self, content_hash: &str, header: &mut Vec<u8>) -> bool {
+        self.disk_check.as_mut().is_none_or(|resident| {
+            if resident.custody == ResidentDiskCustody::Fenced {
+                return false;
+            }
+            match read_artifact_digest(&resident.path, content_hash, header) {
+                Ok(Some(digest)) if digest == resident.digest => {
+                    resident.custody = ResidentDiskCustody::Published;
+                    true
+                }
+                Ok(Some(_)) => {
+                    resident.custody = ResidentDiskCustody::Fenced;
+                    false
+                }
+                Ok(None) => resident.custody == ResidentDiskCustody::Provisional,
+                Err(_) => false,
+            }
+        })
+    }
+
+    fn has_disk_conflict(&self) -> bool {
+        self.disk_check
+            .as_ref()
+            .is_some_and(|resident| resident.custody == ResidentDiskCustody::Fenced)
+    }
+}
+
+#[derive(Debug)]
+struct ResidentDiskCheck {
+    path: PathBuf,
+    digest: [u8; CACHE_ARTIFACT_DIGEST_BYTES],
+    custody: ResidentDiskCustody,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ResidentDiskCustody {
+    Provisional,
+    Published,
+    Fenced,
+}
+
+enum ResidentBacking {
+    MemoryOnly(PathBuf),
+    Published,
+}
+
+enum ResidentLookup {
+    Vacant,
+    Fenced,
+    Hit(CachedArtifact),
+}
+
+enum ResidentWrite {
+    CheckDisk,
+    Fenced,
+    Reuse,
+    Conflict(CachedArtifact),
 }
 
 enum DiskLookup<T> {
@@ -313,6 +417,7 @@ impl CompilationCache {
             tag_pending: true,
             staging: CacheStaging::default(),
             resident: ResidentCache::new(Some(max_memory_bytes)),
+            artifact_header: Vec::new(),
             max_entries,
             max_persistent_bytes,
             telemetry: CompilationCacheTelemetry::default(),
@@ -381,19 +486,26 @@ impl CompilationCache {
     }
 
     /// Return the verified payload cached under `content_hash`, if any.
-    pub fn get(&mut self, content_hash: &str) -> Option<Arc<[u8]>> {
+    pub fn get(&mut self, content_hash: &str) -> Option<CachedArtifact> {
         if !is_canonical_cache_hash(content_hash) || self.activate_managed(false).is_err() {
             self.telemetry.misses = self.telemetry.misses.saturating_add(1);
             return None;
         }
-        // Warm hits allocate nothing: paths are built only for disk reads.
-        if let Some(bytes) = self.resident_hit(content_hash) {
-            self.telemetry.memory_hits = self.telemetry.memory_hits.saturating_add(1);
-            return Some(bytes);
+        // Published resident hits allocate nothing.
+        match self.probe_resident(content_hash) {
+            ResidentLookup::Hit(bytes) => {
+                self.telemetry.memory_hits = self.telemetry.memory_hits.saturating_add(1);
+                return Some(bytes);
+            }
+            ResidentLookup::Fenced => {
+                self.telemetry.misses = self.telemetry.misses.saturating_add(1);
+                return None;
+            }
+            ResidentLookup::Vacant => {}
         }
-        match self.probe_disk(content_hash, |payload| Arc::<[u8]>::from(payload)) {
+        match self.probe_disk(content_hash, |payload| CachedArtifact(Arc::new(payload))) {
             DiskLookup::Hit(bytes) => {
-                self.store_memory_data(content_hash, Arc::clone(&bytes));
+                self.store_memory_data(content_hash, bytes.clone(), ResidentBacking::Published);
                 self.telemetry.disk_hits = self.telemetry.disk_hits.saturating_add(1);
                 Some(bytes)
             }
@@ -430,14 +542,17 @@ impl CompilationCache {
         }
         let cached: Vec<_> = content_hashes
             .iter()
-            .map(|key| self.resident_hit(key.as_ref()))
+            .map(|key| self.probe_resident(key.as_ref()))
             .collect();
         let read = |index: usize| {
             let (resident, lookup) = match &cached[index] {
-                Some(bytes) => (true, DiskLookup::Hit(project(bytes))),
-                None => (
+                ResidentLookup::Hit(bytes) => (true, DiskLookup::Hit(project(bytes))),
+                ResidentLookup::Fenced => (false, DiskLookup::Miss),
+                ResidentLookup::Vacant => (
                     false,
-                    self.probe_disk(content_hashes[index].as_ref(), &project),
+                    self.probe_disk(content_hashes[index].as_ref(), |payload| {
+                        project(payload.payload())
+                    }),
                 ),
             };
             CompilationCacheRead {
@@ -488,7 +603,11 @@ impl CompilationCache {
             .collect()
     }
 
-    fn probe_disk<T>(&self, content_hash: &str, project: impl FnOnce(&[u8]) -> T) -> DiskLookup<T> {
+    fn probe_disk<T>(
+        &self,
+        content_hash: &str,
+        project: impl FnOnce(CachePayload) -> T,
+    ) -> DiskLookup<T> {
         let Some(artifact_path) = self.artifact_path(content_hash) else {
             return DiskLookup::Miss;
         };
@@ -507,8 +626,12 @@ impl CompilationCache {
         }
         match decode_artifact_envelope(content_hash, &envelope.bytes) {
             Ok(payload) => {
+                let payload_start = envelope.bytes.len() - payload.len();
                 refresh_recency(&artifact_path, envelope.modified, SystemTime::now());
-                DiskLookup::Hit(project(payload))
+                DiskLookup::Hit(project(CachePayload {
+                    bytes: envelope.bytes,
+                    payload_start,
+                }))
             }
             Err(error) => DiskLookup::Corrupt {
                 path: artifact_path,
@@ -549,6 +672,19 @@ impl CompilationCache {
         let poison_path = self
             .poison_path(content_hash)
             .expect("validated cache hash has a canonical poison path");
+        let resident = match self.resident.get_mut(content_hash) {
+            Some(entry) if *entry.data != *artifact => ResidentWrite::Conflict(entry.data.clone()),
+            Some(entry) => {
+                if entry.matches_disk(content_hash, &mut self.artifact_header) {
+                    ResidentWrite::Reuse
+                } else if entry.has_disk_conflict() {
+                    ResidentWrite::Fenced
+                } else {
+                    ResidentWrite::CheckDisk
+                }
+            }
+            None => ResidentWrite::CheckDisk,
+        };
         // A quarantined key rejects every write, an equal one included: the
         // compiler has already produced two payloads for it.
         match quarantine_probe(&poison_path) {
@@ -564,23 +700,61 @@ impl CompilationCache {
                 )));
             }
         }
-        if let Some(existing) = self
-            .resident
-            .get(content_hash)
-            .map(|entry| Arc::clone(&entry.data))
-        {
-            if *existing == *artifact {
+        let disk_conflict = match resident {
+            ResidentWrite::Conflict(existing) => {
+                return Err(self.quarantine(content_hash, &existing, artifact));
+            }
+            ResidentWrite::Reuse => {
                 self.telemetry.reuses = self.telemetry.reuses.saturating_add(1);
                 return Ok(());
             }
-            return Err(self.quarantine(content_hash, &existing, artifact));
-        }
-        let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
-        if envelope.len() as u64 > self.max_persistent_bytes {
-            // The namespace cannot hold it; keep it for this process only.
-            self.store_memory_data(content_hash, Arc::from(artifact));
+            ResidentWrite::Fenced => true,
+            ResidentWrite::CheckDisk => false,
+        };
+        let envelope_bytes = (cache_artifact_header_bytes() + artifact.len()) as u64;
+        if disk_conflict || envelope_bytes > self.max_persistent_bytes {
+            // A larger-budget publisher may already own this key. Inspect
+            // only an incumbent within the disk budget or the incoming size.
+            let incumbent_bound = envelope_bytes.max(self.max_persistent_bytes);
+            match read_file_bounded(&artifact_path, incumbent_bound) {
+                Ok(Some(incumbent)) => {
+                    if let Ok(existing) = decode_artifact_envelope(content_hash, &incumbent.bytes)
+                        && existing != artifact
+                    {
+                        return Err(self.quarantine(content_hash, existing, artifact));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+                    if read_artifact_digest(&artifact_path, content_hash, &mut self.artifact_header)
+                        .map_err(|error| {
+                            CompilationCacheWriteError::Unavailable(format!(
+                                "cannot check cache header {}: {error}",
+                                artifact_path.display()
+                            ))
+                        })?
+                        .is_some()
+                    {
+                        return Err(CompilationCacheWriteError::Unavailable(error.to_string()));
+                    }
+                }
+                Err(error) => {
+                    return Err(CompilationCacheWriteError::Unavailable(error.to_string()));
+                }
+            }
+            if disk_conflict {
+                return Err(CompilationCacheWriteError::Unavailable(format!(
+                    "cache {content_hash} has a conflicting disk identity without a verified payload"
+                )));
+            }
+            self.store_memory_data(
+                content_hash,
+                CachedArtifact::from_published_payload(artifact.to_vec()),
+                ResidentBacking::MemoryOnly(artifact_path),
+            );
             return Ok(());
         }
+        let envelope = encode_cache_envelope(content_hash, CacheEnvelopeKind::Artifact, artifact);
         let temp = write_unique_temp_file(
             &mut self.staging,
             &self.functions_dir,
@@ -597,7 +771,11 @@ impl CompilationCache {
         let published = self.publish(content_hash, &temp, &artifact_path, &poison_path, artifact);
         let _ = std::fs::remove_file(&temp);
         published?;
-        self.store_memory_data(content_hash, Arc::from(artifact));
+        self.store_memory_data(
+            content_hash,
+            CachedArtifact::from_published_payload(artifact.to_vec()),
+            ResidentBacking::Published,
+        );
         Ok(())
     }
 
@@ -656,7 +834,7 @@ impl CompilationCache {
                 }
             }
             let Some(incumbent) = read_file_bounded(artifact_path, self.max_persistent_bytes)
-                .map_err(CompilationCacheWriteError::Unavailable)?
+                .map_err(|error| CompilationCacheWriteError::Unavailable(error.to_string()))?
             else {
                 // Retired by a concurrent reader or trim: link again.
                 continue;
@@ -899,27 +1077,38 @@ impl CompilationCache {
         }
     }
 
-    /// Serve a resident payload unless another process quarantined its key.
-    fn resident_hit(&mut self, content_hash: &str) -> Option<Arc<[u8]>> {
-        let entry = self.resident.get(content_hash)?;
-        let probe = quarantine_probe(&entry.poison_path);
-        let bytes = Arc::clone(&entry.data);
-        if !matches!(probe, Ok(false)) {
-            self.forget_resident(content_hash);
-            return None;
+    /// Fence resident hits against quarantine and later disk publication.
+    fn probe_resident(&mut self, content_hash: &str) -> ResidentLookup {
+        let Some(entry) = self.resident.get_mut(content_hash) else {
+            return ResidentLookup::Vacant;
+        };
+        let matches_disk = entry.matches_disk(content_hash, &mut self.artifact_header);
+        match quarantine_probe(&entry.poison_path) {
+            Ok(false) if matches_disk => ResidentLookup::Hit(entry.data.clone()),
+            Ok(true) => {
+                self.forget_resident(content_hash);
+                ResidentLookup::Fenced
+            }
+            // Retain the verified body so put can detect a conflicting result.
+            Ok(false) | Err(_) => ResidentLookup::Fenced,
         }
-        Some(bytes)
     }
 
     fn forget_resident(&mut self, content_hash: &str) {
         self.resident.remove(content_hash);
     }
 
-    fn store_memory_data(&mut self, content_hash: &str, bytes: Arc<[u8]>) {
+    fn store_memory_data(
+        &mut self,
+        content_hash: &str,
+        bytes: CachedArtifact,
+        backing: ResidentBacking,
+    ) {
+        let payload_allocation = bytes.allocation_bytes();
         if self
             .resident
             .max_bytes()
-            .is_some_and(|max| max == 0 || bytes.len() > max)
+            .is_some_and(|max| max == 0 || payload_allocation > max)
         {
             self.forget_resident(content_hash);
             return;
@@ -927,16 +1116,40 @@ impl CompilationCache {
         let Some(poison_path) = self.poison_path(content_hash) else {
             return;
         };
-        let allocation_bytes = content_hash
+        let mut allocation_bytes = content_hash
             .len()
-            .saturating_add(4 * std::mem::size_of::<usize>()) // key/output Arc headers
-            .saturating_add(bytes.len())
+            .saturating_add(2 * std::mem::size_of::<usize>()) // key Arc header
+            .saturating_add(payload_allocation)
             .saturating_add(poison_path.capacity());
+        // A managed publisher holds the namespace trim lock throughout
+        // residency. Explicit caches can be trimmed while a process uses them.
+        let disk_check = match backing {
+            ResidentBacking::Published
+                if matches!(self.disposition, NamespaceDisposition::Managed { .. }) =>
+            {
+                None
+            }
+            ResidentBacking::Published => self
+                .artifact_path(content_hash)
+                .map(|path| (path, ResidentDiskCustody::Published)),
+            ResidentBacking::MemoryOnly(path) => Some((path, ResidentDiskCustody::Provisional)),
+        };
+        let disk_check = disk_check.map(|(path, custody)| {
+            allocation_bytes = allocation_bytes
+                .saturating_add(path.capacity())
+                .saturating_add(std::mem::size_of::<ResidentDiskCheck>());
+            Box::new(ResidentDiskCheck {
+                path,
+                digest: Sha256::digest(&*bytes).into(),
+                custody,
+            })
+        });
         self.resident.insert(
             Arc::<str>::from(content_hash),
             ResidentEntry {
                 data: bytes,
                 poison_path,
+                disk_check,
             },
             allocation_bytes,
         );
@@ -1315,34 +1528,74 @@ struct BoundedCacheFile {
     modified: Option<SystemTime>,
 }
 
-fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Option<BoundedCacheFile>, String> {
+fn read_artifact_digest(
+    path: &Path,
+    key: &str,
+    header: &mut Vec<u8>,
+) -> io::Result<Option<[u8; CACHE_ARTIFACT_DIGEST_BYTES]>> {
+    let (mut file, metadata) = match open_regular_member(path, MemberAccess::Read) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    header.resize(cache_artifact_header_bytes(), 0);
+    if metadata.len() < header.len() as u64 {
+        return Ok(None);
+    }
+    file.read_exact(header)?;
+    Ok(match decode_cache_header(key, header, metadata.len()) {
+        Ok((CacheEnvelopeKind::Artifact, digest)) => Some(
+            digest
+                .try_into()
+                .expect("decoded cache header has a fixed-width digest"),
+        ),
+        _ => None,
+    })
+}
+
+fn read_file_bounded(path: &Path, max_bytes: u64) -> io::Result<Option<BoundedCacheFile>> {
     let (file, metadata) = match open_regular_member(path, MemberAccess::Read) {
         Ok(opened) => opened,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(format!(
-                "cannot open bounded cache file {}: {error}",
-                path.display()
+            return Err(io::Error::new(
+                error.kind(),
+                format!("cannot open bounded cache file {}: {error}", path.display()),
             ));
         }
     };
     let initial_len = metadata.len();
     if initial_len > max_bytes {
-        return Err(format!(
-            "cache file {} is {initial_len} bytes, exceeding configured read bound {max_bytes}",
-            path.display()
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!(
+                "cache file {} is {initial_len} bytes, exceeding configured read bound {max_bytes}",
+                path.display()
+            ),
         ));
     }
-    let capacity = usize::try_from(initial_len)
-        .map_err(|_| format!("cache file {} exceeds address space", path.display()))?;
+    let capacity = usize::try_from(initial_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("cache file {} exceeds address space", path.display()),
+        )
+    })?;
     let mut bytes = Vec::with_capacity(capacity);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read bounded cache file {}: {error}", path.display()))?;
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("cannot read bounded cache file {}: {error}", path.display()),
+            )
+        })?;
     if bytes.len() as u64 > max_bytes {
-        return Err(format!(
-            "cache file {} grew beyond configured read bound {max_bytes}",
-            path.display()
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!(
+                "cache file {} grew beyond configured read bound {max_bytes}",
+                path.display()
+            ),
         ));
     }
     Ok(Some(BoundedCacheFile {
@@ -1362,9 +1615,7 @@ fn read_poison_sidecar(
     ) {
         Ok(Some(envelope)) => envelope,
         Ok(None) => return Ok(None),
-        Err(error) => {
-            return Err(error);
-        }
+        Err(error) => return Err(error.to_string()),
     };
     let (kind, payload) = decode_cache_envelope(content_hash, &envelope.bytes)?;
     if kind != CacheEnvelopeKind::Poison {

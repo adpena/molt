@@ -9,16 +9,27 @@ static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct ThreadTrackingAllocator;
 
-thread_local! {
-    static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
-    static THREAD_ALLOCATION_COUNT: Cell<u64> = const { Cell::new(0) };
+#[derive(Clone, Copy, Default)]
+struct ThreadAllocations {
+    count: u64,
+    bytes: usize,
 }
 
-fn record_thread_allocation() {
+thread_local! {
+    static TRACK_ALLOCATIONS: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOCATIONS: Cell<ThreadAllocations> =
+        const { Cell::new(ThreadAllocations { count: 0, bytes: 0 }) };
+}
+
+fn record_thread_allocation(bytes: usize) {
     let _ = TRACK_ALLOCATIONS.try_with(|tracking| {
         if tracking.get() {
-            let _ = THREAD_ALLOCATION_COUNT.try_with(|count| {
-                count.set(count.get().saturating_add(1));
+            let _ = THREAD_ALLOCATIONS.try_with(|sample| {
+                let current = sample.get();
+                sample.set(ThreadAllocations {
+                    count: current.count.saturating_add(1),
+                    bytes: current.bytes.saturating_add(bytes),
+                });
             });
         }
     });
@@ -26,17 +37,17 @@ fn record_thread_allocation() {
 
 unsafe impl GlobalAlloc for ThreadTrackingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_thread_allocation();
+        record_thread_allocation(layout.size());
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_thread_allocation();
+        record_thread_allocation(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_thread_allocation();
+        record_thread_allocation(new_size);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 
@@ -48,12 +59,12 @@ unsafe impl GlobalAlloc for ThreadTrackingAllocator {
 #[global_allocator]
 static TEST_ALLOCATOR: ThreadTrackingAllocator = ThreadTrackingAllocator;
 
-fn count_thread_allocations<T>(run: impl FnOnce() -> T) -> (T, u64) {
-    THREAD_ALLOCATION_COUNT.with(|count| count.set(0));
+fn count_thread_allocations<T>(run: impl FnOnce() -> T) -> (T, ThreadAllocations) {
+    THREAD_ALLOCATIONS.with(|sample| sample.set(ThreadAllocations::default()));
     TRACK_ALLOCATIONS.with(|tracking| tracking.set(true));
     let result = run();
     TRACK_ALLOCATIONS.with(|tracking| tracking.set(false));
-    let allocations = THREAD_ALLOCATION_COUNT.with(Cell::get);
+    let allocations = THREAD_ALLOCATIONS.with(Cell::get);
     (result, allocations)
 }
 
@@ -162,23 +173,24 @@ fn warm_memory_hits_share_storage_and_do_not_copy_artifact_bytes() {
 
     let first = cache.get(&hash).unwrap();
     let second = cache.get(&hash).unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first.0, &second.0));
     let lru_capacity = cache.resident.capacity();
     let start = std::time::Instant::now();
     let (_, allocations) = count_thread_allocations(|| {
         for _ in 0..10_000 {
             let hit = std::hint::black_box(cache.get(&hash).unwrap());
-            assert!(Arc::ptr_eq(&first, &hit));
+            assert!(Arc::ptr_eq(&first.0, &hit.0));
         }
     });
     let elapsed = start.elapsed();
     eprintln!(
-        "warm cache: 10000 shared 1MiB hits in {elapsed:?} ({:?}/hit), allocations={allocations}",
+        "warm cache: 10000 shared 1MiB hits in {elapsed:?} ({:?}/hit), allocations={}",
         elapsed / 10_000,
+        allocations.count,
     );
     assert!(elapsed < std::time::Duration::from_secs(2));
     assert_eq!(
-        allocations, 0,
+        allocations.count, 0,
         "resident cache hits must remain allocation-free"
     );
     assert_eq!(cache.resident.len(), 1);
@@ -487,7 +499,7 @@ fn backend_cache_dir_distinguishes_unpaired_utf16_paths_with_same_lossy_display(
 #[test]
 fn test_get_missing_key() {
     let mut cache = make_cache();
-    assert_eq!(cache.get("nonexistent_hash"), None);
+    assert!(cache.get("nonexistent_hash").is_none());
 }
 
 /// 5. Fixture keys are consistent for identical inputs.
@@ -574,7 +586,7 @@ fn test_get_missing_artifact_file() {
     let dir = tmp_cache_dir();
     let mut cache = CompilationCache::open(&Default::default(), dir);
     let hash = fixture_hash("missing", b"artifact");
-    assert_eq!(cache.get(&hash), None);
+    assert!(cache.get(&hash).is_none());
 }
 
 #[test]
@@ -708,6 +720,176 @@ fn memory_only_oversized_same_key_divergence_persists_bounded_poison() {
 }
 
 #[test]
+fn later_disk_publication_fences_an_older_memory_only_entry() {
+    let dir = tmp_cache_dir();
+    let matching_key = fixture_hash("later-publication", b"same body");
+    let divergent_key = fixture_hash("later-publication", b"different body");
+    let smaller_key = fixture_hash("later-publication", b"smaller body");
+    let trimmed_key = fixture_hash("later-publication", b"trimmed body");
+    let original = [b'a'; 1024];
+    let divergent = [b'b'; 1024];
+    let smaller = [b'c'; 64];
+    let mut reader = CompilationCache::open_with_limits(dir.clone(), 8192, 8, 256);
+    let mut other_reader = CompilationCache::open_with_limits(dir.clone(), 4096, 8, 256);
+    let mut trimmer = CompilationCache::open_with_limits(dir.clone(), 0, 8, 0);
+    let mut publisher = CompilationCache::open(&Default::default(), dir);
+
+    reader.put(&matching_key, &original).unwrap();
+    reader.put(&divergent_key, &original).unwrap();
+    reader.put(&smaller_key, &original).unwrap();
+    reader.put(&trimmed_key, &original).unwrap();
+    other_reader.put(&divergent_key, &original).unwrap();
+    assert_eq!(
+        reader.get(&divergent_key).as_deref(),
+        Some(original.as_slice())
+    );
+    publisher.put(&matching_key, &original).unwrap();
+    publisher.put(&divergent_key, &divergent).unwrap();
+    publisher.put(&smaller_key, &smaller).unwrap();
+    publisher.put(&trimmed_key, &divergent).unwrap();
+
+    assert_eq!(
+        reader.get(&matching_key).as_deref(),
+        Some(original.as_slice())
+    );
+    assert!(reader.get(&divergent_key).is_none());
+    assert!(reader.get(&smaller_key).is_none());
+    assert_eq!(
+        reader.read_many(
+            &[&matching_key, &smaller_key],
+            <[u8]>::len,
+            |range, read| { range.map(read).collect() }
+        ),
+        vec![Some(original.len()), None]
+    );
+    assert!(matches!(
+        reader.put(&smaller_key, &smaller),
+        Err(CompilationCacheWriteError::Integrity(_))
+    ));
+    assert!(publisher.get(&smaller_key).is_none());
+    assert_eq!(
+        publisher.get(&divergent_key).as_deref(),
+        Some(divergent.as_slice())
+    );
+    assert!(matches!(
+        other_reader.put(&divergent_key, &original),
+        Err(CompilationCacheWriteError::Integrity(_))
+    ));
+    assert!(publisher.get(&divergent_key).is_none());
+
+    assert!(reader.get(&trimmed_key).is_none());
+    trimmer.trim().unwrap();
+    assert!(!publisher.artifact_path(&trimmed_key).unwrap().exists());
+    assert!(publisher.get(&trimmed_key).is_none());
+    assert!(reader.get(&trimmed_key).is_none());
+    assert!(matches!(
+        reader.put(&trimmed_key, &original),
+        Err(CompilationCacheWriteError::Unavailable(_))
+    ));
+    assert!(matches!(
+        reader.put(&trimmed_key, &divergent),
+        Err(CompilationCacheWriteError::Integrity(_))
+    ));
+    assert!(publisher.get(&trimmed_key).is_none());
+}
+
+#[test]
+fn trimmed_publications_cannot_be_served_beside_a_republished_body() {
+    let dir = tmp_cache_dir();
+    let key = fixture_hash("trim-and-republish", b"same compilation key");
+    let original = [b'a'; 64];
+    let replacement = [b'b'; 64];
+    let mut publisher = CompilationCache::open_with_limits(dir.clone(), 4096, 8, 4096);
+    let mut reader = CompilationCache::open_with_limits(dir.clone(), 4096, 8, 4096);
+    let mut peer = CompilationCache::open_with_limits(dir.clone(), 4096, 8, 4096);
+    let mut trimmer = CompilationCache::open_with_limits(dir, 0, 8, 0);
+
+    publisher.put(&key, &original).unwrap();
+    assert_eq!(reader.get(&key).as_deref(), Some(original.as_slice()));
+    trimmer.trim().unwrap();
+    assert!(reader.get(&key).is_none());
+    peer.put(&key, &replacement).unwrap();
+    assert_eq!(peer.get(&key).as_deref(), Some(replacement.as_slice()));
+    assert!(publisher.get(&key).is_none());
+    assert_eq!(
+        reader.read_many(&[&key], <[u8]>::len, |range, read| {
+            range.map(read).collect()
+        }),
+        vec![None]
+    );
+    trimmer.trim().unwrap();
+    assert!(peer.get(&key).is_none());
+    assert!(matches!(
+        publisher.put(&key, &original),
+        Err(CompilationCacheWriteError::Unavailable(_))
+    ));
+    assert!(matches!(
+        publisher.put(&key, &replacement),
+        Err(CompilationCacheWriteError::Integrity(_))
+    ));
+}
+
+#[test]
+fn oversized_corrupt_disk_entry_does_not_block_recomputed_resident_payload() {
+    for trailing in [false, true] {
+        probe_recomputed_resident_payload_with_corrupt_disk_entry(trailing);
+    }
+}
+
+fn probe_recomputed_resident_payload_with_corrupt_disk_entry(trailing: bool) {
+    let dir = tmp_cache_dir();
+    let key = fixture_hash("oversized-corrupt-entry", b"same-contract");
+    let payload = [b'a'; 1024];
+    let mut writer = CompilationCache::open(&Default::default(), dir.clone());
+    writer.put(&key, &payload).unwrap();
+    let path = writer.artifact_path(&key).unwrap();
+    let mut corrupt = std::fs::read(&path).unwrap();
+    if trailing {
+        corrupt.push(0);
+    } else {
+        *corrupt.last_mut().unwrap() ^= 1;
+    }
+    std::fs::write(&path, &corrupt).unwrap();
+
+    let mut cache = CompilationCache::open_with_limits(dir, 4096, 8, 256);
+    assert!(cache.get(&key).is_none());
+    cache.put(&key, &payload).unwrap();
+    assert_eq!(cache.get(&key).as_deref(), Some(payload.as_slice()));
+    assert_eq!(std::fs::read(path).unwrap(), corrupt);
+    assert!(!cache.poison_path(&key).unwrap().exists());
+}
+
+#[test]
+fn oversized_write_quarantines_verified_disk_hit_that_did_not_fit_in_memory() {
+    let dir = tmp_cache_dir();
+    let key = fixture_hash("unretained-disk-hit", b"same-contract");
+    let control_key = fixture_hash("memory-budget-control", b"other-contract");
+    let incumbent = [b'a'; 1024];
+    let contender = [b'b'; 1025];
+    let disk_limit = (cache_artifact_header_bytes() + incumbent.len()) as u64;
+    let mut peer = CompilationCache::open_with_limits(dir.clone(), usize::MAX, 8, disk_limit);
+    peer.put(&key, &incumbent).unwrap();
+    let mut probe = CompilationCache::open_with_limits(dir.clone(), usize::MAX, 8, disk_limit);
+    probe.store_memory_data(
+        &control_key,
+        CachedArtifact::from_published_payload(contender.to_vec()),
+        ResidentBacking::Published,
+    );
+    let memory_limit = probe.stats().resident_bytes;
+    assert_eq!(peer.get(&key).as_deref(), Some(incumbent.as_slice()));
+
+    let mut cache = CompilationCache::open_with_limits(dir, memory_limit, 8, disk_limit);
+    assert_eq!(cache.get(&key).as_deref(), Some(incumbent.as_slice()));
+    assert_eq!(cache.stats().resident_entries, 0);
+    assert!(matches!(
+        cache.put(&key, &contender),
+        Err(CompilationCacheWriteError::Integrity(_))
+    ));
+    assert!(cache.get(&key).is_none());
+    assert!(peer.get(&key).is_none());
+}
+
+#[test]
 fn durable_poison_falls_back_to_minimal_envelope_and_retires_ordinary_artifact() {
     let dir = tmp_cache_dir();
     let hash = fixture_hash("minimal-poison", b"same-contract");
@@ -788,6 +970,17 @@ fn an_admission_budget_refusal_preserves_a_larger_immutable_incumbent() {
     let mut reader = CompilationCache::open(&Default::default(), dir.clone());
     assert_eq!(reader.get(&key).as_deref(), Some([42; 1024].as_slice()));
     assert!(!reader.poison_path(&key).unwrap().exists());
+    let mut resident = CompilationCache::open_with_limits(dir.clone(), 4096, 8, 256);
+    assert!(matches!(
+        resident.put(&key, &[43; 512]),
+        Err(CompilationCacheWriteError::Unavailable(_))
+    ));
+    assert_eq!(resident.stats().resident_entries, 0);
+    assert!(resident.get(&key).is_none());
+    assert_eq!(reader.get(&key).as_deref(), Some([42; 1024].as_slice()));
+    resident.put(&key, &[42; 1024]).unwrap();
+    assert_eq!(resident.get(&key).as_deref(), Some([42; 1024].as_slice()));
+    assert!(!resident.poison_path(&key).unwrap().exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -865,7 +1058,11 @@ fn memory_eviction_keeps_artifacts_on_disk() {
     let h3 = fixture_hash("fn_3", b"body 3");
     let mut probe =
         CompilationCache::open_with_memory_limit(&Default::default(), dir.clone(), usize::MAX);
-    probe.store_memory_data(&h1, Arc::from(b"1111".as_slice()));
+    probe.store_memory_data(
+        &h1,
+        CachedArtifact::from_published_payload(b"1111".to_vec()),
+        ResidentBacking::Published,
+    );
     let entry_bytes = probe.stats().resident_bytes;
     assert!(entry_bytes > 4, "metadata participates in admission");
     let budget = 2 * entry_bytes;
@@ -912,11 +1109,19 @@ fn resident_lru_scales_with_many_entries_and_bounded_residency() {
     const TOTAL_ENTRIES: usize = 20_000;
 
     let dir = tmp_cache_dir();
-    let artifact = Arc::<[u8]>::from(vec![0x6b; ENTRY_BYTES]);
     let mut probe =
         CompilationCache::open_with_memory_limit(&Default::default(), dir.clone(), usize::MAX);
-    probe.store_memory_data(&format!("{:064x}", 0), Arc::clone(&artifact));
-    let entry_bytes = probe.stats().resident_bytes;
+    let packed = vec![0x6b; ENTRY_BYTES];
+    let mut reserved = Vec::with_capacity(2 * ENTRY_BYTES);
+    reserved.extend_from_slice(&packed);
+    let spare_bytes = reserved.capacity() - packed.capacity();
+    probe.store_memory_data(
+        &format!("{:064x}", 0),
+        CachedArtifact::from_published_payload(packed),
+        ResidentBacking::Published,
+    );
+    let entry_bytes = probe.stats().resident_bytes + spare_bytes;
+    let artifact = CachedArtifact::from_published_payload(reserved);
     let mut cache = CompilationCache::open_with_memory_limit(
         &Default::default(),
         dir,
@@ -924,7 +1129,11 @@ fn resident_lru_scales_with_many_entries_and_bounded_residency() {
     );
     let start = std::time::Instant::now();
     for index in 0..TOTAL_ENTRIES {
-        cache.store_memory_data(&format!("{index:064x}"), Arc::clone(&artifact));
+        cache.store_memory_data(
+            &format!("{index:064x}"),
+            artifact.clone(),
+            ResidentBacking::Published,
+        );
     }
     let elapsed = start.elapsed();
 
@@ -975,7 +1184,11 @@ fn tiny_artifacts_charge_long_quarantine_paths_before_retention() {
     assert!(root.as_os_str().as_encoded_bytes().len() > 1024);
     let mut cache = CompilationCache::open_with_memory_limit(&Default::default(), root, 1024);
     let hash = fixture_hash("path", b"body");
-    cache.store_memory_data(&hash, Arc::from([1].as_slice()));
+    cache.store_memory_data(
+        &hash,
+        CachedArtifact::from_published_payload(vec![1]),
+        ResidentBacking::Published,
+    );
     assert_eq!(cache.stats().resident_entries, 0);
     assert_eq!(cache.stats().resident_bytes, 0);
 }
@@ -994,6 +1207,27 @@ fn artifacts_survive_reopening() {
     assert_eq!(reopened.get(&h1).as_deref(), Some(b"artifact a".as_slice()));
     assert_eq!(reopened.get(&h2).as_deref(), Some(b"artifact b".as_slice()));
     assert_eq!(reopened.stats().telemetry.disk_hits, 2);
+}
+
+#[test]
+fn disk_hit_does_not_allocate_a_second_artifact_buffer() {
+    let dir = tmp_cache_dir();
+    let hash = fixture_hash("disk", b"large-artifact");
+    let artifact = vec![0x5a; 2 * 1024 * 1024];
+    CompilationCache::open(&Default::default(), dir.clone())
+        .put(&hash, &artifact)
+        .unwrap();
+    let mut reopened = CompilationCache::open(&Default::default(), dir);
+
+    let (hit, allocations) = count_thread_allocations(|| reopened.get(&hash));
+    assert_eq!(hit.as_deref(), Some(artifact.as_slice()));
+    assert_eq!(reopened.stats().telemetry.disk_hits, 1);
+    assert!(
+        allocations.bytes < 2 * artifact.len(),
+        "disk admission allocated {} bytes for a {}-byte payload",
+        allocations.bytes,
+        artifact.len()
+    );
 }
 
 #[test]
