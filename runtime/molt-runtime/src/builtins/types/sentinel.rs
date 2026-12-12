@@ -1,6 +1,7 @@
 //! The Python 3.15 sentinel type. Its three owned fields participate in the
 //! ordinary managed object's traversal and retirement.
 
+use super::NativeDescriptorSelector;
 use super::native_descriptors::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
 };
@@ -14,23 +15,7 @@ use crate::object::ObjectShapeId;
 use crate::object::class_storage::ClassSlotPolicy;
 use crate::object::layout::native_descriptor_operation;
 use crate::*;
-
-#[repr(C)]
-struct Sentinel {
-    name: u64,
-    module: u64,
-    representation: u64,
-}
-
-// The shared managed layout reserves the last word for the optional dict.
-const LAYOUT_BYTES: usize = size_of::<Sentinel>() + size_of::<u64>();
-
-#[repr(u32)]
-#[derive(Clone, Copy)]
-enum Member {
-    Name,
-    Module,
-}
+use molt_codegen_abi::{SentinelMember, SentinelPayload};
 
 pub(crate) fn is_sentinel(ptr: *mut u8) -> bool {
     (unsafe { object_type_id(ptr) }) == TYPE_ID_OBJECT
@@ -38,37 +23,31 @@ pub(crate) fn is_sentinel(ptr: *mut u8) -> bool {
 }
 
 pub(crate) unsafe fn visit_owned_edges(ptr: *mut u8, mut visit: impl FnMut(u64)) {
-    let sentinel = unsafe { &*ptr.cast::<Sentinel>() };
-    for bits in [sentinel.name, sentinel.module, sentinel.representation] {
+    let sentinel = unsafe { &*ptr.cast::<SentinelPayload>() };
+    for bits in sentinel.owned_values() {
         visit(bits);
     }
 }
 
 pub(crate) unsafe fn detach_owned_edges(ptr: *mut u8, mut detach: impl FnMut(u64)) {
-    let sentinel = unsafe { &mut *ptr.cast::<Sentinel>() };
-    for slot in [
-        &mut sentinel.name,
-        &mut sentinel.module,
-        &mut sentinel.representation,
-    ] {
+    let sentinel = unsafe { &mut *ptr.cast::<SentinelPayload>() };
+    for slot in sentinel.owned_slots() {
         detach(std::mem::take(slot));
     }
 }
 
-fn install_member(
-    py: &PyToken<'_>,
-    owner: u64,
-    dict: *mut u8,
-    name: NameId,
-    member: Member,
-) -> bool {
+fn install_member(py: &PyToken<'_>, owner: u64, dict: *mut u8, member: SentinelMember) -> bool {
+    let name = match member {
+        SentinelMember::Name => NameId::DunderName,
+        SentinelMember::Module => NameId::DunderModule,
+    };
     let key = name.bits(py);
     if key == 0 {
         return false;
     }
     let mut callbacks = [MoltObject::none().bits(); 3];
     callbacks[0] = crate::builtins::methods::alloc_builtin_function(py, fn_ref!(sentinel_get), 2);
-    if matches!(member, Member::Module) && !exception_pending(py) {
+    if matches!(member, SentinelMember::Module) && !exception_pending(py) {
         callbacks[1] =
             crate::builtins::methods::alloc_builtin_function(py, fn_ref!(sentinel_set), 3);
         if !exception_pending(py) {
@@ -82,7 +61,7 @@ fn install_member(
             py,
             NativeDescriptorSpec {
                 flavor: NativeDescriptorFlavor::Member,
-                operation: member as u32,
+                operation: NativeDescriptorSelector::Sentinel(member),
                 owner,
                 name: key,
                 doc: MoltObject::none().bits(),
@@ -146,7 +125,7 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
         RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
-            layout_size: LAYOUT_BYTES as i64,
+            layout_size: SentinelPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(ObjectShapeId::TypesSentinel),
             native_slots: Some(ClassSlotPolicy::default()),
         },
@@ -170,8 +149,8 @@ pub(crate) fn sentinel_class(py: &PyToken<'_>) -> u64 {
             installed
                 && documented
                 && configure_runtime_class_methods(py, owner, dict, &methods)
-                && install_member(py, owner, dict, NameId::DunderName, Member::Name)
-                && install_member(py, owner, dict, NameId::DunderModule, Member::Module)
+                && install_member(py, owner, dict, SentinelMember::Name)
+                && install_member(py, owner, dict, SentinelMember::Module)
         },
     )
 }
@@ -277,7 +256,11 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
         let Ok(module) = caller_module(py) else {
             return none;
         };
-        let result = crate::object::builders::alloc_class_instance(py, LAYOUT_BYTES, owner);
+        let result = crate::object::builders::alloc_class_instance(
+            py,
+            SentinelPayload::INSTANCE_BYTES,
+            owner,
+        );
         let Some(ptr) = obj_from_bits(result).as_ptr() else {
             dec_ref_bits(py, module);
             return none;
@@ -285,7 +268,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
         inc_ref_bits(py, *name);
         inc_ref_bits(py, representation);
         unsafe {
-            ptr.cast::<Sentinel>().write(Sentinel {
+            ptr.cast::<SentinelPayload>().write(SentinelPayload {
                 name: *name,
                 module,
                 representation,
@@ -296,7 +279,7 @@ pub(crate) extern "C" fn sentinel_new(context: u64, args: u64, kwargs: u64) -> u
     })
 }
 
-fn instance(py: &PyToken<'_>, bits: u64) -> Option<*mut Sentinel> {
+fn instance(py: &PyToken<'_>, bits: u64) -> Option<*mut SentinelPayload> {
     if let Some(ptr) = obj_from_bits(bits).as_ptr().filter(|&ptr| is_sentinel(ptr)) {
         return Some(ptr.cast());
     }
@@ -363,8 +346,12 @@ pub(crate) extern "C" fn sentinel_get(context: u64, descriptor: u64, value: u64)
             .as_ptr()
             .and_then(|ptr| unsafe { native_descriptor_operation(ptr) });
         let bits = match operation {
-            Some(op) if op == Member::Name as u32 => unsafe { (*ptr).name },
-            Some(op) if op == Member::Module as u32 => unsafe { (*ptr).module },
+            Some(NativeDescriptorSelector::Sentinel(SentinelMember::Name)) => unsafe {
+                (*ptr).name
+            },
+            Some(NativeDescriptorSelector::Sentinel(SentinelMember::Module)) => unsafe {
+                (*ptr).module
+            },
             _ => return raise_exception(py, BuiltinExc::SystemError, "invalid sentinel member"),
         };
         if bits == 0 {
@@ -402,7 +389,11 @@ pub(crate) extern "C" fn sentinel_delete(context: u64, _descriptor: u64, value: 
         if let Some(ptr) = instance(py, value) {
             let previous = unsafe { std::mem::take(&mut (*ptr).module) };
             if previous == 0 {
-                return raise_exception(py, BuiltinExc::AttributeError, "__module__");
+                return raise_exception(
+                    py,
+                    BuiltinExc::AttributeError,
+                    crate::NameId::DunderModule.as_str(),
+                );
             }
             dec_ref_bits(py, previous);
         }

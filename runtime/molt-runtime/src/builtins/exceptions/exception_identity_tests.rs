@@ -75,7 +75,7 @@ mod http_exception_boundary_tests {
                     let native = native_exception(&raw mut *class);
                     let raised = ExceptionValue::adopt(py, foreign_bits(native));
                     record_exception(py, obj_from_bits(raised.bits()).as_ptr().unwrap());
-                    let refs = (*native).ob_refcnt;
+                    let refs = (*native).refcount.get();
                     let wrapper_refs =
                         (*header_from_obj_ptr(obj_from_bits(raised.bits()).as_ptr().unwrap()))
                             .ref_count_snapshot();
@@ -92,7 +92,7 @@ mod http_exception_boundary_tests {
                         assert_eq!(exception_last_bits_noinc(py), Some(raised.bits()));
                         assert_active(py, outer.bits());
                         assert!(exception_pending(py));
-                        assert_eq!((*native).ob_refcnt, refs);
+                        assert_eq!((*native).refcount.get(), refs);
                     }
                     assert_eq!(
                         http::with_saved_exception(core_py, || {
@@ -691,10 +691,10 @@ fn native_pending_class_borrows_custom_type_without_creating_a_wrapper() {
             let native = native_exception(&raw mut *class);
             let bits = foreign_bits(native);
             record_exception(py, obj_from_bits(bits).as_ptr().unwrap());
-            let refs = class.ob_base.ob_base.ob_refcnt;
+            let refs = class.ob_base.ob_base.refcount.get();
             for _ in 0..5 {
                 assert_eq!(errors::PyErr_Occurred(), (&raw mut *class).cast());
-                assert_eq!(class.ob_base.ob_base.ob_refcnt, refs);
+                assert_eq!(class.ob_base.ob_base.refcount.get(), refs);
                 assert_eq!(exception_last_bits_noinc(py), Some(bits));
             }
             let actual = exception_class(py, bits).unwrap();
@@ -706,7 +706,7 @@ fn native_pending_class_borrows_custom_type_without_creating_a_wrapper() {
             clear_exception(py);
             dec_ref_bits(py, bits);
             refcount::Py_DECREF(native);
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
         }
     });
 }
@@ -983,7 +983,7 @@ unsafe extern "C" fn spoof_identity(_: *mut PyObject, _: *mut PyObject) -> *mut 
 unsafe fn native_subclass(base: *mut PyTypeObject, name: &'static CStr) -> Box<PyTypeObject> {
     let mut class: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
     unsafe {
-        class.ob_base.ob_base.ob_refcnt = 1;
+        class.ob_base.ob_base.refcount.set(1);
         class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
         class.tp_name = name.as_ptr();
         class.tp_base = base;
@@ -1118,7 +1118,7 @@ fn real_native_exception_subclasses_and_metaclasses_match_without_identity_hooks
             dec_ref_bits(py, class_bits);
             dec_ref_bits(py, native_bits);
             refcount::Py_DECREF(native);
-            assert_eq!(base.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(base.ob_base.ob_base.refcount.get(), 1);
         }
     });
 }
@@ -1182,7 +1182,7 @@ fn foreign_handler_tuples_validate_the_complete_flat_handler() {
             for pointer in [invalid, nested, tuple, native] {
                 refcount::Py_DECREF(pointer);
             }
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
         }
     });
 }
@@ -1196,10 +1196,7 @@ fn spoofed_native_identity_cannot_enter_exception_matching_or_descriptors() {
             IDENTITY_LOOKUPS.store(0, Ordering::SeqCst);
             let mut plain = native_subclass(&raw mut PyBaseObject_Type, c"PretendException");
             plain.tp_getattro = Some(spoof_identity);
-            let mut value = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *plain,
-            };
+            let mut value = PyObject::new(1, &raw mut *plain);
             let value_ptr = &raw mut value;
             let bits = foreign_bits(value_ptr);
             assert!(!exception_is_instance(py, bits));
@@ -1237,7 +1234,7 @@ fn spoofed_native_identity_cannot_enter_exception_matching_or_descriptors() {
             assert_eq!(IDENTITY_LOOKUPS.load(Ordering::SeqCst), 0);
             dec_ref_bits(py, method);
             dec_ref_bits(py, bits);
-            assert_eq!(value.ob_refcnt, 1);
+            assert_eq!(value.refcount.get(), 1);
         }
     });
 }
@@ -1306,10 +1303,7 @@ fn native_classmethod_binding_and_public_type_follow_live_native_identity() {
             let mut second = native_subclass(&raw mut PyBaseObject_Type, c"NativeTypeSecond");
             first.tp_getattro = Some(spoof_identity);
             second.tp_getattro = Some(spoof_identity);
-            let mut value = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *first,
-            };
+            let mut value = PyObject::new(1, &raw mut *first);
             let bits = foreign_bits(&raw mut value);
             let class = crate::molt_type_of_attached_body(py, bits);
             let generic_class = callable_type(py, bits);
@@ -1349,7 +1343,8 @@ fn native_classmethod_binding_and_public_type_follow_live_native_identity() {
             );
             dec_ref_bits(py, class);
             assert_eq!(
-                first.ob_base.ob_base.ob_refcnt, 2,
+                first.ob_base.ob_base.refcount.get(),
+                2,
                 "the bound receiver owns its native type wrapper"
             );
 
@@ -1400,9 +1395,9 @@ fn native_classmethod_binding_and_public_type_follow_live_native_identity() {
             ] {
                 dec_ref_bits(py, owned);
             }
-            assert_eq!(value.ob_refcnt, 1);
-            assert_eq!(first.ob_base.ob_base.ob_refcnt, 1);
-            assert_eq!(second.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(value.refcount.get(), 1);
+            assert_eq!(first.ob_base.ob_base.refcount.get(), 1);
+            assert_eq!(second.ob_base.ob_base.refcount.get(), 1);
         }
     });
 }
@@ -1501,8 +1496,8 @@ fn native_matching_preserves_both_exact_pending_error_channels() {
             // Matching preserves two independently restored owners. Publishing
             // a new semantic raise would supersede the C indicator instead.
             crate::test_support::restore_runtime_raised(py, runtime_error);
-            let native_refs = (*native).ob_refcnt;
-            let class_refs = class.ob_base.ob_base.ob_refcnt;
+            let native_refs = (*native).refcount.get();
+            let class_refs = class.ob_base.ob_base.refcount.get();
 
             assert!(exception_is_class(py, class_bits));
             assert!(exception_class_is_subtype(
@@ -1525,8 +1520,8 @@ fn native_matching_preserves_both_exact_pending_error_channels() {
             assert_eq!(error.exc_type, (&raw mut PyExc_KeyError).cast());
             assert_eq!(error.value, c_error);
             assert!(error.traceback.is_null());
-            assert_eq!((*native).ob_refcnt, native_refs);
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, class_refs);
+            assert_eq!((*native).refcount.get(), native_refs);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), class_refs);
             drop(error);
             crate::clear_exception(py);
             for value in [runtime_error, tuple_bits, class_bits, bits] {
@@ -1550,7 +1545,7 @@ unsafe fn init_storage_native_type(base: *mut PyTypeObject) -> refcount::OwnedPy
             pfunc: typeobj::PyType_GenericNew as *const () as *mut std::ffi::c_void,
         },
         PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         },
     ];
@@ -1980,7 +1975,7 @@ fn missing_iteration_diagnostic_preserves_pending_error_identity_and_owners() {
                 } else if runtime_pending {
                     crate::test_support::restore_runtime_raised(py, managed.bits());
                 }
-                let refs = (*native).ob_refcnt;
+                let refs = (*native).refcount.get();
                 let managed_refs =
                     (*header_from_obj_ptr(obj_from_bits(managed.bits()).as_ptr().unwrap()))
                         .ref_count_snapshot();
@@ -1989,7 +1984,7 @@ fn missing_iteration_diagnostic_preserves_pending_error_identity_and_owners() {
                 if runtime_pending {
                     assert_eq!(exception_last_bits_noinc(py), Some(managed.bits()));
                 }
-                assert_eq!((*native).ob_refcnt, refs);
+                assert_eq!((*native).refcount.get(), refs);
                 assert_eq!(
                     (*header_from_obj_ptr(obj_from_bits(managed.bits()).as_ptr().unwrap()))
                         .ref_count_snapshot(),

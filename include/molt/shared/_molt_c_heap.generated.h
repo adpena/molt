@@ -12,6 +12,11 @@ typedef struct _MoltCHeapObject {
 } _MoltCHeapObject;
 
 #define _MOLT_C_HEAP_MAGIC UINT64_C(0x4d4f4c54434f424a)
+#define _MOLT_C_HEAP_REFCNT_DEAD UINT32_C(0)
+#define _MOLT_C_HEAP_REFCNT_UNIQUE UINT32_C(1)
 #define _MOLT_C_HEAP_REFCNT_IMMORTAL UINT32_C(0xffffffff)
+static inline int _molt_c_heap_refcnt_is_immortal(const _MoltCHeapObject *header) {
+    return header->refcnt == _MOLT_C_HEAP_REFCNT_IMMORTAL;
+}
 
 #endif /* MOLT_C_HEAP_HEADER_H */

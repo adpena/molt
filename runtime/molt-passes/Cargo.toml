@@ -7,7 +7,10 @@ rust-version.workspace = true
 license = "Apache-2.0"
 
 [package.metadata.molt]
-build-inputs = ["../../src/molt/backend_cache_layout.json"]
+build-inputs = [
+    "../../src/molt/backend_cache_layout.json",
+    "../molt-runtime-core/src/numeric_error_policy_generated.rs",
+]
 
 # Pass/fact/orchestration layer. This crate depends only on the immutable IR
 # vocabulary in molt-ir plus std/data dependencies needed by analyses and cache
@@ -24,6 +27,10 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { workspace = true }
 rmp-serde = "1"
 sha2 = "0.11"
+
+[dev-dependencies]
+# Exception identity for the test-only numeric runtime interpreter.
+molt-codegen-abi = { path = "../molt-codegen-abi" }
 
 [features]
 default = []

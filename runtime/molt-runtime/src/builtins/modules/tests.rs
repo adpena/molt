@@ -1,4 +1,5 @@
 use super::*;
+use crate::RuntimeName;
 use crate::{BuiltinExc, missing_bits};
 use std::sync::atomic::Ordering;
 
@@ -50,7 +51,10 @@ fn copyreg_reads_foreign_integer_storage_without_losing_range_policy() {
                         .is_none()
                 );
                 let integer = native.as_ptr().cast::<PyLongObject>();
-                (*integer).long_value.lv_tag = if value == 0 { 1 } else { 1 << 3 };
+                let sign = molt_codegen_abi::CLongSign::from_number(i64::from(value != 0)).unwrap();
+                (*integer).long_value.lv_tag =
+                    molt_cpython_abi::abi_types::CLongTag::new(sign, usize::from(value != 0))
+                        .unwrap();
                 (*integer).long_value.ob_digit[0] = value;
                 let bits = GLOBAL_BRIDGE.molt_value_for_pyobj(native.as_ptr()).unwrap();
                 let _owner = crate::PtrDropGuard::preserving(py, ptr_from_bits(bits));
@@ -58,7 +62,7 @@ fn copyreg_reads_foreign_integer_storage_without_losing_range_policy() {
                     crate::object::object_type_id(ptr_from_bits(bits)),
                     crate::TYPE_ID_FOREIGN
                 );
-                let refs = (*native.as_ptr()).ob_refcnt;
+                let refs = (*native.as_ptr()).refcount.get();
                 let converted = copyreg_add_extension_code_int(py, bits);
                 if value == 0 {
                     let error = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
@@ -89,7 +93,7 @@ fn copyreg_reads_foreign_integer_storage_without_losing_range_policy() {
                     );
                 }
                 assert!(!exception_pending(py));
-                assert_eq!((*native.as_ptr()).ob_refcnt, refs);
+                assert_eq!((*native.as_ptr()).refcount.get(), refs);
             }
         }
     });
@@ -1265,10 +1269,12 @@ fn prepare_from_import_child_preserves_existing_package_attribute() {
                 .as_ptr()
                 .expect("module dict pointer");
             assert_eq!(object_type_id(module_dict_ptr), TYPE_ID_DICT);
-            dict_set_str_key_bits(_py, module_dict_ptr, "Tensor", existing_bits)
-                .expect("set exported Tensor");
+            let attr_name = b"Tensor";
+            let key = dynamic_attr_name_bits(_py, attr_name).expect("admit exported Tensor");
+            assert!(dict_set_in_place(_py, module_dict_ptr, key, existing_bits));
+            dec_ref_bits(_py, key);
 
-            let attr_ptr = alloc_string(_py, b"Tensor");
+            let attr_ptr = alloc_string(_py, attr_name);
             assert!(!attr_ptr.is_null());
             let attr_bits = MoltObject::from_ptr(attr_ptr).bits();
             let child_ptr = alloc_string(_py, b"pkg.Tensor");

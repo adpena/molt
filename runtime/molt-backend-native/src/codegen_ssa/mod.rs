@@ -37,8 +37,8 @@ pub(crate) mod value_table;
 pub(crate) mod walk;
 
 pub(crate) use builder::{
-    CheckedBinary, CodegenBuilder, FloatBinary, FloatComparison, HelperBody, IntBinary,
-    IntComparison, MachineKind, RecursionCharge, SiteBody,
+    CheckedBinary, CodegenBuilder, FloatBinary, HelperBody, IntBinary, MachineKind,
+    RecursionCharge, RichCompareOp, SiteBody,
 };
 pub(crate) use object::{
     RELEASE_FIELDS_HELPER, RELEASE_TERMINAL_HELPER, ReleaseFieldsBody, ReleaseTerminalBody,

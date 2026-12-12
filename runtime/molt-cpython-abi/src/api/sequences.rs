@@ -8,7 +8,7 @@ use crate::abi_types::{PyList_Type, PyTuple_Type};
 use crate::bridge::{GLOBAL_BRIDGE, RuntimeValue};
 use crate::hooks::hooks_or_stubs;
 use molt_lang_obj_model::MoltObject;
-use molt_lang_obj_model::sequence_compare::{
+use molt_scalar::comparison::{
     RichCompareOp, SequenceCompareContext, SequenceKind, compare_sequences,
 };
 use std::os::raw::c_int;
@@ -34,7 +34,7 @@ fn resolve_managed_list(op: *mut PyObject) -> Option<u64> {
         return None;
     }
     let h = hooks_or_stubs();
-    if unsafe { h.classify_heap(bits.bits()) } == crate::abi_types::MoltTypeTag::List as u8 {
+    if unsafe { h.classify_heap(bits.bits()) } == crate::abi_types::MoltTypeTag::List {
         Some(bits.bits())
     } else {
         None
@@ -760,7 +760,7 @@ pub unsafe extern "C" fn PyTuple_GetItem(op: *mut PyObject, i: Py_ssize_t) -> *m
         }
     };
     let h = hooks_or_stubs();
-    if unsafe { h.classify_heap(bits) } != crate::abi_types::MoltTypeTag::Tuple as u8 {
+    if unsafe { h.classify_heap(bits) } != crate::abi_types::MoltTypeTag::Tuple {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
     }
@@ -848,7 +848,8 @@ pub unsafe extern "C" fn _PyTuple_Resize(pv: *mut *mut PyObject, newsize: Py_ssi
         return -1;
     }
     let op = unsafe { *pv };
-    if newsize < 0 || unsafe { PyTuple_CheckExact(op) } == 0 || unsafe { (*op).ob_refcnt } != 1 {
+    if newsize < 0 || unsafe { PyTuple_CheckExact(op) } == 0 || unsafe { (*op).refcount.get() } != 1
+    {
         unsafe {
             *pv = ptr::null_mut();
             crate::api::refcount::Py_XDECREF(op);
@@ -938,7 +939,7 @@ unsafe fn tuple_set_item(
     // either physical or runtime-backed storage can change; otherwise a
     // shared tuple could be mutated behind readers that correctly treat it as
     // immutable (and behind future free-threaded readers).
-    if check_unique && unsafe { (*op).ob_refcnt } != 1 {
+    if check_unique && unsafe { (*op).refcount.get() } != 1 {
         unsafe {
             crate::api::refcount::Py_XDECREF(v);
             crate::api::errors::PyErr_BadInternalCall();
@@ -968,6 +969,10 @@ unsafe fn tuple_set_item(
         unsafe {
             let old = *slot;
             *slot = v;
+            (*tuple).ob_hash.store(
+                crate::abi_types::C_SEQUENCE_HASH_UNSET,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             crate::api::refcount::Py_XDECREF(old);
         }
         return 0;
@@ -1012,8 +1017,7 @@ unsafe fn tuple_set_item(
     let value_bits = value
         .as_ref()
         .map_or(MoltObject::none().bits(), RuntimeValue::bits);
-    let is_tuple =
-        unsafe { h.classify_heap(tuple_bits) } == crate::abi_types::MoltTypeTag::Tuple as u8;
+    let is_tuple = unsafe { h.classify_heap(tuple_bits) } == crate::abi_types::MoltTypeTag::Tuple;
     let visible = unsafe { h.tuple_len(tuple_bits) };
     let extent = if complete_storage {
         visible

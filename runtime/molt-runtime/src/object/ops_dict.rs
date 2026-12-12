@@ -6,6 +6,7 @@
 
 use crate::BuiltinExc;
 use crate::*;
+use molt_codegen_abi::{DictionaryViewKind, DictionaryViewPayload};
 use molt_obj_model::MoltObject;
 
 use super::ops::{
@@ -913,104 +914,60 @@ pub(crate) fn molt_dict_update_kwstar_attached_body(
     })
 }
 
+fn allocate_dict_view(py: &PyToken<'_>, dict_bits: u64, kind: DictionaryViewKind) -> u64 {
+    let invalid_dictionary = || {
+        let message = match kind {
+            DictionaryViewKind::Keys => "dict.keys expects dict",
+            DictionaryViewKind::Values => "dict.values expects dict",
+            DictionaryViewKind::Items => "dict.items expects dict",
+        };
+        raise_exception::<u64>(py, BuiltinExc::TypeError, message)
+    };
+    let dictionary = match dict_backing_bits(py, dict_bits) {
+        Ok(Some(backing)) => backing,
+        Ok(None) => return invalid_dictionary(),
+        Err(()) => return MoltObject::none().bits(),
+    };
+    let Some(dict) = obj_from_bits(dictionary).as_ptr() else {
+        return MoltObject::none().bits();
+    };
+    if unsafe { object_type_id(dict) } != TYPE_ID_DICT {
+        return invalid_dictionary();
+    }
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<DictionaryViewPayload>();
+    let view = super::alloc_object_zeroed_unpublished_with_aux(
+        py,
+        total,
+        kind as u32,
+        super::ObjectAuxPreselection::Default,
+    );
+    if view.is_null() {
+        return MoltObject::none().bits();
+    }
+    inc_ref_bits(py, dictionary);
+    unsafe {
+        view.cast::<DictionaryViewPayload>()
+            .write(DictionaryViewPayload { dictionary });
+        super::gc::gc_publish_initialized(py, view);
+    }
+    MoltObject::from_ptr(view).bits()
+}
+
 pub(crate) fn molt_dict_keys_attached_body(_py: &crate::PyToken<'_>, dict_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj = obj_from_bits(dict_bits);
-        if obj.as_ptr().is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.keys expects dict");
-        }
-        unsafe {
-            let Some(dict_bits) = (match dict_backing_bits(_py, dict_bits) {
-                Ok(storage) => storage,
-                Err(()) => return MoltObject::none().bits(),
-            }) else {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.keys expects dict");
-            };
-            let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() else {
-                return MoltObject::none().bits();
-            };
-            if object_type_id(dict_ptr) != TYPE_ID_DICT {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.keys expects dict");
-            }
-            let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<u64>();
-            let view_ptr = alloc_object(_py, total, TYPE_ID_DICT_KEYS_VIEW);
-            if view_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            inc_ref_bits(_py, dict_bits);
-            *(view_ptr as *mut u64) = dict_bits;
-            MoltObject::from_ptr(view_ptr).bits()
-        }
+    crate::with_attached_entry_nopanic!(_py, py, {
+        allocate_dict_view(py, dict_bits, DictionaryViewKind::Keys)
     })
 }
 
 pub(crate) fn molt_dict_values_attached_body(_py: &crate::PyToken<'_>, dict_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj = obj_from_bits(dict_bits);
-        if obj.as_ptr().is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.values expects dict");
-        }
-        unsafe {
-            let Some(dict_bits) = (match dict_backing_bits(_py, dict_bits) {
-                Ok(storage) => storage,
-                Err(()) => return MoltObject::none().bits(),
-            }) else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "dict.values expects dict",
-                );
-            };
-            let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() else {
-                return MoltObject::none().bits();
-            };
-            if object_type_id(dict_ptr) != TYPE_ID_DICT {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "dict.values expects dict",
-                );
-            }
-            let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<u64>();
-            let view_ptr = alloc_object(_py, total, TYPE_ID_DICT_VALUES_VIEW);
-            if view_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            inc_ref_bits(_py, dict_bits);
-            *(view_ptr as *mut u64) = dict_bits;
-            MoltObject::from_ptr(view_ptr).bits()
-        }
+    crate::with_attached_entry_nopanic!(_py, py, {
+        allocate_dict_view(py, dict_bits, DictionaryViewKind::Values)
     })
 }
 
 pub(crate) fn molt_dict_items_attached_body(_py: &crate::PyToken<'_>, dict_bits: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj = obj_from_bits(dict_bits);
-        if obj.as_ptr().is_none() {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.items expects dict");
-        }
-        unsafe {
-            let Some(dict_bits) = (match dict_backing_bits(_py, dict_bits) {
-                Ok(storage) => storage,
-                Err(()) => return MoltObject::none().bits(),
-            }) else {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.items expects dict");
-            };
-            let Some(dict_ptr) = obj_from_bits(dict_bits).as_ptr() else {
-                return MoltObject::none().bits();
-            };
-            if object_type_id(dict_ptr) != TYPE_ID_DICT {
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, "dict.items expects dict");
-            }
-            let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<u64>();
-            let view_ptr = alloc_object(_py, total, TYPE_ID_DICT_ITEMS_VIEW);
-            if view_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            inc_ref_bits(_py, dict_bits);
-            *(view_ptr as *mut u64) = dict_bits;
-            MoltObject::from_ptr(view_ptr).bits()
-        }
+    crate::with_attached_entry_nopanic!(_py, py, {
+        allocate_dict_view(py, dict_bits, DictionaryViewKind::Items)
     })
 }
 

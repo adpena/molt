@@ -1,9 +1,9 @@
-//! One lexicographic sequence contract for runtime storage and native C layouts.
+//! Rich comparison of scalars and lexicographic comparison over pinned pairs.
 //!
 //! Consumers admit the declaring family and own storage access, references,
 //! callbacks, and error transport. This module alone owns the comparison loop.
 
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 
 /// CPython's six rich-comparison operation ordinals.
 #[repr(i32)]
@@ -45,17 +45,17 @@ impl RichCompareOp {
         }
     }
 
-    pub const fn method_name(self) -> &'static str {
-        match self {
-            Self::Lt => "__lt__",
-            Self::Le => "__le__",
-            Self::Eq => "__eq__",
-            Self::Ne => "__ne__",
-            Self::Gt => "__gt__",
-            Self::Ge => "__ge__",
+    /// On a numeric unordered result (NaN), only inequality succeeds.
+    /// A declined Python slot is distinct and must continue dispatch.
+    #[inline]
+    pub fn test_partial(self, order: Option<Ordering>) -> bool {
+        match order {
+            Some(order) => self.test(order),
+            None => self == Self::Ne,
         }
     }
 
+    #[inline]
     pub fn test(self, order: Ordering) -> bool {
         match self {
             Self::Lt => order == Ordering::Less,

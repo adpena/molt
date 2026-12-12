@@ -6,7 +6,9 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::NativeCallableKind;
+use molt_codegen_abi::{CompiledExtensionLoaderPayload, NamespaceRegistryRow};
 
 fn loader_class_module(py: &PyToken<'_>, dict_ptr: *mut u8, module: crate::NameId) -> bool {
     let Some(bits) = module.owned_bits(py) else {
@@ -75,14 +77,8 @@ pub(crate) fn compiled_loader_base_class(py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class_configured(
         py,
         &state.compiled_loader_base_class,
-        "_MoltLoader",
-        crate::builtins::types::RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(false, true),
-            native_module: None,
-            layout_size: 8,
-            instance_shape: None,
-            native_slots: None,
-        },
+        crate::NameId::MoltLoader.as_str(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
         |class_bits, dict_ptr| configure_compiled_loader_methods(py, class_bits, dict_ptr),
     )
 }
@@ -118,9 +114,15 @@ fn configure_compiled_loader_methods(py: &PyToken<'_>, class_bits: u64, dict_ptr
 fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
     let state = types_state(py);
     let (slot, name) = if frozen {
-        (&state.compiled_loader_frozen_class, "FrozenImporter")
+        (
+            &state.compiled_loader_frozen_class,
+            crate::NameId::FrozenImporter,
+        )
     } else {
-        (&state.compiled_loader_builtin_class, "BuiltinImporter")
+        (
+            &state.compiled_loader_builtin_class,
+            crate::NameId::BuiltinImporter,
+        )
     };
     let base = compiled_loader_base_class(py);
     if base == 0 {
@@ -129,14 +131,8 @@ fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
     init_cached_runtime_class_configured(
         py,
         slot,
-        name,
-        crate::builtins::types::RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(false, true),
-            native_module: None,
-            layout_size: 8,
-            instance_shape: None,
-            native_slots: None,
-        },
+        name.as_str(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
         |class_bits, dict_ptr| {
             let set_base = molt_class_set_base_attached_body(py, class_bits, base);
             dec_ref_bits(py, set_base);
@@ -205,16 +201,6 @@ pub(crate) fn molt_importlib_frozen_importer_find_spec_attached_body(
     MoltObject::none().bits()
 }
 
-fn finder_layout() -> crate::builtins::types::RuntimeClassLayout {
-    crate::builtins::types::RuntimeClassLayout {
-        semantics: ClassSemanticPolicy::heap(false, true),
-        native_module: None,
-        layout_size: 8,
-        instance_shape: None,
-        native_slots: None,
-    }
-}
-
 /// CPython's `_frozen_importlib_external.PathFinder`, seeded into
 /// `sys.meta_path` at bootstrap. The bodies live with the import helpers in
 /// `platform_importlib_ffi/path_finder.rs`.
@@ -224,7 +210,7 @@ pub(crate) fn path_finder_class(py: &PyToken<'_>) -> u64 {
         py,
         &state.path_finder_class,
         crate::NameId::PathFinder.as_str(),
-        finder_layout(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
         |class_bits, dict_ptr| {
             let none = MoltObject::none().bits();
             loader_class_module(py, dict_ptr, crate::NameId::FrozenImportlibExternal)
@@ -279,7 +265,7 @@ pub(crate) fn file_finder_class(py: &PyToken<'_>) -> u64 {
         py,
         &state.file_finder_class,
         crate::NameId::FileFinder.as_str(),
-        finder_layout(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
         |class_bits, dict_ptr| {
             let none = MoltObject::none().bits();
             let methods = [
@@ -376,16 +362,15 @@ fn compiled_loader_singleton(py: &PyToken<'_>) -> u64 {
 
 /// The linked provider id lives in a private word of an exact non-subclassable
 /// loader. Public ModuleSpec.name mutations do not retarget executable linkage.
-fn compiled_extension_loader(py: &PyToken<'_>, module_id: u32) -> u64 {
+fn compiled_extension_loader(py: &PyToken<'_>, requested: NamespaceRegistryRow) -> u64 {
     let class = init_cached_runtime_class_configured(
         py,
         &types_state(py).compiled_extension_loader_class,
-        "_MoltExtensionLoader",
+        crate::NameId::MoltExtensionLoader.as_str(),
         RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false),
             native_module: None,
-            // A provider word followed by the ordinary object dictionary tail.
-            layout_size: 16,
+            layout_size: CompiledExtensionLoaderPayload::INSTANCE_BYTES as i64,
             instance_shape: None,
             native_slots: None,
         },
@@ -397,7 +382,10 @@ fn compiled_extension_loader(py: &PyToken<'_>, module_id: u32) -> u64 {
     };
     let loader = unsafe { alloc_instance_for_class(py, class_ptr) };
     if let Some(ptr) = obj_from_bits(loader).as_ptr() {
-        unsafe { ptr.cast::<u64>().write(u64::from(module_id) + 1) };
+        unsafe {
+            ptr.cast::<CompiledExtensionLoaderPayload>()
+                .write(CompiledExtensionLoaderPayload { requested })
+        };
     }
     loader
 }
@@ -413,8 +401,8 @@ pub(crate) fn extension_for_compiled_loader(
     if class == 0 || unsafe { crate::object::object_class_bits(ptr) } != class {
         return None;
     }
-    let module_id = unsafe { ptr.cast::<u64>().read() }.checked_sub(1)?;
-    crate::builtins::module_table::compiled_extension_for_id(u32::try_from(module_id).ok()?)
+    let requested = unsafe { (*ptr.cast::<CompiledExtensionLoaderPayload>()).requested };
+    crate::builtins::module_table::compiled_extension_for_row(requested)
 }
 
 pub(crate) fn is_canonical_extension_alias_create(
@@ -482,7 +470,7 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
             if let Some(extension) = crate::builtins::module_table::compiled_extension(&name) {
                 crate::builtins::exceptions::ExceptionValue::adopt(
                     py,
-                    compiled_extension_loader(py, extension.requested_id()),
+                    compiled_extension_loader(py, extension.requested_row()),
                 )
             } else {
                 crate::builtins::exceptions::ExceptionValue::pin(py, compiled_loader_singleton(py))

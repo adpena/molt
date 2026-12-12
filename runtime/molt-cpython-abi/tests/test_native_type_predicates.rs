@@ -6,8 +6,8 @@ use molt_cpython_abi::api::{errors, sequences, typeobj};
 
 #[repr(C)]
 struct NativeMro {
-    header: PyVarObject,
-    items: [*mut PyObject; 2],
+    first: PyTupleObject,
+    second: *mut PyObject,
 }
 
 #[test]
@@ -17,14 +17,15 @@ fn exact_native_tuple_predicate_terminates_with_a_materialized_tuple_mro() {
         let tuple_type = &raw mut PyTuple_Type;
         let object_type = &raw mut PyBaseObject_Type;
         let mut mro = NativeMro {
-            header: PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: tuple_type,
+            first: PyTupleObject {
+                ob_base: PyVarObject {
+                    ob_base: PyObject::new(1, tuple_type),
+                    ob_size: 2,
                 },
-                ob_size: 2,
+                ob_hash: std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET),
+                ob_item: [tuple_type.cast()],
             },
-            items: [tuple_type.cast(), object_type.cast()],
+            second: object_type.cast(),
         };
         let _restore =
             std::mem::DropGuard::new((tuple_type, (*tuple_type).tp_mro), |(state0, state1)| {
@@ -33,12 +34,10 @@ fn exact_native_tuple_predicate_terminates_with_a_materialized_tuple_mro() {
         (*tuple_type).tp_mro = (&raw mut mro).cast();
         let mut value = PyTupleObject {
             ob_base: PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: tuple_type,
-                },
+                ob_base: PyObject::new(1, tuple_type),
                 ob_size: 0,
             },
+            ob_hash: std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET),
             ob_item: [std::ptr::null_mut()],
         };
         let value = (&raw mut value).cast();

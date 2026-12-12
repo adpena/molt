@@ -1,4 +1,6 @@
-//! Canonical full-TIR-function artifact serialization for the compiler cache.
+//! Full TIR functions. Editable JSON and cache MessagePack share the typed
+//! artifact, relocations, validation and deterministic ordering. The MLIR-like
+//! diagnostic dump in printer.rs is intentionally lossy.
 
 use crate::deterministic_hash::HashMap;
 
@@ -105,6 +107,7 @@ struct TirFunctionArtifact {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TirBlockArtifact {
     id: BlockId,
     args: Vec<TirValue>,
@@ -256,8 +259,11 @@ impl TirFunctionArtifact {
         keys_are_strictly_sorted(&self.blocks)
             && self.blocks.iter().all(|(key, block)| {
                 *key == block.id
+                    && key.0 < self.next_block
+                    && block.args.iter().all(|arg| arg.id.0 < self.next_value)
                     && block.ops.iter().all(|op| {
-                        op.simple_ir_results.last() != Some(&None)
+                        op.results.iter().all(|id| id.0 < self.next_value)
+                            && op.simple_ir_results.last() != Some(&None)
                             && (op.argument_custody.is_empty()
                                 || (op.argument_custody.len() == op.operands.len()
                                     && op
@@ -557,17 +563,50 @@ pub fn deserialize_tir_function(
         return None;
     }
     let artifact = rmp_serde::from_slice::<TirFunctionArtifact>(payload).ok()?;
+    bind_function(artifact, resolve).ok()
+}
+
+/// Lossless, editable text. The caller supplies the same symbol table as for
+/// cache publication. Integer float bits survive JSON, even for NaNs and -0.
+pub fn print_function_text(
+    function: &TirFunction,
+    table: &crate::FunctionTable,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(&TirFunctionArtifactRef::new(function, table))
+}
+
+/// Resolve document-local calls and admit SSA before handing a body to a pass.
+pub fn parse_function_text(
+    text: &str,
+    resolve: &dyn Fn(&str) -> Option<crate::FunctionId>,
+) -> Result<TirFunction, String> {
+    let artifact = serde_json::from_str(text).map_err(|error| format!("TIR text: {error}"))?;
+    bind_function(artifact, resolve)
+}
+
+fn bind_function(
+    artifact: TirFunctionArtifact,
+    resolve: &dyn Fn(&str) -> Option<crate::FunctionId>,
+) -> Result<TirFunction, String> {
     if !artifact.has_canonical_map_entries() {
-        return None;
+        return Err("invalid TIR ordering, identity, allocation counter or custody".into());
     }
     let callees = artifact
         .callee_symbols
         .iter()
-        .map(|symbol| resolve(symbol))
-        .collect::<Option<Vec<_>>>()?;
-    let function = artifact.into_function(&callees)?;
-    super::verify::verify_function(&function).ok()?;
-    Some(function)
+        .map(|symbol| resolve(symbol).ok_or_else(|| format!("unresolved callee {symbol:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let function = artifact
+        .into_function(&callees)
+        .ok_or("invalid TIR relocation or custody")?;
+    super::verify::verify_function(&function).map_err(|errors| {
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    Ok(function)
 }
 
 #[cfg(test)]
@@ -649,6 +688,17 @@ mod tests {
             serialize_tir_function(&call(2), &table(&["caller", "other", "helper"])).unwrap();
         let second = serialize_tir_function(&call(0), &table(&["helper", "caller"])).unwrap();
         assert_eq!(first, second);
+        let source = table(&["caller", "other", "helper"]);
+        let text = print_function_text(&call(2), &source).unwrap();
+        assert!(parse_function_text(&text, &|_| None).is_err());
+        let moved = parse_function_text(&text, &|symbol| {
+            (symbol == "helper").then_some(crate::FunctionId(0))
+        })
+        .unwrap();
+        assert_eq!(
+            print_function_text(&moved, &table(&["helper", "caller"])).unwrap(),
+            text
+        );
         let probe = call(2);
         assert_eq!(
             super::super::verify::verify_function(&probe).map_err(|e| format!("{e:?}")),
@@ -985,6 +1035,11 @@ mod tests {
         let first_bytes = serialize(&first).unwrap();
         let second_bytes = serialize(&second).unwrap();
         assert_eq!(first_bytes, second_bytes);
+        let table = crate::FunctionTable::default();
+        let text = print_function_text(&first, &table).unwrap();
+        assert_eq!(text, print_function_text(&second, &table).unwrap());
+        let parsed = parse_function_text(&text, &|_| None).unwrap();
+        assert_eq!(first_bytes, serialize(&parsed).unwrap());
         let restored = deserialize(&first_bytes).unwrap();
         assert_eq!(
             restored.block(BlockId(0)).ops[1].name(restored.names()),

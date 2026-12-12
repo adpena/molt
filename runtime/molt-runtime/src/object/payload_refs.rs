@@ -4,6 +4,7 @@
 //! reentry. These operations hold no Rust borrow across a reference release.
 
 use crate::{MoltObject, PyToken, dec_ref_bits, inc_ref_bits, obj_from_bits};
+use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 
 /// Consume one incoming owner, publish it, and return the displaced owner.
 /// Multi-field retirement can exchange every edge before releasing any of them.
@@ -68,7 +69,7 @@ pub(crate) unsafe fn take(owner: *mut u8, offset: usize) -> u64 {
 #[inline]
 pub(crate) unsafe fn clear_prefix<const N: usize>(py: &PyToken<'_>, owner: *mut u8) {
     let previous: [u64; N] =
-        std::array::from_fn(|index| unsafe { take(owner, index * std::mem::size_of::<u64>()) });
+        std::array::from_fn(|index| unsafe { take(owner, index * SEQUENCE_STORAGE_WORD_BYTES) });
     for value in previous {
         dec_ref_bits(py, value);
     }

@@ -10,7 +10,13 @@ use crate::object::ops::{DictAllocationFailure, dict_set_in_place_with_allocatio
 use crate::object::{ClassEdgeOwnership, MoltAuxWord, object_init_class_edge_unpublished};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
-use molt_codegen_abi::{CLASS_PAYLOAD_WORDS, ClassScalarSlot};
+use molt_codegen_abi::{BoundMethodPayload, FunctionPayloadSlot};
+use molt_codegen_abi::{CLASS_PAYLOAD_BYTES, CLASS_STRUCT_SEQUENCE_PAYLOAD_BYTES};
+use molt_codegen_abi::{
+    CODE_CALL_ABI_UNPUBLISHED, CODE_EXECUTION_KIND_UNPUBLISHED, CODE_FRAME_SLOT_UNPUBLISHED,
+    CODE_PAYLOAD_BYTES, CodePayloadSlot, FUNCTION_PAYLOAD_BYTES, SEQUENCE_STORAGE_WORD_BYTES,
+};
+use molt_cpython_abi::abi_types::CUnicodeInterning;
 
 pub(crate) fn molt_header_size_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, { std::mem::size_of::<MoltHeader>() as u64 })
@@ -90,13 +96,16 @@ pub(crate) fn molt_heap_free_attached_body(_py: &crate::PyToken<'_>, object: u64
     unsafe {
         let header = super::header_from_obj_ptr(data);
         let flags = (*header).load_metadata_flags();
-        let head = super::gc_head_bytes_for_flags(flags);
-        let bytes = super::SIZE_CLASS_TABLE[usize::from((*header).size_class)] + head;
+        let prefix = super::object_storage_prefix_bytes(
+            super::HeaderAuxKind::ClassInline,
+            flags & super::HEADER_FLAG_GC_HEAD != 0,
+        );
+        let bytes = super::SIZE_CLASS_TABLE[usize::from((*header).size_class)] + prefix;
         #[cfg(debug_assertions)]
         molt_obj_model::release_ptr(data);
         crate::resource::release_allocation(bytes);
         std::alloc::dealloc(
-            header.cast::<u8>().sub(head),
+            header.cast::<u8>().sub(prefix),
             std::alloc::Layout::from_size_align_unchecked(
                 bytes,
                 molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES,
@@ -141,10 +150,10 @@ pub(crate) unsafe fn alloc_planned_instance(
 ) -> u64 {
     debug_assert!(plan.allocates_inline());
     let gc_head = !plan.instances_untracked();
-    let head_bytes = if gc_head { molt_codegen_abi::GC_HEAD_BYTES } else { 0 };
+    let prefix = super::object_storage_prefix_bytes(super::HeaderAuxKind::ClassInline, gc_head);
     let size_class = plan.size_class();
     let object_size = super::SIZE_CLASS_TABLE[size_class as usize];
-    let alloc_size = object_size + head_bytes;
+    let alloc_size = object_size + prefix;
     if crate::resource::charge_allocation(alloc_size).is_err() {
         record_memory_error_without_allocation(py);
         return MoltObject::none().bits();
@@ -162,11 +171,13 @@ pub(crate) unsafe fn alloc_planned_instance(
         }
         if gc_head {
             // The head reads "untracked" until admission below.
-            base.cast::<u64>().write(0);
+            base.add(molt_codegen_abi::INLINE_AUX_WORD_BYTES)
+                .cast::<u64>()
+                .write(0);
         }
-        let header = base.add(head_bytes).cast::<MoltHeader>();
+        let header = base.add(prefix).cast::<MoltHeader>();
         (*header).type_id = TYPE_ID_OBJECT;
-        MoltHeader::initialize_refcount_before_publication(header, 1);
+        MoltHeader::initialize_refcount_before_publication(header);
         MoltHeader::initialize_flags_gc_unpublished(
             header,
             if gc_head {
@@ -179,11 +190,12 @@ pub(crate) unsafe fn alloc_planned_instance(
         // The class lane owns one class reference from here on.
         let class_bits = MoltObject::from_ptr(class).bits();
         inc_ref_bits(py, class_bits);
-        std::ptr::write(
-            std::ptr::addr_of_mut!((*header).aux),
-            MoltAuxWord::new(super::class_word(class_bits, ClassEdgeOwnership::Owned)),
-        );
-        (*header).aux_kind = super::HEADER_AUX_KIND_CLASS_INLINE;
+        base.cast::<MoltAuxWord>()
+            .write(MoltAuxWord::new(super::class_word(
+                class_bits,
+                ClassEdgeOwnership::Owned,
+            )));
+        (*header).aux_kind = super::HeaderAuxKind::ClassInline;
         // The header image compiled allocation writes inline is this one
         // (`molt_codegen_abi::object_lifecycle::planned_header_words`).
         #[cfg(debug_assertions)]
@@ -200,8 +212,8 @@ pub(crate) unsafe fn alloc_planned_instance(
         }
         // Fields hold the immortal missing word (no retain, no HAS_PTRS);
         // the size-class tail, whose last word is the dictionary, is empty.
-        let data = header.cast::<u8>().add(std::mem::size_of::<MoltHeader>());
-        let words = (object_size - std::mem::size_of::<MoltHeader>()) / std::mem::size_of::<u64>();
+        let data = super::payload_from_header(header);
+        let words = (object_size - std::mem::size_of::<MoltHeader>()) / SEQUENCE_STORAGE_WORD_BYTES;
         let fields = plan.field_words();
         let missing = if fields == 0 { 0 } else { missing_bits(py) };
         for index in 0..words {
@@ -386,9 +398,9 @@ fn alloc_hash_aggregate_for_class_unpublished(
             class.is_none(),
             "dict subclasses keep an exact backing dict"
         );
-        return alloc_dict_unpublished(_py, table_capacity);
+        return alloc_dict_unpublished(_py, table_capacity, None);
     }
-    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<HashStorage<SetEntry>>();
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<SetStorage>();
     let ptr = if let Some(class) = class {
         let kind = match type_id {
             TYPE_ID_SET => super::native_instance::NativePayload::Set,
@@ -412,10 +424,16 @@ fn alloc_hash_aggregate_for_class_unpublished(
         return ptr;
     }
     unsafe {
+        set_storage_ptr(ptr).write(SetStorage {
+            entries: std::ptr::null_mut(),
+            table: std::ptr::null_mut(),
+            live: 0,
+            fill: 0,
+        });
         let initialized = (|| {
-            set_storage(ptr).entries =
+            (*set_storage_ptr(ptr)).entries =
                 crate::object::backing::tracked_vec_box_with_capacity::<SetEntry>(capacity)?;
-            set_storage(ptr).table =
+            (*set_storage_ptr(ptr)).table =
                 crate::object::backing::tracked_vec_box_zeroed::<usize>(table_capacity)?;
             Some(())
         })();
@@ -431,7 +449,7 @@ fn alloc_hash_aggregate_for_class_unpublished(
 /// An exact dictionary with a table of `table_capacity` slots, still
 /// unpublished: its keys block first (the shared empty block for no table),
 /// then the object, which owns the block from its first write.
-fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize) -> *mut u8 {
+fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize, state: Option<i64>) -> *mut u8 {
     let keys = if table_capacity == 0 {
         crate::object::dict_keys::empty()
     } else {
@@ -443,20 +461,35 @@ fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize) -> *mut u8 {
             }
         }
     };
+    let aux = if state.is_some() {
+        ObjectAuxPreselection::StateInline
+    } else {
+        ObjectAuxPreselection::Default
+    };
     let ptr = crate::object::alloc_object_zeroed_unpublished_with_aux(
         _py,
         std::mem::size_of::<MoltHeader>() + std::mem::size_of::<DictStorage>(),
         TYPE_ID_DICT,
-        ObjectAuxPreselection::Default,
+        aux,
     );
     unsafe {
         if ptr.is_null() {
             crate::object::dict_keys::free(keys);
             return ptr;
         }
-        let storage = dict_storage(ptr);
-        storage.keys = keys;
-        storage.usable = crate::object::ops::dict_usable_capacity(table_capacity);
+        dict_storage_ptr(ptr).write(DictStorage {
+            keys,
+            live: 0,
+            usable: crate::object::ops::dict_usable_capacity(table_capacity),
+            slots: Default::default(),
+            structure_epoch: crate::object::backing::Generation::new(),
+            layout_epoch: crate::object::backing::Generation::new(),
+            kind: DictKeyKind::Unicode,
+            lock: crate::object::backing::MutationLock::new(),
+        });
+    }
+    if let Some(state) = state {
+        crate::object::object_set_state(ptr, state);
     }
     ptr
 }
@@ -567,10 +600,10 @@ unsafe fn fill_fresh_dict(
 ) -> *mut u8 {
     unsafe {
         if dict_table_slots(ptr) != 0 && !unicode {
-            dict_storage(ptr).kind = DictKeyKind::General;
+            (*dict_storage_ptr(ptr)).kind = DictKeyKind::General;
         }
         // A string-keyed literal fills its fresh table in one batch.
-        if unicode && dict_storage(ptr).usable >= items.len() {
+        if unicode && (*dict_storage_ptr(ptr)).usable >= items.len() {
             if !crate::object::ops::dict_fill_fresh_string_keys(py, ptr, items.len(), |index| {
                 items.pair(index)
             }) {
@@ -612,18 +645,11 @@ pub(crate) fn alloc_dict_with_pairs(_py: &PyToken<'_>, pairs: &[u64]) -> *mut u8
 /// An empty exact dict whose inline aux state word starts at `state`. Plain
 /// dicts carry no state word; a namespace dict uses it for binding guards.
 pub(crate) fn alloc_dict_with_state(_py: &PyToken<'_>, state: i64) -> *mut u8 {
-    let ptr = alloc_hash_aggregate_unpublished(_py, 0, TYPE_ID_DICT);
+    let ptr = alloc_dict_unpublished(_py, 0, Some(state));
     if ptr.is_null() {
         return ptr;
     }
-    unsafe {
-        if !crate::object::object_init_state_unpublished(ptr, state) {
-            record_memory_error_without_allocation(_py);
-            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
-            return std::ptr::null_mut();
-        }
-        crate::object::gc::gc_publish_initialized(_py, ptr);
-    }
+    unsafe { crate::object::gc::gc_publish_initialized(_py, ptr) };
     ptr
 }
 
@@ -1010,11 +1036,11 @@ const SPECIALIZED_LIST_OBJECT_BYTES: usize =
 /// A generic list of `elems` with room for `capacity`, its storage owner
 /// inline. `retain` retains each element (a borrowed range); otherwise the
 /// list adopts the caller's references.
-/// The owner precedes the last payload word, where a class-shaped list keeps
-/// its instance dictionary.
+/// An exact list needs no class lane. Subtypes allocate their own class and
+/// instance storage through the native subtype constructor.
 fn alloc_list_inline(py: &PyToken<'_>, elems: &[u64], capacity: usize, retain: bool) -> *mut u8 {
     let total = LIST_OBJECT_BYTES + crate::object::backing::TRACKED_VEC_INLINE_BYTES;
-    let ptr = alloc_object_with_aux(py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
+    let ptr = alloc_object(py, total, TYPE_ID_LIST);
     if ptr.is_null() {
         return ptr;
     }
@@ -1063,7 +1089,7 @@ pub(crate) fn alloc_list_from_snapshot(
     snapshot: super::seq_access::PinnedSequenceSnapshot<'_, '_>,
 ) -> *mut u8 {
     let total = LIST_OBJECT_BYTES;
-    let object = alloc_object_with_aux(py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
+    let object = alloc_object(py, total, TYPE_ID_LIST);
     if object.is_null() {
         return object;
     }
@@ -1085,7 +1111,7 @@ pub(crate) fn alloc_list_from_snapshot(
 /// that the physical slots are not yet safe to read until populated.
 pub(crate) fn alloc_list_filled(_py: &PyToken<'_>, len: usize, value: MoltObject) -> *mut u8 {
     let total = LIST_OBJECT_BYTES;
-    let ptr = alloc_object_with_aux(_py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
+    let ptr = alloc_object(_py, total, TYPE_ID_LIST);
     if ptr.is_null() {
         return ptr;
     }
@@ -1432,7 +1458,7 @@ pub(crate) fn alloc_tuple_unpublished(
             _py,
             total,
             TYPE_ID_TUPLE,
-            ObjectAuxPreselection::ClassInline,
+            ObjectAuxPreselection::StateInline,
         )
     };
     if ptr.is_null() {
@@ -1498,7 +1524,7 @@ pub(crate) fn alloc_tuple_uninitialized(_py: &PyToken<'_>, len: usize) -> *mut u
         _py,
         total,
         TYPE_ID_TUPLE,
-        ObjectAuxPreselection::ClassInline,
+        ObjectAuxPreselection::StateInline,
     );
     if ptr.is_null() {
         return ptr;
@@ -1580,7 +1606,34 @@ pub(crate) struct CanonicalObjectCache {
     ellipsis: SingletonSlot,
     class_builder: std::sync::atomic::AtomicU64,
     latin1_chars: [SingletonSlot; 256],
-    interned_strings: std::sync::Mutex<std::collections::HashMap<Box<[u8]>, usize>>,
+    byte_singletons: [SingletonSlot; 256],
+    interned_strings: std::sync::Mutex<std::collections::HashMap<Box<[u8]>, InternedString>>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum InternedStringCustody {
+    Weak,
+    PoolImmortal,
+    ExternalImmortal,
+}
+
+#[derive(Clone, Copy)]
+struct InternedString {
+    address: usize,
+    custody: InternedStringCustody,
+}
+
+impl InternedString {
+    fn new(ptr: *mut u8, custody: InternedStringCustody) -> Self {
+        Self {
+            address: ptr.expose_provenance(),
+            custody,
+        }
+    }
+
+    fn pointer(self) -> *mut u8 {
+        std::ptr::with_exposed_provenance_mut(self.address)
+    }
 }
 
 impl CanonicalObjectCache {
@@ -1606,6 +1659,7 @@ impl CanonicalObjectCache {
             ellipsis: SingletonSlot::empty(),
             class_builder: std::sync::atomic::AtomicU64::new(0),
             latin1_chars: [const { SingletonSlot::empty() }; 256],
+            byte_singletons: [const { SingletonSlot::empty() }; 256],
             interned_strings: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -1875,7 +1929,7 @@ pub(crate) fn alloc_tuple(_py: &PyToken<'_>, elems: &[u64]) -> *mut u8 {
     // Fast path: return the immortal empty tuple singleton.
     if elems.is_empty() {
         let slot = &runtime_state(_py).canonical_objects.empty_tuple;
-        return canonical_singleton(_py, slot, true, || {
+        return canonical_singleton(_py, slot, false, || {
             let candidate = alloc_tuple_exact(_py, &[], false);
             if !candidate.is_null() {
                 unsafe {
@@ -2011,15 +2065,19 @@ pub(crate) fn alloc_slice_obj(
     stop_bits: u64,
     step_bits: u64,
 ) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>() + 3 * std::mem::size_of::<u64>();
+    use molt_codegen_abi::SlicePayload;
+
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<SlicePayload>();
     let ptr = alloc_object(_py, total, TYPE_ID_SLICE);
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = start_bits;
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = stop_bits;
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = step_bits;
+        ptr.cast::<SlicePayload>().write(SlicePayload {
+            start: start_bits,
+            stop: stop_bits,
+            step: step_bits,
+        });
         inc_ref_bits(_py, start_bits);
         inc_ref_bits(_py, stop_bits);
         inc_ref_bits(_py, step_bits);
@@ -2028,8 +2086,10 @@ pub(crate) fn alloc_slice_obj(
 }
 
 pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits: u64) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>() + 3 * std::mem::size_of::<u64>();
-    let ptr = alloc_object_with_aux(
+    use molt_codegen_abi::{GenericAliasPayload, TypeParametersCache};
+
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<GenericAliasPayload>();
+    let ptr = super::alloc_object_zeroed_unpublished_with_aux(
         _py,
         total,
         TYPE_ID_GENERIC_ALIAS,
@@ -2039,33 +2099,39 @@ pub(crate) fn alloc_generic_alias(_py: &PyToken<'_>, origin_bits: u64, args_bits
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = origin_bits;
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = args_bits;
-        std::ptr::write(
-            ptr.add(2 * std::mem::size_of::<u64>())
-                .cast::<std::sync::atomic::AtomicU64>(),
-            std::sync::atomic::AtomicU64::new(MoltObject::none().bits()),
-        );
+        ptr.cast::<GenericAliasPayload>()
+            .write(GenericAliasPayload {
+                origin: origin_bits,
+                args: args_bits,
+                parameters: TypeParametersCache::empty(),
+            });
         inc_ref_bits(_py, origin_bits);
         inc_ref_bits(_py, args_bits);
+        super::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
 }
 
 pub(crate) fn alloc_union_type(_py: &PyToken<'_>, args_bits: u64) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>() + 2 * std::mem::size_of::<u64>();
-    let ptr = alloc_object(_py, total, TYPE_ID_UNION);
+    use molt_codegen_abi::{TypeParametersCache, UnionPayload};
+
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<UnionPayload>();
+    let ptr = super::alloc_object_zeroed_unpublished_with_aux(
+        _py,
+        total,
+        TYPE_ID_UNION,
+        ObjectAuxPreselection::Default,
+    );
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = args_bits;
-        std::ptr::write(
-            ptr.add(std::mem::size_of::<u64>())
-                .cast::<std::sync::atomic::AtomicU64>(),
-            std::sync::atomic::AtomicU64::new(MoltObject::none().bits()),
-        );
+        ptr.cast::<UnionPayload>().write(UnionPayload {
+            args: args_bits,
+            parameters: TypeParametersCache::empty(),
+        });
         inc_ref_bits(_py, args_bits);
+        super::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
 }
@@ -2110,14 +2176,7 @@ pub(crate) fn alloc_function_obj(
     call_target: *const (),
     arity: u64,
 ) -> *mut u8 {
-    // Slots 0..9 are the function object fields (fn_ptr, arity, dict, closure,
-    // code, trampoline, annotations, annotate, call_target, globals).
-    // Slot 10 is a plain defaults-version stamp, slot 11 owns captured builtins,
-    // and slot 12 is the plain immutable FunctionCallAbi discriminant. The
-    // scalar slots are not refcounted; dealloc leaves them alone. The typed
-    // metadata tail owns execution/introspection fields independently of dict.
-    let total = std::mem::size_of::<MoltHeader>()
-        + crate::object::function_metadata::FUNCTION_PAYLOAD_WORDS * std::mem::size_of::<u64>();
+    let total = std::mem::size_of::<MoltHeader>() + FUNCTION_PAYLOAD_BYTES;
     let ptr = alloc_object_with_aux(
         _py,
         total,
@@ -2128,24 +2187,27 @@ pub(crate) fn alloc_function_obj(
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = identity.word();
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = arity;
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(molt_codegen_abi::FUNCTION_CLOSURE_OFFSET as usize) as *mut u64) = 0;
+        *FunctionPayloadSlot::Identity.address(ptr) = identity.word();
+        *FunctionPayloadSlot::Arity.address(ptr) = arity;
+        *FunctionPayloadSlot::Dict.address(ptr) = 0;
+        *FunctionPayloadSlot::Closure.address(ptr) = 0;
         std::ptr::write(
-            ptr.add(4 * std::mem::size_of::<u64>()) as *mut std::sync::atomic::AtomicU64,
+            FunctionPayloadSlot::Code
+                .address(ptr)
+                .cast::<std::sync::atomic::AtomicU64>(),
             std::sync::atomic::AtomicU64::new(0),
         );
-        *(ptr.add(5 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(6 * std::mem::size_of::<u64>()) as *mut u64) = 0;
+        *FunctionPayloadSlot::Trampoline.address(ptr) = 0;
+        *FunctionPayloadSlot::Annotations.address(ptr) = 0;
         let none_bits = MoltObject::none().bits();
-        *(ptr.add(7 * std::mem::size_of::<u64>()) as *mut u64) = none_bits;
-        *(ptr.add(molt_codegen_abi::FUNCTION_CALL_TARGET_OFFSET as usize) as *mut *const ()) =
-            call_target;
-        *(ptr.add(9 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(10 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(11 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(12 * std::mem::size_of::<u64>()) as *mut u64) =
+        *FunctionPayloadSlot::Annotate.address(ptr) = none_bits;
+        *FunctionPayloadSlot::CallTarget
+            .address(ptr)
+            .cast::<*const ()>() = call_target;
+        *FunctionPayloadSlot::Globals.address(ptr) = 0;
+        *FunctionPayloadSlot::MutationVersion.address(ptr) = 0;
+        *FunctionPayloadSlot::Builtins.address(ptr) = 0;
+        *FunctionPayloadSlot::CallAbi.address(ptr) =
             crate::object::layout::FunctionCallAbi::Positional as u64;
         crate::object::function_metadata::initialize(ptr);
         inc_ref_bits(_py, none_bits);
@@ -2166,6 +2228,7 @@ pub(crate) fn alloc_function_obj(
 /// objects must drop their creator reference after this constructor returns.
 pub(crate) fn alloc_code_obj(
     _py: &PyToken<'_>,
+    scope: crate::object::layout::CodeScopeKind,
     filename_bits: u64,
     name_bits: u64,
     firstlineno: i64,
@@ -2199,72 +2262,51 @@ pub(crate) fn alloc_code_obj(
         );
         return std::ptr::null_mut();
     }
-    // Slots 0..8 are CPython-visible code facts, 9..11 hold the Molt callable
-    // identity, 12..16 retain immutable signature facts used by
-    // `types.FunctionType` reconstruction, 17 binds the compiled frame slot,
-    // 18 selects the generated execution trampoline policy, 19..20 own the
-    // immutable freevar/cellvar positional-name contracts, and 21 is the
-    // immutable callable-context provenance paired with slots 9..11. Slot 22
-    // owns optional immutable GPU body metadata; 23..24 own declaration
-    // qualname/doc once packed metadata publishes them. Slot 25 owns an optional
-    // immutable dataclass initializer body plan. Slot 26 fixes the typed code
-    // scope independently of mutable replacement metadata. Slot 27 is the
-    // executable call target paired with slot 9's identity. No function grows.
+    if crate::object::code_layout::admit_code_names(_py, varnames_bits).is_err() {
+        return std::ptr::null_mut();
+    }
     let empty_lexical_ptr = alloc_tuple(_py, &[]);
     if empty_lexical_ptr.is_null() {
         return std::ptr::null_mut();
     }
     let empty_lexical_bits = MoltObject::from_ptr(empty_lexical_ptr).bits();
-    // Word 25 owns an optional immutable dataclass initialization plan. It
-    // contains indices only; Python defaults/factories remain function owners.
-    let total = std::mem::size_of::<MoltHeader>()
-        + crate::object::layout::CODE_PAYLOAD_WORDS * std::mem::size_of::<u64>();
+    let total = std::mem::size_of::<MoltHeader>() + CODE_PAYLOAD_BYTES;
     let ptr = alloc_object(_py, total, TYPE_ID_CODE);
     if ptr.is_null() {
         dec_ref_bits(_py, empty_lexical_bits);
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = filename_bits;
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = name_bits;
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut i64) = firstlineno;
-        *(ptr.add(3 * std::mem::size_of::<u64>()) as *mut u64) = linetable_bits;
-        *(ptr.add(4 * std::mem::size_of::<u64>()) as *mut u64) = varnames_bits;
-        *(ptr.add(5 * std::mem::size_of::<u64>()) as *mut u64) = names_bits;
-        *(ptr.add(6 * std::mem::size_of::<u64>()) as *mut u64) = argcount;
-        *(ptr.add(7 * std::mem::size_of::<u64>()) as *mut u64) = posonlyargcount;
-        *(ptr.add(8 * std::mem::size_of::<u64>()) as *mut u64) = kwonlyargcount;
-        *(ptr.add(9 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(10 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(11 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(12 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(13 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(14 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(15 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(16 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(17 * std::mem::size_of::<u64>()) as *mut u64) = 0;
+        *CodePayloadSlot::Filename.address(ptr) = filename_bits;
+        *CodePayloadSlot::Name.address(ptr) = name_bits;
+        *CodePayloadSlot::Firstlineno.address(ptr).cast::<i64>() = firstlineno;
+        *CodePayloadSlot::Linetable.address(ptr) = linetable_bits;
+        *CodePayloadSlot::Varnames.address(ptr) = varnames_bits;
+        *CodePayloadSlot::Names.address(ptr) = names_bits;
+        *CodePayloadSlot::Argcount.address(ptr) = argcount;
+        *CodePayloadSlot::Posonlyargcount.address(ptr) = posonlyargcount;
+        *CodePayloadSlot::Kwonlyargcount.address(ptr) = kwonlyargcount;
+        *CodePayloadSlot::Identity.address(ptr) = 0;
+        *CodePayloadSlot::Trampoline.address(ptr) = 0;
+        *CodePayloadSlot::CallableArity.address(ptr) = 0;
+        *CodePayloadSlot::ArgNames.address(ptr) = 0;
+        *CodePayloadSlot::Posonly.address(ptr) = 0;
+        *CodePayloadSlot::Kwonly.address(ptr) = 0;
+        *CodePayloadSlot::Vararg.address(ptr) = 0;
+        *CodePayloadSlot::Varkw.address(ptr) = 0;
+        *CodePayloadSlot::FrameSlot.address(ptr) = CODE_FRAME_SLOT_UNPUBLISHED;
         // Execution kind is published exactly once with the packed function
         // metadata. Until then readers conservatively expose Direct behavior.
-        *(ptr.add(18 * std::mem::size_of::<u64>()) as *mut u64) = u64::MAX;
-        *(ptr.add(19 * std::mem::size_of::<u64>()) as *mut u64) = empty_lexical_bits;
-        *(ptr.add(20 * std::mem::size_of::<u64>()) as *mut u64) = empty_lexical_bits;
-        *(ptr.add(21 * std::mem::size_of::<u64>()) as *mut u64) = u64::MAX;
-        *(ptr.add(22 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(23 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(24 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *(ptr.add(25 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        *ptr.cast::<u64>()
-            .add(crate::object::layout::CODE_CALL_TARGET_WORD) = 0;
-        crate::object::layout::code_set_scope_kind(
-            ptr,
-            if crate::object::ops::exact_string_bytes(_py, name_bits)
-                .is_some_and(|name| name == b"<module>")
-            {
-                crate::object::layout::CodeScopeKind::Module
-            } else {
-                crate::object::layout::CodeScopeKind::Function
-            },
-        );
+        *CodePayloadSlot::ExecutionKind.address(ptr) = CODE_EXECUTION_KIND_UNPUBLISHED;
+        *CodePayloadSlot::Freevars.address(ptr) = empty_lexical_bits;
+        *CodePayloadSlot::Cellvars.address(ptr) = empty_lexical_bits;
+        *CodePayloadSlot::CallAbi.address(ptr) = CODE_CALL_ABI_UNPUBLISHED;
+        *CodePayloadSlot::GpuDescriptor.address(ptr) = 0;
+        *CodePayloadSlot::Qualname.address(ptr) = 0;
+        *CodePayloadSlot::Doc.address(ptr) = 0;
+        *CodePayloadSlot::Auxiliary.address(ptr) = 0;
+        *CodePayloadSlot::CallTarget.address(ptr) = 0;
+        *CodePayloadSlot::Scope.address(ptr) = scope as u64;
         if filename_bits != 0 {
             inc_ref_bits(_py, filename_bits);
         }
@@ -2335,6 +2377,7 @@ unsafe fn clone_code_obj(
     unsafe {
         let clone = alloc_code_obj(
             _py,
+            crate::object::layout::code_scope_kind(source),
             metadata.filename,
             metadata.name,
             metadata.firstlineno,
@@ -2348,10 +2391,6 @@ unsafe fn clone_code_obj(
         if clone.is_null() {
             return clone;
         }
-        crate::object::layout::code_set_scope_kind(
-            clone,
-            crate::object::layout::code_scope_kind(source),
-        );
         if (crate::object::layout::code_declaration_is_published(source)
             || metadata.qualname != metadata.name)
             && crate::object::layout::code_publish_declaration_metadata(
@@ -2400,7 +2439,7 @@ unsafe fn clone_code_obj(
             return std::ptr::null_mut();
         }
         let descriptor = crate::object::layout::code_gpu_descriptor_bits(source);
-        crate::builtins::types::dataclasses::clone_code_init_plan(source, clone);
+        crate::object::code_auxiliary::clone_into(_py, source, clone);
         if descriptor != 0
             && !crate::object::layout::code_publish_gpu_descriptor(_py, clone, descriptor)
         {
@@ -2423,8 +2462,7 @@ unsafe fn clone_code_obj(
 }
 
 pub(crate) fn alloc_bound_method_obj(_py: &PyToken<'_>, func_bits: u64, self_bits: u64) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<super::layout::BoundMethodPayload>();
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<BoundMethodPayload>();
     let ptr = alloc_object_with_aux(
         _py,
         total,
@@ -2435,12 +2473,11 @@ pub(crate) fn alloc_bound_method_obj(_py: &PyToken<'_>, func_bits: u64, self_bit
         return ptr;
     }
     unsafe {
-        ptr.cast::<super::layout::BoundMethodPayload>()
-            .write(super::layout::BoundMethodPayload {
-                function: func_bits,
-                receiver: self_bits,
-                module: MoltObject::none().bits(),
-            });
+        ptr.cast::<BoundMethodPayload>().write(BoundMethodPayload {
+            function: func_bits,
+            receiver: self_bits,
+            module: MoltObject::none().bits(),
+        });
         inc_ref_bits(_py, func_bits);
         inc_ref_bits(_py, self_bits);
     }
@@ -2508,8 +2545,12 @@ pub(crate) fn alloc_class_obj_with_spec(
     inc_ref_bits(_py, dict_bits);
     // Typed reference slots, layout epoch, atomic cold policy and write-once
     // payload size. The slot authority also owns private layout provenance.
-    let total = std::mem::size_of::<MoltHeader>()
-        + (CLASS_PAYLOAD_WORDS + usize::from(spec.is_some())) * std::mem::size_of::<u64>();
+    let payload_size = if spec.is_some() {
+        CLASS_STRUCT_SEQUENCE_PAYLOAD_BYTES
+    } else {
+        CLASS_PAYLOAD_BYTES
+    };
+    let total = std::mem::size_of::<MoltHeader>() + payload_size;
     let ptr = crate::object::alloc_object_zeroed_unpublished_with_aux(
         _py,
         total,
@@ -2522,7 +2563,11 @@ pub(crate) fn alloc_class_obj_with_spec(
     }
     unsafe {
         use super::class_storage::ClassReferenceSlot;
-        super::class_storage::initialize_class_declarations(ptr);
+        super::ClassScalarStorage::initialize(
+            ptr,
+            super::MoltAuxWord::new(0),
+            super::ClassLayoutPolicyStorage::new(molt_codegen_abi::ClassLayoutPolicy::EMPTY),
+        );
         if let Some(spec) = spec {
             super::class_storage::class_declare(
                 ptr,
@@ -2546,22 +2591,6 @@ pub(crate) fn alloc_class_obj_with_spec(
                 | ClassReferenceSlot::NativeModule => 0,
             };
             slot.initialize_owned(ptr, bits);
-        }
-        ptr.add(ClassScalarSlot::LayoutPolicy.byte_offset())
-            .cast::<MoltAuxWord>()
-            .write(MoltAuxWord::new(0));
-        ptr.add(ClassScalarSlot::CachedSize.byte_offset())
-            .cast::<std::sync::atomic::AtomicUsize>()
-            .write(std::sync::atomic::AtomicUsize::new(0));
-        for slot in [
-            ClassScalarSlot::LayoutVersion,
-            ClassScalarSlot::Definition,
-            ClassScalarSlot::NativeNext,
-            ClassScalarSlot::LifecyclePlan,
-        ] {
-            ptr.add(slot.byte_offset())
-                .cast::<std::sync::atomic::AtomicU64>()
-                .write(std::sync::atomic::AtomicU64::new(0));
         }
         if let Some(metaclass) = metaclass {
             assert!(object_init_class_edge_unpublished(
@@ -2599,7 +2628,7 @@ fn alloc_exact_wrapper(_py: &PyToken<'_>, kind: super::layout::WrapperKind) -> *
         unsafe { crate::object::class_instance_type_id(class_ptr) },
         kind.type_id()
     );
-    debug_assert!(size >= kind.prefix_size() + std::mem::size_of::<u64>());
+    debug_assert!(size >= kind.prefix_size() + SEQUENCE_STORAGE_WORD_BYTES);
     obj_from_bits(alloc_class_instance(_py, size, class_bits))
         .as_ptr()
         .unwrap_or(std::ptr::null_mut())
@@ -2677,15 +2706,22 @@ pub(crate) fn alloc_native_descriptor_obj(
         setter: setter_bits,
         deleter: deleter_bits,
     } = spec;
-    let references = [
-        owner_bits,
-        name_bits,
-        doc_bits,
-        getter_bits,
-        setter_bits,
-        deleter_bits,
-    ];
-    if references.contains(&0) {
+    use molt_codegen_abi::{
+        NativeDescriptorControl, NativeDescriptorPayload, NativeDescriptorReference,
+        NativeDescriptorReferences,
+    };
+    let references = NativeDescriptorReferences {
+        owner: owner_bits,
+        name: name_bits,
+        doc: doc_bits,
+        getter: getter_bits,
+        setter: setter_bits,
+        deleter: deleter_bits,
+    };
+    if NativeDescriptorReference::ALL
+        .iter()
+        .any(|slot| slot.get(&references) == 0)
+    {
         return std::ptr::null_mut();
     }
     let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
@@ -2695,7 +2731,7 @@ pub(crate) fn alloc_native_descriptor_obj(
         return std::ptr::null_mut();
     }
     let Some(total) =
-        crate::object::checked_object_total_size(super::layout::NATIVE_DESCRIPTOR_PREFIX_SIZE)
+        crate::object::checked_object_total_size(std::mem::size_of::<NativeDescriptorPayload>())
     else {
         return std::ptr::null_mut();
     };
@@ -2713,13 +2749,14 @@ pub(crate) fn alloc_native_descriptor_obj(
             dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
         }
-        for (index, bits) in references.into_iter().enumerate() {
-            inc_ref_bits(_py, bits);
-            *ptr.cast::<u64>().add(index) = bits;
+        for slot in NativeDescriptorReference::ALL {
+            inc_ref_bits(_py, slot.get(&references));
         }
-        *ptr.cast::<u64>()
-            .add(super::layout::NATIVE_DESCRIPTOR_REFERENCE_WORDS) =
-            super::layout::native_descriptor_control(flavor, operation);
+        ptr.cast::<NativeDescriptorPayload>()
+            .write(NativeDescriptorPayload {
+                references,
+                control: NativeDescriptorControl::new(flavor, operation.wire()),
+            });
         crate::object::gc::gc_publish_initialized(_py, ptr);
     }
     ptr
@@ -2731,15 +2768,18 @@ pub(crate) fn alloc_super_obj(
     obj_bits: u64,
     receiver_class_bits: u64,
 ) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>() + 3 * std::mem::size_of::<u64>();
+    use molt_codegen_abi::SuperPayload;
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<SuperPayload>();
     let ptr = alloc_object(_py, total, TYPE_ID_SUPER);
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = type_bits;
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = obj_bits;
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = receiver_class_bits;
+        ptr.cast::<SuperPayload>().write(SuperPayload {
+            type_bits,
+            receiver: obj_bits,
+            receiver_class: receiver_class_bits,
+        });
         inc_ref_bits(_py, type_bits);
         inc_ref_bits(_py, obj_bits);
         inc_ref_bits(_py, receiver_class_bits);
@@ -2750,7 +2790,7 @@ pub(crate) fn alloc_super_obj(
 // Frame stack helpers moved to runtime/molt-runtime/src/builtins/exceptions.rs.
 
 /// The only heap kinds whose payload is InlineBytesStorage, including its NUL.
-/// Bytearray owns a Vec and must use `alloc_bytearray[_with_len]` instead.
+/// Bytearray owns external storage and must use `alloc_bytearray[_with_len]` instead.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InlineBytesKind {
     String,
@@ -2773,7 +2813,8 @@ pub(crate) fn alloc_inline_bytes_with_len(
 ) -> *mut u8 {
     let total = match kind {
         InlineBytesKind::String => super::layout::StringStorage::object_size(len),
-        InlineBytesKind::Bytes => super::layout::InlineBytesStorage::object_size(len),
+        InlineBytesKind::Bytes => super::layout::InlineBytesStorage::payload_size(len)
+            .and_then(super::checked_object_total_size),
     };
     let Some(total) = total else {
         record_memory_error_without_allocation(_py);
@@ -2784,7 +2825,7 @@ pub(crate) fn alloc_inline_bytes_with_len(
         return ptr;
     }
     unsafe {
-        super::layout::InlineBytesStorage::set_len(ptr, len);
+        super::layout::set_inline_bytes_len(ptr, len);
     }
     ptr
 }
@@ -2835,13 +2876,63 @@ pub(crate) fn alloc_character(py: &PyToken<'_>, code: u32) -> *mut u8 {
 /// CPython reuses every one-character string in U+0000..=U+00FF. A null
 /// result still belongs to that domain and must not retry via another allocator.
 #[inline]
+fn latin1_ordinal(bytes: &[u8]) -> Option<u8> {
+    match *bytes {
+        [ascii @ 0..=0x7f] => Some(ascii),
+        [lead @ 0xc2..=0xc3, tail @ 0x80..=0xbf] => Some(((lead & 3) << 6) | (tail & 0x3f)),
+        _ => None,
+    }
+}
+
+#[inline]
 fn try_intern_latin1_char(py: &PyToken<'_>, bytes: &[u8]) -> Option<*mut u8> {
-    let ordinal = match *bytes {
-        [ascii @ 0..=0x7f] => ascii,
-        [lead @ 0xc2..=0xc3, tail @ 0x80..=0xbf] => ((lead & 3) << 6) | (tail & 0x3f),
-        _ => return None,
+    latin1_ordinal(bytes).map(|ordinal| canonical_latin1_char(py, ordinal))
+}
+
+/// Lookup only. A miss never creates an interned string or changes the error
+/// indicator, including during object retirement.
+pub(crate) fn existing_interned_string(py: &PyToken<'_>, bytes: &[u8]) -> Option<usize> {
+    let cache = &runtime_state(py).canonical_objects;
+    let fixed = if bytes.is_empty() {
+        Some(&cache.empty_string)
+    } else {
+        latin1_ordinal(bytes).map(|ordinal| &cache.latin1_chars[usize::from(ordinal)])
     };
-    Some(canonical_latin1_char(py, ordinal))
+    if let Some(slot) = fixed {
+        let pointer = slot.load();
+        return (!pointer.is_null()).then_some(pointer.addr());
+    }
+    cache
+        .interned_strings
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(bytes)
+        .filter(|entry| entry.custody != InternedStringCustody::Weak)
+        .map(|entry| entry.address)
+}
+
+fn promote_interned_string(py: &PyToken<'_>, entry: &mut InternedString) -> *mut u8 {
+    let ptr = entry.pointer();
+    if entry.custody == InternedStringCustody::Weak {
+        // Only the GIL ABI admits a weak intern entry. Acquire an ordinary
+        // owner first so an existing C view has RuntimeOwned custody even
+        // when it was the sole owner before this promotion.
+        if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {
+            unreachable!("a free-threaded string cannot enter the weak intern table");
+        }
+        super::inc_ref_bits(py, MoltObject::from_ptr(ptr).bits());
+        unsafe { (*header_from_obj_ptr(ptr)).make_immortal() };
+        entry.custody = InternedStringCustody::PoolImmortal;
+        publish_c_interning(ptr, CUnicodeInterning::InternedImmortal);
+    }
+    ptr
+}
+
+fn publish_c_interning(ptr: *mut u8, state: CUnicodeInterning) {
+    if unsafe { (*header_from_obj_ptr(ptr)).has_flag(super::HEADER_FLAG_HAS_ABI_VIEW) } {
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE
+            .set_runtime_unicode_interning(MoltObject::from_ptr(ptr).bits(), state);
+    }
 }
 
 pub(crate) fn alloc_interned_string(_py: &PyToken<'_>, bytes: &[u8]) -> *mut u8 {
@@ -2853,15 +2944,14 @@ pub(crate) fn alloc_interned_string(_py: &PyToken<'_>, bytes: &[u8]) -> *mut u8 
         return ptr;
     }
     let cache = &runtime_state(_py).canonical_objects;
-    let existing = {
-        let pool = cache
+    {
+        let mut pool = cache
             .interned_strings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pool.get(bytes).copied()
-    };
-    if let Some(raw) = existing {
-        return raw as *mut u8;
+        if let Some(entry) = pool.get_mut(bytes) {
+            return promote_interned_string(_py, entry);
+        }
     }
     let ptr = alloc_inline_bytes_with_len(_py, bytes.len(), InlineBytesKind::String);
     if ptr.is_null() {
@@ -2881,15 +2971,88 @@ pub(crate) fn alloc_interned_string(_py: &PyToken<'_>, bytes: &[u8]) -> *mut u8 
             .interned_strings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(&raw) = pool.get(bytes) {
-            raw as *mut u8
+        if let Some(entry) = pool.get_mut(bytes) {
+            promote_interned_string(_py, entry)
         } else {
-            pool.insert(key, ptr as usize);
+            pool.insert(
+                key,
+                InternedString::new(ptr, InternedStringCustody::PoolImmortal),
+            );
             unsafe { prepare_canonical_object(ptr, true) };
             candidate.release();
             ptr
         }
     }
+}
+
+/// Public interning returns an ordinary owned handle. In the GIL ABI, the
+/// canonical table observes a mortal string without extending its lifetime.
+/// Free-threaded interning uses exclusive immortal construction.
+pub(crate) fn intern_string_owned(py: &PyToken<'_>, ptr: *mut u8) -> *mut u8 {
+    let bytes =
+        unsafe { std::slice::from_raw_parts(super::string_bytes(ptr), super::string_len(ptr)) };
+    let header = unsafe { &*header_from_obj_ptr(ptr) };
+    let result = if header.has_flag(super::HEADER_FLAG_INTERNED) {
+        ptr
+    } else if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC
+        || bytes.is_empty()
+        || latin1_ordinal(bytes).is_some()
+    {
+        alloc_interned_string(py, bytes)
+    } else {
+        let cache = &runtime_state(py).canonical_objects;
+        let mut pool = cache
+            .interned_strings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = pool.get(bytes) {
+            entry.pointer()
+        } else {
+            let mut key = Vec::new();
+            if pool.try_reserve(1).is_err() || key.try_reserve_exact(bytes.len()).is_err() {
+                drop(pool);
+                crate::record_memory_error_without_allocation(py);
+                return std::ptr::null_mut();
+            }
+            key.extend_from_slice(bytes);
+            let (custody, state) = if header.has_flag(super::HEADER_FLAG_IMMORTAL) {
+                (
+                    InternedStringCustody::ExternalImmortal,
+                    CUnicodeInterning::InternedImmortal,
+                )
+            } else {
+                (
+                    InternedStringCustody::Weak,
+                    CUnicodeInterning::InternedMortal,
+                )
+            };
+            header.fetch_or_flags(super::HEADER_FLAG_INTERNED);
+            pool.insert(key.into_boxed_slice(), InternedString::new(ptr, custody));
+            publish_c_interning(ptr, state);
+            ptr
+        }
+    };
+    if !result.is_null() {
+        super::inc_ref_bits(py, MoltObject::from_ptr(result).bits());
+    }
+    result
+}
+
+/// Terminal cleanup runs under the same GIL that guards weak intern lookup.
+/// Remove the address before freeing the inline string allocation.
+pub(super) fn retire_interned_string(py: &PyToken<'_>, ptr: *mut u8) {
+    let bytes =
+        unsafe { std::slice::from_raw_parts(super::string_bytes(ptr), super::string_len(ptr)) };
+    let cache = &runtime_state(py).canonical_objects;
+    let mut pool = cache
+        .interned_strings
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = pool
+        .remove(bytes)
+        .expect("interned string lost its canonical identity");
+    assert_eq!(entry.address, ptr.addr());
+    assert!(entry.custody == InternedStringCustody::Weak);
 }
 
 pub(crate) fn alloc_string(_py: &PyToken<'_>, bytes: &[u8]) -> *mut u8 {
@@ -2993,6 +3156,11 @@ pub(crate) fn alloc_bytes(_py: &PyToken<'_>, bytes: &[u8]) -> *mut u8 {
     alloc_inline_bytes(_py, bytes, InlineBytesKind::Bytes)
 }
 
+pub(crate) fn canonical_bytes_character(py: &PyToken<'_>, byte: u8) -> *mut u8 {
+    let slot = &runtime_state(py).canonical_objects.byte_singletons[usize::from(byte)];
+    canonical_inline_bytes(py, slot, &[byte], InlineBytesKind::Bytes, false)
+}
+
 pub(crate) fn clear_builder_singletons(_py: &PyToken<'_>, state: &crate::RuntimeState) {
     crate::gil_assert();
     let cache = &state.canonical_objects;
@@ -3010,6 +3178,7 @@ pub(crate) fn clear_builder_singletons(_py: &PyToken<'_>, state: &crate::Runtime
     ];
     let singleton_ptrs = singleton_slots.map(SingletonSlot::take);
     let latin1_ptrs = cache.latin1_chars.each_ref().map(SingletonSlot::take);
+    let byte_ptrs = cache.byte_singletons.each_ref().map(SingletonSlot::take);
     let mut pool = cache
         .interned_strings
         .lock()
@@ -3019,21 +3188,39 @@ pub(crate) fn clear_builder_singletons(_py: &PyToken<'_>, state: &crate::Runtime
     drop(init);
 
     // The intern pool admits nonempty strings outside the fixed Latin-1 slots.
-    // The fixed values, characters and intern pool each own their objects.
+    // The fixed values and characters own their objects. The intern pool
+    // releases only the immortals for which it owns shutdown custody.
     #[cfg(debug_assertions)]
     {
-        let singleton_ptrs: Vec<_> = singleton_ptrs.into_iter().chain(latin1_ptrs).collect();
+        let singleton_ptrs: Vec<_> = singleton_ptrs
+            .into_iter()
+            .chain(latin1_ptrs)
+            .chain(byte_ptrs)
+            .collect();
         for (index, &ptr) in singleton_ptrs.iter().enumerate() {
             if !ptr.is_null() {
                 assert!(!singleton_ptrs[index + 1..].contains(&ptr));
-                assert!(!interned.values().any(|&raw| raw == ptr as usize));
+                assert!(!interned.values().any(|entry| entry.address == ptr.addr()));
             }
         }
     }
+    for entry in interned
+        .values()
+        .filter(|entry| entry.custody != InternedStringCustody::PoolImmortal)
+    {
+        let ptr = entry.pointer();
+        unsafe { (*header_from_obj_ptr(ptr)).fetch_and_flags(!super::HEADER_FLAG_INTERNED) };
+        publish_c_interning(ptr, CUnicodeInterning::NotInterned);
+    }
+    let owned_interned = interned
+        .into_values()
+        .filter(|entry| entry.custody == InternedStringCustody::PoolImmortal)
+        .map(InternedString::pointer);
     for ptr in singleton_ptrs
         .into_iter()
         .chain(latin1_ptrs)
-        .chain(interned.into_values().map(|raw| raw as *mut u8))
+        .chain(byte_ptrs)
+        .chain(owned_interned)
     {
         if !ptr.is_null() {
             crate::object::release_shutdown_owned_bits(_py, MoltObject::from_ptr(ptr).bits());
@@ -3097,8 +3284,7 @@ pub(crate) unsafe fn alloc_native_bytearray(py: &PyToken<'_>, class: u64) -> *mu
         return std::ptr::null_mut();
     };
     unsafe {
-        ptr.cast::<*mut crate::object::molt_vec::MoltVec<u8>>()
-            .write(backing);
+        super::layout::ByteArrayPayload::write(ptr, backing);
         super::native_instance::publish(py, ptr, class)
     }
 }
@@ -3122,7 +3308,7 @@ pub(crate) unsafe fn alloc_native_inline_bytes(
                 super::layout::InlineBytesStorage::data(ptr),
                 bytes.len(),
             );
-            super::layout::InlineBytesStorage::set_len(ptr, bytes.len());
+            super::layout::set_inline_bytes_len(ptr, bytes.len());
         }
     }
     unsafe { super::native_instance::publish(py, ptr, class) }
@@ -3134,39 +3320,37 @@ pub(crate) fn alloc_bytearray_with_capacity(
     capacity: usize,
 ) -> *mut u8 {
     let cap = capacity.max(bytes.len());
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u8>>()
-        + std::mem::size_of::<u64>();
+    let total =
+        std::mem::size_of::<MoltHeader>() + std::mem::size_of::<super::layout::ByteArrayPayload>();
     let ptr = alloc_object(_py, total, TYPE_ID_BYTEARRAY);
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        let Some(vec_ptr) = super::buffer_exports::bytearray_backing_from_slice(bytes, cap) else {
+        let Some(backing) = super::buffer_exports::bytearray_backing_from_slice(bytes, cap) else {
             record_memory_error_without_allocation(_py);
             dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
         };
-        *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u8>) = vec_ptr;
+        super::layout::ByteArrayPayload::write(ptr, backing);
     }
     ptr
 }
 
 pub(crate) fn alloc_bytearray_with_len(_py: &PyToken<'_>, len: usize) -> *mut u8 {
-    let total = std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u8>>()
-        + std::mem::size_of::<u64>();
+    let total =
+        std::mem::size_of::<MoltHeader>() + std::mem::size_of::<super::layout::ByteArrayPayload>();
     let ptr = alloc_object(_py, total, TYPE_ID_BYTEARRAY);
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        let Some(vec_ptr) = super::buffer_exports::bytearray_backing_zeroed(len) else {
+        let Some(backing) = super::buffer_exports::bytearray_backing_zeroed(len) else {
             record_memory_error_without_allocation(_py);
             dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
         };
-        *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u8>) = vec_ptr;
+        super::layout::ByteArrayPayload::write(ptr, backing);
     }
     ptr
 }
@@ -3296,11 +3480,36 @@ impl<'a, 'py> PinnedMemoryViewStorage<'a, 'py> {
             }
         }
         let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<MemoryView>();
-        let ptr = alloc_object(py, total, TYPE_ID_MEMORYVIEW);
+        let ptr = super::alloc_object_zeroed_unpublished_with_aux(
+            py,
+            total,
+            TYPE_ID_MEMORYVIEW,
+            ObjectAuxPreselection::Default,
+        );
         if ptr.is_null() {
             return ptr;
         }
         unsafe {
+            let view = memoryview_ptr(ptr);
+            view.write(MemoryView {
+                owner_bits: 0,
+                base_bits: 0,
+                data,
+                offset: storage.offset,
+                len: storage.memoryview_len_field(),
+                itemsize: storage.itemsize,
+                stride: storage.memoryview_stride_field(),
+                readonly: storage.readonly,
+                ndim: storage.shape.len() as u8,
+                released: false,
+                kind: storage.kind,
+                _pad: MemoryView::EMPTY_PADDING,
+                format_bits: 0,
+                shape_ptr: std::ptr::null_mut(),
+                strides_ptr: std::ptr::null_mut(),
+                exports: super::buffer_exports::BufferExports::new(),
+                native_lease: None,
+            });
             let Some(shape_ptr) = crate::object::backing::tracked_vec_box_from_slice(
                 storage.shape.as_slice(),
                 storage.shape.len(),
@@ -3309,33 +3518,18 @@ impl<'a, 'py> PinnedMemoryViewStorage<'a, 'py> {
                 dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
                 return std::ptr::null_mut();
             };
+            (*view).shape_ptr = shape_ptr;
             let Some(strides_ptr) = crate::object::backing::tracked_vec_box_from_slice(
                 storage.strides.as_slice(),
                 storage.strides.len(),
             ) else {
                 record_memory_error_without_allocation(py);
-                drop(crate::object::backing::tracked_vec_box_from_raw(shape_ptr));
                 dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
                 return std::ptr::null_mut();
             };
-            let mv_ptr = memoryview_ptr(ptr);
-            (*mv_ptr).owner_bits = 0;
-            (*mv_ptr).base_bits = 0;
-            (*mv_ptr).data = data;
-            (*mv_ptr).offset = storage.offset;
-            (*mv_ptr).len = storage.memoryview_len_field();
-            (*mv_ptr).itemsize = storage.itemsize;
-            (*mv_ptr).stride = storage.memoryview_stride_field();
-            (*mv_ptr).readonly = if storage.readonly { 1 } else { 0 };
-            (*mv_ptr).ndim = storage.shape.len() as u8;
-            (*mv_ptr).released = 0;
-            (*mv_ptr).kind = storage.kind;
-            (*mv_ptr)._pad = [0; 4];
-            (*mv_ptr).format_bits = storage.format_bits;
-            (*mv_ptr).shape_ptr = shape_ptr;
-            (*mv_ptr).strides_ptr = strides_ptr;
-            (*mv_ptr).exports = super::buffer_exports::BufferExports::new();
-            (*mv_ptr).native_lease = storage.native_lease.take();
+            (*view).strides_ptr = strides_ptr;
+            (*view).format_bits = storage.format_bits;
+            (*view).native_lease = storage.native_lease.take();
         }
         self.format_guard.release();
         // Transfer the single pre-acquired export only after initialization.
@@ -3347,6 +3541,7 @@ impl<'a, 'py> PinnedMemoryViewStorage<'a, 'py> {
         unsafe {
             (*memoryview_ptr(ptr)).owner_bits = owner;
             (*memoryview_ptr(ptr)).base_bits = storage.base_bits;
+            super::gc::gc_publish_initialized(py, ptr);
         }
         self.base_guard.release();
         if storage.base_bits != 0 && storage.base_bits == owner {
@@ -3848,8 +4043,8 @@ mod sequence_builder_tests {
                 assert!(!ptr.is_null());
                 unsafe {
                     assert_eq!(dict_table_slots(ptr), capacity);
-                    assert_eq!(dict_storage(ptr).usable, usable);
-                    assert_eq!(dict_storage(ptr).kind, DictKeyKind::Unicode);
+                    assert_eq!((*dict_storage_ptr(ptr)).usable, usable);
+                    assert_eq!((*dict_storage_ptr(ptr)).kind, DictKeyKind::Unicode);
                     assert_eq!(dict_len(ptr), 0);
                     assert!(dict_entries(ptr).is_empty());
                 }
@@ -3883,7 +4078,7 @@ mod sequence_builder_tests {
                 // as a large literal that exhausted its capped presize.
                 let ptr = alloc_hash_aggregate_unpublished(py, 0, TYPE_ID_DICT);
                 assert!(!ptr.is_null());
-                unsafe { dict_storage(ptr).kind = DictKeyKind::General };
+                unsafe { (*dict_storage_ptr(ptr)).kind = DictKeyKind::General };
                 let pairs = [MoltObject::from_int(1).bits(), MoltObject::none().bits()];
                 let allocation = if child {
                     DictAllocationFailure::FixedLiteral(1)
@@ -4441,6 +4636,7 @@ mod tests {
             let cellvars_bits = MoltObject::from_ptr(cellvars).bits();
             let source = alloc_code_obj(
                 py,
+                crate::object::layout::CodeScopeKind::Function,
                 name_bits,
                 name_bits,
                 1,
@@ -4721,10 +4917,7 @@ mod tests {
             assert!(!ptr.is_null());
             unsafe {
                 assert_eq!(object_type_id(ptr), crate::TYPE_ID_BYTEARRAY);
-                assert_eq!(
-                    (*crate::bytearray_vec_ptr(ptr)).as_slice(),
-                    b"storage payload"
-                );
+                assert_eq!(crate::bytearray_bytes(ptr), b"storage payload");
             }
             dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
             assert!(!crate::exception_pending(py));

@@ -12,7 +12,7 @@ use molt_codegen_abi::literal_cell::LiteralKind;
 use molt_ir::OpKind;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
-use super::builder::{CodegenBuilder, IntComparison, MachineKind, SiteBody};
+use super::builder::{CodegenBuilder, MachineKind, RichCompareOp, SiteBody};
 use super::constants::{fill_literal_cell, literal_cell};
 use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
@@ -47,7 +47,7 @@ pub(crate) fn with_name<B: CodegenBuilder>(
     b.switch_to_block(fill);
     let filled = fill_literal_cell(b, cell, LiteralKind::Str, name.as_bytes());
     let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
-    let failed = b.int_compare(IntComparison::Equal, b.expect_word(filled), none);
+    let failed = b.int_compare(RichCompareOp::Eq, b.expect_word(filled), none);
     let none = b.word_value(none);
     b.branch_if(failed, (merge, &[none]), (ready, &[filled]));
     b.switch_to_block(ready);
@@ -222,7 +222,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let offset = op
             .field_offset()
             .and_then(|offset| i32::try_from(offset).ok())
-            .filter(|offset| *offset >= 0 && offset % 8 == 0);
+            .filter(|&offset| {
+                molt_codegen_abi::field_slot::inline_field_word_index(offset).is_some()
+            });
         let operands = self.operands();
         let receiver = op.operands[0];
         let word = if let Some(offset) = offset

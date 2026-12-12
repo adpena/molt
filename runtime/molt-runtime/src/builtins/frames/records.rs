@@ -8,7 +8,7 @@
 //! names the innermost record and each record's `prev` names its caller, as
 //! CPython's `tstate->current_frame` and `_PyInterpreterFrame.previous` do.
 //!
-//! Two kinds of record share the layout:
+//! Three kinds of record share the layout.
 //! * a **compiled** record, pushed and popped inline by a synchronous
 //!   function's generated code
 //!   (`molt_codegen_abi::frame_record::generate_frame_push`). It owns one
@@ -61,22 +61,9 @@ const HEADER_WORDS: usize = FRAME_RECORD_HEADER_BYTES as usize / WORD;
 /// Arena words per chunk. A frame larger than a chunk gets its own chunk.
 const CHUNK_WORDS: usize = 1 << 14;
 
-/// The namespace block of an owned record.
-#[repr(C)]
-struct Owned {
-    /// The frame's facts. Its `bindings.payload_bits` is unused: the record's
-    /// observer word owns the payload.
-    entry: FrameEntry,
-}
-
-// The layout facts the inline push reads through `molt-codegen-abi`.
-const _: () = {
-    assert!(molt_codegen_abi::FUNCTION_CODE_OFFSET as usize == 4 * WORD);
-    assert!(molt_codegen_abi::CODE_FRAME_SLOT_OFFSET as usize == 17 * WORD);
-};
-
-const OWNED_WORDS: usize = std::mem::size_of::<Owned>().div_ceil(WORD);
-const _: () = assert!(std::mem::align_of::<Owned>() <= std::mem::align_of::<u64>());
+// The frame's private namespace block borrows the payload from the observer word.
+const OWNED_WORDS: usize = std::mem::size_of::<FrameEntry>().div_ceil(WORD);
+const _: () = assert!(std::mem::align_of::<FrameEntry>() <= std::mem::align_of::<u64>());
 
 fn tls() -> &'static crate::state::tls::ExecutionTls {
     crate::state::tls::execution_tls()
@@ -207,6 +194,14 @@ impl FrameRecord {
         NonNull::new(crate::provenance::abi::mut_ptr::<u64>(word)?).map(Self)
     }
 
+    /// Invert the generated location-word offset for a live observed record.
+    pub(super) fn from_location_word(word: u64) -> Option<Self> {
+        if word == 0 {
+            return None;
+        }
+        Self::from_word(word.checked_add_signed(-i64::from(FrameHeaderField::Location.offset()))?)
+    }
+
     #[inline]
     fn header(self, field: FrameHeaderField) -> *mut u64 {
         unsafe { self.0.as_ptr().byte_offset(field.offset() as isize) }
@@ -232,11 +227,11 @@ impl FrameRecord {
     /// The namespace block of an owned record: the one place the record kind
     /// is decided.
     #[inline]
-    fn owned(self) -> Option<*mut Owned> {
+    fn owned(self) -> Option<*mut FrameEntry> {
         if self.flags() & FRAME_RECORD_OWNED == 0 {
             return None;
         }
-        crate::provenance::abi::mut_ptr::<Owned>(unsafe {
+        crate::provenance::abi::mut_ptr::<FrameEntry>(unsafe {
             *self.header(FrameHeaderField::Function)
         })
     }
@@ -296,7 +291,7 @@ impl FrameRecord {
     #[inline]
     pub(crate) fn namespaces(self) -> (u64, u64) {
         match self.owned() {
-            Some(owned) => unsafe { ((*owned).entry.globals_bits, (*owned).entry.builtins_bits) },
+            Some(owned) => unsafe { ((*owned).globals_bits, (*owned).builtins_bits) },
             None if self.is_stateful() => self.stateful_task().map_or((0, 0), |task| {
                 let [globals, builtins, _] =
                     crate::object::aux_header::object_frame_context_bits(task);
@@ -358,7 +353,7 @@ impl FrameRecord {
     /// The frame's binding homes and location word, without its payload.
     pub(crate) fn bindings(self) -> FrameBindings {
         let mut bindings = match self.owned() {
-            Some(owned) => unsafe { (*owned).entry.bindings },
+            Some(owned) => unsafe { (*owned).bindings },
             // A stateful activation's bindings live in its task payload.
             None if self.is_stateful() => FrameBindings::over(FramePlan::default(), self.base()),
             None => FrameBindings::over(compiled_plan(self.code_bits()), self.base()),
@@ -383,7 +378,7 @@ impl FrameRecord {
             return self
                 .owned()
                 .map_or_else(PythonFrameContext::default, |owned| unsafe {
-                    (*owned).entry.python_context
+                    (*owned).python_context
                 });
         }
         let code_bits = self.code_bits();
@@ -411,7 +406,7 @@ impl FrameRecord {
         match self.owned() {
             Some(owned) => FrameEntry {
                 bindings,
-                ..unsafe { (*owned).entry }
+                ..unsafe { *owned }
             },
             None => {
                 let (globals_bits, builtins_bits) = self.namespaces();
@@ -433,8 +428,7 @@ impl FrameRecord {
     /// compiled and has no namespace block. `change` must not run Python code
     /// or touch the chain; the entry's payload field is not the record's.
     pub(crate) fn update_owned<R>(self, change: impl FnOnce(&mut FrameEntry) -> R) -> Option<R> {
-        self.owned()
-            .map(|owned| change(unsafe { &mut (*owned).entry }))
+        self.owned().map(|owned| change(unsafe { &mut *owned }))
     }
 }
 
@@ -491,9 +485,10 @@ pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Opt
     let record = unsafe {
         let header = start.add(OWNED_WORDS);
         let base = header.add(HEADER_WORDS);
-        // Location first: `entry` may restore a resumed activation's.
-        header
-            .add(HEADER_WORDS - 1)
+        let record = FrameRecord(NonNull::new_unchecked(base));
+        // The entry builder may restore a resumed activation's location.
+        record
+            .header(FrameHeaderField::Location)
             .write(LocationId::ABSENT.word());
         std::ptr::write_bytes(base, 0, home_words);
         let mut entry = entry(base as usize);
@@ -505,13 +500,12 @@ pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Opt
         if payload != 0 {
             flags |= FRAME_RECORD_OBSERVED;
         }
-        let record = FrameRecord(NonNull::new_unchecked(base));
         *record.header(FrameHeaderField::Prev) = tls.frame_top.get();
         *record.header(FrameHeaderField::Function) = start as usize as u64;
         *record.header(FrameHeaderField::Code) = entry.code_bits;
         *record.header(FrameHeaderField::Flags) = flags;
         *record.header(FrameHeaderField::Observer) = payload;
-        start.cast::<Owned>().write(Owned { entry });
+        start.cast::<FrameEntry>().write(entry);
         record
     };
     tls.frame_top.set(record.base() as u64);
@@ -529,7 +523,7 @@ pub(crate) fn init_stateful(base: usize, activation_bits: u64, code_bits: u64) {
         *record.header(FrameHeaderField::Function) = activation_bits;
         *record.header(FrameHeaderField::Code) = code_bits;
         *record.header(FrameHeaderField::Observer) = 0;
-        *record.header(FrameHeaderField::Location) = 0;
+        *record.header(FrameHeaderField::Location) = LocationId::ABSENT.word();
         *record.header(FrameHeaderField::Flags) = FRAME_RECORD_STATEFUL;
     }
 }

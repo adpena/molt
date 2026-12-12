@@ -6,7 +6,7 @@ pub(crate) fn molt_importlib_resources_path_payload_attached_body(
     path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.path_payload",
             "fs.read",
@@ -85,7 +85,7 @@ pub(crate) fn molt_importlib_resources_package_info_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.package_info",
             "fs.read",
@@ -159,7 +159,7 @@ pub(crate) fn molt_importlib_resources_open_resource_bytes_from_package_attached
     resource_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.open_resource_bytes_from_package",
             "fs.read",
@@ -216,7 +216,7 @@ pub(crate) fn molt_importlib_resources_open_resource_bytes_from_package_parts_at
     path_parts_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.open_resource_bytes_from_package_parts",
             "fs.read",
@@ -275,7 +275,7 @@ pub(crate) fn molt_importlib_resources_read_text_from_package_attached_body(
     errors_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.read_text_from_package",
             "fs.read",
@@ -395,7 +395,7 @@ pub(crate) fn molt_importlib_resources_read_text_from_package_parts_attached_bod
     errors_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.read_text_from_package_parts",
             "fs.read",
@@ -512,7 +512,7 @@ pub(crate) fn molt_importlib_resources_contents_from_package_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.contents_from_package",
             "fs.read",
@@ -576,7 +576,7 @@ pub(crate) fn molt_importlib_resources_contents_from_package_parts_attached_body
     path_parts_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.contents_from_package_parts",
             "fs.read",
@@ -632,7 +632,7 @@ pub(crate) fn molt_importlib_resources_is_resource_from_package_attached_body(
     resource_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.is_resource_from_package",
             "fs.read",
@@ -690,7 +690,7 @@ pub(crate) fn molt_importlib_resources_is_resource_from_package_parts_attached_b
     path_parts_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.is_resource_from_package_parts",
             "fs.read",
@@ -742,7 +742,7 @@ pub(crate) fn molt_importlib_resources_resource_path_from_package_attached_body(
     resource_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.resource_path_from_package",
             "fs.read",
@@ -805,7 +805,7 @@ pub(crate) fn molt_importlib_resources_resource_path_from_package_parts_attached
     path_parts_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.resource_path_from_package_parts",
             "fs.read",
@@ -934,7 +934,7 @@ pub(crate) fn molt_importlib_resources_files_payload_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.files_payload",
             "fs.read",

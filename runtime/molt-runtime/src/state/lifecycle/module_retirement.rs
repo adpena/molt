@@ -5,20 +5,38 @@
 //! replacement builtin bindings. Cache aliases follow the same object lifetime.
 
 use super::*;
+use crate::builtins::module_table::ModuleNamespaceRole;
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum RetirementPhase {
+    Ordinary,
+    Sys,
+    Builtins,
+}
+
+impl RetirementPhase {
+    fn of_role(role: Option<ModuleNamespaceRole>) -> Self {
+        match role {
+            Some(ModuleNamespaceRole::Sys) => Self::Sys,
+            Some(ModuleNamespaceRole::Builtins) => Self::Builtins,
+            Some(ModuleNamespaceRole::ProgramEntry) | None => Self::Ordinary,
+        }
+    }
+}
 
 pub(super) struct ModuleRetirement<'a, 'py> {
     py: &'a PyToken<'py>,
-    phase: u8,
+    phase: RetirementPhase,
     // Each entry owns one reference. Reentrant replacement can add a new
     // namespace while the old captured namespace remains live for its callers.
-    namespaces: Vec<(u64, u8)>,
+    namespaces: Vec<(u64, RetirementPhase)>,
 }
 
 impl<'a, 'py> ModuleRetirement<'a, 'py> {
     pub(super) fn new(py: &'a PyToken<'py>) -> Self {
         Self {
             py,
-            phase: 0,
+            phase: RetirementPhase::Ordinary,
             namespaces: Vec::new(),
         }
     }
@@ -34,8 +52,8 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
         }
     }
 
-    fn keeps(&self, name: &str, bits: u64) -> bool {
-        if (name == "sys" && self.phase < 1) || (name == "builtins" && self.phase < 2) {
+    fn keeps(&self, role: Option<ModuleNamespaceRole>, bits: u64) -> bool {
+        if RetirementPhase::of_role(role) > self.phase {
             return true;
         }
         let dictionary = Self::dictionary(bits);
@@ -47,31 +65,35 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
     }
 
     fn capture_namespaces(&mut self, state: &RuntimeState) {
-        if self.phase < 1
+        if self.phase < RetirementPhase::Sys
             && let Some(bits) = state.interpreter_sys.module(self.py)
             && !self
                 .namespaces
                 .iter()
-                .any(|&(old, rank)| old == bits && rank == 1)
+                .any(|&(old, rank)| old == bits && rank == RetirementPhase::Sys)
         {
             inc_ref_bits(self.py, bits);
-            self.namespaces.push((bits, 1));
+            self.namespaces.push((bits, RetirementPhase::Sys));
         }
-        if self.phase < 2
+        if self.phase < RetirementPhase::Builtins
             && let Some(bits) =
                 crate::builtins::module_table::interpreter_builtins_dictionary(self.py)
             && !self
                 .namespaces
                 .iter()
-                .any(|&(owned, rank)| owned == bits && rank == 2)
+                .any(|&(owned, rank)| owned == bits && rank == RetirementPhase::Builtins)
         {
             inc_ref_bits(self.py, bits);
-            self.namespaces.push((bits, 2));
+            self.namespaces.push((bits, RetirementPhase::Builtins));
         }
-        for (name, phase) in [("sys", 1), ("builtins", 2)] {
+        for role in [ModuleNamespaceRole::Sys, ModuleNamespaceRole::Builtins] {
+            let phase = RetirementPhase::of_role(Some(role));
             if phase > self.phase
-                && let Some(bits) =
-                    crate::builtins::module_table::retain_shutdown_namespace(self.py, state, name)
+                && let Some(bits) = crate::builtins::module_table::retain_shutdown_namespace(
+                    self.py,
+                    state,
+                    role.name().as_str(),
+                )
             {
                 if self
                     .namespaces
@@ -90,14 +112,14 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
         crate::gil_assert();
         self.capture_namespaces(state);
         let mut modules = Vec::new();
-        if self.phase >= 2
+        if self.phase >= RetirementPhase::Builtins
             && let Some(bits) = state.interpreter_builtins.take_for_shutdown(self.py)
         {
             modules.push(bits);
         }
         // The interpreter role retires with sys, independently of public
         // replacement/deletion. Its terminal sentinel forbids resurrection.
-        if self.phase >= 1
+        if self.phase >= RetirementPhase::Sys
             && let Some(bits) = state.interpreter_sys.take_for_shutdown(self.py)
         {
             modules.push(bits);
@@ -109,7 +131,7 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
             crate::builtins::module_table::take_module_roots_for_shutdown(
                 self.py,
                 state,
-                |name, bits| self.keeps(name, bits),
+                |name, bits| self.keeps(ModuleNamespaceRole::from_name(name), bits),
             ),
         );
         self.namespaces.retain(|&(bits, phase)| {
@@ -133,7 +155,7 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
             let Some(dictionary) = Self::dictionary(bits) else {
                 continue;
             };
-            if self.keeps("", bits) || cleared.contains(&dictionary) {
+            if self.keeps(None, bits) || cleared.contains(&dictionary) {
                 continue;
             }
             let Some(ptr) = obj_from_bits(dictionary).as_ptr() else {
@@ -156,10 +178,11 @@ impl<'a, 'py> ModuleRetirement<'a, 'py> {
     // The caller invokes this only when every callback owner and thread-state
     // domain has stopped changing. A new phase itself requires another pass.
     pub(super) fn advance(&mut self) -> bool {
-        if self.phase == 2 {
-            return false;
-        }
-        self.phase += 1;
+        self.phase = match self.phase {
+            RetirementPhase::Ordinary => RetirementPhase::Sys,
+            RetirementPhase::Sys => RetirementPhase::Builtins,
+            RetirementPhase::Builtins => return false,
+        };
         true
     }
 }
@@ -169,7 +192,7 @@ impl Drop for ModuleRetirement<'_, '_> {
         for (bits, _) in self.namespaces.drain(..) {
             dec_ref_bits(self.py, bits);
         }
-        if self.phase == 2 {
+        if self.phase == RetirementPhase::Builtins {
             crate::builtins::module_table::retire_module_dictionary(self.py);
         }
     }

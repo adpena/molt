@@ -105,10 +105,7 @@ impl Drop for PhysicalSlice {
 // Each test supplies owned arguments; this fixture adopts those references.
 fn new_slice(start: *mut PyObject, stop: *mut PyObject, step: *mut PyObject) -> PhysicalSlice {
     PhysicalSlice(Box::new(PySliceObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut molt_cpython_abi::abi_types::PySlice_Type,
-        },
+        ob_base: PyObject::new(1, &raw mut molt_cpython_abi::abi_types::PySlice_Type),
         start,
         stop,
         step,

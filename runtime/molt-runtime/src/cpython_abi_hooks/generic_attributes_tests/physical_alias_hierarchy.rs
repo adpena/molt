@@ -30,10 +30,10 @@ fn native_alias_diamond_preserves_physical_mro_and_canonical_projection() {
             let object_type = &raw mut PyBaseObject_Type;
 
             let mut sequence: PySequenceMethods = std::mem::zeroed();
-            sequence.sq_length = length_three as *const () as *mut std::ffi::c_void;
+            sequence.sq_length = Some(length_three);
             let mut alias =
                 NativeType::<PyTypeObject>::subtype(object_type, c"hierarchy.PhysicalAlias");
-            alias.tp_as_sequence = (&raw mut sequence).cast();
+            alias.tp_as_sequence = &raw mut sequence;
             let alias_type = &raw mut *alias;
             GLOBAL_BRIDGE
                 .bind_static_pyobj_to_runtime_handle(alias_type.cast(), class, false)
@@ -50,12 +50,12 @@ fn native_alias_diamond_preserves_physical_mro_and_canonical_projection() {
             let mut right_sequence: PySequenceMethods = std::mem::zeroed();
             let mut diamond_sequence: PySequenceMethods = std::mem::zeroed();
             let mut left = NativeType::<PyTypeObject>::subtype(alias_type, c"hierarchy.AliasLeft");
-            left.tp_as_sequence = (&raw mut left_sequence).cast();
+            left.tp_as_sequence = &raw mut left_sequence;
             assert_eq!(left.ready(), 0, "{}", native_error_description());
             let left_type = &raw mut *left;
             let mut right =
                 NativeType::<PyTypeObject>::subtype(alias_type, c"hierarchy.AliasRight");
-            right.tp_as_sequence = (&raw mut right_sequence).cast();
+            right.tp_as_sequence = &raw mut right_sequence;
             assert_eq!(right.ready(), 0, "{}", native_error_description());
             let right_type = &raw mut *right;
             let direct = [left_type.cast::<PyObject>(), right_type.cast()];
@@ -64,7 +64,7 @@ fn native_alias_diamond_preserves_physical_mro_and_canonical_projection() {
             let mut diamond =
                 NativeType::<PyTypeObject>::subtype(left_type, c"hierarchy.AliasDiamond");
             diamond.tp_bases = bases.into_ptr();
-            diamond.tp_as_sequence = (&raw mut diamond_sequence).cast();
+            diamond.tp_as_sequence = &raw mut diamond_sequence;
             assert_eq!(diamond.ready(), 0, "{}", native_error_description());
             let diamond_type = &raw mut *diamond;
             assert_eq!((*left_type).tp_base, alias_type);

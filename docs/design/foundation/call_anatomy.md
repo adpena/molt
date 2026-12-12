@@ -1978,9 +1978,10 @@ the plan's field count (one loop over contiguous words and the tail dictionary w
 the field-layout closure and the dictionary-pointer dispatch.
 
 *4. Runtime allocation fast path.* `molt_object_new` and `molt_object_new_bound` read the class
-plan. With `INLINE_ALLOC` they allocate the size class (plus the GC head unless `UNTRACKED`),
-store the header, fill the field words with the missing singleton, retain the class into the
-inline lane, admit the GC member and publish, with no re-validation: the plan exists only for a
+plan. With `INLINE_ALLOC` they allocate the size class plus the class word and, unless
+`UNTRACKED`, a GC head.
+They store the header, fill the fields with the missing singleton, retain the class into the
+inline lane, admit the GC member and publish. The plan exists only for a
 sealed class, and a mutation that could invalidate it rewrites it first. Without it they take the
 current path, which keeps every error.
 
@@ -1992,17 +1993,17 @@ shared walker lowers it on every backend through its frame builder, as `field_sl
   resource limit installed, no profile counters), call the allocator entry
   (`molt_heap_alloc_zeroed(bytes)`: `mi_zalloc_small` on native, the target allocator on WASM; a C
   program pays the same call), store the header words (type id and count 1 as one 64-bit store;
-  flags, size class and aux kind as one; the class word), fill the fields with the missing
-  singleton, retain the class inline, and, unless `UNTRACKED`, push the member and count the
+  flags, size class and aux kind as one), fill the fields with the missing singleton, retain the
+  class into the prefix word, and, unless `UNTRACKED`, push the member and count the
   allocation through the GC record the thread record lends (step 6). A null result, a set hooks
   word, a missing plan bit or a full member vector takes `molt_object_new_bound`.
 - Release: the existing `generate_refcount` release keeps its window. On the cold side, a count of
   1 on an object whose header snapshot matches the terminal fast path of step 3, whose class plan
   is `PLAIN` without `FINALIZER`, with the hooks word zero and no terminal release active on the
   thread, frees inline: untrack through the GC record, store nothing else, call
-  `molt_heap_free(head)`, release the class inline. Everything else calls `molt_dec_ref_obj`.
-- `type(x)` where the frontend proved `x`'s exact class durable: the class word of the header
-  (aux word masked), retained, or the class constant when the class is a proven global.
+  `molt_heap_free(object)`, release the class inline. Everything else calls `molt_dec_ref_obj`.
+- `type(x)` where the frontend proved `x`'s exact class durable: read and retain the class through
+  the inline aux word, or use the class constant when the class is a proven global.
 
 *6. The GC record.* Inline tracking needs the runtime's generation-0 member vector, ordinal counter
 and count words at fixed offsets. `GcRuntimeState` exposes them through one `#[repr(C)]` record
@@ -2444,11 +2445,12 @@ instructions retired on LLVM (-50%; about 469 -> 231 per call) and 2.214 G -> 1.
 `molt_codegen_abi::list_item`, over the frame builder's primitives (the method site pattern).
 The fast path admits an exact list at an inline-int index in range after the negative-index
 adjustment: pointer and int tags, a list type id (`TYPE_ID_LIST` or `TYPE_ID_LIST_INT`), no C
-view, an aux kind of `NONE` or `CLASS_INLINE` with zero class bits, then a length load, one
-unsigned bounds compare and the element load. A generic element is retained; a compact int
-element is boxed inline. A store retains the new word, stores it and releases the old one; a
-compact int list stores an inline int's payload. Everything else (a subclass, a sidecar, a
-compact bool list, a bool, big-int or `__index__` index, out of range, another container, a
+view or sidecar, then a length load, one unsigned bounds compare and the element load. A generic
+element is retained, and a compact int element is boxed inline. The aux kind alone admits
+classless storage. An inline class lane requires a zero class edge. A store retains the new word,
+stores it and releases the old one. A compact int list stores an inline int's payload. Everything
+else (a subclass, a sidecar, a compact bool list, a bool, big-int or `__index__` index, out of
+range, another container, a
 free-threaded build) calls the runtime entry the site called before, which keeps IndexError,
 `__index__` and subclass dispatch.
 
@@ -2456,8 +2458,8 @@ The storage layout made this possible: every list kind keeps one `#[repr(C)]` `M
 data pointer and length sit at `LIST_STORAGE_DATA_OFFSET` and `LIST_STORAGE_LEN_OFFSET` (`Vec`'s
 field order is not an ABI). The storage kind is a heap fact, read from the type id at each
 access, because a store can promote a compact list to generic words; no type proof selects it.
-An exact list carries no class edge: the runtime allocates every list with a zero inline class
-word, and a subclass instance stores its class there.
+Ordinary exact lists allocate without a class lane. Native subclass instances reserve and
+initialize a class edge through the subtype constructor.
 
 Measured (release, macOS arm64, instructions retired, three interleaved runs per binary, output
 identical), against the storage migration alone: the `isinstance(objs[i & 63], str)` loop
@@ -2466,7 +2468,8 @@ identical), against the storage migration alone: the `isinstance(objs[i & 63], s
 `molt_getitem_method` every iteration (`index_impl` and `pin_item` held about 20% of self
 samples); after it the read is inline and only `isinstance` remains a runtime call.
 
-Exact tuples read inline from the same generator (2026-11-14). A tuple keeps a 64-bit length
+Exact tuples read inline from the same generator (2026-11-14). The aux discriminator admits
+inline hash state without reading it. A tuple keeps a 64-bit length
 word and its items inline (`TUPLE_STORAGE_LEN_OFFSET`, `TUPLE_STORAGE_ITEMS_OFFSET`, asserted
 beside `TupleStorage`), so a tuple read is one bounds compare and one load from the object; a
 tuple store is never admitted. The site's proven TIR type selects `ItemContainers`: `Tuple` and
@@ -3001,7 +3004,7 @@ three frame-home stores and the checks after them are about 24 of the 51. Plan, 
 1. **Homes never raise.** A home store raises today in two cases: a raw full-range int whose
    result view is boxed (the store allocates the box), and a raw float whose NaN tag bits are set
    (boxing allocates a heap float). Fix both by type: a home of a raw scalar holds the raw bits
-   (`FRAME_HOME_RAW_INT` exists; add `FRAME_HOME_RAW_FLOAT`) and its observers box; and a home
+   (`FrameHomeKind::RawInt` exists; add `FrameHomeKind::RawFloat`) and its observers box; and a home
    store whose result view is boxed requires a boxed operand (the representation plan boxes it at
    its producer, so the home and the view share one object). `frame_home_store` then joins
    `nothrow_copy_kinds`, check elimination and the exception-region verifier read the same fact,

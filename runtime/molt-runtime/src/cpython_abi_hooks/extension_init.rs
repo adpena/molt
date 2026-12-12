@@ -3,8 +3,8 @@
 //! objects retain them. Cache rollback preserves errors; semantic owners retire ordinarily.
 
 use super::*;
-use crate::BuiltinExc;
 use crate::object::foreign::{NativeObjectOwner, retire_native_reference};
+use crate::{BuiltinExc, NameId};
 
 thread_local! {
     // Rust-owned names carry no GC roots. All linked header transports use
@@ -54,7 +54,7 @@ pub(super) unsafe extern "C" fn hook_alloc_extension_module(data: *const u8, len
 
 unsafe fn run_extension_init(
     py: &crate::PyToken<'_>,
-    init: unsafe extern "C" fn() -> *mut PyObject,
+    init: molt_cpython_abi::hooks::ExtensionInitCallback,
     name_bits: u64,
     origin_bits: u64,
     spec_bits: u64,
@@ -200,7 +200,7 @@ pub(crate) fn molt_cpython_abi_run_static_extension_init_attached_body(
             return none;
         }
         let init = unsafe {
-            std::mem::transmute::<usize, unsafe extern "C" fn() -> *mut PyObject>(address)
+            std::mem::transmute::<usize, molt_cpython_abi::hooks::ExtensionInitCallback>(address)
         };
         unsafe { run_extension_init(py, init, name_bits, none, spec.bits(), create_only, true) }
     })
@@ -288,6 +288,64 @@ enum ExtensionPublicationAdmission {
     VacantOrSelf,
 }
 
+#[derive(Debug)]
+enum ModulePublicationError {
+    PendingException,
+    ConflictingModule,
+    StateRegistration,
+    ResultOwnership,
+    InvalidHandle,
+    NonModule,
+    MissingDefinition,
+    StaticCustody,
+    InitialMetadata,
+    MissingSpecAttribute(NameId),
+    FailedMetadata(NameId),
+    ExecSlot,
+}
+
+impl ModulePublicationError {
+    fn diagnostic(
+        self,
+        name: &str,
+        pending_message: &'static str,
+    ) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::PendingException => return pending_message.into(),
+            Self::StateRegistration => return "extension module state registration failed".into(),
+            Self::ResultOwnership => {
+                return "extension module result could not transfer ABI ownership".into();
+            }
+            Self::ConflictingModule => {
+                format!("{name}: extension publication found a different module")
+            }
+            Self::InvalidHandle => {
+                format!("{name}: extension PyInit returned an invalid module handle")
+            }
+            Self::NonModule => format!("{name}: extension PyInit returned a non-module object"),
+            Self::MissingDefinition => format!("{name}: PyInit did not return an extension module"),
+            Self::StaticCustody => {
+                format!("{name}: static extension returned a module with different custody")
+            }
+            Self::InitialMetadata => {
+                format!("{name}: extension module metadata initialization failed")
+            }
+            Self::MissingSpecAttribute(attr) => {
+                format!(
+                    "{name}: extension spec has no {}",
+                    attr.as_c_str().to_string_lossy()
+                )
+            }
+            Self::FailedMetadata(attr) => format!(
+                "{name}: extension {} metadata initialization failed",
+                attr.as_c_str().to_string_lossy()
+            ),
+            Self::ExecSlot => format!("{name}: PyModuleDef Py_mod_exec slot returned non-zero"),
+        }
+        .into()
+    }
+}
+
 struct ModulePublication {
     object: NativeObjectOwner,
     name_bits: u64,
@@ -301,22 +359,19 @@ impl ModulePublication {
     fn publish(
         &mut self,
         py: &crate::PyToken<'_>,
-        name: &str,
         bits: u64,
         admission: ExtensionPublicationAdmission,
-    ) -> Result<(), String> {
+    ) -> Result<(), ModulePublicationError> {
         if admission == ExtensionPublicationAdmission::VacantOrSelf {
             let existing =
                 crate::builtins::modules::molt_module_cache_get_attached_body(py, self.name_bits);
             if crate::exception_pending(py) {
-                return Err(String::new());
+                return Err(ModulePublicationError::PendingException);
             }
             let conflicts = existing != bits && !MoltObject::from_bits(existing).is_none();
             dec_ref_bits(py, existing);
             if conflicts {
-                return Err(format!(
-                    "{name}: extension publication found a different module"
-                ));
+                return Err(ModulePublicationError::ConflictingModule);
             }
         }
         // Publication can fail after installing only some owners. Rollback
@@ -328,7 +383,7 @@ impl ModulePublication {
             crate::builtins::modules::ModuleCachePublication::Extension,
         );
         if crate::exception_pending(py) {
-            return Err(String::new());
+            return Err(ModulePublicationError::PendingException);
         }
         Ok(())
     }
@@ -337,24 +392,24 @@ impl ModulePublication {
         &mut self,
         bits: u64,
         import: Option<(&crate::c_api::ExtensionImportIdentity, Option<u64>)>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ModulePublicationError> {
         if self.register_state {
             if crate::c_api::module_state_add_with_import(bits, self.def.addr(), import) != 0 {
-                return Err("extension module state registration failed".into());
+                return Err(ModulePublicationError::StateRegistration);
             }
             self.register_state = false;
         }
         Ok(())
     }
 
-    unsafe fn commit(mut self) -> Result<u64, String> {
+    unsafe fn commit(mut self) -> Result<u64, ModulePublicationError> {
         // Acquire an independent runtime owner, then Drop releases only the
         // constructor C ref without dismantling a projection still referenced
         // by native m_self edges.
         let Some(bits) = (unsafe {
             molt_cpython_abi::bridge::GLOBAL_BRIDGE.molt_value_for_pyobj(self.object.as_ptr())
         }) else {
-            return Err("extension module result could not transfer ABI ownership".into());
+            return Err(ModulePublicationError::ResultOwnership);
         };
         debug_assert!(!self.register_state);
         self.committed = true;
@@ -381,9 +436,8 @@ pub(crate) fn with_test_module_publication(
         published: false,
         committed: false,
     };
-    let name = crate::string_obj_to_owned(MoltObject::from_bits(name_bits)).unwrap();
     publication
-        .publish(py, &name, module, ExtensionPublicationAdmission::Replace)
+        .publish(py, module, ExtensionPublicationAdmission::Replace)
         .unwrap();
     control();
     drop(publication); // Actual conditional extension rollback authority.
@@ -406,7 +460,6 @@ impl Drop for ModulePublication {
 
 struct ModuleResultContext<'a> {
     name_bits: u64,
-    name: &'a str,
     spec: *mut PyObject,
     origin_bits: u64,
     phase: ExtensionPhase,
@@ -419,10 +472,9 @@ unsafe fn module_result_to_bits(
     object: *mut PyObject,
     def: *mut PyModuleDef,
     context: ModuleResultContext<'_>,
-) -> Result<u64, String> {
+) -> Result<u64, ModulePublicationError> {
     let ModuleResultContext {
         name_bits,
-        name,
         spec,
         origin_bits,
         phase,
@@ -442,26 +494,20 @@ unsafe fn module_result_to_bits(
         .molt_handle_for_pyobj(object)
         .map(|value| value.bits())
     else {
-        return Err(format!(
-            "{name}: extension PyInit returned an invalid module handle"
-        ));
+        return Err(ModulePublicationError::InvalidHandle);
     };
     let Some(ptr) = MoltObject::from_bits(bits).as_ptr() else {
-        return Err(format!(
-            "{name}: extension PyInit returned a non-module object"
-        ));
+        return Err(ModulePublicationError::NonModule);
     };
     if unsafe { object_type_id(ptr) } != TYPE_ID_MODULE {
-        return Err(format!(
-            "{name}: extension PyInit returned a non-module object"
-        ));
+        return Err(ModulePublicationError::NonModule);
     }
     if publication.def.is_null() {
         publication.def =
             crate::c_api::molt_module_capi_get_def_attached_body(py, bits) as *mut PyModuleDef;
     }
     if single_phase && publication.def.is_null() {
-        return Err(format!("{name}: PyInit did not return an extension module"));
+        return Err(ModulePublicationError::MissingDefinition);
     }
     if let Some((provider, exports_started)) = linked_provider
         && !crate::c_api::record_static_extension_module(
@@ -471,47 +517,41 @@ unsafe fn module_result_to_bits(
             exports_started,
         )
     {
-        return Err(format!(
-            "{name}: static extension returned a module with different custody"
-        ));
+        return Err(ModulePublicationError::StaticCustody);
     }
     let spec_bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
         .molt_handle_for_pyobj(spec)
         .expect("runtime-owned spec has a managed view")
         .bits();
     if !unsafe {
-        module_set_bits(bits, b"__spec__", spec_bits)
+        module_set_bits(bits, NameId::DunderSpec.as_c_str().to_bytes(), spec_bits)
             && (MoltObject::from_bits(origin_bits).is_none()
-                || module_set_bits(bits, b"__file__", origin_bits))
+                || module_set_bits(bits, NameId::DunderFile.as_c_str().to_bytes(), origin_bits))
     } {
-        return Err(format!(
-            "{name}: extension module metadata initialization failed"
-        ));
+        return Err(ModulePublicationError::InitialMetadata);
     }
     // Package specs own their own name as parent. Splitting the module name
     // here would create a second, incorrect metadata authority for packages.
-    for (source, destination) in [(c"loader", c"__loader__"), (c"parent", c"__package__")] {
-        let value =
-            unsafe { molt_cpython_abi::api::object::PyObject_GetAttrString(spec, source.as_ptr()) };
+    for (source, destination) in [
+        (NameId::Loader, NameId::DunderLoader),
+        (NameId::Parent, NameId::DunderPackage),
+    ] {
+        let value = unsafe {
+            molt_cpython_abi::api::object::PyObject_GetAttrString(spec, source.as_c_str().as_ptr())
+        };
         if value.is_null() {
-            return Err(format!(
-                "{name}: extension spec has no {}",
-                source.to_string_lossy()
-            ));
+            return Err(ModulePublicationError::MissingSpecAttribute(source));
         }
         let status = unsafe {
             molt_cpython_abi::api::object::PyObject_SetAttrString(
                 object,
-                destination.as_ptr(),
+                destination.as_c_str().as_ptr(),
                 value,
             )
         };
         retire_native_reference(|| unsafe { molt_cpython_abi::api::refcount::Py_DECREF(value) });
         if status != 0 {
-            return Err(format!(
-                "{name}: extension {} metadata initialization failed",
-                destination.to_string_lossy()
-            ));
+            return Err(ModulePublicationError::FailedMetadata(destination));
         }
     }
     // The first successful single-phase import registers before publication
@@ -519,7 +559,7 @@ unsafe fn module_result_to_bits(
     // publish first. Retired public owners can execute callbacks here.
     let register_first = matches!(phase, ExtensionPhase::SinglePhase { reload: false })
         && crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
-    let register = |publication: &mut ModulePublication| -> Result<(), String> {
+    let register = |publication: &mut ModulePublication| -> Result<(), ModulePublicationError> {
         let snapshot = if matches!(phase, ExtensionPhase::SinglePhase { .. })
             && import_identity.is_some()
             && unsafe { (*publication.def).m_size == -1 }
@@ -527,7 +567,7 @@ unsafe fn module_result_to_bits(
             let dict = unsafe { crate::object::layout::module_dict_bits(ptr) };
             let copied = crate::molt_dict_copy_attached_body(py, dict);
             if crate::exception_pending(py) {
-                return Err(String::new());
+                return Err(ModulePublicationError::PendingException);
             }
             Some(LegacySnapshotOwner(copied))
         } else {
@@ -543,16 +583,14 @@ unsafe fn module_result_to_bits(
     }
     match phase {
         ExtensionPhase::SinglePhase { .. } => {
-            publication.publish(py, name, bits, ExtensionPublicationAdmission::Replace)?;
+            publication.publish(py, bits, ExtensionPublicationAdmission::Replace)?;
         }
         ExtensionPhase::MultiPhase { execute: true } => {
-            publication.publish(py, name, bits, ExtensionPublicationAdmission::VacantOrSelf)?;
+            publication.publish(py, bits, ExtensionPublicationAdmission::VacantOrSelf)?;
             if !def.is_null()
                 && unsafe { molt_cpython_abi::api::modules::PyModule_ExecDef(object, def) } != 0
             {
-                return Err(format!(
-                    "{name}: PyModuleDef Py_mod_exec slot returned non-zero"
-                ));
+                return Err(ModulePublicationError::ExecSlot);
             }
         }
         ExtensionPhase::MultiPhase { execute: false } | ExtensionPhase::LegacyReplay => {}
@@ -647,7 +685,6 @@ fn restore_legacy_extension(
             def,
             ModuleResultContext {
                 name_bits,
-                name,
                 spec,
                 origin_bits,
                 phase: ExtensionPhase::LegacyReplay,
@@ -661,7 +698,7 @@ fn restore_legacy_extension(
     retire_native_reference(|| unsafe { molt_cpython_abi::api::refcount::Py_DECREF(spec) });
     match result {
         Ok(bits) => bits,
-        Err(message) => initialization_failure(py, &message),
+        Err(error) => initialization_failure(py, &error.diagnostic(name, "")),
     }
 }
 
@@ -869,7 +906,6 @@ fn initialize_result(
             def,
             ModuleResultContext {
                 name_bits,
-                name: &name,
                 spec,
                 origin_bits,
                 phase: if definition {
@@ -889,13 +925,9 @@ fn initialize_result(
     retire_native_reference(|| unsafe { molt_cpython_abi::api::refcount::Py_DECREF(spec) });
     match outcome {
         Ok(bits) => bits,
-        Err(message) => initialization_failure(
+        Err(error) => initialization_failure(
             py,
-            if message.is_empty() {
-                "extension module initialization failed"
-            } else {
-                &message
-            },
+            &error.diagnostic(&name, "extension module initialization failed"),
         ),
     }
 }
@@ -925,7 +957,7 @@ pub(super) fn molt_cpython_abi_pyinit_module_to_bits(
 }
 
 pub(super) unsafe extern "C" fn hook_initialize_extension(
-    init: unsafe extern "C" fn() -> *mut PyObject,
+    init: molt_cpython_abi::hooks::ExtensionInitCallback,
     name_bits: u64,
     origin_bits: u64,
     spec_bits: u64,
@@ -1002,13 +1034,10 @@ pub(crate) fn execute_prepared_extension(
             publication.committed = true;
             return MoltObject::none().bits();
         }
-        if let Err(message) = publication.publish(
-            py,
-            &name,
-            module_bits,
-            ExtensionPublicationAdmission::VacantOrSelf,
-        ) {
-            return initialization_failure(py, &message);
+        if let Err(error) =
+            publication.publish(py, module_bits, ExtensionPublicationAdmission::VacantOrSelf)
+        {
+            return initialization_failure(py, &error.diagnostic(&name, ""));
         }
         if molt_cpython_abi::api::modules::PyModule_ExecDef(object, def) != 0 {
             return initialization_failure(py, &format!("{name}: Py_mod_exec failed"));
@@ -1028,7 +1057,6 @@ mod tests {
     };
     use molt_cpython_abi::api::{modules, object, refcount, strings};
     use std::cell::Cell;
-    use std::ffi::c_void;
 
     thread_local! {
         static EXEC_CALLS: Cell<usize> = const { Cell::new(0) };
@@ -1084,10 +1112,7 @@ mod tests {
     fn single_definition(methods: *mut PyMethodDef) -> PyModuleDef {
         PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: ptr::null_mut(),
-                },
+                ob_base: PyObject::new(1, ptr::null_mut()),
                 m_init: None,
                 m_index: 0,
                 m_copy: ptr::null_mut(),
@@ -1097,9 +1122,9 @@ mod tests {
             m_size: -1,
             m_methods: methods,
             m_slots: ptr::null_mut(),
-            m_traverse: ptr::null_mut(),
-            m_clear: ptr::null_mut(),
-            m_free: ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         }
     }
 
@@ -1243,7 +1268,7 @@ mod tests {
             let modules = crate::builtins::modules::sys_modules_dict_bits(py, sys).unwrap();
             let modules_ptr = MoltObject::from_bits(modules).as_ptr().unwrap();
             for minor in [12, 13, 14] {
-                let mut target = previous.clone();
+                let mut target = previous;
                 target.minor = minor;
                 *state.sys_version_info.lock().unwrap() = Some(target);
                 for size in [-1, 0] {
@@ -1366,12 +1391,16 @@ mod tests {
             assert!(crate::object::ops::dict_del_in_place(py, modules_ptr, name).unwrap());
             let mut slots = [
                 PyModuleDef_Slot {
-                    slot: 2,
-                    value: reimport_exec as *mut c_void,
+                    slot: molt_cpython_abi::abi_types::ModuleSlotCode::EXEC,
+                    value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                        exec: Some(reimport_exec),
+                    },
                 },
                 PyModuleDef_Slot {
-                    slot: 0,
-                    value: ptr::null_mut(),
+                    slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                    value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                        raw: ptr::null_mut(),
+                    },
                 },
             ];
             let mut def = single_definition(ptr::null_mut());
@@ -1575,12 +1604,16 @@ mod tests {
             ] {
                 let mut slots = [
                     PyModuleDef_Slot {
-                        slot: 2,
-                        value: reimport_exec as *mut c_void,
+                        slot: molt_cpython_abi::abi_types::ModuleSlotCode::EXEC,
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                            exec: Some(reimport_exec),
+                        },
                     },
                     PyModuleDef_Slot {
-                        slot: 0,
-                        value: ptr::null_mut(),
+                        slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                            raw: ptr::null_mut(),
+                        },
                     },
                 ];
                 let mut def = single_definition(ptr::null_mut());
@@ -1788,12 +1821,16 @@ mod tests {
                 ];
                 let mut slots = [
                     PyModuleDef_Slot {
-                        slot: 2,
-                        value: reimport_exec as *mut c_void,
+                        slot: molt_cpython_abi::abi_types::ModuleSlotCode::EXEC,
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                            exec: Some(reimport_exec),
+                        },
                     },
                     PyModuleDef_Slot {
-                        slot: 0,
-                        value: ptr::null_mut(),
+                        slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                            raw: ptr::null_mut(),
+                        },
                     },
                 ];
                 let mut def = single_definition(methods.as_mut_ptr());
@@ -2238,24 +2275,29 @@ mod tests {
                 ];
                 let mut slots = [
                     PyModuleDef_Slot {
-                        slot: 2,
-                        value: exec as *mut c_void,
+                        slot: molt_cpython_abi::abi_types::ModuleSlotCode::EXEC,
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue { exec: Some(exec) },
                     },
                     PyModuleDef_Slot {
-                        slot: if custom_create { 1 } else { 0 },
-                        value: create as *mut c_void,
+                        slot: if custom_create {
+                            molt_cpython_abi::abi_types::ModuleSlotCode::CREATE
+                        } else {
+                            molt_cpython_abi::abi_types::ModuleSlotCode::END
+                        },
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                            create: Some(create),
+                        },
                     },
                     PyModuleDef_Slot {
-                        slot: 0,
-                        value: ptr::null_mut(),
+                        slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                        value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                            raw: ptr::null_mut(),
+                        },
                     },
                 ];
                 let mut def = PyModuleDef {
                     m_base: PyModuleDef_Base {
-                        ob_base: PyObject {
-                            ob_refcnt: 1,
-                            ob_type: &raw mut PyModuleDef_Type,
-                        },
+                        ob_base: PyObject::new(1, &raw mut PyModuleDef_Type),
                         m_init: None,
                         m_index: 0,
                         m_copy: ptr::null_mut(),
@@ -2265,9 +2307,9 @@ mod tests {
                     m_size: 1,
                     m_methods: methods.as_mut_ptr(),
                     m_slots: slots.as_mut_ptr(),
-                    m_traverse: ptr::null_mut(),
-                    m_clear: ptr::null_mut(),
-                    m_free: ptr::null_mut(),
+                    m_traverse: None,
+                    m_clear: None,
+                    m_free: None,
                 };
                 let none = MoltObject::none().bits();
                 let init = reimport_init as *const () as u64;

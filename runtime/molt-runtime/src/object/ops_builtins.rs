@@ -1367,6 +1367,7 @@ mod direct_call_tests {
                 ] {
                     let code = alloc_code_obj(
                         py,
+                        crate::object::layout::CodeScopeKind::Function,
                         name_bits,
                         name_bits,
                         1,
@@ -1483,6 +1484,7 @@ mod direct_call_tests {
                 let varnames_bits = MoltObject::from_ptr(varnames).bits();
                 let code = alloc_code_obj(
                     py,
+                    crate::object::layout::CodeScopeKind::Function,
                     name_bits,
                     name_bits,
                     1,
@@ -1812,7 +1814,7 @@ pub(crate) fn molt_abs_builtin_attached_body(_py: &crate::PyToken<'_>, val_bits:
         if let Some(ptr) = complex_ptr_from_bits(val_bits)
             && unsafe { crate::object::iterable::builtin_receiver(_py, ptr) }
         {
-            let value = unsafe { *complex_ref(ptr) };
+            let value = unsafe { complex_parts(ptr) };
             return float_result_bits(_py, value.re.hypot(value.im));
         }
         if let Some(method) = unsafe {
@@ -2213,7 +2215,7 @@ pub(crate) fn molt_int_bool_method_attached_body(_py: &crate::PyToken<'_>, self_
 
 /// `int.__ceil__`, `__floor__` and `__trunc__` return the exact int value, as
 /// CPython's `int_int` does: a bool or int-subclass receiver yields a plain int.
-fn int_exact_value_method(py: &crate::PyToken<'_>, self_bits: u64, method: &str) -> u64 {
+fn int_exact_value_method(py: &crate::PyToken<'_>, self_bits: u64, method: NameId) -> u64 {
     if let Some(value) = crate::builtins::numbers::exact_integer_from_storage(py, self_bits) {
         return value;
     }
@@ -2221,25 +2223,28 @@ fn int_exact_value_method(py: &crate::PyToken<'_>, self_bits: u64, method: &str)
     raise_exception::<_>(
         py,
         BuiltinExc::TypeError,
-        &format!("descriptor '{method}' requires a 'int' object but received '{type_label}'"),
+        &format!(
+            "descriptor '{}' requires a 'int' object but received '{type_label}'",
+            method.as_str()
+        ),
     )
 }
 
 pub(crate) fn molt_int_ceil_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        int_exact_value_method(py, self_bits, "__ceil__")
+        int_exact_value_method(py, self_bits, NameId::DunderCeil)
     })
 }
 
 pub(crate) fn molt_int_floor_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        int_exact_value_method(py, self_bits, "__floor__")
+        int_exact_value_method(py, self_bits, NameId::DunderFloor)
     })
 }
 
 pub(crate) fn molt_int_trunc_method_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        int_exact_value_method(py, self_bits, "__trunc__")
+        int_exact_value_method(py, self_bits, NameId::DunderTrunc)
     })
 }
 

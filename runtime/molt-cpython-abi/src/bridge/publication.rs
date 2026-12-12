@@ -351,7 +351,7 @@ impl PendingNumericEntry {
         record: NumericCarrierRecord,
         bits: AbiHandle,
     ) -> Option<Self> {
-        let external_refs = unsafe { (*pointer).ob_refcnt };
+        let external_refs = unsafe { (*pointer).refcount.get() };
         let runtime_refs = unsafe { crate::hooks::hooks_or_stubs().ref_count(bits) };
         if external_refs <= 0 || runtime_refs == 0 {
             unsafe { ManagedEntryRejection::InvalidNumericTransfer.set_error() };
@@ -408,7 +408,7 @@ impl ManagedEntryInput for PendingNumericEntry {
             && !address.direct_molt_py.contains_key(&key)
             && !address.foreign.contains_key(&key)
             && !address.foreign_inflight.contains(&key)
-            && unsafe { (*pointer).ob_refcnt == self.external_refs }
+            && unsafe { (*pointer).refcount.get() == self.external_refs }
             && unsafe { crate::hooks::hooks_or_stubs().ref_count(self.bits) == self.runtime_refs }
     }
     fn commit(self, address: &mut AddressShard) -> Box<BridgeEntry> {
@@ -417,7 +417,7 @@ impl ManagedEntryInput for PendingNumericEntry {
             pointer: self.pointer,
             kind: self.record.kind,
         };
-        unsafe { (*allocation.pointer).ob_refcnt = self.published_refs };
+        unsafe { (*allocation.pointer).refcount.set(self.published_refs) };
         // Storage was reserved before locking. From here ownership transfer,
         // header update and publication cannot allocate, fail or invoke Python.
         Box::write(
@@ -425,7 +425,6 @@ impl ManagedEntryInput for PendingNumericEntry {
             BridgeEntry {
                 view: ManagedView::Numeric(allocation),
                 bits: self.bits,
-                unicode: None,
                 publication: PublicationState::Ready,
                 lifecycle: self.lifecycle,
             },
@@ -546,21 +545,24 @@ impl ObjectBridge {
         internal_c_ref: bool,
     ) -> Option<(Box<BridgeEntry>, *mut PyObject)> {
         let tag = Self::classify_handle(bits);
-        let ob_type = if tag == MoltTypeTag::Exception {
+        let ob_type = if matches!(
+            tag,
+            MoltTypeTag::Exception | MoltTypeTag::Code | MoltTypeTag::Frame
+        ) {
             let class_view = unsafe { self.runtime_class_view(bits) };
             if class_view.is_null() {
                 return None;
             }
             class_view
         } else {
-            unsafe { tag_to_type(tag) }
+            tag_to_type(tag)
         };
         let view = if matches!(
             tag,
             MoltTypeTag::Int | MoltTypeTag::Float | MoltTypeTag::Complex
         ) {
             let allocation = unsafe { crate::api::numbers::allocate_numeric_view(bits) }?;
-            unsafe { (*allocation.pointer).ob_refcnt = ob_refcnt };
+            unsafe { (*allocation.pointer).refcount.set(ob_refcnt) };
             ManagedView::Numeric(allocation)
         } else if tag == MoltTypeTag::Type {
             let creation_doc = unsafe { Self::managed_type_creation_doc(bits) }?;
@@ -595,22 +597,27 @@ impl ObjectBridge {
             };
             let mut object: PyTypeObject = unsafe { std::mem::zeroed() };
             object.ob_base = crate::abi_types::PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt,
-                    ob_type: &raw mut PyType_Type,
-                },
+                ob_base: PyObject::new(ob_refcnt, &raw mut PyType_Type),
                 ob_size: 0,
             };
             object.tp_name = name.as_ptr();
             object.tp_doc = creation_doc;
+            let code_class = matches!(
+                unsafe { (crate::hooks::hooks_or_stubs().code_class)() }.decode(),
+                crate::hooks::DecodedHandleResult::Ok(code) if code == bits
+            );
             object.tp_basicsize = if let Some(layout) = exception_layout {
                 crate::abi_types::exception_layout_basicsize(layout)
+            } else if code_class {
+                std::mem::offset_of!(crate::abi_types::PyCodeObject, co_code_adaptive) as isize
             } else if base.is_null() {
                 std::mem::size_of::<PyObject>() as crate::abi_types::Py_ssize_t
             } else {
                 unsafe { (*base).tp_basicsize }
             };
-            object.tp_itemsize = if exception_layout.is_some() || base.is_null() {
+            object.tp_itemsize = if code_class {
+                crate::abi_types::C_CODE_UNIT_BYTES as isize
+            } else if exception_layout.is_some() || base.is_null() {
                 0
             } else {
                 unsafe { (*base).tp_itemsize }
@@ -629,6 +636,10 @@ impl ObjectBridge {
                 object.tp_clear = Some(crate::api::memory::molt_managed_gc_clear);
             }
             object.tp_base = base;
+            if code_class {
+                object.tp_weaklistoffset =
+                    std::mem::offset_of!(crate::abi_types::PyCodeObject, co_weakreflist) as isize;
+            }
             let mut structseq =
                 unsafe { crate::api::typeobj::StructSequenceTypeProjection::prepare(bits) }.ok()?;
             let allocation = ManagedTypeAllocation::new(object);
@@ -640,28 +651,77 @@ impl ObjectBridge {
                 _name: name,
                 structseq,
             }
+        } else if tag == MoltTypeTag::Code {
+            ManagedView::Code(unsafe {
+                super::inspection::CodeViewAllocation::new(bits, ob_refcnt, ob_type)
+            }?)
         } else if tag == MoltTypeTag::Slice {
             ManagedView::Slice(Box::new(UnsafeCell::new(crate::abi_types::PySliceObject {
-                ob_base: PyObject { ob_refcnt, ob_type },
+                ob_base: PyObject::new(ob_refcnt, ob_type),
                 start: std::ptr::null_mut(),
                 stop: std::ptr::null_mut(),
                 step: std::ptr::null_mut(),
             })))
         } else if tag == MoltTypeTag::MemoryView {
-            let mut object: crate::abi_types::PyMemoryViewObject = unsafe { std::mem::zeroed() };
-            object.ob_base = PyObject { ob_refcnt, ob_type };
-            ManagedView::MemoryView {
-                object: Box::new(UnsafeCell::new(object)),
-                format: c"B".to_owned(),
+            ManagedView::MemoryView(unsafe {
+                super::memoryview::MemoryViewAllocation::new(bits, ob_refcnt, ob_type)
+            }?)
+        } else if tag == MoltTypeTag::Str {
+            let mut len = 0;
+            let data = unsafe { (crate::hooks::hooks_or_stubs().str_data)(bits, &mut len) };
+            if data.is_null() {
+                return None;
             }
+            let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+            let Some(text) = crate::api::strings::PythonStringBytes::from_bytes(bytes) else {
+                unsafe { ensure_result_error(c"invalid internal Python string storage") };
+                return None;
+            };
+            let Some(projection) = UnicodeProjection::from_text(ob_refcnt, ob_type, text, unsafe {
+                (crate::hooks::hooks_or_stubs().unicode_interning)(bits)
+            }) else {
+                unsafe { crate::api::errors::PyErr_NoMemory() };
+                return None;
+            };
+            ManagedView::Unicode(projection)
+        } else if tag == MoltTypeTag::Traceback {
+            ManagedView::Traceback(super::inspection::TracebackViewAllocation::new(
+                ob_refcnt, ob_type,
+            ))
+        } else if tag == MoltTypeTag::Bytes {
+            let hooks = crate::hooks::hooks_or_stubs();
+            let mut len = 0;
+            let data = unsafe { (hooks.bytes_data)(bits, &mut len) };
+            if data.is_null() || len > isize::MAX as usize {
+                unsafe { ensure_result_error(c"invalid runtime bytes extent") };
+                return None;
+            }
+            let data = unsafe { std::slice::from_raw_parts(data, len) };
+            let Some(view) =
+                super::bytes::BytesViewAllocation::new(ob_refcnt, ob_type, data, unsafe {
+                    (hooks.bytes_hash_snapshot)(bits)
+                })
+            else {
+                unsafe { crate::api::errors::PyErr_NoMemory() };
+                return None;
+            };
+            ManagedView::Bytes(view)
+        } else if tag == MoltTypeTag::ByteArray {
+            let mut object: crate::abi_types::PyByteArrayObject = unsafe { std::mem::zeroed() };
+            object.ob_base.ob_base = PyObject::new(ob_refcnt, ob_type);
+            ManagedView::ByteArray(Box::new(UnsafeCell::new(object)))
+        } else if tag == MoltTypeTag::Dict {
+            let object =
+                crate::abi_types::PyDictObject::unpublished(PyObject::new(ob_refcnt, ob_type));
+            ManagedView::Dictionary(Box::new(UnsafeCell::new(object)))
         } else if tag == MoltTypeTag::BoundMethod {
             let mut object: crate::abi_types::PyMethodObject = unsafe { std::mem::zeroed() };
-            object.ob_base = PyObject { ob_refcnt, ob_type };
+            object.ob_base = PyObject::new(ob_refcnt, ob_type);
             object.vectorcall = Some(crate::api::object::molt_runtime_vectorcall);
             ManagedView::Method(Box::new(UnsafeCell::new(object)))
         } else if tag == MoltTypeTag::RuntimeCallable {
             let mut object: crate::abi_types::PyCFunctionObject = unsafe { std::mem::zeroed() };
-            object.ob_base = PyObject { ob_refcnt, ob_type };
+            object.ob_base = PyObject::new(ob_refcnt, ob_type);
             object.vectorcall = Some(crate::api::object::molt_runtime_vectorcall);
             ManagedView::RuntimeCallable(Box::new(UnsafeCell::new(object)))
         } else if tag == MoltTypeTag::Tuple {
@@ -672,6 +732,7 @@ impl ObjectBridge {
                 return None;
             };
             let allocation = TupleAllocation::new(ob_refcnt, ob_type, visible, len)?;
+            allocation.set_hash(unsafe { (hooks.tuple_hash_snapshot)(bits) });
             ManagedView::Tuple { allocation }
         } else if tag == MoltTypeTag::List {
             let len = unsafe { (crate::hooks::hooks_or_stubs().list_len)(bits) };
@@ -694,33 +755,11 @@ impl ObjectBridge {
             }
             ManagedView::Exception(ExceptionAllocation::new(layout_kind, ob_refcnt, ob_type))
         } else {
-            ManagedView::Object(Box::new(BridgeHeader {
-                py_obj: UnsafeCell::new(PyObject { ob_refcnt, ob_type }),
-            }))
-        };
-        let unicode = if tag == MoltTypeTag::Str {
-            let mut len = 0;
-            let data = unsafe { (crate::hooks::hooks_or_stubs().str_data)(bits, &mut len) };
-            if data.is_null() {
-                return None;
-            }
-            let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-            let Some(text) = crate::api::strings::PythonStringBytes::from_bytes(bytes) else {
-                unsafe { ensure_result_error(c"invalid internal Python string storage") };
-                return None;
-            };
-            let Some(projection) = UnicodeProjection::from_text(text) else {
-                unsafe { crate::api::errors::PyErr_NoMemory() };
-                return None;
-            };
-            Some(projection)
-        } else {
-            None
+            ManagedView::Object(Box::new(UnsafeCell::new(PyObject::new(ob_refcnt, ob_type))))
         };
         let entry = Box::new(BridgeEntry {
             view,
             bits,
-            unicode,
             publication: PublicationState::Building {
                 owner: std::thread::current().id(),
             },
@@ -1108,7 +1147,7 @@ impl ObjectBridge {
     /// namespace-to-slot resolver; only native declarations supply C slots.
     pub(crate) fn type_uses_runtime_slots(&self, pointer: *mut PyTypeObject) -> bool {
         self.managed_type_storage(pointer).is_some()
-            || crate::api::typeobj::process_runtime_protocols(pointer).is_some()
+            || self.runtime_protocols_for_type(pointer).is_some()
             || unsafe { (crate::hooks::hooks_or_stubs().type_runtime_slots)(pointer) }
     }
 
@@ -1210,7 +1249,7 @@ impl ObjectBridge {
         unsafe {
             assert_eq!(
                 crate::hooks::hooks_or_stubs().classify_heap(bits),
-                MoltTypeTag::Type as u8,
+                MoltTypeTag::Type,
                 "semantic flags require a live managed type handle"
             );
             let roots = self.existing_type_projections(bits)?;
@@ -1275,8 +1314,7 @@ impl ObjectBridge {
             return Ok(None);
         };
         let bits = value.bits();
-        if unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits) } != MoltTypeTag::Type as u8
-        {
+        if unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits) } != MoltTypeTag::Type {
             return Ok(None);
         }
         let mirrored = {
@@ -1635,14 +1673,20 @@ impl ObjectBridge {
                 ManagedView::Method(_) => {
                     Some(|bridge, bits| bridge.refresh_method_view_with_origins(bits, None))
                 }
+                ManagedView::Code(_) => Some(Self::refresh_code_view),
+                ManagedView::Traceback(_) => Some(Self::refresh_traceback_view),
                 ManagedView::Tuple { .. } => Some(Self::refresh_tuple_view),
                 ManagedView::Slice(_) => {
                     Some(|bridge, bits| bridge.refresh_slice_view_with_origins(bits, None))
                 }
                 ManagedView::List { .. } => Some(Self::refresh_list_view),
                 ManagedView::Exception(_) => Some(Self::refresh_exception_view),
-                ManagedView::MemoryView { .. } => Some(Self::refresh_memoryview_view),
+                ManagedView::MemoryView(_) => Some(Self::refresh_memoryview_view),
+                ManagedView::ByteArray(_) => Some(Self::refresh_bytearray_view),
+                ManagedView::Dictionary(_) => Some(Self::refresh_dict_view),
                 ManagedView::Numeric(_)
+                | ManagedView::Unicode(_)
+                | ManagedView::Bytes(_)
                 | ManagedView::Object(_)
                 | ManagedView::CFunction(_)
                 | ManagedView::RuntimeCallable(_) => None,
@@ -1979,18 +2023,21 @@ impl ObjectBridge {
         let (initial_refs, has_non_view_runtime_owner) =
             initial_managed_view_refs(runtime_refs, true);
         let mut object = object;
-        object.func.ob_base.ob_refcnt = if crate::abi_types::is_immortal_refcnt(initial_refs) {
-            initial_refs
-        } else {
-            initial_refs + 1
-        };
+        object
+            .func
+            .ob_base
+            .refcount
+            .set(if crate::abi_types::is_immortal_refcnt(initial_refs) {
+                initial_refs
+            } else {
+                initial_refs + 1
+            });
         object.func.m_self = std::ptr::null_mut();
         object.func.m_module = std::ptr::null_mut();
         object.mm_class = std::ptr::null_mut();
         let mut entry = Box::new(BridgeEntry {
             view: ManagedView::CFunction(Box::new(UnsafeCell::new(object))),
             bits,
-            unicode: None,
             publication: PublicationState::Building {
                 owner: std::thread::current().id(),
             },
@@ -2177,34 +2224,9 @@ impl ObjectBridge {
             return MoltTypeTag::Float;
         }
         if obj.is_ptr() {
-            let hooks = crate::hooks::hooks_or_stubs();
-            let tag = unsafe { hooks.classify_heap(bits) };
-            match tag {
-                value if value == MoltTypeTag::RuntimeCallable as u8 => {
-                    MoltTypeTag::RuntimeCallable
-                }
-                value if value == MoltTypeTag::BoundMethod as u8 => MoltTypeTag::BoundMethod,
-                value if value == MoltTypeTag::Int as u8 => MoltTypeTag::Int,
-                value if value == MoltTypeTag::Float as u8 => MoltTypeTag::Float,
-                value if value == MoltTypeTag::Complex as u8 => MoltTypeTag::Complex,
-                value if value == MoltTypeTag::Str as u8 => MoltTypeTag::Str,
-                value if value == MoltTypeTag::Bytes as u8 => MoltTypeTag::Bytes,
-                value if value == MoltTypeTag::MemoryView as u8 => MoltTypeTag::MemoryView,
-                value if value == MoltTypeTag::Slice as u8 => MoltTypeTag::Slice,
-                value if value == MoltTypeTag::List as u8 => MoltTypeTag::List,
-                value if value == MoltTypeTag::Tuple as u8 => MoltTypeTag::Tuple,
-                value if value == MoltTypeTag::Dict as u8 => MoltTypeTag::Dict,
-                value if value == MoltTypeTag::Set as u8 => MoltTypeTag::Set,
-                value if value == MoltTypeTag::FrozenSet as u8 => MoltTypeTag::FrozenSet,
-                value if value == MoltTypeTag::Type as u8 => MoltTypeTag::Type,
-                value if value == MoltTypeTag::Module as u8 => MoltTypeTag::Module,
-                value if value == MoltTypeTag::Traceback as u8 => MoltTypeTag::Traceback,
-                value if value == MoltTypeTag::Exception as u8 => MoltTypeTag::Exception,
-                _ => MoltTypeTag::Other,
-            }
-        } else {
-            MoltTypeTag::Other
+            return unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits) };
         }
+        MoltTypeTag::Other
     }
 }
 
@@ -2233,7 +2255,7 @@ impl ObjectBridge {
                 .expect("retiring view disappeared");
             assert_eq!(entry.view.py_obj(), pointer);
             assert_eq!(entry.publication, PublicationState::Ready);
-            let refs = unsafe { (*pointer).ob_refcnt };
+            let refs = unsafe { (*pointer).refcount.get() };
             if !crate::abi_types::is_immortal_refcnt(refs) {
                 let pinned = checked_c_ref_increment(refs).unwrap_or_else(|| {
                     abort_refcount_invariant(
@@ -2242,7 +2264,7 @@ impl ObjectBridge {
                         entry.lifecycle,
                     )
                 });
-                unsafe { (*pointer).ob_refcnt = pinned };
+                unsafe { (*pointer).refcount.set(pinned) };
             }
             // Adopt the live view into the same closed transaction state used
             // by failed recursive publication. Decrefs still resolve through
@@ -2288,7 +2310,6 @@ mod bridge_publication_race_tests {
 
     #[test]
     fn same_handle_crossing_publishes_one_ready_pointer() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let bits = MoltObject::from_int(20_000).bits();
         let workers = 8;
@@ -2334,7 +2355,6 @@ mod bridge_publication_race_tests {
 
     #[test]
     fn building_publication_blocks_other_threads_until_ready() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let bits = MoltObject::from_int(30_000).bits();
         let (ptr, guard) = install_building_view(&bridge, bits);
@@ -2359,7 +2379,6 @@ mod bridge_publication_race_tests {
 
     #[test]
     fn publication_rollback_wakes_waiters_and_removes_both_directions() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let bits = MoltObject::from_int(40_000).bits();
         let (ptr, guard) = install_building_view(&bridge, bits);
@@ -2386,7 +2405,6 @@ mod bridge_publication_race_tests {
 
     #[test]
     fn release_waits_for_building_projection_before_retirement() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let bits = MoltObject::from_int(45_000).bits();
         let (ptr, guard) = install_building_view(&bridge, bits);
@@ -2440,7 +2458,7 @@ mod handle_tests {
                 let base_pointer = &raw mut base;
                 let child_pointer = &raw mut child;
                 let mut prefix: PyTypeObject = unsafe { std::mem::zeroed() };
-                prefix.ob_base.ob_base.ob_refcnt = 1;
+                prefix.ob_base.ob_base.refcount.set(1);
                 if allocated_heap {
                     prefix.tp_flags = crate::abi_types::Py_TPFLAGS_HEAPTYPE;
                 }
@@ -2484,7 +2502,6 @@ mod handle_tests {
                         let entry = Box::new(BridgeEntry {
                             view,
                             bits,
-                            unicode: None,
                             publication: if guard.is_some() {
                                 PublicationState::Building {
                                     owner: std::thread::current().id(),
@@ -2532,14 +2549,8 @@ mod handle_tests {
             };
             let allocation = ManagedTypeAllocation::new(prefix);
             let pointer = allocation.get();
-            let mut first = PyObject {
-                ob_refcnt: 3,
-                ob_type: std::ptr::null_mut(),
-            };
-            let mut second = PyObject {
-                ob_refcnt: 4,
-                ob_type: std::ptr::null_mut(),
-            };
+            let mut first = PyObject::new(3, std::ptr::null_mut());
+            let mut second = PyObject::new(4, std::ptr::null_mut());
             if let Some(heap) = allocation.heap() {
                 unsafe {
                     (*heap).ht_name = &raw mut first;
@@ -2617,10 +2628,7 @@ mod handle_tests {
     fn type_projection_query_includes_noncanonical_static_bindings() {
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(31003).bits();
-        let mut shell = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut shell = PyObject::new(1, std::ptr::null_mut());
         let pointer = &raw mut shell;
         assert!(!bridge.type_has_projection(bits));
         unsafe {

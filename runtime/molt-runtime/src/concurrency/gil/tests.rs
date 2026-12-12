@@ -1,5 +1,6 @@
 use super::{GilGuard, gil_held};
 use crate::state::execution_tls;
+use molt_codegen_abi::GilSuspensionToken;
 use std::sync::mpsc;
 use std::sync::{
     Arc,
@@ -130,7 +131,10 @@ impl Drop for LateGilProbe {
         assert!(gil_held());
         drop(inner);
         assert!(!gil_held());
-        assert_eq!(execution_tls().native_gil.suspension_identity(), 0);
+        assert_eq!(
+            execution_tls().native_gil.suspension_token(),
+            GilSuspensionToken::Logical
+        );
         self.completed.send(()).unwrap();
     }
 }
@@ -181,7 +185,10 @@ fn nested_suspensions_preserve_the_dormant_owner_and_unwind() {
     });
     assert!(unwind.is_err());
     assert!(!gil_held());
-    assert_eq!(execution_tls().native_gil.suspension_identity(), 0);
+    assert_eq!(
+        execution_tls().native_gil.suspension_token(),
+        GilSuspensionToken::Logical
+    );
     let (completed_tx, completed_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         drop(GilGuard::new());
@@ -215,10 +222,10 @@ fn gil_release_guard_drops_runtime_lock_temporarily() {
         "runtime GIL lock should be available while GilReleaseGuard is active",
     );
 
-    let encoded = release.into_encoded_state();
+    let token = release.into_token();
     // SAFETY: this is the unmatched token produced above, consumed on the
     // same thread exactly once.
-    drop(unsafe { super::GilReleaseGuard::from_encoded_state(encoded) });
+    drop(unsafe { super::GilReleaseGuard::from_token(token) });
     super::release_runtime_gil();
 }
 

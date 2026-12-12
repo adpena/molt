@@ -137,12 +137,9 @@ unsafe fn invoke(
 fn declaration_families_call_the_exact_signature_and_operand_order() {
     let _thread = crate::api::object::AbiTestThreadStateTransaction::new();
     let mut owner: PyTypeObject = unsafe { std::mem::zeroed() };
-    owner.ob_base.ob_base.ob_refcnt = 1;
+    owner.ob_base.ob_base.refcount.set(1);
     owner.tp_name = c"SlotProbe".as_ptr();
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut owner,
-    };
+    let mut receiver = PyObject::new(1, &raw mut owner);
     let owner = &raw mut owner;
     let receiver = &raw mut receiver;
     let other = &raw mut Py_None;
@@ -384,8 +381,8 @@ fn declaration_families_call_the_exact_signature_and_operand_order() {
 
     let negative = unsafe { numbers::PyLong_FromLong(-2) };
     let mut sequence: PySequenceMethods = unsafe { std::mem::zeroed() };
-    sequence.sq_length = size as *const () as _;
-    unsafe { (*owner).tp_as_sequence = (&raw mut sequence).cast() };
+    sequence.sq_length = Some(size);
+    unsafe { (*owner).tp_as_sequence = &raw mut sequence };
     call(
         c"__getitem__",
         Family::Sequence,
@@ -420,19 +417,16 @@ fn declaration_families_call_the_exact_signature_and_operand_order() {
     );
     let _length_call = take_call();
     unsafe { refcount::Py_DECREF(negative) };
-    assert_eq!(unsafe { (*receiver).ob_refcnt }, 1);
-    assert_eq!(unsafe { (*owner).ob_base.ob_base.ob_refcnt }, 1);
+    assert_eq!(unsafe { (*receiver).refcount.get() }, 1);
+    assert_eq!(unsafe { (*owner).ob_base.ob_base.refcount.get() }, 1);
 }
 
 #[test]
 fn keyword_call_and_init_preserve_tuple_and_null_c_meanings() {
     let _thread = crate::api::object::AbiTestThreadStateTransaction::new();
     let mut owner: PyTypeObject = unsafe { std::mem::zeroed() };
-    owner.ob_base.ob_base.ob_refcnt = 1;
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut owner,
-    };
+    owner.ob_base.ob_base.refcount.set(1);
+    let mut receiver = PyObject::new(1, &raw mut owner);
     let receiver = &raw mut receiver;
     let args = unsafe { sequences::native_call_args(&[&raw mut Py_None]) };
     // NULL kwargs is a protocol value, not an empty dictionary. Non-NULL
@@ -477,19 +471,10 @@ unsafe extern "C" fn visit(edge: *mut PyObject, out: *mut c_void) -> c_int {
 fn wrapper_and_bound_wrapper_trace_clear_and_release_every_owned_edge() {
     let _thread = crate::api::object::AbiTestThreadStateTransaction::new();
     let mut owner: PyTypeObject = unsafe { std::mem::zeroed() };
-    owner.ob_base.ob_base.ob_refcnt = 1;
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut owner,
-    };
-    let mut name = PyObject {
-        ob_refcnt: 2,
-        ob_type: ptr::null_mut(),
-    };
-    let mut qualname = PyObject {
-        ob_refcnt: 2,
-        ob_type: ptr::null_mut(),
-    };
+    owner.ob_base.ob_base.refcount.set(1);
+    let mut receiver = PyObject::new(1, &raw mut owner);
+    let mut name = PyObject::new(2, ptr::null_mut());
+    let mut qualname = PyObject::new(2, ptr::null_mut());
     let descr = unsafe {
         descriptor(
             &raw mut owner,
@@ -505,7 +490,7 @@ fn wrapper_and_bound_wrapper_trace_clear_and_release_every_owned_edge() {
     assert_eq!(unsafe { memory::PyObject_GC_IsTracked(descr) }, 1);
     assert_eq!(unsafe { memory::PyObject_GC_IsTracked(bound) }, 1);
     let mut edges = Vec::<usize>::new();
-    unsafe { descriptors::traverse(descr, visit as *const () as _, (&raw mut edges).cast()) };
+    unsafe { descriptors::traverse(descr, Some(visit), (&raw mut edges).cast()) };
     assert_eq!(
         edges,
         [
@@ -515,7 +500,7 @@ fn wrapper_and_bound_wrapper_trace_clear_and_release_every_owned_edge() {
         ]
     );
     edges.clear();
-    unsafe { method_traverse(bound, visit as *const () as _, (&raw mut edges).cast()) };
+    unsafe { method_traverse(bound, Some(visit), (&raw mut edges).cast()) };
     assert_eq!(edges, [descr.addr(), (&raw mut receiver).addr()]);
     unsafe {
         method_clear(bound);
@@ -525,10 +510,10 @@ fn wrapper_and_bound_wrapper_trace_clear_and_release_every_owned_edge() {
     }
     assert_eq!(
         (
-            owner.ob_base.ob_base.ob_refcnt,
-            receiver.ob_refcnt,
-            name.ob_refcnt,
-            qualname.ob_refcnt
+            owner.ob_base.ob_base.refcount.get(),
+            receiver.refcount.get(),
+            name.refcount.get(),
+            qualname.refcount.get()
         ),
         (1, 1, 1, 1)
     );
@@ -559,14 +544,14 @@ unsafe extern "C" fn releasebuffer(object: *mut PyObject, view: *mut Py_buffer) 
 fn native_buffer_lease_uses_declaring_callback_and_last_share_releases_once() {
     let _thread = crate::api::object::AbiTestThreadStateTransaction::new();
     let mut owner: PyTypeObject = unsafe { std::mem::zeroed() };
-    owner.ob_base.ob_base.ob_refcnt = 1;
+    owner.ob_base.ob_base.refcount.set(1);
     let mut buffer = PyBufferProcs {
-        bf_getbuffer: unexpected_buffer as *const () as _,
-        bf_releasebuffer: releasebuffer as *const () as _,
+        bf_getbuffer: Some(unexpected_buffer),
+        bf_releasebuffer: Some(releasebuffer),
     };
     assert!(unsafe { super::super::type_bf_getbuffer(ptr::null_mut()) }.is_none());
     assert!(unsafe { super::super::type_bf_releasebuffer(&raw mut owner) }.is_none());
-    owner.tp_as_buffer = (&raw mut buffer).cast();
+    owner.tp_as_buffer = &raw mut buffer;
     // Independent callbacks and Stable-ABI slot IDs must select the same
     // physical table entries without allocating or invoking either callback.
     assert!(
@@ -581,16 +566,13 @@ fn native_buffer_lease_uses_declaring_callback_and_last_share_releases_once() {
     );
     assert_eq!(
         unsafe { super::super::PyType_GetSlot(&raw mut owner, ts::Py_bf_getbuffer) },
-        buffer.bf_getbuffer
+        unexpected_buffer as *const () as *mut c_void
     );
     assert_eq!(
         unsafe { super::super::PyType_GetSlot(&raw mut owner, ts::Py_bf_releasebuffer) },
-        buffer.bf_releasebuffer
+        releasebuffer as *const () as *mut c_void
     );
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut owner,
-    };
+    let mut receiver = PyObject::new(1, &raw mut owner);
     let lease =
         unsafe { memory::MemoryViewLease::acquire(&raw mut receiver, PyBUF_FULL_RO, getbuffer) }
             .unwrap();
@@ -599,19 +581,21 @@ fn native_buffer_lease_uses_declaring_callback_and_last_share_releases_once() {
         [(&raw mut receiver).addr(), PyBUF_FULL_RO as usize]
     );
     let alias = lease.clone();
-    assert_eq!(receiver.ob_refcnt, 3);
+    assert_eq!(receiver.refcount.get(), 3);
     assert_eq!(
-        alias.gc_edge().unwrap().value,
-        (&raw mut receiver).addr() as u64
+        alias.gc_edge(),
+        Some(NativeGcEdge::NativePointer(std::ptr::NonNull::from(
+            &mut receiver
+        )))
     );
     drop(lease);
-    assert_eq!(receiver.ob_refcnt, 2);
+    assert_eq!(receiver.refcount.get(), 2);
     assert!(CALLS.with(|calls| calls.borrow().is_empty()));
     assert_eq!(unsafe { *(*alias.descriptor()).shape }, 8);
     assert_eq!(unsafe { *(*alias.descriptor()).strides }, 1);
     drop(alias);
     assert_eq!(take_call(), [(&raw mut receiver).addr(), 8]);
-    assert_eq!(receiver.ob_refcnt, 1);
+    assert_eq!(receiver.refcount.get(), 1);
 }
 
 #[test]
@@ -633,11 +617,11 @@ fn attribute_wrappers_share_native_setter_admission() {
     let _thread = crate::api::object::AbiTestThreadStateTransaction::new();
     unsafe {
         let mut root: PyTypeObject = std::mem::zeroed();
-        root.ob_base.ob_base.ob_refcnt = 1;
+        root.ob_base.ob_base.refcount.set(1);
         root.tp_name = c"SetterRoot".as_ptr();
         root.tp_setattro = Some(status);
         let mut leaf: PyTypeObject = std::mem::zeroed();
-        leaf.ob_base.ob_base.ob_refcnt = 1;
+        leaf.ob_base.ob_base.refcount.set(1);
         leaf.tp_name = c"SetterLeaf".as_ptr();
         leaf.tp_base = &raw mut root;
         leaf.tp_setattro = Some(status);
@@ -646,10 +630,7 @@ fn attribute_wrappers_share_native_setter_admission() {
         // the inherited slot; admission must find it by walking from the end.
         leaf.tp_mro = sequences::native_call_args(&[leaf_ptr.cast(), (&raw mut root).cast()]);
         assert!(!leaf.tp_mro.is_null());
-        let mut receiver = PyObject {
-            ob_refcnt: 1,
-            ob_type: leaf_ptr,
-        };
+        let mut receiver = PyObject::new(1, leaf_ptr);
         let receiver_ptr = &raw mut receiver;
         for (name, values) in [
             (
@@ -707,8 +688,8 @@ fn attribute_wrappers_share_native_setter_admission() {
         }
         let mro = std::mem::replace(&mut leaf.tp_mro, ptr::null_mut());
         refcount::Py_DECREF(mro);
-        assert_eq!(leaf.ob_base.ob_base.ob_refcnt, 1);
-        assert_eq!(root.ob_base.ob_base.ob_refcnt, 1);
-        assert_eq!(receiver.ob_refcnt, 1);
+        assert_eq!(leaf.ob_base.ob_base.refcount.get(), 1);
+        assert_eq!(root.ob_base.ob_base.refcount.get(), 1);
+        assert_eq!(receiver.refcount.get(), 1);
     }
 }

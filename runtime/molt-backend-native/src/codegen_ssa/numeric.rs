@@ -10,10 +10,9 @@
 
 use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::OpKind;
+use molt_ir::tir::op_semantics::{Arithmetic, Bitwise};
 
-use super::builder::{
-    CheckedBinary, CodegenBuilder, FloatBinary, FloatComparison, IntBinary, IntComparison,
-};
+use super::builder::{CodegenBuilder, FloatBinary, IntBinary, RichCompareOp};
 use super::value_table::HeldCarrier;
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::ops::{OpCode, TirOp};
@@ -64,12 +63,6 @@ fn raw_int_valued<B: CodegenBuilder>(
     Some((left, word(b, rhs)))
 }
 
-/// A raw bool operand lies in the inline-int window, whatever the plan
-/// records for its producer.
-fn inline_safe_operand<V>(plan: &ProducerCarrierPlan, operand: &Operand<V>) -> bool {
-    operand.carrier == HeldCarrier::RawBool || plan.is_inline_safe_int(operand.id)
-}
-
 fn raw_floats<V: Copy>(lhs: Operand<V>, rhs: Operand<V>) -> Option<(V, V)> {
     (lhs.carrier == HeldCarrier::RawF64 && rhs.carrier == HeldCarrier::RawF64)
         .then_some((lhs.value, rhs.value))
@@ -81,41 +74,33 @@ pub(crate) fn binary_arith<B: CodegenBuilder>(
     b: &mut B,
     plan: &ProducerCarrierPlan,
     op: &TirOp,
-    name: OpKind,
     lhs: Operand<B::Value>,
     rhs: Operand<B::Value>,
 ) -> RawResult<B::Value> {
     let result = op.results[0];
-    let (int_op, float_op) = match name {
-        OpKind::Add => (IntBinary::Add, FloatBinary::Add),
-        OpKind::Sub => (IntBinary::Sub, FloatBinary::Sub),
-        OpKind::Mul => (IntBinary::Mul, FloatBinary::Mul),
-        _ => return None,
-    };
+    let arithmetic = op.opcode.arithmetic()?;
     if let Some((left, right)) = raw_int_valued(b, lhs, rhs) {
         // The result fits the inline window, so the instruction cannot wrap.
         let inline_safe = plan.is_inline_safe_int(result);
-        // The exact result lies in i64, so the plan carries it as the
-        // full-range raw tier and it boxes through the full-range path: the
-        // sum or difference of two inline-safe operands (HF-821), or an op
-        // whose operand ranges checked integer loop versioning proved (a
-        // bounded accumulator in its fast loop).
-        let exact = plan.is_full_deopt_int(result)
-            && (op.has_proof(ProofKind::I64Exact)
-                || (matches!(name, OpKind::Add | OpKind::Sub)
-                    && inline_safe_operand(plan, &lhs)
-                    && inline_safe_operand(plan, &rhs)));
+        // A checked loop or guarded payload arm proved the arithmetic
+        // exact before edge rewriting. The carrier decides how to box it.
+        let exact = plan.is_full_deopt_int(result) && op.has_proof(ProofKind::I64Exact);
         if !(inline_safe || exact) {
             return None;
         }
         // `no_signed_wrap` comes from a TIR range analysis (bounded induction
         // increments); it lets the backend reason about trip counts.
         let no_signed_wrap = op.has_flag(TirOpFlag::NoSignedWrap) || exact;
-        let value = b.int_binary(int_op, left, right, no_signed_wrap);
+        let value = b.int_binary(
+            IntBinary::Arithmetic(arithmetic),
+            left,
+            right,
+            no_signed_wrap,
+        );
         return Some((b.word_value(value), HeldCarrier::RawI64));
     }
     let (left, right) = raw_floats(lhs, rhs)?;
-    let value = b.float_binary(float_op, left, right);
+    let value = b.float_binary(FloatBinary::Arithmetic(arithmetic), left, right);
     Some((value, HeldCarrier::RawF64))
 }
 
@@ -126,33 +111,12 @@ pub(crate) fn comparison<B: CodegenBuilder>(
     lhs: Operand<B::Value>,
     rhs: Operand<B::Value>,
 ) -> RawResult<B::Value> {
-    let (int_cmp, float_cmp) = match name {
-        OpKind::Eq => (IntComparison::Equal, FloatComparison::OrderedEqual),
-        // Python: `nan != nan` is True, so `!=` is unordered-or-unequal.
-        OpKind::Ne => (
-            IntComparison::NotEqual,
-            FloatComparison::UnorderedOrNotEqual,
-        ),
-        OpKind::Lt => (IntComparison::SignedLess, FloatComparison::OrderedLess),
-        OpKind::Le => (
-            IntComparison::SignedLessOrEqual,
-            FloatComparison::OrderedLessOrEqual,
-        ),
-        OpKind::Gt => (
-            IntComparison::SignedGreater,
-            FloatComparison::OrderedGreater,
-        ),
-        OpKind::Ge => (
-            IntComparison::SignedGreaterOrEqual,
-            FloatComparison::OrderedGreaterOrEqual,
-        ),
-        other => unreachable!("{other} is not a comparison"),
-    };
+    let comparison = name.rich_comparison().expect("rich comparison");
     let bit = if let Some((left, right)) = raw_int_valued(b, lhs, rhs) {
-        b.int_compare(int_cmp, left, right)
+        b.int_compare(comparison, left, right)
     } else {
         let (left, right) = raw_floats(lhs, rhs)?;
-        b.float_compare(float_cmp, left, right)
+        b.float_compare(comparison, left, right)
     };
     Some((b.bit_value(bit), HeldCarrier::RawBool))
 }
@@ -171,12 +135,12 @@ pub(crate) fn bitwise<B: CodegenBuilder>(
     rhs: Operand<B::Value>,
 ) -> RawResult<B::Value> {
     let (int_op, needs_range_proof) = match name {
-        OpKind::BitAnd => (IntBinary::And, false),
-        OpKind::BitOr => (IntBinary::Or, false),
-        OpKind::BitXor => (IntBinary::Xor, false),
         OpKind::Lshift => (IntBinary::ShiftLeft, true),
         OpKind::Rshift => (IntBinary::ShiftRightArithmetic, true),
-        other => unreachable!("{other} is not a bitwise op"),
+        other => (
+            IntBinary::Bitwise(other.bitwise().expect("bitwise operation")),
+            false,
+        ),
     };
     if needs_range_proof && !plan.is_inline_safe_int(op.results[0]) {
         return None;
@@ -218,7 +182,7 @@ pub(crate) fn unary<B: CodegenBuilder>(
         (HeldCarrier::RawI64, OpKind::Not) => {
             let word = b.expect_word(operand.value);
             let zero = b.constant(0);
-            let bit = b.int_compare(IntComparison::Equal, word, zero);
+            let bit = b.int_compare(RichCompareOp::Eq, word, zero);
             Some((b.bit_value(bit), HeldCarrier::RawBool))
         }
         (HeldCarrier::RawI64, OpKind::Invert) => {
@@ -242,11 +206,7 @@ pub(crate) fn checked_arith<B: CodegenBuilder>(
     lhs: Operand<B::Value>,
     rhs: Operand<B::Value>,
 ) -> Option<(B::Value, B::Value)> {
-    let checked = match opcode {
-        OpCode::CheckedAdd => CheckedBinary::Add,
-        OpCode::CheckedMul => CheckedBinary::Mul,
-        other => unreachable!("{other:?} is not a checked op"),
-    };
+    let checked = opcode.checked_binary().expect("checked arithmetic");
     let raw_int = |operand: &Operand<B::Value>| {
         operand.carrier == HeldCarrier::RawBool || plan.is_raw_int_carrier(operand.id)
     };
@@ -293,13 +253,13 @@ pub(crate) fn divide<B: CodegenBuilder>(
             return None;
         }
         let zero = b.constant(0);
-        let nonzero = b.int_compare(IntComparison::NotEqual, right, zero);
+        let nonzero = b.int_compare(RichCompareOp::Ne, right, zero);
         let word = b.choose(
             nonzero,
             |b| {
                 let right = if name == OpKind::Mod && !dividend_safe {
                     let minus_one = b.constant(u64::MAX);
-                    let is_minus_one = b.int_compare(IntComparison::Equal, right, minus_one);
+                    let is_minus_one = b.int_compare(RichCompareOp::Eq, right, minus_one);
                     let one = b.constant(1);
                     let (one, right) = (b.word_value(one), b.word_value(right));
                     let divisor = b.select(is_minus_one, one, right);
@@ -327,7 +287,7 @@ pub(crate) fn divide<B: CodegenBuilder>(
         return None;
     }
     let zero = b.float_constant(0.0);
-    let nonzero = b.float_compare(FloatComparison::UnorderedOrNotEqual, right, zero);
+    let nonzero = b.float_compare(RichCompareOp::Ne, right, zero);
     let word = b.choose(
         nonzero,
         |b| {
@@ -377,9 +337,9 @@ fn integer_quotient<B: CodegenBuilder>(
             // q -= 1 when the division is inexact and the signs differ.
             let quotient = b.int_binary(IntBinary::SignedQuotient, left, right, false);
             let remainder = b.int_binary(IntBinary::SignedRemainder, left, right, false);
-            let inexact = b.int_compare(IntComparison::NotEqual, remainder, zero);
-            let signs = b.int_binary(IntBinary::Xor, left, right, false);
-            let differ = b.int_compare(IntComparison::SignedLess, signs, zero);
+            let inexact = b.int_compare(RichCompareOp::Ne, remainder, zero);
+            let signs = b.int_binary(IntBinary::Bitwise(Bitwise::Xor), left, right, false);
+            let differ = b.int_compare(RichCompareOp::Lt, signs, zero);
             let adjust = b.both(inexact, differ);
             let lower = b.add_immediate(quotient, -1);
             let (lower, quotient) = (b.word_value(lower), b.word_value(quotient));
@@ -389,11 +349,16 @@ fn integer_quotient<B: CodegenBuilder>(
         OpKind::Mod => {
             // r += divisor when r is nonzero and its sign is not the divisor's.
             let remainder = b.int_binary(IntBinary::SignedRemainder, left, right, false);
-            let inexact = b.int_compare(IntComparison::NotEqual, remainder, zero);
-            let signs = b.int_binary(IntBinary::Xor, remainder, right, false);
-            let differ = b.int_compare(IntComparison::SignedLess, signs, zero);
+            let inexact = b.int_compare(RichCompareOp::Ne, remainder, zero);
+            let signs = b.int_binary(IntBinary::Bitwise(Bitwise::Xor), remainder, right, false);
+            let differ = b.int_compare(RichCompareOp::Lt, signs, zero);
             let adjust = b.both(inexact, differ);
-            let adjusted = b.int_binary(IntBinary::Add, remainder, right, false);
+            let adjusted = b.int_binary(
+                IntBinary::Arithmetic(Arithmetic::Add),
+                remainder,
+                right,
+                false,
+            );
             let (adjusted, remainder) = (b.word_value(adjusted), b.word_value(remainder));
             let value = b.select(adjust, adjusted, remainder);
             b.expect_word(value)
@@ -415,11 +380,12 @@ fn float_quotient<B: CodegenBuilder>(
         OpKind::Mod => {
             let zero = b.float_constant(0.0);
             let remainder = b.float_binary(FloatBinary::Remainder, left, right);
-            let nonzero = b.float_compare(FloatComparison::UnorderedOrNotEqual, remainder, zero);
-            let negative = b.float_compare(FloatComparison::OrderedLess, remainder, zero);
-            let divisor_negative = b.float_compare(FloatComparison::OrderedLess, right, zero);
+            let nonzero = b.float_compare(RichCompareOp::Ne, remainder, zero);
+            let negative = b.float_compare(RichCompareOp::Lt, remainder, zero);
+            let divisor_negative = b.float_compare(RichCompareOp::Lt, right, zero);
             let differ = b.bit_xor(negative, divisor_negative);
-            let adjusted = b.float_binary(FloatBinary::Add, remainder, right);
+            let adjusted =
+                b.float_binary(FloatBinary::Arithmetic(Arithmetic::Add), remainder, right);
             let signed = b.select(differ, adjusted, remainder);
             let divisor_bits = b.float_to_bits(right);
             let sign = b.and(divisor_bits, 1 << 63);
@@ -475,7 +441,8 @@ mod tests {
     /// The numeric lane under test.
     #[derive(Clone, Copy)]
     enum Lane {
-        Arith(OpKind),
+        Arith(OpCode),
+        Exact(OpCode),
         Compare(OpKind),
         Bitwise(OpKind),
         Unary(OpKind),
@@ -499,7 +466,12 @@ mod tests {
                     carrier: carriers[index],
                 };
                 let result = match *lane {
-                    Lane::Arith(name) => binary_arith(b, plan, &op(), name, operand(0), operand(1)),
+                    Lane::Arith(name) => binary_arith(b, plan, &op().with_opcode(name), operand(0), operand(1)),
+                    Lane::Exact(name) => {
+                        let mut compute = op().with_opcode(name);
+                        compute.mark_proof(ProofKind::I64Exact);
+                        binary_arith(b, plan, &compute, operand(0), operand(1))
+                    }
                     Lane::Compare(name) => comparison(b, name, operand(0), operand(1)),
                     Lane::Bitwise(name) => bitwise(b, plan, &op(), name, operand(0), operand(1)),
                     Lane::Unary(name) => unary(b, plan, &op(), name, operand(0)),
@@ -542,13 +514,13 @@ mod tests {
     fn integer_arithmetic_is_raw_only_under_a_result_range_proof() {
         let unproven = plan(&[]);
         let safe = plan(&[(RESULT, Repr::RawI64Safe)]);
-        for name in [OpKind::Add, OpKind::Sub, OpKind::Mul] {
+        for name in [OpCode::Add, OpCode::Sub, OpCode::Mul] {
             let lanes = lane(&unproven, Lane::Arith(name), &[int(7), int(5)]);
-            assert!(lanes.is_none(), "{name}: an unproven result could wrap");
+            assert!(lanes.is_none(), "{name:?}: an unproven result could wrap");
         }
-        for (name, expected) in [(OpKind::Add, 12), (OpKind::Sub, 2), (OpKind::Mul, 35)] {
+        for (name, expected) in [(OpCode::Add, 12), (OpCode::Sub, 2), (OpCode::Mul, 35)] {
             let lanes = lane(&safe, Lane::Arith(name), &[int(7), int(5)]);
-            assert_eq!(raw_int(lanes), Some(expected), "{name}");
+            assert_eq!(raw_int(lanes), Some(expected), "{name:?}");
         }
         // The exact-sum tier: inline-safe operands, a full-range result.
         let exact = plan(&[
@@ -557,22 +529,23 @@ mod tests {
             (RESULT, Repr::RawI64FullDeopt),
         ]);
         let big = molt_codegen_abi::INT_MAX_INLINE;
-        let sum = lane(&exact, Lane::Arith(OpKind::Add), &[int(big), int(big)]);
+        assert!(lane(&exact, Lane::Arith(OpCode::Add), &[int(big), int(big)]).is_none());
+        let sum = lane(&exact, Lane::Exact(OpCode::Add), &[int(big), int(big)]);
         assert_eq!(
             raw_int(sum),
             Some(2 * big),
             "the sum leaves the inline window, exactly"
         );
-        let product = lane(&exact, Lane::Arith(OpKind::Mul), &[int(big), int(big)]);
+        let product = lane(&exact, Lane::Arith(OpCode::Mul), &[int(big), int(big)]);
         assert!(
             product.is_none(),
             "a product of inline operands can exceed 64 bits"
         );
-        // One full-range operand voids the exactness proof.
+        // A full-range operand alone carries no arithmetic proof.
         let one_wide = plan(&[(LHS, Repr::RawI64Safe), (RESULT, Repr::RawI64FullDeopt)]);
-        assert!(lane(&one_wide, Lane::Arith(OpKind::Add), &[int(1), int(1)]).is_none());
+        assert!(lane(&one_wide, Lane::Arith(OpCode::Add), &[int(1), int(1)]).is_none());
         // Division and modulo raise on zero: never a bare machine instruction.
-        for name in [OpKind::Div, OpKind::Floordiv, OpKind::Mod] {
+        for name in [OpCode::Div, OpCode::FloorDiv, OpCode::Mod] {
             assert!(lane(&safe, Lane::Arith(name), &[int(7), int(5)]).is_none());
         }
     }
@@ -580,16 +553,16 @@ mod tests {
     #[test]
     fn float_arithmetic_is_raw_and_a_mixed_pair_is_not() {
         let unproven = plan(&[]);
-        for (name, expected) in [(OpKind::Add, 2.0), (OpKind::Sub, 1.0), (OpKind::Mul, 0.75)] {
+        for (name, expected) in [(OpCode::Add, 2.0), (OpCode::Sub, 1.0), (OpCode::Mul, 0.75)] {
             let lanes = lane(&unproven, Lane::Arith(name), &[float(1.5), float(0.5)]);
             assert_eq!(
                 lanes,
                 Some((Value::Float(expected), HeldCarrier::RawF64)),
-                "{name}"
+                "{name:?}"
             );
         }
         let safe = plan(&[(RESULT, Repr::RawI64Safe)]);
-        let mixed = lane(&safe, Lane::Arith(OpKind::Add), &[int(1), float(0.5)]);
+        let mixed = lane(&safe, Lane::Arith(OpCode::Add), &[int(1), float(0.5)]);
         assert!(
             mixed.is_none(),
             "int + float promotes in the runtime or the late stage"

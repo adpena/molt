@@ -77,7 +77,7 @@ fn db_query_impl(
     if req_ptr.is_null() && len != 0 {
         return 1;
     }
-    let db_read_allowed = has_capability(_py, "db.read");
+    let db_read_allowed = has_capability(_py, crate::CapabilityId::DbRead);
     audit_capability_decision("db.query", "db.read", AuditArgs::None, db_read_allowed);
     if !db_read_allowed {
         return 6;
@@ -124,7 +124,7 @@ fn db_exec_impl(
     if req_ptr.is_null() && len != 0 {
         return 1;
     }
-    let db_write_allowed = has_capability(_py, "db.write");
+    let db_write_allowed = has_capability(_py, crate::CapabilityId::DbWrite);
     audit_capability_decision("db.exec", "db.write", AuditArgs::None, db_write_allowed);
     if !db_write_allowed {
         return 6;
@@ -185,7 +185,7 @@ pub(crate) fn molt_db_query_obj_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let send_data = match send_data_from_bits(req_bits) {
             Ok(data) => data,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
             SendData::Borrowed(ptr, len) => (ptr, len, None),
@@ -213,7 +213,7 @@ pub(crate) fn molt_db_exec_obj_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let send_data = match send_data_from_bits(req_bits) {
             Ok(data) => data,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
             SendData::Borrowed(ptr, len) => (ptr, len, None),

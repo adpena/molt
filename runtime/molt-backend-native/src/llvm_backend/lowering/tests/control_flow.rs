@@ -255,7 +255,7 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                 "opaque_task_body".into(),
                 test_native_linkage_abi(vec![TirType::DynBox], Some(TirType::DynBox)),
             );
-            let payload_base = layout.payload_base_offset(crate::GENERATOR_CONTROL_BYTES);
+            let payload_base = layout.payload_base_offset();
             let mut func = TirFunction::new(
                 "task_failure_cleanup".into(),
                 // Two payload words, then the task's function.

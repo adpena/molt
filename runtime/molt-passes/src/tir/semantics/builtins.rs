@@ -1,10 +1,10 @@
-use super::super::{ConstVal, admits_constant_result};
+use super::{ConstVal, admits_constant_result};
 use crate::tir::ops::{OpCode, builtin_call_view};
 
 /// Only an explicit primitive identity can establish a constant call result.
 /// Public names, including constant dynamic-name operands, select mutable
 /// namespace lookup and provide no proof about the callee or its result.
-pub(in crate::tir::passes::sccp) fn evaluate_builtin_call(
+pub(in crate::tir) fn evaluate_builtin_call(
     op: &crate::tir::ops::TirOp,
     names: &molt_ir::tir::names::TirNameInterner,
     operands: &[Option<&ConstVal>],

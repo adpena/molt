@@ -498,7 +498,7 @@ mod tests {
 
     #[cfg(feature = "stdlib_archive")]
     fn bootstrap_module_file() -> String {
-        if super::super::super::sys_platform_str().starts_with("win") {
+        if super::super::super::sys_platform().is_windows() {
             "C:\\repo\\src\\molt\\stdlib\\sys.py".to_string()
         } else {
             "/repo/src/molt/stdlib/sys.py".to_string()

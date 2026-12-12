@@ -520,7 +520,9 @@ impl ObjectBridge {
         }
         match Self::classify_handle(value.bits()) {
             MoltTypeTag::Str if !self.commit_unicode_view(value.bits()) => return None,
+            MoltTypeTag::Bytes if !self.commit_bytes_view(value.bits()) => return None,
             MoltTypeTag::Exception if !self.commit_exception_view(value.bits()) => return None,
+            MoltTypeTag::Traceback if !self.commit_traceback_view(value.bits()) => return None,
             MoltTypeTag::List
                 if !self.commit_list_view_inner(
                     value.bits(),
@@ -997,14 +999,11 @@ mod static_binding_transaction_tests {
         let addr = 0x88000usize;
         let candidate = managed_publication.then(|| {
             Box::new(BridgeEntry {
-                view: ManagedView::Object(Box::new(BridgeHeader {
-                    py_obj: UnsafeCell::new(PyObject {
-                        ob_refcnt: 1,
-                        ob_type: std::ptr::null_mut(),
-                    }),
-                })),
+                view: ManagedView::Object(Box::new(UnsafeCell::new(PyObject::new(
+                    1,
+                    std::ptr::null_mut(),
+                )))),
                 bits,
-                unicode: None,
                 publication: PublicationState::Ready,
                 lifecycle: BridgeLifecycle::ViewHoldOnly,
             })
@@ -1192,7 +1191,6 @@ mod bridge_concurrency_tests {
 
     #[test]
     fn disjoint_crossing_and_release_preserve_bidirectional_identity() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let thread_count = thread::available_parallelism()
             .map_or(2, usize::from)
@@ -1234,14 +1232,15 @@ mod bridge_concurrency_tests {
 
     #[test]
     fn small_int_crossings_are_stateless_immortal_and_deterministic() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
-        for value in -5..=256 {
+        for value in
+            molt_codegen_abi::CPYTHON_LONG_SMALL_MIN..=molt_codegen_abi::CPYTHON_LONG_SMALL_MAX
+        {
             let bits = MoltObject::from_int(value).bits();
             let first = unsafe { bridge.owned_handle_to_pyobj(bits) };
             let second = unsafe { bridge.handle_to_borrowed_pyobj(bits) };
             assert_eq!(first, second);
-            assert!(unsafe { crate::abi_types::is_immortal_refcnt((*first).ob_refcnt) });
+            assert!(unsafe { crate::abi_types::is_immortal_refcnt((*first).refcount.get()) });
             assert_eq!(
                 bridge.pyobj_to_handle(first).map(BridgeIdentity::as_handle),
                 Some(bits)
@@ -1275,7 +1274,6 @@ mod handle_tests {
     #[test]
     fn molt_handle_for_pyobj_excludes_raw_registered_pointers() {
         let _thread = crate::api::object::AbiTestThreadStateTransaction::new();
-        init_tag_table();
         let bridge = &*GLOBAL_BRIDGE;
         // Minted proxy for a genuine Molt handle resolves through both paths.
         let int_bits = MoltObject::from_int(0x5EED).bits();
@@ -1292,10 +1290,7 @@ mod handle_tests {
         );
         // Without a runtime foreign-object hook, an arbitrary C object remains
         // unregistered; no synthetic non-Molt identity is fabricated.
-        let mut stray = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut stray = PyObject::new(1, std::ptr::null_mut());
         let stray_ptr = &raw mut stray;
         assert_eq!(unsafe { bridge.molt_value_for_pyobj(stray_ptr) }, None);
         assert!(!unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
@@ -1312,7 +1307,6 @@ mod handle_tests {
     /// only genuine C-extension objects get a `TYPE_ID_FOREIGN` wrapper.
     #[test]
     fn molt_value_for_pyobj_resolves_singletons_and_proxies() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         // Static singleton `None` → canonical NaN-boxed None, no wrapper.
         let none_ptr = &raw mut Py_None;
@@ -1330,10 +1324,7 @@ mod handle_tests {
         );
         // A process-static shell can acquire successive runtime bindings;
         // canonical ingress must never create a foreign identity for either.
-        let mut shell = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut shell = PyObject::new(1, std::ptr::null_mut());
         let shell_ptr = &raw mut shell;
         for value in [20_004, 20_005] {
             let bits = MoltObject::from_int(value).bits();
@@ -1360,12 +1351,8 @@ mod handle_tests {
     /// the `foreign` and `raw_py` identity entries.
     #[test]
     fn foreign_wrapper_round_trips_and_releases() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
-        let mut fake = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut fake = PyObject::new(1, std::ptr::null_mut());
         let c_ptr = &raw mut fake;
         // Stand in for a minted `TYPE_ID_FOREIGN` wrapper handle (the runtime
         // hook is not linked in a pure-ABI test); install the identity entries
@@ -1403,10 +1390,7 @@ mod handle_tests {
     #[test]
     fn static_binding_unbind_retires_exact_canonical_pair() {
         let bridge = ObjectBridge::new();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut object = PyObject::new(1, std::ptr::null_mut());
         let ptr = &raw mut object;
         let addr = ptr.addr();
         let bits = 0xA110_0000_0000_0010;
@@ -1445,10 +1429,7 @@ mod handle_tests {
     #[test]
     fn static_binding_unbind_accepts_noncanonical_alias_without_reverse() {
         let bridge = ObjectBridge::new();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut object = PyObject::new(1, std::ptr::null_mut());
         let ptr = &raw mut object;
         let addr = ptr.addr();
         let bits = 0xA110_0000_0000_0020;
@@ -1468,10 +1449,7 @@ mod handle_tests {
     #[test]
     fn static_alias_release_without_reverse_detaches_before_republication() {
         let bridge = ObjectBridge::new();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut object = PyObject::new(1, std::ptr::null_mut());
         let ptr = &raw mut object;
         let addr = ptr.addr();
         let old_bits = 0xA110_0000_0000_0090;
@@ -1499,7 +1477,6 @@ mod handle_tests {
 
     #[test]
     fn static_alias_release_preserves_managed_canonical_projection() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(20_002).bits();
         let managed = unsafe { bridge.owned_handle_to_pyobj(bits) };
@@ -1522,10 +1499,7 @@ mod handle_tests {
                 })
             );
         }
-        let mut alias = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut alias = PyObject::new(1, std::ptr::null_mut());
         let ptr = &raw mut alias;
         assert_eq!(
             unsafe { bridge.bind_static_pyobj_to_runtime_handle(ptr, bits, true) },
@@ -1566,10 +1540,7 @@ mod handle_tests {
     #[test]
     fn static_binding_unbind_preserves_newer_forward_identity() {
         let bridge = ObjectBridge::new();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut object = PyObject::new(1, std::ptr::null_mut());
         let ptr = &raw mut object;
         let addr = ptr.addr();
         let old_bits = 0xA110_0000_0000_0030;
@@ -1605,10 +1576,7 @@ mod handle_tests {
     #[test]
     fn static_binding_unbind_rejects_inconsistent_forward_pair_without_mutation() {
         let bridge = ObjectBridge::new();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut object = PyObject::new(1, std::ptr::null_mut());
         let ptr = &raw mut object;
         let addr = ptr.addr();
         let bits = 0xA110_0000_0000_0048;
@@ -1659,14 +1627,8 @@ mod handle_tests {
     #[test]
     fn static_binding_unbind_preserves_newer_reverse_identity() {
         let bridge = ObjectBridge::new();
-        let mut canonical = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
-        let mut alias = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut canonical = PyObject::new(1, std::ptr::null_mut());
+        let mut alias = PyObject::new(1, std::ptr::null_mut());
         let canonical_ptr = &raw mut canonical;
         let alias_ptr = &raw mut alias;
         let canonical_addr = canonical_ptr.addr();
@@ -1723,16 +1685,9 @@ mod handle_tests {
 
     #[test]
     fn static_binding_unbind_isolated_from_other_identity_classes() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
-        let mut first = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
-        let mut second = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut first = PyObject::new(1, std::ptr::null_mut());
+        let mut second = PyObject::new(1, std::ptr::null_mut());
         let first_ptr = &raw mut first;
         let second_ptr = &raw mut second;
         let first_bits = 0xA110_0000_0000_0060;
@@ -1769,10 +1724,7 @@ mod handle_tests {
             Some(managed_bits)
         );
 
-        let mut foreign = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut foreign = PyObject::new(1, std::ptr::null_mut());
         let foreign_ptr = &raw mut foreign;
         let foreign_bits = 0xA110_0000_0000_0080;
         bridge.insert_foreign_for_test(foreign_ptr, foreign_bits);

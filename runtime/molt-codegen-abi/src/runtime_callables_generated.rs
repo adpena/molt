@@ -140,6 +140,7 @@ pub enum RuntimeCallable {
     dict_update_method = 0xFFFFFF13272F07F5,
     dict_values_length = 0xFFFFFF0532438DB7,
     dict_values_method = 0xFFFFFF72211391D5,
+    exception_group_repr = 0xFFFFFFFEF600D47B,
     exception_repr = 0xFFFFFFC905195EB6,
     exception_str = 0xFFFFFF479792F7C4,
     float_abs_slot = 0xFFFFFF2D0303824F,
@@ -918,6 +919,7 @@ pub enum RuntimeCallable {
     molt_dataclasses_set_init_template = 0xFFFFFFCA01889D35,
     molt_date_fromisocalendar = 0xFFFFFF393D0939C6,
     molt_datetime_as_int = 0xFFFFFFD5C57FBD20,
+    molt_datetime_capi = 0xFFFFFFC59ECCCFC1,
     molt_datetime_combine = 0xFFFFFF94EE68EC38,
     molt_datetime_ctime = 0xFFFFFF7E7FF2C34D,
     molt_datetime_date_repr = 0xFFFFFF804A3AC450,
@@ -3336,6 +3338,7 @@ const _: () = {
     assert!(RuntimeCallable::dict_update_method.key() == runtime_callable_key("dict_update_method"));
     assert!(RuntimeCallable::dict_values_length.key() == runtime_callable_key("dict_values_length"));
     assert!(RuntimeCallable::dict_values_method.key() == runtime_callable_key("dict_values_method"));
+    assert!(RuntimeCallable::exception_group_repr.key() == runtime_callable_key("exception_group_repr"));
     assert!(RuntimeCallable::exception_repr.key() == runtime_callable_key("exception_repr"));
     assert!(RuntimeCallable::exception_str.key() == runtime_callable_key("exception_str"));
     assert!(RuntimeCallable::float_abs_slot.key() == runtime_callable_key("float_abs_slot"));
@@ -4114,6 +4117,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_dataclasses_set_init_template.key() == runtime_callable_key("molt_dataclasses_set_init_template"));
     assert!(RuntimeCallable::molt_date_fromisocalendar.key() == runtime_callable_key("molt_date_fromisocalendar"));
     assert!(RuntimeCallable::molt_datetime_as_int.key() == runtime_callable_key("molt_datetime_as_int"));
+    assert!(RuntimeCallable::molt_datetime_capi.key() == runtime_callable_key("molt_datetime_capi"));
     assert!(RuntimeCallable::molt_datetime_combine.key() == runtime_callable_key("molt_datetime_combine"));
     assert!(RuntimeCallable::molt_datetime_ctime.key() == runtime_callable_key("molt_datetime_ctime"));
     assert!(RuntimeCallable::molt_datetime_date_repr.key() == runtime_callable_key("molt_datetime_date_repr"));

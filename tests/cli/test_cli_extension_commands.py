@@ -7009,28 +7009,18 @@ def test_datetime_header_overlay_is_not_a_fail_open_stub() -> None:
     assert "return 0;" not in header, (
         "a *_Check still unconditionally returns 0 (fail-open)"
     )
-    # The 15-field CPython 3.12 PyDateTime_CAPI must be present, in order.
-    for field in (
-        "DateType",
-        "DateTimeType",
-        "TimeType",
-        "DeltaType",
-        "TZInfoType",
-        "TimeZone_UTC",
-        "Date_FromDate",
-        "DateTime_FromDateAndTime",
-        "Time_FromTime",
-        "Delta_FromDelta",
-        "TimeZone_FromTimeZone",
-        "DateTime_FromTimestamp",
-        "Date_FromTimestamp",
-        "DateTime_FromDateAndTimeAndFold",
-        "Time_FromTimeAndFold",
-    ):
-        assert field in header, f"PyDateTime_CAPI is missing the {field} field"
-    # PyDateTime_IMPORT resolves the capsule the runtime publishes.
-    assert '"datetime.datetime_CAPI"' in header
-    assert "PyCapsule_Import(PyDateTime_CAPSULE_NAME" in header
+    # The two transports include the same generated 3.15 capsule table.
+    layout_path = "_molt_datetime_abi.generated.h"
+    assert layout_path in header
+    linked = (
+        ROOT / "runtime" / "molt-cpython-abi" / "include" / "datetime.h"
+    ).read_text(encoding="utf-8")
+    assert layout_path in linked
+    layout = (ROOT / "include" / "molt" / "shared" / layout_path).read_text(
+        encoding="utf-8"
+    )
+    assert '"datetime.datetime_CAPI"' in layout
+    assert "PyCapsule_Import(PyDateTime_CAPSULE_NAME" in layout
     # Every check tests the real type via the capsule, and PyTime_Check exists.
     for check in (
         "PyDate_Check",
@@ -7455,8 +7445,6 @@ _Static_assert(SIZEOF_INT == sizeof(int), "int width");
 _Static_assert(SIZEOF_LONG_LONG == sizeof(long long), "long long width");
 _Static_assert(SIZEOF_SIZE_T == sizeof(size_t), "size_t width");
 typedef intptr_t Py_ssize_t;
-typedef uint32_t digit;
-typedef struct {{ double real, imag; }} Py_complex;
 #include <_numeric_scalar_abi.h>
 #include <_gil_state_abi.h>
 _Static_assert(sizeof(PyObject) == 2 * SIZEOF_VOID_P, "object head");

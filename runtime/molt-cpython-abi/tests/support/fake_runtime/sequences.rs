@@ -159,8 +159,7 @@ unsafe extern "C" fn object_supports_subscript(bits: u64) -> i32 {
             MoltTypeTag::Str,
             MoltTypeTag::Dict,
         ]
-        .into_iter()
-        .any(|candidate| tag == candidate as u8),
+        .contains(&tag),
     )
 }
 fn length(values: &HashMap<u64, Entry>, bits: u64) -> Option<usize> {

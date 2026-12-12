@@ -61,12 +61,15 @@ _molt_weakcontainer_dead = _require_callable_intrinsic(
 )
 del _require_intrinsic
 
+# BEGIN GENERATED WEAK CONTAINER ABI
+# From runtime/runtime_abi.toml. Regenerate with tools/generators.py.
 _WEAK_KEY_DICT = 1
 _WEAK_VALUE_DICT = 2
 _WEAK_SET = 3
 _KEYS = 1
 _VALUES = 2
 _ITEMS = 3
+# END GENERATED WEAK CONTAINER ABI
 
 _MISSING = object()
 

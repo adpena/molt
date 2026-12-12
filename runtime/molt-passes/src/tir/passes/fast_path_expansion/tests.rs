@@ -14,28 +14,7 @@ use crate::tir::values::ValueId;
 use molt_ir::repr::Repr;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
-/// `return a <op> b` over two parameters of the given types.
-fn binary(opcode: OpCode, params: [TirType; 2]) -> (TirFunction, ValueId) {
-    let mut func = TirFunction::new(
-        "f".into(),
-        params.to_vec(),
-        TirType::DynBox,
-        molt_ir::FunctionReturnAbi::Value,
-    );
-    let result = func.fresh_value();
-    func.value_types.insert(result, TirType::DynBox);
-    let entry = func.entry_block;
-    let block = func.block_mut(entry);
-    block.ops.push(TirOp::new(
-        opcode,
-        vec![ValueId(0), ValueId(1)],
-        vec![result],
-    ));
-    block.terminator = Terminator::Return {
-        values: vec![result],
-    };
-    (func, result)
-}
+use crate::tir::semantics::reference::{Observations, binary};
 
 fn ops(func: &TirFunction, opcode: OpCode) -> Vec<(BlockId, TirOp)> {
     let mut blocks: Vec<_> = func.block_ids().collect();
@@ -69,7 +48,8 @@ fn block_opcodes(func: &TirFunction, block: BlockId) -> Vec<OpCode> {
 
 #[test]
 fn publish_spliced_frames_only_on_observable_numeric_arms() {
-    use crate::tir::passes::spliced_frame::{Binding, KeySpace, Level, bracket_ops};
+    use crate::tir::passes::spliced_frame::{Binding, Level, bracket_ops};
+    use molt_ir::runtime_fn_generated::SplicedHomeKeySpace;
 
     for opcode in [OpCode::Lt, OpCode::Add] {
         let (mut func, _) = binary(opcode, [TirType::DynBox, TirType::DynBox]);
@@ -79,7 +59,7 @@ fn publish_spliced_frames_only_on_observable_numeric_arms() {
             function: ValueId(0),
             identity,
             location: Some(0),
-            key_space: KeySpace::CodeSlot,
+            key_space: SplicedHomeKeySpace::CodeSlot,
             bindings: vec![Binding {
                 key: 0,
                 value: ValueId(1),
@@ -223,9 +203,18 @@ fn inline_payload_bypasses_the_boxed_continuation_after_its_observer() {
 #[test]
 fn boxed_add_tests_int_then_float_words() {
     let (mut func, result) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
+    use crate::tir::semantics::ConstVal::{Bool, Float, Int};
+    let pairs = [
+        vec![Int(IntRange::INLINE.hi), Int(1)],
+        vec![Int(-3), Float(0.5)],
+        vec![Float(-0.0), Int(0)],
+        vec![Float(0.25), Float(0.25)],
+        vec![Bool(true), Bool(false)],
+    ];
+    let before = Observations::new(&func, &pairs, "+");
     let stats = run(&mut func);
+    before.check("boxed expansion", &func);
     assert_eq!(stats.values_changed, 1);
-    assert_valid(&func);
     // Four arms, each two tests and its block: int+int, float+float,
     // float+int, int+float; then the slow arm and the join.
     assert_eq!(func.block_count(), 14);
@@ -425,6 +414,23 @@ fn payloads_are_inline_safe_and_their_sum_is_exact_full_range() {
     let (_, sum) = &ops(&func, OpCode::Add)[0];
     assert_eq!(repr[&sum.results[0]], Repr::RawI64FullDeopt);
     assert!(!repr[&result].is_raw_i64_carrier());
+
+    // Repeated regions in a run-once module contain the same arms.
+    // Flooring the intermediate word loses the proof and calls Python
+    // addition immediately after checking and unboxing the operands.
+    let raw = sum.results[0];
+    func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
+    assert_eq!(plan(&func)[&raw], Repr::RawI64FullDeopt);
+
+    // Repeated materialization could give the same result two identities.
+    let block = ops(&func, OpCode::Add)[0].0;
+    let other = func.fresh_value();
+    func.value_types.insert(other, TirType::DynBox);
+    func.block_mut(block)
+        .ops
+        .push(TirOp::new(OpCode::BoxVal, vec![raw], vec![other]));
+    assert_valid(&func);
+    assert!(!plan(&func)[&raw].is_raw_i64_carrier());
 }
 
 #[test]

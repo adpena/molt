@@ -9,13 +9,13 @@ use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::word::{BranchBuilder, WordBuilder};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_semantics::{Arithmetic, Bitwise};
 use std::cell::{Cell, RefCell};
 
 use super::refcount::{INLINE_REFCOUNT_SITES_PER_FUNCTION, LlvmRefcountSite};
 use super::{LlvmBranchWords, LlvmWords, llvm_choose};
 use crate::codegen_ssa::{
-    CheckedBinary, CodegenBuilder, FloatBinary, FloatComparison, IntBinary, IntComparison,
-    MachineKind, SiteBody,
+    CheckedBinary, CodegenBuilder, FloatBinary, IntBinary, MachineKind, RichCompareOp, SiteBody,
 };
 use crate::llvm_backend::LlvmBackend;
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
@@ -346,15 +346,27 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
     ) -> IntValue<'ctx> {
         let builder = self.words.builder;
         match (op, no_signed_wrap) {
-            (IntBinary::Add, true) => builder.build_int_nsw_add(left, right, "add"),
-            (IntBinary::Add, false) => builder.build_int_add(left, right, "add"),
-            (IntBinary::Sub, true) => builder.build_int_nsw_sub(left, right, "sub"),
-            (IntBinary::Sub, false) => builder.build_int_sub(left, right, "sub"),
-            (IntBinary::Mul, true) => builder.build_int_nsw_mul(left, right, "mul"),
-            (IntBinary::Mul, false) => builder.build_int_mul(left, right, "mul"),
-            (IntBinary::And, _) => builder.build_and(left, right, "band"),
-            (IntBinary::Or, _) => builder.build_or(left, right, "bor"),
-            (IntBinary::Xor, _) => builder.build_xor(left, right, "bxor"),
+            (IntBinary::Arithmetic(Arithmetic::Add), true) => {
+                builder.build_int_nsw_add(left, right, "add")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Add), false) => {
+                builder.build_int_add(left, right, "add")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Sub), true) => {
+                builder.build_int_nsw_sub(left, right, "sub")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Sub), false) => {
+                builder.build_int_sub(left, right, "sub")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Mul), true) => {
+                builder.build_int_nsw_mul(left, right, "mul")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Mul), false) => {
+                builder.build_int_mul(left, right, "mul")
+            }
+            (IntBinary::Bitwise(Bitwise::And), _) => builder.build_and(left, right, "band"),
+            (IntBinary::Bitwise(Bitwise::Or), _) => builder.build_or(left, right, "bor"),
+            (IntBinary::Bitwise(Bitwise::Xor), _) => builder.build_xor(left, right, "bxor"),
             (IntBinary::ShiftLeft, _) => builder.build_left_shift(left, right, "shl"),
             (IntBinary::ShiftRightLogical, _) => {
                 builder.build_right_shift(left, right, false, "lshr")
@@ -435,17 +447,17 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
     }
     fn int_compare(
         &mut self,
-        comparison: IntComparison,
+        comparison: RichCompareOp,
         left: IntValue<'ctx>,
         right: IntValue<'ctx>,
     ) -> IntValue<'ctx> {
         let predicate = match comparison {
-            IntComparison::Equal => inkwell::IntPredicate::EQ,
-            IntComparison::NotEqual => inkwell::IntPredicate::NE,
-            IntComparison::SignedLess => inkwell::IntPredicate::SLT,
-            IntComparison::SignedLessOrEqual => inkwell::IntPredicate::SLE,
-            IntComparison::SignedGreater => inkwell::IntPredicate::SGT,
-            IntComparison::SignedGreaterOrEqual => inkwell::IntPredicate::SGE,
+            RichCompareOp::Eq => inkwell::IntPredicate::EQ,
+            RichCompareOp::Ne => inkwell::IntPredicate::NE,
+            RichCompareOp::Lt => inkwell::IntPredicate::SLT,
+            RichCompareOp::Le => inkwell::IntPredicate::SLE,
+            RichCompareOp::Gt => inkwell::IntPredicate::SGT,
+            RichCompareOp::Ge => inkwell::IntPredicate::SGE,
         };
         self.words
             .builder
@@ -487,9 +499,15 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         let builder = self.words.builder;
         let (left, right) = (left.into_float_value(), right.into_float_value());
         let value = match op {
-            FloatBinary::Add => builder.build_float_add(left, right, "fadd"),
-            FloatBinary::Sub => builder.build_float_sub(left, right, "fsub"),
-            FloatBinary::Mul => builder.build_float_mul(left, right, "fmul"),
+            FloatBinary::Arithmetic(Arithmetic::Add) => {
+                builder.build_float_add(left, right, "fadd")
+            }
+            FloatBinary::Arithmetic(Arithmetic::Sub) => {
+                builder.build_float_sub(left, right, "fsub")
+            }
+            FloatBinary::Arithmetic(Arithmetic::Mul) => {
+                builder.build_float_mul(left, right, "fmul")
+            }
             FloatBinary::Divide => builder.build_float_div(left, right, "fdiv"),
             FloatBinary::Remainder => builder.build_float_rem(left, right, "frem"),
         }
@@ -508,17 +526,17 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
     }
     fn float_compare(
         &mut self,
-        comparison: FloatComparison,
+        comparison: RichCompareOp,
         left: Self::Value,
         right: Self::Value,
     ) -> IntValue<'ctx> {
         let predicate = match comparison {
-            FloatComparison::OrderedEqual => inkwell::FloatPredicate::OEQ,
-            FloatComparison::UnorderedOrNotEqual => inkwell::FloatPredicate::UNE,
-            FloatComparison::OrderedLess => inkwell::FloatPredicate::OLT,
-            FloatComparison::OrderedLessOrEqual => inkwell::FloatPredicate::OLE,
-            FloatComparison::OrderedGreater => inkwell::FloatPredicate::OGT,
-            FloatComparison::OrderedGreaterOrEqual => inkwell::FloatPredicate::OGE,
+            RichCompareOp::Eq => inkwell::FloatPredicate::OEQ,
+            RichCompareOp::Ne => inkwell::FloatPredicate::UNE,
+            RichCompareOp::Lt => inkwell::FloatPredicate::OLT,
+            RichCompareOp::Le => inkwell::FloatPredicate::OLE,
+            RichCompareOp::Gt => inkwell::FloatPredicate::OGT,
+            RichCompareOp::Ge => inkwell::FloatPredicate::OGE,
         };
         self.words
             .builder

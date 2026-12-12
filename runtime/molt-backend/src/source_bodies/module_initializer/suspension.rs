@@ -8,7 +8,7 @@ use super::{
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_codegen_abi::{
-    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_CONTROL_BYTES, GENERATOR_RESUME_RETURNED,
+    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_RESUME_RETURNED, SEQUENCE_STORAGE_WORD_BYTES,
 };
 use molt_discovery::closed_world::program::{CallableStatementPlan, ProgramSource};
 use molt_discovery::{Constant, NodeId, Position};
@@ -85,8 +85,7 @@ impl<'t> Emitter<'t> {
             return Err(BodyRefusal::StatefulCells);
         }
         let constructor = TaskLayout::constructor(contract.execution)?;
-        let first = i64::from(constructor.payload_base_offset(GENERATOR_CONTROL_BYTES));
-        let lexical_start = first + i64::from(context.class_free) * 8;
+        let lexical_start = constructor.required_closure_size(0, context.class_free);
         let local_names = contract
             .parameters
             .iter()
@@ -98,12 +97,10 @@ impl<'t> Emitter<'t> {
                     .any(|parameter| parameter.as_str() == *name)
             }))
             .collect::<Vec<_>>();
-        let next_offset = constructor.required_closure_size(
-            local_names.len(),
-            context.class_free,
-            GENERATOR_CONTROL_BYTES,
-        );
-        let lexical_offsets: Vec<i64> = (lexical_start..next_offset).step_by(8).collect();
+        let next_offset = constructor.required_closure_size(local_names.len(), context.class_free);
+        let lexical_offsets: Vec<i64> = (lexical_start..next_offset)
+            .step_by(SEQUENCE_STORAGE_WORD_BYTES)
+            .collect();
         let task_locals = local_names
             .iter()
             .zip(&lexical_offsets)
@@ -137,7 +134,9 @@ impl<'t> Emitter<'t> {
         let exception_stack = own_context(OpKind::ExceptionStackEnter);
         let exception_depth = own_context(OpKind::ExceptionStackDepth);
         emit.stateful = Some(StatefulFrame {
-            closure: context.class_free.then_some(first),
+            closure: context
+                .class_free
+                .then_some(i64::from(constructor.payload_base_offset())),
             free_cells: plan.code.freevars.clone(),
             lexical_offsets,
             kind: contract.execution,

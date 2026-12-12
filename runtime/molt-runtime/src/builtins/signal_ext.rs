@@ -169,7 +169,7 @@ impl SignalRuntimeState {
         self.pending[slot].store(1, Ordering::SeqCst);
         SIGNALS_TRIPPED.store(true, Ordering::SeqCst);
         self.pending_work
-            .request(crate::state::pending_work::PendingWorkKind::Signals);
+            .request(molt_codegen_abi::PendingWorkKind::Signals);
         #[cfg(all(unix, not(target_arch = "wasm32")))]
         write_wakeup_byte(self.wakeup_fd.load(Ordering::SeqCst), signum as u8);
         self.notify_parked_owner();
@@ -261,7 +261,7 @@ pub(crate) fn signal_runtime_state_publish(
         if molt_cpython_abi::api::pending_calls::has_pending_calls() {
             state
                 .pending_work
-                .request(crate::state::pending_work::PendingWorkKind::PendingCalls);
+                .request(molt_codegen_abi::PendingWorkKind::PendingCalls);
         }
     }
     published
@@ -331,7 +331,7 @@ pub(crate) fn notify_pending_calls() {
     with_admitted_state(|signal| {
         signal
             .pending_work
-            .request(crate::state::pending_work::PendingWorkKind::PendingCalls);
+            .request(molt_codegen_abi::PendingWorkKind::PendingCalls);
         signal.notify_parked_owner();
     });
     #[cfg(all(unix, not(target_arch = "wasm32")))]
@@ -632,7 +632,7 @@ fn run_pending_handlers(py: &PyToken<'_>) -> bool {
                 SIGNALS_TRIPPED.store(true, Ordering::SeqCst);
                 signal
                     .pending_work
-                    .request(crate::state::pending_work::PendingWorkKind::Signals);
+                    .request(molt_codegen_abi::PendingWorkKind::Signals);
             }
             return true;
         }
@@ -2362,7 +2362,10 @@ mod delivery_tests {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(py, {
                 use std::os::fd::AsRawFd;
-                assert!(crate::has_capability(py, "signal.set_wakeup_fd"));
+                assert!(crate::has_capability(
+                    py,
+                    crate::CapabilityId::SignalSetWakeupFd
+                ));
                 assert!(async_work_owner(py));
                 let (_reader, writer) = os_pipe::pipe().expect("pipe");
                 let previous = runtime_state(py).signal.wakeup_fd();
@@ -2438,7 +2441,10 @@ mod delivery_tests {
             }
             assert_eq!(crate::state::runtime_state::molt_runtime_init(), 1);
             crate::with_gil_entry_nopanic!(py, {
-                assert!(!crate::has_capability(py, "signal.set_wakeup_fd"));
+                assert!(!crate::has_capability(
+                    py,
+                    crate::CapabilityId::SignalSetWakeupFd
+                ));
                 assert!(async_work_owner(py));
                 let previous = runtime_state(py).signal.wakeup_fd();
                 let _ = molt_signal_set_wakeup_fd_attached_body(py, int_bits_from_i64(py, -2));
@@ -2470,8 +2476,7 @@ mod delivery_tests {
             assert!(signal_tripped(), "the later delivery must stay recorded");
             let work = unsafe { &*runtime_state(py).pending_work.word_ptr() };
             assert_ne!(
-                work.load(Ordering::Relaxed)
-                    & crate::state::pending_work::PendingWorkKind::Signals as u32,
+                work.load(Ordering::Relaxed) & molt_codegen_abi::PendingWorkKind::Signals.mask(),
                 0,
                 "a raising handler must rearm work after its nested poll"
             );

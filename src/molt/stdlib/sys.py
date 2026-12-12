@@ -188,6 +188,27 @@ _THREAD_INFO_FIELDS = (
 _MOLT_STRUCTSEQ_TYPE = _require_intrinsic("molt_structseq_type")
 _struct_sequence_new = _require_intrinsic("molt_structseq_new")
 
+# BEGIN GENERATED STRUCT SEQUENCE ABI
+# From runtime/runtime_abi.toml. Regenerate with tools/generators.py.
+_STRUCTSEQ_SEQUENCE = 0
+_STRUCTSEQ_FORBIDDEN = 1
+_STRUCTSEQ_TIME = 3
+_STRUCT_TIME_VISIBLE = 9
+_STRUCT_TIME_FIELDS = (
+    "tm_year",
+    "tm_mon",
+    "tm_mday",
+    "tm_hour",
+    "tm_min",
+    "tm_sec",
+    "tm_wday",
+    "tm_yday",
+    "tm_isdst",
+    "tm_zone",
+    "tm_gmtoff",
+)
+# END GENERATED STRUCT SEQUENCE ABI
+
 
 def _struct_sequence_type(
     name: str,
@@ -195,7 +216,7 @@ def _struct_sequence_type(
     *,
     module: str = "sys",
     visible: int | None = None,
-    constructor: int = 0,
+    constructor: int = _STRUCTSEQ_SEQUENCE,
     static_origin: bool = True,
     docs: tuple[str | None, ...] | None = None,
     doc: str | None = None,
@@ -214,7 +235,7 @@ def _struct_sequence_type(
 _VersionInfo = _struct_sequence_type(
     "version_info",
     _VERSION_INFO_FIELDS,
-    constructor=1,
+    constructor=_STRUCTSEQ_FORBIDDEN,
     docs=(
         "Major release number",
         "Minor release number",
@@ -318,7 +339,7 @@ def _metadata_views() -> tuple[object, ...]:
         "flags",
         _SYS_FLAGS_SEQUENCE_FIELDS + tuple(flag_extras),
         visible=len(_SYS_FLAGS_SEQUENCE_FIELDS),
-        constructor=1,
+        constructor=_STRUCTSEQ_FORBIDDEN,
         docs=(
             "-d",
             "-i",

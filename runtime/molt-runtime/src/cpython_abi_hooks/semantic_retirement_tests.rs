@@ -67,10 +67,7 @@ unsafe fn native_value<'a>(
     py: &'a PyToken<'_>,
     kind: &mut PyTypeObject,
 ) -> ProtectedRuntimeValue<'a> {
-    let raw = Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: kind,
-    }));
+    let raw = Box::into_raw(Box::new(PyObject::new(1, kind)));
     let native = unsafe { refcount::ProtectedPyObject::from_owned(raw) };
     let bits =
         unsafe { GLOBAL_BRIDGE.molt_value_for_pyobj(native.as_ptr()) }.expect("foreign owner");
@@ -531,13 +528,21 @@ unsafe extern "C" fn protocol_descriptor_drop(value: *mut PyObject) {
     unsafe { molt_cpython_abi::api::memory::PyObject_Free(value.cast()) };
 }
 unsafe fn protocol_long(class: *mut PyTypeObject, huge: bool, negative: bool) -> *mut PyObject {
-    use molt_cpython_abi::{abi_types::PyLongObject, api::typeobj};
+    use molt_cpython_abi::{
+        abi_types::{CLongSign, CLongTag, PyLongObject},
+        api::typeobj,
+    };
     let count = if huge { 6 } else { 1 };
     let value = unsafe { typeobj::PyType_GenericAlloc(class, count) };
     if !value.is_null() {
         let integer = value.cast::<PyLongObject>();
         unsafe {
-            (*integer).long_value.lv_tag = ((count as usize) << 3) | (usize::from(negative) * 2);
+            let sign = if negative {
+                CLongSign::Negative
+            } else {
+                CLongSign::Positive
+            };
+            (*integer).long_value.lv_tag = CLongTag::new(sign, count as usize).unwrap();
             let digits = (&raw mut (*integer).long_value.ob_digit).cast::<u32>();
             for index in 0..count as usize {
                 digits
@@ -724,7 +729,7 @@ unsafe fn protocol_native_class() -> ProtocolNativeClass {
             pfunc: typeobj::PyType_GenericNew as *const () as *mut std::ffi::c_void,
         },
         PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         },
     ];
@@ -827,9 +832,9 @@ fn managed_truth_length_and_hint_retire_sole_native_owners_at_cpython_boundaries
             integer.tp_dealloc = Some(protocol_result_drop);
             assert_eq!(integer.ready(), 0);
             let mut index_slots: PyNumberMethods = std::mem::zeroed();
-            index_slots.nb_index = protocol_index as *const () as *mut _;
+            index_slots.nb_index = Some(protocol_index);
             let mut indexed = NativeType::subtype(&raw mut PyBaseObject_Type, c"RetirementIndexed");
-            indexed.tp_as_number = (&raw mut index_slots).cast();
+            indexed.tp_as_number = &raw mut index_slots;
             indexed.tp_dealloc = Some(protocol_result_drop);
             assert_eq!(indexed.ready(), 0);
             let mut index_result =

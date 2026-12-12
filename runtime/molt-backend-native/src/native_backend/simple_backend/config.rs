@@ -1,39 +1,56 @@
 use super::*;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use serde::ser::SerializeMap;
+
+/// The field order preserves the canonical JSON used by existing cache keys.
+#[derive(serde::Serialize)]
+struct NativeCodegenIdentity {
+    backend: Option<String>,
+    isa_flags: CodegenFlags,
+    #[cfg(feature = "llvm")]
+    llvm_target: LlvmCodegenIdentity,
+    shared_flags: CodegenFlags,
+    #[serde(serialize_with = "serialize_triple")]
+    target: target_lexicon::Triple,
+}
+
+#[cfg(feature = "llvm")]
+#[derive(serde::Serialize)]
+struct LlvmCodegenIdentity {
+    cpu: String,
+    features: String,
+    optimization: crate::llvm_backend::MoltOptLevel,
+    triple: String,
+}
+
+fn serialize_triple<S: serde::Serializer>(
+    triple: &target_lexicon::Triple,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(triple)
+}
+
+struct CodegenFlags(Vec<settings::Value>);
+
+impl CodegenFlags {
+    fn new(mut flags: Vec<settings::Value>) -> Self {
+        flags.sort_unstable_by_key(|flag| flag.name);
+        Self(flags)
+    }
+}
+
+impl serde::Serialize for CodegenFlags {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for flag in &self.0 {
+            map.serialize_entry(flag.name, &flag.value_string())?;
+        }
+        map.end()
+    }
+}
 
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
-    pub(in crate::native_backend::simple_backend) fn cloned_shared_flags(
-        flags: &settings::Flags,
-        opt_level_override: Option<&str>,
-    ) -> Result<settings::Flags, String> {
-        let mut builder = settings::builder();
-        for value in flags.iter() {
-            let configured = if value.name == "opt_level" {
-                opt_level_override
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.value_string())
-            } else {
-                value.value_string()
-            };
-            builder
-                .set(value.name, &configured)
-                .map_err(|err| format!("shared flag {}={configured:?}: {err}", value.name))?;
-        }
-        Ok(settings::Flags::new(builder))
-    }
-
-    pub(in crate::native_backend::simple_backend) fn rebuild_owned_isa(
-        target_isa: &dyn isa::TargetIsa,
-        opt_level_override: Option<&str>,
-    ) -> Result<isa::OwnedTargetIsa, String> {
-        let isa_builder = isa::Builder::from_target_isa(target_isa);
-        let shared_flags = Self::cloned_shared_flags(target_isa.flags(), opt_level_override)?;
-        isa_builder
-            .finish(shared_flags)
-            .map_err(|err| format!("TargetIsa finish: {err}"))
-    }
-
     pub fn new(target: Option<&str>, environment: std::sync::Arc<BackendEnvironment>) -> Self {
         Self::with_compiler_resources(target, environment, Default::default(), Default::default())
     }
@@ -114,25 +131,30 @@ impl SimpleBackend {
                 },
             )
             .unwrap();
-        // Cranelift optimization level: "none", "speed", or "speed_and_size".
-        // Default to "speed" for production quality codegen.  Override with
-        // MOLT_BACKEND_OPT_LEVEL=none for fast dev-loop compilation (~3-5x
-        // faster compile times at the cost of ~30-50% slower generated code).
-        let opt_level = env_setting(environment, BackendEnv::MOLT_BACKEND_OPT_LEVEL)
-            .unwrap_or_else(|| "speed".to_string());
+        let opt_level = env_setting(environment, BackendEnv::MOLT_BACKEND_OPT_LEVEL).map_or(
+            settings::OptLevel::Speed,
+            |requested| {
+                requested
+                    .parse::<settings::OptLevel>()
+                    .unwrap_or_else(|()| {
+                        let expected = settings::OptLevel::all()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        panic!("invalid MOLT_BACKEND_OPT_LEVEL={requested:?}: expected {expected}");
+                    })
+            },
+        );
         flag_builder
-            .set("opt_level", &opt_level)
-            .unwrap_or_else(|err| panic!("invalid MOLT_BACKEND_OPT_LEVEL={opt_level:?}: {err:?}"));
+            .set("opt_level", &opt_level.to_string())
+            .expect("Cranelift accepts its own optimization level");
         let regalloc_algorithm =
             env_setting(environment, BackendEnv::MOLT_BACKEND_REGALLOC_ALGORITHM).unwrap_or_else(
-                || {
-                    // When opt_level=none, default to the fast single-pass
-                    // allocator regardless of build profile  the user has
-                    // explicitly asked for compile-time speed.
-                    if opt_level == "none" {
-                        "single_pass".to_string()
-                    } else {
-                        "backtracking".to_string()
+                || match opt_level {
+                    settings::OptLevel::None => settings::RegallocAlgorithm::SinglePass.to_string(),
+                    settings::OptLevel::Speed | settings::OptLevel::SpeedAndSize => {
+                        settings::RegallocAlgorithm::Backtracking.to_string()
                     }
                 },
             );
@@ -296,7 +318,7 @@ impl SimpleBackend {
     pub fn object_codegen_identity(
         environment: std::sync::Arc<BackendEnvironment>,
         target: Option<&str>,
-    ) -> serde_json::Value {
+    ) -> impl serde::Serialize + use<> {
         Self::with_compiler_resources(target, environment, Default::default(), Default::default())
             .codegen_identity()
     }
@@ -306,7 +328,7 @@ impl SimpleBackend {
     #[cfg(feature = "jit")]
     pub fn jit_codegen_identity(
         environment: std::sync::Arc<BackendEnvironment>,
-    ) -> serde_json::Value {
+    ) -> impl serde::Serialize {
         Self::new_jit(
             environment,
             Default::default(),
@@ -315,40 +337,23 @@ impl SimpleBackend {
         .codegen_identity()
     }
 
-    pub(super) fn codegen_identity(&self) -> serde_json::Value {
-        let backend = self;
-        let isa = backend.module.isa();
-        let flags: BTreeMap<String, String> = isa
-            .flags()
-            .iter()
-            .map(|value| (value.name.to_string(), value.value_string()))
-            .collect();
-        let isa_flags: BTreeMap<String, String> = isa
-            .isa_flags()
-            .into_iter()
-            .map(|value| (value.name.to_string(), value.value_string()))
-            .collect();
-        let identity = serde_json::json!({
-            "target": isa.triple().to_string(),
-            "shared_flags": flags,
-            "isa_flags": isa_flags,
-            "backend": env_setting(&self.environment, BackendEnv::MOLT_BACKEND),
-        });
+    pub(super) fn codegen_identity(&self) -> impl serde::Serialize + use<> {
+        let isa = self.module.isa();
         #[cfg(feature = "llvm")]
-        let identity = {
-            let mut identity = identity;
-            // The LLVM target-machine owner projects its exact CPU policy;
-            // baseline mode must not inherit ambient host-only features.
-            let (cpu, features) = backend.llvm_target.cpu_features(&backend.environment);
-            identity["llvm_target"] = serde_json::json!({
-                "triple": backend.llvm_target.triple_name(),
-                "optimization": backend.llvm_optimization,
-                "cpu": cpu,
-                "features": features,
-            });
-            identity
-        };
-        identity
+        let (cpu, features) = self.llvm_target.cpu_features(&self.environment);
+        NativeCodegenIdentity {
+            backend: env_setting(&self.environment, BackendEnv::MOLT_BACKEND),
+            isa_flags: CodegenFlags::new(isa.isa_flags()),
+            #[cfg(feature = "llvm")]
+            llvm_target: LlvmCodegenIdentity {
+                cpu,
+                features,
+                optimization: self.llvm_optimization,
+                triple: self.llvm_target.triple_name(),
+            },
+            shared_flags: CodegenFlags::new(isa.flags().iter().collect()),
+            target: isa.triple().clone(),
+        }
     }
 
     pub fn prepare_module_context(
@@ -438,7 +443,7 @@ mod host_target_identity_tests {
     use super::*;
 
     #[test]
-    fn target_relocation_flags_survive_rebuild_and_cache_identity() {
+    fn target_relocation_flags_bind_cache_identity() {
         for (target, expected_pic) in [
             ("x86_64-unknown-linux-gnu", true),
             ("aarch64-unknown-linux-gnu", true),
@@ -453,33 +458,27 @@ mod host_target_identity_tests {
             let shared_flags = |isa: &dyn isa::TargetIsa| {
                 isa.flags()
                     .iter()
-                    .map(|value| (value.name.to_string(), value.value_string()))
-                    .collect::<BTreeMap<_, _>>()
+                    .map(|value| {
+                        (
+                            value.name.to_owned(),
+                            serde_json::Value::String(value.value_string()),
+                        )
+                    })
+                    .collect::<serde_json::Map<_, _>>()
             };
-            let cpu_flags = |isa: &dyn isa::TargetIsa| {
-                isa.isa_flags()
-                    .into_iter()
-                    .map(|value| (value.name.to_string(), value.value_string()))
-                    .collect::<BTreeMap<_, _>>()
-            };
-            for optimization in [None, Some("none"), Some("speed_and_size")] {
-                let rebuilt = SimpleBackend::rebuild_owned_isa(original, optimization).unwrap();
-                assert_eq!(rebuilt.triple(), original.triple(), "{target}");
-                assert_eq!(cpu_flags(rebuilt.as_ref()), cpu_flags(original), "{target}");
-                let mut expected = shared_flags(original);
-                if let Some(optimization) = optimization {
-                    expected.insert("opt_level".into(), optimization.into());
-                }
-                assert_eq!(shared_flags(rebuilt.as_ref()), expected, "{target}");
-            }
             let identity = SimpleBackend::object_codegen_identity(
                 std::sync::Arc::new(BackendEnvironment::capture().unwrap()),
                 Some(target),
             );
+            let wire = serde_json::to_value(&identity).unwrap();
             assert_eq!(
-                identity["shared_flags"],
-                serde_json::to_value(shared_flags(original)).unwrap(),
+                wire["shared_flags"],
+                serde_json::Value::Object(shared_flags(original)),
                 "{target}: cached objects must bind the effective relocation policy"
+            );
+            assert_eq!(
+                serde_json::to_vec(&identity).unwrap(),
+                serde_json::to_vec(&wire).unwrap()
             );
         }
     }
@@ -498,8 +497,8 @@ mod host_target_identity_tests {
             target
                 .isa_flags()
                 .into_iter()
-                .map(|value| (value.name.to_string(), value.value_string()))
-                .collect::<BTreeMap<_, _>>()
+                .map(|value| (value.name, value.value_string()))
+                .collect::<Vec<_>>()
         };
         assert_eq!(flags(baseline.as_ref()), flags(portable.as_ref()));
     }
@@ -518,8 +517,8 @@ mod host_target_identity_tests {
             let flags = |isa: &dyn isa::TargetIsa| {
                 isa.isa_flags()
                     .into_iter()
-                    .map(|value| (value.name.to_string(), value.value_string()))
-                    .collect::<BTreeMap<_, _>>()
+                    .map(|value| (value.name, value.value_string()))
+                    .collect::<Vec<_>>()
             };
             assert_eq!(implicit.triple(), explicit.triple());
             assert_eq!(flags(implicit.as_ref()), flags(explicit.as_ref()));

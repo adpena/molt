@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::abi_types::*;
+use molt_codegen_abi::NameId;
 
 pub(super) unsafe fn prepare_layout(tp: *mut PyTypeObject) {
     unsafe {
@@ -77,12 +78,9 @@ pub(super) unsafe fn prepare_new(tp: *mut PyTypeObject, managed: bool) {
     }
 }
 
-unsafe fn own_name(
-    tp: *mut PyTypeObject,
-    name: &std::ffi::CStr,
-) -> Result<bool, crate::ErrorIndicatorSet> {
+unsafe fn own_name(tp: *mut PyTypeObject, name: NameId) -> Result<bool, crate::ErrorIndicatorSet> {
     let value = unsafe {
-        crate::api::mapping::_PyDict_GetItemStringWithError((*tp).tp_dict, name.as_ptr())
+        crate::api::mapping::_PyDict_GetItemStringWithError((*tp).tp_dict, name.as_c_str().as_ptr())
     };
     if descriptors::pending() {
         Err(crate::ErrorIndicatorSet)
@@ -112,10 +110,10 @@ pub(super) unsafe fn finish(tp: *mut PyTypeObject, admit_namespace: bool) -> c_i
         if count < 0 {
             return -1;
         }
-        let overrides_hash = match own_name(tp, c"__eq__") {
+        let overrides_hash = match own_name(tp, NameId::DunderEq) {
             Err(crate::ErrorIndicatorSet) => return -1,
             Ok(true) => true,
-            Ok(false) => match own_name(tp, c"__hash__") {
+            Ok(false) => match own_name(tp, NameId::DunderHash) {
                 Ok(value) => value,
                 Err(crate::ErrorIndicatorSet) => return -1,
             },
@@ -134,7 +132,7 @@ pub(super) unsafe fn finish(tp: *mut PyTypeObject, admit_namespace: bool) -> c_i
             }
             // The slot-number/storage schema already covers all protocol table
             // fields. Inheritance policy selects fields, never repeats offsets.
-            for id in ts::Py_bf_getbuffer..=ts::Py_am_send {
+            for id in ts::TYPE_SLOT_CODES {
                 let Some(slot) = stable_slot_wrapper(id) else {
                     continue;
                 };
@@ -226,13 +224,13 @@ pub(super) unsafe fn finish(tp: *mut PyTypeObject, admit_namespace: bool) -> c_i
             });
         }
         if admit_namespace && (*tp).tp_hash.is_none() {
-            match own_name(tp, c"__hash__") {
+            match own_name(tp, NameId::DunderHash) {
                 Err(crate::ErrorIndicatorSet) => return -1,
                 Ok(true) => {}
                 Ok(false) => {
                     if crate::api::mapping::PyDict_SetItemString(
                         (*tp).tp_dict,
-                        c"__hash__".as_ptr(),
+                        NameId::DunderHash.as_c_str().as_ptr(),
                         &raw mut Py_None,
                     ) < 0
                     {

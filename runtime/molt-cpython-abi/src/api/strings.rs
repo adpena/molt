@@ -1,6 +1,6 @@
 //! String API — PyUnicode_*, PyBytes_*.
 
-use crate::abi_types::{Py_ssize_t, PyByteArrayObject, PyObject};
+use crate::abi_types::{CUnicodeKind, Py_ssize_t, PyByteArrayObject, PyObject};
 use crate::bridge::GLOBAL_BRIDGE;
 use crate::hooks::hooks_or_stubs;
 use std::cmp::Ordering;
@@ -355,29 +355,32 @@ fn unicode_kind_data_to_utf8(
     if size < 0 || (data.is_null() && size != 0) {
         return None;
     }
+    let kind = CUnicodeKind::from_int(kind)?;
+    if size == 0 {
+        return Some(Vec::new());
+    }
     let size = size as usize;
     let mut out = Vec::with_capacity(size);
     unsafe {
         match kind {
-            1 => {
+            CUnicodeKind::OneByte => {
                 let src = std::slice::from_raw_parts(data.cast::<u8>(), size);
                 for &unit in src {
                     push_codepoint_utf8(&mut out, unit as u32)?;
                 }
             }
-            2 => {
+            CUnicodeKind::TwoByte => {
                 let src = std::slice::from_raw_parts(data.cast::<u16>(), size);
                 for &unit in src {
                     push_codepoint_utf8(&mut out, unit as u32)?;
                 }
             }
-            4 => {
+            CUnicodeKind::FourByte => {
                 let src = std::slice::from_raw_parts(data.cast::<u32>(), size);
                 for &unit in src {
                     push_codepoint_utf8(&mut out, unit)?;
                 }
             }
-            _ => return None,
         }
     }
     Some(out)
@@ -396,10 +399,10 @@ fn python_text_to_ucs4(bytes: &[u8]) -> Option<Vec<u32>> {
 /// fabricating an exception payload or selecting a host/default Unicode table.
 pub(crate) fn unicode_data() -> Option<&'static molt_lang_obj_model::unicode::UnicodeData> {
     if let Some(hooks) = crate::hooks::hooks() {
-        let at_least = hooks.target_python_at_least;
-        if let Some(data) = molt_lang_obj_model::unicode::UnicodeData::for_target_comparison(
-            |major, minor| unsafe { at_least(major, minor) },
-        ) {
+        let version = unsafe { (hooks.target_python_version)() };
+        if let Some(data) =
+            molt_lang_obj_model::unicode::UnicodeData::for_version(version.major_minor())
+        {
             return Some(data);
         }
     }
@@ -637,7 +640,7 @@ pub unsafe extern "C" fn PyUnicode_New(size: Py_ssize_t, maxchar: u32) -> *mut P
 pub unsafe extern "C" fn molt_capi_unicode_kind(op: *mut PyObject) -> u32 {
     GLOBAL_BRIDGE
         .unicode_layout(op)
-        .map_or(0, |(kind, _, _)| kind)
+        .map_or(0, |(kind, _, _)| kind as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -717,8 +720,7 @@ pub unsafe extern "C" fn _PyUnicode_FastCopyCharacters(
         };
         return;
     }
-    // Snapshot overlap before writing, without guessing a physical PyASCIIObject
-    // layout for the managed bridge header.
+    // Pin the source code points before writing so overlapping ranges work.
     let mut values = Vec::new();
     if values.try_reserve_exact(how_many as usize).is_err() {
         unsafe { crate::api::errors::PyErr_NoMemory() };
@@ -728,9 +730,9 @@ pub unsafe extern "C" fn _PyUnicode_FastCopyCharacters(
         let index = from_start as usize + offset;
         values.push(unsafe {
             match kind {
-                1 => u32::from(*source.cast::<u8>().add(index)),
-                2 => u32::from(*source.cast::<u16>().add(index)),
-                _ => *source.cast::<u32>().add(index),
+                CUnicodeKind::OneByte => u32::from(*source.cast::<u8>().add(index)),
+                CUnicodeKind::TwoByte => u32::from(*source.cast::<u16>().add(index)),
+                CUnicodeKind::FourByte => *source.cast::<u32>().add(index),
             }
         });
     }
@@ -1104,9 +1106,9 @@ pub unsafe extern "C" fn PyUnicode_ReadChar(op: *mut PyObject, index: Py_ssize_t
     }
     unsafe {
         match kind {
-            1 => u32::from(*data.cast::<u8>().add(index as usize)),
-            2 => u32::from(*data.cast::<u16>().add(index as usize)),
-            _ => *data.cast::<u32>().add(index as usize),
+            CUnicodeKind::OneByte => u32::from(*data.cast::<u8>().add(index as usize)),
+            CUnicodeKind::TwoByte => u32::from(*data.cast::<u16>().add(index as usize)),
+            CUnicodeKind::FourByte => *data.cast::<u32>().add(index as usize),
         }
     }
 }
@@ -1384,41 +1386,68 @@ pub unsafe extern "C" fn PyBytes_FromStringAndSize(
     len: Py_ssize_t,
 ) -> *mut PyObject {
     if len < 0 {
+        unsafe {
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_SystemError).cast(),
+                c"Negative size passed to PyBytes_FromStringAndSize".as_ptr(),
+            )
+        };
         return ptr::null_mut();
     }
-    let data = if s.is_null() {
-        vec![0u8; len as usize]
-    } else {
-        unsafe { std::slice::from_raw_parts(s.cast::<u8>(), len as usize).to_vec() }
-    };
-    let h = hooks_or_stubs();
-    let bits = unsafe { (h.alloc_bytes)(data.as_ptr(), data.len()) };
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let bits = unsafe { (hooks_or_stubs().alloc_bytes)(s.cast(), len as usize) };
     if bits == 0 {
-        // The producer selects failure; do not replace it while forwarding NULL.
         unsafe {
             crate::bridge::ensure_result_error(c"runtime string/bytes allocator returned no value")
         };
         return ptr::null_mut();
     }
-    unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) }
+    let object = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) };
+    if !object.is_null()
+        && s.is_null()
+        && len != 0
+        && !GLOBAL_BRIDGE.begin_bytes_construction(object)
+    {
+        unsafe {
+            crate::api::refcount::Py_DECREF(object);
+            crate::bridge::ensure_result_error(c"bytes constructor has no physical data view");
+        }
+        return ptr::null_mut();
+    }
+    object
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyBytes_FromString(s: *const c_char) -> *mut PyObject {
     if s.is_null() {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
     }
-    let bytes = unsafe { CStr::from_ptr(s).to_bytes() };
-    let h = hooks_or_stubs();
-    let bits = unsafe { (h.alloc_bytes)(bytes.as_ptr(), bytes.len()) };
-    if bits == 0 {
-        // The producer selects failure; do not replace it while forwarding NULL.
-        unsafe {
-            crate::bridge::ensure_result_error(c"runtime string/bytes allocator returned no value")
-        };
-        return ptr::null_mut();
+    let size = unsafe { CStr::from_ptr(s).to_bytes().len() };
+    unsafe { PyBytes_FromStringAndSize(s, size as Py_ssize_t) }
+}
+
+/// The declaring bytes layout is shared by bridge views and native subtypes.
+pub(crate) unsafe fn declaring_bytes_layout(op: *mut PyObject) -> Option<(*mut u8, usize)> {
+    if unsafe { PyBytes_Check(op) } == 0 {
+        return None;
     }
-    unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) }
+    let object = op.cast::<crate::abi_types::PyBytesObject>();
+    let len = usize::try_from(unsafe { (*object).ob_base.ob_size }).ok()?;
+    let data = unsafe { crate::abi_types::PyBytesObject::data(object) };
+    Some((data, len))
+}
+
+unsafe fn expected_bytes_error(op: *mut PyObject) {
+    let msg = format!("expected bytes, {:.200} found", unsafe {
+        pyobj_type_name(op)
+    });
+    unsafe {
+        set_exc(
+            (&raw mut crate::abi_types::PyExc_TypeError).cast::<crate::abi_types::PyObject>(),
+            &msg,
+        )
+    };
 }
 
 #[unsafe(no_mangle)]
@@ -1427,61 +1456,18 @@ pub unsafe extern "C" fn PyBytes_AsStringAndSize(
     buf: *mut *mut c_char,
     length: *mut Py_ssize_t,
 ) -> c_int {
-    // CPython Objects/bytesobject.c: buf == NULL is a BadInternalCall; a
-    // non-bytes op raises TypeError "expected bytes, %.200s found"; and with
-    // length == NULL an interior NUL raises ValueError "embedded null byte".
     if buf.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
-    let expected_bytes_error = |op: *mut PyObject| {
-        let msg = format!("expected bytes, {:.200} found", unsafe {
-            pyobj_type_name(op)
-        });
-        unsafe {
-            set_exc(
-                (&raw mut crate::abi_types::PyExc_TypeError).cast::<crate::abi_types::PyObject>(),
-                &msg,
-            )
-        };
-    };
-    if op.is_null() {
-        expected_bytes_error(op);
+    let Some((data, len)) = (unsafe { declaring_bytes_layout(op) }) else {
+        unsafe { expected_bytes_error(op) };
         return -1;
-    }
-    let bridge = &*GLOBAL_BRIDGE;
-    let bits = match bridge.molt_handle_for_pyobj(op) {
-        Some(b) => b.bits(),
-        None => {
-            expected_bytes_error(op);
-            return -1;
-        }
     };
-    let h = hooks_or_stubs();
-    let mut len: usize = 0;
-    let data = unsafe { (h.bytes_data)(bits, &raw mut len) };
-    if data.is_null() {
-        unsafe {
-            *buf = ptr::null_mut();
-        }
-        if !length.is_null() {
-            unsafe {
-                *length = 0;
-            }
-        }
-        expected_bytes_error(op);
-        return -1;
-    }
-    unsafe {
-        *buf = data as *mut c_char;
-    }
+    unsafe { *buf = data.cast() };
     if !length.is_null() {
-        unsafe {
-            *length = len as Py_ssize_t;
-        }
+        unsafe { *length = len as Py_ssize_t };
     } else if unsafe { std::slice::from_raw_parts(data, len) }.contains(&0) {
-        // length == NULL: the caller will strlen() the buffer, so an embedded
-        // NUL silently truncates — CPython raises ValueError instead.
         unsafe {
             set_exc(
                 (&raw mut crate::abi_types::PyExc_ValueError).cast::<crate::abi_types::PyObject>(),
@@ -1509,27 +1495,16 @@ pub unsafe extern "C" fn PyBytes_CheckExact(op: *mut PyObject) -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyBytes_AS_STRING(op: *mut PyObject) -> *mut c_char {
-    if op.is_null() {
-        return ptr::null_mut();
-    }
-    let bridge = &*GLOBAL_BRIDGE;
-    let bits = match bridge.molt_handle_for_pyobj(op) {
-        Some(b) => b.bits(),
-        None => return ptr::null_mut(),
-    };
-    let h = hooks_or_stubs();
-    let mut len: usize = 0;
-    let data = unsafe { (h.bytes_data)(bits, &raw mut len) };
-    if data.is_null() {
-        ptr::null_mut()
-    } else {
-        data.cast_mut().cast()
-    }
+    unsafe { declaring_bytes_layout(op) }.map_or(ptr::null_mut(), |(data, _)| data.cast())
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyBytes_AsString(op: *mut PyObject) -> *mut c_char {
-    unsafe { PyBytes_AS_STRING(op) }
+    let data = unsafe { PyBytes_AS_STRING(op) };
+    if data.is_null() {
+        unsafe { expected_bytes_error(op) };
+    }
+    data
 }
 
 #[unsafe(no_mangle)]
@@ -1539,40 +1514,11 @@ pub unsafe extern "C" fn PyBytes_GET_SIZE(op: *mut PyObject) -> Py_ssize_t {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyBytes_Size(op: *mut PyObject) -> Py_ssize_t {
-    // CPython: `if (!PyBytes_Check(op)) { PyErr_Format(TypeError, "expected
-    // bytes, %.200s found"); return -1; }` — the sentinel carries the exception.
-    let expected_bytes_error = |op: *mut PyObject| {
-        let msg = format!("expected bytes, {:.200} found", unsafe {
-            pyobj_type_name(op)
-        });
-        unsafe {
-            set_exc(
-                (&raw mut crate::abi_types::PyExc_TypeError).cast::<crate::abi_types::PyObject>(),
-                &msg,
-            )
-        };
-    };
-    if op.is_null() {
-        expected_bytes_error(op);
+    let Some((_, len)) = (unsafe { declaring_bytes_layout(op) }) else {
+        unsafe { expected_bytes_error(op) };
         return -1;
-    }
-    let bridge = &*GLOBAL_BRIDGE;
-    let bits = match bridge.molt_handle_for_pyobj(op) {
-        Some(b) => b.bits(),
-        None => {
-            expected_bytes_error(op);
-            return -1;
-        }
     };
-    let h = hooks_or_stubs();
-    let mut len: usize = 0;
-    let data = unsafe { (h.bytes_data)(bits, &raw mut len) };
-    if data.is_null() {
-        expected_bytes_error(op);
-        -1
-    } else {
-        len as Py_ssize_t
-    }
+    len as Py_ssize_t
 }
 
 // ─── Additional PyUnicode functions ──────────────────────────────────────
@@ -1934,14 +1880,37 @@ pub unsafe extern "C" fn PyUnicode_AsEncodedString(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyUnicode_InternInPlace(_p: *mut *mut PyObject) {
-    // Interning is a no-op in the bridge — strings are already de-duped by
-    // Molt's string allocator when hooks are active.
+pub unsafe extern "C" fn PyUnicode_InternInPlace(place: *mut *mut PyObject) {
+    if place.is_null() {
+        return;
+    }
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let source = unsafe { place.read() };
+    if source.is_null() || unsafe { PyUnicode_CheckExact(source) } == 0 {
+        return;
+    }
+    // The public in-place API keeps its input on failed interning. Preserve
+    // any caller error across the conversion and both reference transfers.
+    crate::api::errors::with_preserved_error(|| unsafe {
+        let bits = crate::bridge::molt_capi_pyobj_to_handle(source);
+        if bits == 0 {
+            return;
+        }
+        let interned = GLOBAL_BRIDGE.owned_result_to_pyobj((hooks_or_stubs().unicode_intern)(bits));
+        if !interned.is_null() {
+            place.write(interned);
+            crate::api::refcount::Py_DECREF(source);
+        }
+    });
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyUnicode_InternFromString(s: *const c_char) -> *mut PyObject {
-    unsafe { PyUnicode_FromString(s) }
+    let mut text = unsafe { PyUnicode_FromString(s) };
+    if !text.is_null() {
+        unsafe { PyUnicode_InternInPlace(&raw mut text) };
+    }
+    text
 }
 
 /// Explicit Unicode percent formatting shares the runtime's declaring str slot.
@@ -1978,50 +1947,113 @@ pub unsafe extern "C" fn PyUnicode_GET_LENGTH(op: *mut PyObject) -> Py_ssize_t {
 
 // ─── Additional PyBytes functions ────────────────────────────────────────
 
-/// `PyBytes_Concat(pv, w)` — set `*pv = *pv + w`, dropping the old `*pv`
-/// (Objects/bytesobject.c). On failure CPython clears `*pv` to NULL. The stub
-/// dropped `newpart` (`let _ = newpart;`), so the concatenation silently did
-/// nothing while the caller believed `*pv` had grown. This reads both operands'
-/// bytes through the runtime `bytes_data` authority, builds the joined bytes, and
-/// replaces `*pv`; on OOM it clears `*pv` and sets MemoryError.
+unsafe fn replace_owned_bytes(place: *mut *mut PyObject, result: *mut PyObject) {
+    let previous = unsafe { std::ptr::replace(place, result) };
+    unsafe { crate::api::errors::release_preserving_error(&[previous]) };
+}
+
+/// Resize through the same writable bytes constructor that publishes C data.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyBytes_Concat(bytes: *mut *mut PyObject, newpart: *mut PyObject) {
-    if bytes.is_null() || unsafe { *bytes }.is_null() || newpart.is_null() {
-        return;
+pub unsafe extern "C" fn _PyBytes_Resize(place: *mut *mut PyObject, count: Py_ssize_t) -> c_int {
+    if place.is_null() {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return -1;
     }
-    let old = unsafe { *bytes };
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let old = unsafe { *place };
+    let new = match unsafe { declaring_bytes_layout(old) } {
+        Some((source, old_len)) if count >= 0 => {
+            if old_len == count as usize {
+                return 0;
+            }
+            let new = unsafe { PyBytes_FromStringAndSize(ptr::null(), count) };
+            let copied = old_len.min(count as usize);
+            if !new.is_null() && copied != 0 {
+                let dest = unsafe { crate::abi_types::PyBytesObject::data(new.cast()) };
+                unsafe { std::ptr::copy_nonoverlapping(source, dest, copied) };
+            }
+            new
+        }
+        _ => {
+            unsafe { crate::api::errors::PyErr_BadInternalCall() };
+            ptr::null_mut()
+        }
+    };
+    unsafe { replace_owned_bytes(place, new) };
+    if new.is_null() { -1 } else { 0 }
+}
 
-    // Read the left operand's bytes.
-    let Some(left_bits) = GLOBAL_BRIDGE.molt_handle_for_pyobj(old) else {
-        return;
+unsafe fn concat_physical_bytes(old: *mut PyObject, newpart: *mut PyObject) -> *mut PyObject {
+    let Some((left, left_len)) = (unsafe { declaring_bytes_layout(old) }) else {
+        unsafe { expected_bytes_error(old) };
+        return ptr::null_mut();
     };
-    let Some(right_bits) = GLOBAL_BRIDGE.molt_handle_for_pyobj(newpart) else {
-        return;
-    };
-    let h = hooks_or_stubs();
-    let mut left_len: usize = 0;
-    let left_ptr = unsafe { (h.bytes_data)(left_bits.bits(), std::ptr::addr_of_mut!(left_len)) };
-    let mut right_len: usize = 0;
-    let right_ptr = unsafe { (h.bytes_data)(right_bits.bits(), std::ptr::addr_of_mut!(right_len)) };
-    if left_ptr.is_null() || right_ptr.is_null() {
-        // Not bytes-like / no runtime: leave *pv untouched rather than corrupting it.
-        return;
+    let mut view = unsafe { std::mem::zeroed::<crate::abi_types::Py_buffer>() };
+    if unsafe {
+        crate::api::buffer::PyObject_GetBuffer(
+            newpart,
+            &raw mut view,
+            crate::abi_types::PyBUF_SIMPLE,
+        )
+    } != 0
+    {
+        let msg = format!(
+            "can't concat {:.100} to {:.100}",
+            unsafe { pyobj_type_name(newpart) },
+            unsafe { pyobj_type_name(old) },
+        );
+        unsafe { set_exc((&raw mut crate::abi_types::PyExc_TypeError).cast(), &msg) };
+        return ptr::null_mut();
     }
-    let mut combined = Vec::with_capacity(left_len + right_len);
-    combined.extend_from_slice(unsafe { std::slice::from_raw_parts(left_ptr, left_len) });
-    combined.extend_from_slice(unsafe { std::slice::from_raw_parts(right_ptr, right_len) });
+    let right_len = usize::try_from(view.len).ok();
+    let count = right_len
+        .and_then(|right_len| left_len.checked_add(right_len))
+        .and_then(|count| Py_ssize_t::try_from(count).ok());
+    let result = if let Some(count) = count {
+        let new = unsafe { PyBytes_FromStringAndSize(ptr::null(), count) };
+        if !new.is_null() && count != 0 {
+            let data = unsafe { crate::abi_types::PyBytesObject::data(new.cast()) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(left, data, left_len);
+                if view.len != 0 {
+                    std::ptr::copy_nonoverlapping(
+                        view.buf.cast::<u8>(),
+                        data.add(left_len),
+                        view.len as usize,
+                    );
+                }
+            }
+        }
+        new
+    } else {
+        unsafe { crate::api::errors::PyErr_NoMemory() }
+    };
+    crate::api::errors::with_preserved_error(|| unsafe {
+        crate::api::buffer::PyBuffer_Release(&raw mut view)
+    });
+    result
+}
 
-    let new_obj = unsafe {
-        PyBytes_FromStringAndSize(combined.as_ptr().cast(), combined.len() as Py_ssize_t)
-    };
-    if new_obj.is_null() {
-        // OOM: CPython clears *pv to NULL; the constructor already set MemoryError.
-        unsafe { crate::api::refcount::Py_DECREF(old) };
-        unsafe { *bytes = ptr::null_mut() };
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytes_Concat(place: *mut *mut PyObject, newpart: *mut PyObject) {
+    if place.is_null() || unsafe { *place }.is_null() {
         return;
     }
-    unsafe { crate::api::refcount::Py_DECREF(old) };
-    unsafe { *bytes = new_obj };
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let result = if newpart.is_null() {
+        ptr::null_mut()
+    } else {
+        unsafe { concat_physical_bytes(*place, newpart) }
+    };
+    unsafe { replace_owned_bytes(place, result) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyBytes_ConcatAndDel(place: *mut *mut PyObject, newpart: *mut PyObject) {
+    unsafe {
+        PyBytes_Concat(place, newpart);
+        crate::api::errors::release_preserving_error(&[newpart]);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -2192,51 +2224,123 @@ unsafe fn bytearray_type_error() {
     }
 }
 
+/// A foreign bytearray owns a native bytes allocation. Its logical buffer
+/// can start within the allocation while its original owner stays unchanged.
+pub fn allocate_native_bytearray_backing(
+    capacity: Py_ssize_t,
+) -> Option<crate::api::refcount::OwnedPyObject> {
+    use crate::abi_types::{C_SEQUENCE_HASH_UNSET, PyBytesObject, PyVarObject};
+
+    let layout = PyBytesObject::allocation_layout(usize::try_from(capacity).ok()?)?;
+    crate::bridge::molt_cpython_abi_init();
+    let backing =
+        unsafe { crate::api::memory::PyMem_Calloc(1, layout.size()) }.cast::<PyBytesObject>();
+    if backing.is_null() {
+        return None;
+    }
+    unsafe {
+        backing.write(PyBytesObject {
+            ob_base: PyVarObject {
+                ob_base: PyObject::new(1, &raw mut crate::abi_types::PyBytes_Type),
+                ob_size: capacity,
+            },
+            ob_shash: std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET),
+            ob_sval: [0],
+        });
+        Some(crate::api::refcount::OwnedPyObject::from_owned(
+            backing.cast(),
+        ))
+    }
+}
+
+pub(crate) fn new_native_bytearray_backing(
+    capacity: Py_ssize_t,
+) -> Option<crate::api::refcount::OwnedPyObject> {
+    let backing = allocate_native_bytearray_backing(capacity);
+    if backing.is_none() {
+        unsafe { crate::api::errors::PyErr_NoMemory() };
+    }
+    backing
+}
+
+impl crate::hooks::ByteArrayViewState {
+    /// The backing must be valid for the projected lifetime, including while
+    /// a C reader holds the applicable execution custody or counted export.
+    pub(crate) unsafe fn publish(self, object: *mut PyByteArrayObject) {
+        let data = unsafe { self.data() }.cast::<c_char>();
+        unsafe {
+            (*object).ob_bytes_object = self.backing.cast();
+            (*object).ob_bytes = data;
+            (*object).ob_start = data;
+            (*object).ob_alloc = (*self.backing).ob_base.ob_size;
+            (*object).ob_base.ob_size = self.len;
+            (*object).ob_exports = self.exports;
+        }
+    }
+}
+
+pub(crate) unsafe fn install_native_bytearray_backing(
+    object: *mut PyByteArrayObject,
+    backing: crate::api::refcount::OwnedPyObject,
+    len: Py_ssize_t,
+) {
+    let previous = unsafe { (*object).ob_bytes_object };
+    let snapshot = crate::hooks::ByteArrayViewState {
+        backing: backing.into_ptr().cast(),
+        len,
+        exports: unsafe { (*object).ob_exports },
+    };
+    unsafe {
+        snapshot.publish(object);
+        crate::api::errors::release_preserving_error(&[previous]);
+    }
+}
+
 unsafe fn bytearray_data(op: *mut PyObject) -> Option<(*mut c_char, Py_ssize_t)> {
     if let Some(handle) = GLOBAL_BRIDGE.molt_handle_for_pyobj(op) {
-        let mut len = 0;
-        let data = unsafe { (hooks_or_stubs().bytearray_data)(handle.bits(), &mut len) };
-        let status = if data.is_null() { -1 } else { 0 };
-        if unsafe { crate::api::errors::check_native_status(status, "bytearray_data") } < 0 {
+        let mut snapshot = crate::hooks::ByteArrayViewState::default();
+        let status = unsafe { (hooks_or_stubs().bytearray_snapshot)(handle.bits(), &mut snapshot) };
+        if unsafe { crate::api::errors::check_native_status(status, "bytearray_snapshot") } < 0 {
             return None;
         }
-        let Ok(len) = Py_ssize_t::try_from(len) else {
-            unsafe {
-                set_exc(
-                    (&raw mut crate::abi_types::PyExc_OverflowError).cast(),
-                    "bytearray is too large",
-                )
-            };
-            return None;
-        };
-        return Some((data.cast(), len));
+        let data = unsafe { snapshot.data() };
+        return Some((data.cast(), snapshot.len));
     }
     let Some(obj) = (unsafe { foreign_bytearray_layout(op) }) else {
         unsafe { bytearray_type_error() };
         return None;
     };
     let len = unsafe { (*obj).ob_base.ob_size };
-    let mut data = unsafe { (*obj).ob_start };
-    if len == 0 && data.is_null() && unsafe { (*obj).ob_bytes.is_null() && (*obj).ob_exports == 0 }
+    if len == 0
+        && unsafe {
+            (*obj).ob_bytes_object.is_null()
+                && (*obj).ob_bytes.is_null()
+                && (*obj).ob_start.is_null()
+                && (*obj).ob_alloc == 0
+                && (*obj).ob_exports == 0
+        }
     {
-        // A freshly allocated foreign subtype may have a zeroed empty prefix.
-        // Establish its owned sentinel before the first pointer or export escapes.
-        data = unsafe { crate::api::memory::PyMem_Calloc(1, 1) }.cast();
-        if data.is_null() {
-            unsafe { crate::api::errors::PyErr_NoMemory() };
-            return None;
-        }
-        unsafe {
-            (*obj).ob_bytes = data;
-            (*obj).ob_start = data;
-            (*obj).ob_alloc = 1;
-        }
+        let backing = new_native_bytearray_backing(1)?;
+        unsafe { install_native_bytearray_backing(obj, backing, 0) };
     }
-    if len < 0 || data.is_null() {
+    let owner = unsafe { (*obj).ob_bytes_object };
+    let start = unsafe { (*obj).ob_start };
+    let valid = unsafe { declaring_bytes_layout(owner) }.is_some_and(|(data, capacity)| {
+        let offset = start.addr().checked_sub(data.addr());
+        !start.is_null()
+            && unsafe { (*obj).ob_bytes } == data.cast()
+            && usize::try_from(unsafe { (*obj).ob_alloc }).ok() == Some(capacity)
+            && offset
+                .zip(usize::try_from(len).ok())
+                .is_some_and(|(offset, len)| {
+                    offset.checked_add(len).is_some_and(|end| end < capacity)
+                })
+    });
+    if !valid {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return None;
     }
-    Some((data, len))
+    Some((start, len))
 }
 
 #[unsafe(no_mangle)]
@@ -2246,6 +2350,14 @@ pub unsafe extern "C" fn PyByteArray_AsString(op: *mut PyObject) -> *mut c_char 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyByteArray_Size(op: *mut PyObject) -> Py_ssize_t {
+    if let Some(object) = unsafe { foreign_bytearray_layout(op) } {
+        let len = unsafe { (*object).ob_base.ob_size };
+        if len >= 0 {
+            return len;
+        }
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return -1;
+    }
     unsafe { bytearray_data(op) }.map_or(-1, |(_, len)| len)
 }
 
@@ -2289,23 +2401,19 @@ pub unsafe extern "C" fn PyByteArray_Resize(op: *mut PyObject, len: Py_ssize_t) 
         unsafe { crate::api::errors::PyErr_NoMemory() };
         return -1;
     };
-    let data = unsafe { crate::api::memory::PyMem_Calloc(1, alloc as usize) }.cast::<c_char>();
-    if data.is_null() {
-        unsafe { crate::api::errors::PyErr_NoMemory() };
+    let Some(backing) = new_native_bytearray_backing(alloc) else {
         return -1;
-    }
+    };
     // Publish only after allocation succeeds; the old buffer stays valid on failure.
     let copied = old_len.min(len) as usize;
     if copied != 0 {
-        unsafe { ptr::copy_nonoverlapping((*obj).ob_start, data, copied) };
+        let Some((source, _)) = (unsafe { bytearray_data(op) }) else {
+            return -1;
+        };
+        let dest = unsafe { crate::abi_types::PyBytesObject::data(backing.as_ptr().cast()) };
+        unsafe { ptr::copy_nonoverlapping(source.cast::<u8>(), dest, copied) };
     }
-    unsafe {
-        crate::api::memory::PyMem_Free((*obj).ob_bytes.cast());
-        (*obj).ob_bytes = data;
-        (*obj).ob_start = data;
-        (*obj).ob_alloc = alloc;
-        (*obj).ob_base.ob_size = len;
-    }
+    unsafe { install_native_bytearray_backing(obj, backing, len) };
     0
 }
 
@@ -2373,10 +2481,17 @@ pub unsafe extern "C" fn molt_bytearray_dealloc(op: *mut PyObject) {
         let Some(deallocation) = crate::api::typeobj::NativeDeallocation::storage(op) else {
             return;
         };
-        let bytes = std::mem::replace(&mut (*obj).ob_bytes, ptr::null_mut());
+        let bytes = std::mem::replace(&mut (*obj).ob_bytes_object, ptr::null_mut());
+        (*obj).ob_bytes = ptr::null_mut();
         (*obj).ob_start = ptr::null_mut();
-        crate::api::memory::PyMem_Free(bytes.cast());
+        crate::api::refcount::Py_XDECREF(bytes);
         deallocation.finish();
+    }
+}
+
+pub unsafe extern "C" fn molt_native_bytes_dealloc(op: *mut PyObject) {
+    if let Some(deallocation) = unsafe { crate::api::typeobj::NativeDeallocation::storage(op) } {
+        unsafe { deallocation.finish() };
     }
 }
 

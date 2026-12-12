@@ -78,12 +78,12 @@ CODEGEN_ABI_RS = (
     ROOT / "runtime" / "molt-codegen-abi" / "src" / "object_layout_generated.rs"
 )
 TIR_TYPES_RS = ROOT / "runtime" / "molt-ir" / "src" / "tir" / "types.rs"
-FRONTEND_TYPES_PY = ROOT / "src" / "molt" / "frontend" / "_types.py"
 LEAN_PASSES_DIR = LEAN_DIR / "MoltTIR" / "Passes"
 
 SRC = ROOT / "src"
 
 
+from molt._wasm_abi_generated import BUILTIN_TYPE_TAGS  # noqa: E402
 from molt.frontend.lowering.op_kinds_generated import FRONTEND_REGISTERED_KINDS  # noqa: E402
 
 # Terminal colors
@@ -328,7 +328,6 @@ def check_type_system() -> CategoryResult:
 
     lean_text = _read(TYPES_LEAN)
     rust_text = _read(TIR_TYPES_RS)
-    python_text = _read(FRONTEND_TYPES_PY)
 
     if not lean_text:
         result.items.append(CheckItem("source", False, f"Lean missing: {TYPES_LEAN}"))
@@ -336,19 +335,11 @@ def check_type_system() -> CategoryResult:
     if not rust_text:
         result.items.append(CheckItem("source", False, f"Rust missing: {TIR_TYPES_RS}"))
         return result
-    if not python_text:
-        result.items.append(
-            CheckItem("source", False, f"Python missing: {FRONTEND_TYPES_PY}")
-        )
-        return result
 
     lean_types = _parse_lean_inductive_variants(lean_text, "Ty")
     lean_values = _parse_lean_inductive_variants(_read(SYNTAX_LEAN), "Value")
 
     rust_types = set(_parse_rust_enum_variants(rust_text, "TirType"))
-    py_type_tags: set[str] = set()
-    for m in re.finditer(r'"(\w+)":\s*\d+', python_text):
-        py_type_tags.add(m.group(1))
 
     result.items.append(
         CheckItem(
@@ -404,7 +395,7 @@ def check_type_system() -> CategoryResult:
         rust_name = rust_mapping.get(ty)
         python_name = python_mapping.get(ty)
         rust_ok = rust_name in rust_types if rust_name else False
-        python_ok = python_name in py_type_tags if python_name else True
+        python_ok = python_name in BUILTIN_TYPE_TAGS if python_name else True
         details = [f"Rust TirType::{rust_name}" if rust_name else "no Rust mapping"]
         details.append(
             f"Python tag {python_name!r}" if python_name else "compiler-internal type"

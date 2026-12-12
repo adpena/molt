@@ -1,7 +1,9 @@
 //! CPython memory allocator ABI.
 
 use crate::abi_types::{
-    Py_buffer, Py_ssize_t, PyBUF_FULL_RO, PyBUF_WRITE, PyMemoryViewObject, PyObject, PyTypeObject,
+    C_SEQUENCE_HASH_UNSET, NativeGcEdge, NativeGcEdgeWire, Py_TPFLAGS_BYTES_SUBCLASS,
+    Py_TPFLAGS_TUPLE_SUBCLASS, Py_buffer, Py_ssize_t, PyBUF_FULL_RO, PyBUF_WRITE, PyBytesObject,
+    PyMemoryViewObject, PyNativeMemoryViewExport, PyObject, PyTupleObject, PyTypeObject,
     PyVarObject,
 };
 use std::ffi::c_void;
@@ -143,13 +145,18 @@ pub(crate) unsafe fn native_object_layout_size(
             std::mem::size_of::<PyObject>()
         };
         let base = (basicsize as usize).max(minimum);
-        let count = (nitems as usize).checked_add(usize::from(sentinel))?;
-        let extra = (itemsize as usize).checked_mul(count)?;
-        let alignment = std::mem::size_of::<*mut c_void>();
-        base.checked_add(extra)?
-            .checked_add(alignment - 1)
-            .map(|size| size & !(alignment - 1))
+        let needs_terminator = (*typeobj).tp_flags & Py_TPFLAGS_BYTES_SUBCLASS != 0;
+        let count = (nitems as usize).checked_add(usize::from(sentinel || needs_terminator))?;
+        native_layout_bytes(base, itemsize as usize, count)
     }
+}
+
+/// CPython's pointer-aligned variable layout, also used for member offsets
+/// measured beyond the inline items.
+pub(crate) fn native_layout_bytes(base: usize, itemsize: usize, count: usize) -> Option<usize> {
+    let extra = itemsize.checked_mul(count)?;
+    let alignment = std::mem::size_of::<*mut c_void>();
+    base.checked_add(extra)?.checked_next_multiple_of(alignment)
 }
 
 /// GenericAlloc reserves one zero sentinel beyond the logical variable size.
@@ -172,7 +179,7 @@ pub(crate) unsafe fn molt_object_alloc_with_tail(
     }
     let basicsize = unsafe { (*typeobj).tp_basicsize };
     let itemsize = unsafe { (*typeobj).tp_itemsize };
-    if nitems < 0 || basicsize < 0 || itemsize < 0 {
+    if nitems < 0 || basicsize < 0 || itemsize < 0 || !unsafe { sequence_prefix_fits(typeobj) } {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return std::ptr::null_mut();
     }
@@ -281,7 +288,7 @@ pub unsafe extern "C" fn PyObject_Init(
         return std::ptr::null_mut();
     }
     unsafe {
-        (*op).ob_refcnt = 1;
+        (*op).refcount.set(1);
         (*op).ob_type = typeobj;
         // _PyObject_Init (pycore_object.h): an instance of a HEAPTYPE owns a
         // reference to its type; without this incref the type's refcount
@@ -302,7 +309,7 @@ pub unsafe extern "C" fn PyObject_InitVar(
     if op.is_null() {
         return unsafe { crate::api::errors::PyErr_NoMemory() }.cast::<PyVarObject>();
     }
-    if typeobj.is_null() {
+    if typeobj.is_null() || !unsafe { sequence_prefix_fits(typeobj) } {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return std::ptr::null_mut();
     }
@@ -311,8 +318,29 @@ pub unsafe extern "C" fn PyObject_InitVar(
         // included), then Py_SET_SIZE.
         PyObject_Init(op.cast::<PyObject>(), typeobj);
         (*op).ob_size = size;
+        if (*typeobj).tp_flags & Py_TPFLAGS_TUPLE_SUBCLASS != 0 {
+            std::ptr::addr_of_mut!((*op.cast::<PyTupleObject>()).ob_hash)
+                .write(std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET));
+        } else if (*typeobj).tp_flags & Py_TPFLAGS_BYTES_SUBCLASS != 0 {
+            std::ptr::addr_of_mut!((*op.cast::<PyBytesObject>()).ob_shash)
+                .write(std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET));
+        }
     }
     op
+}
+
+unsafe fn sequence_prefix_fits(typeobj: *mut PyTypeObject) -> bool {
+    unsafe {
+        let flags = (*typeobj).tp_flags;
+        let minimum = if flags & Py_TPFLAGS_TUPLE_SUBCLASS != 0 {
+            std::mem::offset_of!(PyTupleObject, ob_item)
+        } else if flags & Py_TPFLAGS_BYTES_SUBCLASS != 0 {
+            std::mem::offset_of!(PyBytesObject, ob_sval)
+        } else {
+            return true;
+        };
+        (*typeobj).tp_basicsize >= minimum as Py_ssize_t
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -436,69 +464,34 @@ pub unsafe extern "C" fn PyObject_GC_IsFinalized(op: *mut PyObject) -> c_int {
     unsafe { (crate::hooks::hooks_or_stubs().native_gc_is_finalized)(op.addr()) }
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeGcEdgeKind {
-    ManagedHandle = 0,
-    NativePointer = 1,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeGcEdge {
-    pub kind: u8,
-    pub reserved: [u8; 7],
-    pub value: u64,
-}
-
 impl NativeGcEdge {
     /// Classify a borrowed physical C edge without acquiring ownership or
     /// manufacturing a foreign wrapper. The caller pins the source object.
     pub fn from_pyobj(bridge: &crate::bridge::ObjectBridge, child: *mut PyObject) -> Option<Self> {
-        if child.is_null() {
-            return None;
-        }
-        Some(
-            if let Some(handle) = bridge.managed_handle_for_pyobj(child) {
-                Self {
-                    kind: NativeGcEdgeKind::ManagedHandle as u8,
-                    reserved: [0; 7],
-                    value: handle,
-                }
-            } else {
-                Self {
-                    kind: NativeGcEdgeKind::NativePointer as u8,
-                    reserved: [0; 7],
-                    value: child.addr() as u64,
-                }
-            },
-        )
+        let child = std::ptr::NonNull::new(child)?;
+        Some(match bridge.managed_handle_for_pyobj(child.as_ptr()) {
+            Some(handle) => Self::ManagedHandle(handle),
+            None => Self::NativePointer(child),
+        })
     }
 }
 
 pub type NativeGcVisitProc =
-    unsafe extern "C" fn(edge: NativeGcEdge, context: *mut c_void) -> c_int;
-
-type PyVisitProc = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
+    unsafe extern "C" fn(edge: NativeGcEdgeWire, context: *mut c_void) -> c_int;
 
 struct ManagedGcVisitContext {
-    visit: PyVisitProc,
+    visit: crate::abi_types::PyGcVisitProc,
     argument: *mut c_void,
 }
 
-unsafe extern "C" fn managed_gc_visit_edge(edge: NativeGcEdge, context: *mut c_void) -> c_int {
+unsafe extern "C" fn managed_gc_visit_edge(edge: NativeGcEdgeWire, context: *mut c_void) -> c_int {
     let context = unsafe { &*context.cast::<ManagedGcVisitContext>() };
-    let object = match edge.kind {
-        value if value == NativeGcEdgeKind::ManagedHandle as u8 => unsafe {
-            crate::bridge::GLOBAL_BRIDGE.handle_to_borrowed_pyobj(edge.value)
+    let object = match edge.decode() {
+        Some(NativeGcEdge::ManagedHandle(bits)) => unsafe {
+            crate::bridge::GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits)
         },
-        value if value == NativeGcEdgeKind::NativePointer as u8 => {
-            let Ok(address) = usize::try_from(edge.value) else {
-                return -1;
-            };
-            core::ptr::with_exposed_provenance_mut::<PyObject>(address)
-        }
-        _ => return -1,
+        Some(NativeGcEdge::NativePointer(ptr)) => ptr.as_ptr(),
+        None => return -1,
     };
     if object.is_null() {
         unsafe {
@@ -513,7 +506,7 @@ unsafe extern "C" fn managed_gc_visit_edge(edge: NativeGcEdge, context: *mut c_v
 /// facade as a second native GC node and never commit mutable C projections.
 pub unsafe extern "C" fn molt_managed_gc_traverse(
     object: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
     argument: *mut c_void,
 ) -> c_int {
     let _gil = crate::hooks::RuntimeGilGuard::ensure();
@@ -523,14 +516,11 @@ pub unsafe extern "C" fn molt_managed_gc_traverse(
         };
         return -1;
     };
-    if visit.is_null() {
+    let Some(visit) = visit else {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
-    }
-    let mut context = ManagedGcVisitContext {
-        visit: unsafe { std::mem::transmute::<*mut c_void, PyVisitProc>(visit) },
-        argument,
     };
+    let mut context = ManagedGcVisitContext { visit, argument };
     unsafe {
         (crate::hooks::hooks_or_stubs().managed_gc_traverse)(
             bits,
@@ -559,7 +549,7 @@ pub unsafe extern "C" fn molt_managed_gc_clear(object: *mut PyObject) -> c_int {
 /// their physical C edges. Allocation and mutation share this distinction.
 pub unsafe extern "C" fn molt_list_gc_traverse(
     object: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
     argument: *mut c_void,
 ) -> c_int {
     let _gil = crate::hooks::RuntimeGilGuard::ensure();
@@ -569,10 +559,10 @@ pub unsafe extern "C" fn molt_list_gc_traverse(
     {
         return unsafe { molt_managed_gc_traverse(object, visit, argument) };
     }
-    if object.is_null() || visit.is_null() {
+    let Some(visit) = visit.filter(|_| !object.is_null()) else {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
-    }
+    };
     let list = object.cast::<crate::abi_types::PyListObject>();
     let length = unsafe { (*list).ob_base.ob_size };
     let items = unsafe { (*list).ob_item };
@@ -580,7 +570,6 @@ pub unsafe extern "C" fn molt_list_gc_traverse(
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
-    let visit: PyVisitProc = unsafe { std::mem::transmute(visit) };
     for index in (0..length).rev() {
         let child = unsafe { *items.offset(index) };
         if !child.is_null() {
@@ -628,7 +617,7 @@ pub unsafe extern "C" fn molt_list_dealloc(object: *mut PyObject) {
             (*list).ob_item,
             (*list).ob_base.ob_size,
         );
-        if (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14) {
+        if crate::hooks::target_python_version().at_least(3, 14) {
             // CPython 3.14 list_dealloc releases GC storage directly; 3.12/13
             // dispatch the actual type's free slot. This is a target fact.
             (*list).ob_item = std::ptr::null_mut();
@@ -655,7 +644,7 @@ unsafe extern "C" fn native_gc_node_visit_edge(
     let Some(edge) = NativeGcEdge::from_pyobj(&crate::bridge::GLOBAL_BRIDGE, child) else {
         return 0;
     };
-    unsafe { (context.visit)(edge, context.context) }
+    unsafe { (context.visit)(NativeGcEdgeWire::encode(edge), context.context) }
 }
 
 /// Allocation-free edge projection for the runtime-owned mixed GC graph. The
@@ -681,7 +670,7 @@ pub unsafe extern "C" fn native_gc_node_visit(
     unsafe {
         traverse(
             object,
-            native_gc_node_visit_edge as *const () as *mut c_void,
+            Some(native_gc_node_visit_edge),
             (&mut visit_context as *mut NativeGcVisitContext).cast::<c_void>(),
         )
     }
@@ -691,7 +680,11 @@ pub unsafe fn native_gc_node_refcount(addr: usize) -> isize {
     if addr == 0 {
         return 0;
     }
-    unsafe { (*core::ptr::with_exposed_provenance_mut::<PyObject>(addr)).ob_refcnt }
+    unsafe {
+        (*core::ptr::with_exposed_provenance_mut::<PyObject>(addr))
+            .refcount
+            .get()
+    }
 }
 
 pub unsafe fn native_gc_node_incref(addr: usize) {
@@ -813,15 +806,15 @@ pub unsafe extern "C" fn PyObject_CallFinalizerFromDealloc(op: *mut PyObject) ->
         // finalizer that stored a new reference leaves refcnt > 1, and the
         // deallocator must ABORT the free (return -1) instead of freeing a
         // live object (use-after-free).
-        unsafe { (*op).ob_refcnt = 1 };
+        unsafe { (*op).refcount.set(1) };
         unsafe { run_native_finalizer_preserving_error(op, finalize) };
-        let refcnt = unsafe { (*op).ob_refcnt };
+        let refcnt = unsafe { (*op).refcount.get() };
         if refcnt > 1 {
             // Object resurrected: undo the temporary reference.
-            unsafe { (*op).ob_refcnt -= 1 };
+            unsafe { (*op).refcount.set((*op).refcount.get() - 1) };
             return -1;
         }
-        unsafe { (*op).ob_refcnt = 0 };
+        unsafe { (*op).refcount.set(0) };
     }
     0
 }
@@ -914,17 +907,11 @@ pub unsafe extern "C" fn PyTraceMalloc_Untrack(_domain: u32, _ptr: usize) -> c_i
     0
 }
 
-/// Stable native export transaction. This is a resource of the runtime
-/// MemoryView, not a second Python object or an address registry. The master
-/// is allocated before getbuffer because exporters may point into it.
-struct MemoryViewExport {
-    references: std::sync::atomic::AtomicUsize,
-    master: Py_buffer,
-}
-
+/// Shared native export. The master stays at its acquisition address for
+/// exporters that publish pointers into it.
 #[repr(transparent)]
 pub struct BufferLease<P: crate::api::refcount::ReferenceRetirement> {
-    export: std::ptr::NonNull<MemoryViewExport>,
+    export: std::ptr::NonNull<PyNativeMemoryViewExport>,
     policy: std::marker::PhantomData<P>,
 }
 
@@ -952,14 +939,16 @@ impl<P: crate::api::refcount::ReferenceRetirement> BufferLease<P> {
         get: unsafe extern "C" fn(*mut PyObject, *mut Py_buffer, c_int) -> c_int,
     ) -> Result<Self, BufferAcquireError> {
         let owner = unsafe { crate::api::refcount::PyObjectOwner::<P>::from_borrowed(object) };
-        let pointer = unsafe { PyMem_Calloc(1, std::mem::size_of::<MemoryViewExport>()) }
-            .cast::<MemoryViewExport>();
+        let pointer = unsafe { PyMem_Calloc(1, std::mem::size_of::<PyNativeMemoryViewExport>()) }
+            .cast::<PyNativeMemoryViewExport>();
         let Some(pointer) = std::ptr::NonNull::new(pointer) else {
             unsafe { crate::api::errors::PyErr_NoMemory() };
             return Err(BufferAcquireError::Preparation);
         };
         unsafe {
-            (&raw mut (*pointer.as_ptr()).references).write(std::sync::atomic::AtomicUsize::new(1))
+            (&raw mut (*pointer.as_ptr()).references).write(std::sync::atomic::AtomicUsize::new(
+                PyNativeMemoryViewExport::FIRST_OWNER,
+            ))
         };
         let lease = Self {
             export: pointer,
@@ -996,11 +985,12 @@ impl<P: crate::api::refcount::ReferenceRetirement> BufferLease<P> {
         // Like Arc, an unreachable reference-count overflow must never wrap and
         // free live storage. No fallible allocation occurs during sharing.
         let old = unsafe {
-            (*self.export.as_ptr())
-                .references
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            (*self.export.as_ptr()).references.fetch_add(
+                PyNativeMemoryViewExport::FIRST_OWNER,
+                std::sync::atomic::Ordering::Relaxed,
+            )
         };
-        if old >= isize::MAX as usize {
+        if old >= PyNativeMemoryViewExport::OWNER_LIMIT {
             std::process::abort();
         }
         unsafe { crate::api::refcount::Py_XINCREF(self.owner()) };
@@ -1024,10 +1014,11 @@ impl<P: crate::api::refcount::ReferenceRetirement> Drop for BufferLease<P> {
         P::retire(|| {
             let export = self.export.as_ptr();
             if unsafe {
-                (*export)
-                    .references
-                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
-            } != 1
+                (*export).references.fetch_sub(
+                    PyNativeMemoryViewExport::FIRST_OWNER,
+                    std::sync::atomic::Ordering::AcqRel,
+                )
+            } != PyNativeMemoryViewExport::FIRST_OWNER
             {
                 unsafe { crate::api::refcount::Py_XDECREF(self.owner()) };
                 return;
@@ -1117,7 +1108,7 @@ pub(crate) unsafe fn restricted_memoryview_from_buffer(info: *const Py_buffer) -
 pub unsafe extern "C" fn PyMemoryView_Check(op: *mut PyObject) -> c_int {
     crate::bridge::GLOBAL_BRIDGE.molt_handle_for_pyobj(op)
         .is_some_and(|bits| unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits.bits()) }
-            == crate::abi_types::MoltTypeTag::MemoryView as u8) as c_int
+            == crate::abi_types::MoltTypeTag::MemoryView) as c_int
 }
 
 #[unsafe(no_mangle)]
@@ -1125,7 +1116,7 @@ pub unsafe extern "C" fn PyMemoryView_GET_BASE(op: *mut PyObject) -> *mut PyObje
     if unsafe { PyMemoryView_Check(op) } == 0 {
         return std::ptr::null_mut();
     }
-    unsafe { (*op.cast::<PyMemoryViewObject>()).base }
+    unsafe { (*op.cast::<PyMemoryViewObject>()).view.obj }
 }
 
 #[unsafe(no_mangle)]
@@ -1176,7 +1167,7 @@ pub(crate) unsafe extern "C" fn memoryview_richcompare(
     right: *mut PyObject,
     op: c_int,
 ) -> *mut PyObject {
-    use molt_lang_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     if !RichCompareOp::from_i32(op).is_some_and(RichCompareOp::is_equality)
         || unsafe { PyMemoryView_Check(left) } == 0
     {
@@ -1239,7 +1230,7 @@ mod object_allocator_tests {
 
     unsafe extern "C" fn noop_traverse(
         _op: *mut PyObject,
-        _visit: *mut c_void,
+        _visit: Option<crate::abi_types::PyGcVisitProc>,
         _arg: *mut c_void,
     ) -> c_int {
         0
@@ -1303,10 +1294,7 @@ mod object_allocator_tests {
         drop(crate::api::errors::take_current_error());
         let prior = (&raw mut crate::abi_types::PyExc_ValueError).cast::<PyObject>();
         let mut type_: PyTypeObject = unsafe { std::mem::zeroed() };
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut type_,
-        };
+        let mut object = PyObject::new(1, &raw mut type_);
 
         unsafe { install_static_error(prior) };
         unsafe { (*object.ob_type).tp_clear = Some(callback_raises_type_error) };

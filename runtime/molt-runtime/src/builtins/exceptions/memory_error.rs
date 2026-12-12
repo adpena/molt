@@ -181,8 +181,8 @@ fn detach_and_reset(
     let args = reserve(py).empty_args.load(AtomicOrdering::Acquire);
     inc_ref_bits(py, args);
     unsafe {
-        *pointer.cast::<u64>().add(EXCEPTION_ARGS_SLOT) = args;
-        *pointer.cast::<u64>().add(EXCEPTION_SUPPRESS_SLOT) = MoltObject::from_bool(false).bits();
+        *ExceptionPayloadSlot::ARGS.address(pointer) = args;
+        *ExceptionPayloadSlot::SUPPRESS.address(pointer) = MoltObject::from_bool(false).bits();
     }
     // Detached owners remain live until both representations expose the reset.
     // Their destructors may observe, mutate, or revive this same exception.
@@ -216,16 +216,18 @@ fn is_reset(reserve: &MemoryErrorReserve, pointer: *mut u8, has_view: bool) -> b
     let args = reserve.empty_args.load(AtomicOrdering::Acquire);
     let bits = MoltObject::from_ptr(pointer).bits();
     let mut changed = unsafe {
-        EXCEPTION_OWNED_EDGE_SLOTS.iter().any(|&slot| {
-            let value = *pointer.cast::<u64>().add(slot);
+        ExceptionPayloadSlot::OWNED_EDGES.iter().any(|&slot| {
+            let value = *slot.address(pointer);
             match slot {
-                EXCEPTION_ARGS_SLOT => value != args,
-                EXCEPTION_MSG_SLOT | EXCEPTION_NOTES_SLOT => !exception_field_is_missing(value),
+                ExceptionPayloadSlot::ARGS => value != args,
+                ExceptionPayloadSlot::MSG | ExceptionPayloadSlot::NOTES => {
+                    !exception_field_is_missing(value)
+                }
                 _ => !obj_from_bits(value).is_none(),
             }
         })
     };
-    changed |= unsafe { *pointer.cast::<u64>().add(EXCEPTION_SUPPRESS_SLOT) }
+    changed |= unsafe { *ExceptionPayloadSlot::SUPPRESS.address(pointer) }
         != MoltObject::from_bool(false).bits();
     if has_view {
         let view =
@@ -594,7 +596,7 @@ mod tests {
                         0
                     );
                     witness.replacement_args = args.as_ptr();
-                    let args_refs = (*args.as_ptr()).ob_refcnt;
+                    let args_refs = (*args.as_ptr()).refcount.get();
                     assert!(errors::PyErr_NoMemory().is_null());
                     let original = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
                     assert!(!original.as_ptr().is_null());
@@ -640,7 +642,7 @@ mod tests {
                                 .is_none()
                         );
                         assert_eq!(
-                            (*args.as_ptr()).ob_refcnt,
+                            (*args.as_ptr()).refcount.get(),
                             args_refs,
                             "terminal fallback must release the callback-owned field"
                         );
@@ -722,7 +724,7 @@ mod tests {
                         );
                     }
                     assert_eq!(
-                        (*args.as_ptr()).ob_refcnt,
+                        (*args.as_ptr()).refcount.get(),
                         args_refs,
                         "retirement must release every callback-owned argument edge: {kind:?}"
                     );
@@ -753,8 +755,12 @@ mod tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let make_task = || {
-                let bits =
-                    crate::task_new_for_pending_invocation(py, 0, 0, crate::TASK_KIND_FUTURE);
+                let bits = crate::task_new_for_pending_invocation(
+                    py,
+                    0,
+                    0,
+                    molt_codegen_abi::TASK_KIND_FUTURE,
+                );
                 let owner = ExceptionValue::adopt(py, bits);
                 assert!(obj_from_bits(owner.bits()).as_ptr().is_some());
                 owner

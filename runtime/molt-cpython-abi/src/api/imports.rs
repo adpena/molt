@@ -10,6 +10,7 @@
 use crate::abi_types::PyObject;
 use crate::bridge::GLOBAL_BRIDGE;
 use crate::hooks;
+use molt_codegen_abi::NameId;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
@@ -208,13 +209,14 @@ pub unsafe extern "C" fn PyImport_GetModule(name: *mut PyObject) -> *mut PyObjec
     unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj((hooks.import_get_module)(name.bits())) }
 }
 
-/// Read a `str`-valued item from a `globals` dict by C-string key, into an
+/// Read a `str`-valued item from a `globals` dict by a known name, into an
 /// owned byte vector (`None` on absence, non-str, or a non-dict `globals`).
-unsafe fn dict_get_string_bytes(globals: *mut PyObject, key: &CStr) -> Option<Vec<u8>> {
+unsafe fn dict_get_string_bytes(globals: *mut PyObject, key: NameId) -> Option<Vec<u8>> {
     if globals.is_null() {
         return None;
     }
-    let value = unsafe { crate::api::mapping::PyDict_GetItemString(globals, key.as_ptr()) };
+    let value =
+        unsafe { crate::api::mapping::PyDict_GetItemString(globals, key.as_c_str().as_ptr()) };
     if value.is_null() || std::ptr::eq(value, &raw mut crate::abi_types::Py_None) {
         return None;
     }
@@ -251,10 +253,11 @@ unsafe fn resolve_relative_name(
         }
         return None;
     }
-    let mut package = match unsafe { dict_get_string_bytes(globals, c"__package__") } {
+    let mut package = match unsafe { dict_get_string_bytes(globals, NameId::DunderPackage) } {
         Some(bytes) => bytes,
         None => {
-            let Some(mut name_bytes) = (unsafe { dict_get_string_bytes(globals, c"__name__") })
+            let Some(mut name_bytes) =
+                (unsafe { dict_get_string_bytes(globals, NameId::DunderName) })
             else {
                 unsafe {
                     crate::api::errors::PyErr_SetString(
@@ -266,7 +269,10 @@ unsafe fn resolve_relative_name(
                 return None;
             };
             let has_path = !unsafe {
-                crate::api::mapping::PyDict_GetItemString(globals, c"__path__".as_ptr())
+                crate::api::mapping::PyDict_GetItemString(
+                    globals,
+                    NameId::DunderPath.as_c_str().as_ptr(),
+                )
             }
             .is_null();
             if !has_path {

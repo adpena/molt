@@ -177,7 +177,7 @@ impl CReferenceCount {
 impl BridgeEntry {
     pub(super) fn change_c_bias(&self, add: bool, operation: &str) {
         let ptr = self.view.py_obj();
-        let refs = unsafe { (*ptr).ob_refcnt };
+        let refs = unsafe { (*ptr).refcount.get() };
         if let CReferenceCount::Counted(refs) =
             CReferenceCount::read(refs, operation, self.lifecycle)
         {
@@ -187,7 +187,7 @@ impl BridgeEntry {
                 checked_c_refs_without_bias(refs, true)
             }
             .unwrap_or_else(|| abort_refcount_invariant(operation, refs, self.lifecycle));
-            unsafe { (*ptr).ob_refcnt = updated };
+            unsafe { (*ptr).refcount.set(updated) };
         }
     }
 }
@@ -207,6 +207,7 @@ pub(super) fn checked_c_ref_increment(refs: isize) -> Option<isize> {
         None
     } else {
         refs.checked_add(1)
+            .filter(|&updated| !crate::abi_types::is_immortal_refcnt(updated))
     }
 }
 
@@ -332,7 +333,7 @@ impl ObjectBridge {
     /// graph. C-writable fields (exception members and CFunction.m_module) own
     /// ordinary C references and are visited independently by shared cycle GC.
     pub(super) unsafe fn projection_incref(&self, ptr: *mut PyObject) -> bool {
-        if ptr.is_null() || unsafe { crate::abi_types::is_immortal_refcnt((*ptr).ob_refcnt) } {
+        if ptr.is_null() || unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } {
             return true;
         }
         if !unsafe { self.projection_adopt_owned_ref(ptr) } {
@@ -344,7 +345,7 @@ impl ObjectBridge {
 
     /// Adopt an already-owned private mirror without incrementing it again.
     pub(super) unsafe fn projection_adopt_owned_ref(&self, ptr: *mut PyObject) -> bool {
-        if ptr.is_null() || unsafe { crate::abi_types::is_immortal_refcnt((*ptr).ob_refcnt) } {
+        if ptr.is_null() || unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } {
             return true;
         }
         let mut address = self.address_shard(ptr.addr()).lock();
@@ -373,7 +374,7 @@ impl ObjectBridge {
             return;
         }
         let mut address = self.address_shard(ptr.addr()).lock();
-        if unsafe { crate::abi_types::is_immortal_refcnt((*ptr).ob_refcnt) } {
+        if unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } {
             // Promotion can occur after these mirrors were retained. Their
             // numeric ownership is now absorbed by the process-long C root.
             address.projection_refs.remove(&ptr.addr());
@@ -428,7 +429,7 @@ impl ObjectBridge {
     pub fn is_immortal_c_view(&self, bits: AbiHandle) -> bool {
         let handle = self.handle_shard(bits).lock();
         handle.to_py.get(&bits).is_some_and(|entry| unsafe {
-            crate::abi_types::is_immortal_refcnt((*entry.view.py_obj()).ob_refcnt)
+            crate::abi_types::is_immortal_refcnt((*entry.view.py_obj()).refcount.get())
         })
     }
 
@@ -436,7 +437,7 @@ impl ObjectBridge {
         if entry.lifecycle == BridgeLifecycle::FinalizingPin {
             return false;
         }
-        let refs = unsafe { (*entry.view.py_obj()).ob_refcnt };
+        let refs = unsafe { (*entry.view.py_obj()).refcount.get() };
         let CReferenceCount::Counted(c_refs) =
             CReferenceCount::read(refs, "unique ownership query", entry.lifecycle).without_bias(
                 entry.lifecycle.has_c_bias(),
@@ -522,7 +523,7 @@ impl ObjectBridge {
         ) {
             return Some(false);
         }
-        unsafe { (*ptr).ob_refcnt = crate::abi_types::IMMORTAL_REFCNT };
+        unsafe { (*ptr).refcount.set(crate::abi_types::IMMORTAL_REFCNT) };
         address.projection_refs.remove(&ptr.addr());
         Some(true)
     }
@@ -533,6 +534,10 @@ impl ObjectBridge {
         if ptr.is_null() {
             return;
         }
+        // C clients pass a signed word. Admit the nonnegative value once,
+        // then reason about the count width an actual C reader will observe.
+        assert!(refs >= 0, "Py_SET_REFCNT requires a nonnegative count");
+        let refs = crate::abi_types::CObjectRefcount::normalize(refs);
         let _runtime_gil = crate::hooks::RuntimeGilGuard::ensure();
         if let Some(bits) = self.managed_handle_for_pyobj(ptr) {
             let (mut address, handle) = self.lock_address_then_handle(ptr.addr(), bits);
@@ -540,18 +545,18 @@ impl ObjectBridge {
                 .to_py
                 .get(&bits)
                 .expect("owned refcount mutation lost its view");
-            if unsafe { crate::abi_types::is_immortal_refcnt((*ptr).ob_refcnt) } {
+            if unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } {
                 return;
             }
             let ownership = CReferenceCount::read(refs, "Py_SET_REFCNT", entry.lifecycle);
-            unsafe { (*ptr).ob_refcnt = refs };
+            unsafe { (*ptr).refcount.set(refs) };
             if matches!(ownership, CReferenceCount::Immortal) {
                 address.projection_refs.remove(&ptr.addr());
             }
         } else {
             let mut address = self.address_shard(ptr.addr()).lock();
-            if !unsafe { crate::abi_types::is_immortal_refcnt((*ptr).ob_refcnt) } {
-                unsafe { (*ptr).ob_refcnt = refs };
+            if !unsafe { crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) } {
+                unsafe { (*ptr).refcount.set(refs) };
                 if crate::abi_types::is_immortal_refcnt(refs) {
                     address.projection_refs.remove(&ptr.addr());
                 }
@@ -579,7 +584,7 @@ impl ObjectBridge {
                         // which retirement cannot honor.
                         abort_refcount_invariant(
                             "Py_INCREF of an aborting publication",
-                            unsafe { (*ptr).ob_refcnt },
+                            unsafe { (*ptr).refcount.get() },
                             entry.lifecycle,
                         );
                     }
@@ -593,14 +598,14 @@ impl ObjectBridge {
             if entry.view.py_obj() != ptr {
                 return None;
             }
-            let refs = unsafe { (*ptr).ob_refcnt };
+            let refs = unsafe { (*ptr).refcount.get() };
             if crate::abi_types::is_immortal_refcnt(refs) {
                 return Some(bits);
             }
             let Some(incremented) = checked_c_ref_increment(refs) else {
                 abort_refcount_invariant("managed Py_INCREF", refs, entry.lifecycle);
             };
-            unsafe { (*ptr).ob_refcnt = incremented };
+            unsafe { (*ptr).refcount.set(incremented) };
             return Some(bits);
         }
     }
@@ -633,7 +638,7 @@ impl ObjectBridge {
             if entry.view.py_obj() != ptr {
                 return ManagedDecref::NotManaged;
             }
-            let refs = unsafe { (*ptr).ob_refcnt };
+            let refs = unsafe { (*ptr).refcount.get() };
             if crate::abi_types::is_immortal_refcnt(refs) {
                 return ManagedDecref::Immortal;
             }
@@ -641,12 +646,12 @@ impl ObjectBridge {
                 return ManagedDecref::Alive;
             }
             let remaining = refs - 1;
-            unsafe { (*ptr).ob_refcnt = remaining };
+            unsafe { (*ptr).refcount.set(remaining) };
             if remaining != 0 {
                 return ManagedDecref::Alive;
             }
             if entry.lifecycle == BridgeLifecycle::FinalizingPin {
-                unsafe { (*ptr).ob_refcnt = 1 };
+                unsafe { (*ptr).refcount.set(1) };
                 return ManagedDecref::Alive;
             }
             if MoltObject::from_bits(bits).as_ptr().is_none() {
@@ -665,14 +670,14 @@ impl ObjectBridge {
             }
             let runtime_refs = unsafe { crate::hooks::hooks_or_stubs().ref_count(bits) };
             if runtime_refs > 1 {
-                unsafe { (*ptr).ob_refcnt = 1 };
+                unsafe { (*ptr).refcount.set(1) };
                 entry.lifecycle = BridgeLifecycle::RuntimeOwned;
                 return ManagedDecref::Alive;
             }
             // Publish the terminal handoff before returning to the runtime
             // header release. Checked non-owning upgrades lock this same entry
             // and must not slip between the C-zero verdict and that release.
-            unsafe { (*ptr).ob_refcnt = 1 };
+            unsafe { (*ptr).refcount.set(1) };
             entry.lifecycle = BridgeLifecycle::FinalizingPin;
             return ManagedDecref::ReleaseRuntimeHold(bits);
         }
@@ -1022,13 +1027,13 @@ impl ObjectBridge {
         if semantic_previous == 1 {
             restore_stable_view_hold();
         }
-        if unsafe { (*py_obj).ob_refcnt } != 0 {
+        if unsafe { (*py_obj).refcount.get() } != 0 {
             return Some(RuntimeOwnerRelease {
                 previous,
                 should_finalize: false,
             });
         }
-        unsafe { (*py_obj).ob_refcnt = 1 };
+        unsafe { (*py_obj).refcount.set(1) };
         entry.lifecycle = BridgeLifecycle::FinalizingPin;
         Some(RuntimeOwnerRelease {
             previous,
@@ -1050,7 +1055,7 @@ impl ObjectBridge {
             return;
         };
         let py_obj = entry.view.py_obj();
-        if !unsafe { crate::abi_types::is_immortal_refcnt((*py_obj).ob_refcnt) } {
+        if !unsafe { crate::abi_types::is_immortal_refcnt((*py_obj).refcount.get()) } {
             return;
         }
         if entry.lifecycle != BridgeLifecycle::RuntimeOwned {
@@ -1060,7 +1065,7 @@ impl ObjectBridge {
             );
             std::process::abort();
         }
-        unsafe { (*py_obj).ob_refcnt = 1 };
+        unsafe { (*py_obj).refcount.set(1) };
     }
 
     /// Direct C references created during a finalizer/weakref revival window
@@ -1073,7 +1078,7 @@ impl ObjectBridge {
             };
             (
                 entry.view.py_obj(),
-                unsafe { (*entry.view.py_obj()).ob_refcnt },
+                unsafe { (*entry.view.py_obj()).refcount.get() },
                 entry.lifecycle,
             )
         };
@@ -1102,7 +1107,7 @@ impl ObjectBridge {
             return;
         };
         if entry.lifecycle == BridgeLifecycle::FinalizingPin {
-            if unsafe { (*entry.view.py_obj()).ob_refcnt } < 1 {
+            if unsafe { (*entry.view.py_obj()).refcount.get() } < 1 {
                 eprintln!("molt fatal: canonical ABI view lost its published finalizing pin");
                 std::process::abort();
             }
@@ -1116,11 +1121,11 @@ impl ObjectBridge {
             std::process::abort();
         }
         let py_obj = entry.view.py_obj();
-        if unsafe { (*py_obj).ob_refcnt } != 0 {
+        if unsafe { (*py_obj).refcount.get() } != 0 {
             eprintln!("molt fatal: finalization began with unmatched direct C references");
             std::process::abort();
         }
-        unsafe { (*py_obj).ob_refcnt = 1 };
+        unsafe { (*py_obj).refcount.set(1) };
         entry.lifecycle = BridgeLifecycle::FinalizingPin;
     }
 
@@ -1142,7 +1147,7 @@ impl ObjectBridge {
             );
             std::process::abort();
         }
-        if unsafe { (*entry.view.py_obj()).ob_refcnt } < 1 {
+        if unsafe { (*entry.view.py_obj()).refcount.get() } < 1 {
             eprintln!("molt fatal: finalizer-published ABI view lost its runtime bias");
             std::process::abort();
         }
@@ -1195,7 +1200,7 @@ impl ObjectBridge {
             };
             (
                 entry.view.py_obj(),
-                unsafe { (*entry.view.py_obj()).ob_refcnt },
+                unsafe { (*entry.view.py_obj()).refcount.get() },
                 entry.lifecycle,
             )
         };
@@ -1259,16 +1264,16 @@ impl ObjectBridge {
                 return CRefZero::ViewRetained;
             };
             if entry.lifecycle == BridgeLifecycle::FinalizingPin {
-                unsafe { (*entry.view.py_obj()).ob_refcnt = 1 };
+                unsafe { (*entry.view.py_obj()).refcount.set(1) };
                 return CRefZero::ViewRetained;
             }
             let runtime_refs = unsafe { crate::hooks::hooks_or_stubs().ref_count(bits) };
             if runtime_refs > 1 {
-                unsafe { (*entry.view.py_obj()).ob_refcnt = 1 };
+                unsafe { (*entry.view.py_obj()).refcount.set(1) };
                 entry.lifecycle = BridgeLifecycle::RuntimeOwned;
                 return CRefZero::ViewRetained;
             }
-            unsafe { (*entry.view.py_obj()).ob_refcnt = 1 };
+            unsafe { (*entry.view.py_obj()).refcount.set(1) };
             entry.lifecycle = BridgeLifecycle::FinalizingPin;
         }
         CRefZero::ReleaseRuntimeHold
@@ -1284,7 +1289,6 @@ mod concurrency_tests {
     use std::time::Duration;
     #[test]
     fn managed_incref_decref_race_is_linearized_by_bridge_lock() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let bits = MoltObject::from_int(50_000).bits();
         let ptr = unsafe { bridge.owned_handle_to_pyobj(bits) };
@@ -1312,13 +1316,12 @@ mod concurrency_tests {
         for _ in 0..workers {
             rx.recv_timeout(Duration::from_secs(10)).unwrap();
         }
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
         assert_eq!(bridge.release_pyobj(ptr), PyObjRelease::ManagedViewRetired);
     }
 
     #[test]
     fn managed_immortal_view_refcount_operations_are_noops() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(60_000).bits();
         assert!(!bridge.is_immortal_c_view(bits));
@@ -1336,7 +1339,7 @@ mod concurrency_tests {
             ManagedDecref::Immortal
         );
         assert_eq!(
-            unsafe { (*ptr).ob_refcnt },
+            unsafe { (*ptr).refcount.get() },
             crate::abi_types::IMMORTAL_REFCNT
         );
         assert!(bridge.has_direct_c_refs(bits));
@@ -1350,7 +1353,7 @@ mod concurrency_tests {
             .expect("release a runtime owner while the immortal C root remains");
         assert!(!release.should_finalize());
         assert_eq!(
-            unsafe { (*ptr).ob_refcnt },
+            unsafe { (*ptr).refcount.get() },
             crate::abi_types::IMMORTAL_REFCNT
         );
         unsafe { bridge.projection_decref(ptr) };
@@ -1361,27 +1364,25 @@ mod concurrency_tests {
 
     #[test]
     fn immortal_runtime_view_rebases_once_for_terminal_shutdown() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(60_001).bits();
         let ptr = unsafe { bridge.handle_to_borrowed_pyobj(bits) };
-        unsafe { (*ptr).ob_refcnt = crate::abi_types::IMMORTAL_REFCNT };
+        unsafe { (*ptr).refcount.set(crate::abi_types::IMMORTAL_REFCNT) };
 
         bridge.prepare_runtime_immortal_for_shutdown(bits);
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
         let release = bridge
             .transition_runtime_owner_release(bits, 0, || 1, || {})
             .expect("immortal shutdown owner release");
         assert!(release.should_finalize());
         bridge.begin_finalization(bits);
         bridge.finish_finalization(bits, false);
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 0);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 0);
         assert_eq!(bridge.release_pyobj(ptr), PyObjRelease::ManagedViewRetired);
     }
 
     #[test]
     fn runtime_owner_transition_publishes_terminal_gate_before_unlock() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(60_002).bits();
         let ptr = unsafe { bridge.handle_to_borrowed_pyobj(bits) };
@@ -1398,7 +1399,7 @@ mod concurrency_tests {
         assert_eq!(release.previous(), 2);
         assert!(release.should_finalize());
         assert_eq!(runtime_refs.load(Ordering::Acquire), 1);
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
 
         let retain_called = std::cell::Cell::new(false);
         assert_eq!(
@@ -1411,13 +1412,12 @@ mod concurrency_tests {
         assert!(!retain_called.get());
         bridge.begin_finalization(bits);
         bridge.finish_finalization(bits, false);
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 0);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 0);
         assert_eq!(bridge.release_pyobj(ptr), PyObjRelease::ManagedViewRetired);
     }
 
     #[test]
     fn runtime_owner_add_and_drop_update_view_bias_in_one_transaction() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(60_003).bits();
         let ptr = unsafe { bridge.handle_to_borrowed_pyobj(bits) };
@@ -1433,7 +1433,7 @@ mod concurrency_tests {
             )
             .expect("runtime owner release");
         assert!(!release.should_finalize());
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
         assert_eq!(
             bridge.transition_runtime_owner_add(bits, false, 0, || {
                 Some(runtime_refs.fetch_add(1, Ordering::AcqRel))
@@ -1441,12 +1441,11 @@ mod concurrency_tests {
             Some(1),
         );
         assert_eq!(runtime_refs.load(Ordering::Acquire), 2);
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 2);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 2);
     }
 
     #[test]
     fn runtime_owner_transition_excludes_internal_gc_pin_from_liveness() {
-        init_tag_table();
         let bridge = ObjectBridge::new();
         let bits = MoltObject::from_int(60_005).bits();
         let ptr = unsafe { bridge.handle_to_borrowed_pyobj(bits) };
@@ -1461,7 +1460,7 @@ mod concurrency_tests {
             )
             .expect("runtime owner release");
         assert!(!release.should_finalize());
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
 
         runtime_refs.fetch_add(1, Ordering::AcqRel); // collector pin
         assert_eq!(
@@ -1471,12 +1470,11 @@ mod concurrency_tests {
             Some(2),
         );
         assert_eq!(runtime_refs.load(Ordering::Acquire), 3);
-        assert_eq!(unsafe { (*ptr).ob_refcnt }, 2);
+        assert_eq!(unsafe { (*ptr).refcount.get() }, 2);
     }
 
     #[test]
     fn concurrent_runtime_owner_add_release_has_only_live_or_terminal_outcomes() {
-        init_tag_table();
         let bridge = Arc::new(ObjectBridge::new());
         let bits = MoltObject::from_int(60_004).bits();
         let ptr = unsafe { bridge.handle_to_borrowed_pyobj(bits) };
@@ -1513,13 +1511,13 @@ mod concurrency_tests {
             1 => {
                 assert_eq!(added, None);
                 assert!(released.should_finalize());
-                assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+                assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
             }
             2 => {
                 assert_eq!(added, Some(2));
                 assert_eq!(released.previous(), 3);
                 assert!(!released.should_finalize());
-                assert_eq!(unsafe { (*ptr).ob_refcnt }, 1);
+                assert_eq!(unsafe { (*ptr).refcount.get() }, 1);
             }
             refs => panic!("non-linearized runtime owner count {refs}"),
         }
@@ -1546,7 +1544,7 @@ mod handle_tests {
         let bridge = ObjectBridge::new();
         let type_bits = MoltObject::from_int(31_001).bits();
         let mut type_object = unsafe { std::mem::zeroed::<PyTypeObject>() };
-        type_object.ob_base.ob_base.ob_refcnt = 7;
+        type_object.ob_base.ob_base.refcount.set(7);
         let type_view = ManagedView::Type {
             object: ManagedTypeAllocation::new(type_object),
             _name: std::ffi::CString::new("retiring.Type").unwrap(),
@@ -1557,7 +1555,6 @@ mod handle_tests {
         let type_entry = Box::new(BridgeEntry {
             view: type_view,
             bits: type_bits,
-            unicode: None,
             publication: PublicationState::Ready,
             lifecycle: BridgeLifecycle::RuntimeOwned,
         });
@@ -1569,18 +1566,15 @@ mod handle_tests {
         }
 
         let object_bits = MoltObject::from_int(31_002).bits();
-        let object_view = ManagedView::Object(Box::new(BridgeHeader {
-            py_obj: UnsafeCell::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: std::ptr::null_mut(),
-            }),
-        }));
+        let object_view = ManagedView::Object(Box::new(UnsafeCell::new(PyObject::new(
+            1,
+            std::ptr::null_mut(),
+        ))));
         let object_ptr = object_view.py_obj();
         let object_addr = object_ptr.addr();
         let object_entry = Box::new(BridgeEntry {
             view: object_view,
             bits: object_bits,
-            unicode: None,
             publication: PublicationState::Ready,
             lifecycle: BridgeLifecycle::ViewHoldOnly,
         });
@@ -1592,10 +1586,7 @@ mod handle_tests {
             handle.to_py.insert(object_bits, object_entry);
         }
 
-        let mut static_object = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut static_object = PyObject::new(1, std::ptr::null_mut());
         let static_ptr = &raw mut static_object;
         let static_addr = static_ptr.addr();
         let static_bits = 0xA110_0000_0000_0090;

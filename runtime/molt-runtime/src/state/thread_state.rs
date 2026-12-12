@@ -20,7 +20,9 @@
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::pending_work::{PendingWork, PendingWorkKind};
+use molt_codegen_abi::PendingWorkKind;
+
+use super::pending_work::PendingWork;
 
 pub(crate) struct ThreadState {
     ident: u64,
@@ -338,7 +340,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     fn requested(word: &PendingWork, kind: PendingWorkKind) -> bool {
-        unsafe { &*word.word_ptr() }.load(Ordering::Relaxed) & kind as u32 != 0
+        unsafe { &*word.word_ptr() }.load(Ordering::Relaxed) & kind.mask() != 0
     }
 
     #[test]
@@ -521,7 +523,7 @@ mod runtime_tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_gil_drop_request_reaches_only_the_published_holder() {
-        use super::super::pending_work::PendingWorkKind;
+        use molt_codegen_abi::PendingWorkKind;
         use std::sync::atomic::Ordering;
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             crate::with_gil_entry_nopanic!(py, {
@@ -529,7 +531,7 @@ mod runtime_tests {
                 let word = super::current(py).expect("bound thread state").word();
                 let requested = || {
                     unsafe { &*word.word_ptr() }.load(Ordering::Relaxed)
-                        & PendingWorkKind::GilDropRequest as u32
+                        & PendingWorkKind::GilDropRequest.mask()
                         != 0
                 };
                 super::publish_gil_holder(tls);

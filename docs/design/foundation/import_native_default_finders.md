@@ -362,7 +362,7 @@ Deleted with the replaced lane, in the same change:
   `generated.rs`, `src/molt/_intrinsics.pyi`, `src/molt/_intrinsic_symbols.py`,
   `runtime/runtime_abi.toml` and its generated
   tables, `src/molt/_wasm_abi_generated.py`, `wasm/wasm_abi_generated.json`,
-  the `molt-ir` runtime callable ABI, `R/state/names_generated.rs`).
+  the `molt-ir` runtime callable ABI, `runtime/molt-codegen-abi/src/names_generated.rs`).
 
 Changed:
 - `R/builtins/modules.rs`: bootstrap seeding.

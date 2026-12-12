@@ -255,10 +255,9 @@ pub extern "C" fn __molt_gpu_object_setattr_raw(
             );
             return -1;
         };
+        let attribute = crate::builtins::attributes::MutationAttribute::new(name_bits, name);
         match unsafe {
-            crate::builtins::attributes::object_setattr_raw(
-                _py, obj_ptr, name_bits, name, value_bits,
-            )
+            crate::builtins::attributes::object_setattr_raw(_py, obj_ptr, attribute, value_bits)
         } {
             Ok(()) => 0,
             Err(()) => -1,
@@ -698,10 +697,18 @@ pub extern "C" fn __molt_gpu_default_field(
         unsafe {
             let name = std::slice::from_raw_parts(name, len);
             if !crate::object::object_has_class_shape(object)
-                || !gpu_class_binding(py, object, b"__getattribute__")
-                    .is_ok_and(|value| value.is_none_or(|value| value == get))
-                || !gpu_class_binding(py, object, b"__setattr__")
-                    .is_ok_and(|value| value.is_none_or(|value| value == set))
+                || !gpu_class_binding(
+                    py,
+                    object,
+                    crate::NameId::DunderGetattribute.as_c_str().to_bytes(),
+                )
+                .is_ok_and(|value| value.is_none_or(|value| value == get))
+                || !gpu_class_binding(
+                    py,
+                    object,
+                    crate::NameId::DunderSetattr.as_c_str().to_bytes(),
+                )
+                .is_ok_and(|value| value.is_none_or(|value| value == set))
                 || gpu_class_binding(py, object, name) != Ok(None)
             {
                 return refused();

@@ -6,7 +6,7 @@ pub use constants::*;
 
 #[cfg(test)]
 mod tests {
-    use molt_codegen_abi::{GEN_EDGE_OFFSETS, GEN_STATE_OFFSET, GENERATOR_CONTROL_BYTES};
+    use molt_codegen_abi::{GEN_STATE_OFFSET, GENERATOR_CONTROL_BYTES, GeneratorEdgeSlot};
 
     #[test]
     fn generator_gc_edges_and_raw_words_partition_the_compiler_control_region() {
@@ -18,7 +18,11 @@ mod tests {
         let word = std::mem::size_of::<u64>();
         assert_eq!(bytes % word, 0);
         let mut covered = vec![false; bytes / word];
-        for offset in GEN_EDGE_OFFSETS.into_iter().chain([GEN_STATE_OFFSET]) {
+        for offset in GeneratorEdgeSlot::ALL
+            .into_iter()
+            .map(GeneratorEdgeSlot::byte_offset)
+            .chain([GEN_STATE_OFFSET])
+        {
             assert_eq!(offset % word, 0, "unaligned control word at {offset}");
             let slot = covered.get_mut(offset / word).expect("control-region word");
             assert!(!*slot, "control word has two owners at {offset}");

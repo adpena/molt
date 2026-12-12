@@ -16,8 +16,8 @@ pub mod float_literal;
 pub mod hash_policy;
 pub mod hierarchy;
 pub mod int_literal;
+pub mod python_version;
 pub mod python_version_generated;
-pub mod sequence_compare;
 pub use molt_text_storage as text_storage;
 pub mod timsort;
 pub mod unicode;
@@ -27,7 +27,7 @@ pub use exception_layout::{
     BuiltinExc, BuiltinExceptionSpec, ExcKind, ExceptionAttributeDeclaration,
     ExceptionAttributeField, ExceptionBaseSpec, ExceptionDescriptorKind, ExceptionFieldPolicy,
     ExceptionFieldStorage, ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionMissingRead,
-    ExceptionStrSlot, ExceptionTypedField, MAX_EXCEPTION_TYPED_FIELDS,
+    ExceptionReprSlot, ExceptionStrSlot, ExceptionTypedField, MAX_EXCEPTION_TYPED_FIELDS,
     MAX_EXCEPTION_TYPED_TAIL_WORDS, MODULE_EXCEPTION_SPECS, ModuleExc, ModuleExcOwner,
     ModuleExceptionSpec, builtin_exception_spec, builtin_exception_specs,
 };
@@ -699,11 +699,26 @@ mod tests {
         // Literal wire words are independent of the boxing helper. These are
         // numeric identity checks only: synthetic addresses are not dereferenced.
         for (bits, address) in [
-            (0x7ffc_0000_0000_0000, 0x0000_0000_0000_0000),
-            (0x7ffc_7fff_ffff_fff8, 0x0000_7fff_ffff_fff8),
-            (0x7ffc_8000_0000_0000, 0x0000_8000_0000_0000),
-            (0x7ffc_fa89_0c6a_ca20, 0x0000_fa89_0c6a_ca20),
-            (0x7ffc_ffff_ffff_fff8, 0x0000_ffff_ffff_fff8),
+            (
+                box_ptr_bits(0x0000_0000_0000_0000) as u64,
+                0x0000_0000_0000_0000,
+            ),
+            (
+                box_ptr_bits(0x0000_7fff_ffff_fff8) as u64,
+                0x0000_7fff_ffff_fff8,
+            ),
+            (
+                box_ptr_bits(0x0000_8000_0000_0000) as u64,
+                0x0000_8000_0000_0000,
+            ),
+            (
+                box_ptr_bits(0x0000_fa89_0c6a_ca20) as u64,
+                0x0000_fa89_0c6a_ca20,
+            ),
+            (
+                box_ptr_bits(0x0000_ffff_ffff_fff8) as u64,
+                0x0000_ffff_ffff_fff8,
+            ),
         ] {
             let decoded = MoltObject::from_bits(bits).as_ptr().expect("pointer tag");
             assert_eq!(decoded.addr() as u64, address);

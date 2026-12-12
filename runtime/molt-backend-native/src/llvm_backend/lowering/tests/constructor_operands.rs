@@ -460,7 +460,7 @@ fn construct(values: &[u64]) -> u64 {
         );
     }
     if CTOR_FAIL.load(SeqCst) != 0 {
-        unsafe { PENDING = 1; *core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD).cast::<u8>() = 1; }
+        unsafe { PENDING = 1; *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD)) = 1; }
         return NONE;
     }
     for (slot, &value) in RETAINED.iter().zip(values) {
@@ -531,7 +531,8 @@ fn molt_refcount_admission() -> u64 { 0 }
 // compiled/runtime entry. No TLS lookup supplies either address.
 // raise() sets the record's pending byte, as the runtime does; compiled code
 // tests the byte inline and confirms a set byte through molt_exception_pending.
-static mut FIXTURE_THREAD_RECORD: [u64; 16] = [0; 16];
+@THREAD_RECORD_STORAGE@
+static mut FIXTURE_THREAD_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 fn fixture_thread_record() -> u64 { core::ptr::addr_of!(FIXTURE_THREAD_RECORD) as u64 }
 
 #[export_name = "molt_int_from_i64@EXECUTION_SUFFIX@"]
@@ -969,7 +970,7 @@ fn pending() -> bool {
 }
 fn raise() -> u64 {
     let _ = PENDING_ERROR.compare_exchange(0, 0xa000, SeqCst, SeqCst);
-    unsafe { PENDING = 1; *core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD).cast::<u8>() = 1; }
+    unsafe { PENDING = 1; *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD)) = 1; }
     NONE
 }
 fn task_handle() -> u64 {
@@ -1372,12 +1373,13 @@ fn molt_refcount_admission() -> u64 { 0 }
 // compiled/runtime entry. No TLS lookup supplies either address.
 // raise() sets the record's pending byte, as the runtime does; compiled code
 // tests the byte inline and confirms a set byte through molt_exception_pending.
-static mut FIXTURE_THREAD_RECORD: [u64; 16] = [0; 16];
+@THREAD_RECORD_STORAGE@
+static mut FIXTURE_THREAD_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 // The compiled bodies run inside one executing frame: the record's frame-top
-// word (THREAD_RECORD_FRAME_TOP_OFFSET, word 3) names its homes.
+// word names its homes.
 fn fixture_thread_record() -> u64 {
     unsafe {
-        FIXTURE_THREAD_RECORD[3] = core::ptr::addr_of_mut!(HOME) as u64;
+        *FixtureThreadRecord::frame_top(core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD)) = core::ptr::addr_of_mut!(HOME) as u64;
     }
     core::ptr::addr_of!(FIXTURE_THREAD_RECORD) as u64
 }
@@ -2552,7 +2554,7 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
         .function_linkage_abis
         .insert("fam_extracted_target".into(), extracted_abi);
     let layout = molt_codegen_abi::task_site::TaskConstructorLayout::generator();
-    let payload_base = layout.payload_base_offset(crate::GENERATOR_CONTROL_BYTES);
+    let payload_base = layout.payload_base_offset();
     let task_size = i64::from(payload_base) + 16;
     let mut functions = vec![
         family_function("fam_isinstance", true, |func, [_, _, none], results| {
@@ -2769,23 +2771,25 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
         .replace("@SLOT@", &slot)
         .replace(
             "@HOME_UNBOUND@",
-            &molt_codegen_abi::FRAME_HOME_UNBOUND.to_string(),
+            &molt_codegen_abi::FrameHomeKind::Unbound.code().to_string(),
         )
         .replace(
             "@HOME_PLAIN@",
-            &molt_codegen_abi::FRAME_HOME_PLAIN.to_string(),
+            &molt_codegen_abi::FrameHomeKind::Plain.code().to_string(),
         )
         .replace(
             "@HOME_RAW@",
-            &molt_codegen_abi::FRAME_HOME_RAW_INT.to_string(),
+            &molt_codegen_abi::FrameHomeKind::RawInt.code().to_string(),
         )
         .replace(
             "@HOME_CELL@",
-            &molt_codegen_abi::FRAME_HOME_CELL.to_string(),
+            &molt_codegen_abi::FrameHomeKind::Cell.code().to_string(),
         )
         .replace(
             "@HOME_PRIVATE_CELL@",
-            &molt_codegen_abi::FRAME_HOME_PRIVATE_CELL.to_string(),
+            &molt_codegen_abi::FrameHomeKind::PrivateCell
+                .code()
+                .to_string(),
         )
         .replace("@SIZE@", &task_size.to_string())
         .replace(

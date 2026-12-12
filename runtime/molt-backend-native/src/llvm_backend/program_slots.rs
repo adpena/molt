@@ -3,11 +3,27 @@
 #[cfg(feature = "llvm")]
 use super::LlvmBackend;
 #[cfg(feature = "llvm")]
-use inkwell::{module::Linkage, values::GlobalValue};
+use inkwell::{context::Context, module::Linkage, types::IntType, values::GlobalValue};
+#[cfg(feature = "llvm")]
+use molt_codegen_abi::{ModuleReadyWord, NamespaceValueWord};
 #[cfg(feature = "llvm")]
 use molt_ir::code_slots::{
     CodeSlotBindings, ProgramSlotKind, program_slot_symbol, static_cell_block_symbol,
 };
+
+#[cfg(feature = "llvm")]
+pub(super) fn module_ready_word_type(context: &Context) -> IntType<'_> {
+    context
+        .custom_width_int_type(ModuleReadyWord::BITS)
+        .expect("LLVM supports the generated module ready word")
+}
+
+#[cfg(feature = "llvm")]
+pub(super) fn namespace_value_word_type(context: &Context) -> IntType<'_> {
+    context
+        .custom_width_int_type(NamespaceValueWord::BITS)
+        .expect("LLVM supports the generated namespace word")
+}
 
 #[cfg(feature = "llvm")]
 impl<'ctx> LlvmBackend<'ctx> {
@@ -58,12 +74,12 @@ impl<'ctx> LlvmBackend<'ctx> {
     pub(crate) fn static_cell_block(&self, module: &str) -> GlobalValue<'ctx> {
         let symbol = static_cell_block_symbol(module);
         self.module.get_global(&symbol).unwrap_or_else(|| {
-            let global = self
-                .module
-                .add_global(self.context.i64_type(), None, &symbol);
+            let global =
+                self.module
+                    .add_global(namespace_value_word_type(self.context), None, &symbol);
             global.set_linkage(Linkage::External);
             global.set_constant(false);
-            global.set_alignment(8);
+            global.set_alignment(NamespaceValueWord::ALIGNMENT as u32);
             global
         })
     }
@@ -76,13 +92,13 @@ impl<'ctx> LlvmBackend<'ctx> {
             .get_global(molt_ir::MODULE_READY_SYMBOL)
             .unwrap_or_else(|| {
                 let global = self.module.add_global(
-                    self.context.i64_type(),
+                    module_ready_word_type(self.context),
                     None,
                     molt_ir::MODULE_READY_SYMBOL,
                 );
                 global.set_linkage(Linkage::External);
                 global.set_constant(false);
-                global.set_alignment(8);
+                global.set_alignment(ModuleReadyWord::ALIGNMENT as u32);
                 global
             })
     }
@@ -90,17 +106,17 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// Define every static cell block once, in the program object: one
     /// writable word per layout name, each initially unbound.
     fn emit_static_cell_blocks(&self, modules: &molt_ir::ModuleRegistryIR) {
-        let i64_type = self.context.i64_type();
-        let unbound = i64_type.const_int(molt_codegen_abi::NAMESPACE_SLOT_UNBOUND, false);
+        let word_type = namespace_value_word_type(self.context);
+        let unbound = word_type.const_int(NamespaceValueWord::UNBOUND.bits(), false);
         for (module, count) in modules.static_cell_blocks() {
             let symbol = static_cell_block_symbol(&modules.row(module).name);
-            let ty = i64_type.array_type(count);
+            let ty = word_type.array_type(count);
             let words = vec![unbound; count as usize];
             let block = self.module.add_global(ty, None, "__molt_static_cells_new");
             block.set_linkage(Linkage::External);
             block.set_constant(false);
-            block.set_alignment(8);
-            block.set_initializer(&i64_type.const_array(&words));
+            block.set_alignment(NamespaceValueWord::ALIGNMENT as u32);
+            block.set_initializer(&word_type.const_array(&words));
             if let Some(declared) = self.module.get_global(&symbol) {
                 // A function of this object imported the block as a word.
                 declared

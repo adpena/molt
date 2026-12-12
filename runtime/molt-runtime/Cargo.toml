@@ -213,6 +213,7 @@ molt_gpu_hip = ["molt-gpu-runtime?/hip-backend"]
 molt_gpu_primitives = ["dep:molt-gpu", "dep:molt-gpu-runtime"]
 
 [dependencies]
+molt-scalar = { path = "../molt-scalar" }
 molt-runtime-capi = { path = "../molt-runtime-capi" }
 # Core runtime (always required)
 molt-codegen-abi = { path = "../molt-codegen-abi" }
@@ -311,7 +312,9 @@ psm = "0.1.32"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
-# Keep the older rand/password-hash dependency line browser-wasm-safe too.
+
+# Unify the transitive rand/password-hash feature on browser Wasm.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom_legacy = { package = "getrandom", version = "0.2", features = ["js"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -5,10 +5,16 @@
 //! stronger instance fact here. Semantic result type is independent of physical
 //! representation and never licenses raw storage by itself.
 
+use super::op_kinds_generated::{
+    CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
+    opcode_fast_path_expansion_rule_table,
+};
 use crate::deterministic_hash::HashMap;
 use crate::tir::op_kinds_generated::{
     MethodLookupRule, ProofKind, opcode_method_lookup_rule_table,
 };
+pub use molt_scalar::comparison::RichCompareOp;
+pub use molt_scalar::{Arithmetic, Bitwise};
 
 use super::op_kinds_generated::{
     OPCODE_EFFECTS_IMPURE, OPCODE_EFFECTS_PURE, OpcodeEffects, PredicateSemantics,
@@ -19,6 +25,82 @@ use super::op_kinds_generated::{
 use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use super::values::ValueId;
+
+impl crate::OpKind {
+    pub fn rich_comparison(self) -> Option<RichCompareOp> {
+        match self {
+            Self::Eq => Some(RichCompareOp::Eq),
+            Self::Ne => Some(RichCompareOp::Ne),
+            Self::Lt => Some(RichCompareOp::Lt),
+            Self::Le => Some(RichCompareOp::Le),
+            Self::Gt => Some(RichCompareOp::Gt),
+            Self::Ge => Some(RichCompareOp::Ge),
+            _ => None,
+        }
+    }
+
+    pub fn bitwise(self) -> Option<Bitwise> {
+        match self {
+            Self::BitAnd => Some(Bitwise::And),
+            Self::BitOr => Some(Bitwise::Or),
+            Self::BitXor => Some(Bitwise::Xor),
+            _ => None,
+        }
+    }
+}
+
+impl From<Arithmetic> for OpCode {
+    fn from(operation: Arithmetic) -> Self {
+        match operation {
+            Arithmetic::Add => Self::Add,
+            Arithmetic::Sub => Self::Sub,
+            Arithmetic::Mul => Self::Mul,
+        }
+    }
+}
+
+/// Machine operations with a second signed overflow result. Subtraction
+/// uses checked addition only after proving that the right operand negates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckedBinary {
+    Add,
+    Mul,
+}
+
+impl From<CheckedBinary> for Arithmetic {
+    fn from(op: CheckedBinary) -> Self {
+        match op {
+            CheckedBinary::Add => Self::Add,
+            CheckedBinary::Mul => Self::Mul,
+        }
+    }
+}
+
+impl OpCode {
+    pub fn checked_binary(self) -> Option<CheckedBinary> {
+        match opcode_checked_demotion_rule_table(self) {
+            CheckedDemotionRule::Add => Some(CheckedBinary::Add),
+            CheckedDemotionRule::Mul => Some(CheckedBinary::Mul),
+            CheckedDemotionRule::None => None,
+        }
+    }
+
+    /// Boxed demotion computes the exact result of this operation.
+    pub fn checked_operation(self) -> Option<Self> {
+        self.checked_binary().map(Arithmetic::from).map(Self::from)
+    }
+
+    /// The exact scalar operation shared by regular and augmented assignments.
+    /// The original operation retains its own boxed protocol on a guard miss.
+    pub fn arithmetic(self) -> Option<Arithmetic> {
+        match opcode_fast_path_expansion_rule_table(self) {
+            FastPathExpansionRule::NumericAdd => Some(Arithmetic::Add),
+            FastPathExpansionRule::NumericSub => Some(Arithmetic::Sub),
+            FastPathExpansionRule::NumericMul => Some(Arithmetic::Mul),
+            _ => None,
+        }
+    }
+}
 
 /// Semantic container result for the canonical SimpleIR constructor kind.
 /// Copy-carried constructors produce a container, never operand zero's element
@@ -121,20 +203,56 @@ fn unary_operand<T: OperandTypes + ?Sized>(operand_types: &T) -> Option<&TirType
     operand_types.get(0)
 }
 
-fn infer_numeric_arithmetic<T: OperandTypes + ?Sized>(operand_types: &T) -> Option<TirType> {
-    let (left, right) = binary_operands(operand_types)?;
-    match (numeric_result_type(left)?, numeric_result_type(right)?) {
-        (TirType::F64, _) | (_, TirType::F64) => Some(TirType::F64),
-        _ => Some(TirType::I64),
+/// Domain of an exact numeric operand after integral promotion. This is
+/// independent of its machine carrier. A boxed bigint still denotes an
+/// integer even when it fails the inline guard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NumericDomain {
+    Int,
+    Float,
+}
+
+impl NumericDomain {
+    /// First-match order of the staged binary dispatch.
+    pub const PAIRS: [[Self; 2]; 4] = [
+        [Self::Int, Self::Int],
+        [Self::Float, Self::Float],
+        [Self::Float, Self::Int],
+        [Self::Int, Self::Float],
+    ];
+
+    pub fn of(ty: &TirType) -> Option<Self> {
+        match ty.semantic_type() {
+            TirType::Bool | TirType::I64 | TirType::BigInt => Some(Self::Int),
+            TirType::F64 => Some(Self::Float),
+            _ => None,
+        }
+    }
+
+    pub fn promote([left, right]: [Self; 2]) -> Self {
+        match (left, right) {
+            (Self::Int, Self::Int) => Self::Int,
+            (Self::Float, _) | (_, Self::Float) => Self::Float,
+        }
+    }
+
+    pub fn result_type(self) -> TirType {
+        match self {
+            Self::Int => TirType::I64,
+            Self::Float => TirType::F64,
+        }
     }
 }
 
+fn infer_numeric_arithmetic<T: OperandTypes + ?Sized>(operand_types: &T) -> Option<TirType> {
+    let (left, right) = binary_operands(operand_types)?;
+    Some(
+        NumericDomain::promote([NumericDomain::of(left)?, NumericDomain::of(right)?]).result_type(),
+    )
+}
+
 fn numeric_result_type(ty: &TirType) -> Option<TirType> {
-    match ty.semantic_type() {
-        TirType::Bool | TirType::I64 | TirType::BigInt => Some(TirType::I64),
-        TirType::F64 => Some(TirType::F64),
-        _ => None,
-    }
+    NumericDomain::of(ty).map(NumericDomain::result_type)
 }
 
 fn sequence_repetition_type(sequence: &TirType, count: &TirType) -> Option<TirType> {
@@ -190,8 +308,10 @@ fn operator_result_type<T: OperandTypes + ?Sized>(
         TypeRefineOperandTypeRule::IntegerBitwise | TypeRefineOperandTypeRule::IntegerShift => {
             let (left, right) = binary_operands(operand_types)?;
             if rule == TypeRefineOperandTypeRule::IntegerBitwise
-                && left.semantic_type() == &TirType::Bool
-                && right.semantic_type() == &TirType::Bool
+                && Bitwise::preserves_bool(
+                    left.semantic_type() == &TirType::Bool,
+                    right.semantic_type() == &TirType::Bool,
+                )
             {
                 Some(TirType::Bool)
             } else {

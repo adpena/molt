@@ -314,11 +314,15 @@ mod tests {
     }
 
     fn generator(py: &crate::PyToken<'_>) -> (u64, *mut u8) {
-        activation(py, crate::TASK_KIND_GENERATOR, crate::GEN_CONTROL_SIZE)
+        activation(
+            py,
+            molt_codegen_abi::TASK_KIND_GENERATOR,
+            molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize,
+        )
     }
 
     fn coroutine(py: &crate::PyToken<'_>) -> (u64, *mut u8) {
-        activation(py, crate::TASK_KIND_COROUTINE, 0)
+        activation(py, molt_codegen_abi::TASK_KIND_COROUTINE, 0)
     }
 
     fn exception(py: &PyToken<'_>, name: crate::BuiltinExc) -> u64 {

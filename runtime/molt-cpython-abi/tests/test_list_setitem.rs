@@ -279,7 +279,7 @@ fn setitem_oob_sets_indexerror_and_releases_stolen_ref() {
     // design and therefore cannot prove that the stolen reference is released.
     let item = unsafe { numbers::PyLong_FromLong(1000) };
     // Proxy starts at refcount 1 (the caller's reference, which SetItem steals).
-    assert_eq!(unsafe { (*item).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*item).refcount.get() }, 1);
 
     let rc = unsafe { sequences::PyList_SetItem(list, 5, item) };
     assert_eq!(rc, -1, "OOB index must fail with -1, not report success");
@@ -309,10 +309,7 @@ fn setitem_foreign_item_gets_custody_and_is_retrievable() {
 
     // A genuine C-extension object the bridge has never seen (numpy scalar
     // stand-in). Refcount 1 = the caller's reference (stolen by SetItem).
-    let mut foreign = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
+    let mut foreign = PyObject::new(1, ptr::null_mut());
     let fp = &raw mut foreign;
 
     // Before the fix: pyobj_to_handle(None) arm returned WITHOUT storing while
@@ -332,7 +329,7 @@ fn setitem_foreign_item_gets_custody_and_is_retrievable() {
     // stolen caller reference is consumed (-1) — net unchanged at 1, custody
     // now owned by the wrapper.
     assert_eq!(
-        unsafe { (*fp).ob_refcnt },
+        unsafe { (*fp).refcount.get() },
         2,
         "foreign custody must represent runtime and physical projection edges"
     );

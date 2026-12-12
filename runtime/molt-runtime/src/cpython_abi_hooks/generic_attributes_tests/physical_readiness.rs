@@ -244,15 +244,15 @@ fn native_instance_through_managed_heap_bases_visits_and_releases_one_class_edge
             for class_view in [&child, &grandchild] {
                 let tp = class_view.as_ptr().cast::<PyTypeObject>();
                 assert_ne!((*tp).tp_flags & Py_TPFLAGS_HAVE_GC, 0);
-                let before = (*class_view.as_ptr()).ob_refcnt;
+                let before = (*class_view.as_ptr()).refcount.get();
                 let instance = OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(tp, 0));
                 assert!(!instance.as_ptr().is_null());
-                assert_eq!((*class_view.as_ptr()).ob_refcnt, before + 1);
+                assert_eq!((*class_view.as_ptr()).refcount.get(), before + 1);
                 let mut visit = (class_view.as_ptr(), 0usize);
                 assert_eq!(
                     (*tp).tp_traverse.unwrap()(
                         instance.as_ptr(),
-                        count_class_edge as *const () as *mut std::ffi::c_void,
+                        Some(count_class_edge),
                         (&raw mut visit).cast(),
                     ),
                     0
@@ -260,7 +260,7 @@ fn native_instance_through_managed_heap_bases_visits_and_releases_one_class_edge
                 assert_eq!(visit.1, 1);
                 assert_eq!((*tp).tp_clear.unwrap()(instance.as_ptr()), 0);
                 drop(instance);
-                assert_eq!((*class_view.as_ptr()).ob_refcnt, before);
+                assert_eq!((*class_view.as_ptr()).refcount.get(), before);
             }
             dec_ref_bits(py, class);
             assert!(errors::PyErr_Occurred().is_null());

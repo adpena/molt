@@ -1244,7 +1244,7 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(_py, {
         let state = crate::runtime_state(_py);
-        let version_snapshot = state.sys_version_info.lock().unwrap().clone();
+        let version_snapshot = *state.sys_version_info.lock().unwrap();
         let owner_ptr = obj_from_bits(builtin_classes(_py).object)
             .as_ptr()
             .expect("object class");
@@ -1253,11 +1253,11 @@ fn descriptor_call_policies_are_versioned_only_for_binding_errors() {
 
         for minor in [12, 13, 14] {
             *state.sys_version_info.lock().unwrap() =
-                Some(crate::state::runtime_state::PythonVersionInfo {
+                Some(molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
-                    releaselevel: "final".to_string(),
+                    releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
                 });
 

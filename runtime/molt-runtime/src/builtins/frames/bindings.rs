@@ -54,138 +54,70 @@
 
 use crate::BuiltinExc;
 use molt_codegen_abi::{
-    FRAME_HOME_BITS_WORD, FRAME_HOME_CELL, FRAME_HOME_HOLDS_REFERENCE, FRAME_HOME_PLAIN,
-    FRAME_HOME_PRIVATE_CELL, FRAME_HOME_RAW_INT, FRAME_HOME_UNBOUND, FRAME_HOME_WORDS,
+    FrameBindingField, FrameBindingHome, FrameBindingSource, FrameBindingState,
+    FrameBindingsPayload, FrameHeaderField, FrameHomeKind, FramePlanWord, FramePolicyBits,
+    FramePolicyFlag,
 };
 use molt_obj_model::MoltObject;
+use molt_obj_model::python_version::PythonVersionInfo;
 
 use super::locations::LocationId;
 use super::records;
 use crate::builtins::exceptions::raise_key_error_with_key;
 use crate::object::HEADER_FLAG_IMMORTAL;
 use crate::object::cells::{cell_detach_value, cell_ptr_from_bits, cell_value_bits};
-use crate::object::code_layout::code_slots;
+use crate::object::code_layout::{CodeNameId, code_slots};
 use crate::object::layout::{CO_OPTIMIZED, code_flags};
 use crate::{
-    MoltHeader, PyToken, TYPE_ID_DICT, TYPE_ID_FRAME_BINDINGS, TYPE_ID_STRING,
-    alloc_dict_with_pairs, alloc_object, dec_ref_bits, dict_del_in_place, dict_set_in_place,
-    exception_pending, header_from_obj_ptr, inc_ref_bits, is_missing_bits, missing_bits,
-    obj_from_bits, object_mark_has_ptrs, object_type_id, raise_exception,
+    MoltHeader, PyToken, TYPE_ID_DICT, TYPE_ID_FRAME_BINDINGS, alloc_dict_with_pairs, alloc_object,
+    dec_ref_bits, dict_del_in_place, dict_set_in_place, exception_pending, header_from_obj_ptr,
+    inc_ref_bits, is_missing_bits, missing_bits, obj_from_bits, object_mark_has_ptrs,
+    object_type_id, raise_exception,
 };
-
-const WORD: usize = std::mem::size_of::<u64>();
-
-// Payload words.
-const CODE_WORD: usize = 0;
-const STATE_WORD: usize = 1;
-/// The code object's localsplus size; the payload has a slot pair for each.
-const COUNT_WORD: usize = 2;
-/// The live source: the homes' address, or the task (borrowed: the task owns
-/// the payload and retires or detaches it before it dies). Zero otherwise.
-const SOURCE_WORD: usize = 3;
-/// Before PEP 667 the activation's one `f_locals` dict; from 3.13 the dict of
-/// the names a proxy wrote that are not code slots. Owned, or zero.
-const LOCALS_WORD: usize = 4;
-/// From 3.14, a heap `Vec<u64>` of the plain values proxy writes displaced,
-/// oldest first, each owned. Zero while empty.
-const HISTORY_WORD: usize = 5;
-const LOCATION_POINTER_WORD: usize = 6;
-const LOCATION_FROZEN_WORD: usize = 7;
-// Activations and lazy traceback nodes may materialize the canonical Python
-// frame. They collectively own one edge to it until their last owner exits.
-const IDENTITY_OWNERS_WORD: usize = 8;
-const FRAME_OBJECT_WORD: usize = 9;
-// The actual caller retained when this frame left the execution chain.
-const BACK_WORD: usize = 10;
-const SLOT_BASE_WORD: usize = 11;
-
-/// The bindings are the running frame's homes.
-const STATE_LIVE_HOMES: u64 = 1 << 0;
-/// The bindings are a stateful activation's task payload.
-const STATE_LIVE_ACTIVATION: u64 = 1 << 1;
-/// The payload's own slot pairs own the bindings.
-const STATE_RETIRED: u64 = 1 << 2;
-/// Cycle collection, destruction or runtime teardown detached everything.
-const STATE_DETACHED: u64 = 1 << 3;
-/// This owner projects optimized bindings; module owners carry locations only.
-const STATE_OPTIMIZED: u64 = 1 << 4;
-/// A spliced generator retains its own frozen pairs between linked records.
-const STATE_SPLICE_SUSPENDED: u64 = 1 << 5;
-const STATE_SOURCE_MASK: u64 = STATE_LIVE_HOMES
-    | STATE_LIVE_ACTIVATION
-    | STATE_RETIRED
-    | STATE_DETACHED
-    | STATE_SPLICE_SUSPENDED;
-const STATE_POLICY_SHIFT: u32 = 8;
-
-/// A retired slot whose home held no valid kind when it retired. Never an
-/// ABI kind; an observer reports it as `SystemError`.
-const RETIRED_MALFORMED: i64 = -1;
 
 /// The target's frame-object semantics. Derived once per compiled code object
 /// (`CompiledCodeSlot`) and carried by each activation and payload, never
 /// re-read from the target version at a call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FramePolicy(u8);
+pub(crate) struct FramePolicy(FramePolicyBits);
 
 impl FramePolicy {
-    /// `f_locals` is a write-through proxy and `locals()` a snapshot (3.13+).
-    const PEP667: u8 = 1 << 0;
-    /// A frame clears its slots last to first (3.14+).
-    const DESCENDING: u8 = 1 << 1;
-    /// A proxy write keeps the plain value it displaces (3.14+).
-    const KEEPS_HISTORY: u8 = 1 << 2;
-    /// Closing a created generator or coroutine releases its frame storage
-    /// (3.14+); earlier targets keep it until the task dies.
-    const RELEASES_UNSTARTED: u8 = 1 << 3;
-    const CLEAR_MESSAGE_315: u8 = 1 << 4;
-    /// 3.13+ unlinks the resumer before a terminal generator frame is saved.
-    const UNLINKS_GENERATOR_CALLER: u8 = 1 << 5;
-    const MASK: u8 = Self::PEP667
-        | Self::DESCENDING
-        | Self::KEEPS_HISTORY
-        | Self::RELEASES_UNSTARTED
-        | Self::CLEAR_MESSAGE_315
-        | Self::UNLINKS_GENERATOR_CALLER;
-
-    pub(crate) fn for_minor(minor: i64) -> Self {
-        let mut bits = 0;
-        if minor >= 13 {
-            bits |= Self::PEP667 | Self::UNLINKS_GENERATOR_CALLER;
+    fn for_target(target: PythonVersionInfo) -> Self {
+        use FramePolicyFlag::*;
+        let mut policy = FramePolicyBits::default();
+        if target.at_least(3, 13) {
+            policy = policy.with(Pep667).with(UnlinksGeneratorCaller);
         }
-        if minor >= 14 {
-            bits |= Self::DESCENDING | Self::KEEPS_HISTORY | Self::RELEASES_UNSTARTED;
+        if target.at_least(3, 14) {
+            policy = policy
+                .with(Descending)
+                .with(KeepsHistory)
+                .with(ReleasesUnstarted);
         }
-        if minor >= 15 {
-            bits |= Self::CLEAR_MESSAGE_315;
+        if target.at_least(3, 15) {
+            policy = policy.with(ClearMessage315);
         }
-        Self(bits)
+        Self(policy)
     }
 
     /// Reads the runtime target version: code publication and first
     /// observation of code without a compiled slot only, never a call.
     pub(crate) fn of_runtime(py: &PyToken<'_>) -> Self {
-        Self::for_minor(crate::object::ops_sys::runtime_target_minor(py))
-    }
-
-    pub(crate) fn bits(self) -> u64 {
-        u64::from(self.0)
-    }
-
-    pub(crate) fn from_bits(bits: u64) -> Self {
-        Self((bits as u8) & Self::MASK)
+        Self::for_target(crate::object::ops_sys::runtime_target_python_info(
+            crate::runtime_state(py),
+        ))
     }
 
     pub(crate) fn pep667(self) -> bool {
-        self.0 & Self::PEP667 != 0
+        self.0.contains(FramePolicyFlag::Pep667)
     }
 
     pub(super) fn keeps_generator_caller(self) -> bool {
-        self.0 & Self::UNLINKS_GENERATOR_CALLER == 0
+        !self.0.contains(FramePolicyFlag::UnlinksGeneratorCaller)
     }
 
     pub(super) fn reject_suspended_clear(self, py: &PyToken<'_>) -> Result<(), ()> {
-        let message = if self.0 & Self::CLEAR_MESSAGE_315 != 0 {
+        let message = if self.0.contains(FramePolicyFlag::ClearMessage315) {
             "cannot clear an suspended frame"
         } else {
             "cannot clear a suspended frame"
@@ -195,15 +127,15 @@ impl FramePolicy {
     }
 
     pub(crate) fn descending(self) -> bool {
-        self.0 & Self::DESCENDING != 0
+        self.0.contains(FramePolicyFlag::Descending)
     }
 
     fn keeps_history(self) -> bool {
-        self.0 & Self::KEEPS_HISTORY != 0
+        self.0.contains(FramePolicyFlag::KeepsHistory)
     }
 
     pub(crate) fn releases_unstarted(self) -> bool {
-        self.0 & Self::RELEASES_UNSTARTED != 0
+        self.0.contains(FramePolicyFlag::ReleasesUnstarted)
     }
 
     /// Visit `count` slot indices in this target's frame-clear order.
@@ -229,9 +161,6 @@ pub(crate) struct FramePlan {
 }
 
 impl FramePlan {
-    const OPTIMIZED: u64 = 1 << 63;
-    const POLICY_SHIFT: u32 = 32;
-
     /// The plan of `code_bits` on this runtime's target. `Err`: the code
     /// object's slot layout is malformed.
     pub(crate) fn for_code(py: &PyToken<'_>, code_bits: u64) -> Result<Self, &'static str> {
@@ -240,7 +169,7 @@ impl FramePlan {
         };
         let optimized = unsafe { code_flags(code_ptr) } & CO_OPTIMIZED != 0;
         let homes = if optimized {
-            let count = unsafe { code_slots(code_ptr) }?.names.len();
+            let count = unsafe { code_slots(py, code_ptr) }?.names.len();
             u32::try_from(count).map_err(|_| "code object has too many frame slots")?
         } else {
             0
@@ -253,20 +182,19 @@ impl FramePlan {
     }
 
     pub(crate) fn bits(self) -> u64 {
-        if !self.optimized {
-            return 0;
+        if self.optimized {
+            FramePlanWord::pack(self.homes, self.policy.0).word()
+        } else {
+            0
         }
-        Self::OPTIMIZED | (self.policy.bits() << Self::POLICY_SHIFT) | u64::from(self.homes)
     }
 
     pub(crate) fn from_bits(bits: u64) -> Self {
-        if bits & Self::OPTIMIZED == 0 {
-            return Self::default();
-        }
+        let plan = FramePlanWord::from_word(bits).expect("registered frame plan encoding");
         Self {
-            optimized: true,
-            homes: bits as u32,
-            policy: FramePolicy::from_bits(bits >> Self::POLICY_SHIFT),
+            optimized: plan.optimized(),
+            homes: plan.homes(),
+            policy: FramePolicy(plan.policy()),
         }
     }
 }
@@ -307,32 +235,13 @@ impl FrameRelease {
 }
 
 #[inline]
-unsafe fn word(ptr: *mut u8, index: usize) -> *mut u64 {
-    unsafe { ptr.add(index * WORD).cast::<u64>() }
+fn word(ptr: *mut u8, field: FrameBindingField) -> *mut u64 {
+    ptr.wrapping_add(field.byte_offset()).cast()
 }
 
 #[inline]
-fn home_words(count: usize) -> Option<usize> {
-    count.checked_mul(FRAME_HOME_WORDS)
-}
-
-/// Whether a kind is valid in a home or a retired pair.
-#[inline]
-fn valid_kind(kind: i64) -> bool {
-    matches!(
-        kind,
-        FRAME_HOME_UNBOUND
-            | FRAME_HOME_PLAIN
-            | FRAME_HOME_RAW_INT
-            | FRAME_HOME_CELL
-            | FRAME_HOME_PRIVATE_CELL
-    )
-}
-
-/// Whether a valid kind owns a reference to its bits.
-#[inline]
-fn holds_reference(kind: i64) -> bool {
-    kind & FRAME_HOME_HOLDS_REFERENCE != 0 && valid_kind(kind)
+fn retired_slot(ptr: *mut u8, slot: usize) -> *mut FrameBindingHome {
+    FrameBindingsPayload::homes(ptr).wrapping_add(slot)
 }
 
 /// Whether the frame object keeps `bits` when a 3.14 proxy write displaces
@@ -370,7 +279,7 @@ impl FrameBindings {
             payload_bits,
             optimized: obj_from_bits(payload_bits)
                 .as_ptr()
-                .is_some_and(|ptr| state_of(ptr) & STATE_OPTIMIZED != 0),
+                .is_some_and(|ptr| state_of(ptr).optimized()),
             ..Self::default()
         }
     }
@@ -405,7 +314,8 @@ impl FrameBindings {
 
     pub(crate) fn location_address(self) -> usize {
         self.homes
-            .saturating_sub(if self.homes == 0 { 0 } else { WORD })
+            .checked_add_signed(FrameHeaderField::Location.offset() as isize)
+            .unwrap_or(0)
     }
 
     pub(crate) fn location(self) -> LocationId {
@@ -447,17 +357,13 @@ impl ObserveError {
     }
 }
 
-fn code_slot_count(code_bits: u64) -> Result<usize, ObserveError> {
+fn code_slot_count(py: &PyToken<'_>, code_bits: u64) -> Result<usize, ObserveError> {
     let Some(code_ptr) = obj_from_bits(code_bits).as_ptr() else {
         return Ok(0);
     };
-    unsafe { code_slots(code_ptr) }
+    unsafe { code_slots(py, code_ptr) }
         .map(|slots| slots.names.len())
         .map_err(ObserveError::Layout)
-}
-
-fn payload_words(count: usize) -> Option<usize> {
-    home_words(count)?.checked_add(SLOT_BASE_WORD)
 }
 
 /// A payload over `source` for an activation of `code_bits`, owned by the
@@ -466,12 +372,10 @@ fn alloc_payload(
     py: &PyToken<'_>,
     code_bits: u64,
     count: usize,
-    policy: FramePolicy,
-    state: u64,
+    state: FrameBindingState,
     source: u64,
 ) -> Result<u64, ObserveError> {
-    let size = payload_words(count)
-        .and_then(|words| words.checked_mul(WORD))
+    let size = FrameBindingsPayload::byte_len(count)
         .and_then(|bytes| bytes.checked_add(std::mem::size_of::<MoltHeader>()))
         .ok_or(ObserveError::Allocation)?;
     let ptr = alloc_object(py, size, TYPE_ID_FRAME_BINDINGS);
@@ -480,21 +384,41 @@ fn alloc_payload(
     }
     unsafe {
         inc_ref_bits(py, code_bits);
-        *word(ptr, CODE_WORD) = code_bits;
-        *word(ptr, STATE_WORD) = state | (policy.bits() << STATE_POLICY_SHIFT);
-        *word(ptr, COUNT_WORD) = count as u64;
-        *word(ptr, SOURCE_WORD) = source;
-        *word(ptr, LOCALS_WORD) = 0;
-        *word(ptr, HISTORY_WORD) = 0;
-        *word(ptr, IDENTITY_OWNERS_WORD) = 1;
-        *word(ptr, FRAME_OBJECT_WORD) = 0;
-        *word(ptr, BACK_WORD) = 0;
-        *word(ptr, LOCATION_POINTER_WORD) = 0;
-        *word(ptr, LOCATION_FROZEN_WORD) = LocationId::ABSENT.word();
-        std::ptr::write_bytes(word(ptr, SLOT_BASE_WORD), 0, count * FRAME_HOME_WORDS);
+        *word(ptr, FrameBindingField::Code) = code_bits;
+        FrameBindingsPayload::state_slot(ptr).write(state);
+        *word(ptr, FrameBindingField::Count) = count as u64;
+        *word(ptr, FrameBindingField::Source) = source;
+        *word(ptr, FrameBindingField::Locals) = 0;
+        *word(ptr, FrameBindingField::History) = 0;
+        *word(ptr, FrameBindingField::IdentityOwners) = 1;
+        *word(ptr, FrameBindingField::FrameObject) = 0;
+        *word(ptr, FrameBindingField::Back) = 0;
+        *word(ptr, FrameBindingField::LocationPointer) = 0;
+        *word(ptr, FrameBindingField::LocationFrozen) = LocationId::ABSENT.word();
+        std::ptr::write_bytes(FrameBindingsPayload::homes(ptr), 0, count);
         object_mark_has_ptrs(py, ptr);
     }
     Ok(MoltObject::from_ptr(ptr).bits())
+}
+
+/// A C-created frame owns retired, initially unbound homes when its code
+/// claims optimized storage. It never enters the live frame chain.
+pub(super) fn inspection_bindings(
+    py: &PyToken<'_>,
+    code_bits: u64,
+    optimized: bool,
+) -> Result<u64, ObserveError> {
+    let count = if optimized {
+        code_slot_count(py, code_bits)?
+    } else {
+        0
+    };
+    let state = FrameBindingState::new(
+        FrameBindingSource::Retired,
+        optimized,
+        FramePolicy::of_runtime(py).0,
+    );
+    alloc_payload(py, code_bits, count, state, 0)
 }
 
 /// The payload of the Python frame `index` records above the outermost.
@@ -536,7 +460,7 @@ pub(super) fn observe_record_while(
     }
     let bindings = record.bindings();
     let count = if bindings.optimized {
-        code_slot_count(code_bits)?
+        code_slot_count(py, code_bits)?
     } else {
         0
     };
@@ -549,13 +473,11 @@ pub(super) fn observe_record_while(
         py,
         code_bits,
         count,
-        bindings.policy,
-        STATE_LIVE_HOMES
-            | if bindings.optimized {
-                STATE_OPTIMIZED
-            } else {
-                0
-            },
+        FrameBindingState::new(
+            FrameBindingSource::LiveHomes,
+            bindings.optimized,
+            bindings.policy.0,
+        ),
         bindings.homes as u64,
     )?;
     if !selected() {
@@ -565,7 +487,7 @@ pub(super) fn observe_record_while(
     unsafe {
         *word(
             obj_from_bits(payload).as_ptr().unwrap(),
-            LOCATION_POINTER_WORD,
+            FrameBindingField::LocationPointer,
         ) = bindings.location_address() as u64;
     }
     // Allocation can run a finalizer that observed this frame first.
@@ -615,15 +537,14 @@ fn attach_activation_while(
     if code_bits == 0 {
         return Ok(0);
     }
-    let count = code_slot_count(code_bits)?;
+    let count = code_slot_count(py, code_bits)?;
     let policy = frame_policy_for_code(py, code_bits);
     let payload = alloc_payload(
         py,
         code_bits,
         count,
-        policy,
-        STATE_LIVE_ACTIVATION | STATE_OPTIMIZED,
-        task as usize as u64,
+        FrameBindingState::new(FrameBindingSource::LiveActivation, true, policy.0),
+        crate::provenance::abi::expose_address(task),
     )?;
     if !selected() || (!executing && unsafe { super::activation::activation_finished(task) }) {
         dec_ref_bits(py, payload);
@@ -633,8 +554,9 @@ fn attach_activation_while(
     // A live activation's payload reads its task's persistent record
     // (`payload_location`), running or suspended.
     unsafe {
-        *word(ptr, LOCATION_POINTER_WORD) = 0;
-        *word(ptr, LOCATION_FROZEN_WORD) = crate::object::aux_header::object_frame_location(task);
+        *word(ptr, FrameBindingField::LocationPointer) = 0;
+        *word(ptr, FrameBindingField::LocationFrozen) =
+            crate::object::aux_header::object_frame_location(task);
     }
     // Allocation can run a finalizer that observed the same activation.
     let installed =
@@ -675,20 +597,26 @@ fn report_malformed(py: &PyToken<'_>) {
     }
 }
 
-fn state_of(ptr: *mut u8) -> u64 {
-    unsafe { *word(ptr, STATE_WORD) }
+fn state_of(ptr: *mut u8) -> FrameBindingState {
+    unsafe { FrameBindingsPayload::state_slot(ptr).read() }
+}
+
+fn source_of(ptr: *mut u8) -> FrameBindingSource {
+    state_of(ptr)
+        .source()
+        .expect("admitted frame bindings state")
 }
 
 pub(crate) fn frame_bindings_policy(ptr: *mut u8) -> FramePolicy {
-    FramePolicy::from_bits(state_of(ptr) >> STATE_POLICY_SHIFT)
+    FramePolicy(state_of(ptr).policy())
 }
 
-fn set_source_state(ptr: *mut u8, source_state: u64) {
+fn set_source_state(ptr: *mut u8, source: FrameBindingSource) {
     unsafe {
-        let state = *word(ptr, STATE_WORD);
-        *word(ptr, STATE_WORD) = (state & !STATE_SOURCE_MASK) | source_state;
-        if source_state & (STATE_LIVE_HOMES | STATE_LIVE_ACTIVATION) == 0 {
-            *word(ptr, SOURCE_WORD) = 0;
+        let state = FrameBindingsPayload::state_slot(ptr);
+        state.write(state.read().with_source(source));
+        if !source.is_live() {
+            *word(ptr, FrameBindingField::Source) = 0;
         }
     }
 }
@@ -696,7 +624,7 @@ fn set_source_state(ptr: *mut u8, source_state: u64) {
 /// A frame is published only after every allocation succeeds. Allocation can
 /// reenter this activation, so the first completed publication wins.
 pub(super) fn cached_frame(ptr: *mut u8) -> Option<u64> {
-    let bits = unsafe { *word(ptr, FRAME_OBJECT_WORD) };
+    let bits = unsafe { *word(ptr, FrameBindingField::FrameObject) };
     (bits != 0).then_some(bits)
 }
 
@@ -706,28 +634,28 @@ pub(super) fn publish_frame(py: &PyToken<'_>, ptr: *mut u8, fresh: u64) -> u64 {
         dec_ref_bits(py, fresh);
         return existing;
     }
-    if unsafe { *word(ptr, IDENTITY_OWNERS_WORD) } != 0 {
+    if unsafe { *word(ptr, FrameBindingField::IdentityOwners) } != 0 {
         inc_ref_bits(py, fresh);
-        unsafe { *word(ptr, FRAME_OBJECT_WORD) = fresh };
+        unsafe { *word(ptr, FrameBindingField::FrameObject) = fresh };
     }
     fresh
 }
 
 pub(super) fn retain_identity_owner(ptr: *mut u8) {
-    unsafe { *word(ptr, IDENTITY_OWNERS_WORD) += 1 };
+    unsafe { *word(ptr, FrameBindingField::IdentityOwners) += 1 };
 }
 
 /// Transfer the cache's reference when no activation or lazy traceback can
 /// ask for the frame again. A materialized traceback already owns its frame.
 pub(super) fn release_identity_owner(ptr: *mut u8) -> u64 {
     unsafe {
-        let count = word(ptr, IDENTITY_OWNERS_WORD);
-        if state_of(ptr) & STATE_DETACHED != 0 {
+        let count = word(ptr, FrameBindingField::IdentityOwners);
+        if source_of(ptr) == FrameBindingSource::Detached {
             return 0;
         }
         *count = count.read().checked_sub(1).expect("frame identity owner");
         if *count == 0 {
-            return word(ptr, FRAME_OBJECT_WORD).replace(0);
+            return word(ptr, FrameBindingField::FrameObject).replace(0);
         }
         0
     }
@@ -737,26 +665,28 @@ pub(super) fn release_identity_owner(ptr: *mut u8) -> u64 {
 /// Synchronous records withdraw their location pointer before running exit
 /// callbacks. A suspended task has a persistent record with a null caller.
 pub(super) fn live_caller(py: &PyToken<'_>, owner: *mut u8) -> Option<records::FrameRecord> {
-    let state = state_of(owner);
-    let base = if state & STATE_LIVE_HOMES != 0 {
-        let location = unsafe { *word(owner, LOCATION_POINTER_WORD) };
-        if location == 0 {
-            return None;
+    let record = match source_of(owner) {
+        FrameBindingSource::LiveHomes => records::FrameRecord::from_location_word(unsafe {
+            *word(owner, FrameBindingField::LocationPointer)
+        })?,
+        FrameBindingSource::LiveActivation => {
+            let task = crate::provenance::abi::mut_ptr::<u8>(unsafe {
+                *word(owner, FrameBindingField::Source)
+            })?;
+            records::FrameRecord::from_word(crate::object::aux_header::object_frame_record_base(
+                task,
+            )? as u64)?
         }
-        location + WORD as u64
-    } else if state & STATE_LIVE_ACTIVATION != 0 {
-        let task = unsafe { *word(owner, SOURCE_WORD) } as *mut u8;
-        crate::object::aux_header::object_frame_record_base(task)? as u64
-    } else {
-        return None;
+        FrameBindingSource::Retired
+        | FrameBindingSource::SuspendedSplice
+        | FrameBindingSource::Detached => return None,
     };
-    let record = records::FrameRecord::from_word(base)?;
     std::iter::successors(record.prev(), |record| record.prev())
         .find(|record| record.python_visible(py))
 }
 
 pub(super) fn frozen_back(ptr: *mut u8) -> u64 {
-    unsafe { *word(ptr, BACK_WORD) }
+    unsafe { *word(ptr, FrameBindingField::Back) }
 }
 
 /// Take the last live caller before this observed activation relinquishes its
@@ -766,7 +696,7 @@ pub(super) fn freeze_back(py: &PyToken<'_>, ptr: *mut u8) {
     if shared(ptr) && frozen_back(ptr) == 0 {
         crate::builtins::exceptions::with_saved_raised_exception(py, || {
             match super::frame_at_depth(py, 0) {
-                Ok(Some(caller)) => unsafe { *word(ptr, BACK_WORD) = caller },
+                Ok(Some(caller)) => unsafe { *word(ptr, FrameBindingField::Back) = caller },
                 Ok(None) => {}
                 Err(()) => crate::clear_exception(py),
             }
@@ -784,8 +714,8 @@ pub(crate) fn shared(ptr: *mut u8) -> bool {
 /// overwritten values, newest last.
 unsafe fn take_extras(ptr: *mut u8) -> (u64, Vec<u64>) {
     unsafe {
-        let locals = word(ptr, LOCALS_WORD).replace(0);
-        let history = word(ptr, HISTORY_WORD).replace(0);
+        let locals = word(ptr, FrameBindingField::Locals).replace(0);
+        let history = word(ptr, FrameBindingField::History).replace(0);
         let history = if history == 0 {
             Vec::new()
         } else {
@@ -805,7 +735,7 @@ unsafe fn release_parts(
     py: &PyToken<'_>,
     parts: &[FramePart],
     policy: FramePolicy,
-    pairs: *mut u64,
+    pairs: *mut FrameBindingHome,
     count: usize,
     locals: u64,
     history: Vec<u64>,
@@ -815,12 +745,10 @@ unsafe fn release_parts(
     for part in parts {
         match part {
             FramePart::Slots => policy.for_each_slot(count, |slot| unsafe {
-                let pair = pairs.add(slot * FRAME_HOME_WORDS);
-                let kind = pair.replace(FRAME_HOME_UNBOUND as u64) as i64;
-                let bits = pair.add(FRAME_HOME_BITS_WORD).replace(0);
-                if holds_reference(kind) {
-                    dec_ref_bits(py, bits);
-                } else if !valid_kind(kind) && kind != RETIRED_MALFORMED {
+                let home = pairs.add(slot).replace(FrameBindingHome::UNBOUND);
+                if home.holds_reference() {
+                    dec_ref_bits(py, home.bits);
+                } else if home.kind().is_none() && !home.is_retired_malformed() {
                     malformed = true;
                 }
             }),
@@ -840,23 +768,25 @@ unsafe fn release_parts(
 /// Move a live payload's bindings from `homes` into its own pairs: CPython's
 /// frame object taking ownership of an exiting frame's locals. Nothing is
 /// retained or released.
-unsafe fn retire_homes(py: &PyToken<'_>, ptr: *mut u8, homes: *mut u64, count: usize, state: u64) {
+unsafe fn retire_homes(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    homes: *mut FrameBindingHome,
+    count: usize,
+    state: FrameBindingSource,
+) {
     let mut malformed = false;
     unsafe {
         for slot in 0..count {
-            let home = homes.add(slot * FRAME_HOME_WORDS);
-            let kind = home.replace(FRAME_HOME_UNBOUND as u64) as i64;
-            let bits = home.add(FRAME_HOME_BITS_WORD).replace(0);
-            let (kind, bits) = if valid_kind(kind) {
-                (kind, bits)
+            let home = homes.add(slot).replace(FrameBindingHome::UNBOUND);
+            let retired = if home.kind().is_some() {
+                home
             } else {
                 // An invalid kind's bits cannot be trusted as an owner.
                 malformed = true;
-                (RETIRED_MALFORMED, 0)
+                FrameBindingHome::RETIRED_MALFORMED
             };
-            let pair = word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS);
-            *pair = kind as u64;
-            *pair.add(FRAME_HOME_BITS_WORD) = bits;
+            retired_slot(ptr, slot).write(retired);
         }
     }
     set_source_state(ptr, state);
@@ -877,14 +807,14 @@ pub(super) fn resume_splice(py: &PyToken<'_>, record: records::FrameRecord, bits
     inc_ref_bits(py, bits);
     assert!(record.attach_observer(bits));
     unsafe {
-        *word(ptr, SOURCE_WORD) = bindings.homes as u64;
-        *word(ptr, LOCATION_POINTER_WORD) = bindings.location_address() as u64;
-        set_source_state(ptr, STATE_LIVE_HOMES);
+        *word(ptr, FrameBindingField::Source) = bindings.homes as u64;
+        *word(ptr, FrameBindingField::LocationPointer) = bindings.location_address() as u64;
+        set_source_state(ptr, FrameBindingSource::LiveHomes);
         let released = release_parts(
             py,
             &[FramePart::Slots],
             bindings.policy,
-            word(ptr, SLOT_BASE_WORD),
+            FrameBindingsPayload::homes(ptr),
             frame_bindings_slot_count(ptr),
             0,
             Vec::new(),
@@ -903,9 +833,9 @@ pub(super) fn finish_splice(py: &PyToken<'_>, bits: u64) {
     let ptr = obj_from_bits(bits)
         .as_ptr()
         .expect("observed spliced frame");
-    set_source_state(ptr, STATE_RETIRED);
+    set_source_state(ptr, FrameBindingSource::Retired);
     dec_ref_bits(py, release_identity_owner(ptr));
-    let stateful = obj_from_bits(unsafe { *word(ptr, CODE_WORD) })
+    let stateful = obj_from_bits(unsafe { *word(ptr, FrameBindingField::Code) })
         .as_ptr()
         .is_some_and(|code| unsafe {
             crate::object::layout::code_execution_kind(code)
@@ -933,9 +863,9 @@ pub(crate) fn frame_bindings_exit(py: &PyToken<'_>, bindings: &FrameBindings) {
         }
     }
     let state = if bindings.splice_slot == 0 {
-        STATE_RETIRED
+        FrameBindingSource::Retired
     } else {
-        STATE_RETIRED | STATE_SPLICE_SUSPENDED
+        FrameBindingSource::SuspendedSplice
     };
     if !bindings.optimized {
         if let Some(ptr) = obj_from_bits(bindings.payload_bits).as_ptr() {
@@ -944,7 +874,7 @@ pub(crate) fn frame_bindings_exit(py: &PyToken<'_>, bindings: &FrameBindings) {
         return;
     }
     // Null only when the code has no slots: nothing below reads it then.
-    let homes = bindings.homes as *mut u64;
+    let homes = bindings.homes as *mut FrameBindingHome;
     let count = bindings.home_count as usize;
     let (locals, history) = match obj_from_bits(bindings.payload_bits).as_ptr() {
         Some(ptr) if shared(ptr) => {
@@ -990,7 +920,8 @@ fn unlent_home(py: &PyToken<'_>) -> u64 {
 /// `SystemError`.
 pub(crate) fn molt_frame_home_load_attached_body(_py: &crate::PyToken<'_>, home: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(pair) = crate::provenance::abi::mut_ptr::<u64>(home).filter(|p| !p.is_null())
+        let Some(pair) =
+            crate::provenance::abi::mut_ptr::<FrameBindingHome>(home).filter(|p| !p.is_null())
         else {
             return unlent_home(py);
         };
@@ -1007,23 +938,22 @@ pub(crate) fn molt_frame_home_load_attached_body(_py: &crate::PyToken<'_>, home:
 /// owned retired payload, under the GIL. Detached payloads have no pair. Integer
 /// boxing allocates a non-cyclic BigInt without calling Python or releasing the
 /// GIL, so publication cannot race a rebinding, retirement or clear.
-unsafe fn plain_home_value(py: &PyToken<'_>, pair: *mut u64) -> Result<u64, ()> {
-    let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
-    match kind {
-        FRAME_HOME_PLAIN => Ok(bits),
-        FRAME_HOME_UNBOUND => Ok(missing_bits(py)),
-        FRAME_HOME_RAW_INT => {
+unsafe fn plain_home_value(py: &PyToken<'_>, pair: *mut FrameBindingHome) -> Result<u64, ()> {
+    let home = unsafe { pair.read() };
+    match home.kind() {
+        Some(FrameHomeKind::Plain) => Ok(home.bits),
+        Some(FrameHomeKind::Unbound) => Ok(missing_bits(py)),
+        Some(FrameHomeKind::RawInt) => {
             // Do not mint and then discard an owner under an earlier error.
             if exception_pending(py) {
                 return Err(());
             }
-            let boxed = crate::int_bits_from_i64(py, bits as i64);
+            let boxed = crate::int_bits_from_i64(py, home.bits as i64);
             if exception_pending(py) {
                 return Err(());
             }
             unsafe {
-                *pair.add(FRAME_HOME_BITS_WORD) = boxed;
-                *pair = FRAME_HOME_PLAIN as u64;
+                pair.write(FrameBindingHome::new(FrameHomeKind::Plain, boxed));
             }
             Ok(boxed)
         }
@@ -1038,30 +968,30 @@ unsafe fn plain_home_value(py: &PyToken<'_>, pair: *mut u64) -> Result<u64, ()> 
 /// exception pending and the home unchanged.
 pub(crate) fn molt_frame_home_take_attached_body(_py: &crate::PyToken<'_>, home: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(pair) = crate::provenance::abi::mut_ptr::<u64>(home).filter(|p| !p.is_null())
+        let Some(pair) =
+            crate::provenance::abi::mut_ptr::<FrameBindingHome>(home).filter(|p| !p.is_null())
         else {
             return unlent_home(py);
         };
         let missing = missing_bits(py);
-        let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
-        let taken = match kind {
-            FRAME_HOME_PLAIN | FRAME_HOME_CELL | FRAME_HOME_PRIVATE_CELL => bits,
-            FRAME_HOME_UNBOUND => return missing,
-            FRAME_HOME_RAW_INT => {
+        let home = unsafe { pair.read() };
+        let taken = match home.kind() {
+            Some(FrameHomeKind::Plain | FrameHomeKind::Cell | FrameHomeKind::PrivateCell) => {
+                home.bits
+            }
+            Some(FrameHomeKind::Unbound) => return missing,
+            Some(FrameHomeKind::RawInt) => {
                 let Ok(boxed) = (unsafe { plain_home_value(py, pair) }) else {
                     return missing;
                 };
                 boxed
             }
-            _ => {
+            None => {
                 report_malformed(py);
                 return missing;
             }
         };
-        unsafe {
-            *pair = FRAME_HOME_UNBOUND as u64;
-            *pair.add(FRAME_HOME_BITS_WORD) = 0;
-        }
+        unsafe { pair.write(FrameBindingHome::UNBOUND) };
         taken
     })
 }
@@ -1075,19 +1005,23 @@ pub(crate) fn frame_argument_zero(py: &PyToken<'_>) -> Result<Option<u64>, ()> {
     let home = records::top()
         .map(records::FrameRecord::bindings)
         .filter(|bindings| bindings.optimized && bindings.home_count > 0)
-        .map(|bindings| bindings.homes as *mut u64);
+        .map(|bindings| bindings.homes as *mut FrameBindingHome);
     let Some(pair) = home else {
         return invalid(py, "super(): the executing frame has no argument-zero home");
     };
-    let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
-    let value = match kind {
-        FRAME_HOME_UNBOUND => return Ok(None),
-        FRAME_HOME_PLAIN | FRAME_HOME_RAW_INT => unsafe { plain_home_value(py, pair) }?,
-        FRAME_HOME_CELL | FRAME_HOME_PRIVATE_CELL => match cell_ptr_from_bits(bits) {
-            Some(cell) => unsafe { cell_value_bits(cell) },
-            None => return invalid(py, "frame cell slot does not hold a cell"),
-        },
-        _ => return invalid(py, "frame binding home has an invalid storage kind"),
+    let home = unsafe { pair.read() };
+    let value = match home.kind() {
+        Some(FrameHomeKind::Unbound) => return Ok(None),
+        Some(FrameHomeKind::Plain | FrameHomeKind::RawInt) => {
+            unsafe { plain_home_value(py, pair) }?
+        }
+        Some(FrameHomeKind::Cell | FrameHomeKind::PrivateCell) => {
+            match cell_ptr_from_bits(home.bits) {
+                Some(cell) => unsafe { cell_value_bits(cell) },
+                None => return invalid(py, "frame cell slot does not hold a cell"),
+            }
+        }
+        None => return invalid(py, "frame binding home has an invalid storage kind"),
     };
     if is_missing_bits(py, value) {
         return Ok(None);
@@ -1107,14 +1041,15 @@ pub(crate) fn frame_class_cell(bindings: &FrameBindings, code_bits: u64) -> Opti
     }
     let code = obj_from_bits(code_bits).as_ptr()?;
     let (position, free) =
-        unsafe { crate::object::code_layout::code_free_variable(code, b"__class__") }
+        unsafe { crate::object::code_layout::code_free_variable(code, crate::NameId::DunderClass) }
             .ok()
             .flatten()?;
     // Free variables take the last slots of the localsplus layout.
     let slot = (bindings.home_count as usize).checked_sub(free)? + position;
-    let pair = unsafe { (bindings.homes as *mut u64).add(slot * FRAME_HOME_WORDS) };
-    let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
-    (kind == FRAME_HOME_CELL && cell_ptr_from_bits(bits).is_some()).then_some(bits)
+    let pair = unsafe { (bindings.homes as *mut FrameBindingHome).add(slot) };
+    let home = unsafe { pair.read() };
+    (home.kind() == Some(FrameHomeKind::Cell) && cell_ptr_from_bits(home.bits).is_some())
+        .then_some(home.bits)
 }
 
 /// Code slots' current bindings, as an observer sees them.
@@ -1176,10 +1111,13 @@ pub(crate) fn frame_bindings_ptr(py: &PyToken<'_>, payload_bits: u64) -> Result<
             return invalid(py, "frame bindings reference has the wrong type");
         }
         let size = crate::object::object_payload_size(ptr);
-        let count = *word(ptr, COUNT_WORD) as usize;
-        let required = payload_words(count).and_then(|words| words.checked_mul(WORD));
-        if size < SLOT_BASE_WORD * WORD || required.is_none_or(|required| required > size) {
-            return invalid(py, "frame bindings payload lies outside its object");
+        if size < FrameBindingsPayload::HOME_OFFSET {
+            return invalid(py, "frame bindings prefix lies outside its object");
+        }
+        let count = usize::try_from(*word(ptr, FrameBindingField::Count)).ok();
+        let required = count.and_then(FrameBindingsPayload::byte_len);
+        if required.is_none_or(|bytes| bytes > size) || !state_of(ptr).is_valid() {
+            return invalid(py, "invalid frame bindings extent or state");
         }
     }
     Ok(ptr)
@@ -1192,14 +1130,14 @@ pub(crate) fn frame_bindings_pep667(ptr: *mut u8) -> bool {
 
 pub(crate) fn payload_location(ptr: *mut u8) -> LocationId {
     unsafe {
-        let address = *word(ptr, LOCATION_POINTER_WORD);
+        let address = *word(ptr, FrameBindingField::LocationPointer);
         if address != 0 {
             LocationId::from_word(*(address as *const u64))
-        } else if state_of(ptr) & STATE_LIVE_ACTIVATION != 0 {
-            let task = *word(ptr, SOURCE_WORD) as *mut u8;
+        } else if source_of(ptr) == FrameBindingSource::LiveActivation {
+            let task = *word(ptr, FrameBindingField::Source) as *mut u8;
             LocationId::from_word(crate::object::aux_header::object_frame_location(task))
         } else {
-            LocationId::from_word(*word(ptr, LOCATION_FROZEN_WORD))
+            LocationId::from_word(*word(ptr, FrameBindingField::LocationFrozen))
         }
     }
 }
@@ -1207,28 +1145,31 @@ pub(crate) fn payload_location(ptr: *mut u8) -> LocationId {
 pub(crate) fn freeze_location(ptr: *mut u8) {
     let location = payload_location(ptr);
     unsafe {
-        *word(ptr, LOCATION_FROZEN_WORD) = location.word();
-        *word(ptr, LOCATION_POINTER_WORD) = 0;
+        *word(ptr, FrameBindingField::LocationFrozen) = location.word();
+        *word(ptr, FrameBindingField::LocationPointer) = 0;
     }
 }
 
 pub(crate) fn payload_code(ptr: *mut u8) -> u64 {
-    unsafe { *word(ptr, CODE_WORD) }
+    unsafe { *word(ptr, FrameBindingField::Code) }
 }
 
 /// The slot pairs a payload reads: the running frame's homes while live over
 /// them, its own once retired. `None` for a stateful activation's live
 /// bindings (`activation.rs` projects them) and once detached.
-unsafe fn pair_words(ptr: *mut u8) -> Option<*mut u64> {
+unsafe fn binding_homes(ptr: *mut u8) -> Option<*mut FrameBindingHome> {
     unsafe {
-        let state = state_of(ptr);
-        if state & STATE_LIVE_HOMES != 0 {
+        let source = source_of(ptr);
+        if source == FrameBindingSource::LiveHomes {
             Some(
-                crate::provenance::abi::mut_ptr::<u64>(*word(ptr, SOURCE_WORD))
-                    .expect("live frame homes word names a runtime address"),
+                crate::provenance::abi::mut_ptr::<FrameBindingHome>(*word(
+                    ptr,
+                    FrameBindingField::Source,
+                ))
+                .expect("live frame homes word names a runtime address"),
             )
-        } else if state & STATE_RETIRED != 0 {
-            Some(word(ptr, SLOT_BASE_WORD))
+        } else if source.has_retired_slots() {
+            Some(FrameBindingsPayload::homes(ptr))
         } else {
             None
         }
@@ -1237,32 +1178,16 @@ unsafe fn pair_words(ptr: *mut u8) -> Option<*mut u64> {
 
 /// The stateful activation a live payload reads, borrowed.
 pub(crate) fn frame_bindings_live_activation(ptr: *mut u8) -> Option<*mut u8> {
-    (state_of(ptr) & STATE_LIVE_ACTIVATION != 0)
+    (source_of(ptr) == FrameBindingSource::LiveActivation)
         .then(|| {
-            crate::provenance::abi::mut_ptr::<u8>(unsafe { *word(ptr, SOURCE_WORD) })
+            crate::provenance::abi::mut_ptr::<u8>(unsafe { *word(ptr, FrameBindingField::Source) })
                 .expect("live activation word names a runtime address")
         })
         .filter(|task| !task.is_null())
 }
 
-/// The contents of a `str` object.
-///
-/// # Safety
-/// The object must outlive the returned slice.
-unsafe fn string_key<'a>(bits: u64) -> Option<&'a [u8]> {
-    let ptr = obj_from_bits(bits).as_ptr()?;
-    unsafe {
-        (object_type_id(ptr) == TYPE_ID_STRING).then(|| {
-            std::slice::from_raw_parts(
-                crate::object::string_bytes(ptr),
-                crate::object::string_len(ptr),
-            )
-        })
-    }
-}
-
 fn code_of(py: &PyToken<'_>, ptr: *mut u8) -> Result<*mut u8, ()> {
-    match obj_from_bits(unsafe { *word(ptr, CODE_WORD) }).as_ptr() {
+    match obj_from_bits(unsafe { *word(ptr, FrameBindingField::Code) }).as_ptr() {
         Some(code) => Ok(code),
         None => invalid(py, "frame bindings payload lost its code object"),
     }
@@ -1272,21 +1197,21 @@ fn code_of(py: &PyToken<'_>, ptr: *mut u8) -> Result<*mut u8, ()> {
 /// both a local and a cell has one slot). `Ok(None)`: not a code slot.
 fn code_slot_of(py: &PyToken<'_>, ptr: *mut u8, key: u64) -> Result<Option<usize>, ()> {
     // The caller holds the key; the code object holds the slot names.
-    let Some(key) = (unsafe { string_key(key) }) else {
+    let Some(key) = CodeNameId::lookup(py, key) else {
         return Ok(None);
     };
     let code = code_of(py, ptr)?;
-    let layout = match unsafe { code_slots(code) } {
+    let layout = match unsafe { code_slots(py, code) } {
         Ok(layout) => layout,
         Err(message) => return invalid(py, message),
     };
-    if layout.names.len() != unsafe { *word(ptr, COUNT_WORD) } as usize {
+    if layout.names.len() != unsafe { *word(ptr, FrameBindingField::Count) } as usize {
         return invalid(py, "frame bindings payload does not match its code layout");
     }
     Ok(layout
         .names
         .iter()
-        .position(|&name| unsafe { string_key(name) } == Some(key)))
+        .position(|&name| CodeNameId::lookup(py, name) == Some(key)))
 }
 
 /// Every code slot of the observed frame in slot order, each bound value
@@ -1305,7 +1230,7 @@ pub(crate) fn frame_bindings_items<'a, 'py>(
         extra: 0,
     };
     if frame_bindings_pep667(ptr) {
-        let extra = unsafe { *word(ptr, LOCALS_WORD) };
+        let extra = unsafe { *word(ptr, FrameBindingField::Locals) };
         if extra != 0 {
             inc_ref_bits(py, extra);
             items.extra = extra;
@@ -1320,36 +1245,36 @@ pub(crate) fn frame_bindings_items<'a, 'py>(
             .collect();
         return Ok(items);
     }
-    let Some(pairs) = (unsafe { pair_words(ptr) }) else {
+    let Some(pairs) = (unsafe { binding_homes(ptr) }) else {
         return Ok(items);
     };
     let code = code_of(py, ptr)?;
-    let layout = match unsafe { code_slots(code) } {
+    let layout = match unsafe { code_slots(py, code) } {
         Ok(layout) => layout,
         Err(message) => return invalid(py, message),
     };
-    let count = unsafe { *word(ptr, COUNT_WORD) } as usize;
+    let count = unsafe { *word(ptr, FrameBindingField::Count) } as usize;
     if layout.names.len() != count {
         return invalid(py, "frame bindings payload does not match its code layout");
     }
     items.slots.reserve(count);
     for (slot, &name) in layout.names.iter().enumerate() {
-        let pair = unsafe { pairs.add(slot * FRAME_HOME_WORDS) };
-        let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
-        let value = match kind {
-            FRAME_HOME_UNBOUND => None,
-            FRAME_HOME_PLAIN | FRAME_HOME_RAW_INT => {
+        let pair = unsafe { pairs.add(slot) };
+        let home = unsafe { pair.read() };
+        let value = match home.kind() {
+            Some(FrameHomeKind::Unbound) => None,
+            Some(FrameHomeKind::Plain | FrameHomeKind::RawInt) => {
                 let value = unsafe { plain_home_value(py, pair) }?;
                 (!is_missing_bits(py, value)).then_some(value)
             }
-            FRAME_HOME_CELL | FRAME_HOME_PRIVATE_CELL => {
-                let Some(cell) = cell_ptr_from_bits(bits) else {
+            Some(FrameHomeKind::Cell | FrameHomeKind::PrivateCell) => {
+                let Some(cell) = cell_ptr_from_bits(home.bits) else {
                     return invalid(py, "frame cell slot does not hold a cell");
                 };
                 let contents = unsafe { cell_value_bits(cell) };
                 (!is_missing_bits(py, contents)).then_some(contents)
             }
-            _ => return invalid(py, "frame binding home has an invalid storage kind"),
+            None => return invalid(py, "frame binding home has an invalid storage kind"),
         };
         items.push(name, value);
     }
@@ -1402,14 +1327,14 @@ pub(crate) fn frame_bindings_snapshot(py: &PyToken<'_>, payload_bits: u64) -> Re
 pub(crate) fn frame_bindings_locals_dict(py: &PyToken<'_>, payload_bits: u64) -> Result<u64, ()> {
     let items = frame_bindings_items(py, payload_bits)?;
     let ptr = frame_bindings_ptr(py, payload_bits)?;
-    let cached = unsafe { *word(ptr, LOCALS_WORD) };
+    let cached = unsafe { *word(ptr, FrameBindingField::Locals) };
     let Some(dict) = obj_from_bits(cached)
         .as_ptr()
         .filter(|dict| unsafe { object_type_id(*dict) } == TYPE_ID_DICT)
     else {
         let dict = alloc_locals_dict(py, &items)?;
         // Allocation can run a finalizer that asked for the same dict.
-        let previous = unsafe { word(ptr, LOCALS_WORD).replace(dict) };
+        let previous = unsafe { word(ptr, FrameBindingField::Locals).replace(dict) };
         inc_ref_bits(py, dict);
         if previous != 0 {
             dec_ref_bits(py, previous);
@@ -1448,7 +1373,7 @@ pub(crate) fn frame_bindings_locals(py: &PyToken<'_>, payload_bits: u64) -> Resu
 /// use. `Err`: `MemoryError` is pending and nothing changed.
 unsafe fn history_reserve(py: &PyToken<'_>, ptr: *mut u8) -> Result<*mut Vec<u64>, ()> {
     unsafe {
-        let slot = word(ptr, HISTORY_WORD);
+        let slot = word(ptr, FrameBindingField::History);
         if *slot == 0 {
             let layout = std::alloc::Layout::new::<Vec<u64>>();
             let history = std::alloc::alloc(layout).cast::<Vec<u64>>();
@@ -1505,12 +1430,18 @@ impl Displacement {
 /// write, on every target. A plain binding (a private cell's contents too) is
 /// published before what it displaces is released (3.13) or kept by the frame
 /// object (3.14). Writing the identical object changes nothing.
-unsafe fn write_pair(py: &PyToken<'_>, ptr: *mut u8, pair: *mut u64, value: u64) -> Result<(), ()> {
+unsafe fn write_pair(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    pair: *mut FrameBindingHome,
+    value: u64,
+) -> Result<(), ()> {
     unsafe {
-        let kind = *pair as i64;
-        let bits = *pair.add(FRAME_HOME_BITS_WORD);
+        let home = pair.read();
+        let kind = home.kind();
+        let bits = home.bits;
         match kind {
-            FRAME_HOME_CELL | FRAME_HOME_PRIVATE_CELL => {
+            Some(FrameHomeKind::Cell | FrameHomeKind::PrivateCell) => {
                 let Some(cell) = cell_ptr_from_bits(bits) else {
                     return invalid(py, "frame cell slot does not hold a cell");
                 };
@@ -1519,7 +1450,7 @@ unsafe fn write_pair(py: &PyToken<'_>, ptr: *mut u8, pair: *mut u64, value: u64)
                     return Ok(());
                 }
                 let displacement =
-                    if kind == FRAME_HOME_PRIVATE_CELL && !is_missing_bits(py, contents) {
+                    if kind == Some(FrameHomeKind::PrivateCell) && !is_missing_bits(py, contents) {
                         Displacement::plan(py, ptr, contents)?
                     } else {
                         Displacement::Release
@@ -1529,18 +1460,17 @@ unsafe fn write_pair(py: &PyToken<'_>, ptr: *mut u8, pair: *mut u64, value: u64)
                 displacement.finish(py, displaced);
                 Ok(())
             }
-            FRAME_HOME_PLAIN | FRAME_HOME_RAW_INT | FRAME_HOME_UNBOUND => {
-                if kind == FRAME_HOME_PLAIN && bits == value {
+            Some(FrameHomeKind::Plain | FrameHomeKind::RawInt | FrameHomeKind::Unbound) => {
+                if kind == Some(FrameHomeKind::Plain) && bits == value {
                     return Ok(());
                 }
-                let displacement = if kind == FRAME_HOME_PLAIN {
+                let displacement = if kind == Some(FrameHomeKind::Plain) {
                     Some(Displacement::plan(py, ptr, bits)?)
                 } else {
                     None
                 };
                 inc_ref_bits(py, value);
-                *pair.add(FRAME_HOME_BITS_WORD) = value;
-                *pair = FRAME_HOME_PLAIN as u64;
+                pair.write(FrameBindingHome::new(FrameHomeKind::Plain, value));
                 // Published first: a finalizer the release runs sees the new
                 // binding.
                 if let Some(displacement) = displacement {
@@ -1548,7 +1478,7 @@ unsafe fn write_pair(py: &PyToken<'_>, ptr: *mut u8, pair: *mut u64, value: u64)
                 }
                 Ok(())
             }
-            _ => invalid(py, "frame binding home has an invalid storage kind"),
+            None => invalid(py, "frame binding home has an invalid storage kind"),
         }
     }
 }
@@ -1560,7 +1490,7 @@ pub(crate) fn frame_bindings_extra_locals(
     ptr: *mut u8,
     create: bool,
 ) -> Result<Option<*mut u8>, ()> {
-    let bits = unsafe { *word(ptr, LOCALS_WORD) };
+    let bits = unsafe { *word(ptr, FrameBindingField::Locals) };
     if let Some(dict) = obj_from_bits(bits).as_ptr() {
         if unsafe { object_type_id(dict) } != TYPE_ID_DICT {
             return invalid(py, "frame extra locals are not a dict");
@@ -1575,7 +1505,8 @@ pub(crate) fn frame_bindings_extra_locals(
         return Err(());
     }
     // Allocation can run a finalizer that created the same dict.
-    let previous = unsafe { word(ptr, LOCALS_WORD).replace(MoltObject::from_ptr(dict).bits()) };
+    let previous =
+        unsafe { word(ptr, FrameBindingField::Locals).replace(MoltObject::from_ptr(dict).bits()) };
     if previous != 0 {
         dec_ref_bits(py, previous);
     }
@@ -1614,10 +1545,10 @@ pub(crate) fn frame_bindings_write(
                 super::activation::activation_write_binding(py, task, ptr, key, value)
             };
         }
-        let Some(pairs) = (unsafe { pair_words(ptr) }) else {
+        let Some(pairs) = (unsafe { binding_homes(ptr) }) else {
             return invalid(py, "frame bindings were detached");
         };
-        let result = unsafe { write_pair(py, ptr, pairs.add(slot * FRAME_HOME_WORDS), value) };
+        let result = unsafe { write_pair(py, ptr, pairs.add(slot), value) };
         return match result {
             Ok(()) if exception_pending(py) => Err(()),
             other => other,
@@ -1649,7 +1580,7 @@ pub(crate) fn frame_bindings_write(
 
 /// The code slot count of a payload.
 pub(crate) fn frame_bindings_slot_count(ptr: *mut u8) -> usize {
-    unsafe { *word(ptr, COUNT_WORD) as usize }
+    unsafe { *word(ptr, FrameBindingField::Count) as usize }
 }
 
 /// Take ownership of a finishing stateful activation's bindings: `pairs` are
@@ -1658,28 +1589,26 @@ pub(crate) fn frame_bindings_slot_count(ptr: *mut u8) -> usize {
 pub(crate) fn frame_bindings_retire_activation(
     py: &PyToken<'_>,
     ptr: *mut u8,
-    pairs: impl IntoIterator<Item = (usize, i64, u64)>,
+    pairs: impl IntoIterator<Item = (usize, FrameHomeKind, u64)>,
 ) {
     freeze_location(ptr);
     let count = frame_bindings_slot_count(ptr);
     for (slot, kind, bits) in pairs {
-        if slot >= count || !valid_kind(kind) {
+        if slot >= count {
             // No slot can receive it: the owner it carries ends here.
-            if holds_reference(kind) {
+            if kind.holds_reference() {
                 dec_ref_bits(py, bits);
             }
             continue;
         }
         unsafe {
-            let pair = word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS);
-            let previous_kind = pair.replace(kind as u64) as i64;
-            let previous = pair.add(FRAME_HOME_BITS_WORD).replace(bits);
-            if holds_reference(previous_kind) {
-                dec_ref_bits(py, previous);
+            let previous = retired_slot(ptr, slot).replace(FrameBindingHome::new(kind, bits));
+            if previous.holds_reference() {
+                dec_ref_bits(py, previous.bits);
             }
         }
     }
-    set_source_state(ptr, STATE_RETIRED);
+    set_source_state(ptr, FrameBindingSource::Retired);
 }
 
 /// Stop a stateful payload from reading its task, keeping no binding: the
@@ -1687,8 +1616,8 @@ pub(crate) fn frame_bindings_retire_activation(
 /// runtime teardown abandons it.
 pub(crate) fn frame_bindings_detach_activation(ptr: *mut u8) {
     freeze_location(ptr);
-    if state_of(ptr) & STATE_LIVE_ACTIVATION != 0 {
-        set_source_state(ptr, STATE_RETIRED);
+    if source_of(ptr) == FrameBindingSource::LiveActivation {
+        set_source_state(ptr, FrameBindingSource::Retired);
     }
 }
 
@@ -1716,9 +1645,9 @@ pub(crate) fn frame_bindings_release_extras(py: &PyToken<'_>, ptr: *mut u8) -> u
 /// unbound. `Err`: an exception is pending.
 pub(crate) fn frame_bindings_clear(py: &PyToken<'_>, payload_bits: u64) -> Result<(), ()> {
     let ptr = frame_bindings_ptr(py, payload_bits)?;
-    let state = state_of(ptr);
+    let source = source_of(ptr);
     let policy = frame_bindings_policy(ptr);
-    if state & STATE_LIVE_HOMES != 0 {
+    if source == FrameBindingSource::LiveHomes {
         raise_exception::<u64>(
             py,
             BuiltinExc::RuntimeError,
@@ -1726,15 +1655,15 @@ pub(crate) fn frame_bindings_clear(py: &PyToken<'_>, payload_bits: u64) -> Resul
         );
         return Err(());
     }
-    if state & STATE_SPLICE_SUSPENDED != 0 && policy.pep667() {
+    if source == FrameBindingSource::SuspendedSplice && policy.pep667() {
         return policy.reject_suspended_clear(py);
     }
     if let Some(task) = frame_bindings_live_activation(ptr) {
         return unsafe { super::activation::activation_frame_clear(py, task, policy) };
     }
-    if state & STATE_RETIRED != 0 {
+    if source.has_retired_slots() {
         let count = frame_bindings_slot_count(ptr);
-        let pairs = unsafe { word(ptr, SLOT_BASE_WORD) };
+        let pairs = FrameBindingsPayload::homes(ptr);
         let (locals, history) = unsafe { take_extras(ptr) };
         let parts = FrameRelease::Clear.parts(policy);
         if unsafe { release_parts(py, parts, policy, pairs, count, locals, history) }.is_err() {
@@ -1756,11 +1685,11 @@ pub(crate) fn frame_bindings_clear(py: &PyToken<'_>, payload_bits: u64) -> Resul
 /// `ptr` must be a live `FRAME_BINDINGS` payload.
 pub(crate) unsafe fn frame_bindings_visit(ptr: *mut u8, visit: &mut dyn FnMut(u64)) {
     unsafe {
-        visit(*word(ptr, CODE_WORD));
-        visit(*word(ptr, FRAME_OBJECT_WORD));
-        visit(*word(ptr, BACK_WORD));
-        visit(*word(ptr, LOCALS_WORD));
-        let history = *word(ptr, HISTORY_WORD);
+        visit(*word(ptr, FrameBindingField::Code));
+        visit(*word(ptr, FrameBindingField::FrameObject));
+        visit(*word(ptr, FrameBindingField::Back));
+        visit(*word(ptr, FrameBindingField::Locals));
+        let history = *word(ptr, FrameBindingField::History);
         if history != 0 {
             let history = crate::provenance::abi::const_ptr::<Vec<u64>>(history)
                 .expect("frame binding history word names a runtime allocation");
@@ -1768,16 +1697,13 @@ pub(crate) unsafe fn frame_bindings_visit(ptr: *mut u8, visit: &mut dyn FnMut(u6
                 visit(bits);
             }
         }
-        if state_of(ptr) & STATE_RETIRED == 0 {
+        if !source_of(ptr).has_retired_slots() {
             return;
         }
         for slot in 0..frame_bindings_slot_count(ptr) {
-            let kind = *word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS) as i64;
-            if holds_reference(kind) {
-                visit(*word(
-                    ptr,
-                    SLOT_BASE_WORD + slot * FRAME_HOME_WORDS + FRAME_HOME_BITS_WORD,
-                ));
+            let home = retired_slot(ptr, slot).read();
+            if home.holds_reference() {
+                visit(home.bits);
             }
         }
     }
@@ -1798,10 +1724,10 @@ pub(crate) unsafe fn frame_bindings_detach(
     unsafe {
         let policy = frame_bindings_policy(ptr);
         freeze_location(ptr);
-        let retired = state_of(ptr) & STATE_RETIRED != 0;
+        let retired = source_of(ptr).has_retired_slots();
         let count = frame_bindings_slot_count(ptr);
-        set_source_state(ptr, STATE_DETACHED);
-        for slot in [FRAME_OBJECT_WORD, BACK_WORD] {
+        set_source_state(ptr, FrameBindingSource::Detached);
+        for slot in [FrameBindingField::FrameObject, FrameBindingField::Back] {
             let bits = word(ptr, slot).replace(0);
             if bits != 0 {
                 detach(bits);
@@ -1811,11 +1737,9 @@ pub(crate) unsafe fn frame_bindings_detach(
         for part in entry.parts(policy) {
             match part {
                 FramePart::Slots if retired => policy.for_each_slot(count, |slot| {
-                    let pair = word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS);
-                    let kind = pair.replace(FRAME_HOME_UNBOUND as u64) as i64;
-                    let bits = pair.add(FRAME_HOME_BITS_WORD).replace(0);
-                    if holds_reference(kind) {
-                        detach(bits);
+                    let home = retired_slot(ptr, slot).replace(FrameBindingHome::UNBOUND);
+                    if home.holds_reference() {
+                        detach(home.bits);
                     }
                 }),
                 FramePart::Slots => {}
@@ -1831,7 +1755,7 @@ pub(crate) unsafe fn frame_bindings_detach(
                 }
             }
         }
-        detach(word(ptr, CODE_WORD).replace(MoltObject::none().bits()));
+        detach(word(ptr, FrameBindingField::Code).replace(MoltObject::none().bits()));
     }
 }
 

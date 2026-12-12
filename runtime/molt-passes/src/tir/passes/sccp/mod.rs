@@ -7,14 +7,12 @@
 //! contents require memory-state and alias custody; they are not SSA constants.
 
 mod census;
-mod eval;
 
 #[cfg(test)]
 mod tests;
 
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use std::sync::Arc;
 
 use super::PassStats;
 use super::effects;
@@ -35,8 +33,10 @@ use super::value_identity::{canonical_predicate, copy_value_source, peel_truth_w
 use crate::tir::op_kinds_generated::{
     opcode_is_escape_alloc_site_table, opcode_operand_independent_result_tir_type,
 };
+use crate::tir::semantics::{
+    ConstVal, admits_constant_result, evaluate_builtin_call, evaluate_op, literal, truth,
+};
 use crate::tir::types::TirType;
-use eval::{evaluate_builtin_call, evaluate_op};
 
 /// Facts about every execution of a value that is not one constant (HF-773
 /// slice C). A fact that does not hold is `false`; with none holding, the
@@ -162,92 +162,6 @@ struct NoneTest {
     is_none: bool,
 }
 
-/// Immutable value constants carried through the flow-insensitive lattice.
-///
-/// Mutability is excluded by construction, including transitively through
-/// tuples. A list/dict snapshot would become stale after mutation through any
-/// alias or callback, even when its SSA identity is unchanged. Mutable object
-/// producers and their dependent observations therefore remain overdefined.
-///
-/// Equality denotes exact lattice value identity, not Python `==` or `is`.
-/// Float bits preserve signed zero and NaN sign/payload; tuples compare their
-/// recursively immutable values without depending on allocation identity.
-#[derive(Debug, Clone)]
-enum ConstVal {
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Str(String),
-    None,
-    /// Recursively immutable tuple (all elements are ConstVal).
-    /// Capped at MAX_COMPOUND_ELEMENTS to avoid embedding huge data at compile time.
-    /// Shared storage preserves the value DAG instead of expanding nested clones.
-    Tuple(Arc<[ConstVal]>),
-    /// Compile-time range(start, stop, step). Not materialized as a list,
-    /// but supports len() and iteration count propagation.
-    Range {
-        start: i64,
-        stop: i64,
-        step: i64,
-    },
-}
-
-impl PartialEq for ConstVal {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Int(left), Self::Int(right)) => left == right,
-            (Self::Float(left), Self::Float(right)) => left.to_bits() == right.to_bits(),
-            (Self::Bool(left), Self::Bool(right)) => left == right,
-            (Self::Str(left), Self::Str(right)) => left == right,
-            (Self::None, Self::None) => true,
-            (Self::Tuple(left), Self::Tuple(right)) => {
-                Arc::ptr_eq(left, right) || left.as_ref() == right.as_ref()
-            }
-            (
-                Self::Range {
-                    start: ls,
-                    stop: le,
-                    step: ld,
-                },
-                Self::Range {
-                    start: rs,
-                    stop: re,
-                    step: rd,
-                },
-            ) => (ls, le, ld) == (rs, re, rd),
-            _ => false,
-        }
-    }
-}
-
-// Bit-exact floats make equality reflexive even for NaNs.
-impl Eq for ConstVal {}
-
-/// Maximum number of elements for compile-time compound value folding.
-/// Counts recursive tuple nodes and UTF-8 bytes, not only immediate children.
-/// Admission happens before allocation, bounding compiler work and output size.
-const MAX_COMPOUND_ELEMENTS: usize = 1000;
-
-impl ConstVal {
-    fn materialization_cost(&self) -> Option<usize> {
-        let cost = match self {
-            Self::Str(value) => value.len().max(1),
-            Self::Tuple(elements) => elements.iter().try_fold(1usize, |cost, value| {
-                let cost = cost.checked_add(value.materialization_cost()?)?;
-                (cost <= MAX_COMPOUND_ELEMENTS).then_some(cost)
-            })?,
-            _ => 1,
-        };
-        (cost <= MAX_COMPOUND_ELEMENTS).then_some(cost)
-    }
-}
-
-/// SCCP computes one immutable result, never a broadcast into result siblings.
-/// The generated operation contract owns structural validity for every caller.
-fn admits_constant_result(op: &TirOp) -> bool {
-    op.has_valid_shape() && op.results.len() == 1
-}
-
 /// Build a set of ValueIds that are results of ops inside try regions.
 /// When `has_exception_handling` is true, we must not rewrite these ops
 /// to constants because the op's execution may transfer control to a
@@ -337,14 +251,11 @@ enum Use {
 /// constant does not decide it. One authority for analysis and rewrite: a
 /// branch is folded exactly when the analysis marked one edge executable.
 fn constant_branch_choice(value: &ConstVal) -> Option<TerminatorEdge> {
-    let truthy = match value {
-        ConstVal::Bool(value) => *value,
-        ConstVal::Int(value) => *value != 0,
-        ConstVal::None => false,
-        ConstVal::Float(_) | ConstVal::Str(_) | ConstVal::Tuple(_) | ConstVal::Range { .. } => {
-            return None;
-        }
-    };
+    // Branch folding is deliberately narrower than the concrete domain.
+    if !matches!(value, ConstVal::Bool(_) | ConstVal::Int(_) | ConstVal::None) {
+        return None;
+    }
+    let truthy = truth(value)?;
     Some(if truthy {
         TerminatorEdge::Then
     } else {
@@ -1103,41 +1014,7 @@ fn seed_constant_lattice_value(op: &TirOp) -> Option<Lattice> {
     if !admits_constant_result(op) {
         return Some(Lattice::Overdefined);
     }
-    match opcode_sccp_constant_seed_rule_table(op.opcode) {
-        SccpConstantSeedRule::None => None,
-        SccpConstantSeedRule::IntPayload => Some(
-            op.payload
-                .int_value()
-                .map_or(Lattice::Overdefined, |value| {
-                    Lattice::Constant(ConstVal::Int(value))
-                }),
-        ),
-        SccpConstantSeedRule::FloatPayload => Some(
-            op.payload
-                .float_value()
-                .map_or(Lattice::Overdefined, |value| {
-                    Lattice::Constant(ConstVal::Float(value))
-                }),
-        ),
-        SccpConstantSeedRule::BoolPayload => Some(
-            op.payload
-                .bool_value()
-                .map_or(Lattice::Overdefined, |value| {
-                    Lattice::Constant(ConstVal::Bool(value))
-                }),
-        ),
-        SccpConstantSeedRule::StrAttr => {
-            use molt_ir::literal_payload::LiteralPayload;
-            let payload = LiteralPayload::from_tir(op).unwrap_or_else(|error| panic!("{error}"));
-            Some(match payload {
-                LiteralPayload::Text(value) if value.len() <= MAX_COMPOUND_ELEMENTS => {
-                    Lattice::Constant(ConstVal::Str(value.to_owned()))
-                }
-                // Rust str cannot represent Python surrogate code points.
-                // Preserve the admitted byte carrier; never seed a lossy string.
-                LiteralPayload::Text(_) | LiteralPayload::Bytes(_) => Lattice::Overdefined,
-            })
-        }
-        SccpConstantSeedRule::NoneSingleton => Some(Lattice::Constant(ConstVal::None)),
-    }
+    let rule = opcode_sccp_constant_seed_rule_table(op.opcode);
+    (rule != SccpConstantSeedRule::None)
+        .then(|| literal(op, rule).map_or(Lattice::Overdefined, Lattice::Constant))
 }

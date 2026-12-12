@@ -1,7 +1,7 @@
 mod support;
 
 use molt_cpython_abi::abi_types::{
-    METH_FASTCALL, METH_KEYWORDS, METH_METHOD, PyMethodDef, PyObject, PyTypeObject,
+    CThreadWaitMode, METH_FASTCALL, METH_KEYWORDS, METH_METHOD, PyMethodDef, PyObject, PyTypeObject,
 };
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
@@ -13,16 +13,25 @@ fn thread_lock_and_tss_have_real_state() {
         let lock = molt_cpython_abi::api::thread::PyThread_allocate_lock();
         assert!(!lock.is_null());
         assert_eq!(
-            molt_cpython_abi::api::thread::PyThread_acquire_lock(lock, 0),
+            molt_cpython_abi::api::thread::PyThread_acquire_lock(
+                lock,
+                CThreadWaitMode::NONBLOCKING
+            ),
             1
         );
         assert_eq!(
-            molt_cpython_abi::api::thread::PyThread_acquire_lock(lock, 0),
+            molt_cpython_abi::api::thread::PyThread_acquire_lock(
+                lock,
+                CThreadWaitMode::NONBLOCKING
+            ),
             0
         );
         molt_cpython_abi::api::thread::PyThread_release_lock(lock);
         assert_eq!(
-            molt_cpython_abi::api::thread::PyThread_acquire_lock(lock, 0),
+            molt_cpython_abi::api::thread::PyThread_acquire_lock(
+                lock,
+                CThreadWaitMode::NONBLOCKING
+            ),
             1
         );
         molt_cpython_abi::api::thread::PyThread_release_lock(lock);
@@ -41,7 +50,22 @@ fn thread_lock_and_tss_have_real_state() {
             0
         );
         assert_eq!(molt_cpython_abi::api::thread::PyThread_tss_get(key), value);
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::scope(|scope| {
+            let shared_key = &*key;
+            scope.spawn(move || {
+                use molt_cpython_abi::api::thread::{PyThread_tss_get, PyThread_tss_set};
+                let handle = ptr::from_ref(shared_key).cast_mut();
+                assert!(PyThread_tss_get(handle).is_null());
+                let child_value = ptr::without_provenance_mut::<c_void>(0x5678);
+                assert_eq!(PyThread_tss_set(handle, child_value), 0);
+                assert_eq!(PyThread_tss_get(handle), child_value);
+            });
+        });
+        assert_eq!(molt_cpython_abi::api::thread::PyThread_tss_get(key), value);
         molt_cpython_abi::api::thread::PyThread_tss_delete(key);
+        assert!(molt_cpython_abi::api::thread::PyThread_tss_get(key).is_null());
+        assert_eq!(molt_cpython_abi::api::thread::PyThread_tss_create(key), 0);
         assert!(molt_cpython_abi::api::thread::PyThread_tss_get(key).is_null());
         molt_cpython_abi::api::thread::PyThread_tss_free(key);
     }

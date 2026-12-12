@@ -110,7 +110,7 @@ impl Drop for NativeDeallocationFrame {
             let object = ptr::with_exposed_provenance_mut::<PyObject>(address);
             unsafe {
                 assert_eq!(
-                    (*object).ob_refcnt,
+                    (*object).refcount.get(),
                     0,
                     "queued native reference count changed"
                 );
@@ -139,7 +139,7 @@ unsafe fn dispatch_native_deallocation(object: *mut PyObject) {
             return;
         };
         let gc = (*type_).tp_flags & crate::abi_types::Py_TPFLAGS_HAVE_GC != 0;
-        let modern = (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14);
+        let modern = crate::hooks::target_python_version().at_least(3, 14);
         let participant = gc && (modern || legacy_deallocation_participant(object, dealloc));
         // Old local trashcans charge participating destructors. The modern
         // common entry also sees intervening non-GC native frames, but those
@@ -193,11 +193,11 @@ pub unsafe extern "C" fn Py_INCREF(op: *mut PyObject) {
         return;
     }
     unsafe {
-        let rc = (*op).ob_refcnt;
+        let rc = (*op).refcount.get();
         if crate::abi_types::is_immortal_refcnt(rc) {
             return;
         }
-        (*op).ob_refcnt = rc.wrapping_add(1);
+        (*op).refcount.set(rc.wrapping_add(1));
     }
 }
 
@@ -222,7 +222,7 @@ pub unsafe extern "C" fn Py_DECREF(op: *mut PyObject) {
             }
             crate::bridge::ManagedDecref::NotManaged => {}
         }
-        let rc = (*op).ob_refcnt;
+        let rc = (*op).refcount.get();
         if crate::abi_types::is_immortal_refcnt(rc) {
             return; // immortal singleton — permanent no-op, never freed
         }
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn Py_DECREF(op: *mut PyObject) {
             return;
         }
         let new_rc = rc - 1;
-        (*op).ob_refcnt = new_rc;
+        (*op).refcount.set(new_rc);
         if new_rc == 0
             && crate::bridge::GLOBAL_BRIDGE
                 .release_pyobj(op)
@@ -384,7 +384,7 @@ impl<P: ReferenceRetirement> PyObjectOwner<P> {
             return None;
         }
         let _runtime_gil = crate::hooks::RuntimeGilGuard::ensure();
-        if unsafe { (*object).ob_refcnt } == 0 {
+        if unsafe { (*object).refcount.get() } == 0 {
             return None;
         }
         if let Some(bits) = crate::bridge::GLOBAL_BRIDGE.managed_handle_for_pyobj(object)

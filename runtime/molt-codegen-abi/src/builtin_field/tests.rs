@@ -5,7 +5,7 @@
 //! member says so.
 
 use super::*;
-use crate::exception_layout::{EXCEPTION_FIXED_WORDS, EXCEPTION_MSG_SLOT};
+use crate::exception_layout::EXCEPTION_FIXED_WORDS;
 use crate::test_machine::{Event, Machine};
 
 const OBJECT: u64 = 0x1_0000;
@@ -32,7 +32,7 @@ impl Machine {
 
 fn holding(slot: usize, word: u64) -> Machine {
     let mut m = Machine::default();
-    m.write_word(OBJECT, slot_offset(slot), word);
+    m.write_word(OBJECT, i32::try_from(slot * 8).unwrap(), word);
     m
 }
 
@@ -44,19 +44,22 @@ fn every_member_slot_matches_the_runtime_layout_rule() {
         let mut tail = 0;
         for policy in layout.field_policies() {
             let expected = if policy.storage == ExceptionFieldStorage::RuntimeMessage {
-                EXCEPTION_MSG_SLOT
+                0
             } else {
                 tail += 1;
                 EXCEPTION_FIXED_WORDS + tail - 1
             };
-            assert_eq!(exception_field_slot(layout, policy.field), Some(expected));
+            assert_eq!(
+                exception_field_slot(layout, policy.field).map(ExceptionPayloadSlot::word),
+                Some(expected)
+            );
             assert_eq!(exception_field_layout(policy.field), layout);
             let slot = match exception_field_read(policy.field) {
                 BuiltinFieldRead::Object { slot, .. } | BuiltinFieldRead::PySsize { slot, .. } => {
                     slot
                 }
             };
-            assert_eq!(slot, expected, "{:?}", policy.field);
+            assert_eq!(slot.word(), expected, "{:?}", policy.field);
         }
         assert_eq!(tail, layout.tail_word_count());
     }
@@ -66,7 +69,7 @@ fn every_member_slot_matches_the_runtime_layout_rule() {
 fn a_present_object_member_reads_as_an_owned_word() {
     for missing_raises in [false, true] {
         let read = BuiltinFieldRead::Object {
-            slot: 11,
+            slot: ExceptionPayloadSlot::tail(1),
             missing_raises,
         };
         let mut m = holding(11, boxed(VALUE));
@@ -82,7 +85,7 @@ fn a_present_object_member_reads_as_an_owned_word() {
 fn an_absent_object_member_reads_none_or_takes_the_runtime() {
     let mut m = holding(12, EXCEPTION_FIELD_MISSING_BITS);
     let none_rule = BuiltinFieldRead::Object {
-        slot: 12,
+        slot: ExceptionPayloadSlot::tail(2),
         missing_raises: false,
     };
     assert_eq!(
@@ -91,7 +94,7 @@ fn an_absent_object_member_reads_none_or_takes_the_runtime() {
     );
     assert!(m.events.is_empty());
     let raising = BuiltinFieldRead::Object {
-        slot: 12,
+        slot: ExceptionPayloadSlot::tail(2),
         missing_raises: true,
     };
     assert_eq!(
@@ -104,11 +107,11 @@ fn an_absent_object_member_reads_none_or_takes_the_runtime() {
 #[test]
 fn a_py_ssize_member_boxes_inline_and_leaves_the_rest_to_the_runtime() {
     let raising = BuiltinFieldRead::PySsize {
-        slot: 13,
+        slot: ExceptionPayloadSlot::tail(3),
         missing_raises: true,
     };
     let plain = BuiltinFieldRead::PySsize {
-        slot: 13,
+        slot: ExceptionPayloadSlot::tail(3),
         missing_raises: false,
     };
     let mut m = holding(13, 5);
@@ -134,7 +137,7 @@ fn a_py_ssize_member_boxes_inline_and_leaves_the_rest_to_the_runtime() {
 #[test]
 fn a_non_pointer_or_free_threaded_read_takes_the_runtime() {
     let read = BuiltinFieldRead::Object {
-        slot: 11,
+        slot: ExceptionPayloadSlot::tail(1),
         missing_raises: false,
     };
     let mut m = holding(11, int(1));

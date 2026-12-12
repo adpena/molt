@@ -236,11 +236,11 @@ mod tests {
             for (major, minor) in [(3, 0), (4, 0), (4, 14)] {
                 transaction.with_target_python(
                     py,
-                    Some(crate::state::runtime_state::PythonVersionInfo {
+                    Some(molt_obj_model::python_version::PythonVersionInfo {
                         major,
                         minor,
                         micro: 0,
-                        releaselevel: "final".to_string(),
+                        releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                         serial: 0,
                     }),
                     || {

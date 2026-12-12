@@ -66,24 +66,27 @@ use crate::boxed_word::{
 use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
-    HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAGS_AUX_KIND_SHIFT,
-    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_OBJECT_STORAGE_OFFSET,
-    LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_HEAP_EDGES_OFFSET,
-    LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT,
-    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST, TYPE_ID_LIST_INT,
-    TYPE_ID_TUPLE,
+    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW,
+    HEADER_FLAGS_AUX_KIND_MASK, HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET,
+    HEADER_TYPE_ID_OFFSET, HeaderAuxKind, LIST_OBJECT_STORAGE_OFFSET, LIST_STORAGE_CAP_OFFSET,
+    LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_HEAP_EDGES_OFFSET, LIST_STORAGE_LEN_OFFSET,
+    LIST_STORAGE_MUTATION_EPOCH_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT, TUPLE_STORAGE_ITEMS_OFFSET,
+    TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST, TYPE_ID_LIST_INT, TYPE_ID_TUPLE,
 };
 
-/// The 64-bit header word from the flags field holds `flags` in its low half
-/// and `size_class | aux_kind << 16` in its high half (little-endian, every
-/// Molt target). One load and one mask test a C view and an aux kind above
-/// `CLASS_INLINE` (a state word or a sidecar).
-const HEADER_ADMISSION_MASK: u64 = HEADER_FLAG_HAS_ABI_VIEW as u64
-    | (((u16::MAX as u64) & !(HEADER_AUX_KIND_CLASS_INLINE as u64)) << HEADER_FLAGS_AUX_KIND_SHIFT);
+/// The packed discriminator distinguishes inline class and state storage.
+const CLASS_LANE: u64 = (HeaderAuxKind::ClassInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
+const STATE_LANE: u64 = (HeaderAuxKind::StateInline.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT;
+const HEADER_ADMISSION_MASK: u64 =
+    HEADER_FLAG_HAS_ABI_VIEW as u64 | (HEADER_FLAGS_AUX_KIND_MASK & !(CLASS_LANE | STATE_LANE));
 const _: () = {
-    // NONE and CLASS_INLINE are the two kinds an exact list can carry.
-    assert!(crate::HEADER_AUX_KIND_NONE == 0 && HEADER_AUX_KIND_CLASS_INLINE == 1);
+    assert!(HeaderAuxKind::None.code() == 0);
+    assert!(CLASS_LANE.is_power_of_two() && STATE_LANE.is_power_of_two());
+    assert!(CLASS_LANE & STATE_LANE == 0);
+    assert!(
+        ((HeaderAuxKind::Sidecar.code() as u64) << HEADER_FLAGS_AUX_KIND_SHIFT)
+            == CLASS_LANE | STATE_LANE
+    );
 };
 
 /// Load and store machine words using the output target's pointer width.
@@ -199,8 +202,13 @@ fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::W
     let pointer = crate::boxed_word::generate_ptr_payload(b, sequence);
     let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
     require_clear(b, header, HEADER_ADMISSION_MASK);
-    let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
-    require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+    let class_lane = b.and(header, CLASS_LANE);
+    let may_carry_class = compare_immediate(b, WordComparison::NotEqual, class_lane, 0);
+    b.if_then(may_carry_class, |b| {
+        require_clear(b, header, STATE_LANE);
+        let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
+        require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+    });
     (pointer, header)
 }
 

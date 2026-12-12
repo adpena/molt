@@ -204,6 +204,7 @@ RUNTIME_SYMBOL_FEATURES: dict[str, str] = {
     "molt_ctypes_sizeof": "stdlib_http",
     "molt_date_fromisocalendar": "stdlib_serial",
     "molt_datetime_as_int": "stdlib_serial",
+    "molt_datetime_capi": "stdlib_serial",
     "molt_datetime_combine": "stdlib_serial",
     "molt_datetime_ctime": "stdlib_serial",
     "molt_datetime_date_repr": "stdlib_serial",

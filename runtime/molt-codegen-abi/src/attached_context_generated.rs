@@ -1100,6 +1100,7 @@ macro_rules! attached_symbol {
     ("molt_dataclasses_set_init_template") => { "molt_dataclasses_set_init_template__molt_context_66fa900595616b00" };
     ("molt_date_fromisocalendar") => { "molt_date_fromisocalendar__molt_context_66fa900595616b00" };
     ("molt_datetime_as_int") => { "molt_datetime_as_int__molt_context_66fa900595616b00" };
+    ("molt_datetime_capi") => { "molt_datetime_capi__molt_context_66fa900595616b00" };
     ("molt_datetime_combine") => { "molt_datetime_combine__molt_context_66fa900595616b00" };
     ("molt_datetime_ctime") => { "molt_datetime_ctime__molt_context_66fa900595616b00" };
     ("molt_datetime_date_repr") => { "molt_datetime_date_repr__molt_context_66fa900595616b00" };

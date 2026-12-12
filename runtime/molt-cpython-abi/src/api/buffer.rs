@@ -2,7 +2,7 @@
 //!
 //! Release discrimination is CPython's model (Objects/abstract.c
 //! `PyBuffer_Release` dispatches on the exporter OBJECT `view->obj`): a
-//! molt-native exporter's view carries a right-sized [`ExportInternal`]
+//! molt-native exporter's view carries a right-sized [`PyMoltBufferExportLease`]
 //! allocation in `view.internal`, a foreign exporter's release goes through its
 //! own `bf_releasebuffer` slot, and nothing ever dereferences a foreign
 //! `view.internal` (an exporter-private cookie that may be a small integer or
@@ -12,13 +12,13 @@
 //! for free (and without a process-wide serialization point).
 
 use crate::abi_types::{
-    Py_buffer, PyBUF_ANY_CONTIGUOUS, PyBUF_C_CONTIGUOUS, PyBUF_F_CONTIGUOUS, PyBUF_FORMAT,
-    PyBUF_ND, PyBUF_STRIDES, PyBUF_WRITABLE, PyExc_BufferError, PyExc_TypeError, PyObject,
-    PyTypeObject,
+    BufferLeaseGeometry, Py_buffer, PyBUF_ANY_CONTIGUOUS, PyBUF_C_CONTIGUOUS, PyBUF_F_CONTIGUOUS,
+    PyBUF_FORMAT, PyBUF_ND, PyBUF_STRIDES, PyBUF_WRITABLE, PyExc_BufferError, PyExc_TypeError,
+    PyMoltBufferExportLease, PyObject, PyTypeObject,
 };
 use crate::api::typeobj::{type_bf_getbuffer, type_bf_releasebuffer};
 use crate::bridge::GLOBAL_BRIDGE;
-use crate::hooks::{MOLT_BUFFER_FORMAT_CAP, MOLT_BUFFER_MAX_NDIM, MoltBufferView, hooks_or_stubs};
+use crate::hooks::{MOLT_BUFFER_MAX_NDIM, MoltBufferView, hooks_or_stubs};
 use std::alloc::Layout;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
@@ -41,54 +41,25 @@ unsafe fn set_type_error(message: &'static [u8]) {
     }
 }
 
-/// Header of the right-sized per-export allocation installed in
-/// `Py_buffer.internal` by [`PyObject_GetBuffer`] for a molt-native exporter.
-///
-/// The allocation is this header followed by an `[isize; 2 * ndim]` tail
-/// (`ndim` shape values, then `ndim` stride values); the C-visible
-/// `view.format`/`shape`/`strides` pointers point into it for the whole view
-/// lifetime. It replaces the former 1112 B `BufferInternal` box (a wholesale
-/// `MoltBufferView` copy): the runtime release hook (`molt_buffer_release`)
-/// consumes `owner` and a distinct `base`, and C consumes only `format` plus
-/// `ndim`-many shape/stride entries, so that is all we store — a 40 B header
-/// plus two isizes per dimension (16 B/dim on 64-bit) instead of a fixed 1112 B.
-///
-/// `ndim` is stored in the header (self-describing) so release re-derives the
-/// exact allocation [`Layout`] from the allocation itself rather than trusting
-/// the C-owned `view.ndim` field.
-#[repr(C)]
-struct ExportInternal {
-    /// Runtime pin handle (`MoltBufferView.owner`): the array export lease /
-    /// strong ref minted by `molt_buffer_acquire`, dropped exactly once at
-    /// release via the `buffer_release` hook.
-    owner: u64,
-    /// Descriptor base edge retained by acquisition when distinct from owner.
-    /// Preserve even equal/zero values: the runtime release hook alone decides
-    /// whether this is a second owned reference, avoiding duplicate decrefs.
-    base: u64,
-    /// Number of dimensions = half the tail length. Bounded by
-    /// [`MOLT_BUFFER_MAX_NDIM`], enforced before allocation.
-    ndim: u32,
-    _reserved: u32,
-    format: [u8; MOLT_BUFFER_FORMAT_CAP],
-}
-
-/// Layout of the [`ExportInternal`] allocation for `ndim` dimensions, plus the
-/// byte offset of the `[isize; 2 * ndim]` dims tail.
+/// The lease installed in `Py_buffer.internal` owns the acquired runtime pin
+/// and preserves its base handle for the release hook. Its geometry follows
+/// the header, and the exported format and geometry pointers borrow from the
+/// allocation. The release hook decides whether the base owns a second edge.
 fn export_internal_layout(ndim: usize) -> (Layout, usize) {
     debug_assert!(ndim <= MOLT_BUFFER_MAX_NDIM);
-    let (layout, dims_offset) = Layout::new::<ExportInternal>()
-        .extend(Layout::array::<isize>(2 * ndim).expect("ndim is bounded"))
+    let dimensions = BufferLeaseGeometry::SEGMENTS * ndim;
+    let (layout, dims_offset) = Layout::new::<PyMoltBufferExportLease>()
+        .extend(Layout::array::<isize>(dimensions).expect("ndim is bounded"))
         .expect("export internal layout");
     (layout.pad_to_align(), dims_offset)
 }
 
-/// Raw pointer to the shape tail of `internal` (strides follow at `+ ndim`).
+/// Raw pointer to the geometry tail of `internal`.
 ///
 /// # Safety
 /// `internal` must be a live allocation created by [`export_internal_new`]
 /// whose header `ndim` equals `ndim`.
-unsafe fn export_internal_dims(internal: *mut ExportInternal, ndim: usize) -> *mut isize {
+unsafe fn export_internal_dims(internal: *mut PyMoltBufferExportLease, ndim: usize) -> *mut isize {
     let (_, dims_offset) = export_internal_layout(ndim);
     unsafe { internal.cast::<u8>().add(dims_offset).cast::<isize>() }
 }
@@ -107,11 +78,11 @@ unsafe fn export_internal_dims(internal: *mut ExportInternal, ndim: usize) -> *m
 ///
 /// # Safety
 /// `descriptor.ndim` must be `<= MOLT_BUFFER_MAX_NDIM` (checked by the caller).
-unsafe fn export_internal_new(descriptor: &MoltBufferView) -> *mut ExportInternal {
+unsafe fn export_internal_new(descriptor: &MoltBufferView) -> *mut PyMoltBufferExportLease {
     let ndim = descriptor.ndim as usize;
     let (layout, dims_offset) = export_internal_layout(ndim);
     // SAFETY: the layout has non-zero size (the header alone is 40 bytes).
-    let internal = unsafe { std::alloc::alloc(layout) }.cast::<ExportInternal>();
+    let internal = unsafe { std::alloc::alloc(layout) }.cast::<PyMoltBufferExportLease>();
     if internal.is_null() {
         return internal;
     }
@@ -122,9 +93,11 @@ unsafe fn export_internal_new(descriptor: &MoltBufferView) -> *mut ExportInterna
         (&raw mut (*internal)._reserved).write(0);
         (&raw mut (*internal).format).write(descriptor.format);
         let dims = internal.cast::<u8>().add(dims_offset).cast::<isize>();
+        let shape = dims.add(BufferLeaseGeometry::Shape.offset(ndim));
+        let strides = dims.add(BufferLeaseGeometry::Strides.offset(ndim));
         for i in 0..ndim {
-            dims.add(i).write(descriptor.shape[i]);
-            dims.add(ndim + i).write(descriptor.strides[i]);
+            shape.add(i).write(descriptor.shape[i]);
+            strides.add(i).write(descriptor.strides[i]);
         }
     }
     internal
@@ -139,7 +112,7 @@ unsafe fn export_internal_new(descriptor: &MoltBufferView) -> *mut ExportInterna
 /// `internal` must be a live allocation created by [`export_internal_new`];
 /// it is freed here and must not be used afterwards.
 unsafe fn export_internal_release(
-    internal: *mut ExportInternal,
+    internal: *mut PyMoltBufferExportLease,
     release_hook: unsafe extern "C" fn(*mut MoltBufferView) -> c_int,
 ) {
     unsafe {
@@ -476,7 +449,7 @@ pub unsafe extern "C" fn PyObject_GetBuffer(
 
 /// Physical managed-storage exporter installed by builtin buffer slots. Public
 /// acquisition dispatches the semantic type; this leaf never dispatches again.
-/// Its paired release slot alone may interpret ExportInternal.
+/// Its paired release slot alone may interpret the private export lease.
 pub unsafe extern "C" fn managed_storage_getbuffer(
     obj: *mut PyObject,
     view: *mut Py_buffer,
@@ -572,12 +545,12 @@ pub unsafe extern "C" fn managed_storage_getbuffer(
             ptr::null_mut()
         };
         (*view).shape = if ndim != 0 && (flags & PyBUF_ND) == PyBUF_ND {
-            dims
+            dims.add(BufferLeaseGeometry::Shape.offset(ndim))
         } else {
             ptr::null_mut()
         };
         (*view).strides = if ndim != 0 && (flags & PyBUF_STRIDES) == PyBUF_STRIDES {
-            dims.add(ndim)
+            dims.add(BufferLeaseGeometry::Strides.offset(ndim))
         } else {
             ptr::null_mut()
         };
@@ -603,7 +576,7 @@ pub(crate) unsafe fn release_managed_export(view: *mut Py_buffer) {
         unsafe {
             (*view).internal = ptr::null_mut();
             export_internal_release(
-                internal.cast::<ExportInternal>(),
+                internal.cast::<PyMoltBufferExportLease>(),
                 hooks_or_stubs().buffer_release,
             );
         }
@@ -817,10 +790,7 @@ mod export_internal_tests {
     fn buffer_release_retires_descriptor_before_exporter_finalizer_reentry() {
         let mut exporter_type: crate::abi_types::PyTypeObject = unsafe { std::mem::zeroed() };
         exporter_type.tp_dealloc = Some(reenter_buffer_release_after_exporter_dealloc);
-        let mut exporter = PyObject {
-            ob_refcnt: 1,
-            ob_type: &mut exporter_type,
-        };
+        let mut exporter = PyObject::new(1, &mut exporter_type);
         let mut view: Py_buffer = unsafe { std::mem::zeroed() };
         view.obj = &mut exporter;
         view.len = 7;
@@ -829,23 +799,24 @@ mod export_internal_tests {
         unsafe { PyBuffer_Release(&mut view) };
         FINALIZER_VIEW.with(|slot| slot.set(ptr::null_mut()));
         FINALIZER_SAW_RETIRED_VIEW.with(|observed| assert!(observed.get()));
-        assert_eq!(exporter.ob_refcnt, 0);
+        assert_eq!(exporter.refcount.get(), 0);
         assert!(view.obj.is_null());
     }
 
     /// Right-sized-allocation gate: the per-export internal for a molt-native
     /// `PyObject_GetBuffer` is a 40 B header + two isizes/dim tail — NOT the former
     /// fixed 1112 B `BufferInternal` box. If a field is added to
-    /// [`ExportInternal`] this updates deliberately.
+    /// [`PyMoltBufferExportLease`] this updates deliberately.
     #[test]
     fn export_internal_is_right_sized() {
-        assert_eq!(std::mem::size_of::<ExportInternal>(), 40);
+        assert_eq!(std::mem::size_of::<PyMoltBufferExportLease>(), 40);
         for ndim in [0usize, 1, 2, 3, 4, MOLT_BUFFER_MAX_NDIM] {
             let (layout, dims_offset) = export_internal_layout(ndim);
-            assert_eq!(dims_offset, std::mem::size_of::<ExportInternal>());
+            assert_eq!(dims_offset, std::mem::size_of::<PyMoltBufferExportLease>());
             assert_eq!(
                 layout.size(),
-                std::mem::size_of::<ExportInternal>() + 2 * ndim * std::mem::size_of::<isize>(),
+                std::mem::size_of::<PyMoltBufferExportLease>()
+                    + 2 * ndim * std::mem::size_of::<isize>(),
                 "export internal must stay right-sized (header + 2*ndim isize)",
             );
         }

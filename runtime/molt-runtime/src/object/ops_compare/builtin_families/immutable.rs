@@ -1,6 +1,6 @@
 use super::*;
 use crate::object::ops::{range_components_bigint, range_len_bigint};
-use molt_obj_model::sequence_compare::{SequenceCompareContext, SequenceKind, compare_sequences};
+use molt_scalar::comparison::{SequenceCompareContext, SequenceKind, compare_sequences};
 
 pub(super) fn range(left: MoltObject, right: MoltObject, op: RichCompareOp) -> CompareValueOutcome {
     if !op.is_equality() || physical_type(right) != Some(TYPE_ID_RANGE) {

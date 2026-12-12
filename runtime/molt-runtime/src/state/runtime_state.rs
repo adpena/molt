@@ -1,4 +1,5 @@
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_obj_model::python_version::PythonVersionInfo;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{
@@ -129,8 +130,8 @@ unsafe impl Send for RuntimeExtensionStateSlot {}
 /// the closure cell that the compiled prologue publishes for the binding.
 #[derive(Clone, Copy)]
 pub(crate) struct StatefulLocalSlot {
-    pub(crate) name_bits: u64,
-    pub(crate) offset: usize,
+    pub(crate) name: crate::object::code_layout::CodeName,
+    pub(crate) offset: molt_codegen_abi::StatefulBindingOffset,
     pub(crate) parameter: bool,
     /// Prologue publication ordinal; None denotes a raw binding.
     pub(crate) cell: Option<usize>,
@@ -142,9 +143,10 @@ pub(crate) struct StatefulLocalSlot {
 /// or registry edge retires. Never clone the vectors on a poll entry.
 pub(crate) struct StatefulLocalsLayout {
     pub(crate) slots: Vec<StatefulLocalSlot>,
-    pub(crate) closure_offset: Option<usize>,
-    pub(crate) prepared_iterator_offset: Option<usize>,
-    pub(crate) free_var_names: Vec<u64>,
+    pub(crate) closure_offset: Option<molt_codegen_abi::StatefulBindingOffset>,
+    pub(crate) prepared_iterator_offset: Option<molt_codegen_abi::StatefulBindingOffset>,
+    pub(crate) free_var_names: Vec<crate::object::code_layout::CodeName>,
+    pub(crate) class_cell: Option<usize>,
     /// Each binding's code slot (`code_layout::code_slots` order), in
     /// `slots` order then `free_var_names` order, for the code object it was
     /// derived from: a poll's names are fixed at compile time, so a dying
@@ -155,15 +157,19 @@ pub(crate) struct StatefulLocalsLayout {
 /// [`StatefulLocalsLayout::code_slot_map`]: `None` for a binding its code
 /// object does not name.
 pub(crate) struct StatefulCodeSlotMap {
-    pub(crate) code_bits: u64,
+    pub(crate) owner: crate::object::code_auxiliary::CodeLayoutLifetime,
     pub(crate) slots: Box<[Option<usize>]>,
 }
 
 impl StatefulLocalsLayout {
     pub(crate) fn name_bits(&self) -> impl Iterator<Item = u64> + '_ {
+        self.names().map(|name| name.bits)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = crate::object::code_layout::CodeName> + '_ {
         self.slots
             .iter()
-            .map(|slot| slot.name_bits)
+            .map(|slot| slot.name)
             .chain(self.free_var_names.iter().copied())
     }
 }
@@ -277,15 +283,6 @@ impl WeakRefRegistry {
 pub(crate) struct AsyncGenHooks {
     pub(crate) firstiter: u64,
     pub(crate) finalizer: u64,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PythonVersionInfo {
-    pub(crate) major: i64,
-    pub(crate) minor: i64,
-    pub(crate) micro: i64,
-    pub(crate) releaselevel: String,
-    pub(crate) serial: i64,
 }
 
 impl SpecialCache {
@@ -436,9 +433,8 @@ pub(crate) struct RuntimeState {
     pub(crate) sleep_queue: OnceLock<Arc<SleepQueue>>,
     #[cfg(molt_net)]
     pub(crate) io_poller: OnceLock<Arc<IoPoller>>,
-    pub(crate) capabilities: OnceLock<HashSet<String>>,
-    pub(crate) execution_target: OnceLock<String>,
-    pub(crate) trusted: OnceLock<bool>,
+    pub(crate) capabilities: OnceLock<crate::async_rt::channels::CapabilityGrants>,
+    pub(crate) execution_target: OnceLock<crate::async_rt::channels::ConfiguredExecutionTarget>,
     pub(crate) async_hang_probe: OnceLock<Option<AsyncHangProbe>>,
     pub(crate) event_loop_registry: EventLoopRegistry,
     pub(crate) pipe_transport_registry: PipeTransportRegistry,
@@ -532,12 +528,6 @@ impl RuntimeState {
         );
         assert!(
             state
-                .trusted
-                .set(*primary.trusted.get().expect("startup trust"))
-                .is_ok()
-        );
-        assert!(
-            state
                 .execution_target
                 .set(
                     primary
@@ -611,7 +601,6 @@ impl RuntimeState {
             io_poller: OnceLock::new(),
             capabilities: OnceLock::new(),
             execution_target: OnceLock::new(),
-            trusted: OnceLock::new(),
             async_hang_probe: OnceLock::new(),
             event_loop_registry: EventLoopRegistry::new(),
             pipe_transport_registry: PipeTransportRegistry::new(),
@@ -1695,13 +1684,15 @@ fn runtime_state_unbound(tls: &crate::state::ExecutionTls) -> &'static RuntimeSt
 // ---------------------------------------------------------------------------
 
 extern "C" fn __core_gil_acquire() -> u64 {
-    crate::concurrency::RuntimeExecutionGuard::enter().into_encoded_lane()
+    crate::concurrency::RuntimeExecutionGuard::enter()
+        .into_token()
+        .into_abi()
 }
 
 extern "C" fn __core_gil_release(token: u64) {
     // SAFETY: the core guard is !Send/!Sync and calls release exactly once on
     // the same thread with the unmatched token returned by acquire.
-    drop(unsafe { crate::concurrency::RuntimeExecutionGuard::from_encoded_lane(token) });
+    drop(unsafe { crate::concurrency::RuntimeExecutionGuard::from_abi(token) });
 }
 
 extern "C" fn __core_gil_is_held() -> bool {

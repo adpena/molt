@@ -1,3 +1,4 @@
+use crate::RuntimeName;
 use crate::builtins::functions::CallableIdentity;
 use crate::{
     PyToken, TYPE_ID_BOUND_METHOD, TYPE_ID_FUNCTION, bound_method_func_bits,

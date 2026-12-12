@@ -361,7 +361,7 @@ unsafe extern "C" fn exit_context(_self: *mut PyObject, args: *mut PyObject) -> 
         );
         assert_eq!(sequences::PyTuple_GetItem(args, 1), exception);
         assert_eq!(sequences::PyTuple_GetItem(args, 2), traceback);
-        let refs = (*traceback).ob_refcnt;
+        let refs = (*traceback).refcount.get();
         assert!(
             refs >= 2,
             "the exception field and exit argument both own the traceback"
@@ -373,7 +373,7 @@ unsafe extern "C" fn exit_context(_self: *mut PyObject, args: *mut PyObject) -> 
         assert_eq!(old.as_ptr(), traceback);
         drop(old);
         assert_eq!(
-            (*traceback).ob_refcnt,
+            (*traceback).refcount.get(),
             refs - 1,
             "exit's traceback argument owns its replaced native field"
         );
@@ -404,6 +404,7 @@ unsafe fn context_traceback(py: &PyToken<'_>) -> OwnedPyObject {
             ExceptionValue::adopt(py, MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits());
         let code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             filename.bits(),
             name.bits(),
             7,

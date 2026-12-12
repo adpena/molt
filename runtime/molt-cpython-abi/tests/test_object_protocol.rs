@@ -147,10 +147,10 @@ fn test_object_self_iter_returns_new_reference_to_same_object() {
     // A mortal carrier proves the new-reference increment; cached small ints
     // are immortal and intentionally ignore INCREF.
     let py = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
-    let initial_refcnt = unsafe { (*py).ob_refcnt };
+    let initial_refcnt = unsafe { (*py).refcount.get() };
     let iter = unsafe { molt_cpython_abi::api::object::PyObject_SelfIter(py) };
     assert_eq!(iter, py);
-    assert_eq!(unsafe { (*py).ob_refcnt }, initial_refcnt + 1);
+    assert_eq!(unsafe { (*py).refcount.get() }, initial_refcnt + 1);
     unsafe {
         molt_cpython_abi::api::refcount::Py_DECREF(iter);
         molt_cpython_abi::api::refcount::Py_DECREF(py);
@@ -268,7 +268,7 @@ fn test_pyobject_type_returns_new_reference_to_ob_type() {
     let _guard = init();
     let py = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(10) };
     let tp = unsafe { (*py).ob_type };
-    let before = unsafe { (*tp).ob_base.ob_base.ob_refcnt };
+    let before = unsafe { (*tp).ob_base.ob_base.refcount.get() };
     let type_obj = unsafe { molt_cpython_abi::api::typeobj::PyObject_Type(py) };
 
     assert_eq!(type_obj, tp.cast::<PyObject>());
@@ -277,7 +277,7 @@ fn test_pyobject_type_returns_new_reference_to_ob_type() {
     // UNCHANGED; a mortal type would show before+1. (Was hard-coded `before + 1`,
     // stale once builtin type statics became immortal.)
     assert_eq!(
-        unsafe { (*tp).ob_base.ob_base.ob_refcnt },
+        unsafe { (*tp).ob_base.ob_base.refcount.get() },
         refcnt_after_one_incref(before)
     );
 
@@ -537,10 +537,7 @@ fn test_object_dir_foreign_nonbridge_does_not_hang() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let handle = std::thread::spawn(move || {
         let _abi_test = support::enter_abi_test(support::stub_runtime_hooks());
-        let mut fake = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut fake = PyObject::new(1, ptr::null_mut());
         let o = &raw mut fake;
         (unsafe { molt_cpython_abi::api::object::PyObject_Dir(o) }) as usize
     });
@@ -580,7 +577,7 @@ thread_local! {
 }
 unsafe extern "C" fn method_vector_probe(
     _function: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     names: *mut PyObject,
 ) -> *mut PyObject {
@@ -623,10 +620,7 @@ fn physical_method_vectorcall_restores_scratch_and_handles_inline_spill_and_fail
         kind.tp_flags = Py_TPFLAGS_HAVE_VECTORCALL;
         kind.tp_vectorcall_offset = std::mem::offset_of!(Target, vector) as isize;
         let mut target = Target {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             vector: Some(method_vector_probe),
         };
         let receiver = molt_cpython_abi::api::numbers::PyLong_FromLong(77);
@@ -677,7 +671,7 @@ fn physical_method_vectorcall_restores_scratch_and_handles_inline_spill_and_fail
         assert!(!errors::PyErr_Occurred().is_null());
         errors::PyErr_Clear();
         refcount::Py_DECREF(method);
-        assert_eq!(target.object.ob_refcnt, 1);
+        assert_eq!(target.object.refcount.get(), 1);
         refcount::Py_DECREF(receiver);
     }
 }
@@ -707,14 +701,8 @@ fn physical_method_retirement_preserves_pending_error_across_operand_finalizers(
         let mut kind: molt_cpython_abi::abi_types::PyTypeObject = std::mem::zeroed();
         kind.tp_name = c"method_owned_operand".as_ptr();
         kind.tp_dealloc = Some(method_operand_finalizer);
-        let function = Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut kind,
-        }));
-        let receiver = Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut kind,
-        }));
+        let function = Box::into_raw(Box::new(PyObject::new(1, &raw mut kind)));
+        let receiver = Box::into_raw(Box::new(PyObject::new(1, &raw mut kind)));
         let method = object::PyMethod_New(function, receiver);
         assert!(!method.is_null());
         refcount::Py_DECREF(function);
