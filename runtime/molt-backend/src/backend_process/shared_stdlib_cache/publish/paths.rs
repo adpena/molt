@@ -337,29 +337,20 @@ mod tests {
 
     #[test]
     fn required_archive_is_a_store_entry_or_lies_outside_cache_entries() {
+        let environment = BackendEnvironment::default();
         let source = PathBuf::from("cache/shared-stdlib")
             .join("aa".repeat(32))
             .join("stdlib.a");
         // A canonical store entry is linked in place; it is never its own source.
-        validate_required_stdlib_output(&BackendEnvironment::capture().unwrap(), &source, None)
-            .unwrap();
+        validate_required_stdlib_output(&environment, &source, None).unwrap();
         let other = PathBuf::from("cache/shared-stdlib")
             .join("bb".repeat(32))
             .join("stdlib.a");
-        validate_required_stdlib_output(
-            &BackendEnvironment::capture().unwrap(),
-            &other,
-            Some(&source),
-        )
-        .unwrap();
+        validate_required_stdlib_output(&environment, &other, Some(&source)).unwrap();
         assert_eq!(
-            validate_required_stdlib_output(
-                &BackendEnvironment::capture().unwrap(),
-                &source,
-                Some(&source)
-            )
-            .unwrap_err()
-            .kind(),
+            validate_required_stdlib_output(&environment, &source, Some(&source))
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidInput
         );
         for prefix in ["aa", "bb"] {
@@ -368,26 +359,18 @@ mod tests {
                     .join(prefix.repeat(32))
                     .join(leaf);
                 assert_eq!(
-                    validate_required_stdlib_output(
-                        &BackendEnvironment::capture().unwrap(),
-                        &output,
-                        Some(&source)
-                    )
-                    .unwrap_err()
-                    .kind(),
+                    validate_required_stdlib_output(&environment, &output, Some(&source))
+                        .unwrap_err()
+                        .kind(),
                     io::ErrorKind::InvalidInput
                 );
             }
         }
-        validate_required_stdlib_output(
-            &BackendEnvironment::capture().unwrap(),
-            Path::new("build/owned.a"),
-            Some(&source),
-        )
-        .unwrap();
+        validate_required_stdlib_output(&environment, Path::new("build/owned.a"), Some(&source))
+            .unwrap();
         let root = Path::new("cache");
         validate_required_stdlib_output(
-            &BackendEnvironment::capture().unwrap(),
+            &environment,
             &root.join("home/build/app/stdlib.a"),
             Some(&source),
         )
@@ -395,7 +378,7 @@ mod tests {
         // HF-970: a --no-cache build keeps its archive in its own claimed
         // build-artifacts root (<root>/build/<entry>-<identity>, HF-923).
         validate_required_stdlib_output(
-            &BackendEnvironment::capture().unwrap(),
+            &environment,
             &root.join(format!(
                 "build/app-{}/shared-stdlib-link/{}/stdlib.a",
                 "0123456789abcdef",
@@ -417,13 +400,9 @@ mod tests {
             "native-stdlib-archives-v1/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/stdlib.a",
         ] {
             assert_eq!(
-                validate_required_stdlib_output(
-                    &BackendEnvironment::capture().unwrap(),
-                    &root.join(relative),
-                    Some(&source)
-                )
-                .unwrap_err()
-                .kind(),
+                validate_required_stdlib_output(&environment, &root.join(relative), Some(&source))
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::InvalidInput
             );
         }
@@ -432,6 +411,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn required_archive_follows_the_physical_target_of_canonical_home() {
+        let environment = BackendEnvironment::default();
         // Home is protected by where it resolves; a symlinked home admits its
         // real target, and nothing else under the cache root.
         let root = std::env::temp_dir().join(format!(
@@ -449,15 +429,11 @@ mod tests {
             .join("shared-stdlib")
             .join("a".repeat(64))
             .join("stdlib.a");
-        validate_required_stdlib_output(
-            &BackendEnvironment::capture().unwrap(),
-            &target.join("required.a"),
-            Some(&source),
-        )
-        .unwrap();
+        validate_required_stdlib_output(&environment, &target.join("required.a"), Some(&source))
+            .unwrap();
         assert_eq!(
             validate_required_stdlib_output(
-                &BackendEnvironment::capture().unwrap(),
+                &environment,
                 &root.join("other/required.a"),
                 Some(&source)
             )

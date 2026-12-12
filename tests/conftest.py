@@ -339,36 +339,45 @@ def _host_syntax_facts_gate() -> Iterator[_SyntaxFactsGate]:
 def host_syntax_facts(
     _host_syntax_facts_gate: _SyntaxFactsGate,
 ) -> "syntax_facts.SyntaxFactsProducer":
-    """The process's default syntax facts producer is a host tool, not a subject.
+    """Admit the real compiler once, only for tests that request discovery.
 
-    It builds the backend compiler when Rust changed, so only a test that
-    runs discovery requests it, and a session that collects no such test
-    never builds. Session scope admits it before any function fixture of the
-    first requesting test, so no test's fakes decide it, and its reads are
-    inputs of the requesting tests only (tests/observed_inputs.py).
-
-    Admitted inside a test, it took the test's re-rooted build control and
-    product store (``_isolated_build_control``, ``_isolated_product_stores``)
-    and its environment. Every xdist worker then held a lock of its own over
-    the one shared Cargo output, and a worker's no-op ``cargo build``
-    re-linked the binary while another worker read it: twelve concurrent
-    builds in the slot-03 landing (2026-11-30) failed with "Cargo output
-    changed during identity read". Admission here runs with the session's
-    environment and the host's placement, both taken at session start: the
-    host's build lock admits one builder per Cargo output, the host's product
-    store serves the stored generation to every later worker and run, and no
-    test's settings decide the producer every later test uses.
+    Every worker must see the prebuild's product store, build lock and compiler
+    selection. A private lock over a shared Cargo output lets a second worker
+    relink the binary during identity verification.
     """
+    from molt.cargo_execution_policy import RUST_COMPILER_CACHE_ENV
     from molt.cli.runtime_paths import _build_state_root_cached
+    from molt.dx import (
+        ARTIFACT_ROOT_ENV,
+        EXTERNAL_ARTIFACT_ROOTS_ENV,
+        SCRATCH_STORAGE_ENV,
+    )
+    from molt.memory_guard_paths import STATE_ROOT_ENV
 
     gate = _host_syntax_facts_gate
+    # The session guard binds its root after the autouse gate took its snapshot.
+    # A cold nested Cargo guard must stay there even under host product placement.
+    environment = gate.environment.copy()
+    environment[STATE_ROOT_ENV] = os.environ[STATE_ROOT_ENV]
+    environment.pop(SCRATCH_STORAGE_ENV, None)
+    for key in (
+        ARTIFACT_ROOT_ENV,
+        EXTERNAL_ARTIFACT_ROOTS_ENV,
+        "CARGO_TARGET_DIR",
+        RUST_COMPILER_CACHE_ENV,
+    ):
+        if key in _HOST_ENVIRONMENT:
+            environment[key] = _HOST_ENVIRONMENT[key]
+        else:
+            environment.pop(key, None)
     with pytest.MonkeyPatch.context() as patch:
         for module, name, value in gate.placement:
             patch.setattr(module, name, value)
-        for key in os.environ.keys() - gate.environment.keys():
+        for key in os.environ.keys() - environment.keys():
             patch.delenv(key)
-        for key, value in gate.environment.items():
-            patch.setenv(key, value)
+        for key, value in environment.items():
+            if os.environ.get(key) != value:
+                patch.setenv(key, value)
         # The cache holds roots the test's placement resolved; it must
         # hold none of the host's after admission either.
         _build_state_root_cached.cache_clear()
