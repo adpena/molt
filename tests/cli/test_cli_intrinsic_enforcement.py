@@ -6,7 +6,6 @@ import pytest
 
 from molt import stdlib_intrinsic_policy
 from molt.cli import module_graph_cache
-from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
 from molt.cli.source_record_store import SourceRecordStore
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
@@ -41,7 +40,6 @@ def intrinsic_source_cache(monkeypatch, isolated_molt_cache):
 def test_intrinsic_source_cache_reuses_analysis_but_resolves_facade_children_live(
     tmp_path, monkeypatch, intrinsic_source_cache
 ):
-    provider, _identity = intrinsic_source_cache
     owner = _write_module(
         tmp_path,
         "owner.py",
@@ -54,7 +52,8 @@ def test_intrinsic_source_cache_reuses_analysis_but_resolves_facade_children_liv
 
     def classify():
         return stdlib_intrinsic_policy.classify_stdlib_module_statuses(
-            graph, target_python=_DEFAULT_TARGET_PYTHON_VERSION, facts_provider=provider
+            graph,
+            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         )
 
     first = classify()
@@ -128,6 +127,13 @@ def test_intrinsic_source_cache_separates_module_target_and_compiler(
     tmp_path, monkeypatch, intrinsic_source_cache
 ):
     provider, identity = intrinsic_source_cache
+    special = _write_module(tmp_path, "_intrinsics.py", "pass\n")
+    ordinary = _write_module(tmp_path, "other.py", "pass\n")
+    assert provider("alias", special).status == stdlib_intrinsic_policy.STATUS_INTRINSIC
+    assert (
+        provider("alias", ordinary).status
+        == stdlib_intrinsic_policy.STATUS_PYTHON_COMPILED
+    )
     path = _write_module(tmp_path, "owner.py", "from . import child\n")
     assert provider("one.owner", path).import_evidence.proven_modules == frozenset(
         {"one", "one.child"}
@@ -702,7 +708,11 @@ def test_warm_intrinsic_source_facts_runs_workers_only_for_a_large_set(
 ):
     import molt.host_capacity
 
-    # Spawned workers inherit the environment, not this process's patches.
+    from molt.cli.cargo_profiles import BACKEND_PROFILE_ENV
+
+    # The operation already owns its compiler. Re-admission by a spawned
+    # worker would read this unrelated ambient selection and fail.
+    monkeypatch.setenv(BACKEND_PROFILE_ENV, "invalid-after-admission")
     monkeypatch.setattr(molt.host_capacity, "worker_count", lambda **_: 2)
     real_pool = module_graph_cache.ProcessPoolExecutor
 
@@ -714,35 +724,42 @@ def test_warm_intrinsic_source_facts_runs_workers_only_for_a_large_set(
             for index in range(count)
         }
 
-    per_worker = module_graph_cache._INTRINSIC_FACTS_MODULES_PER_WORKER
-    monkeypatch.setattr(
-        module_graph_cache,
-        "ProcessPoolExecutor",
-        lambda **_: pytest.fail("a set one worker covers must stay serial"),
-    )
-    module_graph_cache.warm_stdlib_intrinsic_source_facts(
-        modules("small", 2 * per_worker - 1),
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
+    def collect(
+        paths: dict[str, Path],
+        counts: dict[str, int] | None = None,
+    ) -> dict[str, stdlib_intrinsic_policy.StdlibModuleIntrinsicFacts]:
+        inventory = stdlib_intrinsic_policy.stdlib_namespace_inventory(
+            paths, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+        )
+        return module_graph_cache.stdlib_intrinsic_source_facts_inventory(
+            inventory, inventory.premises, operation_counts=counts
+        )
 
+    per_worker = module_graph_cache._INTRINSIC_FACTS_MODULES_PER_WORKER
+
+    def unexpected_pool(**kwargs: object) -> None:
+        pytest.fail("a set of misses one worker covers must stay serial")
+
+    monkeypatch.setattr(module_graph_cache, "ProcessPoolExecutor", unexpected_pool)
+    collect(modules("small", 2 * per_worker - 1))
     monkeypatch.setattr(module_graph_cache, "ProcessPoolExecutor", real_pool)
     large = modules("large", 2 * per_worker)
-    module_graph_cache.warm_stdlib_intrinsic_source_facts(
-        large, target_python=_DEFAULT_TARGET_PYTHON_VERSION
-    )
+    first = collect(large)
+    monkeypatch.setattr(module_graph_cache, "ProcessPoolExecutor", unexpected_pool)
     counts: dict[str, int] = {}
-    with _source_tree_fingerprint_transaction():
-        for name, path in large.items():
-            module_graph_cache._stdlib_intrinsic_source_facts(
-                name,
-                path,
-                target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-                operation_counts=counts,
-            )
+    assert collect(large, counts) == first
     assert counts == {
         "intrinsic_source_requests": 2 * per_worker,
         "intrinsic_source_hits": 2 * per_worker,
     }
+    large["large0"].write_text("raise ImportError\n", encoding="utf-8")
+    counts.clear()
+    assert (
+        collect(large, counts)["large0"].status
+        == stdlib_intrinsic_policy.STATUS_POLICY_GATE
+    )
+    assert counts["intrinsic_source_misses"] == 1
+    assert counts["intrinsic_source_hits"] == len(large) - 1
 
 
 def test_intrinsic_source_cache_roundtrips_owner_plans(
@@ -765,7 +782,7 @@ def test_intrinsic_source_cache_roundtrips_owner_plans(
     assert opaque.request is None and opaque.unresolved
     assert opaque.line == 4
     [payload] = source_records("intrinsic-facts").values()
-    assert payload["identity"]["schema"] == "molt.stdlib-intrinsic-source.v11"
+    assert payload["identity"]["schema"] == "molt.stdlib-intrinsic-source.v12"
     assert "modules" not in payload["facts"] and "unresolved" not in payload["facts"]
     assert "blockers" not in payload["facts"]
 
