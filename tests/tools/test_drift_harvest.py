@@ -284,7 +284,7 @@ def test_no_fetch_flag_skips_origin_refresh(monkeypatch, capsys):
 
     class _R:
         returncode = 0
-        stdout = "/repo/.git/worktrees/detached-sig\n"
+        stdout = ""
         stderr = ""
 
     def fake_git(args, cwd=None):
@@ -404,7 +404,7 @@ def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
 
     class _R:
         returncode = 0
-        stdout = "/repo/.git/worktrees/detached-sig\n"
+        stdout = ""
         stderr = ""
 
     def fake_git(args: list[str], cwd: Path) -> _R:

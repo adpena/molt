@@ -337,6 +337,9 @@ def retire_landed_branches(
     kept: list[str] = []
     held = _checked_out_branches(git)
     main = _driver()._main_worktree(git)
+    # Ref edits run from the surviving main checkout: the source's own
+    # worktree may be the one this step removes.
+    ref_git = git if main is None else _driver().Git(main)
     if source and not source.startswith("lane/"):
         ref = f"refs/heads/{source}"
         found = git._run(["rev-parse", "--verify", "--quiet", ref], check=False)
@@ -358,13 +361,13 @@ def retire_landed_branches(
             if ref in held:
                 kept.append(f"{source}: checked out in {held[ref]}")
             else:
-                git._run(["update-ref", "-d", ref, tip])
-                _ok(f"deleted landed branch {source} ({git.short(tip)})")
+                ref_git._run(["update-ref", "-d", ref, tip])
+                _ok(f"deleted landed branch {source} ({ref_git.short(tip)})")
     for reason in kept:
         _warn(f"kept after landing: {reason}")
     if not sweep:
         return kept
-    merged = git._run(
+    merged = ref_git._run(
         [
             "for-each-ref",
             f"--merged={upstream_ref}",
@@ -381,7 +384,7 @@ def retire_landed_branches(
         if ref in held:
             _warn(f"kept {name}: on {upstream_ref} but checked out in {held[ref]}")
             continue
-        git._run(["update-ref", "-d", ref, tip])
+        ref_git._run(["update-ref", "-d", ref, tip])
         deleted += 1
     if deleted:
         _ok(f"deleted {deleted} local branch(es) already on {upstream_ref}")

@@ -2900,7 +2900,12 @@ _OWNED_REF_PREFIXES = (
 def custody_counts(repo: Path) -> dict[str, object]:
     """Branches, worktrees and unowned refs: one ref read, one worktree read."""
     git = _driver().Git(repo)
-    refs = git._run(["for-each-ref", "--format=%(refname)"]).stdout.split()
+    listed = git._run(["for-each-ref", "--format=%(refname)"], check=False)
+    if listed.returncode != 0:
+        return {
+            "unavailable": (listed.stderr.strip().splitlines() or ["git failed"])[0]
+        }
+    refs = listed.stdout.split()
     unowned: dict[str, int] = {}
     for ref in refs:
         if not ref.startswith(_OWNED_REF_PREFIXES):

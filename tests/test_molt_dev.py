@@ -15092,6 +15092,9 @@ try:
 finally:
     os.close(temporary_fd)
 temporary_bytes = (selected_temp / "selected-child").read_bytes()
+# Cleanup refuses an untracked file it would destroy; the probe's own
+# temporary output goes before the retirement it exercises.
+(selected_temp / "selected-child").unlink()
 # Check repository association only after the original environment context is
 # restored; this is the same existing identity owner used by command dispatch.
 common = actual._git_common_directory(repo)
