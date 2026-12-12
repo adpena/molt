@@ -244,7 +244,8 @@ decides independently of the untrusted finder.
 
 ## Dispatched work
 
-Only integrators dispatch. Workers never delegate or open a second lane. Keep an owner
+Only integrators dispatch. Workers never delegate. A worker holds at most two open or enrolled
+Changes; branch kinds, names and the cap are owned by `docs/design/landing_queue.md` §4a. Keep an owner
 on the highest-impact compiler path. Delegate independent work or review when it shortens
 that path after startup, build-slot and memory costs. Batch reads and proofs, avoid tiny
 assignments, duplicate proofs and overlapping writers and respect concurrency limits.
