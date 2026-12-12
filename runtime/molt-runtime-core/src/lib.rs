@@ -3,6 +3,8 @@
 //! Extracted crates (molt-runtime-crypto, molt-runtime-http, etc.)
 //! depend on this crate instead of the full molt-runtime.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_RUNTIME_CORE");
+
 // Re-export the object model.
 pub use molt_codegen_abi::attached_symbol;
 pub use molt_codegen_abi::{RuntimeCallable, RuntimeCallableRef};

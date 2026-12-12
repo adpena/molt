@@ -1,5 +1,5 @@
-use molt_backend::tir::types::TirType;
 use molt_ir::repr::Repr;
+use molt_tir::tir::types::TirType;
 
 /// Report spelling of a carrier. `dynbox` is the name call_fact_coverage.py
 /// treats as untyped.

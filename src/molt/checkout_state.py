@@ -1140,6 +1140,7 @@ def checkout_state_roots(
     environment: Mapping[str, str],
     *,
     selected_target: Path | None = None,
+    artifact: Path | None = None,
 ) -> tuple[CheckoutStateRoot, ...]:
     """The existing state roots of ``source_root`` under its shared artifact root.
 
@@ -1152,7 +1153,10 @@ def checkout_state_roots(
     from .dx import artifact_root, checkout_cargo_target_roots, session_targets_dir
 
     source = source_root.expanduser().resolve()
-    artifact = artifact_root(source, environment)
+    # Cleanup has already admitted its root. Re-entering BUILD placement
+    # here would require a surviving checkout and build headroom to reclaim.
+    if artifact is None:
+        artifact = artifact_root(source, environment)
     if artifact == source or source in artifact.parents:
         return ()
     roots: list[CheckoutStateRoot] = []

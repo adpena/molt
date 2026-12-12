@@ -4,6 +4,8 @@ import ast
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from molt.frontend.class_model import MemberKind
 from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthority
 from molt.frontend import ClassId, SimpleTIRGenerator
@@ -25,6 +27,7 @@ def _compile(source, target=(3, 12)):
 @pytest.mark.parametrize(
     "kind", ["method", "generator", "async", "async_generator", "lambda", "genexpr"]
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_owned_cell_reaches_every_function_like_region(target, kind):
     bodies = {
         "method": "if flag:\n    def method(self): return __class__",
@@ -45,6 +48,7 @@ def test_class_owned_cell_reaches_every_function_like_region(target, kind):
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_repeated_method_definitions_create_distinct_functions_in_source_order():
     generator, ir = _compile(
         "class Owner:\n"
@@ -61,6 +65,7 @@ def test_repeated_method_definitions_create_distinct_functions_in_source_order()
     assert member.symbol.endswith(methods[-1]["name"])
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_method_decorator_expression_precedes_default_evaluation():
     _generator, ir = _compile(
         "def mark(label): return lambda value: value\n"
@@ -74,6 +79,7 @@ def test_method_decorator_expression_precedes_default_evaluation():
 
 
 @pytest.mark.parametrize("mutation", ["method = 7", "del method"])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_method_rebinding_retires_compiler_method_identity(mutation):
     generator, _ir = _compile(
         "class Owner:\n    def method(self): return 1\n    " + mutation + "\n"
@@ -126,6 +132,7 @@ def test_class_cell_requirement_is_a_lexical_authority_fact(source, required):
         ("return [(__class__ := item) for item in ()]", False),
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_cell_rebinding_reaches_methods_before_the_declaration(
     declaration: str, rebound: bool
 ) -> None:
@@ -143,6 +150,7 @@ def test_class_cell_rebinding_reaches_methods_before_the_declaration(
     assert ClassId("__main__", "Sibling") in generator.class_cell_rebound
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_nested_class_separates_default_outer_cell_from_method_inner_cell():
     _compile(
         "class Outer:\n"
@@ -199,6 +207,7 @@ def test_comprehension_cells_exclude_nested_eager_reads_and_shadowed_captures(
 
 @pytest.mark.parametrize("region", ["direct", "if", "for", "try"])
 @pytest.mark.parametrize("transform", ["plain", "decorated", "dataclass"])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_nested_class_publishes_once_through_its_namespace(region, transform):
     decorators = {
         "plain": "",
@@ -242,6 +251,7 @@ def test_nested_class_publishes_once_through_its_namespace(region, transform):
         assert definitions[stores[0]["args"][2]]["kind"] == "call_bind"
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_decorator_result_is_the_only_module_publication():
     _generator, ir = _compile("@decorate\nclass Subject: pass\n")
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")

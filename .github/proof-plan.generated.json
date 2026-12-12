@@ -9857,6 +9857,8 @@
       "local.repair.1": "none",
       "local.repair.2": "none",
       "local.repository-scan-records.pytest": "none",
+      "local.representation-report.0": "shared",
+      "local.representation-report.pytest": "shared",
       "local.runtime-cargo-input-custody.pytest-select-0": "shared",
       "local.runtime-cargo-input-custody.pytest-select-1": "shared",
       "local.runtime-lib.0": "shared",
@@ -9884,6 +9886,7 @@
       "local.stdlib-intrinsic-contracts.0": "none",
       "local.stringprep-leaf.0": "shared",
       "local.structural-baseline-validation.0": "none",
+      "local.structural-ir-verifier.pytest": "shared",
       "local.structural-ratchet-changed.0": "none",
       "local.suite-honesty.0": "none",
       "local.suite-honesty.1": "none",
@@ -10024,6 +10027,8 @@
       "local.repair.1": "python -m ruff format .",
       "local.repair.2": "python tools/check_rustfmt.py --changed --base {integration_upstream_commit} --write",
       "local.repository-scan-records.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_encoding_gate.py tests/tools/test_signed_ratio.py tests/tools/test_subprocess_guard_coverage.py tests/tools/test_check_environment_registry.py tests/tools/test_gen_cpython_coverage.py tests/tools/test_structural_audit_records.py tests/test_structural_audit.py tests/test_generator_manifest.py tests/test_gen_stringprep_tables.py",
+      "local.representation-report.0": "cargo test --locked --profile release-fast -p molt-tir --features native-backend --bin typed_repr_report",
+      "local.representation-report.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_representation_report.py",
       "local.runtime-cargo-input-custody.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 -m 'not slow' tests/cli/test_cargo_build_reads.py tests/cli/test_cargo_environment_inputs.py tests/cli/test_cargo_search_path.py tests/cli/test_product_store.py tests/cli/test_runtime_source_identity.py tests/cli/test_runtime_c_resource_custody.py tests/cli/test_runtime_build_identity.py tests/cli/test_runtime_native_generation.py tests/cli/test_runtime_wasm_single_compile.py tests/test_wasm_link_runtime_generation.py tests/cli/test_compiler_identity.py tests/cli/test_wasm_facts_tool.py tests/cli/test_runtime_family_authority.py tests/cli/test_cargo_execution_failure_authority.py tests/test_toolchain_identity.py tests/test_runtime_build_python.py tests/test_toolchain_facts.py tests/tools/test_tool_identity_reuse.py",
       "local.runtime-cargo-input-custody.pytest-select-1": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 -k 'rustup or clippy or toolchain_fact or darwin or formatter or documenter or rust_proxy' tests/tools/test_toolchain_capture.py tests/tools/test_cargo_bindgen_toolchain.py tests/tools/test_proof_queue_execution_custody_p0.py tests/test_platform_toolchain.py",
       "local.runtime-lib.0": "python tools/run_runtime_test_gate.py --profile dev-fast --build-timeout-seconds 6300 --child-timeout-seconds 120",
@@ -10051,6 +10056,7 @@
       "local.stdlib-intrinsic-contracts.0": "python tools/check_stdlib_intrinsics.py --critical-allowlist",
       "local.stringprep-leaf.0": "cargo check --locked --manifest-path Cargo.toml -p molt-runtime-stringprep --lib",
       "local.structural-baseline-validation.0": "python tools/structural_audit.py --check",
+      "local.structural-ir-verifier.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_check_ir_structure.py",
       "local.structural-ratchet-changed.0": "python tools/structural_audit.py --check --base {integration_upstream_commit}",
       "local.suite-honesty.0": "python tools/check_differential_suite_layout.py",
       "local.suite-honesty.1": "python tools/check_suite_honesty.py",
@@ -12771,6 +12777,54 @@
       },
       {
         "command_ids": [
+          "local.representation-report.0",
+          "local.representation-report.pytest"
+        ],
+        "description": "Verify native TIR representation accounting and its ordered report driver.",
+        "gates": [
+          "cargo test --locked --profile release-fast -p molt-tir --features native-backend --bin typed_repr_report"
+        ],
+        "globs": [
+          "runtime/molt-tir/src/bin/typed_repr_report/*.rs",
+          "runtime/molt-tir/Cargo.toml",
+          "tools/representation_report.py"
+        ],
+        "name": "representation-report",
+        "pytest": [
+          "tests/tools/test_representation_report.py"
+        ],
+        "toolchains": [
+          "python",
+          "rustc",
+          "cargo"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.structural-ir-verifier.pytest"
+        ],
+        "description": "Exercise the standalone Rust verifier, its typed replies and process custody.",
+        "gates": [],
+        "globs": [
+          "runtime/molt-ir-verify/**/*.rs",
+          "runtime/molt-ir-verify/Cargo.toml",
+          "runtime/molt-ir/src/simple_verify.rs",
+          "tools/rust_ir_verifier.py",
+          "src/molt/ir_verification.py",
+          "tests/host_tool_fixtures.py"
+        ],
+        "name": "structural-ir-verifier",
+        "pytest": [
+          "tests/tools/test_check_ir_structure.py"
+        ],
+        "toolchains": [
+          "python",
+          "rustc",
+          "cargo"
+        ]
+      },
+      {
+        "command_ids": [
           "local.wasm-facts-host-tool.0",
           "local.wasm-facts-host-tool.1"
         ],
@@ -14147,6 +14201,20 @@
       "local.repository-scan-records.pytest": [
         "python"
       ],
+      "local.representation-report.0": [
+        "python",
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
+      ],
+      "local.representation-report.pytest": [
+        "python",
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
+      ],
       "local.runtime-cargo-input-custody.pytest-select-0": [
         "python",
         "cargo",
@@ -14319,6 +14387,13 @@
       "local.structural-baseline-validation.0": [
         "python",
         "git"
+      ],
+      "local.structural-ir-verifier.pytest": [
+        "python",
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
       ],
       "local.structural-ratchet-changed.0": [
         "python",

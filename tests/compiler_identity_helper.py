@@ -4,9 +4,12 @@ from pathlib import Path
 import json
 import os
 import shutil
+from copy import copy
 from types import SimpleNamespace
+from typing import Self
 
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
+from molt.cli.compiler_identity import HostToolCargoInputs
 from molt.cli.rust_cpu_policy import RustCpuPolicy
 from molt.process_environment import ProcessEnvironment
 from molt.exact_json import canonical_json_sha256
@@ -53,6 +56,11 @@ def compiler_build_admission(
 
         def verify(self):
             pass
+
+        def with_compiler_inputs(self, inputs: HostToolCargoInputs) -> Self:
+            result = copy(self)
+            result.environment = self.environment.updated(inputs.variables)
+            return result
 
     plan = Plan(command)
     plan.environment = ProcessEnvironment(environment or {})
@@ -105,7 +113,7 @@ _BACKEND_FIXTURE_BUILD_INPUTS = {
 
 def write_compiler_lock(root, *, product=HostToolProduct.BACKEND):
     manifest = root / "runtime" / product.value / "Cargo.toml"
-    if not manifest.exists():
+    if not manifest.exists() or not manifest.stat().st_size:
         manifest.parent.mkdir(parents=True, exist_ok=True)
         build_inputs = (
             _BACKEND_FIXTURE_BUILD_INPUTS if product is HostToolProduct.BACKEND else {}
@@ -197,14 +205,9 @@ def compiler_cargo_stdout(
     )
     shutil.copyfile(output, unit)
 
-    def escape(value):
-        return (
-            str(value)
-            .replace("\\", "\\\\")
-            .replace(" ", "\\ ")
-            .replace("#", "\\#")
-            .replace(":", "\\:")
-        )
+    def escape(value: Path) -> str:
+        # rustc escapes only spaces, including in Windows drive paths.
+        return str(value).replace(" ", "\\ ")
 
     value = environment.get(BACKEND_FIXTURE_INPUT)
     env_line = "# env-dep:" + BACKEND_FIXTURE_INPUT
@@ -213,10 +216,11 @@ def compiler_cargo_stdout(
             "\r", "\\r"
         )
     reads = (source, *(path.resolve() for path in extra_reads))
+    key = "MOLT_CARGO_INPUT_" + product.value.upper().replace("-", "_")
     unit.with_suffix(".d").write_text(
         f"{escape(unit)}: {' '.join(escape(read) for read in reads)}\n\n"
         + "".join(f"{escape(read)}:\n" for read in reads)
-        + f"\n{env_line}\n",
+        + f"\n{env_line}\n# env-dep:{key}={environment[key]}\n",
         encoding="utf-8",
     )
     return (

@@ -522,9 +522,6 @@ def test_compiler_fingerprints_track_the_build_inputs_their_crates_declare(
     root = tmp_path / "repo"
     sources = _write_backend_identity_fixture(root)
     _write_runner_crate(root)
-    monkeypatch.setattr(
-        backend_binary, "_compiler_clean_source_state", lambda *args: None
-    )
 
     def binary_fingerprint(stored=None):
         return backend_binary._backend_fingerprint(
@@ -1289,7 +1286,6 @@ def test_backend_lock_identity_tracks_only_reachable_dependency_content(
     _write_backend_identity_fixture(root)
     _write_compiler_lock_fixture(root)
     monkeypatch.setattr(CACHE_FINGERPRINTS, "_compiler_root", lambda: root)
-    monkeypatch.setattr(backend_binary, "_compiler_clean_source_state", lambda *_: None)
 
     def receipt(stored=None):
         return backend_binary._backend_fingerprint(

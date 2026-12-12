@@ -3,6 +3,8 @@
 //! Adjacent surrogate code points remain distinct. This is broader than
 //! well-formed WTF-8 and cannot borrow the external `wtf8::Wtf8` type.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_TEXT_STORAGE");
+
 /// Iterate storage already admitted by a string producer, without allocating
 /// or validating it a second time. Arbitrary external bytes belong to the
 /// encoding-specific decoder before entering string storage.

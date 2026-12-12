@@ -5,10 +5,14 @@ from molt.typed_cache import typed_cache
 import hashlib
 import os
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator
 
 
-from molt.source_admission import admitted_source_files, source_directories
+from molt.source_admission import (
+    AdmittedSourceFiles,
+    admitted_source_files,
+    source_directories,
+)
 
 # A timestamp near a tick can miss another same-tick write (the racy-git rule).
 DIGEST_RACY_WINDOW_NS = 2_000_000_000
@@ -225,26 +229,22 @@ def _source_fingerprint_label(path: Path, root: Path) -> str:
 
 
 def _hash_source_tree_paths(
-    paths: Sequence[Path],
+    files: AdmittedSourceFiles,
     root: Path,
     hasher: Any,
 ) -> None:
-    for item in admitted_source_files(paths):
+    for item in files:
         _hash_source_tree_file(item, root, hasher)
 
 
 def _hash_source_tree_metadata(
-    paths: Sequence[Path],
+    files: AdmittedSourceFiles,
     root: Path,
 ) -> tuple[str, int] | None:
     hasher = hashlib.sha256()
-    file_count = 0
     try:
-        for item in admitted_source_files(paths):
-            try:
-                stat = item.stat()
-            except OSError:
-                return None
+        for item in files:
+            stat = item.stat()
             change_time_ns = content_change_time_ns(item, stat)
             if change_time_ns is None:
                 return None
@@ -257,10 +257,9 @@ def _hash_source_tree_metadata(
             hasher.update(b"\0")
             hasher.update(str(change_time_ns).encode("utf-8"))
             hasher.update(b"\0")
-            file_count += 1
     except OSError:
         return None
-    return hasher.hexdigest(), file_count
+    return hasher.hexdigest(), len(files)
 
 
 def _normalize_sha256(value: str | None) -> str | None:

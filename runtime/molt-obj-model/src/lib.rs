@@ -1,6 +1,8 @@
 //! Core object representation for Molt.
 //! Uses NaN-boxing to represent primitives and heap pointers in 64 bits.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_LANG_OBJ_MODEL");
+
 pub mod address_hash;
 mod attribute_lookup;
 pub use attribute_lookup::AttributeLookup;
