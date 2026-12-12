@@ -17,7 +17,7 @@ from __future__ import annotations
 import shlex
 import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -28,6 +28,7 @@ from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 from molt.process_environment import ProcessEnvironment
 from tools.dirty_tree_policy import is_ignored as _is_ignored
 from tools.git_identity import changed_paths
+from tools.landing_receipt import LandingBackendCargoProfile
 from tools.proof_plan import CargoTargetAccess, local_rule_paths_from
 from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noqa: E402
 
@@ -49,11 +50,6 @@ if TYPE_CHECKING:
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 GATES_CONFIG_NAME = "proof_plan.toml"
-
-
-class LandingBackendCargoProfile(StrEnum):
-    RELEASE_FAST = "release-fast"
-    RELEASE = "release"
 
 
 class LandingMode(StrEnum):
@@ -201,6 +197,7 @@ class SelectedGate:
     commit: bool = False
     # A `backend = true` rule declares it: it runs after the backend prebuild.
     backend: bool = False
+    backend_profile: LandingBackendCargoProfile | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -208,6 +205,63 @@ class SelectedGate:
             "cargo_target_access",
             CargoTargetAccess.resolve(self.toolchains, self.cargo_target_access),
         )
+
+    def record(self) -> dict[str, object]:
+        return asdict(self)
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, object]) -> SelectedGate:
+        if record.keys() != {item.name for item in fields(cls)}:
+            raise ValueError("incomplete or unknown gate execution fields")
+
+        def arguments(key: str) -> tuple[str, ...]:
+            value = record[key]
+            if not isinstance(value, (list, tuple)) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise ValueError(f"invalid gate arguments for {key}")
+            return tuple(value)
+
+        def flag(key: str) -> bool:
+            value = record[key]
+            if not isinstance(value, bool):
+                raise ValueError(f"invalid gate flag {key}")
+            return value
+
+        command = record["command"]
+        profile = record["backend_profile"]
+        return cls(
+            command=command if isinstance(command, str) else arguments("command"),
+            toolchains=arguments("toolchains"),
+            concurrent=flag("concurrent"),
+            pytest=flag("pytest"),
+            collection_command=(
+                None
+                if record["collection_command"] is None
+                else arguments("collection_command")
+            ),
+            cargo_target_access=CargoTargetAccess(record["cargo_target_access"]),
+            pinned_assets=arguments("pinned_assets"),
+            cells=arguments("cells"),
+            try_run=flag("try_run"),
+            rules=arguments("rules"),
+            commit=flag("commit"),
+            backend=flag("backend"),
+            backend_profile=LandingBackendCargoProfile(profile)
+            if profile is not None
+            else None,
+        )
+
+    def bind_backend_profile(self, profile: LandingBackendCargoProfile) -> SelectedGate:
+        if self.backend_profile is None and (
+            self.requires_backend or self.command == backend_prebuild_command()
+        ):
+            return replace(self, backend_profile=profile)
+        return self
+
+    @property
+    def requires_backend(self) -> bool:
+        return self.pytest or self.backend
 
     @property
     def argv(self) -> tuple[str, ...]:
@@ -247,8 +301,7 @@ class SelectedGate:
     def static(self) -> bool:
         """A gate that only reads the candidate's files."""
         return (
-            not self.pytest
-            and not self.backend
+            not self.requires_backend
             and frozenset(self.toolchains) <= PRECHECK_TOOLCHAINS
         )
 
@@ -280,7 +333,10 @@ def pytest_needs_backend(graph: DependencyGraph, targets: Sequence[str]) -> bool
 
 
 def with_backend_prebuild(
-    gates: Sequence[SelectedGate], *, config: GateConfig | None = None
+    gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig | None = None,
+    profile: LandingBackendCargoProfile | None = None,
 ) -> list[SelectedGate]:
     """Keep the cold producer outside its consumers' test timeouts."""
     command = backend_prebuild_command()
@@ -302,6 +358,7 @@ def with_backend_prebuild(
         ("python", "rustc", "cargo"),
         cargo_target_access=CargoTargetAccess.SHARED,
         try_run=any(gate.try_run for gate in readers),
+        backend_profile=profile,
     )
     return [prebuild, *gates]
 
@@ -350,7 +407,7 @@ class Runnable:
 class Deferred:
     command: SelectedGate
     missing: tuple[Prerequisite, ...]
-    owner: CellId
+    owner: CellId | None
 
     def record(self) -> dict:
         return {
@@ -1544,14 +1601,16 @@ DIFFERENTIAL_TARGETS: Final[Mapping[LandingMode, str]] = MappingProxyType(
 )
 
 
+DIFFERENTIAL_COMMAND = ("python", "tests/molt_diff.py")
+
+
 def changed_differential_gate(
     programs: Sequence[str], mode: LandingMode
 ) -> SelectedGate:
     """One gate that compares ``programs`` with CPython on ``mode``'s target."""
     return SelectedGate(
         command=(
-            "python",
-            "tests/molt_diff.py",
+            *DIFFERENTIAL_COMMAND,
             "--target",
             DIFFERENTIAL_TARGETS[mode],
             "--jobs",
@@ -1609,12 +1668,10 @@ class MainFailure:
     def record(self) -> dict[str, object]:
         if self.gate is None:
             return {"kind": self.kind.value, "name": self.name}
-        command = self.gate.command
         return {
             "kind": self.kind.value,
             "name": self.name,
-            "command": command if isinstance(command, str) else list(command),
-            "toolchains": list(self.gate.toolchains),
+            **self.gate.record(),
         }
 
     @classmethod
@@ -1622,6 +1679,18 @@ class MainFailure:
         kind = FailureKind(record["kind"])
         if kind is FailureKind.TEST:
             return cls(kind, str(record["name"]))
+        if "cargo_target_access" in record:
+            gate = SelectedGate.from_record(
+                {
+                    key: value
+                    for key, value in record.items()
+                    if key not in ("kind", "name")
+                }
+            )
+            return failed_gate(
+                gate.bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+            )
+        # Durable verdicts published before gate metadata was retained.
         command = record["command"]
         toolchains = record["toolchains"]
         if not isinstance(command, (str, list)) or not isinstance(toolchains, list):
@@ -1630,7 +1699,7 @@ class MainFailure:
             SelectedGate(
                 command if isinstance(command, str) else tuple(map(str, command)),
                 tuple(map(str, toolchains)),
-            )
+            ).bind_backend_profile(LandingBackendCargoProfile.RELEASE)
         )
 
 
@@ -1642,7 +1711,7 @@ def failed_gate(gate: SelectedGate) -> MainFailure:
     return MainFailure(
         FailureKind.GATE,
         name,
-        SelectedGate(command, gate.toolchains, try_run=True),
+        replace(gate, try_run=True),
     )
 
 
@@ -1662,6 +1731,26 @@ def main_failures(
     )
 
 
+def _red_gate_execution(gate: SelectedGate) -> SelectedGate:
+    """Compare the work covered by a passed gate with the recorded obligation."""
+    command = gate.command
+    # The generated differential command has an explicit target and case list.
+    # Its worker count changes scheduling only. Keep the whole recorded cohort
+    # owed until it can publish a per-case failure.
+    if (
+        isinstance(command, tuple)
+        and len(command) > 6
+        and command[:2] == DIFFERENTIAL_COMMAND
+        and command[2] == "--target"
+        and command[4] == "--jobs"
+        and command[5].isascii()
+        and command[5].isdecimal()
+        and command[5].lstrip("0")
+    ):
+        command = (*command[:4], *command[6:])
+    return replace(gate, command=command, concurrent=False, commit=False, try_run=True)
+
+
 def uncovered_red_failures(
     red: Sequence[MainFailure], gates: Sequence[SelectedGate]
 ) -> tuple[MainFailure, ...]:
@@ -1679,14 +1768,14 @@ def uncovered_red_failures(
         for argument in gate.command
         if isinstance(argument, str) and argument.startswith("tests/")
     }
-    commands = {gate.command for gate in precheck}
+    executions = {_red_gate_execution(gate) for gate in precheck}
     return tuple(
         failure
         for failure in red
         if (
             failure.name not in ran and failure.name.partition("::")[0] not in ran
             if failure.gate is None
-            else failure.gate.command not in commands
+            else _red_gate_execution(failure.gate) not in executions
         )
     )
 
@@ -1832,6 +1921,20 @@ def select_landing_gates(
     from tools.proof_plan import PLAN_PATH, bind_local_gate_command
     from tools.test_dependency_graph import cached_graph
 
+    profile = mode.backend_cargo_profile
+    red: tuple[MainFailure, ...] = ()
+    if mode is LandingMode.PRESUBMIT and upstream is not None:
+        from tools.molt_dev_queue import main_red_failures, queue_paths
+
+        red = main_red_failures(queue_paths(repo))
+        if any(
+            failure.gate is not None
+            and failure.gate.backend_profile is LandingBackendCargoProfile.RELEASE
+            for failure in red
+        ):
+            # The prebuild and its readers share one backend product.
+            profile = LandingBackendCargoProfile.RELEASE
+
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
     config.fail_fast = fail_fast
@@ -1898,26 +2001,20 @@ def select_landing_gates(
         raise CandidateFailure(
             f"invalid local gate binding; executed=0: {exc}"
         ) from exc
-    if mode is LandingMode.PRESUBMIT and upstream is not None:
+    if red:
         # A red main's failures that the precheck misses run here: its
         # failing tests as one pytest gate, each failed gate as itself. A test
         # whose file this landing deletes is fixed by the deletion. They join
         # after binding: a recorded gate already carries the base it failed
         # on, and it reruns on that base.
-        from tools.molt_dev_queue import main_red_failures, queue_paths
-
-        gates.extend(
-            red_failure_gates(
-                red_failures_left(
-                    git, commit, main_red_failures(queue_paths(repo)), gates
-                )
-            )
-        )
+        gates = [gate.bind_backend_profile(profile) for gate in gates]
+        gates.extend(red_failure_gates(red_failures_left(git, commit, red, gates)))
+    bound = [gate.bind_backend_profile(profile) for gate in gates]
     return (
         policy,
         config,
         touched,
-        with_backend_prebuild(gates, config=config),
+        with_backend_prebuild(bound, config=config, profile=profile),
         matched_rules,
     )
 

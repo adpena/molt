@@ -691,16 +691,22 @@ class Demand:
     cpus: int
     bytes_per_cpu: int
     minimum_cpus: int | None = None
+    memory_floor_bytes: int = 0
 
     def __post_init__(self) -> None:
         if self.cpus < 1 or self.bytes_per_cpu < 1:
             raise ValueError("a host demand needs a CPU and a byte")
+        if self.memory_floor_bytes < 0:
+            raise ValueError("a host demand needs a nonnegative memory floor")
         if self.minimum_cpus is not None and not 1 <= self.minimum_cpus <= self.cpus:
             raise ValueError("a host demand's minimum must fit its CPUs")
 
     @property
     def memory_bytes(self) -> int:
-        return self.cpus * self.bytes_per_cpu
+        return self.memory_for(self.cpus)
+
+    def memory_for(self, cpus: int) -> int:
+        return max(cpus * self.bytes_per_cpu, self.memory_floor_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -779,7 +785,8 @@ def admit(
         top = max(1, min(top, budget.memory_bytes // unit))
     floor = top if demand.minimum_cpus is None else demand.minimum_cpus
     if floor > top or (
-        budget.memory_bytes is not None and floor * unit > budget.memory_bytes
+        budget.memory_bytes is not None
+        and demand.memory_for(floor) > budget.memory_bytes
     ):
         raise ValueError(
             f"the host cannot ever admit {floor} CPUs of {unit} bytes: "
@@ -798,9 +805,11 @@ def admit(
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
-    if cpus < floor:
+    if cpus < floor or (
+        free_memory is not None and free_memory < demand.memory_floor_bytes
+    ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
-    return Lease(cpus, cpus * unit, free_memory, holder)
+    return Lease(cpus, demand.memory_for(cpus), free_memory, holder)
 
 
 def _try_exclusive(handle: BinaryIO) -> bool:
@@ -1005,10 +1014,11 @@ def _acquire_share(
     lock: Path,
     label: str,
     demand: Demand,
-    budget: HostBudget | None,
+    observe_budget: Callable[[], HostBudget],
     say: Callable[[str], None],
     clock: Callable[[], float],
     rank: int,
+    check_wait: Callable[[], None] | None,
 ) -> tuple[Lease, tuple[Path, BinaryIO]]:
     """Acquire a fitting lease under the development-class lock.
 
@@ -1026,10 +1036,12 @@ def _acquire_share(
         first = True
         refusal: Refusal | None = None
         while True:
+            if check_wait is not None:
+                check_wait()
             if _first_in_line(queue, ticket):
                 # The queue head owns this attempt. Keep the host probe outside
                 # the lock that serializes the lease ledger and publication.
-                observed = budget or HostBudget.observe()
+                observed = observe_budget()
                 handle = open(lock, "a+b")  # noqa: SIM115 - closed below
                 try:
                     if _try_exclusive(handle):
@@ -1069,6 +1081,7 @@ def _acquire(
     say: Callable[[str], None],
     clock: Callable[[], float],
     rank: int,
+    check_wait: Callable[[], None] | None = None,
 ) -> BinaryIO:
     """Block until this process holds ``lock``; report the holder while waiting.
 
@@ -1084,6 +1097,8 @@ def _acquire(
         started = reported = clock()
         first = True
         while not (_first_in_line(queue, ticket) and _try_exclusive(handle)):
+            if check_wait is not None:
+                check_wait()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
                 say(
@@ -1121,7 +1136,8 @@ def host_work_slot(
     say: Callable[[str], None],
     clock: Callable[[], float] = time.monotonic,
     demand: Demand | None = None,
-    budget: HostBudget | None = None,
+    observe_budget: Callable[[], HostBudget] | None = None,
+    check_wait: Callable[[], None] | None = None,
 ) -> Generator[HostWorkAdmission]:
     """Hold this host's heavy-work slot of the job's class for the body.
 
@@ -1139,8 +1155,9 @@ def host_work_slot(
 
     Development work with a ``demand`` holds a share instead of the whole
     slot (``admit``); the admission names the lease, and the job sizes
-    its workers to it and takes its kill limit from it. ``budget`` defaults to this host's. Work
+    its workers to it and takes its kill limit from it. The head samples ``observe_budget`` on each attempt. Work
     without one waits until no share is live and holds the class alone.
+    A caller with a deadline may raise from ``check_wait`` to leave the queue.
     """
     state_dir.mkdir(parents=True, exist_ok=True)
     slot = str(state_dir.resolve())
@@ -1157,15 +1174,29 @@ def host_work_slot(
     try:
         rank = work.queue_rank
         if integration:
-            held.append((landing_lock, _acquire(landing_lock, label, say, clock, rank)))
+            held.append(
+                (
+                    landing_lock,
+                    _acquire(landing_lock, label, say, clock, rank, check_wait),
+                )
+            )
         if integration or demand is None:
-            held.append((heavy, _acquire(heavy, label, say, clock, rank)))
+            held.append((heavy, _acquire(heavy, label, say, clock, rank, check_wait)))
             # The whole class: no share may stay live beside it.
             while not integration and _live_grants(heavy):
+                if check_wait is not None:
+                    check_wait()
                 time.sleep(_POLL_SECONDS)
         else:
             lease, share = _acquire_share(
-                heavy, label, demand, budget, say, clock, rank
+                heavy,
+                label,
+                demand,
+                observe_budget or HostBudget.observe,
+                say,
+                clock,
+                rank,
+                check_wait,
             )
         _HELD_SLOTS.add(slot)
         yield HostWorkAdmission(clock() - started, lease)

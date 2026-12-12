@@ -359,6 +359,10 @@ def test_trunk_collect_recovers_interrupted_transfer_and_preserves_evidence(
         def remote_path(self, name):
             return "/owned/" + name
 
+        def stage_file_size(self, name: str) -> int:
+            assert name == "results.zip"
+            return len(payload)
+
         def shell_command(self, _script: str, *, timeout: int = 60) -> str:
             # The worker published its receipt and exited: the receipt wins.
             gone = {**worker, "state": "", "started": ""}

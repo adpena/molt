@@ -278,6 +278,14 @@ remove this loop.
 
 ### 1. A pinned controller
 
+The publishing controller writes the landing request. The candidate decodes
+it on the farm. The optional backend profile overrides the run mode. An
+absent override uses that mode, including when trunk predates the override.
+All other gate fields remain required. Admission hashes the exact request.
+A rejected gate record produces an infrastructure receipt with no passes.
+If the executor exits before publishing, the worker preserves the child
+log and reports infrastructure failure without asserting cell completion.
+
 The code that decides whether a change lands is never the change.
 
 - **Prior art.** rustc builds stage 1 with the compiler that `src/stage0`
@@ -1067,10 +1075,12 @@ the push check.
   the `land --fast` command, which re-tests.
 - **Schema** `molt.landing-receipt.v1`: `{schema, status: "passed", mode:
   "fast"|"queue", base, tree, tested_commit, commits, controller,
-  started_at, finished_at, selection_sha256, gates: [{phase, command, seconds,
+  started_at, finished_at, selection_sha256, gates: [{phase, command, backend_profile?, seconds,
   counts, log}], waived: [command], unverified: [text], narrowed: [text]}`.
-  `selection_sha256` hashes the selected gate commands, so a hand-written
-  receipt that matches no selection is detectable. `counts` is `{passed, failed,
+  The pinned trunk writer and candidate hook share the push envelope. The hook
+  requires a passed receipt naming the exact tree, base and commit. Reuse also
+  requires a matching `selection_sha256` over command and backend Cargo profile
+  pairs, waivers and postsubmit files. A command-only digest cannot carry gates. `counts` is `{passed, failed,
   ignored}` or null.
 - **Counts** come from each gate's `gate-NNN.stdout.log`: libtest `test
   result:` lines summed, or the pytest terminal summary (`N passed, M skipped

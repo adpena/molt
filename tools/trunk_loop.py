@@ -20,15 +20,17 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
+import shutil
+from shutil import disk_usage
 import stat
 import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from enum import StrEnum
 from types import FrameType, MappingProxyType
-from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, NoReturn
 import zipfile
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +44,7 @@ bind_repository_imports(__file__)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
+    from molt.disk_capacity import BuildVolume
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
 
@@ -67,7 +70,12 @@ class RunState(StrEnum):
 RUN_TRANSITIONS: Final[Mapping[RunState, frozenset[RunState]]] = MappingProxyType(
     {
         RunState.PREPARING: frozenset(
-            {RunState.LAUNCHED, RunState.ABANDONED, RunState.COLLECTED}
+            {
+                RunState.LAUNCHED,
+                RunState.ABANDONED,
+                RunState.COLLECTED,
+                RunState.VANISHED,
+            }
         ),
         RunState.LAUNCHED: frozenset(
             {RunState.COLLECTED, RunState.VANISHED, RunState.CANCELLED}
@@ -117,6 +125,51 @@ def write_json(path: Path, payload: object) -> None:
     from molt.exact_json import write_exact
 
     write_exact(path, payload)
+
+
+def _release_lima_reservation(path: Path, record: Mapping[str, object]) -> None:
+    if (device := record.get("lima_backing_device")) is not None:
+        from molt.disk_capacity import BuildVolume
+
+        if not isinstance(device, int) or isinstance(device, bool):
+            raise ValueError("Lima backing device must be the reserved device number")
+        commit = record["commit"]
+        if not isinstance(commit, str):
+            raise ValueError("Lima backing reservation requires a commit")
+        BuildVolume(device).release_lima(commit, path.parent.name)
+
+
+def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None:
+    """Recover an interrupted release without sweeping historical runs.
+
+    Run states have no exits from closure. The same durable publication that
+    permits normal release is enough even if a later retirement is pending.
+    """
+    for commit, owner in backing.lima_runs():
+        path = runs / commit / host / "runs" / owner / "run.json"
+        try:
+            record = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("schema") == SCHEMA
+            and record.get("run_id") == owner
+            and record.get("nonce") == owner.partition("-")[2]
+            and record.get("commit") == commit
+            and isinstance(record.get("host"), dict)
+            and record["host"].get("name") == host
+            and record.get("lima_backing_device") == backing.device
+            and isinstance(record.get("state"), str)
+            and record["state"] in _TERMINAL_RUN_STATES
+        ):
+            _release_lima_reservation(path, record)
+
+
+def _write_run_record(path: Path, record: dict) -> None:
+    write_json(path, record)
+    if not RUN_TRANSITIONS[RunState(record["state"])]:
+        _release_lima_reservation(path, record)
 
 
 def digest(path: Path) -> str:
@@ -536,12 +589,16 @@ def require_lima_backing_room(host: cross_run.Host) -> None:
 
 
 def lima_backing_deficit(
-    host: cross_run.Host, transport: cross_run.SSHTransport
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    *,
+    admit: Callable[[], None] | None = None,
 ) -> int:
     from molt.disk_capacity import DiskCapacityError
 
+    require_room = admit or (lambda: require_lima_backing_room(host))
     try:
-        require_lima_backing_room(host)
+        require_room()
         return 0
     except DiskCapacityError as refusal:
         if (
@@ -555,7 +612,7 @@ def lima_backing_deficit(
     discard = shlex.join(lima_discard_argv(host.custody_root))
     print(transport.shell_command(discard, timeout=_RETIREMENT_TIMEOUT_S))
     try:
-        require_lima_backing_room(host)
+        require_room()
         return 0
     except DiskCapacityError as refusal:
         if not refusal.rejected:
@@ -564,50 +621,6 @@ def lima_backing_deficit(
         if probe.error is not None or probe.available_bytes is None:
             raise
         return probe.required_bytes - probe.available_bytes
-
-
-def reclaim_lima_backing(
-    host: cross_run.Host,
-    transport: cross_run.SSHTransport,
-    *,
-    deficit: int,
-) -> None:
-    # This runs before staging. Use the resident checkout and the host's
-    # declared interpreter, with Python downloads and project sync disabled.
-    assert host.custody_root is not None and host.checkout is not None
-    custody = shlex.quote(host.custody_root)
-    reclaim = remote_argv(
-        host,
-        [
-            host_uv(host),
-            "run",
-            "--no-project",
-            "--no-python-downloads",
-            "python",
-            "-B",
-            "-c",
-            "import json, sys\n"
-            "from tools import trunk_loop\n"
-            "if not hasattr(trunk_loop, 'collect_farm_targets'):\n"
-            "    sys.exit('the inventoried checkout predates farm storage collection')\n"
-            "trunk_loop.collect_farm_targets("
-            "trunk_loop.record_host(json.loads(sys.argv[1])), "
-            "required_free_bytes=int(sys.argv[2]))",
-            json.dumps({"host": asdict(host)}),
-        ],
-        cwd=host.checkout,
-    )
-    result = transport.shell_command(
-        f"""set -eu
-available_kib=$(df -Pk {custody} | awk 'END {{print $4}}')
-test -n "$available_kib"
-target=$((available_kib * 1024 + {deficit}))
-{reclaim} "$target"
-""",
-        timeout=_RETIREMENT_TIMEOUT_S,
-    )
-    print(result)
-    require_lima_backing_room(host)
 
 
 def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
@@ -641,7 +654,12 @@ cat {stored} 2>/dev/null || true
 """
 
 
-def admit_wsl_host(host: cross_run.Host, transport: cross_run.SSHTransport) -> None:
+def admit_wsl_host(
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    *,
+    maintenance: bool = False,
+) -> None:
     """Admit the profile and guest once per instance and guest state; check
     disk headroom on every run.
 
@@ -652,7 +670,8 @@ def admit_wsl_host(host: cross_run.Host, transport: cross_run.SSHTransport) -> N
     instance, size, stamps, used, *stored = transport.shell_command(
         _wsl_admission_facts_script(host)
     ).splitlines()
-    require_wsl_headroom(host, int(used) * 1024)
+    if not maintenance:
+        require_wsl_headroom(host, int(used) * 1024)
     row = json.dumps(asdict(host), sort_keys=True, default=str)
     key = hashlib.sha256(
         "\0".join((instance, size, stamps, row)).encode("utf-8")
@@ -1065,6 +1084,12 @@ def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
             return (
                 "set -eu\n"
                 + user_service_environment()
+                + (
+                    lima_launch_lock(stage)
+                    + f"test ! -L {identity}; test ! -s {identity}\n"
+                    if host.lima_vm
+                    else ""
+                )
                 + shlex.join(linux_worker_service(host, argv, directory, stage))
                 + "\n"
                 + f"until test -s {identity}; do\n"
@@ -1426,6 +1451,20 @@ Write-Output 'idle'
 """
 
 
+def reclaim_only(cells: list[str], landing: dict | None) -> bool:
+    """Only a serialized, command-free exec can enter below the build floor."""
+    return bool(
+        cells == ["landing"]
+        and landing is not None
+        and landing.get("purpose") == authorities().FarmPurpose.EXEC.value
+        and landing.get("gates") == []
+        and landing.get("toolchains") == []
+        and landing.get("keep_going") is False
+        and type(landing.get("reclaim_bytes")) is int
+        and landing["reclaim_bytes"] >= 0
+    )
+
+
 def start(
     args: argparse.Namespace,
     *,
@@ -1460,19 +1499,20 @@ def start(
     )
     transport = cross.SSHTransport(host)
     checkout, control = host_paths(host, transport._nonce)
+    maintenance = reclaim_only(args.cell, landing)
+    if maintenance and host.os is not cross.HostOS.LINUX:
+        raise ValueError("serialized reclaim requires a Linux worker slot")
     if host.wsl_distribution:
-        admit_wsl_host(host, transport)
-    if host.lima_vm is not None and (deficit := lima_backing_deficit(host, transport)):
-        reclaim_lima_backing(host, transport, deficit=deficit)
-    from molt.disk_capacity import require_build_capacity
+        admit_wsl_host(host, transport, maintenance=maintenance)
+    from molt.disk_capacity import BuildVolume, require_build_capacity
     from molt.dx import artifact_root
 
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + transport._nonce
     artifact = artifact_root(repo)
-    run_root = (
-        artifact / "evidence" / "trunk-loop" / subject / host.name / "runs" / run_id
-    )
-    require_build_capacity((run_root,), artifact_root=artifact)
+    runs = artifact / "evidence" / "trunk-loop"
+    run_root = runs / subject / host.name / "runs" / run_id
+    if not maintenance:
+        require_build_capacity((run_root,), artifact_root=artifact)
     run_root.mkdir(parents=True, exist_ok=False)
     # The starter holds this lease until the launch is recorded; the OS frees
     # it when the starter exits by any path, so the sweep can close a run
@@ -1495,9 +1535,31 @@ def start(
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
-        write_json(record_path, record)
+        backing = (
+            BuildVolume.at(host.lima_dir)
+            if host.lima_vm is not None and not maintenance
+            else None
+        )
+        if backing is not None:
+            record["lima_backing_device"] = backing.device
+        _write_run_record(record_path, record)
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
+            if backing is not None:
+                _release_terminal_holds(backing, runs, host.name)
+
+                def reserve() -> None:
+                    backing.reserve_lima(
+                        subject, run_id, host.lima_dir, host.proof_build_gb * 1024**3
+                    )
+
+                if deficit := lima_backing_deficit(host, transport, admit=reserve):
+                    # Stage the exact controller on a command-free worker. A
+                    # resident checkout may predate the current collector.
+                    from tools.trunk_landing import reclaim_remote
+
+                    reclaim_remote(repo, host.name, deficit=deficit)
+                    reserve()
             script = _prepare_launch(
                 args,
                 host,
@@ -1518,7 +1580,7 @@ def start(
                     "error": failure_text(exc),
                 },
             )
-            write_json(record_path, record)
+            _write_run_record(record_path, record)
             raise
         # From here a worker may exist, so a dead starter no longer abandons.
         record["launch_attempted_at"] = datetime.now(UTC).isoformat()
@@ -1535,6 +1597,13 @@ def start(
             # find its terminal receipt, so the run stays PREPARING.
             record["launch_error"] = failure_text(exc)
             write_json(record_path, record)
+            if backing is not None:
+                # SSH can lose the acknowledgement before or after launch.
+                # Close only when the guest's launch fence proves absence.
+                with contextlib.suppress(
+                    OSError, RuntimeError, ValueError, subprocess.SubprocessError
+                ):
+                    _collect_live(record_path, record)
             raise
         transition(
             record,
@@ -1733,6 +1802,10 @@ class RunSuperseded(RunCancelled):
     """The collector observed that the owner no longer needs this run."""
 
 
+class ResultArchiveUnusable(ValueError):
+    """The terminal archive is missing or its bytes differ from the receipt."""
+
+
 class ResultRefused(ValueError):
     """A finished result that will never be admitted.
 
@@ -1748,6 +1821,7 @@ class NoDescription(RuntimeError):
 
 
 COLLECTOR_LEASE = "collector.lock"
+CANCEL_REQUEST = "cancel.json"
 # Held by `start` from the record's first write until the launch is recorded.
 STARTER_LEASE = "starter.lock"
 
@@ -1789,7 +1863,11 @@ def collector_alive(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> bool 
 
 
 def stop_farm_service(
-    host: cross_run.Host, transport: cross_run.SSHTransport, record: dict
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    record: dict,
+    *,
+    admit_already_closed: bool = False,
 ) -> str:
     """Stop the exact systemd-owned cgroup, including descendants of an exited worker."""
     if host.os is not authorities().HostOS.LINUX:
@@ -1800,12 +1878,19 @@ def stop_farm_service(
     expected = shlex.quote(record["nonce"])
     service = shlex.quote(unit)
     stage_word = shlex.quote(str(stage))
+    closed = (
+        f'if test "$(systemctl --user show --property=LoadState --value -- {service})" = not-found &&\n'
+        f'   test "$(systemctl --user show --property=ActiveState --value -- {service})" = inactive; then exit 0; fi\n'
+        if admit_already_closed
+        else ""
+    )
     transport.shell_command(
         f"set -eu\n"
         f"test ! -L {stage_word}\n"
         f"test ! -L {owner}\n"
         f'test "$(cat {owner})" = {expected}\n'
         f"{user_service_environment()}"
+        f"{closed}"
         f'test "$(systemctl --user show --property=Description --value -- {service})" = {service}\n'
         f"systemctl --user stop -- {service}\n",
         timeout=CANCEL_GRACE_S + 120,
@@ -1813,30 +1898,83 @@ def stop_farm_service(
     return unit
 
 
-def cancel(record_path: Path, *, reason: str) -> RunState:
-    """Stop a launched run's worker tree and close the run as CANCELLED.
+def cancel(record_path: Path, *, reason: str) -> RunState | None:
+    """Close a run, or leave a cancellation request for its attached collector."""
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
-    A run that published its terminal receipt first is collected instead; the
-    answer is the state the record ends in. A refused result (ResultRefused)
-    still ends the run as CANCELLED, with the refusal recorded; any other
-    collection fault raises and leaves the run LAUNCHED. The user manager
-    stops only the service derived from the owned stage. Cancelling
-    takes the collector lease, so a run with a live collector is refused: stop
-    the collector, which cancels its run.
-    """
-    with collector_lease(record_path):
-        return _cancel_leased(record_path, reason=reason)
+    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    if handle is not None:
+        try:
+            return _cancel_leased(record_path, reason=reason)
+        finally:
+            _release_file_lock(handle)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    state = RunState(record["state"])
+    if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
+        return state
+    if state is not RunState.LAUNCHED:
+        raise InvalidRunTransition(f"{record_path}: cannot cancel a run in {state}")
+    host = record_host(record)
+    if host.os is not authorities().HostOS.LINUX:
+        raise ValueError(f"{host.name}: cancellation has no owned OS service")
+    write_json(record_path.with_name(CANCEL_REQUEST), reason)
+    # The collector may have exited between the failed acquisition and publication.
+    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    if handle is not None:
+        try:
+            return _cancel_leased(record_path, reason=reason)
+        finally:
+            _release_file_lock(handle)
+    print(f"trunk-loop: cancellation requested for {record_path}", flush=True)
+    return None
+
+
+def _requested_cancellation(record_path: Path) -> str | None:
+    from molt.exact_json import read_exact
+
+    path = record_path.with_name(CANCEL_REQUEST)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    reason = read_exact(path, max_bytes=1024 * 1024, label="cancellation request")
+    if not isinstance(reason, str):
+        raise ValueError(f"{path}: cancellation request needs a reason")
+    return reason
+
+
+def _stop_leased(
+    record_path: Path,
+    record: dict,
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    reason: str,
+) -> None:
+    unit = stop_farm_service(host, transport, record, admit_already_closed=True)
+    _record_cancelled(record_path, record, reason=reason, stopped=unit)
+    if "landing" not in record:
+        retire_remote_run(record_path, record)
 
 
 def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     state = RunState(record["state"])
+    if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
+        return state
     if state is not RunState.LAUNCHED:
         raise InvalidRunTransition(
             f"{record['run_id']}: only a launched run is cancelled ({state})"
         )
     host, transport = transfer_for_record(record)
-    _, terminal = observe(host, transport, None)
+    requested = _requested_cancellation(record_path)
+    if requested is not None:
+        _stop_leased(record_path, record, host, transport, requested)
+        return RunState.CANCELLED
+    try:
+        _, terminal = observe(host, transport, None)
+    except json.JSONDecodeError:
+        _stop_leased(record_path, record, host, transport, reason)
+        return RunState.CANCELLED
     refused = None
     if terminal is not None:
         try:
@@ -1848,7 +1986,26 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             # The caller abandons this run, and its worker is done: a refused
             # result still closes the run, or every later start collects it.
             refused = failure_text(exc)
-    stopped = stop_farm_service(host, transport, record) if refused is None else None
+        except (ResultArchiveUnusable, json.JSONDecodeError):
+            _stop_leased(record_path, record, host, transport, reason)
+            return RunState.CANCELLED
+    if refused is None:
+        _stop_leased(record_path, record, host, transport, reason)
+        return RunState.CANCELLED
+    _record_cancelled(record_path, record, reason=reason, stopped=None, refused=refused)
+    if "landing" not in record:
+        retire_remote_run(record_path, record)
+    return RunState.CANCELLED
+
+
+def _record_cancelled(
+    record_path: Path,
+    record: dict,
+    *,
+    reason: str,
+    stopped: str | None,
+    refused: str | None = None,
+) -> None:
     transition(
         record,
         RunState.CANCELLED,
@@ -1859,15 +2016,12 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             "result_refused": refused,
         },
     )
-    write_json(record_path, record)
+    _write_run_record(record_path, record)
     print(
         f"trunk-loop: cancelled {record['run_id']}: {reason}; {stopped}"
         + (f"; result refused: {refused}" if refused else ""),
         flush=True,
     )
-    if "landing" not in record:
-        retire_remote_run(record_path, record)
-    return RunState.CANCELLED
 
 
 @contextlib.contextmanager
@@ -1904,19 +2058,42 @@ UNREACHABLE_LIMIT_S = 600
 UNREACHABLE_POLL_S = 10
 
 
+def lima_launch_lock(stage: str) -> str:
+    owner = shlex.quote(str(PurePosixPath(stage) / ".molt-owner"))
+    return f"test ! -L {owner}\nexec 9<{owner}\nflock -x 9\n"
+
+
 def observe_farm_service(
-    transport: cross_run.SSHTransport, stage: str, *, wait_s: int
+    transport: cross_run.SSHTransport,
+    stage: str,
+    *,
+    wait_s: int,
+    fence_nonce: str | None = None,
 ) -> tuple[bool, dict | None]:
     """Read the Linux cgroup's lifetime and the terminal receipt in one trip."""
     unit = shlex.quote(farm_service(stage))
     marker = shlex.quote(transport.remote_path(TERMINAL_RECORD))
+    fence, close = "", ""
+    if fence_nonce is not None:
+        identity = shlex.quote(str(PurePosixPath(stage) / "worker.identity"))
+        fence = (
+            lima_launch_lock(stage)
+            + f'test "$(cat <&9)" = {shlex.quote(fence_nonce)}\n'
+            + f"test ! -L {identity}\n"
+        )
+        # A delayed launcher checks for an identity while holding this lock.
+        close = (
+            f"test -s {identity} || "
+            f"printf '%s\\n' '{{\"ReturnValue\":1,\"ProcessId\":0}}' > {identity}\n"
+        )
     reply = transport.shell_command(
         f"""set -eu
-{user_service_environment()}waited=0
+{user_service_environment()}{fence}waited=0
 while :; do
  state=$(systemctl --user show --property=ActiveState --value -- {unit})
  case "$state" in
   inactive|failed)
+   {close}
    if test -f {marker}; then
      printf '%s\\n' terminal
      cat {marker}
@@ -2044,7 +2221,7 @@ def worker_vanished(
             "worker_log": retained,
         },
     )
-    write_json(record_path, record)
+    _write_run_record(record_path, record)
     raise WorkerVanished(
         f"worker {pid} on {host.name} is gone with no terminal receipt: {reason}; "
         f"remote stage {record['stage']} retained; worker log {retained}"
@@ -2056,6 +2233,50 @@ def worker_vanished(
 # bound; a member must stay inside a selected cell's directory.
 MAX_RESULT_MEMBER_DEPTH = 16
 MAX_RESULT_MEMBER_BYTES = 512 * 1024 * 1024
+
+
+class ResultArchive(StrEnum):
+    ZIP = "results.zip"
+    ZSTD = "results.zip.zst"
+
+
+@contextlib.contextmanager
+def _result_zip(path: Path, mode: Literal["r", "x"]) -> Generator[zipfile.ZipFile]:
+    from molt.disk_capacity import require_storage_capacity
+    from molt.storage_settings import HOST_STORAGE
+    from molt.temporary_artifacts import OwnedTemporaryDirectory
+
+    if path.name == ResultArchive.ZIP:
+        with zipfile.ZipFile(path, mode, compression=zipfile.ZIP_DEFLATED) as archive:
+            yield archive
+        return
+    with OwnedTemporaryDirectory(dir=path.parent) as temporary:
+        raw = Path(temporary) / ResultArchive.ZIP
+        if mode == "r":
+            size = re.search(
+                r"(?m)^Decompressed Size: .* \((\d+) B\)$",
+                checked(["zstd", "-lv", str(path)]),
+            )
+            if size is None:
+                raise ResultRefused("Zstandard archive omits its decompressed size")
+            # The temporary stored ZIP and its extracted members coexist.
+            expanded = 2 * int(size[1])
+            usage = disk_usage(path.parent)
+            if (
+                usage.free - expanded
+                < usage.total * HOST_STORAGE.standing_free_fraction
+            ):
+                raise OSError(
+                    "Zstandard restore would cross the evidence volume's free-space floor"
+                )
+            require_storage_capacity(
+                (path.parent,), kind="integration-receipts", additional_bytes=expanded
+            )
+            checked(["zstd", "-qd", "--long", str(path), "-o", str(raw)])
+        with zipfile.ZipFile(raw, mode, compression=zipfile.ZIP_STORED) as archive:
+            yield archive
+        if mode == "x":
+            checked(["zstd", "-q", "-3", "--long", str(raw), "-o", str(path)])
 
 
 def admitted_result_member(item: zipfile.ZipInfo, cells) -> PurePosixPath:
@@ -2081,17 +2302,14 @@ def collect(
     superseded: Callable[[], bool] | None = None,
 ) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
+    if not RUN_TRANSITIONS[RunState(record["state"])]:
+        _release_lima_reservation(record_path, record)
     if RunState(record["state"]) is RunState.COLLECTED and "landing" in record:
         # Landing replay only reads the durable local archive.
         return _recorded_collection(record_path, record, inventory=inventory)
-    # Unattended measurements use the absence of an owning collector lease
-    # to distinguish their next poll from a crashed waiting collector.
-    lease = (
-        collector_lease(record_path)
-        if wait or "landing" in record
-        else contextlib.nullcontext()
-    )
-    with lease:
+    # A poll can collect a finished result or act on a cancellation, so it
+    # needs the same ownership as a waiting collector.
+    with collector_lease(record_path):
         record = json.loads(record_path.read_text(encoding="utf-8"))
         match RunState(record["state"]):
             case RunState.COLLECTED:
@@ -2134,16 +2352,39 @@ def _collect_live(
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
     linux = host.os is authorities().HostOS.LINUX
+    fence_nonce = (
+        record["nonce"]
+        if linux
+        and record.get("lima_backing_device") is not None
+        and "launcher_pid" not in record
+        and "launch_attempted_at" in record
+        else None
+    )
     blind_since: float | None = None
+
+    def check_cancellation() -> None:
+        if (reason := _requested_cancellation(record_path)) is not None:
+            _stop_leased(record_path, record, host, transport, reason)
+            raise RunCancelled(reason)
+
     while True:
+        check_cancellation()
         if superseded is not None and superseded():
             raise RunSuperseded(f"main advanced beyond postsubmit {record['commit']}")
         try:
             wait_s = REMOTE_WAIT_S if wait else 0
             if linux:
-                alive, terminal = observe_farm_service(
-                    transport, record["stage"], wait_s=wait_s
-                )
+                if fence_nonce is None:
+                    alive, terminal = observe_farm_service(
+                        transport, record["stage"], wait_s=wait_s
+                    )
+                else:
+                    alive, terminal = observe_farm_service(
+                        transport,
+                        record["stage"],
+                        wait_s=wait_s,
+                        fence_nonce=fence_nonce,
+                    )
                 current = None
             else:
                 current, terminal = observe(host, transport, launched, wait_s=wait_s)
@@ -2168,9 +2409,10 @@ def _collect_live(
             time.sleep(UNREACHABLE_POLL_S)
             continue
         blind_since = None
+        check_cancellation()
         if terminal is not None:
             break
-        if "launcher_pid" not in record:
+        if "launcher_pid" not in record and fence_nonce is None:
             raise RuntimeError(
                 f"{record['run_id']}: launch was never acknowledged, so no worker "
                 f"identity exists and no terminal receipt was published; remote "
@@ -2195,30 +2437,64 @@ def _collect_live(
             "waiting for terminal receipt",
             flush=True,
         )
+    if fence_nonce is not None and not alive:
+        # The inactive guest is fenced before reading the terminal record.
+        # Corrupt or foreign evidence cannot restart its writes.
+        _release_lima_reservation(record_path, record)
+    status = _retain_terminal_archive(
+        transport,
+        record_path,
+        record,
+        terminal,
+        linux=linux,
+    )
+    check_cancellation()
+    root = record_path.parents[2]
+    transition(record, RunState.COLLECTED, terminal=terminal)
+    _write_run_record(record_path, record)
+    if "landing" not in record:
+        retire_remote_run(record_path, record, inventory=inventory)
+    print(f"trunk-loop: collected {root}; status={status}", flush=True)
+    return 0 if status is TerminalStatus.SUCCESS else 1
+
+
+@contextlib.contextmanager
+def archive_restore_lease(root: Path) -> Generator[None]:
+    from molt.file_locks import _acquire_file_lock, _release_file_lock, lock_wait_s
+
+    lock = root.parents[1] / "archive-restore.lock"
+    handle = _acquire_file_lock(
+        lock, timeout_s=lock_wait_s(), timeout_message=f"archive restore: {lock}"
+    )
+    try:
+        yield
+    finally:
+        _release_file_lock(handle)
+
+
+def _retain_terminal_archive(
+    transport: cross_run.SSHTransport,
+    record_path: Path,
+    record: dict,
+    terminal: dict,
+    *,
+    linux: bool,
+) -> TerminalStatus:
+    from molt.disk_capacity import require_storage_capacity
+
     if (
-        terminal.get("commit") != record["commit"]
+        not isinstance(terminal, dict)
+        or terminal.get("commit") != record["commit"]
         or terminal.get("run_id") != record["run_id"]
     ):
         raise ResultRefused("terminal result does not bind this run")
-    destination = record_path.parent / "results.zip"
-    if destination.exists():
-        if digest(destination) != terminal["archive_sha256"]:
-            # Retained: nothing re-pulls it while it exists.
-            raise ResultRefused(
-                "retained result archive differs from terminal identity"
-            )
-    else:
-        partial = record_path.parent / "results.zip.partial"
-        transport.pull("results.zip", partial)
-        if digest(partial) != terminal["archive_sha256"]:
-            raise ValueError(
-                "collected result archive digest mismatch; retain partial transfer"
-            )
-        from molt.file_publication import durable_publish_exclusive
-
-        durable_publish_exclusive(partial, destination)
-    if digest(destination) != terminal["archive_sha256"]:
-        raise ValueError("collected result archive digest mismatch")
+    archive_sha256 = terminal.get("archive_sha256")
+    if not isinstance(archive_sha256, str):
+        raise ResultRefused("terminal result has no archive digest")
+    archive_name = terminal.get("archive", ResultArchive.ZIP)
+    if archive_name not in ResultArchive:
+        raise ResultRefused("terminal result has an unknown archive format")
+    name = ResultArchive(archive_name)
     try:
         status = TerminalStatus(terminal.get("status"))
     except ValueError as exc:
@@ -2229,19 +2505,65 @@ def _collect_live(
     ):
         raise ResultRefused("terminal result omits selected proof receipts")
     root = record_path.parents[2]
-    try:
-        _admit_verified_archive(destination, record, terminal, root)
-    except ResultRefused:
-        raise
-    except (ValueError, KeyError, zipfile.BadZipFile) as exc:
-        # The archive passed its digest: a retry reads the same bytes.
-        raise ResultRefused(f"verified result archive refused: {exc}") from exc
-    transition(record, RunState.COLLECTED, terminal=terminal)
-    write_json(record_path, record)
-    if "landing" not in record:
-        retire_remote_run(record_path, record, inventory=inventory)
-    print(f"trunk-loop: collected {root}; status={status}", flush=True)
-    return 0 if status is TerminalStatus.SUCCESS else 1
+    # Download and expansion spend headroom on the same evidence volume.
+    with archive_restore_lease(root):
+        destination = record_path.parent / name
+        if destination.exists():
+            if digest(destination) != archive_sha256:
+                # Retained: nothing re-pulls it while it exists.
+                raise ResultRefused(
+                    "retained result archive differs from terminal identity"
+                )
+        else:
+            partial = destination.with_name(destination.name + ".partial")
+
+            @contextlib.contextmanager
+            def remote_transfer() -> Generator[None]:
+                try:
+                    yield
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    if linux:
+                        archive = shlex.quote(transport.remote_path(name))
+                        if (
+                            transport.shell_command(
+                                f"if test -f {archive}; then echo present; else echo missing; fi"
+                            )
+                            == "missing"
+                        ):
+                            raise ResultArchiveUnusable(
+                                f"{record['run_id']}: terminal.json survived but {name} is missing"
+                            ) from exc
+                    raise
+
+            size = terminal.get("archive_bytes")
+            if size is None:
+                with remote_transfer():
+                    size = transport.stage_file_size(name)
+            if type(size) is not int or size <= 0:
+                raise ResultRefused("terminal result has an invalid archive size")
+            # A local capacity refusal says nothing about remote custody.
+            require_storage_capacity(
+                (destination.parent,),
+                kind="integration-receipts",
+                additional_bytes=size,
+            )
+            with remote_transfer():
+                transport.pull(name, partial)
+            if partial.stat().st_size != size or digest(partial) != archive_sha256:
+                raise ResultArchiveUnusable(
+                    "collected result archive digest mismatch; retain partial transfer"
+                )
+            from molt.file_publication import durable_publish_exclusive
+
+            durable_publish_exclusive(partial, destination)
+        try:
+            _admit_verified_archive(destination, record, terminal, root)
+        except ResultRefused:
+            raise
+        except (ValueError, KeyError, zipfile.BadZipFile) as exc:
+            # The archive passed its digest: a retry reads the same bytes.
+            raise ResultRefused(f"verified result archive refused: {exc}") from exc
+    return status
 
 
 def _admit_verified_archive(
@@ -2249,7 +2571,7 @@ def _admit_verified_archive(
 ) -> None:
     """Check each cell's receipt in the digest-verified archive, then extract
     its members under the run's evidence directories."""
-    with zipfile.ZipFile(destination) as archive:
+    with _result_zip(destination, "r") as archive:
         for cell in terminal["cells"]:
             receipt = json.loads(archive.read(cell["id"] + "/receipt.json"))
             # A landing executor that stopped before a clean run never bound
@@ -2265,6 +2587,14 @@ def _admit_verified_archive(
                 raise ResultRefused(
                     "collected proof receipt has different or dirty source"
                 )
+        if destination.name == ResultArchive.ZIP:
+            from molt.disk_capacity import require_storage_capacity
+
+            require_storage_capacity(
+                (destination.parent,),
+                kind="integration-receipts",
+                additional_bytes=sum(item.file_size for item in archive.infolist()),
+            )
         for item in archive.infolist():
             path = admitted_result_member(item, record["cells"])
             target = root / path.parts[0] / record["run_id"] / Path(*path.parts[1:])
@@ -2279,6 +2609,18 @@ def _admit_verified_archive(
                 atomic_write_bytes(target, content, exclusive=True)
 
 
+def verified_collected_archive(record_path: Path, terminal: dict) -> Path:
+    """Bind retained bytes to the terminal digest before reading evidence."""
+    archive = record_path.parent / ResultArchive(
+        terminal.get("archive", ResultArchive.ZIP)
+    )
+    if not archive.is_file() or digest(archive) != terminal["archive_sha256"]:
+        raise ValueError(
+            f"{record_path.parent.name}: collected run lost or changed its retained archive"
+        )
+    return archive
+
+
 def _recorded_collection(
     record_path: Path,
     record: dict,
@@ -2287,11 +2629,7 @@ def _recorded_collection(
 ) -> int:
     """Re-read a collected run from its retained, digest-checked archive."""
     terminal = record["terminal"]
-    archive = record_path.parent / "results.zip"
-    if not archive.is_file() or digest(archive) != terminal["archive_sha256"]:
-        raise ValueError(
-            f"{record['run_id']}: collected run lost or changed its retained archive"
-        )
+    verified_collected_archive(record_path, terminal)
     status = TerminalStatus(terminal["status"])
     print(
         f"trunk-loop: {record['run_id']} already collected; status={status}", flush=True
@@ -2523,13 +2861,10 @@ def retire_terminal_runs(
 ) -> dict[str, RemoteRetirement]:
     """The owned retry: retire every terminal run of ``host_name`` not yet retired.
 
-    A launched run whose collector lease is free lost its collector, and no
-    one will act on its verdict: the sweep cancels it at once, which frees its
-    worker slot (2026-11-30: a stopped landing's run held a farm slot for 90
-    minutes while nine runs queued). A run whose collector predates the lease
-    is judged by age: after ``ORPHANED_RUN_AGE`` the sweep collects it once
-    without waiting (2026-11-29: a session restart left 39 run worktrees on
-    the farm, which then refused every run for disk). A preparing run whose
+    A landing without its collector has no publisher, so the sweep cancels
+    it to free the worker slot. Postsubmit and detached measurements stay
+    available for collection. After ``ORPHANED_RUN_AGE``, the sweep polls
+    those runs and legacy runs once without waiting. A preparing run whose
     starter lease is free and that never tried a launch lost its starter
     before any worker could exist: the sweep abandons it. Every terminal
     state retires below.
@@ -2560,10 +2895,17 @@ def retire_terminal_runs(
                 continue
         if state == RunState.LAUNCHED:
             aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
+            request = record.get("landing")
             try:
-                if alive is False:
-                    cancel(record_path, reason="its collector exited")
-                elif alive is None and aged:
+                if (
+                    alive is False
+                    and request is not None
+                    and authorities().FarmPurpose(request["purpose"])
+                    is not authorities().FarmPurpose.POSTSUBMIT
+                ):
+                    with collector_lease(record_path):
+                        _cancel_leased(record_path, reason="its collector exited")
+                elif alive is not True and aged:
                     collect(record_path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(
@@ -2587,12 +2929,14 @@ def retire_terminal_runs(
                         "error": "its starter exited before any launch",
                     },
                 )
-                write_json(record_path, record)
+                _write_run_record(record_path, record)
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
         except ValueError:
             continue
         retired = (record.get("remote_retirement") or {}).get("status")
+        if terminal:
+            _release_lima_reservation(record_path, record)
         if terminal and retired != RemoteRetirement.RETIRED:
             try:
                 outcomes[record["run_id"]] = retire_record(
@@ -2752,6 +3096,88 @@ def reclaim_slot_toolchain_partitions(
     return free
 
 
+def reclaim_farm_host_temp(host: cross_run.Host, custody: Path) -> bool:
+    """Reclaim closed guard leases in this farm's host-temp namespaces."""
+    from molt.dx import ARTIFACT_ROOT_ENV, SCRATCH_STORAGE_ENV, SHARED_MEMORY_ROOT
+    from molt.temporary_artifacts import (
+        ScratchRetention,
+        reclaim_terminal_scratch,
+        scratch_roots,
+    )
+
+    if host.checkout is None:
+        return False
+    checkout = Path(host.checkout)
+    environment = {ARTIFACT_ROOT_ENV: str(custody)}
+    roots: set[Path] = set()
+    for base in (SHARED_MEMORY_ROOT, Path("/tmp")):
+        if not base.is_dir():
+            continue
+        base = base.resolve()
+        roots.update(
+            root
+            for root in scratch_roots(
+                checkout, {**environment, SCRATCH_STORAGE_ENV: f"disk:{base}"}
+            )
+            if root.is_relative_to(base) and root.is_dir()
+        )
+    if not roots:
+        return False
+    from molt.memory_guard_paths import active_guard_marker_dir
+    from molt.process_model import ProcessSnapshotError, sample_processes
+    from tools.memory_guard_core.active_custody import (
+        ActiveCustodyError,
+        reconcile_active_guard_markers,
+    )
+
+    active = active_guard_marker_dir(checkout, environment)
+    if active.is_dir():
+        try:
+            reconcile_active_guard_markers(active, sample_processes, apply=True)
+        except (ActiveCustodyError, ProcessSnapshotError, OSError) as error:
+            print(f"{host.name}: active scratch custody unavailable: {error}")
+            return False
+    reclaimed = False
+    for root in sorted(roots):
+        result = reclaim_terminal_scratch(
+            root, retention=ScratchRetention(count=0, bytes=0)
+        )
+        if result["reclaimed"]:
+            reclaimed = True
+            print(f"{host.name}: reclaimed host-temp scratch at {root}")
+        if errors := result["errors"]:
+            print(f"{host.name}: host-temp scratch at {root}: {errors}")
+    return reclaimed
+
+
+def release_farm_run_scratch(checkout: Path, env: Mapping[str, str]) -> None:
+    """Retire this checkout's scratch once its guarded commands have closed."""
+    from molt.checkout_state import (
+        CheckoutOwner,
+        bound_checkout_owner,
+        checkout_state_retirement,
+    )
+    from molt.dx import artifact_root, scratch_root
+    from molt.file_publication import durable_remove_path, resolve_owned_path
+    from tools.disk_guard import _guard_protection, assert_safe_to_delete
+
+    root = artifact_root(checkout, env)
+    path = scratch_root(checkout, env)
+    with checkout_state_retirement(path) as exclusive:
+        if (
+            exclusive
+            and path.is_dir()
+            and resolve_owned_path(path) == path
+            and path.stat().st_dev == root.stat().st_dev
+            and bound_checkout_owner(path, root) == CheckoutOwner(checkout, "scratch")
+            and not _guard_protection((root,)).protects(path, root)
+        ):
+            assert_safe_to_delete(path, root)
+            durable_remove_path(
+                path, retirement_scope="scratch", reclaim_existing=False
+            )
+
+
 def reclaim_farm_scratch(
     host: cross_run.Host,
     custody: Path,
@@ -2850,6 +3276,9 @@ def collect_farm_targets(
     required_free_bytes: int,
     measure_free: Callable[[Path], int] | None = None,
     environ: Mapping[str, str] | None = None,
+    held_slot_fd: int | None = None,
+    units_only: bool = False,
+    backing_deficit: bool = False,
 ) -> None:
     """Reclaim farm artifacts from their recorded last use on one host."""
     from molt import artifact_index
@@ -2879,9 +3308,13 @@ def collect_farm_targets(
         return
     try:
         before = measure(custody)
-        free = before
+        free = (
+            measure(custody)
+            if not units_only and reclaim_farm_host_temp(host, custody)
+            else before
+        )
         env = os.environ if environ is None else environ
-        if free < required_free_bytes and host.checkout is not None:
+        if not units_only and free < required_free_bytes and host.checkout is not None:
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -2920,7 +3353,7 @@ def collect_farm_targets(
                         f"{host.name}: retired bytecode of {len(retired)} removed worktree(s)"
                     )
                     free = measure(custody)
-        if free < required_free_bytes and host.checkout is not None:
+        if not units_only and free < required_free_bytes and host.checkout is not None:
             free = reclaim_farm_scratch(
                 host, custody, free, required_free_bytes, measure
             )
@@ -2949,11 +3382,23 @@ def collect_farm_targets(
                 if free >= required_free_bytes:
                     break
                 try:
-                    handle = _try_acquire_file_lock(lock, create=False)
+                    own = held_slot_fd is not None and os.path.samestat(
+                        os.fstat(held_slot_fd), lock.lstat()
+                    )
+                    if own:
+                        # Prove this descriptor, inherited from the worker, owns
+                        # the flock. Never unlock the supervisor's description.
+                        import fcntl
+
+                        assert held_slot_fd is not None
+                        fcntl.flock(held_slot_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        handle = None
+                    else:
+                        handle = _try_acquire_file_lock(lock, create=False)
                 except OSError as error:
                     print(f"{host.name}: slot {slot} skipped: {error}")
                     continue
-                if handle is None:
+                if handle is None and not own:
                     print(f"{host.name}: slot {slot} skipped: slot in use")
                     continue
                 try:
@@ -2984,6 +3429,15 @@ def collect_farm_targets(
                             and admitted
                             and artifact_index.read_records(index) == records
                         ):
+                            free = artifact_index.retire_superseded_units(
+                                records[0],
+                                _REPO_ROOT / "Cargo.lock",
+                                admission_owner=owner if units_only else None,
+                                required_free_bytes=required_free_bytes,
+                                measure_free=lambda _: measure(custody),
+                            )
+                            if units_only or free >= required_free_bytes:
+                                continue
                             free = reclaim_slot_toolchain_partitions(
                                 target,
                                 custody=custody,
@@ -2992,6 +3446,8 @@ def collect_farm_targets(
                                 measure=measure,
                                 environ=env,
                             )
+                    if own or units_only:
+                        continue
                     if free >= required_free_bytes:
                         break
                     report = artifact_index.collect_cargo_targets(
@@ -3011,10 +3467,13 @@ def collect_farm_targets(
                         )
                         break
                 finally:
-                    _release_file_lock(handle)
+                    if handle is not None:
+                        _release_file_lock(handle)
         after = measure(custody)
         print(f"{host.name}: free bytes before={before} after={after}")
-        if host.lima_vm is not None and after > before:
+        # Guest free blocks satisfy guest admission immediately. Returning
+        # blocks to APFS is needed only for a measured backing deficit.
+        if backing_deficit and host.lima_vm is not None and after > before:
             discard_lima_free_blocks(custody)
     finally:
         _release_file_lock(collector)
@@ -3028,7 +3487,7 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
 
     # DX owns source/toolchain/artifact addresses. Do not inherit a service's
     # foreign virtualenv or cross-cell pytest arguments into the task.
-    from molt.dx import CANONICAL_RUN_ENV_KEYS, DX_ENV_KEYS
+    from molt.dx import CANONICAL_RUN_ENV_KEYS, DX_ENV_KEYS, SCRATCH_STORAGE_ENV
 
     baseline = dict(proof_child_environment(os.environ))
     for key in {
@@ -3041,6 +3500,7 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
         "TMP",
         "TEMP",
         "TMPDIR",
+        SCRATCH_STORAGE_ENV,
     }:
         baseline.pop(key, None)
     baseline.update(
@@ -3152,14 +3612,16 @@ def require_worker_capacity(
     stage: Path,
     target: Path,
     env: Mapping[str, str],
+    *,
+    held_slot_fd: int | None = None,
 ) -> None:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
     Admit once after the worker takes its slot and before provisioning. A
     capacity observation before slot acquisition can expire while waiting.
 
-    Only a measurable shortfall that an idle farm slot could relieve starts
-    collection, followed by another admission measurement.
+    At the reclaim watermark retire only superseded units. Below the
+    floor run the full collector and remeasure before admitting work.
     """
     from molt.disk_capacity import (
         DISK_GUARD_HIGH_WATER_ENV,
@@ -3197,6 +3659,14 @@ def require_worker_capacity(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
     )
     if not isinstance(admission, DiskCapacityError):
+        if admission.below_reclaim_target(target, env):
+            collect_farm_targets(
+                host,
+                required_free_bytes=reclaim_target_bytes(env),
+                environ=env,
+                held_slot_fd=held_slot_fd,
+                units_only=True,
+            )
         return
     device = root.stat().st_dev
     for probe in admission.rejected:
@@ -3217,6 +3687,7 @@ def require_worker_capacity(
         required_free_bytes=reclaim_target_bytes(env),
         measure_free=wsl_room if measure is not None else None,
         environ=env,
+        held_slot_fd=held_slot_fd,
     )
     second = build_capacity_shortfall(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
@@ -3524,6 +3995,7 @@ def worker(record_path: Path) -> int:
     cells = []
     lock = None
     target = None
+    env = None
     slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
@@ -3543,6 +4015,8 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
+        if inherited_slot:
+            reclaim_farm_host_temp(host, Path(record["host"]["custody_root"]))
         for path, commit in (
             (Path(record["checkout"]), record["commit"]),
             (_REPO_ROOT, record["controller_commit"]),
@@ -3601,7 +4075,31 @@ def worker(record_path: Path) -> int:
         )
         env.update(CARGO_TARGET_DIR=str(target), MOLT_DIFF_CARGO_TARGET_DIR=str(target))
         checkout = Path(record["checkout"])
-        require_worker_capacity(host, checkout, stage, target, env)
+        slot_fd = lock.file.fileno() if inherited_slot else None
+        if reclaim_only(record["cells"], record.get("landing")):
+            from molt.disk_capacity import (
+                _default_measure_free_bytes,
+                reclaim_target_bytes,
+            )
+
+            custody = Path(record["host"]["custody_root"])
+            deficit = record["landing"]["reclaim_bytes"]
+            goal = (
+                _default_measure_free_bytes(custody) + deficit
+                if deficit
+                else reclaim_target_bytes(env)
+            )
+            collect_farm_targets(
+                host,
+                required_free_bytes=goal,
+                environ=env,
+                held_slot_fd=slot_fd,
+                backing_deficit=deficit > 0,
+            )
+        else:
+            require_worker_capacity(
+                host, checkout, stage, target, env, held_slot_fd=slot_fd
+            )
         root = target.parent.parent
         root.mkdir(parents=True, exist_ok=True)
         if (
@@ -3661,6 +4159,8 @@ def worker(record_path: Path) -> int:
                     "--output",
                     str(directory),
                 ]
+                if slot_fd is not None:
+                    argv.extend(("--slot-fd", str(slot_fd)))
             write_json(
                 directory / "cmd.json",
                 {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
@@ -3671,11 +4171,28 @@ def worker(record_path: Path) -> int:
                 chdir(record["checkout"]),
                 (directory / "run.log").open("w", encoding="utf-8", buffering=1) as log,
             ):
-                returncode = _exec_wait_rc(argv, child, log)
+                returncode = _exec_wait_rc(
+                    argv,
+                    child,
+                    log,
+                    pass_fds=(
+                        (slot_fd,)
+                        if slot_fd is not None and "landing" in record
+                        else ()
+                    ),
+                )
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
-            receipt = json.loads(
-                (directory / "receipt.json").read_text(encoding="utf-8")
-            )
+            receipt_path = directory / "receipt.json"
+            if not receipt_path.is_file():
+                # The child already closed. Preserve its run log and stop
+                # without claiming a completed cell or inventing a receipt.
+                print(
+                    f"{cell} exited {returncode} without a receipt (see run.log)",
+                    file=sys.stderr,
+                )
+                status = TerminalStatus.INFRASTRUCTURE
+                break
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             # A landing executor that stopped before a clean run writes an
             # INFRASTRUCTURE receipt whose tree state stays unknown; its
             # error, not a binding failure, is what the caller must see.
@@ -3733,6 +4250,11 @@ def worker(record_path: Path) -> int:
                 terminal=terminal,
                 slot_acquired_at=slot_acquired_at,
             )
+            if inherited_slot and env is not None:
+                try:
+                    release_farm_run_scratch(Path(record["checkout"]), env)
+                except (OSError, ValueError) as error:
+                    print(f"farm run scratch retained: {error}", file=sys.stderr)
             if target is not None:
                 try:
                     artifact_index.touch_artifact(target, root=target.parent.parent)
@@ -3778,6 +4300,8 @@ def publish_worker_result(
     slot_acquired_at: datetime | None,
 ) -> None:
     """Publish completion only after the existing detached owner closed."""
+    from molt.disk_capacity import require_storage_capacity
+
     sys.stdout.flush()
     sys.stderr.flush()
     for cell in record["cells"]:
@@ -3786,17 +4310,35 @@ def publish_worker_result(
         for name in ("worker.log", "admission.log", "provision.json"):
             source = stage / name
             if source.exists():
-                import shutil
-
                 shutil.copyfile(source, directory / name)
-    archive = stage / "results.zip"
-    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as output:
-        for cell in record["cells"]:
-            for item in sorted((stage / cell).rglob("*")):
-                if item.is_file():
-                    output.write(
-                        item, cell + "/" + item.relative_to(stage / cell).as_posix()
-                    )
+    postsubmit = (
+        record.get("landing", {}).get("purpose") == authorities().FarmPurpose.POSTSUBMIT
+    )
+    name = (
+        ResultArchive.ZSTD if postsubmit and shutil.which("zstd") else ResultArchive.ZIP
+    )
+    archive = stage / name
+    members = [
+        (item, zipfile.ZipInfo.from_file(item, item.relative_to(stage).as_posix()))
+        for cell in record["cells"]
+        for item in sorted((stage / cell).rglob("*"))
+        if item.is_file()
+    ]
+    # Include both ZIP headers and the filename in both headers per file.
+    zip_bytes = 128 + sum(
+        info.file_size + 256 + 2 * len(info.filename.encode("utf-8"))
+        for _, info in members
+    )
+    require_storage_capacity(
+        (stage,),
+        kind="integration-receipts",
+        additional_bytes=zip_bytes * (3 if name is ResultArchive.ZSTD else 2),
+    )
+    with _result_zip(archive, "x") as output:
+        for item, info in members:
+            info.compress_type = output.compression
+            with item.open("rb") as source, output.open(info, "w") as member:
+                shutil.copyfileobj(source, member)
     write_json(
         stage / terminal,
         {
@@ -3805,6 +4347,8 @@ def publish_worker_result(
             "run_id": record["run_id"],
             "status": status,
             "cells": cells,
+            "archive": name,
+            "archive_bytes": archive.stat().st_size,
             "archive_sha256": digest(archive),
             "slot_acquired_at": slot_acquired_at.isoformat()
             if slot_acquired_at is not None
@@ -3914,7 +4458,7 @@ def main(argv: list[str] | None = None) -> int:
             return collect(args.record, wait=not args.no_wait)
         if args.action == "cancel":
             state = cancel(args.record, reason=args.reason)
-            return 0 if state is RunState.CANCELLED else 1
+            return 0 if state in (None, RunState.CANCELLED) else 1
         if args.action == "retire":
             inventory = (
                 None

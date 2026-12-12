@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import heapq
+import json
 import os
 import re
 import secrets
@@ -42,6 +44,7 @@ import stat
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -890,27 +893,25 @@ def _lock_file_held(lock: Path) -> bool:
 # RuntimeCargoPlan pins intermediates under .molt-toolchains/<digest>.
 # Supported Cargo releases hold .cargo-lock or .cargo-build-lock there; a
 # check can hold its intermediate lock without a final-output exclusive lock.
+_CARGO_LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+_PROFILE_LOCK_PATTERNS = tuple(
+    prefix + lock
+    for lock in _CARGO_LOCKS
+    for prefix in (
+        "",
+        "*/",
+        "*/*/",
+        "sessions/*/*/",
+        "sessions/*/*/*/",
+        ".molt-toolchains/*/*/",
+        ".molt-toolchains/*/*/*/",
+        "sessions/*/.molt-toolchains/*/*/",
+        "sessions/*/.molt-toolchains/*/*/*/",
+    )
+)
+_UNIT_LOCK_PATTERNS = (*_PROFILE_LOCK_PATTERNS, "diff_run.lock", "build_locks/*.lock")
 BUILD_LOCK_PATTERNS = (
-    ".cargo-lock",
-    "*/.cargo-lock",
-    "*/*/.cargo-lock",
-    "sessions/*/*/.cargo-lock",
-    "sessions/*/*/*/.cargo-lock",
-    ".molt-toolchains/*/*/.cargo-lock",
-    ".molt-toolchains/*/*/*/.cargo-lock",
-    "sessions/*/.molt-toolchains/*/*/.cargo-lock",
-    "sessions/*/.molt-toolchains/*/*/*/.cargo-lock",
-    ".cargo-build-lock",
-    "*/.cargo-build-lock",
-    "*/*/.cargo-build-lock",
-    "sessions/*/*/.cargo-build-lock",
-    "sessions/*/*/*/.cargo-build-lock",
-    ".molt-toolchains/*/*/.cargo-build-lock",
-    ".molt-toolchains/*/*/*/.cargo-build-lock",
-    "sessions/*/.molt-toolchains/*/*/.cargo-build-lock",
-    "sessions/*/.molt-toolchains/*/*/*/.cargo-build-lock",
-    "diff_run.lock",
-    "build_locks/*.lock",
+    *_UNIT_LOCK_PATTERNS,
     "backend_daemon/suite-leases/*/owner.lock",
     "backend_daemon/suite-leases/v3/*/owner.lock",
 )
@@ -969,7 +970,13 @@ def build_lock_held(path: Path) -> bool:
     return False
 
 
-def _hold_build_locks(stack: ExitStack, path: Path, roots: Iterable[Path]) -> bool:
+def _hold_build_locks(
+    stack: ExitStack,
+    path: Path,
+    roots: Iterable[Path],
+    *,
+    profiles: set[Path] | None = None,
+) -> bool:
     """Take every build lock under ``path`` and its build control exclusively,
     held by ``stack``; False (holding nothing more) when a live user has one.
 
@@ -980,9 +987,13 @@ def _hold_build_locks(stack: ExitStack, path: Path, roots: Iterable[Path]) -> bo
     from molt.checkout_state import target_build_control_dirs
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
+    # A suite owner protects its build control and a whole-target move.
+    # It cannot write rustc units: those need the shared artifact hold and
+    # a Cargo profile lock. Never open every historic suite for a unit move.
     places = (path, *target_build_control_dirs(path, tuple(roots)))
+    patterns = BUILD_LOCK_PATTERNS if profiles is None else _UNIT_LOCK_PATTERNS
     for place in places:
-        for pattern in BUILD_LOCK_PATTERNS:
+        for pattern in patterns:
             for lock in place.glob(pattern):
                 if not lock.is_file() or lock.is_symlink():
                     continue
@@ -995,7 +1006,343 @@ def _hold_build_locks(stack: ExitStack, path: Path, roots: Iterable[Path]) -> bo
                 if handle is None:
                     return False
                 stack.callback(_release_file_lock, handle)
+                if (
+                    profiles is not None
+                    and place == path
+                    and lock.name == ".cargo-build-lock"
+                ):
+                    profiles.add(lock.parent)
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class CargoUnit:
+    """A complete rustc unit in Cargo's locked build directory (HF-1047)."""
+
+    path: Path
+    family: tuple[str, int, int, int, int]
+    last_use_ns: int
+    inode: int
+
+    @classmethod
+    def read(cls, path: Path, profile: Path, device: int) -> CargoUnit | None:
+        # Build scripts own arbitrary generated trees. Only rustc leaves a
+        # flat, self-addressed output set and a matching CheckDepInfo record.
+        if not re.fullmatch("[0-9a-f]{16}", path.name):
+            return None
+        try:
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+                return None
+            with os.scandir(path) as entries:
+                dirs = {entry.name: entry for entry in entries}
+            if dirs.keys() != {"fingerprint", "out"}:
+                return None
+            for directory in dirs.values():
+                meta = directory.stat(follow_symlinks=False)
+                if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
+                    return None
+            with os.scandir(dirs["fingerprint"].path) as entries:
+                files = {entry.name: entry for entry in entries}
+            (record,) = (name for name in files if name.endswith(".json"))
+            role = record[:-5]
+            if not re.fullmatch(
+                r"(?:test-)?(?:lib|bin|integration-test|example|bench)-[\w-]+", role
+            ):
+                return None
+            dep = "dep-" + role
+            expected = {role, dep, record, "invoked.timestamp"}
+            if files.keys() - {"output-" + role} != expected:
+                return None
+            used = info.st_mtime_ns
+            for name, entry in files.items():
+                meta = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(meta.st_mode) or meta.st_dev != device:
+                    return None
+                if name == role:
+                    if meta.st_size != 16:
+                        return None
+                    used = max(used, meta.st_atime_ns)
+                used = max(used, meta.st_mtime_ns)
+            outputs = dep_files = 0
+            with os.scandir(dirs["out"].path) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.partition(".")[0].endswith(
+                        "-" + path.name
+                    ) or not re.fullmatch(r"[\w-]+(?:\.(?:d|rlib|rmeta|so|a))?", name):
+                        return None
+                    meta = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_dev != device:
+                        return None
+                    outputs += 1
+                    dep_files += name.endswith(".d")
+                    used = max(used, meta.st_mtime_ns, meta.st_atime_ns)
+            if outputs < 2 or dep_files != 1:
+                return None
+            # Never refresh Cargo's last-use observations during collection.
+            size = files[record].stat(follow_symlinks=False).st_size
+            if size > 256 * 1024:
+                return None
+            fd = os.open(
+                files[record].path,
+                os.O_RDONLY
+                | getattr(os, "O_NOATIME", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
+            try:
+                data = json.loads(os.read(fd, size))
+            finally:
+                os.close(fd)
+            (local,) = data["local"]
+            binding = local["CheckDepInfo"]
+            relative = (
+                f"{profile.name}/build/{path.parent.name}/{path.name}/fingerprint/{dep}"
+            )
+            if binding["fingerprint"] != "mtime" or binding["dep_info"] not in {
+                relative,
+                f"{profile.parent.name}/{relative}",
+            }:
+                return None
+            identity = (
+                data["target"],
+                data["path"],
+                data["profile"],
+                data["compile_kind"],
+            )
+            if not all(type(field) is int for field in identity):
+                return None
+            return cls(path, (role, *identity), used, info.st_ino)
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+
+def _unit_packages(
+    profiles: set[Path], packages: set[str], target: Path, device: int
+) -> Generator[Path]:
+    from molt.file_deletion import owned_leaf
+
+    for profile in profiles:
+        # Sessions and toolchain partitions have separate lifetime owners.
+        # Their locks still fence the target, but do not search inside them.
+        relative = profile.relative_to(target)
+        if relative.parts and relative.parts[0] in {"sessions", ".molt-toolchains"}:
+            continue
+        build = profile / "build"
+        try:
+            owned_leaf(build, target)
+            meta = build.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
+                continue
+            with os.scandir(build) as entries:
+                for entry in entries:
+                    if entry.name in packages and entry.is_dir(follow_symlinks=False):
+                        if entry.stat(follow_symlinks=False).st_dev == device:
+                            yield Path(entry.path)
+        except (OSError, ValueError):
+            continue
+
+
+def _superseded_units(
+    directories: Iterable[Path], device: int, cutoff: int
+) -> Generator[CargoUnit]:
+    """Read fingerprints on demand, in order of the earliest possible last use."""
+    pending: list[tuple[int, Path]] = []
+    packages_by_path: dict[Path, list[tuple[int, Path]]] = {}
+    for directory in directories:
+        try:
+            with os.scandir(directory) as entries:
+                units = sorted(
+                    (
+                        entry.stat(follow_symlinks=False).st_mtime_ns,
+                        directory / entry.name,
+                    )
+                    for entry in entries
+                    if entry.is_dir(follow_symlinks=False)
+                    and re.fullmatch("[0-9a-f]{16}", entry.name)
+                )
+        except OSError:
+            continue
+        if len(units) > 1 and units[0][0] < cutoff:
+            packages_by_path[directory] = units
+            pending.extend(item for item in units if item[0] < cutoff)
+    heapq.heapify(pending)
+
+    # A test-heavy crate can have hundreds of different targets but just
+    # one build of each. Group the directory entries by Cargo's marker name
+    # before paying for any cold fingerprint contents. Names only exclude
+    # candidates. Both sides still require complete validated records.
+    roles: dict[Path, str] = {}
+    siblings: dict[tuple[Path, str], list[Path]] = {}
+    records: dict[Path, CargoUnit | None] = {}
+
+    def read(path: Path) -> CargoUnit | None:
+        if path not in records:
+            records[path] = CargoUnit.read(path, path.parents[2], device)
+        return records[path]
+
+    # First encounter orders by the directory write, a lower bound. Requeue
+    # at the actual last use if a read or a write to an output moved it.
+    # An older sibling cannot have been retired as a newer witness: yields
+    # are oldest first and the comparison is strict.
+    newest: dict[tuple[Path, tuple[str, int, int, int, int]], int] = {}
+    while pending:
+        earliest, path = heapq.heappop(pending)
+        directory = path.parent
+        for _, sibling in packages_by_path.pop(directory, ()):
+            fingerprint = sibling / "fingerprint"
+            try:
+                info = fingerprint.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+                    continue
+                with os.scandir(fingerprint) as entries:
+                    (role,) = (e.name[:-5] for e in entries if e.name.endswith(".json"))
+            except (OSError, ValueError):
+                continue
+            group = siblings.setdefault((directory, role), [])
+            group.append(sibling)
+            if len(group) > 1:
+                roles[group[0]] = roles[sibling] = role
+        if path not in roles:
+            continue
+        unexamined = siblings[directory, roles[path]]
+        unit = read(path)
+        if unit is None or unit.last_use_ns >= cutoff:
+            continue
+        if earliest < unit.last_use_ns:
+            heapq.heappush(pending, (unit.last_use_ns, path))
+            continue
+        key = directory, unit.family
+        while newest.get(key, 0) <= unit.last_use_ns and unexamined:
+            witness = read(unexamined.pop())
+            if witness is not None:
+                found = directory, witness.family
+                newest[found] = max(newest.get(found, 0), witness.last_use_ns)
+        if newest.get(key, 0) > unit.last_use_ns:
+            yield unit
+
+
+# Each guest has two slots. Give proactive work 200 ms per slot plus the
+# package already in progress. A shortfall must instead exhaust candidates.
+_ADMISSION_UNIT_SLICE_S = 0.2
+
+
+def _admission_units(
+    record: ArtifactRecord,
+    owner: _FileLockHandle,
+    directories: Iterable[Path],
+    device: int,
+    cutoff: int,
+    deadline: float,
+) -> Generator[CargoUnit]:
+    """Resume between complete packages while the host still has headroom.
+
+    Only an ordering hint lives in the existing run-owner lock. A torn write
+    or removed package changes the start point, never the deletion decision.
+    Full recovery ignores this hint and merges all last-use queues.
+    """
+    lock = record.index.run_owner_lock_path(record.key)
+    fd = owner.file.fileno()
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or not os.path.samestat(info, lock.lstat())
+    ):
+        return
+    keys = sorted(
+        (hashlib.sha256(os.fsencode(path.relative_to(record.path))).digest(), path)
+        for path in directories
+    )
+    cursor = os.pread(fd, hashlib.sha256().digest_size, 0)
+    start = next((i for i, (key, _) in enumerate(keys) if key > cursor), 0)
+    for key, directory in keys[start:] + keys[:start]:
+        yield from _superseded_units((directory,), device, cutoff)
+        if time.monotonic() >= deadline:
+            try:
+                os.pwrite(fd, key, 0)
+            except OSError as error:
+                print(f"{lock}: could not retain package position ({error})")
+            return
+
+
+def retire_superseded_units(
+    record: ArtifactRecord,
+    cargo_lock: Path,
+    *,
+    admission_owner: _FileLockHandle | None,
+    required_free_bytes: int,
+    measure_free: Callable[[Path], int],
+) -> int:
+    """Under the slot, run-owner and exclusive record holds, retire oldest first."""
+    from molt.file_deletion import owned_leaf
+
+    root = record.index.anchor
+    target = record.path
+    free = measure_free(root)
+    if (
+        free >= required_free_bytes
+        or record.lease is not None
+        or apply_refusal((root,))
+    ):
+        return free
+    started = time.monotonic()
+    with cargo_lock.open("rb") as stream:
+        packages = {
+            row["name"]
+            for row in tomllib.load(stream)["package"]
+            if "source" not in row and re.fullmatch(r"[\w-]+", row["name"])
+        }
+    profiles: set[Path] = set()
+    device = root.stat().st_dev
+    cutoff = time.time_ns() - int(PROTECTION_WINDOW_S * 1e9)
+    retired = 0
+    with ExitStack() as stack:
+        if not _hold_build_locks(stack, target, (root,), profiles=profiles):
+            return free
+        locked = time.monotonic()
+        directories = _unit_packages(profiles, packages, target, device)
+        units = (
+            _superseded_units(directories, device, cutoff)
+            if admission_owner is None
+            else _admission_units(
+                record,
+                admission_owner,
+                directories,
+                device,
+                cutoff,
+                locked + _ADMISSION_UNIT_SLICE_S,
+            )
+        )
+        lookup = 0.0
+        while free < required_free_bytes:
+            seeking = time.monotonic()
+            unit = next(units, None)
+            lookup += time.monotonic() - seeking
+            if unit is None:
+                break
+            if CargoUnit.read(unit.path, unit.path.parents[2], device) != unit:
+                continue
+            tombstone = record.index.tombstones / f"{record.key}-{secrets.token_hex(8)}"
+            try:
+                owned_leaf(unit.path, root)
+                tombstone.parent.mkdir(parents=True, exist_ok=True)
+                owned_leaf(tombstone, root)
+                os.rename(unit.path, tombstone)
+            except (OSError, ValueError) as error:
+                print(f"{unit.path}: retained ({error})")
+                continue
+            ok, error = _default_delete(tombstone, root, unit.path)
+            if not ok:
+                print(f"{unit.path}: deletion pending ({error})")
+                break
+            retired += 1
+            free = measure_free(root)
+    print(
+        f"{target}: retired {retired} superseded Cargo units, "
+        f"locks {locked - started:.3f}s, lookup {lookup:.3f}s, total {time.monotonic() - started:.3f}s"
+    )
+    return free
 
 
 def target_lock_held(path: Path, roots: Iterable[Path]) -> bool:

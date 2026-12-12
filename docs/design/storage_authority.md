@@ -1186,6 +1186,55 @@ Everything else is created for a run and dies with that run.
 - *Daemons:* a process that outlives a run is a store's owner and is keyed
   by its settings (requirement 7). No other process outlives a run.
 
+**Bounded retention during migration (HF-1047).** On 2026-12-11 the
+101 GB Lima slot included 183 backend units totalling 18.8 GB. A worker
+already held its own slot at admission, so the collector skipped exactly
+the target that grew. WSL also refused a postsubmit gate 439,095,296 bytes
+below the floor. Keep whole active targets protected. The worker lends its
+slot descriptor only to its gate executor. Under pressure the collector
+checks the descriptor against the recorded slot and takes the target owner,
+record and Cargo locks before considering a unit. A competing launch keeps
+its hold. The same rule applies between gates.
+
+At the reclaim watermark, use the staged controller's Cargo.lock workspace
+packages, locked profile paths and Cargo 1.100 fingerprint records. No new
+persisted manifest or output size walk is needed. A flat rustc unit must
+bind its own dep-info and hashed outputs. The package, role (including test
+versus build), target, source path, profile and compile kind group replaceable
+units. Keep the most recently used in each group, ties, the two-hour protection
+window, build-script trees and ambiguous records. Last use takes the newer
+of writes and observed reads of the fingerprint marker or outputs. Linux
+relatime can coalesce reads, so age alone cannot grant custody. Recheck each
+unit under the locks, rename to the index tombstone, delete and remeasure.
+Cargo can rebuild an evicted variant on later demand. Group marker names
+within each package before reading cold fingerprints. A lone role has no
+possible successor. Only the complete records can establish supersession.
+
+A cold lookup across partitions cost 5.022 s on slot 0. The unit collector
+now visits only the shared profiles. Sessions and compiler partitions have
+their own retirement boundaries and retain all their locks. Above the floor
+each slot gets 200 ms plus the current package. Keep a single ordering hint
+on its existing run-owner lock, the digest of the last package coordinate.
+A missing or torn hint changes only where the next admission starts. It
+cannot select a path or authorize a move. Within a package always retire
+by last use. Below the floor and on explicit reclaim ignore the hint and
+merge the last-use order across all eligible shared packages.
+
+On Lima two collected, retired runs still charged 20 GiB each to the
+backing volume. Key each hold by commit and run ID. Before reserving,
+read only those runs on the selected host and device. An interrupted
+release is safe to finish after the matching record reaches a terminal
+state. Missing, mismatched and active records retain their charges.
+
+Below the build floor the existing full collector can also reclaim idle
+targets. For explicit recovery run
+`tools/trunk_landing.py reclaim --repo "$PWD" --host molt-linux` (or
+`molt-gate`) through the project launcher. This stages a command-free exec
+under the same slot with no toolchain selection. It reports collection,
+never a build pass. Lima backing pressure uses the same staged controller
+for the remaining deficit after discard. Normal work still needs its own
+admission. Disposable targets remain subject to the measurement below.
+
 **The cost to measure first.** Today a run is fast because it finds a warm
 Cargo target. A disposable run must take its warmth from the cache. Before
 any warm target is given up, measure on molt-linux, same commit, three

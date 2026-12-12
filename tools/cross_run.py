@@ -978,6 +978,23 @@ class SSHTransport(Transport):
                 f"{self.host.name}: collect {remote_name}: {result.stderr[-1000:]}"
             )
 
+    def stage_file_size(self, remote_name: str) -> int:
+        """Read the size of a closed archive from an older terminal record."""
+        path = self.remote_path(remote_name)
+        if self.host.shell == "powershell" and not self.host.wsl_distribution:
+            literal = "'" + path.replace("'", "''") + "'"
+            command = f"$ErrorActionPreference = 'Stop'; (Get-Item -LiteralPath {literal}).Length"
+        elif self.host.os is HostOS.MACOS:
+            command = f"stat -f %z {shlex.quote(path)}"
+        else:
+            command = f"stat -c %s -- {shlex.quote(path)}"
+        size = self.shell_command(command)
+        if not size.isascii() or not size.isdecimal():
+            raise ValueError(
+                f"{self.host.name}: invalid size for {remote_name}: {size!r}"
+            )
+        return int(size)
+
     def _scp_remote_path(self, path: str) -> str:
         """SFTP path syntax is distinct from a Windows shell argument.
 
