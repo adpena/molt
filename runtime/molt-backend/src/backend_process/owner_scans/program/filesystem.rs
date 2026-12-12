@@ -1084,23 +1084,40 @@ impl DiscoveryStage<'_> {
                 .is_none_or(|authority| authority == self.diagnostic_authority)
         {
             verify_source_digest(&prior.capture, expected)?;
-            let revision = session
-                .revisions
-                .acquire_with(source_view(&prior.input.key), &prior.input.key, || None)
-                .map_err(|error| SourceInputError::Refused(error).into_message(&name))?;
-            if let Some((revision, _)) = revision {
-                let id = prior.input.id;
-                let input = OwnerSession::bind_program_input(policy, target, id, revision);
-                self.sources.insert(
-                    name,
-                    AdmittedSource {
-                        input,
-                        capture: Arc::clone(&prior.capture),
-                        view,
-                        codec_authority: prior.codec_authority,
-                    },
-                );
-                return Ok(SourceAdmission::Admitted(id));
+            // A new connection has no local source slots. The accepted
+            // generation already holds the parsed tree and namespace for
+            // precisely this view. Rebind policy from scratch on edits.
+            if prior.view.support_roots == view.support_roots && prior.input.package == is_package {
+                let slot = source_view(&prior.input.key);
+                let revision =
+                    session
+                        .revisions
+                        .slots
+                        .entry(slot)
+                        .or_insert_with(|| super::SourceRevision {
+                            digest: prior.input.key.clone(),
+                            source: Arc::clone(&prior.input.source),
+                            file_execution: None,
+                            namespaces: [(
+                                package.map(str::to_owned),
+                                Arc::clone(&prior.input.namespace),
+                            )]
+                            .into(),
+                        });
+                if revision.digest == prior.input.key {
+                    let id = prior.input.id;
+                    let input = OwnerSession::bind_program_input(policy, target, id, revision);
+                    self.sources.insert(
+                        name,
+                        AdmittedSource {
+                            input,
+                            capture: Arc::clone(&prior.capture),
+                            view,
+                            codec_authority: prior.codec_authority,
+                        },
+                    );
+                    return Ok(SourceAdmission::Admitted(id));
+                }
             }
         }
 
@@ -1600,8 +1617,8 @@ impl DiscoveryStage<'_> {
         while let Some(importer) = self.work.pop_front() {
             let policy = importer.policy(target, platform);
             for unit in session
-                .program
-                .cache
+                .filesystem
+                .scans
                 .initializer_units(&importer.module(&policy))
             {
                 for name in &unit.imports {
@@ -1695,6 +1712,9 @@ fn needs_spawn(program: &SettledProgram) -> bool {
 #[derive(Default)]
 pub(in crate::backend_process) struct FilesystemState {
     admitted: Option<Arc<DiscoveredSources>>,
+    // Typed scans belong to the workspace, not to a link or publication.
+    // Exactly one solver at a time can extend the previous observations.
+    scans: molt_discovery::closed_world::program::ProgramScanCache,
 }
 
 pub(super) struct FilesystemRevisionRequest<'a> {
@@ -1763,17 +1783,16 @@ impl OwnerSession {
         &mut self,
         workspace: &std::sync::Mutex<FilesystemState>,
     ) {
-        let prior = workspace
+        let mut current = workspace
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .admitted
-            .clone();
-        self.filesystem.admitted = prior;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.filesystem.admitted = current.admitted.clone();
+        std::mem::swap(&mut self.filesystem.scans, &mut current.scans);
     }
 
     #[cfg(molt_backend_daemon)]
     pub(in crate::backend_process) fn accept_graph(
-        &self,
+        &mut self,
         workspace: &std::sync::Mutex<FilesystemState>,
     ) {
         if let Some(staged) = &self.program.staged_filesystem {
@@ -1782,6 +1801,7 @@ impl OwnerSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if staged.extends(&current) {
                 current.admitted = Some(Arc::clone(&staged.sources));
+                std::mem::swap(&mut current.scans, &mut self.filesystem.scans);
             }
         }
     }
@@ -2095,16 +2115,12 @@ impl OwnerSession {
                 .admitted
                 .as_ref()
                 .is_some_and(|prior| prior.cwd == cwd && prior.target == graph.target);
-            let retained = same_workspace.then(|| {
-                (
-                    std::mem::take(&mut self.revisions),
-                    std::mem::take(&mut self.program.cache),
-                )
-            });
+            let retained = same_workspace.then(|| std::mem::take(&mut self.revisions));
             self.begin(operation);
-            if let Some((revisions, scans)) = retained {
+            if let Some(revisions) = retained {
                 self.revisions = revisions;
-                self.program.cache = scans;
+            } else {
+                self.filesystem.scans = Default::default();
             }
         }
         let mut resolver =
@@ -2948,8 +2964,8 @@ pub(super) fn discover(
         }
         let answer = stage.with_catalog(target, platform, |catalog| {
             session
-                .program
-                .cache
+                .filesystem
+                .scans
                 .settle_resident(catalog, &root_slots, &mut session.evaluation)
                 .map_err(|error| format!("filesystem source demand: {error:?}"))
         })?;
@@ -3082,8 +3098,8 @@ pub(super) fn discover(
                     .collect();
                 Some(stage.with_catalog(target, platform, |catalog| {
                     session
-                        .program
-                        .cache
+                        .filesystem
+                        .scans
                         .plan_lowering(catalog, &selected)
                         .map_err(|error| format!("filesystem lowering schedule: {error:?}"))
                 })?)

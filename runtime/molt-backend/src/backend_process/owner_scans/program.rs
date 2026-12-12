@@ -1,9 +1,7 @@
 //! One admitted source revision and its held program for all requested outputs.
 use super::*;
 use crate::backend_process::syntax_facts::source_key;
-use molt_discovery::closed_world::program::{
-    DemandOwner, ModuleId, ProgramModule, ProgramScanCache,
-};
+use molt_discovery::closed_world::program::{DemandOwner, ModuleId, ProgramModule};
 use molt_discovery::namespace_graph::NamespacePremise;
 use std::sync::Arc;
 
@@ -92,7 +90,6 @@ impl Input {
 pub(super) struct ProgramState {
     revision: Option<u64>,
     target: Option<(TargetMinor, Option<String>)>,
-    cache: ProgramScanCache,
     #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     staged_filesystem: Option<filesystem::StagedFilesystemRevision>,
 }

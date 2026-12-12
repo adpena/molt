@@ -799,6 +799,9 @@ fn unavailable_codec_feeds_captured_bytes_to_the_normal_parser() {
     let AdmittedSource { input, capture, .. } = &parsed.sources["app"];
     assert_eq!(input.key, text_key("# coding: utf-7\nvalue = 'é'\n"));
     assert_eq!(capture.sha256(), &<[u8; 32]>::from(Sha256::digest(raw)));
+    // A new client starts without local slots. Reuse the held view only
+    // for matching support roots and codec authority.
+    let mut session = OwnerSession::default();
     let retained = discover_entry(
         &mut session,
         &mut resolver,
@@ -809,6 +812,10 @@ fn unavailable_codec_feeds_captured_bytes_to_the_normal_parser() {
     )
     .unwrap();
     assert!(Arc::ptr_eq(capture, &retained.sources["app"].capture));
+    assert!(Arc::ptr_eq(
+        &input.source,
+        &retained.sources["app"].input.source
+    ));
 
     let changed_authority = discover_entry(
         &mut session,
