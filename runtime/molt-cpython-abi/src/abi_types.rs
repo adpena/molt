@@ -2270,7 +2270,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // bool — subclass of int (inherits LONG_SUBCLASS); NOT BASETYPE (final).
         shell!(
             PyBool_Type,
-            Py_TPFLAGS_DEFAULT | Py_TPFLAGS_LONG_SUBCLASS,
+            Py_TPFLAGS_DEFAULT | Py_TPFLAGS_LONG_SUBCLASS | _Py_TPFLAGS_MATCH_SELF,
             &raw mut PyLong_Type
         );
         PyBool_Type.tp_basicsize =

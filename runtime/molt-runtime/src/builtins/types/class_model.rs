@@ -469,7 +469,7 @@ pub(crate) fn molt_type_new_attached_body(
             bases_vec.push(builtins.object);
         }
 
-        if prepare_class_base_layout(_py, &bases_vec, None).is_none() {
+        if prepare_class_base_layout(_py, &bases_vec, None).is_err() {
             if bases_owned {
                 dec_ref_bits(_py, bases_tuple_bits);
             }

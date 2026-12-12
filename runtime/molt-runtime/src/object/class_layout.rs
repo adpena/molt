@@ -82,6 +82,10 @@ impl NativeLayout {
         exception: molt_obj_model::ExceptionLayoutRoot::Base,
     };
 
+    pub(crate) fn inherited(best: Option<BestBase>) -> Self {
+        best.map_or(Self::PLAIN, |base| base.native)
+    }
+
     unsafe fn of(class: *mut u8) -> Self {
         unsafe {
             Self {
@@ -551,7 +555,7 @@ impl BaseSelection {
             let has_slots = introduces_slots(py, class)?;
             let bases = class_bases_vec(class_bases_bits(class));
             let best = self.select(py, &bases)?;
-            let inherited = best.map_or(NativeLayout::PLAIN, |base| base.native);
+            let inherited = NativeLayout::inherited(best);
             let introduces = class_declares(class, ClassDeclaration::IntrinsicLayout)
                 || class_declares(class, ClassDeclaration::IntValue)
                 || class_declares(class, ClassDeclaration::FloatValue)

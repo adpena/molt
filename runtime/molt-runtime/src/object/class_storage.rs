@@ -153,23 +153,6 @@ impl ClassSemanticPolicy {
             if (!self.immutable || super::class_set_immutable(py, class))
                 && (self.basetype || super::class_set_not_base(py, class))
             {
-                // Inherit the first collection category and any match-self
-                // support through the C3 order before exposing this class.
-                let mut flags = class_pattern_flags(class);
-                for &base in crate::builtins::type_ops::class_mro_view(py, class)
-                    .iter()
-                    .skip(1)
-                {
-                    if let Some(ptr) = crate::obj_from_bits(base).as_ptr() {
-                        let parent = class_pattern_flags(ptr);
-                        flags |= if flags & COLLECTION_FLAGS == 0 {
-                            parent
-                        } else {
-                            parent & !COLLECTION_FLAGS
-                        };
-                    }
-                }
-                class_install_pattern_flags(class, flags);
                 class_declare(class, ClassDeclaration::SemanticPolicySealed);
                 drop(retired_module);
                 true
@@ -377,6 +360,31 @@ pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
     PATTERN_BITS.into_iter().fold(0, |flags, (flag, bit)| {
         flags | (PatternFlags::from(word & bit != 0) * flag)
     })
+}
+
+/// CPython type_ready_inherit: the dominant direct base supplies
+/// match-self. The first collection in C3 order supplies its category.
+/// All bases are managed and retained by the new hierarchy at this point.
+pub(crate) unsafe fn class_inherit_pattern_flags(
+    class: *mut u8,
+    best: super::class_layout::BestBase,
+    ancestors: &[u64],
+) {
+    let flags_of = |base| unsafe {
+        class_pattern_flags(crate::obj_from_bits(base).as_ptr().expect("validated base"))
+    };
+    let mut flags = unsafe { class_pattern_flags(class) };
+    flags |= flags_of(best.direct) & _Py_TPFLAGS_MATCH_SELF;
+    if flags & COLLECTION_FLAGS == 0 {
+        for &base in ancestors {
+            let category = flags_of(base) & COLLECTION_FLAGS;
+            if category != 0 {
+                flags |= category;
+                break;
+            }
+        }
+    }
+    unsafe { class_install_pattern_flags(class, flags) };
 }
 
 pub(crate) unsafe fn class_install_pattern_flags(class: *mut u8, flags: PatternFlags) {

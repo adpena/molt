@@ -1,6 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
-use crate::TYPE_ID_OBJECT;
+use crate::object::class_layout::{BestBase, NativeLayout};
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};
 
@@ -29,15 +29,11 @@ pub(crate) fn prepare_class_base_layout(
     _py: &PyToken<'_>,
     bases: &[u64],
     class_ptr: Option<*mut u8>,
-) -> Option<(
-    u32,
-    crate::object::ObjectShapeId,
-    molt_obj_model::ExceptionLayoutRoot,
-)> {
+) -> Result<Option<BestBase>, ()> {
     for &base in bases {
         let Some(base_ptr) = obj_from_bits(base).as_ptr() else {
             raise_exception::<()>(_py, BuiltinExc::TypeError, "base must be a type object");
-            return None;
+            return Err(());
         };
         unsafe {
             if object_type_id(base_ptr) != TYPE_ID_TYPE {
@@ -52,16 +48,16 @@ pub(crate) fn prepare_class_base_layout(
                             BuiltinExc::TypeError,
                             "base must be a type object",
                         );
-                        return None;
+                        return Err(());
                     }
                     Err(()) => {
                         crate::cpython_abi_hooks::propagate_native_failure(_py, "base type");
-                        return None;
+                        return Err(());
                     }
                 };
                 if molt_cpython_abi::api::typeobj::PyType_Ready(native) < 0 {
                     crate::cpython_abi_hooks::propagate_native_failure(_py, "base readiness");
-                    return None;
+                    return Err(());
                 }
                 if (*native).tp_flags & molt_cpython_abi::abi_types::Py_TPFLAGS_BASETYPE == 0 {
                     let name =
@@ -80,7 +76,7 @@ pub(crate) fn prepare_class_base_layout(
                         "native C class storage cannot be inherited by a managed class",
                     );
                 }
-                return None;
+                return Err(());
             }
             if crate::object::class_is_not_base(_py, base_ptr) {
                 let name = class_name_for_error(base);
@@ -89,7 +85,7 @@ pub(crate) fn prepare_class_base_layout(
                     BuiltinExc::TypeError,
                     &format!("type '{name}' is not an acceptable base type"),
                 );
-                return None;
+                return Err(());
             }
             if Some(base_ptr) == class_ptr {
                 raise_exception::<()>(
@@ -97,23 +93,11 @@ pub(crate) fn prepare_class_base_layout(
                     BuiltinExc::TypeError,
                     "class cannot inherit from itself",
                 );
-                return None;
+                return Err(());
             }
         }
     }
-    match unsafe { crate::object::class_layout::select_best_base(_py, bases) } {
-        Ok(Some(best)) => Some((
-            best.native.type_id,
-            best.native.shape,
-            best.native.exception,
-        )),
-        Ok(None) => Some((
-            TYPE_ID_OBJECT,
-            crate::object::ObjectShapeId::Plain,
-            molt_obj_model::ExceptionLayoutRoot::Base,
-        )),
-        Err(()) => None,
-    }
+    unsafe { crate::object::class_layout::select_best_base(_py, bases) }
 }
 
 pub(crate) fn molt_class_set_base_attached_body(
@@ -221,17 +205,9 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
             return Err(());
         }
     }
-    let Some((
-        inherited_instance_type_id,
-        inherited_instance_shape,
-        inherited_exception_layout_root,
-    )) = prepare_class_base_layout(_py, &bases_vec, Some(class_ptr))
-    else {
-        return Err(());
-    };
-    if !unsafe {
-        crate::object::class_can_inherit_instance_shape_id(class_ptr, inherited_instance_shape)
-    } {
+    let best = prepare_class_base_layout(_py, &bases_vec, Some(class_ptr))?;
+    let inherited = NativeLayout::inherited(best);
+    if !unsafe { crate::object::class_can_inherit_instance_shape_id(class_ptr, inherited.shape) } {
         raise_exception::<()>(
             _py,
             BuiltinExc::TypeError,
@@ -239,9 +215,7 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
         );
         return Err(());
     }
-    if !unsafe {
-        crate::object::class_can_inherit_instance_type_id(class_ptr, inherited_instance_type_id)
-    } {
+    if !unsafe { crate::object::class_can_inherit_instance_type_id(class_ptr, inherited.type_id) } {
         raise_exception::<()>(
             _py,
             BuiltinExc::TypeError,
@@ -250,10 +224,7 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
         return Err(());
     }
     if !unsafe {
-        crate::object::class_can_inherit_exception_layout_root(
-            class_ptr,
-            inherited_exception_layout_root,
-        )
+        crate::object::class_can_inherit_exception_layout_root(class_ptr, inherited.exception)
     } {
         raise_exception::<()>(
             _py,
@@ -315,28 +286,31 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
         let bases_updated = old_bases != bases_bits;
         let mro_updated = old_mro != mro_bits;
         if bases_updated || mro_updated {
-            let published = crate::object::class_inherit_instance_type_id(
-                class_ptr,
-                inherited_instance_type_id,
-            );
+            let published =
+                crate::object::class_inherit_instance_type_id(class_ptr, inherited.type_id);
             debug_assert!(
                 published,
                 "validated instance-kind publication must succeed"
             );
             let shape_published =
-                crate::object::class_inherit_instance_shape_id(class_ptr, inherited_instance_shape);
+                crate::object::class_inherit_instance_shape_id(class_ptr, inherited.shape);
             debug_assert!(
                 shape_published,
                 "validated instance-shape publication must succeed"
             );
-            let exception_layout_published = crate::object::class_inherit_exception_layout_root(
-                class_ptr,
-                inherited_exception_layout_root,
-            );
+            let exception_layout_published =
+                crate::object::class_inherit_exception_layout_root(class_ptr, inherited.exception);
             debug_assert!(
                 exception_layout_published,
                 "validated exception-layout publication must succeed"
             );
+            if let Some(best) = best {
+                crate::object::class_storage::class_inherit_pattern_flags(
+                    class_ptr,
+                    best,
+                    &mro[1..],
+                );
+            }
         }
         // Invalidate the committed hierarchy before the first displaced owner
         // can reenter Python.
