@@ -386,11 +386,15 @@ impl ScopeTree {
     /// first enclosing scope that is not an inline comprehension. Empty for
     /// any other scope.
     pub(super) fn inline_chain(&self, tree: &Tree, scope: ScopeId) -> Vec<ScopeId> {
+        // A deferred evaluator and its root expression can share a node.
+        // Only the actual comprehension is inlined into that evaluator.
         let inline = |id: ScopeId| {
-            matches!(
-                tree.node(self.scope(id).node),
-                Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-            )
+            let scope = self.scope(id);
+            scope.kind == ScopeKind::Comprehension
+                && matches!(
+                    tree.node(scope.node),
+                    Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
+                )
         };
         let mut chain = Vec::new();
         if !inline(scope) {

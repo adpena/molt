@@ -141,10 +141,11 @@ variadic_generic()
 
 
 def scoped_alias():
-    type Family[T] = (T, [lambda: T for T in (1, 2)], T)
-    (parameter,) = Family.__type_params__
+    type Family[T: [lambda: T for T in (3, 4)]] = (T, [lambda: T for T in (1, 2)], T)
+    (T,) = Family.__type_params__
+    assert [read() for read in T.__bound__] == [4, 4]
     before, readers, after = Family.__value__
-    assert before is parameter and after == 2
+    assert before is T and after == 2
     assert [read() for read in readers] == [2, 2]
     print("alias cell", before is after, readers[0]())
 

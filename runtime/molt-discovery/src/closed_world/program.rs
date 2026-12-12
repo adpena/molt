@@ -3002,7 +3002,10 @@ mod tests {
         ]
         .map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
         let callback = closed_callback();
-        let policy = premise_policy(&callback);
+        let policy = UnitPolicy {
+            target_minor: target.minor(),
+            ..premise_policy(&callback)
+        };
         let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
             name,
             source: &sources[index],
