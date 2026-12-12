@@ -827,8 +827,9 @@ mod tests {
 
         request.revision = 3;
         request.previous = Some(2);
-        request.initializers.as_mut().unwrap().modules =
-            vec![initializer("provider", "if False:\n    pass\n")];
+        // Reject a contradictory layout even when the source is unchanged.
+        let provider = &mut request.initializers.as_mut().unwrap().modules[0];
+        provider.context.global_layout.push("value".into());
         let withdrawal = owners.settle_program(&request).unwrap();
         assert!(withdrawal.initializers.is_empty());
         assert!(!owners.holds_initializer(&replaced_digest));

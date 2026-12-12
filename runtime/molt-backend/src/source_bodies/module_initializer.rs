@@ -68,7 +68,7 @@ pub(super) struct NamespaceEmission<'a> {
     pub(super) source: &'a ProgramSource,
     pub(super) input: &'a ModuleInitializerInput<'a>,
     pub(super) frame_locals_exposed: bool,
-    pub(super) declarations: &'a mut class::NamespaceDeclarations,
+    declarations: &'a mut class::NamespaceDeclarations,
 }
 
 pub struct ModuleInitializerInput<'a> {
