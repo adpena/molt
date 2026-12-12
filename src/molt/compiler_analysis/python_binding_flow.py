@@ -3692,8 +3692,8 @@ class _Analyzer:
 
         Without a graph premise every global stays callback-exposed. With one,
         a callback rebinds only names declared ``global`` in deferred code,
-        own-namespace item writes and the names other code writes. A module
-        that reflects its own namespace dynamically keeps the whole namespace.
+        own-namespace item writes and the names other code writes. An unknown
+        write target leaves every global exposed to callbacks.
         """
         foreign = self.policy.foreign_namespace_writes
         if foreign is None:
