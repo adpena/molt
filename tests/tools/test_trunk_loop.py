@@ -641,7 +641,7 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         out.mkdir()
         dep = fp / ("dep-" + role)
         dep.touch()
-        (fp / role).write_text("0123456789abcdef")
+        (fp / role).write_text("0123456789abcdef", encoding="utf-8")
         (fp / "invoked.timestamp").touch()
         (fp / (role + ".json")).write_text(
             json.dumps(
@@ -659,7 +659,8 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
                         }
                     ],
                 }
-            )
+            ),
+            encoding="utf-8",
         )
         for suffix in (".d", ".rlib"):
             (out / f"molt_backend-{path.name}{suffix}").write_bytes(b"compiled")

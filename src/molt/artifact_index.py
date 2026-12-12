@@ -35,8 +35,8 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import heapq
 import json
-import tomllib
 import os
 import re
 import secrets
@@ -44,6 +44,7 @@ import stat
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -1086,6 +1087,78 @@ class CargoUnit:
             return None
 
 
+def _superseded_units(
+    profiles: set[Path], packages: set[str], target: Path, device: int, cutoff: int
+) -> Generator[CargoUnit]:
+    """Read fingerprints on demand, in order of the earliest possible last use."""
+    from molt.file_deletion import owned_leaf
+
+    pending: list[tuple[int, Path]] = []
+    siblings: dict[Path, list[tuple[int, Path]]] = {}
+    for profile in profiles:
+        build = profile / "build"
+        try:
+            owned_leaf(build, target)
+            meta = build.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
+                continue
+        except (OSError, ValueError):
+            continue
+        for package in packages:
+            directory = build / package
+            try:
+                meta = directory.lstat()
+                if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
+                    continue
+                with os.scandir(directory) as entries:
+                    units = sorted(
+                        (
+                            entry.stat(follow_symlinks=False).st_mtime_ns,
+                            directory / entry.name,
+                        )
+                        for entry in entries
+                        if entry.is_dir(follow_symlinks=False)
+                        and re.fullmatch("[0-9a-f]{16}", entry.name)
+                    )
+            except OSError:
+                continue
+            if len(units) > 1 and units[0][0] < cutoff:
+                siblings[directory] = units
+                pending.extend(item for item in units if item[0] < cutoff)
+    heapq.heapify(pending)
+
+    records: dict[Path, CargoUnit | None] = {}
+
+    def read(path: Path) -> CargoUnit | None:
+        if path not in records:
+            records[path] = CargoUnit.read(path, path.parents[2], device)
+        return records[path]
+
+    # First encounter orders by the directory write, a lower bound. Requeue
+    # at the actual last use if a read or a write to an output moved it.
+    # An older sibling cannot have been retired as a newer witness: yields
+    # are oldest first and the comparison is strict.
+    newest: dict[tuple[Path, tuple[str, int, int, int, int]], int] = {}
+    while pending:
+        earliest, path = heapq.heappop(pending)
+        unit = read(path)
+        if unit is None or unit.last_use_ns >= cutoff:
+            continue
+        if earliest < unit.last_use_ns:
+            heapq.heappush(pending, (unit.last_use_ns, path))
+            continue
+        directory = path.parent
+        key = directory, unit.family
+        unexamined = siblings[directory]
+        while newest.get(key, 0) <= unit.last_use_ns and unexamined:
+            witness = read(unexamined.pop()[1])
+            if witness is not None:
+                found = directory, witness.family
+                newest[found] = max(newest.get(found, 0), witness.last_use_ns)
+        if newest.get(key, 0) > unit.last_use_ns:
+            yield unit
+
+
 def retire_superseded_units(
     record: ArtifactRecord,
     cargo_lock: Path,
@@ -1119,64 +1192,14 @@ def retire_superseded_units(
     with ExitStack() as stack:
         if not _hold_build_locks(stack, target, (root,), profiles=profiles):
             return free
-        candidates: list[CargoUnit] = []
-        for profile in sorted(profiles):
-            for package in sorted(packages):
-                directory = profile / "build" / package
-                if not directory.is_dir():
-                    continue
-                try:
-                    owned_leaf(directory, target)
-                    if directory.is_symlink() or directory.stat().st_dev != device:
-                        continue
-                    with os.scandir(directory) as entries:
-                        by_write = sorted(
-                            (entry.stat(follow_symlinks=False).st_mtime_ns, entry.name)
-                            for entry in entries
-                            if entry.is_dir(follow_symlinks=False)
-                        )
-                except (OSError, ValueError):
-                    continue
-                # Directory mtime bounds last use from below. Read full records
-                # only for possibly old units and the newer witnesses needed to
-                # prove their supersession. A recent package costs no file reads.
-                if len(by_write) < 2 or by_write[0][0] >= cutoff:
-                    continue
-                oldest = []
-                latest: dict[tuple[str, int, int, int, int], int] = {}
-                for written, name in by_write:
-                    if written >= cutoff:
-                        break
-                    unit = CargoUnit.read(directory / name, profile, device)
-                    if unit is None:
-                        continue
-                    if unit.last_use_ns < cutoff:
-                        oldest.append(unit)
-                    latest[unit.family] = max(
-                        latest.get(unit.family, 0), unit.last_use_ns
-                    )
-                missing = {
-                    unit.family
-                    for unit in oldest
-                    if unit.last_use_ns == latest[unit.family]
-                }
-                for written, name in reversed(by_write):
-                    if not missing or written < cutoff:
-                        break
-                    witness = CargoUnit.read(directory / name, profile, device)
-                    if (
-                        witness is not None
-                        and witness.family in missing
-                        and witness.last_use_ns >= cutoff
-                    ):
-                        latest[witness.family] = witness.last_use_ns
-                        missing.remove(witness.family)
-                candidates.extend(
-                    unit for unit in oldest if unit.last_use_ns < latest[unit.family]
-                )
-        discovered = time.monotonic()
-        for unit in sorted(candidates, key=lambda item: (item.last_use_ns, item.path)):
-            if free >= required_free_bytes:
+        locked = time.monotonic()
+        units = _superseded_units(profiles, packages, target, device, cutoff)
+        lookup = 0.0
+        while free < required_free_bytes:
+            seeking = time.monotonic()
+            unit = next(units, None)
+            lookup += time.monotonic() - seeking
+            if unit is None:
                 break
             if CargoUnit.read(unit.path, unit.path.parents[2], device) != unit:
                 continue
@@ -1196,8 +1219,8 @@ def retire_superseded_units(
             retired += 1
             free = measure_free(root)
     print(
-        f"{target}: superseded Cargo units {retired}/{len(candidates)} retired, "
-        f"lookup {discovered - started:.3f}s, total {time.monotonic() - started:.3f}s"
+        f"{target}: retired {retired} superseded Cargo units, "
+        f"locks {locked - started:.3f}s, lookup {lookup:.3f}s, total {time.monotonic() - started:.3f}s"
     )
     return free
 
