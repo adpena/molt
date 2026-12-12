@@ -350,9 +350,7 @@ fn c_error_ingress_preserves_native_identity_and_api_specific_context() {
             drop(context);
             drop(raised);
 
-            let trace_class = crate::builtin_classes(py).traceback;
-            let trace_class = crate::obj_from_bits(trace_class).as_ptr().unwrap();
-            let traceback_bits = crate::alloc_instance_for_class(py, trace_class);
+            let traceback_bits = super::native_test_fixture::traceback_bits(py);
             let traceback_owner =
                 OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback_bits));
             let traceback = traceback_owner.as_ptr();
@@ -466,10 +464,7 @@ fn c_error_normalization_transfers_constructor_failure_and_rejects_invalid_class
         assert_eq!(raised.value, failure);
         drop(raised);
 
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+        let trace_bits = super::native_test_fixture::traceback_bits(py);
         let traceback = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
         let mut normalized = errors::OwnedCError {
             exc_type: object::Py_NewRef(class_ptr),
@@ -1131,10 +1126,7 @@ unsafe fn raised_exception_transfer_cases(py: &crate::PyToken<'_>) {
         });
         DROP_OBSERVES.store(true, Ordering::SeqCst);
         let drops_before = DROPS.load(Ordering::SeqCst);
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+        let trace_bits = super::native_test_fixture::traceback_bits(py);
         let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
         assert!(!trace.as_ptr().is_null());
         for runtime_old in [false, true] {
@@ -3059,10 +3051,7 @@ fn native_numeric_retirement_completes_error_transport_and_keeps_shielding_expli
         PERCENT_MANAGED_FACTORY_TYPE.store(&raw mut *returned, Ordering::SeqCst);
         PERCENT_MANAGED_FACTORY_KIND.store(0, Ordering::SeqCst);
         let failure = exception(&raw mut PyExc_LookupError, &[]);
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+        let trace_bits = super::native_test_fixture::traceback_bits(py);
         let traceback = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
         assert!(!traceback.as_ptr().is_null());
         assert_eq!(
@@ -4052,10 +4041,7 @@ fn dictionary_typed_lookup_distinguishes_prior_errors_from_native_hash_failures(
             let prior_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(prior.bits());
             assert!(!prior_view.is_null());
             let failure = exception(&raw mut PyExc_LookupError, &[]);
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
-            let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let trace_bits = super::native_test_fixture::traceback_bits(py);
             let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
             assert!(!trace.as_ptr().is_null());
             FAILURE.store(failure.as_ptr(), Ordering::SeqCst);
@@ -4285,10 +4271,7 @@ fn fallible_c_preparation_retires_runtime_prior_under_the_selected_native_failur
             let prior = exception(&raw mut PyExc_ValueError, &[payload.as_ptr()]);
             drop(payload);
             let selected = exception(&raw mut PyExc_LookupError, &[]);
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
-            let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let trace_bits = super::native_test_fixture::traceback_bits(py);
             let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
             assert!(!trace.as_ptr().is_null());
             assert_eq!(
@@ -4452,13 +4435,10 @@ fn normalization_failure_note_uses_base_descriptor_and_preserves_original_failur
             let override_callable =
                 OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *override_type, 0));
             assert!(!input.as_ptr().is_null() && !override_callable.as_ptr().is_null());
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
-            let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let trace_bits = super::native_test_fixture::traceback_bits(py);
             let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
             assert!(!trace.as_ptr().is_null());
-            let updated_trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let updated_trace_bits = super::native_test_fixture::traceback_bits(py);
             let updated_trace =
                 OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(updated_trace_bits));
             assert!(!updated_trace.as_ptr().is_null());

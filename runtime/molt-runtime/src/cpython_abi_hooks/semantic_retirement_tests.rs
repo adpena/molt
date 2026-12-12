@@ -855,12 +855,7 @@ fn managed_truth_length_and_hint_retire_sole_native_owners_at_cpython_boundaries
                 GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(failure_owner.bits()),
             );
             assert!(!failure.as_ptr().is_null());
-            let traceback_bits = crate::alloc_instance_for_class(
-                py,
-                obj_from_bits(crate::builtin_classes(py).traceback)
-                    .as_ptr()
-                    .unwrap(),
-            );
+            let traceback_bits = super::native_test_fixture::traceback_bits(py);
             let traceback = refcount::ProtectedPyObject::from_owned(
                 GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback_bits),
             );

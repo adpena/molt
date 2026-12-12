@@ -12902,7 +12902,7 @@ mod tests {
             PyTuple_GetSlice, PyTuple_New, PyTuple_SetItem,
         };
 
-        let first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
+        let first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1100) };
         let second = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(2000) };
         assert!(!first.is_null() && !second.is_null());
 
@@ -13015,7 +13015,7 @@ mod tests {
         );
         assert_list(fast_from_iterator, &[first, second]);
 
-        let equal_first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
+        let equal_first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1100) };
         assert!(!equal_first.is_null());
         assert_ne!(equal_first, first);
         let nested_left = unsafe { PyTuple_New(1) };

@@ -880,7 +880,8 @@ mod tests {
                         (crate::NameId::FCode, code_bits),
                         (crate::NameId::FBack, MoltObject::none().bits()),
                         (crate::NameId::FLineno, MoltObject::from_int(1).bits()),
-                        (crate::NameId::FLasti, MoltObject::from_int(0).bits()),
+                        // The synthetic code has no instruction location.
+                        (crate::NameId::FLasti, MoltObject::from_int(-1).bits()),
                     ] {
                         let name = name.owned_bits(py).unwrap();
                         let value = unsafe {
