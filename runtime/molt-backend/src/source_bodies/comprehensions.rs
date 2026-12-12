@@ -1,7 +1,7 @@
 //! PEP 709 uses the enclosing execution frame. Acquire the outer iterator
 //! before shadowing any targets. Move each previous binding out of its
 //! physical home and restore it even when a later move fails.
-use super::{BodyRefusal, Emitter, Home, Lowered, Operand};
+use super::{BodyRefusal, Emitter, Home, InlineTarget, Lowered, Operand, RuntimeFn};
 use molt_discovery::{Node, NodeId, Position};
 use molt_ir::{OpIR, OpKind};
 
@@ -53,11 +53,8 @@ impl Emitter<'_> {
             }
             _ => unreachable!("materialized comprehension"),
         };
-        let (scopes, _) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
+        let scopes = self.source.lexical_scopes();
         let scope = scopes.scope(scopes.scope_of(id).ok_or(BodyRefusal::DeclarationLayout)?);
-        if !scope.cells.is_empty() {
-            return Err(BodyRefusal::DeclarationLayout);
-        }
         let bindings = &scope
             .regions
             .as_ref()
@@ -68,7 +65,19 @@ impl Emitter<'_> {
         };
         let iterator = self.acquire_iterator(*iter, *is_async, pos)?;
         let mut restore = Vec::with_capacity(bindings.len());
+        let mark = self.inline_slots.len();
         for name in bindings {
+            let captured = scope.cells.contains(name);
+            if self.class_namespace.is_some() {
+                let target = if captured {
+                    let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+                    InlineTarget::Cell(self.runtime_call(RuntimeFn::CellNew, [missing], Some(pos)))
+                } else {
+                    InlineTarget::Local(self.temp())
+                };
+                self.inline_slots.push((name, target));
+                continue;
+            }
             let slot = self.local_slot(name);
             let prior = if let Some(frame) = &self.stateful {
                 let offset = *frame
@@ -88,7 +97,23 @@ impl Emitter<'_> {
             let handler = self.label();
             let outer = std::mem::replace(&mut self.exception_label, handler);
             restore.push((slot, prior, home, outer));
-            self.inline_slots.push(slot);
+            let target = if captured {
+                // A distinct cell per evaluation, shared across iterations.
+                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+                let cell = self.runtime_call(RuntimeFn::CellNew, [missing], Some(pos));
+                if let Some(frame) = &self.stateful {
+                    self.store_task_word(frame.lexical_offsets[slot], cell.clone(), Some(pos));
+                    InlineTarget::Cell(cell)
+                } else {
+                    let mut publish = OpIR::new(OpKind::FrameHomeCell);
+                    publish.args = Some(vec![cell]);
+                    publish.value = Some(slot as i64);
+                    InlineTarget::Cell(self.value(publish, Some(pos)).name)
+                }
+            } else {
+                InlineTarget::Home
+            };
+            self.inline_slots.push((name, target));
         }
         let result = self.collection(kind, hint, Vec::new(), Some(pos));
         self.generate_items(
@@ -97,8 +122,8 @@ impl Emitter<'_> {
             Destination::Collection(&result.name, insert),
             pos,
         )?;
+        self.inline_slots.truncate(mark);
         for (slot, prior, home, outer) in restore.into_iter().rev() {
-            self.inline_slots.pop();
             self.homes[slot] = home;
             let failed = std::mem::replace(&mut self.exception_label, outer);
             let done = self.label();

@@ -58,7 +58,6 @@ impl<'t> Emitter<'t> {
             globals: global_names,
         } = plan;
         if !self.declaration_binding_valid(enclosing, binding_storage)
-            || !layout.variables.is_empty()
             || layout.class_cells.conditional_annotations
         {
             return Err(BodyRefusal::DeclarationLayout);
@@ -85,7 +84,7 @@ impl<'t> Emitter<'t> {
             qualname: &qualname,
             filename: input.filename,
             doc: None,
-            varnames: &[],
+            varnames: &layout.variables,
             code_names: &layout.names,
             freevars: &layout.freevars,
             cellvars: &layout.cellvars,

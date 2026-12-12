@@ -177,7 +177,13 @@ impl ScopeTree {
         self.scopes[id.index()].subtree_end = self.scopes.len();
     }
 
-    fn collect_annotation(&mut self, tree: &Tree, node: NodeId, parent: ScopeId) {
+    fn collect_annotation(
+        &mut self,
+        tree: &Tree,
+        node: NodeId,
+        parent: ScopeId,
+        parameters: &BTreeSet<Box<str>>,
+    ) {
         let id = ScopeId(u32::try_from(self.scopes.len()).expect("fewer than 2**32 scopes"));
         self.scopes.push(Scope {
             node,
@@ -189,7 +195,7 @@ impl ScopeTree {
                 body: vec![node],
                 kind: RegionKind::Annotation,
                 parameters: Vec::new(),
-                type_parameters: BTreeSet::new(),
+                type_parameters: parameters.clone(),
             }),
             declarations: lexical::scope_declarations(tree, &[node], [], self.annotation_execution),
             cells: BTreeSet::new(),
@@ -206,12 +212,12 @@ impl ScopeTree {
 
     fn collect(&mut self, tree: &Tree, node: NodeId, parent: ScopeId) {
         let kind = match tree.node(node) {
-            Node::FunctionDef { .. } | Node::Lambda { .. } => Some(ScopeKind::Function),
-            Node::ClassDef { .. } => Some(ScopeKind::Class),
+            Node::FunctionDef { .. } | Node::Lambda { .. } => ScopeKind::Function,
+            Node::ClassDef { .. } => ScopeKind::Class,
             Node::ListComp { .. }
             | Node::SetComp { .. }
             | Node::DictComp { .. }
-            | Node::GeneratorExp { .. } => Some(ScopeKind::Comprehension),
+            | Node::GeneratorExp { .. } => ScopeKind::Comprehension,
             Node::AnnAssign {
                 target,
                 annotation,
@@ -228,19 +234,22 @@ impl ScopeTree {
                     self.collect(tree, *value, parent);
                 }
                 if *simple {
-                    self.collect_annotation(tree, *annotation, parent);
+                    self.collect_annotation(tree, *annotation, parent, &BTreeSet::new());
                 }
                 return;
             }
-            Node::TypeAlias { .. } => None,
+            Node::TypeAlias { .. } => {
+                let regions = lexical::regions(tree, node, self.annotation_execution);
+                for &expr in &regions.annotations {
+                    self.collect_annotation(tree, expr, parent, &regions.type_parameters);
+                }
+                return;
+            }
             _ => {
                 tree.node(node)
                     .for_each_child(|child| self.collect(tree, child, parent));
                 return;
             }
-        };
-        let Some(kind) = kind else {
-            return;
         };
         let regions = lexical::regions(tree, node, self.annotation_execution);
         let declarations = lexical::definition_declarations(tree, node, self.annotation_execution);
@@ -248,12 +257,8 @@ impl ScopeTree {
         for &expression in &regions.enclosing {
             self.collect(tree, expression, parent);
         }
-        if self.annotation_execution == AnnotationExecution::Deferred
-            && matches!(tree.node(node), Node::FunctionDef { type_params, .. } if type_params.is_empty())
-        {
-            for &expression in &regions.annotations {
-                self.collect_annotation(tree, expression, parent);
-            }
+        for &expression in &regions.annotations {
+            self.collect_annotation(tree, expression, parent, &regions.type_parameters);
         }
         let id = ScopeId(u32::try_from(self.scopes.len()).expect("fewer than 2**32 scopes"));
         let body = regions.body.clone();
@@ -287,9 +292,26 @@ impl ScopeTree {
     /// The function scope (or module) that owns `name` for a read or write
     /// in `scope` that `scope` does not bind itself.
     fn enclosing_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
-        let mut current = self.scope(scope).parent;
-        while let Some(id) = current {
+        // A generic declaration introduces parameter cells between its
+        // body and its definer. Never promote a same-spelled outer local.
+        let mut child = self.scope(scope);
+        while let Some(id) = child.parent {
+            if child
+                .regions
+                .as_ref()
+                .is_some_and(|r| r.type_parameters.contains(name))
+            {
+                return None;
+            }
             let candidate = self.scope(id);
+            if child.kind == ScopeKind::Annotation
+                && candidate.kind == ScopeKind::Class
+                && self.binds(id, name)
+                && !candidate.declarations.nonlocals.contains(name)
+            {
+                // The evaluator consults the prepared mapping and globals.
+                return None;
+            }
             match candidate.kind {
                 ScopeKind::Module => return None,
                 ScopeKind::Class => {}
@@ -302,7 +324,7 @@ impl ScopeTree {
                     }
                 }
             }
-            current = candidate.parent;
+            child = candidate;
         }
         None
     }
@@ -363,7 +385,7 @@ impl ScopeTree {
     /// directly: the inline comprehensions enclosing it and their host, the
     /// first enclosing scope that is not an inline comprehension. Empty for
     /// any other scope.
-    fn inline_chain(&self, tree: &Tree, scope: ScopeId) -> Vec<ScopeId> {
+    pub(super) fn inline_chain(&self, tree: &Tree, scope: ScopeId) -> Vec<ScopeId> {
         let inline = |id: ScopeId| {
             matches!(
                 tree.node(self.scope(id).node),

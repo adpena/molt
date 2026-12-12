@@ -216,6 +216,8 @@ pub struct TypeEvaluator {
     pub name: Box<str>,
     pub freevars: Vec<Box<str>>,
     pub globals: Vec<Box<str>>,
+    pub variables: Vec<Box<str>>,
+    pub cellvars: Vec<Box<str>>,
 }
 pub const TYPE_TUPLE: &str = ".type_params";
 pub const TYPE_FORMAT: &str = ".format";
@@ -344,7 +346,15 @@ impl SymbolTable {
             };
             let mut freevars = Vec::new();
             let mut globals = Vec::new();
-            for (name, _) in &entry.symbols {
+            let mut variables = Vec::new();
+            let mut cellvars = Vec::new();
+            for (name, flags) in &entry.symbols {
+                if flags & (DEF_COMP_ITER | DEF_COMP_CELL) != 0 {
+                    variables.push(name.clone());
+                }
+                if flags & DEF_COMP_CELL != 0 || entry.scope(name) == Some(Scope::Cell) {
+                    cellvars.push(name.clone());
+                }
                 match entry.scope(name) {
                     Some(Scope::Free) => freevars.push(name.clone()),
                     Some(Scope::GlobalExplicit | Scope::GlobalImplicit) => {
@@ -360,6 +370,8 @@ impl SymbolTable {
                     name: entry.name,
                     freevars,
                     globals,
+                    variables,
+                    cellvars,
                 },
             ));
         }

@@ -512,7 +512,15 @@ impl ProgramSource {
                 }
                 _ => return None,
             };
-            let parent = self.enclosing_definition_scope(current)?;
+            let mut parent = self.enclosing_definition_scope(current)?;
+            // PEP 709 targets have lexical scopes but no code object or
+            // qualname segment. An enclosing generator remains a code owner.
+            if let Some(&host) = scopes.inline_chain(&self.tree, parent).last() {
+                parent = host;
+                if scopes.scope(parent).kind == ScopeKind::Annotation {
+                    parent = self.enclosing_definition_scope(parent)?;
+                }
+            }
             let parent_scope = scopes.scope(parent);
             if parent_scope.kind == ScopeKind::Module
                 || binding.is_some_and(|name| parent_scope.declarations.globals.contains(name))

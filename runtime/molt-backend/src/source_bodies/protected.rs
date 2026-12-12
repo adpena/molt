@@ -546,9 +546,11 @@ impl<'t> Emitter<'t> {
         let body_exit = self.branch(body, position)?;
         self.regions.pop();
         self.exception_label = outer;
+        let mut reaches_done = false;
         if body_exit == StatementExit::Normal {
             self.emit_label(OpKind::TryEnd, handler, pos);
             if self.branch(orelse, position)? == StatementExit::Normal {
+                reaches_done = true;
                 self.emit_label(OpKind::Jump, done, pos);
             }
         }
@@ -605,6 +607,7 @@ impl<'t> Emitter<'t> {
             self.regions.pop();
             self.exception_label = outer;
             if matched == StatementExit::Normal {
+                reaches_done = true;
                 self.end_handler(cleanup, bound, Exit::Normal, pos);
                 self.emit_label(OpKind::Jump, done, pos);
             }
@@ -629,6 +632,9 @@ impl<'t> Emitter<'t> {
             self.raise_prepared(error, pos);
         }
         self.failed_handler(failed, None, pos);
+        if !reaches_done {
+            return Ok(StatementExit::Return);
+        }
         self.emit_label(OpKind::Label, done, pos);
         self.homes.fill(Home::MaybeUnbound);
         Ok(StatementExit::Normal)

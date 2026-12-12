@@ -304,6 +304,14 @@ impl Home {
 const SOURCE_FAILURE: i64 = 1;
 const NO_FRAME_FAILURE: i64 = 2;
 
+// PEP 709 targets shadow the containing scope only for the loop. A class
+// body has a namespace rather than an optimized frame for its body locals.
+enum InlineTarget {
+    Home,
+    Local(String),
+    Cell(String),
+}
+
 struct Emitter<'t> {
     target: TargetMinor,
     tree: &'t Tree,
@@ -311,7 +319,7 @@ struct Emitter<'t> {
     operands: Vec<String>,
     locals: Vec<String>,
     homes: Vec<Home>,
-    inline_slots: Vec<usize>,
+    inline_slots: Vec<(&'t str, InlineTarget)>,
     writable_frame: bool,
     next_temp: usize,
     current_line: Option<u32>,
@@ -1205,13 +1213,15 @@ impl<'t> Emitter<'t> {
 
     // A PEP 709 target occupies a host slot even if the same name
     // outside this comprehension has global storage.
+    fn inline_target(&self, name: &str) -> Option<&InlineTarget> {
+        self.inline_slots
+            .iter()
+            .rev()
+            .find_map(|(key, target)| (*key == name).then_some(target))
+    }
+
     fn callable_storage(&self, name: &str) -> Option<Storage> {
-        if !self.inline_slots.is_empty()
-            && self
-                .slots
-                .get(name)
-                .is_some_and(|slot| self.inline_slots.contains(slot))
-        {
+        if self.inline_target(name).is_some() {
             return Some(Storage::Fast);
         }
         self.callable_scope
@@ -1228,6 +1238,9 @@ impl<'t> Emitter<'t> {
     }
 
     fn binding_cell(&mut self, name: &str, pos: Option<Position>) -> Option<String> {
+        if let Some(InlineTarget::Cell(cell)) = self.inline_target(name) {
+            return Some(cell.clone());
+        }
         if let Some(class) = &self.class_namespace {
             return class.inherited_cell(name);
         }
@@ -1590,6 +1603,21 @@ impl<'t> Emitter<'t> {
     fn write_place(&mut self, place: Place<'_>, value: String, pos: Position) -> Lowered<()> {
         match place {
             Place::Name(name) => {
+                match self.inline_target(name) {
+                    Some(InlineTarget::Local(slot)) => {
+                        let mut store = OpIR::new(OpKind::StoreVar);
+                        store.var = Some(slot.clone());
+                        store.args = Some(vec![value]);
+                        self.push(store, Some(pos));
+                        return Ok(());
+                    }
+                    Some(InlineTarget::Cell(cell)) => {
+                        self.runtime_call(RuntimeFn::CellSet, [cell.clone(), value], Some(pos));
+                        return Ok(());
+                    }
+                    Some(InlineTarget::Home) => return self.store_callable_name(name, value, pos),
+                    None => {}
+                }
                 if let Some(module) = self.module.clone() {
                     self.store_source_name(&module, name, value, Some(pos));
                 } else {
@@ -1942,13 +1970,37 @@ impl<'t> Emitter<'t> {
 
     fn read_name(&mut self, id: NodeId, name: &str) -> Lowered<Operand> {
         let pos = self.tree.position(id);
-        if let Some((_, value)) = self.type_names.iter().rev().find(|(key, _)| key == name) {
+        match self.inline_target(name) {
+            Some(InlineTarget::Local(slot)) => {
+                let mut load = OpIR::new(OpKind::LoadVar);
+                load.var = Some(slot.clone());
+                return Ok(self.value(load, pos));
+            }
+            Some(InlineTarget::Cell(cell)) => {
+                let value =
+                    Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell.clone()], pos));
+                self.check_local(&value, name, pos);
+                return Ok(value);
+            }
+            None if !self.inline_slots.is_empty() && self.class_namespace.is_some() => {
+                // Class locals are visible in the outer iterable only.
+                if let Some(cell) = self.binding_cell(name, pos) {
+                    return Ok(self.load_free_cell(name, cell, pos));
+                }
+                let module = self.module.clone().expect("class activation");
+                return self.load_module_global(module, name, pos);
+            }
+            _ => {}
+        }
+        if self.inline_target(name).is_none()
+            && let Some((_, value)) = self.type_names.iter().rev().find(|(key, _)| key == name)
+        {
             return Ok(Operand::owned(value.clone()));
         }
         if let Some(module) = self.module.clone() {
             return self.load_source_name(module, name, pos);
         }
-        if self.evaluating_type && !self.slots.contains_key(name) {
+        if self.evaluating_type && self.inline_target(name).is_none() {
             let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
             let free = self.binding_cell(name, pos);
             if let Some(cell) = self.binding_cell(molt_discovery::symtable::CLASS_MAPPING_CELL, pos)
@@ -2113,7 +2165,9 @@ impl<'t> Emitter<'t> {
                 .map(Operand::owned)
                 .ok_or(BodyRefusal::DeclarationLayout),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-                if self.callable_scope.is_some() =>
+                if self.callable_scope.is_some()
+                    || self.class_namespace.is_some()
+                    || self.evaluating_type =>
             {
                 self.comprehension(id)
             }

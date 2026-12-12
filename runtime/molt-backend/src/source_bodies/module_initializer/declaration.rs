@@ -898,6 +898,13 @@ impl Emitter<'_> {
                 .ok_or(BodyRefusal::DeclarationLayout)?;
             captures.push(cell);
         }
+        let mut variables = names.clone();
+        variables.extend(info.variables.iter().map(AsRef::as_ref));
+        let cells = info
+            .cellvars
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>();
         let declaration = CompiledDeclaration {
             first_line: location.line,
             posonly: u32::from(format),
@@ -914,10 +921,10 @@ impl Emitter<'_> {
             qualname: &qualname,
             filename: input.filename,
             doc: None,
-            varnames: &names,
+            varnames: &variables,
             code_names: &globals,
             freevars: &freevars,
-            cellvars: &[],
+            cellvars: &cells,
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
@@ -928,12 +935,17 @@ impl Emitter<'_> {
             input.imports,
         );
         emit.evaluating_type = true;
+        emit.namespace = self.namespace.take();
+        emit.reserved_code_symbols = self.reserved_code_symbols;
+        for &name in &variables[names.len()..] {
+            emit.local_slot(name);
+        }
         emit.writable_frame = exposed;
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(symbol.clone());
         enter.value = Some(
             FrameShape {
-                homes: u32::try_from(names.len() + freevars.len())
+                homes: u32::try_from(variables.len() + freevars.len())
                     .map_err(|_| BodyRefusal::DeclarationLayout)?,
                 descending: format,
             }
@@ -957,7 +969,7 @@ impl Emitter<'_> {
             );
             let mut home = OpIR::new(OpKind::FrameHomeCell);
             home.args = Some(vec![cell]);
-            home.value = Some((index + names.len()) as i64);
+            home.value = Some((index + variables.len()) as i64);
             let view = emit.value(home, None);
             emit.cells.push((name, view.name));
         }
@@ -972,6 +984,7 @@ impl Emitter<'_> {
         };
         emit.exit(result, pos)?;
         emit.append_callable_unwind();
+        self.namespace = emit.namespace.take();
         self.used_global_slots.append(&mut emit.used_global_slots);
         self.used_module_imports
             .append(&mut emit.used_module_imports);
@@ -1017,7 +1030,7 @@ impl Emitter<'_> {
                 location,
                 execution: CodeExecutionKind::Direct,
                 freevars: &freevars,
-                cellvars: &[],
+                cellvars: &cells,
             },
             table,
             [defaults, none],
