@@ -6,9 +6,10 @@
 use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
 pub const FRAME_LOCALS: &str = "f_locals";
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameSource {
     Link,
+    Suspension,
     Factory,
     Callback,
 }
@@ -16,13 +17,13 @@ pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {
     match (module, member) {
         (_, "f_back") => Some(FrameSource::Link),
         (_, "tb_frame") => Some(FrameSource::Link),
-        (_, "gi_frame") => Some(FrameSource::Link),
-        (_, "cr_frame") => Some(FrameSource::Link),
-        (_, "ag_frame") => Some(FrameSource::Link),
-        (Some("sys"), "_getframe") => Some(FrameSource::Factory),
-        (Some("inspect"), "currentframe") => Some(FrameSource::Factory),
-        (Some("sys"), "settrace") => Some(FrameSource::Callback),
-        (Some("sys"), "setprofile") => Some(FrameSource::Callback),
+        (_, "gi_frame") => Some(FrameSource::Suspension),
+        (_, "cr_frame") => Some(FrameSource::Suspension),
+        (_, "ag_frame") => Some(FrameSource::Suspension),
+        (None | Some("sys"), "_getframe") => Some(FrameSource::Factory),
+        (None | Some("inspect"), "currentframe") => Some(FrameSource::Factory),
+        (None | Some("sys"), "settrace") => Some(FrameSource::Callback),
+        (None | Some("sys"), "setprofile") => Some(FrameSource::Callback),
         _ => None,
     }
 }

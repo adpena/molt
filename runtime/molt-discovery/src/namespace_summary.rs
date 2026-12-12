@@ -21,7 +21,8 @@ use crate::TargetMinor;
 use crate::catalog_generated::{
     BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BuiltinContainer, BuiltinMethodEffect,
     CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, FrameSource, IMPORT_SPEC_ATTRIBUTES,
-    IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect, frame_source,
+    IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect, canonical_import_identity,
+    frame_source,
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
@@ -633,6 +634,7 @@ struct MappingFlow {
     functions: HashMap<Box<str>, NodeId>,
     mapping_readers: IdentityMask,
     written: HashSet<MappingSlot>,
+    loads: Vec<NodeId>,
 }
 
 impl MappingFlow {
@@ -786,8 +788,9 @@ impl MappingFlow {
             functions,
             mapping_readers,
             written: HashSet::new(),
+            loads,
         };
-        flow.written = flow.solve(tree, &loads, &directives);
+        flow.written = flow.solve(tree, &flow.loads, &directives);
         flow
     }
 
@@ -803,6 +806,42 @@ impl MappingFlow {
         self.scope_bindings
             .get(&scope)
             .is_some_and(|names| names.contains(name))
+    }
+
+    fn local_consumers(
+        &self,
+        tree: &Tree,
+        assignment: NodeId,
+        name: &str,
+        kind: FrameSource,
+        pending: &mut Vec<(NodeId, FrameSource)>,
+    ) -> bool {
+        let Some(scope) = self.enclosing(tree, assignment) else {
+            return false;
+        };
+        if !self.scope_binds(scope, name) {
+            return false;
+        }
+        for &load in &self.loads {
+            if name_id(tree, load) != Some(name) {
+                continue;
+            }
+            let mut owner = self.scope(load);
+            while let Some(current) = owner {
+                if current == scope {
+                    if self.scope(load) != Some(scope) {
+                        return false;
+                    }
+                    pending.push((load, kind));
+                    break;
+                }
+                if self.scope_binds(current, name) && is_function(tree, current) {
+                    break;
+                }
+                owner = self.scope(current);
+            }
+        }
+        true
     }
 
     /// `_call_write_dependencies`: `None` is an opaque write.
@@ -2019,56 +2058,99 @@ impl<'t> Collector<'t> {
         !self.module_declarations().bound.contains(name)
     }
 
-    /// A frame handed to another owner can supply its proxy through any
-    /// number of helpers. Charge that escape to the frame source, not every
-    /// unrelated object whose attributes a helper forwards.
+    /// Follow the capability, not its spelling. Reading metadata through
+    /// a saved factory or frame is no more a locals write than the same
+    /// read on a fresh call. A capture, indirect call or unclassified use
+    /// exposes the frame. Reassignments and loops join all local uses.
     fn frame_source_use(&mut self, site: Site, source: FrameSource) {
         if self.target < TargetMinor::Py313 {
             return;
         }
         let tree = self.tree;
-        let value = match source {
-            FrameSource::Link => Some(site.node),
-            FrameSource::Factory => site.parent.filter(|&call| {
-                call_parts(tree, call).is_some_and(|(func, _, _)| func == site.node)
-            }),
-            FrameSource::Callback => None,
-        };
-        if let Some(value) = value
-            && let Some(parent) = tree.parent(value)
-        {
-            match tree.node(parent) {
-                // The attribute has its own use, including f_back and f_locals.
-                Node::Attribute {
-                    value: receiver, ..
-                } if *receiver == value => return,
-                Node::Expr { .. } => return,
-                Node::Call { func, args, .. }
-                    if name_id(tree, *func).and_then(namespace_accessor)
-                        == Some(PythonIdentity::BUILTIN_GETATTR)
-                        && args.first() == Some(&value)
-                        && self.resolves_to_builtin(*func) =>
-                {
-                    // The getter handles writes. A returned or forwarded
-                    // result of unknown selection can also carry the proxy.
-                    if args
-                        .get(1)
-                        .is_some_and(|&key| literal_string(tree, Some(key)).is_some())
-                        || !self.escape_writes(self.site(parent))
-                    {
-                        return;
-                    }
-                }
-                _ => {}
+        let mut pending = vec![(site.node, source)];
+        let mut visited = HashSet::new();
+        while let Some((value, kind)) = pending.pop() {
+            let Some(parent) = tree.parent(value) else {
+                continue;
+            };
+            if !visited.insert((value, kind)) {
+                continue;
             }
+            if kind != FrameSource::Callback {
+                match tree.node(parent) {
+                    Node::Expr { .. } => continue,
+                    Node::Compare { .. } if mapping_observation(tree, value, Some(parent)) => {
+                        continue;
+                    }
+                    Node::Assign {
+                        targets,
+                        value: rhs,
+                        ..
+                    } if *rhs == value && targets.len() == 1 => {
+                        if let Some(name) = name_id(tree, targets[0])
+                            && self.mapping_flow().local_consumers(
+                                tree,
+                                parent,
+                                name,
+                                kind,
+                                &mut pending,
+                            )
+                        {
+                            continue;
+                        }
+                    }
+                    Node::Call { func, .. } if kind == FrameSource::Factory && *func == value => {
+                        pending.push((parent, FrameSource::Link));
+                        continue;
+                    }
+                    Node::Call {
+                        func,
+                        args,
+                        keywords,
+                    } if args.first() == Some(&value)
+                        && keywords.is_empty()
+                        && name_id(tree, *func).is_some()
+                        && self.resolves_to_builtin(*func) =>
+                    {
+                        let identity = name_id(tree, *func)
+                            .and_then(builtin_identity)
+                            .map(|(identity, _)| identity);
+                        if identity == Some(PythonIdentity::BUILTIN_CALLABLE) && args.len() == 1 {
+                            continue;
+                        }
+                        if identity == Some(PythonIdentity::BUILTIN_GETATTR)
+                            && kind != FrameSource::Factory
+                            && (args
+                                .get(1)
+                                .is_some_and(|&key| literal_string(tree, Some(key)).is_some())
+                                || !self.escape_writes(self.site(parent)))
+                        {
+                            continue;
+                        }
+                    }
+                    // Attribute reads have their own consumers. A link to
+                    // another frame starts its own traversal.
+                    Node::Attribute {
+                        value: receiver,
+                        ctx: Ctx::Load,
+                        ..
+                    } if kind != FrameSource::Factory && *receiver == value => continue,
+                    // Forwarding the frame of a suspended activation does
+                    // not select the locals of its caller. An access to
+                    // its locals or a back-link is inventoried separately.
+                    Node::Return { .. } if kind == FrameSource::Suspension => continue,
+                    _ => {}
+                }
+            }
+            self.record(
+                None,
+                None,
+                WriteConstruct::FrameLocals,
+                site,
+                RecordExtra::default(),
+            );
+            return;
         }
-        self.record(
-            None,
-            None,
-            WriteConstruct::FrameLocals,
-            site,
-            RecordExtra::default(),
-        );
     }
 
     /// An unknown attribute being returned is not evidence of a store.
@@ -2107,19 +2189,31 @@ impl<'t> Collector<'t> {
             return;
         }
         let attribute = literal_string(tree, Some(args[1]));
-        if let Some(attr) = attribute {
-            let module = name_id(tree, args[0]).and_then(|name| self.references.get(name));
-            if let Some(source) = frame_source(module.map(AsRef::as_ref), attr) {
-                self.frame_source_use(site, source);
-            }
-        } else {
-            match string_spelling(tree, NameArg::Expr(args[1])) {
-                Spelling::Exact(name) if name.as_ref() == FRAME_LOCALS => {
-                    self.frame_locals_use(site)
+        let module = name_id(tree, args[0])
+            .and_then(|name| self.references.get(name))
+            .map(AsRef::as_ref);
+        let spelling = string_spelling(tree, NameArg::Expr(args[1]));
+        match spelling {
+            Spelling::Exact(name) => {
+                if let Some(source) = frame_source(module, &name) {
+                    self.frame_source_use(site, source);
                 }
-                Spelling::Exact(_) => {}
-                Spelling::Bound(bound) if !bound.admits(FRAME_LOCALS) => {}
-                _ => self.computed_proxy_use(site),
+                if attribute.is_none() && name.as_ref() == FRAME_LOCALS {
+                    self.frame_locals_use(site);
+                }
+            }
+            other => {
+                // Selecting an unknown attribute from a frame provider can
+                // expose both factories and callback registration.
+                if matches!(
+                    module.and_then(canonical_import_identity),
+                    Some(PythonIdentity::SYS_MODULE | PythonIdentity::INSPECT_MODULE)
+                ) {
+                    self.frame_source_use(site, FrameSource::Callback);
+                }
+                if !matches!(other,Spelling::Bound(bound) if !bound.admits(FRAME_LOCALS)) {
+                    self.computed_proxy_use(site);
+                }
             }
         }
         match attribute {

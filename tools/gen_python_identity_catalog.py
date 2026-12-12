@@ -1571,13 +1571,15 @@ def render_discovery_rust(schema: Schema) -> str:
     }
     lines.append(
         f'pub const FRAME_LOCALS: &str = "{names["FLocals"]}";\n'
-        "#[derive(Clone, Copy, PartialEq, Eq)]\n"
-        "pub enum FrameSource { Link, Factory, Callback }\n"
+        "#[derive(Clone, Copy, PartialEq, Eq, Hash)]\n"
+        "pub enum FrameSource { Link, Suspension, Factory, Callback }\n"
         "pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {\n"
         "match (module, member) {\n"
     )
-    for link in ("FBack", "TbFrame", "GiFrame", "CrFrame", "AgFrame"):
+    for link in ("FBack", "TbFrame"):
         lines.append(f'(_, "{names[link]}") => Some(FrameSource::Link),\n')
+    for link in ("GiFrame", "CrFrame", "AgFrame"):
+        lines.append(f'(_, "{names[link]}") => Some(FrameSource::Suspension),\n')
     for symbol, role in (
         ("molt_getframe", "Factory"),
         ("molt_inspect_currentframe", "Factory"),
@@ -1585,7 +1587,9 @@ def render_discovery_rust(schema: Schema) -> str:
         ("molt_sys_setprofile", "Callback"),
     ):
         module, member = qualified[symbol]
-        lines.append(f'(Some("{module}"), "{member}") => Some(FrameSource::{role}),\n')
+        lines.append(
+            f'(None | Some("{module}"), "{member}") => Some(FrameSource::{role}),\n'
+        )
     lines.append("_ => None,\n}\n}\n\n")
 
     def phase_variant(phase: str) -> str:
