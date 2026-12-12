@@ -278,6 +278,14 @@ remove this loop.
 
 ### 1. A pinned controller
 
+The publishing controller writes the landing request. The candidate decodes
+it on the farm. The optional backend profile overrides the run mode. An
+absent override uses that mode, including when trunk predates the override.
+All other gate fields remain required. Admission hashes the exact request.
+A rejected gate record produces an infrastructure receipt with no passes.
+If the executor exits before publishing, the worker preserves the child
+log and reports infrastructure failure without asserting cell completion.
+
 The code that decides whether a change lands is never the change.
 
 - **Prior art.** rustc builds stage 1 with the compiler that `src/stage0`

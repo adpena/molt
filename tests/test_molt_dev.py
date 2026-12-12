@@ -12185,7 +12185,9 @@ def test_farm_exec_observes_changed_external_script_at_same_path(
         assert receipt["status"] == ("failure" if code else "success"), receipt
 
 
-def test_a_remote_landing_request_names_the_toolchains_admission_records() -> None:
+def test_a_remote_landing_request_names_the_toolchains_admission_records(
+    tmp_path: Path,
+) -> None:
     """The remote host fingerprints each gate's toolchain closure (a cargo gate
     also admits git). The request must name that same closure, or a passing
     farm run is refused as "receipt omits admitted toolchains" (2026-11-29,
@@ -12205,6 +12207,18 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
     )
     assert "git" in request["toolchains"]
     assert set(request["toolchains"]) == set(config.admitted_toolchain_names([gate]))
+    # A trunk writer with no per-gate profile must reach the candidate.
+    wire = dict(request["gates"][0])
+    wire.pop("backend_profile", None)
+    assert trunk_landing.decode_gates([wire]) == (gate,)
+    del wire["backend"]
+    refused = {**request, "gates": [wire]}
+    record = {"landing": refused, "checkout": str(tmp_path)}
+    assert trunk_landing.execute(record, tmp_path) == 1
+    failure = json.loads((tmp_path / "receipt.json").read_bytes())
+    assert failure["passed"] == []
+    with pytest.raises(trunk_landing.RemoteGateStopped, match="incomplete or unknown"):
+        trunk_landing.admit_result(failure, refused, config=config)
     base = {
         "schema": trunk_landing.SCHEMA,
         "source_commit": request["commit"],
@@ -17428,6 +17442,10 @@ def test_terminal_exception_names_the_line_that_ends_the_last_traceback(
     )
     log.write_text("farm: no traceback here\n", encoding="utf-8")
     assert trunk_landing.terminal_exception(log) is None
+    assert (
+        trunk_landing.terminal_exception(log, include_exit=True)
+        == "farm: no traceback here"
+    )
 
 
 def test_named_node_collections_overlap_before_test_execution(

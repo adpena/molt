@@ -4182,9 +4182,17 @@ def worker(record_path: Path) -> int:
                     ),
                 )
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
-            receipt = json.loads(
-                (directory / "receipt.json").read_text(encoding="utf-8")
-            )
+            receipt_path = directory / "receipt.json"
+            if not receipt_path.is_file():
+                # The child already closed. Preserve its run log and stop
+                # without claiming a completed cell or inventing a receipt.
+                print(
+                    f"{cell} exited {returncode} without a receipt (see run.log)",
+                    file=sys.stderr,
+                )
+                status = TerminalStatus.INFRASTRUCTURE
+                break
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             # A landing executor that stopped before a clean run writes an
             # INFRASTRUCTURE receipt whose tree state stays unknown; its
             # error, not a binding failure, is what the caller must see.

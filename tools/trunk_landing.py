@@ -141,11 +141,21 @@ def _default_gate_host(
 
 def gate_records(gates) -> list[dict]:
     # JSON's closed wire form; tuples and enum values have one spelling.
-    return json.loads(json.dumps([gate.record() for gate in gates]))
+    records = [gate.record() for gate in gates]
+    for record in records:
+        if record["backend_profile"] is None:
+            del record["backend_profile"]
+    return json.loads(json.dumps(records))
 
 
 def decode_gates(records: list[dict]) -> tuple[SelectedGate, ...]:
-    return tuple(SelectedGate.from_record(record) for record in records)
+    # The publishing controller may predate per-gate overrides. Absence
+    # means the landing mode supplies the profile at execution. Preserve
+    # the original request bytes for admission, including explicit overrides.
+    return tuple(
+        SelectedGate.from_record({"backend_profile": None, **record})
+        for record in records
+    )
 
 
 def landing_mode(purpose: FarmPurpose) -> LandingMode:
@@ -537,15 +547,18 @@ def _cancel_abandoned(record_path: Path, reason: str) -> bool:
         return False
 
 
-def terminal_exception(log: Path) -> str | None:
-    """The exception line that ends the log's last Python traceback, or None.
+def terminal_exception(log: Path, *, include_exit: bool = False) -> str | None:
+    """The final traceback cause, or the child's last diagnostic on plain exit.
 
     An exception group prints its members indented under ``+``; its
     traceback still ends with the group's own unindented line, which is the
     one returned.
     """
     try:
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        with log.open("rb") as stream:
+            # A landing log can contain a complete test run.
+            stream.seek(max(0, stream.seek(0, os.SEEK_END) - 65536))
+            lines = stream.read().decode("utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -559,6 +572,8 @@ def terminal_exception(log: Path) -> str | None:
         or line.lstrip().startswith("+ Exception Group Traceback")
     ]
     if not starts:
+        if include_exit:
+            return next((line[:1024] for line in reversed(lines) if line.strip()), None)
         return None
     return next(
         (line for line in lines[starts[-1] + 1 :] if line and not line[0].isspace()),
@@ -703,7 +718,11 @@ def _run_remote(
         run_log = result.parent / "run.log"
         raise RemoteGateStopped(
             "remote landing published no receipt: "
-            + (terminal_exception(log) or "no exception logged")
+            + (
+                terminal_exception(run_log, include_exit=True)
+                or terminal_exception(log)
+                or "no exception logged"
+            )
             + f"; worker log {log}"
             + (f"; landing log {run_log}" if run_log.is_file() else "")
         )
@@ -767,7 +786,6 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
     request = record["landing"]
     repo = Path(record["checkout"])
     git = drv.Git(repo)
-    gates = decode_gates(request["gates"])
     seconds = []
     runtime = None
     reused: set[SelectedGate] = set()
@@ -783,6 +801,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
         "toolchains": {},
     }
     try:
+        gates = decode_gates(request["gates"])
         drv._assert_integration_source(git, request["commit"])
         if git.rev_parse("HEAD^{tree}") != request["tree"]:
             raise DriverError("remote landing source tree differs")
