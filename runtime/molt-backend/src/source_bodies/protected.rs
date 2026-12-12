@@ -1,6 +1,6 @@
 //! Synchronous protected regions. Loads precede entry and the target store
 //! is part of the protected body. The loaded exit belongs to the region.
-use super::{BodyRefusal, Emitter, Home, Lowered, RuntimeFn, StatementExit};
+use super::{BodyRefusal, Emitter, Home, HomeJoin, Lowered, RuntimeFn, StatementExit};
 use molt_codegen_abi::method_site::SpecialMethod;
 use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::tir::lowering_model::{
@@ -187,6 +187,7 @@ impl<'t> Emitter<'t> {
         let done = self.label();
         let outer = std::mem::replace(&mut self.exception_label, handler);
         self.start_protected(handler, pos);
+        self.protected_homes.push(HomeJoin::default());
         self.regions.push(Region::With(Manager {
             handler,
             outer,
@@ -200,16 +201,19 @@ impl<'t> Emitter<'t> {
         let Some(Region::With(manager)) = self.regions.pop() else {
             unreachable!("open manager")
         };
+        let mut resume = self.protected_homes.pop().expect("manager predecessors");
         self.exception_label = outer;
         if exit == StatementExit::Normal {
+            resume.include(&self.homes);
             self.close_manager(&manager, Exit::Normal, pos)?;
             self.emit_label(OpKind::Jump, done, pos);
         }
         self.emit_label(OpKind::Label, handler, pos);
         self.close_manager(&manager, Exit::Raise, pos)?;
         self.emit_label(OpKind::Label, done, pos);
-        // A suppressed exception can arrive before any store in this item.
-        self.homes.fill(Home::MaybeUnbound);
+        // Suppression resumes with the stores committed at the throwing
+        // edge. The target store itself does not raise for a fast local.
+        resume.resume(&mut self.homes);
         self.current_line = None;
         Ok(StatementExit::Normal)
     }
@@ -542,13 +546,17 @@ impl<'t> Emitter<'t> {
         let outer = std::mem::replace(&mut self.exception_label, handler);
         self.start_protected(handler, pos);
         self.regions.push(Region::Try { handler, outer });
+        self.protected_homes.push(HomeJoin::default());
         let body_exit = self.branch(body, position)?;
+        let exceptional = self.protected_homes.pop().expect("try predecessors");
+        let mut resume = HomeJoin::default();
         self.regions.pop();
         self.exception_label = outer;
         let mut reaches_done = false;
         if body_exit == StatementExit::Normal {
             self.emit_label(OpKind::TryEnd, handler, pos);
             if self.branch(orelse, position)? == StatementExit::Normal {
+                resume.include(&self.homes);
                 reaches_done = true;
                 self.emit_label(OpKind::Jump, done, pos);
             }
@@ -558,9 +566,7 @@ impl<'t> Emitter<'t> {
         self.emit_label(OpKind::TryEnd, handler, pos);
         let error = self.take_pending(pos);
         self.emit_effect(OpKind::ExceptionContextSet, [error.clone()], pos);
-        // A handler can be reached before, during or after any store, even
-        // on an edge whose suite has no normal successor.
-        self.homes.fill(Home::MaybeUnbound);
+        exceptional.resume(&mut self.homes);
         self.current_line = None;
         let failed = self.label();
         self.exception_label = failed;
@@ -608,6 +614,7 @@ impl<'t> Emitter<'t> {
             if matched == StatementExit::Normal {
                 reaches_done = true;
                 self.end_handler(cleanup, bound, Exit::Normal, pos);
+                resume.include(&self.homes);
                 self.emit_label(OpKind::Jump, done, pos);
             }
             self.failed_handler(cleanup, bound, pos);
@@ -635,7 +642,7 @@ impl<'t> Emitter<'t> {
             return Ok(StatementExit::Return);
         }
         self.emit_label(OpKind::Label, done, pos);
-        self.homes.fill(Home::MaybeUnbound);
+        resume.resume(&mut self.homes);
         Ok(StatementExit::Normal)
     }
 

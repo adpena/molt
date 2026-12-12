@@ -306,6 +306,9 @@ enum StatementExit {
 enum Home {
     Entry,
     Bound,
+    // Every predecessor has a binding, but a handled exception can
+    // bypass the SSA transport. Read the current value from the frame.
+    Resident,
     MaybeUnbound,
 }
 
@@ -313,8 +316,37 @@ impl Home {
     fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::MaybeUnbound, _) | (_, Self::MaybeUnbound) => Self::MaybeUnbound,
+            (Self::Resident, _) | (_, Self::Resident) => Self::Resident,
             (Self::Entry, Self::Entry) => Self::Entry,
             _ => Self::Bound,
+        }
+    }
+}
+
+/// A protected suite may resume on any exceptional edge. A home first
+/// allocated after an earlier edge cannot be bound on that edge.
+#[derive(Default)]
+struct HomeJoin(Option<Vec<Home>>);
+
+impl HomeJoin {
+    fn include(&mut self, homes: &[Home]) {
+        if let Some(prior) = self.0.as_mut() {
+            prior.truncate(homes.len());
+            for (slot, incoming) in prior.iter_mut().zip(homes) {
+                *slot = slot.join(*incoming);
+            }
+        } else {
+            self.0 = Some(homes.to_vec());
+        }
+    }
+
+    fn resume(self, homes: &mut [Home]) {
+        let prior = self.0.as_deref().unwrap_or_default();
+        for (index, home) in homes.iter_mut().enumerate() {
+            *home = match prior.get(index) {
+                None | Some(Home::MaybeUnbound) => Home::MaybeUnbound,
+                Some(_) => Home::Resident,
+            };
         }
     }
 }
@@ -346,6 +378,7 @@ struct Emitter<'t> {
     operands: Vec<String>,
     locals: Vec<String>,
     homes: Vec<Home>,
+    protected_homes: Vec<HomeJoin>,
     inline_slots: Vec<(&'t str, InlineTarget)>,
     writable_frame: bool,
     next_temp: usize,
@@ -418,6 +451,7 @@ impl<'t> Emitter<'t> {
             tree: source.tree(),
             target: source.target(),
             homes: vec![Home::Entry; slots.len()],
+            protected_homes: Vec::new(),
             inline_slots: Vec::new(),
             slots,
             operands: Vec::new(),
@@ -672,6 +706,17 @@ impl<'t> Emitter<'t> {
     }
 
     fn push(&mut self, mut op: OpIR, pos: Option<Position>) {
+        if op.kind == OpKind::CheckException {
+            // A nested cleanup can propagate its pending exception to any
+            // enclosing suite. Include the original edge before cleanup.
+            for join in &mut self.protected_homes {
+                join.include(if self.writable_frame {
+                    &[]
+                } else {
+                    &self.homes
+                });
+            }
+        }
         op.source_line = pos.map(|p| p.line).or(self.current_line).map(i64::from);
         op.col_offset = pos.map(|p| i64::from(p.col));
         op.end_col_offset = pos.map(|p| i64::from(p.end_col));
