@@ -938,6 +938,15 @@ executing a handler, cleanup or delegated send. A pattern failure
 branches to the next case. Exceptions from user protocols still
 unwind. The target minor selects the context manager lookup order.
 
+Class hierarchy publication also supplies the flags used by match.
+Following CPython 3.15.2 `type_ready_inherit` in `Objects/typeobject.c`
+(PSF license), the dominant base supplies match-self and the first
+collection in the C3 order supplies the sequence or mapping category.
+Sealing a builtin's constructor policy missed ordinary subclasses.
+At `d149f44e1b` eight cases matched CPython on Cranelift, LLVM and
+linked Wasm, including fixed unpacking through an overridden iterator,
+skipped stars on a shrinking sequence and two levels of inheritance.
+
 A method load yields a callable and an optional receiver. The null
 receiver marker cannot occupy a coroutine slot. The symbol-table walk
 records the last suspension in each lexical entry. A change while
