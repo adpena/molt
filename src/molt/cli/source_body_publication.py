@@ -114,7 +114,9 @@ def inline_callable_bodies(
 
     lease = _ModuleSourceLease.inline(Path(filename), text)
     target = _parse_target_python_version(f"{version[0]}.{version[1]}")
-    publication = publish_callable_source(lease, module, filename, target, mode, premise)
+    publication = publish_callable_source(
+        lease, module, filename, target, mode, premise
+    )
     return publication.read(lease, target.minor) if publication is not None else None
 
 
@@ -153,9 +155,7 @@ def publish_callable_source(
     )
     if answer.record is None:
         return None
-    return SourceBodyPublication(
-        store, answer.record, lease.source_sha256, lease.path
-    )
+    return SourceBodyPublication(store, answer.record, lease.source_sha256, lease.path)
 
 
 def _read_initializer_body(store: Path, digest: str, size: int) -> bytes:

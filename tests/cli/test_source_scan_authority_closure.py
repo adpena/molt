@@ -130,7 +130,9 @@ _NAMED_LAZY_CACHE = "    global Lazy\n    Lazy = 1\n    return Lazy\n"
 _COMPUTED_LAZY_CACHE = "    globals()[name] = 1\n    return 1\n"
 
 
-def test_synthetic_intrinsic_from_has_no_foreign_source_body_or_import_request() -> None:
+def test_synthetic_intrinsic_from_has_no_foreign_source_body_or_import_request() -> (
+    None
+):
     source = (
         "from pkg._intrinsics import require_intrinsic as take, _require_intrinsic, load_intrinsic, _load_intrinsic, runtime_active, unknown\n"
         "load=take('molt_importlib_import_module')\nload('leaf',None)\n"

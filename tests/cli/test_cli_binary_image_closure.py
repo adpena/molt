@@ -17,9 +17,8 @@ from molt.cli.cache_keys import FunctionDigests
 from molt.cli import function_records
 from molt.compiler_analysis.backend_ir import backend_ir_binary_image_analysis_payload
 from molt.compiler_analysis.backend_ir import backend_ir_allocation_categories
+
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
-
 
 
 def test_image_capture_events_use_shared_positive_local_operand_facts() -> None:

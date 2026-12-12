@@ -208,7 +208,7 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
     published = direct[1]["ops"]
     tables = direct[0]["ops"]
     assert isinstance(published, list) and isinstance(tables, list)
-    assert [
-        op["value"] for op in published if op["kind"] == "frame_set_location"
-    ] == [2]
+    assert [op["value"] for op in published if op["kind"] == "frame_set_location"] == [
+        2
+    ]
     assert next(op for op in tables if op["kind"] == "const_bytes")["bytes"]

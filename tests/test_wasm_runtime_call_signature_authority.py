@@ -345,7 +345,9 @@ def _runtime_signature_generation(
         )
         if shared_spec is None or shared_spec.cargo_plan is None:
             pytest.fail("the dev/full runtime WASM spec resolved no Cargo plan")
-        identity = resolve_runtime_wasm_pair_identity(project_root, shared_spec, reloc_spec)
+        identity = resolve_runtime_wasm_pair_identity(
+            project_root, shared_spec, reloc_spec
+        )
     assert identity.shared is not None
     # The suite redirects ProductStore.of for builds performed within pytest.
     # This pair was published by the gate that ran before the pytest session.

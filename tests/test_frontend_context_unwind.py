@@ -301,8 +301,7 @@ def test_exceptional_async_exit_retains_context_until_await_and_truth_finish() -
     pop = next(i for i, op in enumerate(tail) if op.kind == "EXCEPTION_POP")
     assert await_exit < truth < pop
     assert any(
-        op.kind == "CALL" and op.args[0] == "molt_exception_traceback"
-        for op in tail
+        op.kind == "CALL" and op.args[0] == "molt_exception_traceback" for op in tail
     )
     cleanup_label = next(
         op.args[0] for op in reversed(ops[:context]) if op.kind == "TRY_START"
