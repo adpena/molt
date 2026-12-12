@@ -23,6 +23,8 @@ from molt.browser_asset_closure import (
     wasm_loader_asset_payloads,
 )
 
+from tests.host_tool_fixtures import host_build_syntax_facts as host_build_syntax_facts
+
 _FRONTEND_PIPELINE_NAMES = (
     "_output_base_for_entry",
     "_prepare_frontend_analysis",
@@ -42,6 +44,7 @@ def test_cli_frontend_pipeline_authority_is_single_home() -> None:
         assert f"def {name}(" not in cli_source
 
 
+@pytest.mark.usefixtures("host_build_syntax_facts")
 def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,6 +157,7 @@ def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     ) == len(omitted)
 
 
+@pytest.mark.usefixtures("host_build_syntax_facts")
 def test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
