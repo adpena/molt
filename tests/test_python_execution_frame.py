@@ -13,6 +13,7 @@ from molt.frontend._types import (
     BUILTIN_TYPE_TAGS,
     FRAME_ENTRY_STATEFUL,
     CodeSlotDeclaration,
+    SimpleIROp,
 )
 from molt.frontend.lowering.function_lifecycle import FunctionLifecycleMixin
 from tests.compiled_declaration_support import compiled_declaration
@@ -90,13 +91,12 @@ def test_class_location_survives_synthetic_exception_checks() -> None:
     assert sum(op["kind"] == "check_exception" for op in main) > len(location_indices)
 
 
-def _function_positions(functions, symbol, code_object):
-    module = next(f for f in functions if f["name"] == "molt_main")
-    definitions = {op["out"]: op for op in module["ops"] if op.get("out")}
+def _function_positions(
+    ops: list[SimpleIROp], symbol: str, code_object: CodeType
+) -> list[tuple[int | None, int | None, int | None, int | None]]:
+    definitions = {op["out"]: op for op in ops if op.get("out")}
     constructor = next(
-        op
-        for op in module["ops"]
-        if op["kind"] == "code_slot_set" and op["s_value"] == symbol
+        op for op in ops if op["kind"] == "code_slot_set" and op["s_value"] == symbol
     )
     code = definitions[constructor["args"][0]]
     assert code["kind"] == "function_init_compiled"
@@ -107,7 +107,7 @@ def _function_positions(functions, symbol, code_object):
 
 
 @pytest.mark.usefixtures("host_ir_verifier")
-def test_multiline_frame_reads_publish_the_expression_position():
+def test_multiline_frame_reads_publish_the_expression_position() -> None:
     source = "def sample(frame):\n    return (\n        frame.f_lineno,\n        frame.f_lasti,\n    )\n"
     _, ir = compile_source(source, (3, 12))
     function = next(f for f in ir["functions"] if f["name"].endswith(".sample"))
@@ -116,7 +116,11 @@ def test_multiline_frame_reads_publish_the_expression_position():
         for item in compile(source, "<oracle>", "exec").co_consts
         if isinstance(item, CodeType)
     )
-    positions = _function_positions(ir["functions"], function["name"], code)
+    positions = _function_positions(
+        next(f["ops"] for f in ir["functions"] if f["name"] == "molt_main"),
+        function["name"],
+        code,
+    )
     published = [
         positions[op["value"]]
         for op in function["ops"]
@@ -144,7 +148,9 @@ def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
     symbol = "py.position.example"
     functions = gen.to_json()["functions"]
     ops = next(fn["ops"] for fn in functions if fn["name"] == symbol)
-    positions = _function_positions(functions, symbol, code)
+    positions = _function_positions(
+        next(f["ops"] for f in functions if f["name"] == "molt_main"), symbol, code
+    )
     current = None
     observed = {}
     for op in ops:
@@ -286,7 +292,7 @@ def builtin_calls(ops: list[MoltOp], name: str = "super") -> list[int]:
     return calls
 
 
-def _callee_values(ops, name):
+def _callee_values(ops: list[SimpleIROp], name: str) -> set[str]:
     from tests.test_frontend_builtin_call_lowering import (
         _binding_reads,
         _module_attr_accesses,
@@ -307,7 +313,7 @@ def _callee_values(ops, name):
     return _binding_reads(ops, values)
 
 
-def _super_call(ops):
+def _super_call(ops: list[SimpleIROp]) -> SimpleIROp:
     values = _callee_values(ops, "super")
     (call,) = [
         op
@@ -318,12 +324,12 @@ def _super_call(ops):
     return call
 
 
-def assert_explicit_super_arguments(ops, expression):
+def assert_explicit_super_arguments(ops: list[SimpleIROp], expression: str) -> None:
     call = _super_call(ops)
     before = ops[: ops.index(call)]
     producers = {op["out"]: op for op in before if "out" in op}
 
-    def assert_pair(values):
+    def assert_pair(values: list[str]) -> None:
         cls, value = values
         assert cls in _callee_values(before, "int")
         assert producers[value]["kind"] == "const" and producers[value]["value"] == 1

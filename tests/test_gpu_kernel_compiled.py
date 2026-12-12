@@ -7,7 +7,8 @@ from molt.process_environment import ProcessEnvironmentBuilder
 
 import os
 import sys
-from typing import Any, Literal
+from typing import Literal
+from molt.frontend._types import SimpleIROp
 from molt.frontend.module_publication import FunctionAssemblyMetadata
 
 import pytest
@@ -616,7 +617,7 @@ def test_gpu_numeric_certificate_tracks_alias_memory_and_signed_zero() -> None:
 
     # This is a semantic operation oracle: after writing a sum into initially
     # small storage, a subsequent alias load must carry the sum's larger bound.
-    ops: list[dict[str, Any]] = [
+    ops: list[SimpleIROp] = [
         {"kind": "const", "out": "zero", "value": 0},
         {"kind": "index", "out": "a", "args": ["left", "zero"]},
         {"kind": "index", "out": "b", "args": ["right", "zero"]},

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.frontend.lowering.op_kinds_generated import WireOpKind
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 
 from tests.source_declaration_support import module_function
@@ -1001,7 +1002,7 @@ def _module_get_attr_names(main_ops: list[SimpleIROp]) -> set[str]:
 
 
 def _module_attr_accesses(
-    main_ops: list[SimpleIROp], kind: str, attr_name: str
+    main_ops: list[SimpleIROp], kind: WireOpKind, attr_name: str
 ) -> list[str]:
     const_str = {
         op["out"]: op["s_value"]

@@ -841,7 +841,9 @@ def test_rejected_function_family_restores_enclosing_frame(
             raise rejection
         return original_visit(node)
 
-    def reject_publication(node, parameters):
+    def reject_publication(
+        node: ast.FunctionDef | ast.Lambda, parameters: list[str]
+    ) -> None:
         raise rejection
 
     # A direct child binds its entire issued body. Only children emitted
