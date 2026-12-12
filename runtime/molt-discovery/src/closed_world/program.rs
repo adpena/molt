@@ -2322,13 +2322,7 @@ mod tests {
                 let before = cache.demands.evaluations;
                 let catalog = ProgramCatalog::new(&modules[..count]).unwrap();
                 let action = sequence
-                    .advance(
-                        &mut cache,
-                        &catalog,
-                        &[ENTRY],
-                        &mut evaluation,
-                        Some(&prior),
-                    )
+                    .advance(&mut cache, &catalog, &[ENTRY], &mut evaluation, &prior)
                     .unwrap();
                 let fresh = ProgramScanCache::default()
                     .settle(&catalog, &[ENTRY])

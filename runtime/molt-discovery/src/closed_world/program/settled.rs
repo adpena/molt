@@ -102,11 +102,11 @@ impl ProviderSequence {
         catalog: &ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
         evaluation: &mut OwnerEvaluationCache,
-        prior: Option<&Self>,
+        prior: &Self,
     ) -> Result<CatalogAction, DemandError> {
         let entries = root_set(roots);
-        let inherited = prior.and_then(|prior| {
-            let (previous, action) = prior.steps.get(self.steps.len())?;
+        let candidate = prior.steps.get(self.steps.len());
+        let inherited = candidate.and_then(|(previous, action)| {
             if previous != &entries {
                 return None;
             }
@@ -148,20 +148,16 @@ impl ProviderSequence {
                 CatalogAction::Resolve(queries) => &queries.sources,
                 CatalogAction::Settled(answer) => &answer.sources,
             };
-            if let Some(prior) = prior {
-                for (&id, generation) in sources.iter() {
-                    self.transfers
-                        .inherit(id, &prior.transfers, &generation.source);
-                }
+            for (&id, generation) in sources.iter() {
+                self.transfers
+                    .inherit(id, &prior.transfers, &generation.source);
             }
             action
         } else {
-            let answer = scans.settle_resident(
-                catalog,
-                &entries,
-                evaluation,
-                prior.map(|p| &p.transfers),
-            )?;
+            // Even the first build is a series of widening catalogs.
+            // Only a standalone solve can discard earlier policy views.
+            let answer =
+                scans.settle_resident(catalog, &entries, evaluation, Some(&prior.transfers))?;
             if answer.pending_providers().next().is_some() {
                 let owners = answer
                     .demand

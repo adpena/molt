@@ -2981,7 +2981,8 @@ pub(super) fn discover(
     // Provider discovery starts narrow even on edits. Reuse local answers
     // across all its catalogs, without seeding any prior reachability.
     let mut sequence = ProviderSequence::start(&mut session.filesystem.scans);
-    let previous = prior.map(|sources| &sources.sequence);
+    let empty = ProviderSequence::default();
+    let previous = prior.map_or(&empty, |sources| &sources.sequence);
     let mut native_premise = None;
     loop {
         stage.close_initializers(session, &search, target, platform, &mut source_policy)?;
