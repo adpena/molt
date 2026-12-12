@@ -1565,10 +1565,7 @@ pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> V
             .flatten()
             .and_then(|bits| string_obj_bytes(obj_from_bits(bits)));
         match module {
-            Some(module)
-                if module != crate::NameId::Builtins.as_c_str().to_bytes()
-                    && module != crate::NameId::DunderMain.as_c_str().to_bytes() =>
-            {
+            Some(module) if crate::NameId::qualifies_type_name(&module) => {
                 [module.as_slice(), b".", qualname.as_slice()].concat()
             }
             _ => qualname,

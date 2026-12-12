@@ -3,6 +3,12 @@
 include!("names_generated.rs");
 
 impl NameId {
+    /// CPython omits the module prefix for builtins and the program entry.
+    pub fn qualifies_type_name(module: &[u8]) -> bool {
+        module != Self::Builtins.as_c_str().to_bytes()
+            && module != Self::DunderMain.as_c_str().to_bytes()
+    }
+
     /// Select a short bucket by sampling the byte window. Equality against
     /// the canonical spelling is the membership test, including collisions.
     #[inline]

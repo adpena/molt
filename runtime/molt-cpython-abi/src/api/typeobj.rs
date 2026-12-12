@@ -4344,9 +4344,7 @@ pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
         })
     };
     match module {
-        Some(module)
-            if module != NameId::Builtins.as_str() && module != NameId::DunderMain.as_str() =>
-        {
+        Some(module) if NameId::qualifies_type_name(module.as_bytes()) => {
             format!("{module}.{qualname}")
         }
         _ => qualname,

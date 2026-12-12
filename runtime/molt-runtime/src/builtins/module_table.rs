@@ -110,12 +110,10 @@ impl ModuleNamespaceRole {
     }
 
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        match NameId::from_bytes(name.as_bytes())? {
-            NameId::DunderMain => Some(Self::ProgramEntry),
-            NameId::Sys => Some(Self::Sys),
-            NameId::Builtins => Some(Self::Builtins),
-            _ => None,
-        }
+        let id = NameId::from_bytes(name.as_bytes())?;
+        [Self::ProgramEntry, Self::Sys, Self::Builtins]
+            .into_iter()
+            .find(|role| role.name() == id)
     }
 }
 

@@ -84,7 +84,7 @@ impl MetadataOverridePending {
                 // The prologue publishes spec last. Later stores belong to the body.
                 std::mem::take(self).spec
             }
-            _ => false,
+            _ => unreachable!("module_metadata_store admits only prologue attributes"),
         }
     }
 }
