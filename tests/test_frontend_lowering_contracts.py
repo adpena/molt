@@ -2342,9 +2342,16 @@ def test_dictionary_display_uses_strict_mapping_primitive() -> None:
 
 
 def test_general_dictionary_update_keeps_pair_iterable_primitive() -> None:
-    function = _lowered_function(
-        "def f(pairs):\n    value = {}\n    value.update(pairs)\n    return value\n",
-        "f",
+    source = (
+        "def f(pairs):\n    value = {}\n    value.update(pairs)\n    return value\n"
+    )
+    gen = SimpleTIRGenerator(
+        module_name="__main__", namespace_premise=_CLOSED_NO_FRAME_WRITER
+    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
+    gen.visit(gen.prepare_source(source))
+    function = next(
+        fn for fn in gen.to_json()["functions"] if fn["name"].endswith(".f")
     )
     assert any(op["kind"] == "dict_update" for op in function["ops"])
     assert not any(op["kind"] == "dict_unpack" for op in function["ops"])

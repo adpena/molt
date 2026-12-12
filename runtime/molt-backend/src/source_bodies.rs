@@ -2,6 +2,7 @@
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
 mod comprehensions;
+mod loops;
 mod module_initializer;
 mod patterns;
 mod protected;
@@ -22,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
 use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
-use molt_discovery::catalog_generated::{DictLookup, SyntaxMember};
+use molt_discovery::catalog_generated::{ContainerMethod, DictLookup, SyntaxMember};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::{
@@ -307,6 +308,9 @@ enum StatementExit {
 enum Home {
     Entry,
     Bound,
+    // A unique reaching RHS on the current straight-line path. A frame
+    // writer invalidates exactness, never a speculative kernel's guard.
+    Stored(NodeId),
     // Every predecessor has a binding, but a handled exception can
     // bypass the SSA transport. Read the current value from the frame.
     Resident,
@@ -321,6 +325,7 @@ impl Home {
             (Self::Entry, Self::Entry) => Self::Entry,
             // A branch can leave one path without a transport definition.
             (Self::Entry, _) | (_, Self::Entry) => Self::Resident,
+            (Self::Stored(a), Self::Stored(b)) if a == b => self,
             _ => Self::Bound,
         }
     }
@@ -877,7 +882,13 @@ impl<'t> Emitter<'t> {
         let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
         match self.tree.node(id) {
             Node::Expr { value } => {
-                self.expression(*value)?;
+                if let Some((receiver, pairs)) = self.dictionary_update(*value) {
+                    let dict = self.captured_expression(receiver)?;
+                    let pairs = self.captured_expression(pairs)?;
+                    self.emit_effect(OpKind::DictUpdate, [dict.name, pairs.name], Some(pos));
+                } else {
+                    self.expression(*value)?;
+                }
                 Ok(StatementExit::Normal)
             }
             Node::Match { subject, cases } => self.match_statement(*subject, cases, pos),
@@ -1115,7 +1126,16 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
+        if !is_async
+            && orelse.is_empty()
+            && let Some(split) = self.split_count(target, iter, body)
+        {
+            return self.emit_split_count(split, target, iter, body, pos);
+        }
         let iterator = self.acquire_iterator(iter, is_async, pos)?;
+        if !is_async && let Some(reduction) = self.reduction(target, iter, body) {
+            self.reduce_chunks(reduction, &iterator, pos);
+        }
         let entry = self.begin_iteration(target, &iterator, is_async, pos)?;
         self.finish_loop(body, orelse, entry, Some(iterator), pos)
     }
@@ -1246,7 +1266,10 @@ impl<'t> Emitter<'t> {
     }
 
     fn join_unknown_predecessor(&mut self) {
-        for slot in 0..self.operands.len() {
+        for slot in 0..self.homes.len() {
+            if matches!(self.homes[slot], Home::Stored(_)) {
+                self.homes[slot] = Home::Bound;
+            }
             if self.homes[slot] == Home::Entry {
                 // A backedge can replace a parameter. Seed its transport
                 // on the preheader so even a zero-trip loop has a definition.
@@ -1549,20 +1572,62 @@ impl<'t> Emitter<'t> {
     /// if the read cannot raise or observe a callback. Check both dictionary
     /// and key by slot, not by the spelling of the target expression.
     fn stable_slot(&self, id: NodeId) -> Option<usize> {
+        let slot = self.fast_slot(id)?;
+        (self.homes[slot] != Home::MaybeUnbound).then_some(slot)
+    }
+
+    fn fast_slot(&self, id: NodeId) -> Option<usize> {
+        if self.class_namespace.is_some() || self.stateful.is_some() {
+            return None;
+        }
         let Node::Name { id: name, .. } = self.tree.node(id) else {
             return None;
         };
         if self.callable_storage(name) != Some(Storage::Fast) {
             return None;
         }
-        let slot = *self.slots.get(name.as_ref())?;
-        (self.homes[slot] != Home::MaybeUnbound).then_some(slot)
+        self.slots.get(name.as_ref()).copied()
     }
 
-    fn increment_operands(&self, targets: &[NodeId], value: NodeId) -> Option<[NodeId; 3]> {
-        if self.stateful.is_some() || self.class_namespace.is_some() {
-            return None;
+    fn reaching_value(&self, id: NodeId) -> NodeId {
+        match self.fast_slot(id).map(|slot| self.homes[slot]) {
+            Some(Home::Stored(value)) => value,
+            _ => id,
         }
+    }
+
+    fn dictionary_update(&self, id: NodeId) -> Option<(NodeId, NodeId)> {
+        let Node::Call {
+            func,
+            args,
+            keywords,
+        } = self.tree.node(id)
+        else {
+            return None;
+        };
+        let Node::Attribute { value, attr, .. } = self.tree.node(*func) else {
+            return None;
+        };
+        let [pairs] = args.as_slice() else {
+            return None;
+        };
+        (!self.writable_frame
+            && keywords.is_empty()
+            && !matches!(self.tree.node(*pairs), Node::Starred { .. })
+            && ContainerMethod::from_source(attr) == Some(ContainerMethod::Update)
+            && matches!(
+                self.tree.node(self.reaching_value(*value)),
+                Node::Dict { .. }
+            ))
+        .then_some((*value, *pairs))
+    }
+
+    fn increment_operands(
+        &self,
+        targets: &[NodeId],
+        value: NodeId,
+        loop_key: Option<usize>,
+    ) -> Option<[NodeId; 3]> {
         let [target] = targets else { return None };
         let Node::Subscript {
             value: dest,
@@ -1603,9 +1668,19 @@ impl<'t> Emitter<'t> {
             || DictLookup::from_source(attr) != Some(DictLookup::Get)
             || !matches!(self.tree.node(*default), Node::Constant { value: Constant::Int(n) } if n.as_i64() == Some(0))
             || self.stable_slot(*dest)? != self.stable_slot(*receiver)?
-            || self.stable_slot(*index)? != self.stable_slot(*key)?
+            || self.fast_slot(*index)? != self.fast_slot(*key)?
         {
             return None;
+        }
+        if let Some(slot) = loop_key {
+            if self.fast_slot(*key)? != slot
+                || self.fast_slot(*receiver)? == slot
+                || self.fast_slot(*right) == Some(slot)
+            {
+                return None;
+            }
+        } else {
+            self.stable_slot(*key)?;
         }
         match self.tree.node(*right) {
             Node::Constant {
@@ -1626,7 +1701,7 @@ impl<'t> Emitter<'t> {
     fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
         // Successful admission proves exact dict, string key and integer
         // arithmetic without callbacks. On decline no effect committed.
-        let increment = self.increment_operands(targets, value);
+        let increment = self.increment_operands(targets, value, None);
         if let Some([receiver, key, delta]) = increment {
             let dict = self.expression(receiver)?;
             let key = self.expression(key)?;
@@ -1642,6 +1717,11 @@ impl<'t> Emitter<'t> {
         let result = self.captured_expression(value)?;
         for &target in targets {
             self.assign_target(target, result.name.clone(), pos)?;
+        }
+        if let [target] = targets
+            && let Some(slot) = self.fast_slot(*target)
+        {
+            self.homes[slot] = Home::Stored(value);
         }
         if increment.is_some() {
             self.push(OpIR::new(OpKind::EndIf), Some(pos));
@@ -2176,7 +2256,7 @@ impl<'t> Emitter<'t> {
             // Every reaching store published a view. Let SSA place the
             // loop and branch joins. A writer or an exceptional predecessor
             // instead requires the live home, including its missing sentinel.
-            Home::Bound if !self.writable_frame => {
+            Home::Bound | Home::Stored(_) if !self.writable_frame => {
                 let mut load = OpIR::new(OpKind::LoadVar);
                 load.var = Some(Self::transport_name(slot));
                 self.value(load, pos).name

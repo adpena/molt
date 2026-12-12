@@ -256,12 +256,17 @@ def test_fused_reduction_publishes_each_chunk_and_rereads_its_bindings(
         assert _source_kind(ops, accumulator) == "frame_home_load"
     # After a chunk the loop target and then the accumulator are published,
     # before the chunk loop's back edge.
+    code = next(
+        c
+        for c in compile(REDUCTIONS, "<reduce>", "exec").co_consts
+        if inspect.iscode(c) and c.co_name == "reduce_list"
+    )
     stores = [
-        ops[index].get("var")
+        code.co_varnames[ops[index]["value"]]
         for index in range(fused, chunk_end)
-        if kinds[index] == "store_var"
+        if kinds[index] == "frame_home_store"
     ]
-    assert stores.index("item") < stores.index("total")
+    assert stores == ["item", "total"]
 
 
 SCOPES = """

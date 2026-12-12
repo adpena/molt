@@ -41,6 +41,20 @@ impl DictLookup {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContainerMethod {
+    Split,
+    Update,
+}
+impl ContainerMethod {
+    pub fn from_source(name: &str) -> Option<Self> {
+        match name {
+            "split" => Some(Self::Split),
+            "update" => Some(Self::Update),
+            _ => None,
+        }
+    }
+}
 pub const FRAME_LOCALS: &str = "f_locals";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameSource {

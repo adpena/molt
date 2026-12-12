@@ -1635,18 +1635,21 @@ def render_discovery_rust(schema: Schema) -> str:
         ]
     )
 
-    lookup = ("Get", "Pop", "Setdefault")
-    lines.extend(
-        [
-            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
-            "pub enum DictLookup {\n",
-            *(f"    {role},\n" for role in lookup),
-            "}\nimpl DictLookup {\n",
-            "pub fn from_source(name: &str) -> Option<Self> { match name {\n",
-            *(f'    "{registry[role]}" => Some(Self::{role}),\n' for role in lookup),
-            "_ => None,\n} }\n}\n",
-        ]
-    )
+    for enum, roles in (
+        ("DictLookup", ("Get", "Pop", "Setdefault")),
+        ("ContainerMethod", ("Split", "Update")),
+    ):
+        lines.extend(
+            [
+                "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
+                f"pub enum {enum} {{\n",
+                *(f"    {role},\n" for role in roles),
+                f"}}\nimpl {enum} {{\n",
+                "pub fn from_source(name: &str) -> Option<Self> { match name {\n",
+                *(f'    "{registry[role]}" => Some(Self::{role}),\n' for role in roles),
+                "_ => None,\n} }\n}\n",
+            ]
+        )
 
     # Use the same frame links as the runtime and the same callable identities
     # as the IR frame-introspection effect. Only the source reader sees text.
