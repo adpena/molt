@@ -8,8 +8,7 @@ have a stamp, an admissible constructor or a reserved machine entry.
 from __future__ import annotations
 
 import ast
-from functools import partial
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 from molt.compiler_analysis.python_source_keys import (
     PythonSourceKey,
@@ -34,7 +33,6 @@ from molt.source_callable_bodies import (
 )
 
 type Row = dict[str, Any]
-type Relocation = Callable[[Row], list[Row]]
 
 
 def _serialize(generator: GeneratorMixinBase, *parts: MoltOp) -> list[Row]:
@@ -168,7 +166,19 @@ def bind_declarations(
     classes = generator._class_index
     if body.nested is not None or not (body.calls or body.fields):
         return body
-    rows: dict[int, Relocation] = {}
+    rows: dict[int, list[Row]] = {}
+    ops: list[Row] = []
+
+    def operation(index: int) -> Row:
+        # Keep the opaque frame when no declaration binds. Initializer
+        # diagnostics follow evaluation order, including declined calls.
+        nonlocal ops
+        if not ops:
+            ops = body.source_ops()
+        if not 0 < index < len(ops) or index in rows:
+            raise ValueError("invalid declaration relocation")
+        return ops[index]
+
     results: dict[PythonSourceKey, ClassId] = {}
     for call in body.calls:
         fact = facts.expression_fact_at(call.read) if facts is not None else None
@@ -178,7 +188,7 @@ def bind_declarations(
             call.positional is not None
             and (target := callable_candidate(generator, fact)) is not None
         ):
-            rows[call.row] = partial(_guard, target, None)
+            rows[call.row] = _guard(target, None, operation(call.row))
             continue
         if classes is None:
             continue
@@ -191,7 +201,9 @@ def bind_declarations(
                 else plan.reason
             )
             if not isinstance(entry, str):
-                rows[call.row] = partial(_allocation, generator, call, owner, entry)
+                rows[call.row] = _allocation(
+                    generator, call, owner, entry, operation(call.row)
+                )
                 results[call.call] = owner
                 continue
             generator.constructor_fallbacks.setdefault(
@@ -208,8 +220,10 @@ def bind_declarations(
             and (view := generator.classes.get(candidate_id)) is not None
             and (candidate := guarded_initializer_candidate(view)) is not None
         ):
-            rows[call.row] = partial(
-                _guard, candidate.initializer_code, candidate.class_definition
+            rows[call.row] = _guard(
+                candidate.initializer_code,
+                candidate.class_definition,
+                operation(call.row),
             )
     for field in body.fields:
         if field.constructor is not None:
@@ -236,5 +250,7 @@ def bind_declarations(
         ):
             continue
         exact = exact and field.attribute in (generator._exact_field_slots(owner) or {})
-        rows[field.row] = partial(_field, generator, field, owner, definition, exact)
-    return body.bind_rows(rows)
+        rows[field.row] = _field(
+            generator, field, owner, definition, exact, operation(field.row)
+        )
+    return body.bind_rows(ops, rows)

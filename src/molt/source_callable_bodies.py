@@ -317,7 +317,7 @@ class SourceCallableBody:
             return self.frame_without_optional_captures
         return None
 
-    def _source_ops(self) -> list[dict[str, Any]]:
+    def source_ops(self) -> list[dict[str, Any]]:
         """Resolve lexical uses without changing Rust's relocation indices."""
         if self.nested is not None:
             raise ValueError("nested code requires its published frame locations")
@@ -350,12 +350,11 @@ class SourceCallableBody:
         return ops
 
     def bind_rows(
-        self, bindings: Mapping[int, Callable[[dict[str, Any]], list[dict[str, Any]]]]
+        self, ops: list[dict[str, Any]], bindings: Mapping[int, list[dict[str, Any]]]
     ) -> SourceCallableBody:
         """Apply sparse declaration relocations before sealing frame locations."""
         if not bindings:
             return self
-        ops = self._source_ops()
         elided = {site.alias for site in self._elided}
         bound: list[dict[str, Any]] = []
         remaining = set(bindings)
@@ -366,7 +365,7 @@ class SourceCallableBody:
                 bound.append(op)
                 continue
             remaining.remove(row)
-            parts = bindings[row](op)
+            parts = bindings[row]
             if (
                 not parts
                 or row + 1 >= len(ops)
@@ -401,7 +400,7 @@ class SourceCallableBody:
         """Bind the declaration's code-owner symbol at the operation boundary."""
         if not symbol:
             raise ValueError("source callable body requires a code owner")
-        ops = self._source_ops()
+        ops = self.source_ops()
         ops[0]["s_value"] = symbol
         if not self._elided:
             return ops
