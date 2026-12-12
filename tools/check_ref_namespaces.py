@@ -50,6 +50,7 @@ def violations(repo: Path) -> list[str]:
         capture_output=True,
         text=True,
         check=False,
+        encoding="utf-8",
     )
     if found.returncode not in (0, 1):
         raise SystemExit(f"git grep failed: {found.stderr.strip()}")
