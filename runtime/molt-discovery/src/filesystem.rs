@@ -347,40 +347,10 @@ fn utf8_component<'a>(
     })
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum ResolverScope {
-    Program(Vec<PathBuf>),
-    StandardLibrary(PathBuf),
-}
-
-impl ResolverScope {
-    fn roots(&self) -> &[PathBuf] {
-        match self {
-            Self::Program(roots) => roots,
-            Self::StandardLibrary(root) => std::slice::from_ref(root),
-        }
-    }
-
-    fn settings(&self) -> Result<SearchPathSettings, LookupError> {
-        match self {
-            Self::Program(roots) => Ok(SearchPathSettings::new(
-                roots
-                    .iter()
-                    .map(|path| system_path(path))
-                    .collect::<Result<_, _>>()?,
-            )),
-            Self::StandardLibrary(root) => Ok(SearchPathSettings {
-                real_stdlib_path: Some(system_path(root)?),
-                ..SearchPathSettings::empty()
-            }),
-        }
-    }
-}
-
 pub struct FilesystemResolver {
     db: ResolverDb,
     target: PythonVersion,
-    contexts: RefCell<HashMap<ResolverScope, SearchPaths>>,
+    contexts: RefCell<HashMap<Vec<PathBuf>, SearchPaths>>,
 }
 
 impl FilesystemResolver {
@@ -431,18 +401,13 @@ impl FilesystemResolver {
         // file input for the root itself.
         (self.db.files.try_system(&self.db, path).is_some()
             && system_path_to_directory(&self.db, path).is_ok())
-            || self
-                .contexts
-                .borrow()
-                .keys()
-                .flat_map(ResolverScope::roots)
-                .any(|root| {
-                    if root.is_absolute() {
-                        root.starts_with(path.as_std_path())
-                    } else {
-                        self.cwd().join(root).starts_with(path.as_std_path())
-                    }
-                })
+            || self.contexts.borrow().keys().flatten().any(|root| {
+                if root.is_absolute() {
+                    root.starts_with(path.as_std_path())
+                } else {
+                    self.cwd().join(root).starts_with(path.as_std_path())
+                }
+            })
     }
 
     pub fn cwd(&self) -> &Path {
@@ -453,22 +418,26 @@ impl FilesystemResolver {
         TargetMinor::from_minor(self.target.minor).expect("admitted resolver target")
     }
 
-    fn environment(&self, scope: ResolverScope) -> Result<ResolverEnvironment<'_>, LookupError> {
+    fn environment(&self, scope: Vec<PathBuf>) -> Result<ResolverEnvironment<'_>, LookupError> {
         use std::collections::hash_map::Entry;
 
         let mut contexts = self.contexts.borrow_mut();
         let paths: &SearchPaths = match contexts.entry(scope) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let paths = entry
-                    .key()
-                    .settings()?
-                    .to_search_paths(
-                        &self.db.system,
-                        ty_vendored::file_system(),
-                        &FallibleStrategy,
-                    )
-                    .map_err(LookupError::SearchPaths)?;
+                let paths = SearchPathSettings::new(
+                    entry
+                        .key()
+                        .iter()
+                        .map(|path| system_path(path))
+                        .collect::<Result<_, _>>()?,
+                )
+                .to_search_paths(
+                    &self.db.system,
+                    ty_vendored::file_system(),
+                    &FallibleStrategy,
+                )
+                .map_err(LookupError::SearchPaths)?;
                 paths.try_register_static_roots(&self.db);
                 entry.insert(paths)
             }
@@ -567,7 +536,8 @@ impl PlannedSearch<'_> {
         for prefix in package_prefixes(name) {
             if let Some(search) = self.aliases.get(prefix) {
                 return if prefix == name {
-                    search.resolve_alias_root()
+                    search.environment()?;
+                    search.root_provider(&search.roots[0])
                 } else {
                     search.resolve(&name[prefix.len() + 1..])
                 };
@@ -594,15 +564,11 @@ impl<'db> FilesystemSearch<'db> {
         if let Some(environment) = self.environment.get() {
             return Ok(*environment);
         }
-        let environment = self
-            .resolver
-            .environment(ResolverScope::Program(self.roots.to_vec()))?;
+        let environment = self.resolver.environment(self.roots.to_vec())?;
         Ok(*self.environment.get_or_init(|| environment))
     }
 
-    fn resolve_alias_root(&self) -> Result<FilesystemProvider, LookupError> {
-        self.environment()?;
-        let root = &self.roots[0];
+    fn root_provider(&self, root: &Path) -> Result<FilesystemProvider, LookupError> {
         let db = &self.resolver.db;
         let package = root.join("__init__.py");
         if system_path_to_file(db, system_path(&package)?).is_ok() {
@@ -626,20 +592,18 @@ impl<'db> FilesystemSearch<'db> {
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
         let name = ModuleName::new(name).ok_or(LookupError::InvalidName)?;
-        // Astral restricts some top-level names to its single real
-        // standard-library path. Here the provider plan already owns root
-        // order. Let each eligible root supply a concrete provider, joining
-        // namespace portions only if no root supplies a package or module.
-        // A dotted child needs Astral's complete parent search context.
+        // Astral treats real_stdlib_path as typeshed and suppresses namespaces
+        // there. Our plan already fixes top-level provider precedence, including
+        // builtins. Probe those names exactly like alias roots in the same file
+        // database. Dotted names need the complete parent search context.
+        let environment = self.environment()?;
         if name.parent().is_some() {
-            return self.resolve_at(self.environment()?, &name);
+            return self.resolve_at(environment, &name);
         }
         let mut portions = Vec::new();
         for root in self.roots.iter() {
-            let environment = self
-                .resolver
-                .environment(ResolverScope::StandardLibrary(root.clone()))?;
-            match self.resolve_at(environment, &name)? {
+            let path = self.resolver.cwd().join(root).join(name.as_str());
+            match self.root_provider(&path)? {
                 source @ FilesystemProvider::Source { .. } => return Ok(source),
                 FilesystemProvider::Namespace(paths) => portions.extend(paths),
                 FilesystemProvider::Absent => {}

@@ -4616,7 +4616,7 @@ mod tests {
             run(&mut session, &mut resolver, Some(&answer), wrong_digest).err(),
             Some(DiscoveryError::Input(expected_error.clone()))
         );
-        let sealed = Path::new("sdk").join("sealed");
+        let sealed = sdk.strip_prefix(&cwd).unwrap().join("sealed");
         let outside = Path::new("outside");
         fs::rename(cwd.join(&sealed), cwd.join(outside)).unwrap();
         link_directory(&cwd, &sealed, outside);
