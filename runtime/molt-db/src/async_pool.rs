@@ -2,26 +2,22 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep};
 
-struct AsyncPoolState<T> {
-    idle: Vec<T>,
-}
+use crate::pool::{Checkout, PoolState};
 
 pub type FactoryFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
 /// An async bounded pool for reusable connection-like objects.
 pub struct AsyncPool<T> {
-    max: usize,
     factory: Box<dyn Fn() -> FactoryFuture<T> + Send + Sync>,
-    state: Mutex<AsyncPoolState<T>>,
+    state: Mutex<PoolState<T>>,
     available: Notify,
-    in_flight: AtomicUsize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,10 +58,11 @@ impl CancelToken {
     }
 
     pub async fn cancelled(&self) {
-        if self.is_cancelled() {
-            return;
+        // Capture the broadcast epoch before reading the cancellation flag.
+        let notified = self.inner.notify.notified();
+        if !self.is_cancelled() {
+            notified.await;
         }
-        self.inner.notify.notified().await;
     }
 }
 
@@ -93,11 +90,9 @@ impl<T> AsyncPool<T> {
             Box::pin(async move { fut.await.map_err(|err| err.to_string()) }) as FactoryFuture<T>
         });
         Arc::new(Self {
-            max: max.max(1),
             factory,
-            state: Mutex::new(AsyncPoolState { idle: Vec::new() }),
+            state: Mutex::new(PoolState::new(max)),
             available: Notify::new(),
-            in_flight: AtomicUsize::new(0),
         })
     }
 
@@ -113,31 +108,22 @@ impl<T> AsyncPool<T> {
             {
                 return Err(AsyncAcquireError::Cancelled);
             }
-            let item = {
-                let mut state = self.state.lock().unwrap();
-                state.idle.pop()
-            };
-            if let Some(item) = item {
-                return Ok(AsyncPooled {
+            // Register for broadcasts before observing capacity. Releases
+            // can race this check or happen together before our first poll.
+            let available = self.available.notified();
+            let reservation = self.state.lock().unwrap().checkout();
+            if let Some(reservation) = reservation {
+                let mut lease = AsyncPooled {
                     pool: Arc::clone(self),
-                    value: Some(item),
+                    value: None,
+                };
+                lease.value = Some(match reservation {
+                    Checkout::Reuse(value) => value,
+                    Checkout::Create => {
+                        (self.factory)().await.map_err(AsyncAcquireError::Create)?
+                    }
                 });
-            }
-            if self.in_flight.load(Ordering::SeqCst) < self.max {
-                self.in_flight.fetch_add(1, Ordering::SeqCst);
-                match (self.factory)().await {
-                    Ok(item) => {
-                        return Ok(AsyncPooled {
-                            pool: Arc::clone(self),
-                            value: Some(item),
-                        });
-                    }
-                    Err(err) => {
-                        self.in_flight.fetch_sub(1, Ordering::SeqCst);
-                        self.available.notify_one();
-                        return Err(AsyncAcquireError::Create(err));
-                    }
-                }
+                return Ok(lease);
             }
 
             let wait = match deadline {
@@ -154,48 +140,36 @@ impl<T> AsyncPool<T> {
             match (cancel, wait) {
                 (Some(token), Some(duration)) => {
                     tokio::select! {
-                        _ = self.available.notified() => {},
+                        _ = available => {},
                         _ = token.cancelled() => return Err(AsyncAcquireError::Cancelled),
                         _ = sleep(duration) => return Err(AsyncAcquireError::Timeout),
                     }
                 }
                 (Some(token), None) => {
                     tokio::select! {
-                        _ = self.available.notified() => {},
+                        _ = available => {},
                         _ = token.cancelled() => return Err(AsyncAcquireError::Cancelled),
                     }
                 }
                 (None, Some(duration)) => {
                     tokio::select! {
-                        _ = self.available.notified() => {},
+                        _ = available => {},
                         _ = sleep(duration) => return Err(AsyncAcquireError::Timeout),
                     }
                 }
                 (None, None) => {
-                    self.available.notified().await;
+                    available.await;
                 }
             }
         }
     }
 
     pub fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::SeqCst)
+        self.state.lock().unwrap().allocated()
     }
 
     pub fn idle_count(&self) -> usize {
-        let state = self.state.lock().unwrap();
-        state.idle.len()
-    }
-
-    fn release(&self, item: T) {
-        let mut state = self.state.lock().unwrap();
-        state.idle.push(item);
-        self.available.notify_one();
-    }
-
-    fn discard(&self) {
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
-        self.available.notify_one();
+        self.state.lock().unwrap().idle_count()
     }
 }
 
@@ -207,9 +181,7 @@ impl<T> AsyncPooled<T> {
     }
 
     pub fn discard(mut self) {
-        if self.value.take().is_some() {
-            self.pool.discard();
-        }
+        drop(self.value.take());
     }
 }
 
@@ -223,9 +195,8 @@ impl<T> AsRef<T> for AsyncPooled<T> {
 
 impl<T> Drop for AsyncPooled<T> {
     fn drop(&mut self) {
-        if let Some(item) = self.value.take() {
-            self.pool.release(item);
-        }
+        self.pool.state.lock().unwrap().finish(self.value.take());
+        self.pool.available.notify_waiters();
     }
 }
 
@@ -258,9 +229,31 @@ mod tests {
         let pool = AsyncPool::new(1, || async { Ok::<_, std::io::Error>(7usize) });
         let _guard = pool.acquire(None, None).await.expect("guard");
         let token = CancelToken::new();
+        let mut waiter = std::pin::pin!(pool.acquire(None, Some(&token)));
+        std::future::poll_fn(|cx| {
+            assert!(waiter.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
         token.cancel();
+        assert_eq!(waiter.await.err(), Some(AsyncAcquireError::Cancelled));
         let result = pool.acquire(None, Some(&token)).await;
         assert_eq!(result.err(), Some(AsyncAcquireError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_pending_factory_returns_its_reservation() {
+        let pool = AsyncPool::new(1, std::future::pending::<Result<(), std::io::Error>>);
+        {
+            let mut pending = std::pin::pin!(pool.acquire(None, None));
+            std::future::poll_fn(|cx| {
+                assert!(pending.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert_eq!(pool.in_flight(), 1);
+        }
+        assert_eq!(pool.in_flight(), 0);
     }
 
     #[tokio::test]
@@ -269,6 +262,8 @@ mod tests {
         let guard = pool.acquire(None, None).await.expect("guard");
         guard.discard();
         let next = pool.acquire(Some(Duration::from_millis(10)), None).await;
-        assert!(next.is_ok());
+        assert_eq!(next.unwrap().into_inner(), 7);
+        assert_eq!(pool.in_flight(), 0);
+        assert!(pool.acquire(Some(Duration::ZERO), None).await.is_ok());
     }
 }
