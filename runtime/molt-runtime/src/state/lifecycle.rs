@@ -415,6 +415,10 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
             trace_shutdown("drain_static_class_namespaces");
         }
     }
+    // No application callbacks remain. Release module roots, including
+    // source tuples borrowing immortal literals, before the canonical
+    // object pool makes those literals mortal and destroys them.
+    drop(modules);
     shutdown_thread_state.finish();
     if mode == RuntimeTeardownMode::Embedding {
         assert_eq!(
