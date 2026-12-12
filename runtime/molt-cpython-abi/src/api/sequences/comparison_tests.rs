@@ -296,9 +296,11 @@ fn native_bytearray_comparison_releases_canonical_exports() {
         let old_backing = (*physical).ob_bytes_object;
         crate::api::refcount::Py_INCREF(old_backing);
         assert_eq!(crate::api::strings::PyByteArray_Resize(left, 4), 0);
+        assert_eq!((*physical).ob_bytes_object, old_backing);
+        assert_eq!(crate::api::strings::PyByteArray_Resize(left, 5), 0);
         assert_ne!((*physical).ob_bytes_object, old_backing);
         assert_eq!((*old_backing).refcount.get(), 1);
-        assert_eq!(crate::api::strings::PyByteArray_Size(left), 4);
+        assert_eq!(crate::api::strings::PyByteArray_Size(left), 5);
         crate::api::errors::release_preserving_error(&[old_backing, result, left, right]);
     }
 }

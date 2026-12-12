@@ -803,7 +803,12 @@ fn test_physical_integer_admission_never_requests_runtime_identity() {
     let _abi_test = init();
     DENY_NUMERIC_ADOPTION.with(|deny| deny.set(true));
     unsafe {
-        for value in [i64::MIN, -257, 257, i64::MAX] {
+        for value in [
+            i64::MIN,
+            molt_codegen_abi::CPYTHON_LONG_SMALL_MIN - 1,
+            molt_codegen_abi::CPYTHON_LONG_SMALL_MAX + 1,
+            i64::MAX,
+        ] {
             let object = molt_cpython_abi::api::numbers::PyLong_FromLongLong(value);
             assert!(!object.is_null());
             assert!(

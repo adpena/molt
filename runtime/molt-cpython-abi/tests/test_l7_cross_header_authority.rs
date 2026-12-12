@@ -153,12 +153,11 @@ fn module_and_cfunction_headers_have_one_linked_authority() {
         std::fs::read_to_string(root.join("include/molt/shared/_module_callable_exports.h"))
             .expect("read module/callable export authority");
 
+    let type_header = std::fs::read_to_string(root.join("include/molt/shared/_type_abi.h"))
+        .expect("read shared type header");
+    assert!(type_header.contains("#include \"_cfunction_abi.h\""));
     for (name, source_include, linked_include) in [
-        (
-            "_cfunction_abi.h",
-            "\"shared/_cfunction_abi.h\"",
-            "<_cfunction_abi.h>",
-        ),
+        ("_type_abi.h", "\"shared/_type_abi.h\"", "<_type_abi.h>"),
         (
             "_module_definition_abi.h",
             "\"shared/_module_definition_abi.h\"",
