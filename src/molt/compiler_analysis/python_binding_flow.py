@@ -2580,6 +2580,7 @@ class _FunctionJob:
     outer_state_id: int
     module_history_start: int | None
     module_states: tuple[int, ...] | None
+    module_slot_count: int
     module_base_bindings: tuple[tuple[int, IdentityMask], ...]
     lexical_history_index: int | None
     lexical_history_start: int
@@ -3338,6 +3339,7 @@ class _Analyzer:
             if self._active_module_states is not None
             else len(self._module_history),
             self._active_module_states,
+            len(self.module_slots),
             module_bindings,
             history_index,
             len(frame.states) if frame is not None else 0,
@@ -10460,11 +10462,22 @@ class _Analyzer:
             # Only (job_outer,) and unions of such nonempty tuples are minted.
             assert module_states, "deferred module-state authority is nonempty"
             module_state_start = 0
+        # An initializer item store can introduce a global after this
+        # definition was queued. Join its history from the definition's
+        # original state, including the initially unbound alternative.
+        module_bindings = job.module_base_bindings
+        if job.module_slot_count != len(self.module_slots):
+            module_bindings, _ = self._activation_slot_bindings(
+                job.node,
+                self.scopes[job.parent_scope_id],
+                job.outer_state_id,
+                annotation_scope=job.annotation_scope,
+            )
         job_outer = self._overlay_future_states(
             job.outer_state_id,
             module_states,
             module_state_start,
-            job.module_base_bindings,
+            module_bindings,
         )
         if job.lexical_history_index is not None:
             job_outer = self._overlay_future_states(
@@ -11250,7 +11263,11 @@ def _rebase_binding_namespace(
             if lexical != job.lexical_base_bindings:
                 return None
             if module != job.module_base_bindings:
-                work.function_jobs[index] = replace(job, module_base_bindings=module)
+                work.function_jobs[index] = replace(
+                    job,
+                    module_slot_count=len(work.module_slots),
+                    module_base_bindings=module,
+                )
         if (
             len(work.slot_names) != appended_end
             or work.callback_slot_mask != prefix.callback_slot_mask
