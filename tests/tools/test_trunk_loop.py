@@ -1232,7 +1232,7 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
 
     # A corrupt receipt inside a digest-verified archive never changes on a
     # retry: the real collection refuses it, and the run closes.
-    run_dir = tmp_path / "evidence" / "runs" / "v"
+    run_dir = tmp_path / "c" / "host" / "runs" / "v"
     run_dir.mkdir(parents=True)
     archive = run_dir / "results.zip"
     with zipfile.ZipFile(archive, "w") as payload:
@@ -1270,7 +1270,9 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
 def test_cancel_closes_the_owned_service_when_the_terminal_archive_is_unusable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive: str
 ) -> None:
-    record_path = tmp_path / "run.json"
+    # The archive lease belongs to the evidence root above commit/host/runs/id.
+    record_path = tmp_path / "c" / "host" / "runs" / "r" / "run.json"
+    record_path.parent.mkdir(parents=True)
     stage = "/owned/molt-cross-" + "1" * 32
     record = {
         "run_id": "r",
