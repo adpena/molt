@@ -259,8 +259,11 @@ impl TirFunctionArtifact {
         keys_are_strictly_sorted(&self.blocks)
             && self.blocks.iter().all(|(key, block)| {
                 *key == block.id
+                    && key.0 < self.next_block
+                    && block.args.iter().all(|arg| arg.id.0 < self.next_value)
                     && block.ops.iter().all(|op| {
-                        op.simple_ir_results.last() != Some(&None)
+                        op.results.iter().all(|id| id.0 < self.next_value)
+                            && op.simple_ir_results.last() != Some(&None)
                             && (op.argument_custody.is_empty()
                                 || (op.argument_custody.len() == op.operands.len()
                                     && op
@@ -586,7 +589,7 @@ fn bind_function(
     resolve: &dyn Fn(&str) -> Option<crate::FunctionId>,
 ) -> Result<TirFunction, String> {
     if !artifact.has_canonical_map_entries() {
-        return Err("noncanonical TIR map, block identity or custody".into());
+        return Err("invalid TIR ordering, identity, allocation counter or custody".into());
     }
     let callees = artifact
         .callee_symbols
@@ -1032,6 +1035,11 @@ mod tests {
         let first_bytes = serialize(&first).unwrap();
         let second_bytes = serialize(&second).unwrap();
         assert_eq!(first_bytes, second_bytes);
+        let table = crate::FunctionTable::default();
+        let text = print_function_text(&first, &table).unwrap();
+        assert_eq!(text, print_function_text(&second, &table).unwrap());
+        let parsed = parse_function_text(&text, &|_| None).unwrap();
+        assert_eq!(first_bytes, serialize(&parsed).unwrap());
         let restored = deserialize(&first_bytes).unwrap();
         assert_eq!(
             restored.block(BlockId(0)).ops[1].name(restored.names()),

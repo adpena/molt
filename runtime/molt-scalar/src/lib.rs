@@ -5,6 +5,10 @@
 //! only after evaluation: the runtime promotes, checked TIR branches, and
 //! constant propagation may decline. Subclass and bigint dispatch stay outside.
 
+// Cargo tracks the host compiler's admitted package generation even
+// across a preserved-mtime edit.
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_SCALAR");
+
 use core::ops::{Add, Mul, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,13 +42,5 @@ impl Arithmetic {
         let wide = self.integer(left, right);
         let low = wide as i64;
         (low, i128::from(low) != wide)
-    }
-
-    /// A pair of inline payloads is at most 47 bits per input.
-    pub const fn inline_pair_fits_i64(self) -> bool {
-        match self {
-            Self::Add | Self::Sub => true,
-            Self::Mul => false,
-        }
     }
 }

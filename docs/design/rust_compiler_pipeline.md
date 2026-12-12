@@ -1144,8 +1144,12 @@ reads the same body, and backend builders choose the instruction for the primiti
 
 [Executable TIR](foundation/25_op_kind_registry.md#executing-the-definition-hf-1069-hf-1075-hf-1080)
 connects editable functions, execution and validation in one dependency
-chain. Start at the shared exact scalar operation. Extend from there to
-guarded bodies, runtime effects and the emitted instruction stream. Carry
+chain. The shared exact scalar operation now reaches test execution
+across the SimpleIR round trip and the two target plans. Batching many
+observations in one program amortizes the measured compiler rebuild for
+each backend. The next cost to remove is that rebuild on unaffected edits.
+Keep the compiled-function comparison independent of the operation body
+when extending to guards, runtime effects and emitted instructions. Carry
 the verified borrow into the production phase transitions (HF-1077) when
 the pass manager can name each invalidated invariant. A mutating pass must
 return evidence for its output phase before that phase's consumers run.

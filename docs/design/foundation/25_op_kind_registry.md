@@ -870,9 +870,68 @@ entries. Other partial rules include immutable tuples, strings, truth,
 identity where class suffices, unary operations and exact builtin folds.
 This is bounded evidence. Arbitrary precision, exact mixed comparisons
 outside the representable range, mutation, general calls, generators and
-exceptional exits need additional execution support. Backend instruction
-differentials exercise selected primitives separately. Whole machine-code
-functions and every possible pass configuration remain unvalidated.
+general exceptional exits need additional execution support. Instruction
+differentials exercise selected primitives separately. Whole programs check
+the two host backends and linked Wasm on generated inputs. Coverage of arbitrary machine
+functions and every possible pass configuration remains open.
+
+#### Replay and failure isolation
+
+An existing pass test can capture `Observations::new(&body, &inputs, expression)`,
+apply its transformation and call `before.check(phase, &body)`. The TIR
+test module owns this API. It retains only the baseline answers. The branch
+test now returns different values on its two edges. The boxed-add test
+uses the same function fixture as the generator. The observer visits
+mutations even if a pass forgets to report a change.
+
+The wire round trip projects the input through the actual SimpleIR producer
+and consumer before late expansion. Operand-only scalar and checked
+operations obtain wire identity from the registry. The transport's Lshift
+and Rshift remain distinct from Shl and Shr, as required by its readers.
+The text and binary readers reject counters that would let a subsequent
+pass reuse a live id. The canonicality test also compares binary bytes
+after a text round trip with a NaN payload and reordered name tables.
+
+Only the test target depends on the ABI's generated builtin exception
+type. It compiles the runtime's existing generated numeric source as a
+declared input. Executing a slow arm uses its actual integer divmod rule
+so that a difference from the IR folder is observable. Concrete execution
+uses the runtime's float correction while SCCP declines a cross-target
+promise. Moving the generated
+module wholesale to the leaf failed because it also owns error contexts
+returning `BuiltinExc`. Splitting pure divmod from the generated error policy
+at the generator would retire the remaining IR integer correction without
+making the compiler depend on object layout.
+The inline overflow decision uses interval transfer on generated payload
+bounds. The checked instruction type is shared with machine selection.
+
+The generator excludes invalid operand types and bounds shifts and
+products so successful results fit the execution domain. For each operator
+it orders all admissible pairs by total Python source length. A first
+divergence at a phase is minimal in operand spelling for that operator
+and this finite domain. Unhandled division by zero and negative shifts
+have distinct outcomes. An exception with a local continuation refuses
+validation until the observer can execute the handler. Exception messages
+and tracebacks are outside this comparison.
+
+To replay in a provisioned Linux farm command with an empty scratch
+directory in `$scratch`, use the test binary's plain output. The same
+Python functions can be compiled as an application. Compare the full
+output with `python.out` as well as requiring successful exit. The index
+and operands on each line identify the witness even if a compiler erases
+an assertion.
+
+```bash
+set -eu
+cargo test --locked --profile dev-fast -p molt-passes --lib \
+  tir::semantics::reference::generated_scalar_translation \
+  -- --nocapture --test-threads=1 > "$scratch/cases.log"
+sed -n 's/^.*PY> //p' "$scratch/cases.log" > "$scratch/cases.py"
+test -s "$scratch/cases.py"
+oracle=$(uv python find --managed-python 3.15.2)
+"$oracle" -I -S -B "$scratch/cases.py" > "$scratch/python.out"
+test -s "$scratch/python.out"
+```
 
 #### Evidence and donor decisions, 2026-12-11
 
@@ -881,9 +940,25 @@ took 56.9 ms for 2,047 inputs and 357 late instructions on the trunk-based
 candidate. Batched assertions took 22 ms in uv-managed CPython 3.15.2
 with `-I -S -B`. The earlier front-half-unit experiment took 52.3 and
 20 ms respectively. These times exclude compilation (26.64 s for the
-trunk-based passes test build). Each source expression is already a
-one-operator witness. Pinning the oracle and running the batch continuously
-are separate obligations from running the Rust test. A warmed compiler
+trunk-based passes test build).
+
+The second corpus runs both target plans and the SimpleIR round trip. In
+a 2,574-case run both standalone dev builds reproduced every line of the
+CPython output. Cranelift took 150.901 s to build and 122 ms to run. LLVM
+took 134.225 s and 97 ms. These build times include rebuilding the compiler
+to establish source provenance. Even at this size the main cost of a
+fresh differential is preparing the executables. Keep one invocation per
+batch. The expanded domain with numeric exceptions ran 3,345 inputs in
+133.7 ms in Rust and 21 ms in CPython. Both standalone binaries matched
+all 3,345 CPython lines. Build and execution took 132.331 s and 215 ms for
+Cranelift and 93.658 s and 106 ms for LLVM. A linked wasm32-wasip1
+build took 207.987 s. The Node shim reproduced the same 3,345 lines
+in 449 ms. The interpreter reached 27 of 158 opcode kinds on the late
+paths, counting calls by their executed opcode. Dynamic coverage leaves
+completeness of the operation definitions open.
+
+Running the pinned CPython batch continuously is a separate obligation
+from running the Rust test. A warmed compiler
 built each isolated imported-module witness in 2.7–4.3 s. Those product
 failures involve callbacks, frame and exception state outside this scalar
 domain. They cannot be credited to scalar pass validation.

@@ -32,6 +32,19 @@ impl IntRange {
         hi: INT_MAX_INLINE,
     };
 
+    /// A conservative machine-width proof. The same transfers as range
+    /// propagation decide the fast arm from the generated inline bounds.
+    /// Interior bounds exclude both saturation sentinels.
+    #[inline]
+    pub fn pair_fits_i64(self, arithmetic: Arithmetic) -> bool {
+        match arithmetic {
+            Arithmetic::Add => self.add(self),
+            Arithmetic::Sub => self.sub(self),
+            Arithmetic::Mul => self.mul(self),
+        }
+        .is_bounded()
+    }
+
     /// The full i64 range (top of the lattice — "anything").
     pub const FULL_I64: IntRange = IntRange {
         lo: i64::MIN,
@@ -45,6 +58,7 @@ impl IntRange {
 
     /// Saturating transfers use either i64 extreme for a bound that may
     /// exceed the machine range. Only interior endpoints prove finite bounds.
+    #[inline]
     pub fn is_bounded(self) -> bool {
         self.lo > i64::MIN && self.hi < i64::MAX
     }
@@ -52,6 +66,7 @@ impl IntRange {
     /// A range `[lo, hi]`, normalized: an inverted/empty input saturates to
     /// `FULL_I64` (we model emptiness conservatively as "unknown", never as a
     /// proof of anything).
+    #[inline]
     pub fn new(lo: i64, hi: i64) -> IntRange {
         if lo > hi {
             IntRange::FULL_I64
@@ -83,6 +98,7 @@ impl IntRange {
     // Intentionally an inherent saturating-interval method, not `std::ops::Add`
     // (whose contract is wrapping/unchecked `+` on a scalar, not interval join).
     #[allow(clippy::should_implement_trait)]
+    #[inline]
     pub fn add(self, other: IntRange) -> IntRange {
         let lo = Arithmetic::Add.integer(self.lo, other.lo);
         let hi = Arithmetic::Add.integer(self.hi, other.hi);
@@ -91,6 +107,7 @@ impl IntRange {
 
     /// The range `[lo, hi]` computed in i128, each bound saturated to the i64
     /// domain: a bound at an i64 extreme means "unbounded" on that side.
+    #[inline]
     pub fn from_i128(lo: i128, hi: i128) -> IntRange {
         let clamp = |x: i128| -> i64 {
             if x < i64::MIN as i128 {
@@ -115,6 +132,7 @@ impl IntRange {
     ///   `[a.lo - b.hi, a.hi - b.lo]`.
     // Inherent saturating-interval method, not `std::ops::Sub` (see `add`).
     #[allow(clippy::should_implement_trait)]
+    #[inline]
     pub fn sub(self, other: IntRange) -> IntRange {
         let lo = Arithmetic::Sub.integer(self.lo, other.hi);
         let hi = Arithmetic::Sub.integer(self.hi, other.lo);
@@ -125,6 +143,7 @@ impl IntRange {
     /// products `{lo·lo, lo·hi, hi·lo, hi·hi}`. Sound for mixed signs.
     // Inherent saturating-interval method, not `std::ops::Mul` (see `add`).
     #[allow(clippy::should_implement_trait)]
+    #[inline]
     pub fn mul(self, other: IntRange) -> IntRange {
         let p = [
             Arithmetic::Mul.integer(self.lo, other.lo),

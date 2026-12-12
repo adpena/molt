@@ -296,7 +296,7 @@ fn eval_binary_div(operands: &[Option<&ConstVal>]) -> Option<ConstVal> {
     }
 }
 
-fn exactly_representable_i64(value: i64) -> bool {
+pub(super) fn exactly_representable_i64(value: i64) -> bool {
     // Widen the round-trip comparison: an i64 cast would saturate 2^63 back
     // to i64::MAX and incorrectly admit that rounded endpoint.
     (value as f64) as i128 == i128::from(value)

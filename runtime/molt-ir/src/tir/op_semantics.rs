@@ -35,15 +35,35 @@ impl From<Arithmetic> for OpCode {
     }
 }
 
+/// Machine operations with a second signed overflow result. Subtraction
+/// uses checked addition only after proving that the right operand negates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckedBinary {
+    Add,
+    Mul,
+}
+
+impl From<CheckedBinary> for Arithmetic {
+    fn from(op: CheckedBinary) -> Self {
+        match op {
+            CheckedBinary::Add => Self::Add,
+            CheckedBinary::Mul => Self::Mul,
+        }
+    }
+}
+
 impl OpCode {
-    /// The arithmetic operation whose low word and overflow flag this
-    /// instruction computes. A boxed demotion computes the exact result.
-    pub fn checked_operation(self) -> Option<Self> {
+    pub fn checked_binary(self) -> Option<CheckedBinary> {
         match opcode_checked_demotion_rule_table(self) {
-            CheckedDemotionRule::Add => Some(Self::Add),
-            CheckedDemotionRule::Mul => Some(Self::Mul),
+            CheckedDemotionRule::Add => Some(CheckedBinary::Add),
+            CheckedDemotionRule::Mul => Some(CheckedBinary::Mul),
             CheckedDemotionRule::None => None,
         }
+    }
+
+    /// Boxed demotion computes the exact result of this operation.
+    pub fn checked_operation(self) -> Option<Self> {
+        self.checked_binary().map(Arithmetic::from).map(Self::from)
     }
 
     /// The exact scalar operation shared by regular and augmented assignments.

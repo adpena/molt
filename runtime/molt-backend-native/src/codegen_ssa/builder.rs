@@ -14,6 +14,7 @@ use molt_ir::code_slots::ProgramSlotKind;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 use molt_ir::native_callable_abi::NativeCallableMachineType;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+pub(crate) use molt_ir::tir::op_semantics::CheckedBinary;
 
 /// The machine shape of a backend value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,14 +76,6 @@ pub(crate) enum IntBinary {
     SignedQuotient,
     /// The remainder with the dividend's sign.
     SignedRemainder,
-}
-
-/// A machine integer instruction that also answers whether the signed
-/// result overflowed 64 bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CheckedBinary {
-    Add,
-    Mul,
 }
 
 /// A two-operand IEEE float instruction.

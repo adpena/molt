@@ -775,11 +775,7 @@ pub(crate) mod tests {
         fn int_checked(&mut self, op: CheckedBinary, left: u64, right: u64) -> (u64, bool) {
             let (l, r) = (left as i64, right as i64);
             use molt_ir::tir::op_semantics::Arithmetic;
-            let arithmetic = match op {
-                CheckedBinary::Add => Arithmetic::Add,
-                CheckedBinary::Mul => Arithmetic::Mul,
-            };
-            let (value, overflow) = arithmetic.checked(l, r);
+            let (value, overflow) = Arithmetic::from(op).checked(l, r);
             (value as u64, overflow)
         }
         fn is_zero(&mut self, value: Value) -> bool {

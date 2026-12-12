@@ -26,6 +26,14 @@ pub use molt_ir::{
     repr, runtime_callable_symbols, stdlib_modules,
 };
 
+// The runtime's numeric primitives depend on the generated exception
+// identity. Keep that dependency in libtest, outside the optimizer.
+#[cfg(test)]
+use molt_codegen_abi::exception_layout::BuiltinExc;
+#[cfg(test)]
+#[path = "../../molt-runtime-core/src/numeric_error_policy_generated.rs"]
+pub mod numeric_error_policy_generated;
+
 #[cfg(test)]
 #[path = "../tests/fixture_support/mod.rs"]
 mod fixture_support;

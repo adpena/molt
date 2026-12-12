@@ -12,9 +12,7 @@ use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::OpKind;
 use molt_ir::tir::op_semantics::Arithmetic;
 
-use super::builder::{
-    CheckedBinary, CodegenBuilder, FloatBinary, FloatComparison, IntBinary, IntComparison,
-};
+use super::builder::{CodegenBuilder, FloatBinary, FloatComparison, IntBinary, IntComparison};
 use super::value_table::HeldCarrier;
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::ops::{OpCode, TirOp};
@@ -97,7 +95,7 @@ pub(crate) fn binary_arith<B: CodegenBuilder>(
         // bounded accumulator in its fast loop).
         let exact = plan.is_full_deopt_int(result)
             && (op.has_proof(ProofKind::I64Exact)
-                || (arithmetic.inline_pair_fits_i64()
+                || (molt_ir::tir::numeric_facts::IntRange::INLINE.pair_fits_i64(arithmetic)
                     && inline_safe_operand(plan, &lhs)
                     && inline_safe_operand(plan, &rhs)));
         if !(inline_safe || exact) {
@@ -242,11 +240,7 @@ pub(crate) fn checked_arith<B: CodegenBuilder>(
     lhs: Operand<B::Value>,
     rhs: Operand<B::Value>,
 ) -> Option<(B::Value, B::Value)> {
-    let checked = match opcode {
-        OpCode::CheckedAdd => CheckedBinary::Add,
-        OpCode::CheckedMul => CheckedBinary::Mul,
-        other => unreachable!("{other:?} is not a checked op"),
-    };
+    let checked = opcode.checked_binary().expect("checked arithmetic");
     let raw_int = |operand: &Operand<B::Value>| {
         operand.carrier == HeldCarrier::RawBool || plan.is_raw_int_carrier(operand.id)
     };

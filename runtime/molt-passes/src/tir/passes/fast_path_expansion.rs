@@ -1111,11 +1111,15 @@ fn expansion_of(
                 Arithmetic::Sub => FullRange::CheckedSub,
                 Arithmetic::Mul => FullRange::Checked(OpCode::CheckedMul),
             };
-            let (int, shape) = if arithmetic.inline_pair_fits_i64() {
-                (plain, ArmShape::Plain)
-            } else {
-                (OpCode::CheckedMul, ArmShape::Checked)
-            };
+            let (int, shape) =
+                if molt_ir::tir::numeric_facts::IntRange::INLINE.pair_fits_i64(arithmetic) {
+                    (plain, ArmShape::Plain)
+                } else {
+                    let FullRange::Checked(checked) = full else {
+                        return None;
+                    };
+                    (checked, ArmShape::Checked)
+                };
             numeric(
                 Some((int, TirType::I64, shape)),
                 Some((plain, TirType::F64)),
