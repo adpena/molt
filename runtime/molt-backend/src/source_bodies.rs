@@ -252,6 +252,17 @@ enum Place<'a> {
     Subscript { object: String, key: String },
 }
 
+enum BuilderTarget {
+    Expanded(String),
+    Method(PreparedCall),
+}
+
+#[derive(Clone)]
+struct PreparedCall {
+    callable: String,
+    builder: String,
+}
+
 struct Operand {
     name: String,
     /// The frame home this operand reads in place: a binding view.
@@ -2479,17 +2490,36 @@ impl<'t> Emitter<'t> {
         Ok(self.value(join, pos))
     }
 
-    fn expanded_call(
+    fn prepare_method(
         &mut self,
-        callable: String,
+        [callable, receiver]: [String; 2],
+        pos: Option<Position>,
+    ) -> PreparedCall {
+        // The load's second result may be the null sentinel, which is
+        // never an object slot. Consume it before any operand can suspend.
+        let builder = self.value(OpIR::new(OpKind::CallargsNew), pos).name;
+        self.emit_effect(
+            OpKind::CallargsPushMethodReceiver,
+            [builder.clone(), receiver],
+            pos,
+        );
+        PreparedCall { callable, builder }
+    }
+
+    fn builder_call(
+        &mut self,
+        target: BuilderTarget,
         args: &[NodeId],
         keywords: &[NodeId],
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         use molt_codegen_abi::object_lifecycle::TYPE_TAG_TUPLE;
         use molt_discovery::call_arguments::{Step, steps};
+        let (callable, mut builder) = match target {
+            BuilderTarget::Expanded(callable) => (callable, None),
+            BuilderTarget::Method(prepared) => (prepared.callable, Some(prepared.builder)),
+        };
         let mut values = Vec::with_capacity(args.len() + keywords.len());
-        let mut builder: Option<String> = None;
         for step in steps(self.tree, args, keywords) {
             let (kind, index, key) = match step {
                 Step::Evaluate(id) => {
@@ -2532,16 +2562,23 @@ impl<'t> Emitter<'t> {
                 self.emit_value(kind, [handle, value], pos);
             }
         }
+        Ok(self.finish_call(
+            PreparedCall {
+                callable,
+                builder: builder.expect("expanded calls have operands"),
+            },
+            pos,
+        ))
+    }
+
+    fn finish_call(&mut self, prepared: PreparedCall, pos: Option<Position>) -> Operand {
         let mut call = OpIR::new(OpKind::CallBind);
-        call.args = Some(vec![
-            callable,
-            builder.expect("expanded calls have operands"),
-        ]);
+        call.args = Some(vec![prepared.callable, prepared.builder]);
         call.cold_mut().argument_custody = Some(vec![
             ParameterCustody::Borrowed,
             ParameterCustody::Transferred,
         ]);
-        Ok(self.value(call, pos))
+        self.value(call, pos)
     }
 
     fn call(
@@ -2559,7 +2596,7 @@ impl<'t> Emitter<'t> {
             self.import_bindings,
         ) {
             let callable = self.captured_expression(func)?.name;
-            return self.expanded_call(callable, args, keywords, pos);
+            return self.builder_call(BuilderTarget::Expanded(callable), args, keywords, pos);
         }
         let tree = self.tree;
         let Node::Attribute {
@@ -2577,6 +2614,10 @@ impl<'t> Emitter<'t> {
         }
         let receiver = self.captured_expression(*value)?;
         let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
+        if self.stateful.is_some() && self.source.method_arguments_suspend(func) {
+            let prepared = self.prepare_method(pair, pos);
+            return self.builder_call(BuilderTarget::Method(prepared), args, keywords, pos);
+        }
         let mut operands = Vec::from(pair);
         for arg in args {
             operands.push(self.captured_expression(*arg)?.name);

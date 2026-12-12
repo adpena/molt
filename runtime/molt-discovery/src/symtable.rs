@@ -101,6 +101,7 @@ pub struct Entry {
     comprehension: bool,
     generator: bool,
     coroutine: bool,
+    last_suspension: Option<NodeId>,
     can_see_class_scope: bool,
     mangled_names: Option<usize>,
     annotation_block: Option<usize>,
@@ -127,6 +128,7 @@ impl Entry {
             comprehension: false,
             generator: false,
             coroutine: false,
+            last_suspension: None,
             can_see_class_scope: false,
             mangled_names: None,
             annotation_block: None,
@@ -227,6 +229,7 @@ pub const CLASS_MAPPING_CELL: &str = "__classdict__";
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
+    pub suspended_methods: BTreeSet<NodeId>,
     pub classes: HashMap<NodeId, ClassCells>,
     pub evaluators: Vec<(NodeId, TypeEvaluator)>,
     pub freevars: HashMap<NodeId, Vec<Box<str>>>,
@@ -240,6 +243,7 @@ pub struct SymbolTable {
     entries: Vec<Entry>,
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
+    suspended_methods: BTreeSet<NodeId>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
 }
 
@@ -275,6 +279,7 @@ impl SymbolTable {
             .filter(|name| module.flags(name) & DEF_IMPORT != 0)
             .map(Box::from)
             .collect();
+        metadata.suspended_methods = self.suspended_methods;
         let mut functions = HashMap::new();
         let owners = self
             .classes
@@ -396,6 +401,7 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         entries: Vec::new(),
         classes: HashMap::new(),
         functions: Vec::new(),
+        suspended_methods: BTreeSet::new(),
         stack: Vec::new(),
         mangled: Vec::new(),
         static_attributes: HashMap::new(),
@@ -443,6 +449,7 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         entries,
         classes: builder.classes,
         functions: builder.functions,
+        suspended_methods: builder.suspended_methods,
         static_attributes: builder.static_attributes,
     })
 }
@@ -453,6 +460,7 @@ struct Builder<'a> {
     entries: Vec<Entry>,
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
+    suspended_methods: BTreeSet<NodeId>,
     stack: Vec<usize>,
     mangled: Vec<HashSet<Box<str>>>,
     static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
@@ -1557,6 +1565,7 @@ impl<'a> Builder<'a> {
                     self.expr(*value)?;
                 }
                 self.ste().generator = true;
+                self.ste().last_suspension = Some(id);
                 if self.entries[self.cur()].comprehension {
                     return error("'yield' inside comprehension", line);
                 }
@@ -1565,6 +1574,7 @@ impl<'a> Builder<'a> {
                 self.raise_if_annotation_block("yield expression", line)?;
                 self.expr(*value)?;
                 self.ste().generator = true;
+                self.ste().last_suspension = Some(id);
                 if self.entries[self.cur()].comprehension {
                     return error("'yield' inside comprehension", line);
                 }
@@ -1583,6 +1593,7 @@ impl<'a> Builder<'a> {
                 }
                 self.expr(*value)?;
                 self.ste().coroutine = true;
+                self.ste().last_suspension = Some(id);
             }
             Node::Compare {
                 left, comparators, ..
@@ -1596,8 +1607,17 @@ impl<'a> Builder<'a> {
                 keywords,
             } => {
                 self.expr(*func)?;
+                // A method pair lives only across the operands. The lexical
+                // entry sees lambda defaults and a genexpr's first iterable,
+                // but never a suspension in the nested code they create.
+                let before = self.ste().last_suspension;
                 self.exprs(args)?;
                 self.keywords(keywords)?;
+                if before != self.ste().last_suspension
+                    && matches!(self.node(*func), Node::Attribute { .. })
+                {
+                    self.suspended_methods.insert(*func);
+                }
             }
             Node::FormattedValue {
                 value, format_spec, ..
@@ -1794,6 +1814,7 @@ impl<'a> Builder<'a> {
                 }
             }
             self.ste().coroutine = true;
+            self.ste().last_suspension = Some(id);
         }
         Ok(())
     }

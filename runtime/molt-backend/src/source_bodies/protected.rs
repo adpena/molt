@@ -60,7 +60,7 @@ pub(super) struct Manager {
 #[derive(Clone)]
 enum ManagerExit {
     Pair([String; 2]),
-    Suspended { callable: String, builder: String },
+    Suspended(super::PreparedCall),
 }
 
 impl<'t> Emitter<'t> {
@@ -173,14 +173,7 @@ impl<'t> Emitter<'t> {
         // Only object words may be spilled across a suspension. Capture
         // the optional receiver while the null sentinel is still local.
         let exit = if self.stateful.is_some() {
-            let [callable, receiver] = pair;
-            let builder = self.value(OpIR::new(OpKind::CallargsNew), pos).name;
-            self.emit_effect(
-                OpKind::CallargsPushMethodReceiver,
-                [builder.clone(), receiver],
-                pos,
-            );
-            ManagerExit::Suspended { callable, builder }
+            ManagerExit::Suspended(self.prepare_method(pair, pos))
         } else {
             ManagerExit::Pair(pair)
         };
@@ -812,18 +805,15 @@ impl<'t> Emitter<'t> {
                 operands.extend(args);
                 self.call_loaded(operands, None, pos)
             }
-            ManagerExit::Suspended { callable, builder } => {
-                use molt_ir::ParameterCustody;
+            ManagerExit::Suspended(prepared) => {
                 for arg in args {
-                    self.emit_value(OpKind::CallargsPushPos, [builder.clone(), arg], pos);
+                    self.emit_value(
+                        OpKind::CallargsPushPos,
+                        [prepared.builder.clone(), arg],
+                        pos,
+                    );
                 }
-                let mut call = OpIR::new(OpKind::CallBind);
-                call.args = Some(vec![callable.clone(), builder.clone()]);
-                call.cold_mut().argument_custody = Some(vec![
-                    ParameterCustody::Borrowed,
-                    ParameterCustody::Transferred,
-                ]);
-                self.value(call, pos)
+                self.finish_call(prepared.clone(), pos)
             }
         }
     }

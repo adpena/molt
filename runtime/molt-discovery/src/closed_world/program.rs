@@ -438,6 +438,11 @@ impl ProgramSource {
         self.target
     }
 
+    /// The callee's optional receiver cannot cross a resume edge as a word.
+    pub fn method_arguments_suspend(&self, callee: NodeId) -> bool {
+        self.code_metadata.suspended_methods.contains(&callee)
+    }
+
     pub fn future_annotations(&self) -> bool {
         self.tree.future_annotations()
     }

@@ -169,8 +169,13 @@ impl<'t> Emitter<'t> {
             // duplicate-key failures and the order of explicit keywords.
             let tag = self.int(molt_codegen_abi::object_lifecycle::TYPE_TAG_DICT);
             let constructor = self.emit_value(OpKind::BuiltinType, [tag], Some(position));
-            self.expanded_call(constructor, &[], keywords, Some(position))?
-                .name
+            self.builder_call(
+                crate::source_bodies::BuilderTarget::Expanded(constructor),
+                &[],
+                keywords,
+                Some(position),
+            )?
+            .name
         } else {
             let mut values = Vec::with_capacity(keywords.len() * 2);
             for &keyword in keywords {
