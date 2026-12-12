@@ -482,6 +482,31 @@ fn in_order_stores_into_a_fresh_instance_cannot_raise_across_checks() {
     // Overwriting a word this function stored with an exact int.
     let third = store(&mut func, object, zero, 0);
     assert_eq!(fresh_sites(&func), BTreeSet::from([first, second, third]));
+
+    // Normal stores remain fresh. A taken traceback capture can expose the
+    // instance before the handler writes its highest slot.
+    let handler = func.fresh_block();
+    func.label_id_map.insert(handler.0, 7);
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![field(OpCode::StoreAttr, object, zero, 8)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    use crate::tir::op_kinds_generated::ExceptionEdgeKind;
+    for kind in [ExceptionEdgeKind::Origin, ExceptionEdgeKind::Unwind] {
+        for op in &mut func.block_mut(func.entry_block).ops {
+            if op.opcode == OpCode::CheckException {
+                op.set_exception_edge_kind(kind);
+            }
+        }
+        let sites = fresh_sites(&func);
+        assert!(sites.contains(&third));
+        assert_eq!(
+            sites.contains(&(handler, 0)),
+            kind == ExceptionEdgeKind::Unwind
+        );
+    }
 }
 
 #[test]
