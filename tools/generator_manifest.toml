@@ -604,6 +604,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/call/bind.rs",
   "runtime/molt-runtime/src/attached_exports_generated/call/dispatch.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/isolates.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/condition.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/native/queue.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/native.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/wasm.rs",

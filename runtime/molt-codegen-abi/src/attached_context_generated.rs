@@ -942,10 +942,11 @@ macro_rules! attached_symbol {
     ("molt_concurrent_threadpool_shutdown") => { "molt_concurrent_threadpool_shutdown__molt_context_66fa900595616b00" };
     ("molt_concurrent_threadpool_submit") => { "molt_concurrent_threadpool_submit__molt_context_66fa900595616b00" };
     ("molt_concurrent_wait") => { "molt_concurrent_wait__molt_context_66fa900595616b00" };
-    ("molt_condition_drop") => { "molt_condition_drop__molt_context_66fa900595616b00" };
+    ("molt_condition_cancel_wait") => { "molt_condition_cancel_wait__molt_context_66fa900595616b00" };
     ("molt_condition_new") => { "molt_condition_new__molt_context_66fa900595616b00" };
     ("molt_condition_notify") => { "molt_condition_notify__molt_context_66fa900595616b00" };
-    ("molt_condition_wait") => { "molt_condition_wait__molt_context_66fa900595616b00" };
+    ("molt_condition_register") => { "molt_condition_register__molt_context_66fa900595616b00" };
+    ("molt_condition_wait_registered") => { "molt_condition_wait_registered__molt_context_66fa900595616b00" };
     ("molt_configparser_add_section") => { "molt_configparser_add_section__molt_context_66fa900595616b00" };
     ("molt_configparser_defaults") => { "molt_configparser_defaults__molt_context_66fa900595616b00" };
     ("molt_configparser_drop") => { "molt_configparser_drop__molt_context_66fa900595616b00" };

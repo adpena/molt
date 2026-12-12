@@ -591,10 +591,11 @@ pub enum RuntimeFn {
     ConcurrentThreadpoolShutdown,
     ConcurrentThreadpoolSubmit,
     ConcurrentWait,
-    ConditionDrop,
+    ConditionCancelWait,
     ConditionNew,
     ConditionNotify,
-    ConditionWait,
+    ConditionRegister,
+    ConditionWaitRegistered,
     ConfigparserAddSection,
     ConfigparserDefaults,
     ConfigparserDrop,
@@ -3456,10 +3457,11 @@ impl RuntimeFn {
         Self::ConcurrentThreadpoolShutdown,
         Self::ConcurrentThreadpoolSubmit,
         Self::ConcurrentWait,
-        Self::ConditionDrop,
+        Self::ConditionCancelWait,
         Self::ConditionNew,
         Self::ConditionNotify,
-        Self::ConditionWait,
+        Self::ConditionRegister,
+        Self::ConditionWaitRegistered,
         Self::ConfigparserAddSection,
         Self::ConfigparserDefaults,
         Self::ConfigparserDrop,
@@ -5861,7 +5863,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2861;
+    pub const COUNT: usize = 2862;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -13581,14 +13583,14 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_condition_drop",
-        linker_symbol: "molt_condition_drop__molt_context_66fa900595616b00",
+        symbol: "molt_condition_cancel_wait",
+        linker_symbol: "molt_condition_cancel_wait__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
         params: 1,
         param_types: PARAMS_W,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF3388337D0F,
+            key: 0xFFFFFFB6A6773914,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -13632,14 +13634,31 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_condition_wait",
-        linker_symbol: "molt_condition_wait__molt_context_66fa900595616b00",
+        symbol: "molt_condition_register",
+        linker_symbol: "molt_condition_register__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF4E9365EB3C,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_condition_wait_registered",
+        linker_symbol: "molt_condition_wait_registered__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
         params: 2,
         param_types: PARAMS_WW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFB8CDD9C5E2,
+            key: 0xFFFFFFE680658965,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53626,7 +53645,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "c4412804b64460e4abe01d0a5ea86b72e8c9820bb854c2cef4f4582b8ab03791";
+    "186816b0b06f414560fd6f8ad0b5ed3b278ceeb8b11747fdd1a560c73317ead1";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

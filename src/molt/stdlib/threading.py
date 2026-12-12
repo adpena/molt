@@ -30,9 +30,10 @@ _MOLT_THREAD_REGISTRY_ACTIVE_COUNT = _require_intrinsic(
     "molt_thread_registry_active_count"
 )
 _MOLT_CONDITION_NEW = _require_intrinsic("molt_condition_new")
-_MOLT_CONDITION_WAIT = _require_intrinsic("molt_condition_wait")
+_MOLT_CONDITION_REGISTER = _require_intrinsic("molt_condition_register")
+_MOLT_CONDITION_WAIT = _require_intrinsic("molt_condition_wait_registered")
+_MOLT_CONDITION_CANCEL = _require_intrinsic("molt_condition_cancel_wait")
 _MOLT_CONDITION_NOTIFY = _require_intrinsic("molt_condition_notify")
-_MOLT_CONDITION_DROP = _require_intrinsic("molt_condition_drop")
 _MOLT_EVENT_NEW = _require_intrinsic("molt_event_new")
 _MOLT_EVENT_SET = _require_intrinsic("molt_event_set")
 _MOLT_EVENT_CLEAR = _require_intrinsic("molt_event_clear")
@@ -107,9 +108,10 @@ _thread_registry_forget = _MOLT_THREAD_REGISTRY_FORGET
 _thread_registry_snapshot = _MOLT_THREAD_REGISTRY_SNAPSHOT
 _thread_registry_current = _MOLT_THREAD_REGISTRY_CURRENT
 _condition_new = _MOLT_CONDITION_NEW
+_condition_register = _MOLT_CONDITION_REGISTER
 _condition_wait = _MOLT_CONDITION_WAIT
+_condition_cancel = _MOLT_CONDITION_CANCEL
 _condition_notify = _MOLT_CONDITION_NOTIFY
-_condition_drop = _MOLT_CONDITION_DROP
 _event_new = _MOLT_EVENT_NEW
 _event_set = _MOLT_EVENT_SET
 _event_clear = _MOLT_EVENT_CLEAR
@@ -316,9 +318,14 @@ class Condition:
             raise RuntimeError("cannot wait on un-acquired lock")
         if self._handle is None:
             raise RuntimeError("condition is not initialized")
-        saved = self._release_save()
+        waiter = _condition_register(self._handle)
         try:
-            return bool(_condition_wait(self._handle, timeout))
+            saved = self._release_save()
+        except BaseException:
+            _condition_cancel(waiter)
+            raise
+        try:
+            return bool(_condition_wait(waiter, timeout))
         finally:
             self._acquire_restore(saved)
 
@@ -353,18 +360,6 @@ class Condition:
         self.notify(1 << 30)
 
     notifyAll = notify_all
-
-    def _drop(self, _drop=_condition_drop) -> None:
-        handle = getattr(self, "_handle", None)
-        if handle is None:
-            return
-        object.__setattr__(self, "_handle", None)
-        _drop(handle)
-
-    def __del__(self) -> None:
-        if getattr(self, "_handle", None) is None:
-            return
-        self._drop()
 
 class Event:
     def __init__(self) -> None:
