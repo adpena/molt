@@ -356,15 +356,29 @@ use molt_cpython_abi::abi_types::{
     _Py_TPFLAGS_MATCH_SELF, Py_TPFLAGS_MAPPING, Py_TPFLAGS_SEQUENCE,
 };
 pub(crate) const COLLECTION_FLAGS: PatternFlags = Py_TPFLAGS_MAPPING | Py_TPFLAGS_SEQUENCE;
-const fn encode_patterns(flags: PatternFlags) -> u64 {
-    ((flags & COLLECTION_FLAGS) as u64) << 43
-        | (((flags & _Py_TPFLAGS_MATCH_SELF) != 0) as u64) << 50
+
+// c_ulong is 32 bits on WASI and Windows, independent of our storage word.
+const PATTERN_BITS: [(PatternFlags, u64); 3] = [
+    (Py_TPFLAGS_SEQUENCE, 1 << 48),
+    (Py_TPFLAGS_MAPPING, 1 << 49),
+    (_Py_TPFLAGS_MATCH_SELF, 1 << 50),
+];
+
+#[inline]
+fn encode_patterns(flags: PatternFlags) -> u64 {
+    PATTERN_BITS.into_iter().fold(0, |bits, (flag, bit)| {
+        bits | (u64::from(flags & flag != 0) * bit)
+    })
 }
+
+#[inline]
 pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
     let word = unsafe { class_declarations_word(class) }.load(super::AtomicOrdering::Acquire);
-    ((word >> 43) as PatternFlags & COLLECTION_FLAGS)
-        | (((word >> 50) as PatternFlags & 1) * _Py_TPFLAGS_MATCH_SELF)
+    PATTERN_BITS.into_iter().fold(0, |flags, (flag, bit)| {
+        flags | (PatternFlags::from(word & bit != 0) * flag)
+    })
 }
+
 pub(crate) unsafe fn class_install_pattern_flags(class: *mut u8, flags: PatternFlags) {
     let bits = encode_patterns(flags);
     if bits == 0 {
