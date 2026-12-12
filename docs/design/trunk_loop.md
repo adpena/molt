@@ -472,8 +472,11 @@ and precheck hold the integration lock, acquired before a target.
 
 Admission is cooperative: each run takes its slots with its own
 controller's code. A design that had main's code admit every run, from a
-worktree the run itself launched (shelved 2026-12-08, preserved at
-`b4bff9670e` on branch `host-admit-7d9`), failed four reviews. Each pass
+worktree the run itself launched (shelved 2026-12-08 at `b4bff9670e` on
+branch `host-admit-7d9`, which is kept as `refs/archive/20261212/host-admit-7d9`
+since 2026-12-12; its later review iterations, read that day from
+consumer-gate probes, add nothing beyond this paragraph), failed four
+reviews. Each pass
 closed one run-supplied input and exposed the next: an unchecked nonce
 (`a/b`) moved the lock directory to a fresh one with every slot free; an
 unchecked host name gave a relative stage and the launch directory as the
