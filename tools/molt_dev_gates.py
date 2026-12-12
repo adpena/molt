@@ -2109,10 +2109,9 @@ def _run_serial_gate(
         raise DriverError(
             f"guard cancellation cleanup failed: {classified['cancellation_cleanup']}"
         )
-    if (
-        classified["status"] in {"success", "cancelled"}
-        and classified["cancellation_cleanup"] is None
-    ):
+    # A cancellation arriving after a closed success belongs to the next
+    # gate. Record the completed command before reporting what remains.
+    if classified["status"] == "cancelled":
         _check_cancellation(runtime)
     if (
         outcome.guard_result.timed_out
@@ -2142,7 +2141,9 @@ def _run_serial_gate(
         sys.stderr.write(gate_failure_report(outcome, record))
         sys.stderr.flush()
         timings = [*gate_seconds, (elapsed, shown)] if collection else gate_seconds
-        raise gate_failure(rc, elapsed, shown, timings, record)
+        failure = gate_failure(rc, elapsed, shown, timings, record)
+        failure.clean_closure = guard.descendants_closed is True
+        raise failure
     if not collection:
         runtime.passed.append(gate)
         if streams is not None:
@@ -2580,7 +2581,6 @@ def _run_executor_block(
                 memory_slice_bytes=allocation.memory_bytes,
             )
             launched = True
-            before = _admit_gate_launch_capacity(runtime, paths, environment, shown)
             declared = _gate_work_demand(
                 command.gate, runtime.repo, record.get("pytest_workers") or 1
             )

@@ -877,24 +877,24 @@ def _lock_file_held(lock: Path) -> bool:
 # Supported Cargo releases hold .cargo-lock or .cargo-build-lock there; a
 # check can hold its intermediate lock without a final-output exclusive lock.
 _CARGO_LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+_PROFILE_LOCK_PATTERNS = tuple(
+    prefix + lock
+    for lock in _CARGO_LOCKS
+    for prefix in (
+        "",
+        "*/",
+        "*/*/",
+        "sessions/*/*/",
+        "sessions/*/*/*/",
+        ".molt-toolchains/*/*/",
+        ".molt-toolchains/*/*/*/",
+        "sessions/*/.molt-toolchains/*/*/",
+        "sessions/*/.molt-toolchains/*/*/*/",
+    )
+)
+_UNIT_LOCK_PATTERNS = (*_PROFILE_LOCK_PATTERNS, "diff_run.lock", "build_locks/*.lock")
 BUILD_LOCK_PATTERNS = (
-    *(
-        prefix + lock
-        for lock in _CARGO_LOCKS
-        for prefix in (
-            "",
-            "*/",
-            "*/*/",
-            "sessions/*/*/",
-            "sessions/*/*/*/",
-            ".molt-toolchains/*/*/",
-            ".molt-toolchains/*/*/*/",
-            "sessions/*/.molt-toolchains/*/*/",
-            "sessions/*/.molt-toolchains/*/*/*/",
-        )
-    ),
-    "diff_run.lock",
-    "build_locks/*.lock",
+    *_UNIT_LOCK_PATTERNS,
     "backend_daemon/suite-leases/*/owner.lock",
     "backend_daemon/suite-leases/v3/*/owner.lock",
 )
@@ -970,9 +970,13 @@ def _hold_build_locks(
     from molt.checkout_state import target_build_control_dirs
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
+    # A suite owner protects its build control and a whole-target move.
+    # It cannot write rustc units: those need the shared artifact hold and
+    # a Cargo profile lock. Never open every historic suite for a unit move.
     places = (path, *target_build_control_dirs(path, tuple(roots)))
+    patterns = BUILD_LOCK_PATTERNS if profiles is None else _UNIT_LOCK_PATTERNS
     for place in places:
-        for pattern in BUILD_LOCK_PATTERNS:
+        for pattern in patterns:
             for lock in place.glob(pattern):
                 if not lock.is_file() or lock.is_symlink():
                     continue
@@ -1013,30 +1017,29 @@ class CargoUnit:
             info = path.lstat()
             if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
                 return None
-            if set(os.listdir(path)) != {"fingerprint", "out"}:
+            with os.scandir(path) as entries:
+                dirs = {entry.name: entry for entry in entries}
+            if dirs.keys() != {"fingerprint", "out"}:
                 return None
-            fp = path / "fingerprint"
-            out = path / "out"
-            for directory in (fp, out):
-                meta = directory.lstat()
+            for directory in dirs.values():
+                meta = directory.stat(follow_symlinks=False)
                 if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
                     return None
-            files = set(os.listdir(fp))
-            records = [name for name in files if name.endswith(".json")]
-            if len(records) != 1:
-                return None
-            role = records[0][:-5]
+            with os.scandir(dirs["fingerprint"].path) as entries:
+                files = {entry.name: entry for entry in entries}
+            (record,) = (name for name in files if name.endswith(".json"))
+            role = record[:-5]
             if not re.fullmatch(
                 r"(?:test-)?(?:lib|bin|integration-test|example|bench)-[\w-]+", role
             ):
                 return None
             dep = "dep-" + role
-            expected = {role, dep, records[0], "invoked.timestamp"}
-            if files - {"output-" + role} != expected:
+            expected = {role, dep, record, "invoked.timestamp"}
+            if files.keys() - {"output-" + role} != expected:
                 return None
             used = info.st_mtime_ns
-            for name in files:
-                meta = (fp / name).lstat()
+            for name, entry in files.items():
+                meta = entry.stat(follow_symlinks=False)
                 if not stat.S_ISREG(meta.st_mode) or meta.st_dev != device:
                     return None
                 if name == role:
@@ -1044,34 +1047,44 @@ class CargoUnit:
                         return None
                     used = max(used, meta.st_atime_ns)
                 used = max(used, meta.st_mtime_ns)
-            outputs = os.listdir(out)
-            if len(outputs) < 2 or sum(name.endswith(".d") for name in outputs) != 1:
+            outputs = dep_files = 0
+            with os.scandir(dirs["out"].path) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.partition(".")[0].endswith(
+                        "-" + path.name
+                    ) or not re.fullmatch(r"[\w-]+(?:\.(?:d|rlib|rmeta|so|a))?", name):
+                        return None
+                    meta = entry.stat(follow_symlinks=False)
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_dev != device:
+                        return None
+                    outputs += 1
+                    dep_files += name.endswith(".d")
+                    used = max(used, meta.st_mtime_ns, meta.st_atime_ns)
+            if outputs < 2 or dep_files != 1:
                 return None
-            for name in outputs:
-                meta = (out / name).lstat()
-                if (
-                    not stat.S_ISREG(meta.st_mode)
-                    or meta.st_dev != device
-                    or not name.partition(".")[0].endswith("-" + path.name)
-                    or not re.fullmatch(r"[\w-]+(?:\.(?:d|rlib|rmeta|so|a))?", name)
-                ):
-                    return None
-                used = max(used, meta.st_mtime_ns, meta.st_atime_ns)
             # Never refresh Cargo's last-use observations during collection.
+            size = files[record].stat(follow_symlinks=False).st_size
+            if size > 256 * 1024:
+                return None
             fd = os.open(
-                fp / records[0],
+                files[record].path,
                 os.O_RDONLY
                 | getattr(os, "O_NOATIME", 0)
                 | getattr(os, "O_NOFOLLOW", 0),
             )
-            with os.fdopen(fd, "rb") as stream:
-                data = json.loads(stream.read(256 * 1024))
+            try:
+                data = json.loads(os.read(fd, size))
+            finally:
+                os.close(fd)
             (local,) = data["local"]
             binding = local["CheckDepInfo"]
-            relative = (fp / dep).relative_to(profile.parent)
+            relative = (
+                f"{profile.name}/build/{path.parent.name}/{path.name}/fingerprint/{dep}"
+            )
             if binding["fingerprint"] != "mtime" or binding["dep_info"] not in {
-                relative.as_posix(),
-                (Path(profile.parent.name) / relative).as_posix(),
+                relative,
+                f"{profile.parent.name}/{relative}",
             }:
                 return None
             identity = (

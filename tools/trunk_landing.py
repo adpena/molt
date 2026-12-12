@@ -455,7 +455,7 @@ class RemoteGateClosureUnproven(DriverError):
 
     def __init__(self, record_path: Path, error: str):
         self.record_path = record_path
-        super().__init__(error)
+        super().__init__(f"{error}; unresolved run record {record_path}")
 
 
 def run_remote_keep_going(

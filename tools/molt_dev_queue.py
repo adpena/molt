@@ -545,6 +545,7 @@ def _culprit_environment(
     from molt.cargo_execution_policy import cargo_output_paths
     from molt.disk_capacity import require_build_capacity
     from molt.dx import scratch_storage
+    from molt.process_environment import ProcessEnvironment
     from molt.temporary_artifacts import scratch_roots
     from tools.proof_plan import CargoTargetAccess
 
@@ -583,7 +584,9 @@ def _culprit_environment(
         TMP=str(root),
         TEMP=str(root),
     )
-    return driver.prepare_gate_environment(repo, baseline, requires_python=True)
+    return driver.prepare_gate_environment(
+        repo, ProcessEnvironment(baseline), requires_python=True
+    )
 
 
 def _fails_at(

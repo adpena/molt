@@ -9947,6 +9947,7 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     new_red_verdict: bool,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     from datetime import UTC, datetime
 
@@ -9980,8 +9981,8 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
                 ],
             },
         )
-        with pytest.raises(DriverError, match="new-red-gate"):
-            _land_fast(drv, lane, "--subject", "Land in two steps")
+        assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_FAIL
+        assert "new-red-gate" in capfd.readouterr().err
         assert _remote_main(work) == base
         return
     assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_OK

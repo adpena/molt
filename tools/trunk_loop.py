@@ -2485,31 +2485,39 @@ def _retain_terminal_archive(
                 )
         else:
             partial = destination.with_name(destination.name + ".partial")
-            try:
-                size = terminal.get("archive_bytes")
-                if size is None:
+
+            @contextlib.contextmanager
+            def remote_transfer() -> Generator[None]:
+                try:
+                    yield
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    if linux:
+                        archive = shlex.quote(transport.remote_path(name))
+                        if (
+                            transport.shell_command(
+                                f"if test -f {archive}; then echo present; else echo missing; fi"
+                            )
+                            == "missing"
+                        ):
+                            raise ResultArchiveUnusable(
+                                f"{record['run_id']}: terminal.json survived but {name} is missing"
+                            ) from exc
+                    raise
+
+            size = terminal.get("archive_bytes")
+            if size is None:
+                with remote_transfer():
                     size = transport.stage_file_size(name)
-                if type(size) is not int or size <= 0:
-                    raise ResultRefused("terminal result has an invalid archive size")
-                require_storage_capacity(
-                    (destination.parent,),
-                    kind="integration-receipts",
-                    additional_bytes=size,
-                )
+            if type(size) is not int or size <= 0:
+                raise ResultRefused("terminal result has an invalid archive size")
+            # A local capacity refusal says nothing about remote custody.
+            require_storage_capacity(
+                (destination.parent,),
+                kind="integration-receipts",
+                additional_bytes=size,
+            )
+            with remote_transfer():
                 transport.pull(name, partial)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                if linux:
-                    archive = shlex.quote(transport.remote_path(name))
-                    if (
-                        transport.shell_command(
-                            f"if test -f {archive}; then echo present; else echo missing; fi"
-                        )
-                        == "missing"
-                    ):
-                        raise ResultArchiveUnusable(
-                            f"{record['run_id']}: terminal.json survived but {name} is missing"
-                        ) from exc
-                raise
             if partial.stat().st_size != size or digest(partial) != archive_sha256:
                 raise ResultArchiveUnusable(
                     "collected result archive digest mismatch; retain partial transfer"
