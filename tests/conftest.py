@@ -347,11 +347,19 @@ def host_syntax_facts(
     """
     from molt.cargo_execution_policy import RUST_COMPILER_CACHE_ENV
     from molt.cli.runtime_paths import _build_state_root_cached
-    from molt.dx import ARTIFACT_ROOT_ENV, EXTERNAL_ARTIFACT_ROOTS_ENV
+    from molt.dx import (
+        ARTIFACT_ROOT_ENV,
+        EXTERNAL_ARTIFACT_ROOTS_ENV,
+        SCRATCH_STORAGE_ENV,
+    )
+    from molt.memory_guard_paths import STATE_ROOT_ENV
 
     gate = _host_syntax_facts_gate
-    # Undo only pytest's build overrides. Scratch and guard custody stay local.
+    # The session guard binds its root after the autouse gate took its snapshot.
+    # A cold nested Cargo guard must stay there even under host product placement.
     environment = gate.environment.copy()
+    environment[STATE_ROOT_ENV] = os.environ[STATE_ROOT_ENV]
+    environment.pop(SCRATCH_STORAGE_ENV, None)
     for key in (
         ARTIFACT_ROOT_ENV,
         EXTERNAL_ARTIFACT_ROOTS_ENV,
