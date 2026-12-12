@@ -1,6 +1,7 @@
 """Source-frame argument zero and PEP 709 storage ownership."""
 
 import ast
+from typing import Literal, get_args
 
 import pytest
 
@@ -913,8 +914,11 @@ def test_channel_names_retain_live_calls_without_implicit_suspension(send_first,
     )
 
 
+AnnotationCase = Literal["alias", "bound", "constraints", "default", "function", "variable"]
+
+
 def annotation_evaluator_tree(
-    generator: SimpleTIRGenerator, kind: str, *, in_class: bool
+    generator: SimpleTIRGenerator, kind: AnnotationCase, *, in_class: bool
 ) -> ast.Module:
     source = {
         "alias": "type Alias = super()",
@@ -942,9 +946,7 @@ def annotation_evaluator_tree(
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
 @pytest.mark.parametrize("in_class", [False, True])
-@pytest.mark.parametrize(
-    "kind", ["alias", "bound", "constraints", "default", "function", "variable"]
-)
+@pytest.mark.parametrize("kind", get_args(AnnotationCase))
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
     target, in_class, kind
@@ -1061,9 +1063,7 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
         assert call_index < verify_index
 
 
-@pytest.mark.parametrize(
-    "kind", ["alias", "bound", "constraints", "default", "function", "variable"]
-)
+@pytest.mark.parametrize("kind", get_args(AnnotationCase))
 def test_annotation_dependency_authority_requests_implicit_class_cell(kind):
     from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthority
 
