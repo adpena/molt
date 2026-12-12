@@ -119,7 +119,7 @@ def test_mutation_type_tag_runtime_const_caught() -> None:
     _assert_mutation_fails(
         "type-tags",
         _Mutation(
-            "TYPE_IDS_RS",
+            "OBJECT_LIFECYCLE_RS",
             "const TYPE_TAG_INT: i64 = 1;",
             "const TYPE_TAG_INT: i64 = 42;",
         ),

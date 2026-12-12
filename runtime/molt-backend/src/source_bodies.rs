@@ -1207,6 +1207,21 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
+        if orelse.is_empty()
+            && let Some(plan) = self.counted_loop(test, body)
+        {
+            return self.emit_counted_loop(plan, test, body, pos);
+        }
+        self.ordinary_while(test, body, orelse, pos)
+    }
+
+    fn ordinary_while(
+        &mut self,
+        test: NodeId,
+        body: &[NodeId],
+        orelse: &[NodeId],
+        pos: Position,
+    ) -> Lowered<StatementExit> {
         let entry = self.begin_loop(pos);
         let keep_going = self.condition(test)?;
         let mut done = OpIR::new(OpKind::LoopBreakIfFalse);

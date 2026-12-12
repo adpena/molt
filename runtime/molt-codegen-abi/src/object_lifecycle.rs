@@ -678,6 +678,9 @@ pub fn generate_type_of<B: FrameBuilder>(
     b.get(result)
 }
 
+/// Exact class operands for counted induction and byte range stores.
+pub const TYPE_TAG_INT: i64 = 1;
+pub const TYPE_TAG_BYTEARRAY: i64 = 7;
 /// Tuple constructor used to materialize a sole starred argument.
 pub const TYPE_TAG_TUPLE: i64 = 9;
 /// Dictionary constructor for expanded class keywords.

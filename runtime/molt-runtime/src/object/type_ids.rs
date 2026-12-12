@@ -1,15 +1,15 @@
 pub(crate) use super::heap_kinds_generated::*;
 
 pub(crate) const TYPE_TAG_ANY: i64 = 0;
-pub(crate) const TYPE_TAG_INT: i64 = 1;
 pub(crate) const TYPE_TAG_FLOAT: i64 = 2;
 pub(crate) const TYPE_TAG_BOOL: i64 = 3;
 pub(crate) const TYPE_TAG_NONE: i64 = 4;
 pub(crate) const TYPE_TAG_STR: i64 = 5;
 pub(crate) const TYPE_TAG_BYTES: i64 = 6;
-pub(crate) const TYPE_TAG_BYTEARRAY: i64 = 7;
 pub(crate) const TYPE_TAG_LIST: i64 = 8;
-pub(crate) use molt_codegen_abi::object_lifecycle::{TYPE_TAG_DICT, TYPE_TAG_TUPLE};
+pub(crate) use molt_codegen_abi::object_lifecycle::{
+    TYPE_TAG_BYTEARRAY, TYPE_TAG_DICT, TYPE_TAG_INT, TYPE_TAG_TUPLE,
+};
 pub(crate) const TYPE_TAG_RANGE: i64 = 11;
 pub(crate) const TYPE_TAG_SLICE: i64 = 12;
 pub(crate) const TYPE_TAG_BUFFER2D: i64 = 14;
