@@ -191,7 +191,7 @@ receiver behavior.
    `M.__dict__`, `vars(M)`, `getattr(M, "__dict__")` and a `sys.modules` entry's `__dict__` name
    their module; a function's `__globals__` or a frame's `f_globals` (also through `getattr` with
    that literal name) name none, so they reach every module. A use that reads only literal dunder
-   keys (a subscript load, `get`, `__contains__` or `in`, an identity test, `isinstance`, or a
+   keys (a subscript load, `get`, `__contains__` or `in`, an identity test, or a
    function-local alias used only so) is not a reflection: every module dictionary keeps its
    dunders. `own_namespace_line` is the first line whose code reaches the module's own mapping
    (`globals()`, a module-scope `vars()`/`locals()`, `exec`/`eval`) by any use. Reflection rows
@@ -233,6 +233,40 @@ receiver behavior.
    receiver removes the native premise. The source demand solver follows actual
    operands through formals to the receiving store. Unknown receivers stay open.
    The frontend wire omits the read flag from the writer inputs as of version 32.
+
+   **When a builtin can change.** A store during initialization can occur
+   between two calls of an already defined function. A whole-module identity
+   proof must include those stores even though they are absent from deferred
+   callback writes. On Linux AArch64, replacing `len` first through a subscript
+   of `globals()` and then through its `update` produced `2, 2, 2` on both
+   native backends at `f39335911e`. CPython 3.15.2 produced `2, 93, 51`.
+   Trunk at `a01a7c8fd2` emitted an unconditional length operation with the
+   same wrong result even though its lowering passes did not consume the
+   builtin table. Its binding analysis queued a body before the item store
+   had allocated a slot. Joining histories only for slots known at definition
+   time omitted the new binding. Refreshing the activation inputs on slot
+   growth at `55c419cc35` restored a live global load and call. Both native
+   backends matched the oracle. The Rust path independently matched at
+   `b0cfb5bd00`. Its summary projects immediate
+   stores onto the builtin identity mask, with separate cases for a computed
+   key and replacement of the builtins mapping. A lexical assignment of the
+   same name in the witness would mask the defect. The differential isolates
+   both forms on separate names.
+
+   A mapping argument can reach Python even through an exact builtin.
+   In particular, instance checks can dispatch to user code. A class may
+   also shadow a builtin in a mapping outside the enclosing function's fast
+   locals. Neither case licenses borrowing the argument as an observer.
+   A computed store in the initializing module can replace the builtins
+   captured by subsequent declarations. Use the same source revision for
+   the builtin veto and statement import decision. A computed attribute
+   lookup can produce a writable frame mapping. If that result reaches a
+   writer, a later parameter read must see the live home on 3.13 and later.
+   Follow the builtin identity through imports. An escaped getter can also
+   supply the proxy to an unknown caller. The two routes forwarded the
+   stale argument on both native backends at `41530a051f`. At `ab400e14e4`
+   the saved, qualified and direct getters all observed the write on both
+   native backends against CPython 3.15.2.
 
    **Open gap: escaped module dictionaries.** A `module_escape` row feeds escape writers only. A
    static-cell module whose value escapes can still have its mapping read through any receiver

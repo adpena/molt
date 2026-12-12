@@ -896,6 +896,49 @@ This preserves dead declarations and avoids a module-wide temporary-name
 veto. Each synchronous final suite runs with its own region removed, so
 a new transfer replaces the pending one and can only unwind outer regions.
 
+At `f39335911e`, Rust offered 55,090 of the same 62,275 direct, cell-free
+CPython 3.15.2 Lib owners. The census compiled 2,049 files. Eleven files
+failed CPython syntax admission. Another 1,037 code objects had no direct
+source owner, including 955 generated annotation functions. No paired
+owner lacked a result. The first missing constructs for the remaining 7,185
+were 2,362 class statements, 1,738 function definitions, 937 imports, 546
+from-imports, 540 lambdas, 507 generator expressions, 290 matches, 129 async
+definitions, 62 exception groups, 34 execution-kind refusals, 22 template
+strings and 18 type aliases. These are body offers before graph admission.
+
+Two independent defects affected calls. Positional
+arguments must transfer their stack references to the call even if it fails.
+Otherwise destructors in `args_kwargs_eval_order.py` run in a different order.
+After `b3d79e32ba` both native dev backends matched CPython on all 17 selected
+expression differentials. Do not drop transfer for a direct builtin when doing
+so can reorder multiple finalizers. Separately, an immediate write in a module
+initializer can change the builtin a previously defined function sees. The
+[writer proof](verified_namespace_premises.md#design) must include it.
+
+On Linux AArch64 at `d07213f706`, the cold SQLGlot LLVM dev full build
+visited 181 modules with no module hits. Rust emitted 5,196 bodies and
+549,780 operations, including 24 initializers. Python emitted 6,082 bodies
+and 966,972 operations. The product matched all 58,114 bytes of the CPython
+3.15.2 result. The admission path accepted 5,092 bodies, refused 167 layouts
+and lacked 660 bodies across execution kinds. A separate pairing of CPython
+code objects with source definitions found 5,210 offers among 5,385 eligible
+owners. First refusals were 70 generator expressions, 45 from-imports,
+36 imports, 16 lambdas and 8 nested definitions. The other 4,350 objects
+were generated annotation functions. Offers do not establish adoption. The
+next boundary is to publish callable bodies against the settled import and
+frame facts and record the result for each owner.
+
+That revision failed nine of eleven small review programs on each native
+backend. At `6578cd181d` all eleven matched CPython 3.15.2 on LLVM and
+Cranelift dev. Both class reads and writes use the active class mapping.
+A method that reads the class before construction finishes checks its free
+cell. A returning expression stays live through the final suite, including
+the evaluation of a replacement return. A superseding transfer releases
+the displaced value before unwinding the next region. Exceptional context
+exit reads the stored traceback directly. Normal handler exit restores the
+previous exception before clearing the target. An expanded call reports the
+non-mapping type under the 3.15 contract.
+
 The no-change check (`build_early_cutoff.md`) and the rest of the CLI driver are independent
 frontiers; they do not wait on this order.
 
@@ -934,8 +977,39 @@ At `ddb7b00788` the fold bound the call but left one global lookup per iteration
 iteration on both backends. Removing the unused load at `7cd365564d` restored five runtime
 entries per iteration. Callgrind measured 1,186.86 instructions on LLVM and 1,247.88 on
 Cranelift against 1,186.90 and 1,248.23 at `8d13091c13` (40,000 minus 20,000 iterations).
-This measures one bound client. SQLGlot still has the program-wide reflection veto described
-in [the namespace design](verified_namespace_premises.md).
+This measures one bound client. SQLGlot at `d07213f706` had 1,647
+refusals. Of those, 1,456 across 144 modules cited a possible computed or
+indirect write into builtins. A reachable writer must remain a veto until
+[the namespace analysis](verified_namespace_premises.md) proves its keys
+or excludes mutation.
+
+A positional call can have a different physical argument vector. The
+generator derives the fixed prefix, surplus tuple and keyword-only defaults
+from the same callable metadata the runtime binder consumes. Build a tuple
+only for packed signatures, with the call's exception destination and no
+additional async poll. Keep the original call for allocating defaults,
+required missing arguments or transfers with observable release order.
+
+On the same Linux arm64 release route at `41530a051f`, both backends
+matched CPython on all four programs at 20,000 and 40,000 iterations.
+The table uses the difference in Callgrind instruction references divided
+by 20,000. Runtime entry counts come from separate instrumented binaries.
+The baseline is `8d13091c13`.
+
+| Program | LLVM before | LLVM after | Cranelift before | Cranelift after | Runtime entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Alias of len | 2,734.30 | 298.00 | 2,802.55 | 420.95 | 2 → 1 |
+| max over map | 13,100.10 | 10,986.01 | 13,218.23 | 11,135.39 | 22 → 20 |
+| Direct len | 1,186.78 | 1,186.59 | 1,248.13 | 1,248.14 | 5 → 5 |
+| Held-out abs | 1,125.87 | 1,125.69 | 1,188.69 | 1,188.65 | 5 → 5 |
+
+The alias no longer calls the generic entry. The packed case at
+`d07213f706` had regressed to 15,683.25 on LLVM. Binding both packed
+calls eliminated two generic dispatches and two of three lookups. A live
+lookup remains for the argument object. Alternating old and new binaries
+twice at 50,000 and 250,000 iterations gave differences below 0.08
+instructions per iteration in either direction for direct len and held-out
+abs. These process totals include startup and shutdown.
 
 ## Porting method
 
