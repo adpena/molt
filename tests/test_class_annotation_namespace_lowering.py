@@ -840,6 +840,12 @@ def test_rejected_function_family_restores_enclosing_frame(
             raise rejection
         return original_visit(node)
 
+    def reject_publication(node, parameters):
+        raise rejection
+
+    # A direct child binds its entire issued body. Only children emitted
+    # by the visitor can encounter the rejecting name individually.
+    monkeypatch.setattr(generator, "_bind_source_callable", reject_publication)
     monkeypatch.setattr(generator, "visit_Name", reject)
     source = definition
     if method:

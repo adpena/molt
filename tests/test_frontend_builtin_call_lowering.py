@@ -5267,10 +5267,10 @@ def test_sum_generator_expr_with_start_calls_live_binding_with_generator_frame()
     poll = next(
         func for func in ir["functions"] if func["name"] == definition["s_value"]
     )
-    frame = gen.funcs_map[poll["name"]]["stateful_frame_plan"]
-    assert frame.poll_symbol == poll["name"]
-    assert not frame.has_closure
+    assert definition["kind"] == "func_new"
+    (dispatch,) = [op for op in poll["ops"] if op["kind"] == "state_switch"]
     frame_size = definition["task_closure_size"]
+    assert dispatch["value"] == frame_size
     assert isinstance(frame_size, int) and frame_size > 0 and frame_size % 8 == 0
     offsets = [
         op["value"]
