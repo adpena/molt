@@ -605,20 +605,17 @@ def test_source_binding_fact_guards_empty_loop_and_deleted_local(source, target_
     if inspect.iscoroutinefunction(function):
         coroutine = function()
         try:
-            with pytest.raises(UnboundLocalError):
+            with pytest.raises(UnboundLocalError) as error:
                 coroutine.send(None)
         finally:
             coroutine.close()
     else:
-        with pytest.raises(UnboundLocalError):
+        with pytest.raises(UnboundLocalError) as error:
             function()
-    guarded = []
-
-    class RecordingGenerator(SimpleTIRGenerator):
-        def _emit_unbound_local_guard(self, value, name):
-            guarded.append(name)
-            super()._emit_unbound_local_guard(value, name)
-
-    gen = RecordingGenerator(module_name="__main__", target_python=target_python)
-    gen.visit(gen.prepare_source(source))
-    assert "item" in guarded
+    ops = _module_ops(source, target_python)
+    assert any(
+        op["kind"] == "const_str" and op["s_value"] == str(error.value)
+        for name, body in ops.items()
+        if name.startswith("py.__main__.after_empty")
+        for op in body
+    )

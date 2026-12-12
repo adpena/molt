@@ -13,12 +13,15 @@ from typing import Any
 
 import pytest
 
-from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.frontend import SimpleTIRGenerator
+from molt.frontend._types import SimpleIROp
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
-def _execute_expression_ops(ops: list[MoltOp], inputs: dict[str, Any]) -> Any:
+def _execute_expression_ops(ops: list[SimpleIROp], inputs: dict[str, Any]) -> Any:
+    missing = object()
     values = dict(inputs)
     variables: dict[str, Any] = {}
     homes: dict[int, Any] = {}
@@ -26,72 +29,72 @@ def _execute_expression_ops(ops: list[MoltOp], inputs: dict[str, Any]) -> Any:
     active = True
     completed_branch = False
     comparisons = {
-        "EQ": operator.eq,
-        "NE": operator.ne,
-        "LT": operator.lt,
-        "LE": operator.le,
-        "GT": operator.gt,
-        "GE": operator.ge,
-        "IS": operator.is_,
-        "CONTAINS": operator.contains,
+        "eq": operator.eq,
+        "ne": operator.ne,
+        "lt": operator.lt,
+        "le": operator.le,
+        "gt": operator.gt,
+        "ge": operator.ge,
+        "is": operator.is_,
+        "contains": operator.contains,
     }
 
-    def read(value: MoltValue) -> Any:
-        return values[value.name]
+    def read(value: str) -> Any:
+        return values[value]
 
     for op in ops:
-        if op.kind == "IF":
-            branch = bool(read(op.args[0])) if active else False
+        kind = op["kind"]
+        if kind == "if":
+            branch = bool(read(op["args"][0])) if active else False
             frames.append((active, branch))
             active = active and branch
-        elif op.kind == "ELSE":
+        elif kind == "else":
             parent, branch = frames[-1]
             active = parent and not branch
-        elif op.kind == "END_IF":
+        elif kind == "end_if":
             active, completed_branch = frames.pop()
         elif not active:
             continue
-        elif op.kind in {
-            "LINE",
-            "CHECK_EXCEPTION",
-            "TRACE_ENTER_SLOT",
-            "TRACE_EXIT",
-            "FRAME_CONTEXT_SET",
+        elif kind in {
+            "line",
+            "check_exception",
+            "trace_enter_slot",
+            "trace_exit",
+            "frame_context_set",
+            "frame_set_location",
         }:
             continue
-        elif op.kind == "FRAME_HOME_STORE":
+        elif kind == "frame_home_store":
             # A frame home holds a local's binding; the result is the value.
-            assert op.metadata is not None
-            homes[op.metadata["slot"]] = values[op.result.name] = read(op.args[0])
-        elif op.kind == "FRAME_HOME_LOAD":
-            assert op.metadata is not None
-            values[op.result.name] = homes[op.metadata["slot"]]
-        elif op.kind == "STORE_VAR":
-            assert op.metadata is not None
-            variables[op.metadata["var"]] = read(op.args[0])
-        elif op.kind == "LOAD_VAR":
-            assert op.metadata is not None
-            values[op.result.name] = variables[op.metadata["var"]]
-        elif op.kind in {"IDENTITY_ALIAS", "BINDING_ALIAS"}:
-            values[op.result.name] = read(op.args[0])
-        elif op.kind == "PHI":
-            values[op.result.name] = read(op.args[0 if completed_branch else 1])
-        elif op.kind == "CONST_NONE":
-            values[op.result.name] = None
-        elif op.kind in {"CONST", "CONST_BOOL"}:
-            values[op.result.name] = op.args[0]
-        elif op.kind == "BOOL":
-            values[op.result.name] = bool(read(op.args[0]))
-        elif op.kind == "NOT":
-            values[op.result.name] = not read(op.args[0])
-        elif op.kind in comparisons:
-            values[op.result.name] = comparisons[op.kind](
-                read(op.args[0]), read(op.args[1])
+            homes[op["value"]] = values[op["out"]] = read(op["args"][0])
+        elif kind == "frame_home_load":
+            values[op["out"]] = homes[op["value"]]
+        elif kind == "store_var":
+            variables[op["var"]] = read(op["args"][0])
+        elif kind == "load_var":
+            values[op["out"]] = variables[op["var"]]
+        elif kind in {"identity_alias", "binding_alias"}:
+            values[op["out"]] = read(op["args"][0])
+        elif kind == "phi":
+            values[op["out"]] = read(op["args"][0 if completed_branch else 1])
+        elif kind == "missing":
+            values[op["out"]] = missing
+        elif kind == "const_none":
+            values[op["out"]] = None
+        elif kind in {"const", "const_bool"}:
+            values[op["out"]] = op["value"]
+        elif kind == "bool":
+            values[op["out"]] = bool(read(op["args"][0]))
+        elif kind == "not":
+            values[op["out"]] = not read(op["args"][0])
+        elif kind in comparisons:
+            values[op["out"]] = comparisons[kind](
+                read(op["args"][0]), read(op["args"][1])
             )
-        elif op.kind == "ret":
-            return read(op.args[0])
+        elif kind == "ret":
+            return read(op["args"][0])
         else:
-            pytest.fail(f"unmodeled expression operation: {op.kind}")
+            pytest.fail(f"unmodeled expression operation: {kind}")
     pytest.fail("expression IR did not return")
 
 
@@ -144,17 +147,20 @@ def _observe(run: Any, *, first: bool, raises: bool) -> tuple[Any, list[str]]:
     return outcome, events
 
 
-def _lower(source: str, phi: bool, version: tuple[int, int]) -> list[MoltOp]:
-    generator = SimpleTIRGenerator(enable_phi=phi, target_python=version)
+def _lower(source: str, open_graph: bool, version: tuple[int, int]) -> list[SimpleIROp]:
+    generator = SimpleTIRGenerator(
+        target_python=version,
+        namespace_premise=None if open_graph else PythonNamespacePremise((), 0, 0, ()),
+    )
     generator.visit(generator.prepare_source(source))
     return next(
         function["ops"]
-        for name, function in generator.funcs_map.items()
-        if name.endswith(".probe")
+        for function in generator.to_json()["functions"]
+        if function["name"].endswith(".probe")
     )
 
 
-@pytest.mark.parametrize("phi", [False, True])
+@pytest.mark.parametrize("open_graph", [False, True])
 @pytest.mark.parametrize("condition", [False, True])
 @pytest.mark.parametrize("first,raises", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize(
@@ -182,7 +188,7 @@ def _lower(source: str, phi: bool, version: tuple[int, int]) -> list[MoltOp]:
     ],
 )
 def test_expression_callback_trace_matches_running_cpython(
-    phi: bool,
+    open_graph: bool,
     condition: bool,
     first: bool,
     raises: bool,
@@ -196,7 +202,7 @@ def test_expression_callback_trace_matches_running_cpython(
     source = f"def probe(a,b,c,d):\n {body}\n"
     namespace: dict[str, Any] = {}
     exec(compile(source, "<truth-oracle>", "exec"), namespace)
-    ops = _lower(source, phi, sys.version_info[:2])
+    ops = _lower(source, open_graph, sys.version_info[:2])
     expected = _observe(
         lambda inputs: namespace["probe"](**inputs), first=first, raises=raises
     )
@@ -206,7 +212,7 @@ def test_expression_callback_trace_matches_running_cpython(
     assert actual == expected
 
 
-@pytest.mark.parametrize("phi", [False, True])
+@pytest.mark.parametrize("open_graph", [False, True])
 @pytest.mark.parametrize("version", [(3, 12), (3, 13), (3, 14)])
 @pytest.mark.parametrize(
     "expression,first,old_value",
@@ -216,13 +222,13 @@ def test_expression_callback_trace_matches_running_cpython(
     ],
 )
 def test_nested_value_boolop_version_boundary(
-    phi: bool,
+    open_graph: bool,
     version: tuple[int, int],
     expression: str,
     first: bool,
     old_value: str,
 ) -> None:
-    ops = _lower(f"def probe(a,b,c,d):\n return {expression}", phi, version)
+    ops = _lower(f"def probe(a,b,c,d):\n return {expression}", open_graph, version)
     actual = _observe(
         lambda inputs: _execute_expression_ops(ops, inputs), first=first, raises=False
     )
