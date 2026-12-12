@@ -1748,26 +1748,23 @@ def render_discovery_rust(schema: Schema) -> str:
             f"pub const ALL_INVALID_MEMBERS: MemberMask = Bits([{_rust_words(all_members, member_words)}]);\n",
         ]
     )
+    # The same role fixes both the module registry slot and its member.
+    typing = schema.typing_provider
+    template = schema.template_provider
     lines.append(
-        f'pub const TYPING_MODULE: &str = "{schema.typing_provider.module}";\n'
+        f'pub const TYPING_MODULE: &str = "{typing.module}";\n'
+        f'pub const TEMPLATE_MODULE: &str = "{template.module}";\n'
         f'pub const TYPE_PARAMETERS: &str = "{registry["DunderTypeParams"]}";\n'
-        "#[derive(Clone, Copy)]\npub enum TypingProvider { Parameter, Evaluators, Alias, Generic, Unpack }\n"
-        "impl TypingProvider { pub const fn name(self) -> &'static str { match self {\n"
-        f'Self::Parameter => "{schema.typing_provider.parameter}",\n'
-        f'Self::Evaluators => "{schema.typing_provider.evaluators}",\n'
-        f'Self::Alias => "{schema.typing_provider.alias}",\n'
-        f'Self::Unpack => "{schema.typing_provider.unpack}",\n'
-        f'Self::Generic => "{registry["Generic"]}",\n'
-        "} } }\n"
-    )
-    provider = schema.template_provider
-    lines.append(
-        f'pub const TEMPLATE_MODULE: &str = "{provider.module}";\n'
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
-        "pub enum TemplateConstructor { Template, Interpolation }\n"
-        "impl TemplateConstructor { pub const fn name(self) -> &'static str { match self {\n"
-        f'Self::Template => "{provider.template}",\n'
-        f'Self::Interpolation => "{provider.interpolation}",\n'
+        "pub enum SyntaxMember { Parameter, Evaluators, Alias, Generic, Unpack, Template, Interpolation }\n"
+        "impl SyntaxMember { pub const fn binding(self) -> (&'static str, &'static str) { match self {\n"
+        f'Self::Parameter => (TYPING_MODULE, "{typing.parameter}"),\n'
+        f'Self::Evaluators => (TYPING_MODULE, "{typing.evaluators}"),\n'
+        f'Self::Alias => (TYPING_MODULE, "{typing.alias}"),\n'
+        f'Self::Unpack => (TYPING_MODULE, "{typing.unpack}"),\n'
+        f'Self::Generic => (TYPING_MODULE, "{registry["Generic"]}"),\n'
+        f'Self::Template => (TEMPLATE_MODULE, "{template.template}"),\n'
+        f'Self::Interpolation => (TEMPLATE_MODULE, "{template.interpolation}"),\n'
         "} } }\n"
     )
     spec = schema.import_spec_attributes

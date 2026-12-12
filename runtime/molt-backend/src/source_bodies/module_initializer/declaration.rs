@@ -7,7 +7,7 @@ use super::{
 };
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::exception_layout::BuiltinExc;
-use molt_discovery::catalog_generated::{TYPING_MODULE, TypingProvider};
+use molt_discovery::catalog_generated::SyntaxMember;
 use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
 use molt_discovery::closed_world::scan::FunctionKind;
 use molt_discovery::{Constant, Node, NodeId, Position};
@@ -692,17 +692,6 @@ impl Emitter<'_> {
         Ok((function, closure))
     }
 
-    pub(super) fn typing_provider(
-        &mut self,
-        role: TypingProvider,
-        pos: Option<Position>,
-    ) -> String {
-        let slot = self.boxed_module_slot(TYPING_MODULE);
-        let module = self.runtime_call(RuntimeFn::ModuleEnsure, [slot], pos);
-        let key = self.string(role.name());
-        self.emit_value(OpKind::ModuleGetAttr, [module, key], pos)
-    }
-
     fn type_qualname(&self, name: &str) -> Lowered<String> {
         let (owner, local) = if let Some(class) = &self.class_namespace {
             (class.scope, false)
@@ -740,7 +729,7 @@ impl Emitter<'_> {
             .type_evaluator(value)
             .ok_or(BodyRefusal::DeclarationLayout)?
             .name;
-        let factory = self.typing_provider(TypingProvider::Alias, pos);
+        let factory = self.syntax_member(SyntaxMember::Alias, pos);
         let params = self.type_parameters(parameters, position)?;
         let evaluator = self.type_value(value, &params)?;
         let args = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
@@ -767,7 +756,7 @@ impl Emitter<'_> {
             return Ok(Vec::new());
         }
         let pos = Some(position);
-        let factory = self.typing_provider(TypingProvider::Parameter, pos);
+        let factory = self.syntax_member(SyntaxMember::Parameter, pos);
         let mut params = Vec::with_capacity(parameters.len());
         let mut evaluators = Vec::with_capacity(parameters.len());
         for &parameter in parameters {
@@ -808,7 +797,7 @@ impl Emitter<'_> {
                 continue;
             }
             let setter = attach
-                .get_or_insert_with(|| self.typing_provider(TypingProvider::Evaluators, pos))
+                .get_or_insert_with(|| self.syntax_member(SyntaxMember::Evaluators, pos))
                 .clone();
             let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
             let (bound, constraints) = match bound {

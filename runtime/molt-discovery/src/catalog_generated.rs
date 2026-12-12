@@ -237,37 +237,28 @@ pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
 pub const ALL_INVALID_MEMBERS: MemberMask =
     Bits([0xffffffffffffffff, 0xffffffffffffffff, 0x00000001ffffffff]);
 pub const TYPING_MODULE: &str = "typing";
+pub const TEMPLATE_MODULE: &str = "string.templatelib";
 pub const TYPE_PARAMETERS: &str = "__type_params__";
-#[derive(Clone, Copy)]
-pub enum TypingProvider {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyntaxMember {
     Parameter,
     Evaluators,
     Alias,
     Generic,
     Unpack,
-}
-impl TypingProvider {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Parameter => "_molt_type_param",
-            Self::Evaluators => "_molt_type_param_set_evaluators",
-            Self::Alias => "_molt_type_alias",
-            Self::Unpack => "Unpack",
-            Self::Generic => "Generic",
-        }
-    }
-}
-pub const TEMPLATE_MODULE: &str = "string.templatelib";
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TemplateConstructor {
     Template,
     Interpolation,
 }
-impl TemplateConstructor {
-    pub const fn name(self) -> &'static str {
+impl SyntaxMember {
+    pub const fn binding(self) -> (&'static str, &'static str) {
         match self {
-            Self::Template => "Template",
-            Self::Interpolation => "Interpolation",
+            Self::Parameter => (TYPING_MODULE, "_molt_type_param"),
+            Self::Evaluators => (TYPING_MODULE, "_molt_type_param_set_evaluators"),
+            Self::Alias => (TYPING_MODULE, "_molt_type_alias"),
+            Self::Unpack => (TYPING_MODULE, "Unpack"),
+            Self::Generic => (TYPING_MODULE, "Generic"),
+            Self::Template => (TEMPLATE_MODULE, "Template"),
+            Self::Interpolation => (TEMPLATE_MODULE, "Interpolation"),
         }
     }
 }

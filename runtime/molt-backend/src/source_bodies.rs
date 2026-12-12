@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
 use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
-use molt_discovery::catalog_generated::{DictLookup, TEMPLATE_MODULE, TemplateConstructor};
+use molt_discovery::catalog_generated::{DictLookup, SyntaxMember};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::{
@@ -2225,7 +2225,7 @@ impl<'t> Emitter<'t> {
             Node::JoinedStr { values } => self.joined_string(values, pos),
             Node::TemplateStr { values } => {
                 let mut operands = Vec::with_capacity(values.len() + 1);
-                operands.push(self.template_constructor(TemplateConstructor::Template, pos));
+                operands.push(self.syntax_member(SyntaxMember::Template, pos));
                 for &item in values {
                     operands.push(self.expression(item)?.name);
                 }
@@ -2246,8 +2246,7 @@ impl<'t> Emitter<'t> {
                     ConversionFlag::Ascii => self.string("a"),
                 };
                 let spec = self.format_spec(*format_spec, pos)?.name;
-                let constructor =
-                    self.template_constructor(TemplateConstructor::Interpolation, pos);
+                let constructor = self.syntax_member(SyntaxMember::Interpolation, pos);
                 Ok(self.source_call(
                     vec![constructor, value, expression, convert, spec],
                     None,
@@ -2425,10 +2424,11 @@ impl<'t> Emitter<'t> {
         }
     }
 
-    fn template_constructor(&mut self, role: TemplateConstructor, pos: Option<Position>) -> String {
-        let slot = self.boxed_module_slot(TEMPLATE_MODULE);
+    fn syntax_member(&mut self, role: SyntaxMember, pos: Option<Position>) -> String {
+        let (module, name) = role.binding();
+        let slot = self.boxed_module_slot(module);
         let provider = self.runtime_call(RuntimeFn::ModuleEnsure, [slot], pos);
-        let member = self.string(role.name());
+        let member = self.string(name);
         self.emit_value(OpKind::ModuleGetAttr, [provider, member], pos)
     }
 

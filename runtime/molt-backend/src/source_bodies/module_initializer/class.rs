@@ -109,13 +109,13 @@ impl<'t> Emitter<'t> {
             // an Unpack subscription for each variadic one (typevarobject.c).
             let entries = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
             let tuple = self.emit_value(OpKind::TupleNew, entries, Some(position));
-            let generic = self.typing_provider(
-                molt_discovery::catalog_generated::TypingProvider::Generic,
+            let generic = self.syntax_member(
+                molt_discovery::catalog_generated::SyntaxMember::Generic,
                 Some(position),
             );
             let arguments = if params.iter().any(|param| param.variadic) {
-                let unpack = self.typing_provider(
-                    molt_discovery::catalog_generated::TypingProvider::Unpack,
+                let unpack = self.syntax_member(
+                    molt_discovery::catalog_generated::SyntaxMember::Unpack,
                     Some(position),
                 );
                 let entries = params
