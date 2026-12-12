@@ -345,46 +345,11 @@ def host_syntax_facts(
     selection. A private lock over a shared Cargo output lets a second worker
     relink the binary during identity verification.
     """
-    from molt.cargo_execution_policy import RUST_COMPILER_CACHE_ENV
-    from molt.cli.runtime_paths import _build_state_root_cached
-    from molt.dx import (
-        ARTIFACT_ROOT_ENV,
-        EXTERNAL_ARTIFACT_ROOTS_ENV,
-        SCRATCH_STORAGE_ENV,
-    )
-    from molt.memory_guard_paths import STATE_ROOT_ENV
+    from tests.host_tool_fixtures import host_tool_admission
 
     gate = _host_syntax_facts_gate
-    # The session guard binds its root after the autouse gate took its snapshot.
-    # A cold nested Cargo guard must stay there even under host product placement.
-    environment = gate.environment.copy()
-    environment[STATE_ROOT_ENV] = os.environ[STATE_ROOT_ENV]
-    environment.pop(SCRATCH_STORAGE_ENV, None)
-    for key in (
-        ARTIFACT_ROOT_ENV,
-        EXTERNAL_ARTIFACT_ROOTS_ENV,
-        "CARGO_TARGET_DIR",
-        RUST_COMPILER_CACHE_ENV,
-    ):
-        if key in _HOST_ENVIRONMENT:
-            environment[key] = _HOST_ENVIRONMENT[key]
-        else:
-            environment.pop(key, None)
-    with pytest.MonkeyPatch.context() as patch:
-        for module, name, value in gate.placement:
-            patch.setattr(module, name, value)
-        for key in os.environ.keys() - environment.keys():
-            patch.delenv(key)
-        for key, value in environment.items():
-            if os.environ.get(key) != value:
-                patch.setenv(key, value)
-        # The cache holds roots the test's placement resolved; it must
-        # hold none of the host's after admission either.
-        _build_state_root_cached.cache_clear()
-        try:
-            gate.producer = gate.admit()
-        finally:
-            _build_state_root_cached.cache_clear()
+    with host_tool_admission(gate):
+        gate.producer = gate.admit()
     return gate.producer
 
 

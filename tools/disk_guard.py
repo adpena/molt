@@ -147,7 +147,9 @@ from molt.checkout_state import (  # noqa: E402
     RETIREMENT_RECORD_SUFFIX,
     INTEGRATION_EVIDENCE_IDLE_S,
     agent_evidence_idle_s,
+    CheckoutOwner,
     bound_checkout_owner,
+    checkout_state_roots,
     checkout_target_of,
     checkout_state_containers,
     checkout_state_decision,
@@ -1440,7 +1442,11 @@ def ensure_free(
 
 
 def cargo_target_keeper(
-    scope_roots: Sequence[Path], env: Mapping[str, str], *, owner_root: Path
+    scope_roots: Sequence[Path],
+    env: Mapping[str, str],
+    *,
+    owner_root: Path,
+    retired_lease: Path | None = None,
 ) -> Callable[[Path, Path | None], bool]:
     """The collector's ``protected`` predicate: a protected path (the current
     ``CARGO_TARGET_DIR`` and session) or a live guard keeps a target.
@@ -1449,7 +1455,7 @@ def cargo_target_keeper(
     record's exclusive lock, so a guard that started after planning still
     keeps its coordinate. The record's lease is the target's owner.
     """
-    protected = _protected_paths(scope_roots, env)
+    protected = _protected_paths(scope_roots, env, checkout=retired_lease)
 
     def keeps(path: Path, lease: Path | None) -> bool:
         holder = next(
@@ -1483,7 +1489,9 @@ def _collect_cargo_targets(
     """
     from molt.artifact_index import CollectMode, KeepReason, collect_cargo_targets
 
-    keeps = cargo_target_keeper(scope_roots, env, owner_root=owner_root)
+    keeps = cargo_target_keeper(
+        scope_roots, env, owner_root=owner_root, retired_lease=retired_lease
+    )
     report = collect_cargo_targets(
         scope_roots if roots is None else roots,
         mode=CollectMode.APPLY if apply else CollectMode.DRY_RUN,
@@ -3003,7 +3011,8 @@ def reclaim_checkout_state(
     """
     started = time.monotonic()
     env = os.environ if env is None else env
-    checkout = checkout.expanduser().resolve()
+    checkout = checkout.expanduser().absolute()
+    checkout = checkout.parent.resolve() / checkout.name
     resolved_root = resolve_root(root, env=env)
     scope_roots = reclaim_roots(resolved_root)
     cfg = GuardConfig.from_env(env)
@@ -3020,17 +3029,17 @@ def reclaim_checkout_state(
     phase_started = time.monotonic()
     guards = _guard_protection(scope_roots)
     result.custody = guards.report()
-    protected = _protected_paths(scope_roots, env)
-    roots_by_owner = {
-        owner_root: sorted(
-            _checkout_state_dirs(owner_root),
-            key=lambda child: child.parent.name == "build-control",
-        )
-        for owner_root in scope_roots
-    }
+    source = CheckoutOwner(checkout, "cargo-target")
+    if not owner_is_absent(source, resolved_root):
+        result.skipped.append({"path": str(checkout), "reason": "checkout-owner-live"})
+        result.elapsed_s = _elapsed_since(started)
+        return result
+    protected = _protected_paths(scope_roots, env, checkout=checkout)
+    # Snapshot exact addresses before removing the target. Ordinary GC owns
+    # controls of sessions already gone when an interrupted pass resumes.
+    inventory = checkout_state_roots(checkout, env, artifact=resolved_root)
     result.phase_elapsed_s["discovery"] = _elapsed_since(phase_started)
     phase_started = time.monotonic()
-    component = checkout_component(checkout)
     # The checkout's Cargo targets go first, through their artifact records:
     # its build control then follows a retired target.
     retired_targets = _collect_cargo_targets(
@@ -3041,97 +3050,78 @@ def reclaim_checkout_state(
         apply=apply,
         retired_lease=checkout,
     )
-    for owner_root, children in roots_by_owner.items():
-        # Build control follows its target, so the targets go first.
-        for child in children:
-            # This record only rejects unrelated roots. Binding every recorded
-            # target first resolves its ancestors, even for another checkout.
-            # Matching records still need full binding and the locked reread.
-            recorded_owner = read_checkout_owner(child)
-            if recorded_owner is None:
-                continue
-            recorded_target = checkout_target_of(recorded_owner)
-            if recorded_target is None:
-                if recorded_owner.path != checkout:
-                    continue
-            elif recorded_target.name != component:
-                continue
-            owner = bound_checkout_owner(child.resolve(), owner_root.resolve())
-            if owner is None:
-                continue
-            target = checkout_target_of(owner)
-            if target is None:
-                if owner.path != checkout or not owner_is_absent(owner, owner_root):
-                    continue
-            elif target.name != component or not (
-                target in retired_targets or owner_is_absent(owner, owner_root)
-            ):
-                continue
-            candidate = Candidate(
-                path=child.resolve(),
-                kind="checkout-state",
-                mtime=checkout_state_last_use(child),
-                lock_held=target_lock_held(child, scope_roots),
-                owner_root=owner_root,
-                guard_active=guards.protects(child, owner_root),
-            )
-            allowed, reason = decide_owner_reclaim(candidate, protected=protected)
-            if not allowed:
-                result.skipped.append({"path": str(candidate.path), "reason": reason})
-                continue
-            assert_safe_to_delete(candidate.path, owner_root)
-            if apply:
+    for item in inventory:
+        # Cargo owns its whole subtree. Scratch has a separate collector.
+        if item.kind in {"cargo-target", "scratch"}:
+            continue
+        child = item.path
+        owner = bound_checkout_owner(child, resolved_root)
+        if owner is None or owner != CheckoutOwner(item.owner, item.kind):
+            continue
+        if not owner_is_absent(source, resolved_root):
+            break
+        if not owner_is_absent(owner, resolved_root) and (
+            apply or checkout_target_of(owner) not in retired_targets
+        ):
+            continue
+        candidate = Candidate(
+            path=child,
+            kind="checkout-state",
+            mtime=checkout_state_last_use(child),
+            lock_held=target_lock_held(child, scope_roots),
+            owner_root=resolved_root,
+            guard_active=guards.protects(child, resolved_root),
+        )
+        allowed, reason = decide_owner_reclaim(candidate, protected=protected)
+        if not allowed:
+            result.skipped.append({"path": str(candidate.path), "reason": reason})
+            continue
+        assert_safe_to_delete(candidate.path, resolved_root)
+        if apply:
 
-                def still_retired(current: Candidate, current_now: float) -> str | None:
-                    del current_now
-                    current_owner = bound_checkout_owner(current.path, owner_root)
-                    if current_owner is None or current_owner != owner:
-                        return "checkout-owner-changed"
-                    current_target = checkout_target_of(current_owner)
-                    if current_target is None:
-                        if current_owner.path != checkout or not owner_is_absent(
-                            current_owner, owner_root
-                        ):
-                            return "checkout-owner-live"
-                    elif current_target.name != component or not (
-                        current_target in retired_targets
-                        or owner_is_absent(current_owner, owner_root)
-                    ):
-                        return "checkout-target-live"
-                    allowed, reason = decide_owner_reclaim(
-                        current, protected=_protected_paths(scope_roots, env)
-                    )
-                    return None if allowed else reason
-
-                ok, error, skipped = _retire_candidate(
-                    candidate,
-                    owner_root,
-                    cfg,
-                    scope_roots=scope_roots,
-                    now_fn=time.time,
-                    eligible=still_retired,
-                    result=result,
+            def still_retired(current: Candidate, current_now: float) -> str | None:
+                del current_now
+                current_owner = bound_checkout_owner(current.path, resolved_root)
+                if current_owner is None or current_owner != owner:
+                    return "checkout-owner-changed"
+                if not owner_is_absent(source, resolved_root):
+                    return "checkout-owner-live"
+                # A successful rename frees the coordinate immediately. The
+                # previous decision is no evidence about its next occupant.
+                if not owner_is_absent(current_owner, resolved_root):
+                    return "checkout-target-live"
+                allowed, reason = decide_owner_reclaim(
+                    current,
+                    protected=_protected_paths(scope_roots, env, checkout=checkout),
                 )
-                if skipped is not None:
-                    result.skipped.append(
-                        {"path": str(candidate.path), "reason": skipped}
-                    )
-                if error is not None:
-                    result.errors.append(f"{candidate.path}: {error}")
-                if not ok:
-                    continue
-            result.reclaimed.append(
-                {"path": str(candidate.path), "kind": "checkout-state"}
+                return None if allowed else reason
+
+            ok, error, skipped = _retire_candidate(
+                candidate,
+                resolved_root,
+                cfg,
+                scope_roots=scope_roots,
+                now_fn=time.time,
+                eligible=still_retired,
+                result=result,
             )
-            if owner.kind == "cargo-target":
-                retired_targets.add(candidate.path)
+            if skipped is not None:
+                result.skipped.append({"path": str(candidate.path), "reason": skipped})
+            if error is not None:
+                result.errors.append(f"{candidate.path}: {error}")
+            if not ok:
+                continue
+        result.reclaimed.append({"path": str(candidate.path), "kind": "checkout-state"})
     result.phase_elapsed_s["retirement"] = _elapsed_since(phase_started)
     result.elapsed_s = _elapsed_since(started)
     return result
 
 
 def _protected_paths(
-    roots: Path | Sequence[Path], env: Mapping[str, str]
+    roots: Path | Sequence[Path],
+    env: Mapping[str, str],
+    *,
+    checkout: Path | None = None,
 ) -> list[Path]:
     """Paths that must never be reclaimed even if they match the allow-set.
 
@@ -3144,12 +3134,23 @@ def _protected_paths(
     session = str(env.get("MOLT_SESSION_ID", "")).strip()
     if session:
         component = session_artifact_component(session)
-        protected.extend(
-            target
-            for root in scan_roots
-            for target in session_target_dirs(root)
-            if target.name == component
-        )
+        if checkout is None:
+            protected.extend(
+                target
+                for root in scan_roots
+                for target in session_target_dirs(root)
+                if target.name == component
+            )
+        else:
+            for root in scan_roots:
+                selected = root.joinpath(
+                    *CHECKOUT_STATE_CONTAINERS["cargo-target"],
+                    checkout_component(checkout),
+                    "sessions",
+                    component,
+                )
+                if selected.is_dir():
+                    protected.append(selected)
     for name in (
         "CARGO_TARGET_DIR",
         "MOLT_DIFF_CARGO_TARGET_DIR",

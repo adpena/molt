@@ -1,11 +1,11 @@
 use molt_ir::deterministic_hash::HashMap;
 use std::collections::BTreeMap;
 
-use molt_backend::tir::function::TirFunction;
-use molt_backend::tir::ops::{OpCode, TirOp};
-use molt_backend::tir::types::TirType;
-use molt_backend::tir::values::ValueId;
 use molt_ir::repr::Repr;
+use molt_tir::tir::function::TirFunction;
+use molt_tir::tir::ops::{OpCode, TirOp};
+use molt_tir::tir::types::TirType;
+use molt_tir::tir::values::ValueId;
 
 use super::names::{repr_name, type_name};
 

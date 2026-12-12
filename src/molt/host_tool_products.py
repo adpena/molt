@@ -1,7 +1,6 @@
-"""Closed Cargo products for compiler, host-only WASM inspection and JIT custody.
+"""Host executables and their owning Cargo packages.
 
-The executable and package share a name. Features, CPU policy and profile are
-admitted by the existing Cargo plan; this type does not own a second build path.
+The Cargo plan admits features, CPU policy and profile for every product.
 """
 
 from collections.abc import Sequence
@@ -15,6 +14,7 @@ class HostToolProduct(Enum):
     # The development JIT runner (HF-371): the native codegen plus
     # cranelift_jit, run from a source checkout only.
     JIT = "molt-jit"
+    IR_VERIFIER = "molt-ir-verify"
 
     def executable_name(
         self, *, os_name: str, features: Sequence[str] | None = None
@@ -31,7 +31,7 @@ class HostToolProduct(Enum):
                 return ()
             case HostToolProduct.WASM_FACTS:
                 return ("host-tool",)
-            case HostToolProduct.JIT:
+            case HostToolProduct.JIT | HostToolProduct.IR_VERIFIER:
                 return ()
         assert_never(self)
 
@@ -44,4 +44,6 @@ class HostToolProduct(Enum):
                 return "WASM facts tool"
             case HostToolProduct.JIT:
                 return "JIT runner"
+            case HostToolProduct.IR_VERIFIER:
+                return "IR verifier"
         assert_never(self)

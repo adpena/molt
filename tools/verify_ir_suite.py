@@ -14,7 +14,6 @@ Exit codes:
 """
 
 import argparse
-import ctypes
 import multiprocessing
 import os
 import sys
@@ -39,11 +38,12 @@ POOL_POLICY = ROOT / "config" / "ir_verification_pool.toml"
 
 from molt.artifact_publication import atomic_write_json  # noqa: E402
 from tools.check_ir_structure import verify_frontend_tir  # noqa: E402
+from tools.perf_calibration import peak_rss_self_bytes  # noqa: E402
 from tools.proof_counts import fail_closed_proof_exit_code  # noqa: E402
 from tools.resource_pressure import plan_resource_pressure  # noqa: E402
 from tools.rust_ir_verifier import (  # noqa: E402
     close_process_local_verifier,
-    verifier_binary,
+    start_process_local_verifier,
 )
 from molt.compat import CompatibilityError  # noqa: E402
 
@@ -64,52 +64,6 @@ def _load_pool_policy() -> dict[str, object]:
         if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"IR verification pool policy {field} must be positive")
     return payload
-
-
-def _worker_lifetime_peak_rss_bytes() -> int:
-    """Return the worker lifetime high-water RSS, including earlier cases."""
-    if sys.platform == "win32":
-
-        class ProcessMemoryCounters(ctypes.Structure):
-            _fields_ = [
-                ("cb", ctypes.c_ulong),
-                ("PageFaultCount", ctypes.c_ulong),
-                ("PeakWorkingSetSize", ctypes.c_size_t),
-                ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t),
-                ("PeakPagefileUsage", ctypes.c_size_t),
-                ("PrivateUsage", ctypes.c_size_t),
-            ]
-
-        counters = ProcessMemoryCounters()
-        counters.cb = ctypes.sizeof(counters)
-        from molt.windows_process_api import process_query_api
-
-        process = process_query_api().GetCurrentProcess()
-        get_memory_info = ctypes.windll.kernel32.K32GetProcessMemoryInfo
-        get_memory_info.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ProcessMemoryCounters),
-            ctypes.c_ulong,
-        ]
-        get_memory_info.restype = ctypes.c_int
-        ok = get_memory_info(
-            process,
-            ctypes.byref(counters),
-            counters.cb,
-        )
-        return int(counters.PeakWorkingSetSize) if ok else 0
-    try:
-        import resource
-
-        rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        return rss if sys.platform == "darwin" else rss * 1024
-    except (ImportError, OSError, ValueError):
-        return 0
 
 
 def _format_verifier_errors(errors: list[object]) -> str:
@@ -192,9 +146,7 @@ def _verify_source_worker(source: str) -> dict[str, object]:
             },
             "duration_seconds": time.perf_counter() - started,
             "worker_cpu_seconds": time.process_time() - cpu_started,
-            "worker_lifetime_peak_rss_bytes_after_case": (
-                _worker_lifetime_peak_rss_bytes()
-            ),
+            "worker_lifetime_peak_rss_bytes_after_case": (peak_rss_self_bytes() or 0),
         }
     compile_observable = {
         "status": "pass",
@@ -209,9 +161,7 @@ def _verify_source_worker(source: str) -> dict[str, object]:
         "tir": tir,
         "duration_seconds": time.perf_counter() - started,
         "compiler_worker_cpu_seconds": time.process_time() - cpu_started,
-        "worker_lifetime_peak_rss_bytes_after_case": (
-            _worker_lifetime_peak_rss_bytes()
-        ),
+        "worker_lifetime_peak_rss_bytes_after_case": (peak_rss_self_bytes() or 0),
     }
 
 
@@ -314,9 +264,7 @@ def _supervised_worker(
                 pid,
                 {
                     "startup_duration_seconds": startup_duration,
-                    "startup_lifetime_peak_rss_bytes": (
-                        _worker_lifetime_peak_rss_bytes()
-                    ),
+                    "startup_lifetime_peak_rss_bytes": (peak_rss_self_bytes() or 0),
                 },
             )
         )
@@ -348,7 +296,7 @@ def _run_worker_pool(
     on_result: Callable[[dict[str, object]], None],
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     """Own one verifier for the complete compiler-pool lifetime."""
-    verifier_binary()
+    start_process_local_verifier()
     try:
         return _run_worker_pool_owned(
             files,

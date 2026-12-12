@@ -1,5 +1,7 @@
 //! Stable source generations shared by discovery and retained build records.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_SOURCE_CAPTURE");
+
 #[cfg(any(unix, windows))]
 mod capture;
 #[cfg(unix)]

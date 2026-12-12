@@ -119,7 +119,7 @@ pub(in crate::backend_process) fn body_refusals(
         .map(|row| wire::SourceBodyRefusal {
             owner: source_key(row.owner),
             cause: refusal_kind(row.cause),
-            node: row.node.map(|id| node_kind(tree.node(id))),
+            node: row.node.map(|id| tree.node(id).into()),
         })
         .collect()
 }
@@ -146,91 +146,29 @@ fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     }
 }
 
-/// A node's CPython class on the wire; the arms follow `Node::kind`.
-fn node_kind(node: &Node) -> wire::SyntaxNodeKind {
-    match node {
-        Node::Module { .. } => wire::SyntaxNodeKind::Module,
-        Node::FunctionDef {
-            is_async: false, ..
-        } => wire::SyntaxNodeKind::FunctionDef,
-        Node::FunctionDef { is_async: true, .. } => wire::SyntaxNodeKind::AsyncFunctionDef,
-        Node::ClassDef { .. } => wire::SyntaxNodeKind::ClassDef,
-        Node::Return { .. } => wire::SyntaxNodeKind::Return,
-        Node::Delete { .. } => wire::SyntaxNodeKind::Delete,
-        Node::Assign { .. } => wire::SyntaxNodeKind::Assign,
-        Node::TypeAlias { .. } => wire::SyntaxNodeKind::TypeAlias,
-        Node::AugAssign { .. } => wire::SyntaxNodeKind::AugAssign,
-        Node::AnnAssign { .. } => wire::SyntaxNodeKind::AnnAssign,
-        Node::For {
-            is_async: false, ..
-        } => wire::SyntaxNodeKind::For,
-        Node::For { is_async: true, .. } => wire::SyntaxNodeKind::AsyncFor,
-        Node::While { .. } => wire::SyntaxNodeKind::While,
-        Node::If { .. } => wire::SyntaxNodeKind::If,
-        Node::With {
-            is_async: false, ..
-        } => wire::SyntaxNodeKind::With,
-        Node::With { is_async: true, .. } => wire::SyntaxNodeKind::AsyncWith,
-        Node::Match { .. } => wire::SyntaxNodeKind::Match,
-        Node::Raise { .. } => wire::SyntaxNodeKind::Raise,
-        Node::Try { is_star: false, .. } => wire::SyntaxNodeKind::Try,
-        Node::Try { is_star: true, .. } => wire::SyntaxNodeKind::TryStar,
-        Node::Assert { .. } => wire::SyntaxNodeKind::Assert,
-        Node::Import { .. } => wire::SyntaxNodeKind::Import,
-        Node::ImportFrom { .. } => wire::SyntaxNodeKind::ImportFrom,
-        Node::Global { .. } => wire::SyntaxNodeKind::Global,
-        Node::Nonlocal { .. } => wire::SyntaxNodeKind::Nonlocal,
-        Node::Expr { .. } => wire::SyntaxNodeKind::Expr,
-        Node::Pass => wire::SyntaxNodeKind::Pass,
-        Node::Break => wire::SyntaxNodeKind::Break,
-        Node::Continue => wire::SyntaxNodeKind::Continue,
-        Node::BoolOp { .. } => wire::SyntaxNodeKind::BoolOp,
-        Node::NamedExpr { .. } => wire::SyntaxNodeKind::NamedExpr,
-        Node::BinOp { .. } => wire::SyntaxNodeKind::BinOp,
-        Node::UnaryOp { .. } => wire::SyntaxNodeKind::UnaryOp,
-        Node::Lambda { .. } => wire::SyntaxNodeKind::Lambda,
-        Node::IfExp { .. } => wire::SyntaxNodeKind::IfExp,
-        Node::Dict { .. } => wire::SyntaxNodeKind::Dict,
-        Node::Set { .. } => wire::SyntaxNodeKind::Set,
-        Node::ListComp { .. } => wire::SyntaxNodeKind::ListComp,
-        Node::SetComp { .. } => wire::SyntaxNodeKind::SetComp,
-        Node::DictComp { .. } => wire::SyntaxNodeKind::DictComp,
-        Node::GeneratorExp { .. } => wire::SyntaxNodeKind::GeneratorExp,
-        Node::Await { .. } => wire::SyntaxNodeKind::Await,
-        Node::Yield { .. } => wire::SyntaxNodeKind::Yield,
-        Node::YieldFrom { .. } => wire::SyntaxNodeKind::YieldFrom,
-        Node::Compare { .. } => wire::SyntaxNodeKind::Compare,
-        Node::Call { .. } => wire::SyntaxNodeKind::Call,
-        Node::FormattedValue { .. } => wire::SyntaxNodeKind::FormattedValue,
-        Node::Interpolation { .. } => wire::SyntaxNodeKind::Interpolation,
-        Node::JoinedStr { .. } => wire::SyntaxNodeKind::JoinedStr,
-        Node::TemplateStr { .. } => wire::SyntaxNodeKind::TemplateStr,
-        Node::Constant { .. } => wire::SyntaxNodeKind::Constant,
-        Node::Attribute { .. } => wire::SyntaxNodeKind::Attribute,
-        Node::Subscript { .. } => wire::SyntaxNodeKind::Subscript,
-        Node::Starred { .. } => wire::SyntaxNodeKind::Starred,
-        Node::Name { .. } => wire::SyntaxNodeKind::Name,
-        Node::List { .. } => wire::SyntaxNodeKind::List,
-        Node::Tuple { .. } => wire::SyntaxNodeKind::Tuple,
-        Node::Slice { .. } => wire::SyntaxNodeKind::Slice,
-        Node::Comprehension { .. } => wire::SyntaxNodeKind::Comprehension,
-        Node::ExceptHandler { .. } => wire::SyntaxNodeKind::ExceptHandler,
-        Node::Arguments { .. } => wire::SyntaxNodeKind::Arguments,
-        Node::Arg { .. } => wire::SyntaxNodeKind::Arg,
-        Node::Keyword { .. } => wire::SyntaxNodeKind::Keyword,
-        Node::Alias { .. } => wire::SyntaxNodeKind::Alias,
-        Node::WithItem { .. } => wire::SyntaxNodeKind::Withitem,
-        Node::MatchCase { .. } => wire::SyntaxNodeKind::MatchCase,
-        Node::MatchValue { .. } => wire::SyntaxNodeKind::MatchValue,
-        Node::MatchSingleton { .. } => wire::SyntaxNodeKind::MatchSingleton,
-        Node::MatchSequence { .. } => wire::SyntaxNodeKind::MatchSequence,
-        Node::MatchMapping { .. } => wire::SyntaxNodeKind::MatchMapping,
-        Node::MatchClass { .. } => wire::SyntaxNodeKind::MatchClass,
-        Node::MatchStar { .. } => wire::SyntaxNodeKind::MatchStar,
-        Node::MatchAs { .. } => wire::SyntaxNodeKind::MatchAs,
-        Node::MatchOr { .. } => wire::SyntaxNodeKind::MatchOr,
-        Node::TypeVar { .. } => wire::SyntaxNodeKind::TypeVar,
-        Node::ParamSpec { .. } => wire::SyntaxNodeKind::ParamSpec,
-        Node::TypeVarTuple { .. } => wire::SyntaxNodeKind::TypeVarTuple,
-    }
+/// Serde's snake_case transform must spell CPython's `withitem` as one word.
+macro_rules! wire_class {
+    (WithItem) => {
+        wire::SyntaxNodeKind::Withitem
+    };
+    ($class:ident) => {
+        wire::SyntaxNodeKind::$class
+    };
 }
+
+macro_rules! wire_classes {
+    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
+        impl From<&Node> for wire::SyntaxNodeKind {
+            fn from(node: &Node) -> Self {
+                match node { $($pattern => wire_class!($class),)+ }
+            }
+        }
+
+        impl wire::SyntaxNodeKind {
+            pub(super) fn python_name(self) -> &'static str {
+                match self { $(wire_class!($class) => $name,)+ }
+            }
+        }
+    };
+}
+molt_discovery::syntax_node_classes!(wire_classes);

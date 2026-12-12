@@ -342,18 +342,20 @@ def _prepare_checkout_state_retirement(checkout: Path) -> Callable[[], None]:
         checkout_state_use,
     )
     from molt.process_environment import ProcessEnvironment
-    from molt.dx import DxConfigError, artifact_root
+    from molt.dx import DxConfigError, artifact_root, reclaimable_artifact_root
     from tools import disk_guard
 
     environment = ProcessEnvironment(os.environ)
     removed = [checkout]
     state_root: Path | None = None
     try:
-        state_root = artifact_root(checkout, environment)
+        state_root = reclaimable_artifact_root(
+            environment, relative_to=checkout
+        ) or artifact_root(checkout, environment)
         # Retirement owns this checkout's complete known inventory. A normal
         # command stamps only its selected target; the caller may legitimately
         # be running from a different checkout or using a different session.
-        roots = checkout_state_roots(checkout, environment)
+        roots = checkout_state_roots(checkout, environment, artifact=state_root)
         with checkout_state_use(
             (root.path, CheckoutOwner(root.owner, root.kind)) for root in roots
         ):

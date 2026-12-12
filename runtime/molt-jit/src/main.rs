@@ -35,6 +35,8 @@
 // as the C `main` everywhere else.
 #![cfg_attr(not(test), no_main)]
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_JIT");
+
 mod compiler_output;
 mod image;
 mod launch;

@@ -60,77 +60,76 @@ def _backend_report(
     }
 
 
-def test_analyze_file_delegates_to_backend_reporter(
+def test_one_guarded_batch_preserves_input_order_and_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source = tmp_path / "sample.py"
-    source.write_text(
-        "def f(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8"
-    )
-    captured: dict[str, Any] = {}
+    paths = [tmp_path / "first.py", tmp_path / "second.py"]
+    calls = []
+    for path in paths:
+        path.write_text(path.stem, encoding="utf-8")
 
-    def fake_compile_to_tir(
-        source_text: str, *, type_hint_policy: str
-    ) -> dict[str, Any]:
-        captured["source"] = source_text
-        captured["type_hint_policy"] = type_hint_policy
-        document = {
-            "functions": [{"name": "f", "ops": [{"kind": "add", "type_hint": "int"}]}],
-            "function_metadata": {"f": {"gpu_body_origin": {"role": "buffer_get"}}},
+    def compile_ir(source: str, *, type_hint_policy: str) -> dict[str, Any]:
+        assert type_hint_policy == "check"
+        return {
+            "functions": [
+                {"name": source, "ops": [{"kind": "add", "type_hint": "int"}]}
+            ],
+            "function_metadata": {source: {"gpu_body_origin": {"role": "buffer_get"}}},
         }
-        captured["frontend_ir"] = document
-        return document
 
-    def fake_run_backend_report(ir: dict[str, Any]) -> dict[str, Any]:
-        captured["ir"] = ir
-        return _backend_report()
+    def execute(command: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        assert command[command.index("-p") + 1] == "molt-tir"
+        assert "--bin=typed_repr_report" in command
+        assert "--locked" in command
+        assert kw["cwd"] == mod.REPO_ROOT
+        payload = kw["input"]
+        assert isinstance(payload, str)
+        documents = [json.loads(line) for line in payload.splitlines()]
+        assert all("function_metadata" not in doc for doc in documents)
+        assert [doc["functions"][0]["name"] for doc in documents] == ["first", "second"]
+        assert documents[0]["functions"][0]["ops"][0]["type_hint"] == "int"
+        output = "".join(
+            json.dumps(dict(_backend_report(), name=p.stem)) + "\n" for p in paths
+        )
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
-    monkeypatch.setattr(mod, "compile_to_tir", fake_compile_to_tir)
-    monkeypatch.setattr(mod, "run_backend_report", fake_run_backend_report)
-
-    report = mod.analyze_file(source, "check")
-
-    assert report.path == source
-    assert captured["type_hint_policy"] == "check"
-    assert captured["ir"]["functions"][0]["ops"][0]["type_hint"] == "int"
-    assert "function_metadata" not in captured["ir"]
-    assert "function_metadata" in captured["frontend_ir"]
-    assert captured["ir"]["functions"] is captured["frontend_ir"]["functions"]
-    assert report.report["aggregate"]["values_by_repr"]["raw_i64_safe"] == 3
+    monkeypatch.setattr(mod, "compile_to_tir", compile_ir)
+    monkeypatch.setattr(mod.harness_memory_guard, "guarded_completed_process", execute)
+    reports = mod.analyze_files(paths, "check")
+    assert [(r.path, r.report["name"]) for r in reports] == [(p, p.stem) for p in paths]
+    assert len(calls) == 1
 
 
-def test_backend_command_uses_typed_repr_report_binary(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("status", "last", "error"),
+    [
+        (2, "", "bad TIR"),
+        (0, "", "expected 2 reports"),
+        (0, "null", "schema mismatch"),
+        (0, "{", "invalid report"),
+        (
+            0,
+            json.dumps({"schema": mod.BACKEND_SCHEMA, "verified": False}),
+            "unverified TIR",
+        ),
+    ],
+)
+def test_invalid_tail_rejects_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, last: str, error: str
 ) -> None:
-    captured: dict[str, Any] = {}
+    source = tmp_path / "sample.py"
+    source.write_text("pass", encoding="utf-8")
 
-    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        captured["args"] = args
-        captured["kwargs"] = kwargs
+    def execute(command: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        output = json.dumps(_backend_report()) + "\n" + last
         return subprocess.CompletedProcess(
-            args[0], 0, stdout=json.dumps(_backend_report()), stderr=""
+            command, status, stdout=output, stderr="bad TIR"
         )
 
-    monkeypatch.setattr(mod.harness_memory_guard, "guarded_completed_process", fake_run)
-
-    report = mod.run_backend_report({"functions": []})
-
-    command = captured["args"][0]
-    assert command[:4] == ["cargo", "run", "--quiet", "--profile"]
-    assert command[7:10] == ["--bin", "typed_repr_report", "--"]
-    assert captured["kwargs"]["cwd"] == mod.REPO_ROOT
-    assert json.loads(captured["kwargs"]["input"]) == {"functions": []}
-    assert report["schema"] == "molt.typed_repr_report.v2"
-
-
-def test_backend_failure_is_loud(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args[0], 2, stdout="", stderr="bad TIR")
-
-    monkeypatch.setattr(mod.harness_memory_guard, "guarded_completed_process", fake_run)
-
-    with pytest.raises(mod.BackendReportError, match="bad TIR"):
-        mod.run_backend_report({"functions": []})
+    monkeypatch.setattr(mod.harness_memory_guard, "guarded_completed_process", execute)
+    with pytest.raises(mod.BackendReportError, match=error):
+        mod.analyze_files([source, source], "check")
 
 
 def test_json_output_aggregates_backend_reports(
@@ -148,7 +147,7 @@ def test_json_output_aggregates_backend_reports(
         ),
     ]
 
-    monkeypatch.setattr(mod, "analyze_file", lambda path, type_hints: reports.pop(0))
+    monkeypatch.setattr(mod, "analyze_files", lambda paths, type_hints: reports)
 
     rc = mod.main([str(first), str(second), "--json"])
 
@@ -177,7 +176,7 @@ def test_text_output_reports_boxed_values(
             values_by_repr={"raw_i64_safe": 1, "maybe_bigint": 1, "dynbox": 1}
         ),
     )
-    monkeypatch.setattr(mod, "analyze_file", lambda path, type_hints: report)
+    monkeypatch.setattr(mod, "analyze_files", lambda paths, type_hints: [report])
 
     rc = mod.main([str(source)])
 
@@ -197,7 +196,7 @@ def test_markdown_output_documents_maybe_bigint_as_boxed_lane(
     report = mod.FileReport(
         source, _backend_report(values_by_repr={"raw_i64_safe": 1, "maybe_bigint": 1})
     )
-    monkeypatch.setattr(mod, "analyze_file", lambda path, type_hints: report)
+    monkeypatch.setattr(mod, "analyze_files", lambda paths, type_hints: [report])
 
     rc = mod.main([str(source), "--markdown-out", str(markdown)])
 
@@ -218,7 +217,7 @@ def test_update_doc_uses_default_generated_report_path(
         tmp_path / "sample.py",
         _backend_report(values_by_repr={"bool": 1, "maybe_bigint": 1}),
     )
-    monkeypatch.setattr(mod, "analyze_file", lambda path, type_hints: report)
+    monkeypatch.setattr(mod, "analyze_files", lambda paths, type_hints: [report])
 
     rc = mod.main(["--update-doc"])
 

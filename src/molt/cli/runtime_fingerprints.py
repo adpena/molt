@@ -32,7 +32,6 @@ _FIELDS = frozenset(
         "rustc",
         "inputs_digest",
         "meta_digest",
-        "source_state",
         "artifact_content_identity",
         "build_identity",
         "build_identity_scope",
@@ -40,7 +39,7 @@ _FIELDS = frozenset(
     }
 )
 # The identity an artifact is admitted under. Everything else in a sidecar is
-# refreshable metadata: source-tree timestamp digests and clean-head states are
+# refreshable metadata: source-tree metadata digests are
 # fast-path cache keys, and build identities are pinned to these keys by
 # payload validation (where ``inputs_digest`` is their compile digest).
 _ARTIFACT_SEMANTIC_IDENTITY_KEYS = (
@@ -51,7 +50,6 @@ _ARTIFACT_SEMANTIC_IDENTITY_KEYS = (
 )
 _ARTIFACT_REFRESHABLE_METADATA_KEYS = (
     "inputs_digest",
-    "source_state",
     "build_identity",
 )
 
@@ -73,10 +71,6 @@ def _runtime_fingerprint_payload_is_valid(payload: object) -> bool:
     if any(
         payload.get(key) is not None and not isinstance(payload.get(key), str)
         for key in ("rustc", "inputs_digest", "meta_digest")
-    ):
-        return False
-    if payload.get("source_state") is not None and not isinstance(
-        payload.get("source_state"), dict
     ):
         return False
     if "build_identity" in payload or "build_identity_scope" in payload:
@@ -221,30 +215,6 @@ def _stored_fingerprint_matches_source_metadata(
     if stored_fingerprint is None or not inputs_digest:
         return False
     if stored_fingerprint.get("inputs_digest") != inputs_digest:
-        return False
-    if meta_digest is not None:
-        stored_meta = stored_fingerprint.get("meta_digest")
-        if stored_meta is None or stored_meta != meta_digest:
-            return False
-    if rustc:
-        stored_rustc = stored_fingerprint.get("rustc")
-        if stored_rustc is None or stored_rustc != rustc:
-            return False
-    return isinstance(stored_fingerprint.get("hash"), str) and bool(
-        stored_fingerprint.get("hash")
-    )
-
-
-def _stored_fingerprint_matches_clean_source_state(
-    stored_fingerprint: dict[str, Any] | None,
-    *,
-    source_state: dict[str, str | int] | None,
-    rustc: str | None,
-    meta_digest: str | None,
-) -> bool:
-    if stored_fingerprint is None or source_state is None:
-        return False
-    if stored_fingerprint.get("source_state") != source_state:
         return False
     if meta_digest is not None:
         stored_meta = stored_fingerprint.get("meta_digest")
