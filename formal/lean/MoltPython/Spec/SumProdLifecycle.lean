@@ -2,7 +2,8 @@ import MoltPython.Spec.SumLifecycle
 
 /-! Pairwise pull order and generic Python numeric custody for math.sumprod.
     Exact integer rows model mathematical products and additions, not CPython's
-    optimization decisions. Float product precision is a separate obligation. -/
+    optimization decisions. The bounded integer admission witness uses a fixed
+    float tail; general float arithmetic remains a separate obligation. -/
 namespace MoltPython.Spec.SumProdLifecycle
 open Lean
 
@@ -107,11 +108,51 @@ private def observeSlot (row : Json) : Except String Json := do
   let (trace, result) := slotWitness hadPython admission right
   return Json.mkObj [("trace", toJson trace), ("outcome", toJson result)]
 
+/-- Check the signed C long corridor, not the object's internal digit count.
+    The selected reference ABI supplies the bounds. After departure the prefix
+    cannot start a fresh compensated float run. -/
+def admitIntegerPair (lo hi x y total : Int) : Option Int :=
+  let inRange := fun (n : Int) => lo ≤ n ∧ n ≤ hi
+  let term := x * y
+  if inRange x ∧ inRange y ∧ inRange term ∧ inRange (total + term)
+  then some (total + term)
+  else none
+
+def integerPrefix (lo hi : Int) (rows : List (Int × Int)) : Option Int :=
+  rows.foldl (fun acc (x, y) => acc.bind (admitIntegerPair lo hi x y)) (some 0)
+
+theorem admitted_integer_pair_preserves_exact_sum (lo hi x y total out : Int)
+    (h : admitIntegerPair lo hi x y total = some out) : out = total + x * y := by
+  simp only [admitIntegerPair] at h
+  split at h
+  · exact (Option.some.inj h).symm
+  · contradiction
+
+theorem outside_operand_rejects_even_zero (lo hi x total : Int)
+    (h : hi < x) : admitIntegerPair lo hi x 0 total = none := by
+  have h' : ¬ x ≤ hi := by omega
+  simp [admitIntegerPair, h']
+
+private def integerAdmissionWitness (row : Json) : Except String Json := do
+  let bits ← row.getObjValAs? Nat "long_bits"
+  if bits != 64 then throw "only the tested LP64 reference is admitted"
+  let terms ← row.getObjValAs? (List (Int × Int)) "pairs"
+  if terms.length > 12 then throw "too many integer prefix pairs"
+  if terms.foldl (fun a (x, y) => a + x * y) 0 != 0 then
+    throw "admission witness requires a zero-sum integer prefix"
+  let bound : Int := 2 ^ (bits - 1)
+  let admitted := (integerPrefix (-bound) (bound - 1) terms).isSome
+  -- For this exact suffix, compensated evaluation returns 1.0 and generic
+  -- left-fold evaluation returns 0.0. This is not a general float model.
+  let outcome := if admitted then "0x1.0000000000000p+0" else "0x0.0p+0"
+  return Json.mkObj [("outcome", toJson outcome)]
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   if minor < 12 || minor > 15 then throw "unsupported Python minor"
   match row.getObjVal? "scenario" with
   | .ok (.str "slot-snapshot") => return ← observeSlot row
+  | .ok (.str "integer-admission") => return ← integerAdmissionWitness row
   | .ok _ => throw "unknown sumprod scenario"
   | .error _ => pure ()
   let p ← row.getObjValAs? (List String) "p"

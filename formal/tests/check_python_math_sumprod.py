@@ -1,4 +1,5 @@
 """Pinned CPython oracle for pairwise accumulation and effect order."""
+from ctypes import c_long, sizeof
 from itertools import product
 import json
 import math
@@ -62,6 +63,9 @@ def observe_slot(row):
 def observe(row):
     if row.get("scenario") == "slot-snapshot":
         return observe_slot(row)
+    if row.get("scenario") == "integer-admission":
+        p, q = zip(*row["pairs"], (1e16, 1.), (1., 1.), (-1e16, 1.))
+        return {"outcome": math.sumprod(p, q).hex()}
     trace = []
     errors = {s: RuntimeError(s) for s in ("LeftIteratorError", "RightIteratorError",
          "LeftPullError", "RightPullError", "MultiplyError", "AdditionError")}
@@ -132,6 +136,18 @@ def main():
     slots = [dict(minor=sys.version_info.minor, scenario="slot-snapshot", mode=mode, map_side=side)
              for mode, side in product(("native", "python", "during-acquisition"), ("left", "right"))]
     rows.extend(slots)
+    abi_rows = []
+    if sizeof(c_long) == 8:
+        lo, hi = -(2**63), 2**63 - 1
+        digit = 2**sys.int_info.bits_per_digit
+        prefixes = [[], [(digit, 1), (-digit, 1)], [(hi, 1), (-hi, 1)],
+                    [(lo, 1), (hi, 1), (1, 1)], [(hi+1, 0)], [(lo-1, 0)],
+                    [(-lo//2, 2), (lo, 1)], [(lo, -1), (lo, 1)],
+                    [(hi, 1), (1, 1), (lo, 1)],
+                    [(lo, 1), (-1, 1), (hi, 1), (2, 1)]]
+        abi_rows = [dict(minor=sys.version_info.minor, scenario="integer-admission",
+                         long_bits=64, pairs=pairs) for pairs in prefixes]
+        rows.extend(abi_rows)
     expected = list(map(observe, rows))
     with tempfile.TemporaryDirectory(prefix="molt-sumprod-") as root:
         request = Path(root) / "request.json"
@@ -145,6 +161,10 @@ def main():
                     ("p", ["unrecognized"]), ("p", ["small"]*13))]
         invalid += [{**slots[0], key: value} for key, value in
                     (("minor", 16), ("scenario", True), ("mode", "invalid"), ("map_side", "top"))]
+        if abi_rows:
+            invalid += [{**abi_rows[0], key: value} for key, value in
+                        (("long_bits", 32), ("pairs", [[1, 1]]),
+                         ("pairs", [[0, 0]] * 13), ("pairs", [["0", 0]]))]
         for case in invalid:
             bad = replay([case])
             require_equal(checker, OP, case, 2, bad.returncode, kind="protocol_error")
@@ -153,7 +173,7 @@ def main():
     record_reference_pass(checker, OP, rows, expected, actual, [script,
         script.with_name("conformance_evidence.py"), spec / "Main.lean",
         spec / "SumProdLifecycle.lean", spec / "SumLifecycle.lean"])
-    print(f"{len(rows)} sumprod lifecycle cases matched CPython {sys.version.split()[0]}; nine controls rejected")
+    print(f"{len(rows)} sumprod lifecycle cases matched CPython {sys.version.split()[0]}; {len(invalid)} controls rejected")
 
 if __name__ == "__main__":
     main()

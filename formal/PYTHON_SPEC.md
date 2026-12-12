@@ -3272,6 +3272,15 @@ the numeric result. See CPython's
 This covers the listed subclass controls, not arbitrary descriptors,
 other consumers' snapshot rules, or compiled guest execution.
 
+The same operation checks integer-prefix admission against CPython on LP64.
+It compares a fixed cancellation suffix after prefixes that differ only in
+whether an operand, product, or running addition exceeds signed C long.
+An out-of-range operand can end the optimization even when multiplied by zero.
+Values outside one internal integer digit do not by themselves end it. The
+checker proves that any admitted pair preserves the exact integer sum and
+compares the observable witness with each pinned CPython version. It does not
+model general float arithmetic or assign LP64 behavior to other reference ABIs.
+
 ## Distance operand materialization
 
 `math.dist_custody` models materialization of each non-tuple operand before
