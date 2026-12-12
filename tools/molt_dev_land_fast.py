@@ -587,8 +587,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
+    from tools.landing_receipt import LandingBackendCargoProfile
     from tools.molt_dev_policy import (
-        LandingBackendCargoProfile,
         red_failure_gates,
         red_failures_left,
     )

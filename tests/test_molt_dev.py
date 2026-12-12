@@ -8706,7 +8706,7 @@ def test_replay_reruns_a_pytest_cohort_that_shares_a_file_with_the_move(
 
 def test_split_carried_carries_only_gates_the_prior_receipt_passed() -> None:
     from tools.molt_dev_land_fast import split_carried
-    from tools.molt_dev_policy import LandingBackendCargoProfile
+    from tools.landing_receipt import LandingBackendCargoProfile
 
     static = SelectedGate(command="python tools/check.py", toolchains=("python",))
     cargo = SelectedGate(
@@ -17678,8 +17678,8 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
 ) -> None:
     from dataclasses import replace
 
+    from tools.landing_receipt import LandingBackendCargoProfile
     from tools.molt_dev_policy import (
-        LandingBackendCargoProfile,
         LandingMode,
         with_backend_prebuild,
     )

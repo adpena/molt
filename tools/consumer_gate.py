@@ -57,11 +57,8 @@ from tools.proof_command_argv import proof_child_environment  # noqa: E402
 if TYPE_CHECKING:
     from molt.host_capacity import Demand
     from tools.test_dependency_graph import DependencyGraph
-    from tools.molt_dev_policy import (
-        GateConfig,
-        LandingBackendCargoProfile,
-        SelectedGate,
-    )
+    from tools.landing_receipt import LandingBackendCargoProfile
+    from tools.molt_dev_policy import GateConfig, SelectedGate
     from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
@@ -218,7 +215,7 @@ def proven_gates(
     )
     from tools.molt_dev_gates import display
 
-    from tools.molt_dev_policy import LandingBackendCargoProfile
+    from tools.landing_receipt import LandingBackendCargoProfile
 
     def proven(gate: SelectedGate) -> bool:
         if gate.backend_profile is LandingBackendCargoProfile.RELEASE:

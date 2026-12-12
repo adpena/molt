@@ -29,13 +29,10 @@ import tempfile
 import textwrap
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-
-if TYPE_CHECKING:
-    from tools.molt_dev_policy import LandingBackendCargoProfile
 
 SCHEMA = "molt.landing-receipt.v2"
 STORE = Path("molt") / "landing-receipts"
@@ -53,6 +50,11 @@ _PYTEST = re.compile(
     r"|deselected|rerun)(?:, )?)+) in \d"
 )
 _PYTEST_PART = re.compile(r"(\d+) (\w+)")
+
+
+class LandingBackendCargoProfile(StrEnum):
+    RELEASE_FAST = "release-fast"
+    RELEASE = "release"
 
 
 class ReceiptStatus(StrEnum):

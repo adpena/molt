@@ -3239,6 +3239,7 @@ def collect_farm_targets(
     environ: Mapping[str, str] | None = None,
     held_slot_fd: int | None = None,
     units_only: bool = False,
+    backing_deficit: bool = False,
 ) -> None:
     """Reclaim farm artifacts from their recorded last use on one host."""
     from molt import artifact_index
@@ -3430,7 +3431,9 @@ def collect_farm_targets(
                         _release_file_lock(handle)
         after = measure(custody)
         print(f"{host.name}: free bytes before={before} after={after}")
-        if host.lima_vm is not None and after > before:
+        # Guest free blocks satisfy guest admission immediately. Returning
+        # blocks to APFS is needed only for a measured backing deficit.
+        if backing_deficit and host.lima_vm is not None and after > before:
             discard_lima_free_blocks(custody)
     finally:
         _release_file_lock(collector)
@@ -4047,7 +4050,11 @@ def worker(record_path: Path) -> int:
                 else reclaim_target_bytes(env)
             )
             collect_farm_targets(
-                host, required_free_bytes=goal, environ=env, held_slot_fd=slot_fd
+                host,
+                required_free_bytes=goal,
+                environ=env,
+                held_slot_fd=slot_fd,
+                backing_deficit=deficit > 0,
             )
         else:
             require_worker_capacity(

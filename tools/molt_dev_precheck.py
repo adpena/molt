@@ -500,7 +500,9 @@ def precheck_landing(
     ]
     waived = tuple(gate for gate in gates if gate not in selected)
     if run_only is not None:
-        profile = molt_dev_policy.LandingBackendCargoProfile.RELEASE
+        from tools.landing_receipt import LandingBackendCargoProfile
+
+        profile = LandingBackendCargoProfile.RELEASE
         selected = molt_dev_policy.with_backend_prebuild(
             [gate.bind_backend_profile(profile) for gate in run_only],
             config=config,

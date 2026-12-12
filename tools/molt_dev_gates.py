@@ -19,10 +19,10 @@ tail.
 
 from __future__ import annotations
 
+from tools.landing_receipt import LandingBackendCargoProfile
 from tools.molt_dev_policy import (
     Deferred,
     GateEnvironment,
-    LandingBackendCargoProfile,
     LandingMode,
     Prerequisite,
     PrerequisiteKind,

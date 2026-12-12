@@ -622,6 +622,12 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         custody_root=str(tmp_path),
         remote_dir=str(tmp_path),
         max_workers=1,
+        lima_vm="farm",
+    )
+    monkeypatch.setattr(
+        trunk_loop,
+        "discard_lima_free_blocks",
+        lambda _: pytest.fail("guest pressure requested a backing discard"),
     )
     target = trunk_loop.slot_cargo_target(tmp_path, 0)
     profile = target / "dev-fast"
