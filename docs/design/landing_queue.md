@@ -470,8 +470,9 @@ The driver creates, provisions and retires each lane.
   global lease over arbitrary writers. Exact-tip/path retirement intent is
   durable in the existing coordination record before deletion; a failed terminal
   record write can resume only after all owned resources are confirmed absent.
-  Bulk idle retention, cache policy and WIP limits belong to the
-  [DX tooling design](foundation/56_dx_buildspeed_tooling.md); this boundary
+  Bulk idle retention and cache policy belong to the
+  [DX tooling design](foundation/56_dx_buildspeed_tooling.md); the
+  per-worker WIP cap belongs to §4a; this boundary
   closes the already-published managed lane and adds no TTL or retention registry.
 
   Publication and retirement are separate outcomes. A request reports `landed`
@@ -501,9 +502,10 @@ The driver creates, provisions and retires each lane.
   require ancestry because manual resolution changes have no equivalent parent
   patch; matching a merge trailer cannot authorize retirement.
 
-### 4a. Change custody: branches, workspaces and archives (draft, 2026-12-12)
+### 4a. Change custody: branches, workspaces and archives (HF-1129)
 
-Status: design draft for owner review. No code. Ledger row to allocate.
+Status: design; owner decisions recorded 2026-12-12 (below). No code yet.
+Ledger row: HF-1129 (family R, owner integrator).
 Research notes with sources:
 `logs/agents/flagship-20261206/handoff-20261208/git-custody-research-20261212.md`
 in the primary checkout.
@@ -594,13 +596,18 @@ Archive.
 - **Identity.** A Change is its coordination record. A commit is its
   `Change-Id`. The branch name is a handle and carries no facts.
 - **Name.** `<kind>/<slug>`. Kind is closed: `lane` (lands) or `probe`
-  (will not land; ends as a Record). The slug is short and stable.
+  (will not land; ends as a Record). DECIDED 2026-12-12 (owner): the
+  prefix stays `lane/`, plus `probe/`. A slug is 1 to 64 lower-case
+  letters, digits, `.`, `_` or `-`; it is short and stable. This section
+  owns branch naming; other documents link here.
 - **Not in a name:** dates, slots, agents, run numbers, ledger ids. The
   record holds the ledger rows, because rows split and merge and one
   Change can serve two rows.
 - **Archive name.** `refs/archive/<term-end YYYYMMDD>/<former name>`. The
   term end is the only date in any ref name. `cleanup` reads one
-  directory level to find expired archives.
+  directory level to find expired archives. DECIDED 2026-12-12 (owner):
+  the term is 30 days; at term end `cleanup` writes one bundle per term
+  directory, then deletes its refs.
 
 #### Hierarchy
 
@@ -661,10 +668,12 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   a nonzero old id. An all-zero old id means a new ref or a forced
   update (githooks(5)), so the hook reads that one ref to confirm it is
   absent before it checks the record.
-- **Cap.** The same hook refuses a new Change when its owner already has
-  the capped number of `open` or `enrolled` Changes. The current owner
-  rule is two chains per worker (2026-12-08). This section becomes the
-  one owner of that cap.
+- **Cap.** DECIDED 2026-12-12 (owner, confirming the 2026-12-08 rule):
+  a worker holds at most two `open` or `enrolled` Changes; the integrator
+  is exempt. This section is the one owner of the cap; other documents
+  link here. The same hook refuses a third. The live worktree limit
+  (`LIVE_WORKTREE_LIMIT`, 12, design 56 §2.9 item 5) is a separate,
+  host-wide bound on workspaces and stays there.
 - **No scan.** An open-record index holds one entry per open Change,
   keyed by owner. `lane start` adds the entry; every terminal transition
   removes it. The hook reads one owner directory: a few entries, not 808
@@ -681,19 +690,35 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 
 #### Migration in landable slices
 
-| Slice | Change | Deletes |
-|---|---|---|
-| 0 | This design and its ledger row | nothing |
-| 1 | Record schema: kind, state, evidence, parent, ledger rows, owner; `lane start` writes it; `lane list` shows it; adopt the 180 current branches from `branch-verdicts-20261212.tsv` (pass 2) | nothing |
-| 2 | Retire strict verdicts through `cleanup`; turn the 21 witness branches into Record rows that cite archived commits | branches with strict verdicts |
-| 3 | Open-record index, the reference-transaction gate with the cap, and the overlap notice | hand branch creation outside `lane start` |
-| 4 | Queue: a failed or stale request returns its Change to `open` (with harvest-queue-stop) | stale pending retests |
-| 5 | Archive: map the 14 hidden namespaces into `refs/archive/<term-end>/…`; `cleanup` bundles and deletes at term end | `refs/preserved`, `refs/molt/orphan`, `refs/w3-custody`, `refs/integrator-recovery`, `refs/harvest`, `refs/codex/*` and other ad-hoc namespaces, after owner approval of the term |
-| 6 | Fold the remaining `drift_harvest.py` verdicts and bundles into `cleanup`; check consumers of `claim_lane.py` and `docs/agent/CLAIMS.md` | `tools/drift_harvest.py`, then `tools/claim_lane.py` if it has no consumer |
-| 7 | Quint model `molt_change_custody.qnt` and the generated state table | the free-string lane status |
+Slice 1 is the smallest change that stops new sprawl. Its measure is
+branches and worktrees created per day, before and after. Baseline,
+read on 2026-12-12 at 08:30 CST: first reflog entries of surviving
+branches show 28 creations on 2026-12-11 and 31 by 08:30 on 2026-12-12;
+worktree admin directories show 22 and 18 births on the same days.
+Deleted branches lose their reflogs, so these counts are lower bounds.
+Slice 1 adds a creation log (one line per admitted or refused creation)
+so the after count is exact.
 
-Slices 1 to 4 need no owner decision beyond this design. Slice 5 deletes
-refs and needs owner approval of the term.
+Each slice names its line budget (non-test lines changed) and the one
+consumer that proves it.
+
+| Slice | Change | Budget | Proving consumer | Deletes |
+|---|---|---|---|---|
+| 0 | This design and HF-1129 | prose | the ledger row | nothing |
+| 1 | Creation gate: the `reference-transaction` hook (shell fast exit) refuses a new `refs/heads/*` without a coordination record naming it; `lane start` writes `kind`, `owner` and `state: open` and accepts `--kind probe`; the hook appends to the creation log | 150 | the next real `lane start` admits; a hand `git switch -c` in a slot is refused; creations per day fall | hand branch creation |
+| 2 | Cap and open-record index (one file per open Change, keyed by owner); `lane start` and the hook refuse a third open or enrolled Change for a worker | 120 | `lane start` by a worker holding two open Changes | none |
+| 3 | Queue: a failed or stale request returns its Change to `open` (with harvest-queue-stop) | 80 | the queue runner on a stale pending request | stale pending retests |
+| 4 | Adopt the current branches into records from `branch-verdicts-20261212.tsv` (pass 2); `cleanup` retires strict verdicts; the 21 witness branches become Record rows citing archived commits; rename `refs/archive/20261212/*` (named by move date, before this scheme) to its term end `refs/archive/20270111/*` | 150 | one `cleanup` run; local branch count | branches with strict verdicts |
+| 5 | Archive term: `cleanup` writes one bundle per expired `refs/archive/<term-end>/` directory, then deletes its refs | 120 | `cleanup` on 2027-01-11, the end of the `refs/archive/20270111` term | expired archive refs |
+| 5b | Map the 14 older hidden namespaces into `refs/archive/<term-end>/…` | 80 | `cleanup` dry run listing them | `refs/preserved`, `refs/molt/orphan`, `refs/w3-custody`, `refs/integrator-recovery`, `refs/harvest`, `refs/codex/*` and other ad-hoc namespaces; needs a separate owner approval |
+| 6 | Staleness question and overlap notice in `lane list` and `lane start` | 100 | `lane list` | none |
+| 7 | Fold the remaining `drift_harvest.py` verdicts and bundles into `cleanup`; move the live worktree limit check into `lane start`; check consumers of `claim_lane.py` and `docs/agent/CLAIMS.md` | negative | `lane start` refusing at the worktree limit | `tools/drift_harvest.py`, then `tools/claim_lane.py` if it has no consumer |
+| 8 | Quint model `molt_change_custody.qnt` and the generated state table | 150 | `tools/check_formal_methods.py` | the free-string lane status |
+
+Slice 1 does not see `git worktree add --detach`, which creates no
+branch; whether Git reports that worktree's new `HEAD` to the hook is
+unverified, and slice 1 checks it before it claims worktree creation.
+Slice 5b deletes refs and waits for its own owner approval.
 
 #### Measured costs
 
@@ -703,7 +728,7 @@ refs and needs owner approval of the term.
 - The hook starts on every ref transaction, several times per commit.
   One Python start costs tens of milliseconds, too much for every
   commit. The fast exit must be a shell check of the state argument and
-  the stdin lines; only a real branch creation reads the index. Slice 3
+  the stdin lines; only a real branch creation reads the index. Slice 1
   measures the per-commit cost and keeps it under 5 ms.
 - The pack holds 608 MB in 388,644 objects. Archive refs keep objects
   alive; bundles at term end let `git gc` drop them from the pack.
@@ -741,15 +766,17 @@ refs and needs owner approval of the term.
   866k refs: cold lookup 409,660 µs to 33.9 µs). This repository has
   about 3,000. Revisit past 100,000.
 
-#### Open decisions for the owner
+#### Owner decisions (2026-12-12)
 
-1. Kind names: keep `lane/` (current tooling) or rename to `change/`.
-   Recommendation: keep `lane/`; a rename costs a migration and adds no
-   fact.
-2. Archive term. Recommendation: 30 days, then a bundle under the
-   evidence root.
-3. Cap: two open or enrolled Changes per worker, integrator exempt.
-   Recommendation: keep the 2026-12-08 rule.
+The owner approved all three recommendations ("Your recommendations are
+approved."):
+
+1. Branch prefix stays `lane/`, plus `probe/` (Identity and names).
+2. Archive term: 30 days as refs under `refs/archive/<term-end>/`, then
+   one bundle (slice 5). Deleting the older hidden refs (slice 5b) needs
+   a separate approval.
+3. WIP cap: two `open` or `enrolled` Changes per worker, integrator
+   exempt (Limits and creation gate). This section owns it.
 
 ### 5. A queue with speculative batches and bisection
 
