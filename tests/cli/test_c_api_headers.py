@@ -27,12 +27,9 @@ from tests.llvm_sdk_test_support import verified_llvm_tools
     ]
     + [
         (entry, failure, False)
-        for entry in (
-            "(void)PyGILState_Ensure()",
-            "PyEval_AcquireLock()",
-            "PyEval_AcquireThread(NULL)",
-            "PyEval_RestoreThread(NULL)",
-        )
+        # Only these inline helpers delegate to molt_gil_acquire. The
+        # exported thread-state functions consume real attachment tokens.
+        for entry in ("PyEval_AcquireLock()", "PyEval_AcquireThread(NULL)")
         for failure in (None, "gil_acquire")
     ],
 )
@@ -157,6 +154,13 @@ def test_headers_compile_with_traditional_object_layout(
 _Static_assert(offsetof(PyObject, ob_refcnt) == 0, "traditional reference count");
 _Static_assert(offsetof(PyObject, ob_type) == sizeof(Py_ssize_t), "traditional type pointer");
 _Static_assert(sizeof(PyObject) == sizeof(Py_ssize_t) + sizeof(void *), "traditional object header");
+/* Same nested callback as the standalone ABI suspension test. */
+void callback(void) {
+    PyThreadState *saved = PyEval_SaveThread();
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyGILState_Release(state);
+    PyEval_RestoreThread(saved);
+}
 int probe(void) { return (int)sizeof(PyObject); }
 """,
         encoding="utf-8",

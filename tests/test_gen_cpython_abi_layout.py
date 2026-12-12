@@ -216,7 +216,7 @@ if __name__ == "__main__":  # pragma: no cover
 
 def test_generated_header_pins_physical_bound_method_vector_layout() -> None:
     gen = gen_cpython_abi_layout
-    text = gen.generated_outputs()[gen.GENERATED_H]
+    text = gen.generated_outputs()[gen.C_CALLABLE_LAYOUT_H]
     # CPython classobject.h: object head, function, self, weakref head, vector.
     # Weakref capability is not implied by reserving its required layout field.
     assert "sizeof(PyMethodObject) == 48u" in text
