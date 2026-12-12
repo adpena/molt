@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
-    CodegenRefusal, DemandTransfers, LoweringPlan, LoweringStage, MappingWrite, ModuleId,
-    ProgramCatalog, ProgramLeafKind, ProgramProviderReads, SettledProgram, SourceAdmission,
-    import_ancestors,
+    CatalogAction, CodegenRefusal, LoweringPlan, LoweringStage, MappingWrite, ModuleId,
+    ProgramCatalog, ProgramLeafKind, ProgramProviderReads, ProviderSequence, SettledProgram,
+    SourceAdmission, import_ancestors,
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
@@ -39,7 +39,7 @@ pub(super) struct DiscoveredSources {
     program: Arc<SettledProgram>,
     // Share immutable observations with the admitted source generations.
     // A declined or concurrent request cannot consume another edit's rows.
-    transfers: DemandTransfers,
+    sequence: ProviderSequence,
     redirects: ImportRedirects,
     mapping_writes: BTreeSet<MappingWrite>,
     lowering: Option<Arc<LoweringPlan>>,
@@ -2978,8 +2978,8 @@ pub(super) fn discover(
     let mut reached_writes = namespace::ReachedWrites::default();
     // Provider discovery starts narrow even on edits. Reuse local answers
     // across all its catalogs, without seeding any prior reachability.
-    let empty = DemandTransfers::default();
-    let prior_transfers = prior.map_or(&empty, |sources| &sources.transfers);
+    let mut sequence = ProviderSequence::start(&mut session.filesystem.scans);
+    let previous = prior.map(|sources| &sources.sequence);
     let mut native_premise = None;
     loop {
         stage.close_initializers(session, &search, target, platform, &mut source_policy)?;
@@ -2994,26 +2994,45 @@ pub(super) fn discover(
         {
             settling_passes += 1;
         }
-        let answer = stage.with_catalog(target, platform, |catalog| {
-            session
-                .filesystem
-                .scans
-                .settle_resident(
+        let action = stage.with_catalog(target, platform, |catalog| {
+            sequence
+                .advance(
+                    &mut session.filesystem.scans,
                     catalog,
                     &root_slots,
                     &mut session.evaluation,
-                    Some(prior_transfers),
+                    previous,
                 )
                 .map_err(|error| format!("filesystem source demand: {error:?}"))
         })?;
-        let mut pending = answer.pending_providers().peekable();
-        let providers_pending = pending.peek().is_some();
-        let spawn_root = support.spawn.filter(|_| {
-            !providers_pending
-                && !support_roots.contains_key(&SupportRole::Spawn)
-                && needs_spawn(&answer)
-        });
-        let settled = !providers_pending && spawn_root.is_none();
+        let answer = match action {
+            CatalogAction::Resolve(queries) => {
+                for query in queries.pending() {
+                    let answer = stage.resolve(
+                        session,
+                        &search,
+                        target,
+                        &mut source_policy,
+                        query.name,
+                        ImportSite {
+                            importer: query.importer,
+                            reached: query.reached_by_import,
+                        },
+                    )?;
+                    if query.reached_by_import
+                        && let SourceAdmission::Admitted(id) = answer
+                    {
+                        stage.schedule_initializer(query.name, id);
+                    }
+                }
+                continue;
+            }
+            CatalogAction::Settled(answer) => answer,
+        };
+        let spawn_root = support
+            .spawn
+            .filter(|_| !support_roots.contains_key(&SupportRole::Spawn) && needs_spawn(&answer));
+        let settled = spawn_root.is_none();
         let native_imports = if settled {
             stage.pending_native_imports(&answer)
         } else {
@@ -3051,32 +3070,112 @@ pub(super) fn discover(
                 .insert(id);
             continue;
         }
-        if pending.peek().is_none() {
-            drop(pending);
-            let mut native_roots = BTreeSet::new();
-            if !native_imports.is_empty() {
-                stage.close_native_imports(
+
+        let mut native_roots = BTreeSet::new();
+        if !native_imports.is_empty() {
+            stage.close_native_imports(
+                session,
+                &search,
+                target,
+                &mut source_policy,
+                native_imports,
+                &mut native_roots,
+            )?;
+            for &root in &native_roots {
+                if !root_slots.contains(&root) {
+                    root_slots.push(root);
+                }
+            }
+            support_roots
+                .entry(SupportRole::NativeRuntime)
+                .or_default()
+                .extend(native_roots);
+            continue;
+        }
+        if !entry_reads.is_empty() {
+            for (importer, name) in entry_reads {
+                if let SourceAdmission::Admitted(id) = stage.resolve(
                     session,
                     &search,
                     target,
                     &mut source_policy,
-                    native_imports,
-                    &mut native_roots,
-                )?;
-                for &root in &native_roots {
-                    if !root_slots.contains(&root) {
-                        root_slots.push(root);
-                    }
+                    name,
+                    ImportSite {
+                        importer,
+                        reached: true,
+                    },
+                )? {
+                    stage.schedule_initializer(name, id);
                 }
-                support_roots
-                    .entry(SupportRole::NativeRuntime)
-                    .or_default()
-                    .extend(native_roots);
-                continue;
             }
-            if !entry_reads.is_empty() {
-                for (importer, name) in entry_reads {
-                    if let SourceAdmission::Admitted(id) = stage.resolve(
+            continue;
+        }
+        // Closure can expose new writers. Widen the held inputs and
+        // let the resident solver re-evaluate just the affected reads.
+        let Some(redirects) = namespace::close(&mut stage, &mut reached_writes, Some(&answer))?
+        else {
+            continue;
+        };
+        if !support.machinery.is_empty()
+            && !support_roots.contains_key(&SupportRole::ImportMachinery)
+            && reached_writes.needs_machinery(
+                &answer,
+                &stage.sources,
+                support.machinery_implementation,
+            )
+        {
+            for root in support.machinery {
+                let id = stage.add_support_root(
+                    session,
+                    &search,
+                    target,
+                    &mut source_policy,
+                    &mut root_slots,
+                    root,
+                )?;
+                support_roots
+                    .entry(SupportRole::ImportMachinery)
+                    .or_default()
+                    .insert(id);
+            }
+            continue;
+        }
+        let lowering = if plan_lowering {
+            #[cfg(test)]
+            {
+                lowering_plans += 1;
+            }
+            let selected = answer
+                .demand()
+                .modules
+                .iter()
+                .map(|(&id, module)| (id, module.providers()))
+                .collect();
+            Some(stage.with_catalog(target, platform, |catalog| {
+                session
+                    .filesystem
+                    .scans
+                    .plan_lowering(catalog, &selected)
+                    .map_err(|error| format!("filesystem lowering schedule: {error:?}"))
+            })?)
+        } else {
+            None
+        };
+        if let Some(plan) = &lowering
+            && !plan.provider_queries.is_empty()
+        {
+            // Lowering also reads providers from dormant definitions.
+            // Admit their facts without scheduling an initializer.
+            for (&importer, names) in &plan.provider_queries {
+                for name in names {
+                    // Names are sorted, so this batch can establish the
+                    // parent's refusal before requesting any of its children.
+                    if import_ancestors(name)
+                        .any(|parent| names.contains(parent) && stage.refused.contains_key(parent))
+                    {
+                        continue;
+                    }
+                    stage.resolve(
                         session,
                         &search,
                         target,
@@ -3084,143 +3183,43 @@ pub(super) fn discover(
                         name,
                         ImportSite {
                             importer,
-                            reached: true,
+                            reached: false,
                         },
-                    )? {
-                        stage.schedule_initializer(name, id);
-                    }
-                }
-                continue;
-            }
-            // Closure can expose new writers. Widen the held inputs and
-            // let the resident solver re-evaluate just the affected reads.
-            let Some(redirects) = namespace::close(&mut stage, &mut reached_writes, Some(&answer))?
-            else {
-                continue;
-            };
-            if !support.machinery.is_empty()
-                && !support_roots.contains_key(&SupportRole::ImportMachinery)
-                && reached_writes.needs_machinery(
-                    &answer,
-                    &stage.sources,
-                    support.machinery_implementation,
-                )
-            {
-                for root in support.machinery {
-                    let id = stage.add_support_root(
-                        session,
-                        &search,
-                        target,
-                        &mut source_policy,
-                        &mut root_slots,
-                        root,
                     )?;
-                    support_roots
-                        .entry(SupportRole::ImportMachinery)
-                        .or_default()
-                        .insert(id);
                 }
-                continue;
             }
-            let lowering = if plan_lowering {
-                #[cfg(test)]
-                {
-                    lowering_plans += 1;
-                }
-                let selected = answer
-                    .demand()
-                    .modules
-                    .iter()
-                    .map(|(&id, module)| (id, module.providers()))
-                    .collect();
-                Some(stage.with_catalog(target, platform, |catalog| {
-                    session
-                        .filesystem
-                        .scans
-                        .plan_lowering(catalog, &selected)
-                        .map_err(|error| format!("filesystem lowering schedule: {error:?}"))
-                })?)
-            } else {
-                None
-            };
-            if let Some(plan) = &lowering
-                && !plan.provider_queries.is_empty()
-            {
-                // Lowering also reads providers from dormant definitions.
-                // Admit their facts without scheduling an initializer.
-                for (&importer, names) in &plan.provider_queries {
-                    for name in names {
-                        // Names are sorted, so this batch can establish the
-                        // parent's refusal before requesting any of its children.
-                        if import_ancestors(name).any(|parent| {
-                            names.contains(parent) && stage.refused.contains_key(parent)
-                        }) {
-                            continue;
-                        }
-                        stage.resolve(
-                            session,
-                            &search,
-                            target,
-                            &mut source_policy,
-                            name,
-                            ImportSite {
-                                importer,
-                                reached: false,
-                            },
-                        )?;
-                    }
-                }
-                continue;
-            }
-            stage.validate_import_admission(&answer)?;
-            return Ok(DiscoveredSources {
-                request: None,
-                program: answer,
-                transfers: session.filesystem.scans.take_demand_transfers(),
-                mapping_writes: reached_writes.mappings,
-                redirects,
-                lowering,
-                sources: stage.sources,
-                refused: stage.refused,
-                namespaces: stage.namespaces,
-                native_artifacts: stage.native_artifacts,
-                support_roots,
-                resolved: stage.resolved,
-                sdk_root: stage.sdk_sources.root().map(Path::to_path_buf),
-                stdlib_source_root: stage.sdk_sources.source_root().map(Path::to_path_buf),
-                cwd,
-                target,
-                diagnostic_authority,
-                search: plan.clone(),
-                entry_names,
-                entry_modules,
-                entry_files,
-                context: stage.context,
-                next_slot: stage.next_slot,
-                #[cfg(test)]
-                settling_passes,
-                #[cfg(test)]
-                lowering_plans,
-            });
+            continue;
         }
-        for query in pending {
-            let answer = stage.resolve(
-                session,
-                &search,
-                target,
-                &mut source_policy,
-                query.name,
-                ImportSite {
-                    importer: query.importer,
-                    reached: query.reached_by_import,
-                },
-            )?;
-            if query.reached_by_import
-                && let SourceAdmission::Admitted(id) = answer
-            {
-                stage.schedule_initializer(query.name, id);
-            }
-        }
+        stage.validate_import_admission(&answer)?;
+        return Ok(DiscoveredSources {
+            request: None,
+            program: answer,
+            sequence: sequence.finish(&mut session.filesystem.scans),
+            mapping_writes: reached_writes.mappings,
+            redirects,
+            lowering,
+            sources: stage.sources,
+            refused: stage.refused,
+            namespaces: stage.namespaces,
+            native_artifacts: stage.native_artifacts,
+            support_roots,
+            resolved: stage.resolved,
+            sdk_root: stage.sdk_sources.root().map(Path::to_path_buf),
+            stdlib_source_root: stage.sdk_sources.source_root().map(Path::to_path_buf),
+            cwd,
+            target,
+            diagnostic_authority,
+            search: plan.clone(),
+            entry_names,
+            entry_modules,
+            entry_files,
+            context: stage.context,
+            next_slot: stage.next_slot,
+            #[cfg(test)]
+            settling_passes,
+            #[cfg(test)]
+            lowering_plans,
+        });
     }
 }
 

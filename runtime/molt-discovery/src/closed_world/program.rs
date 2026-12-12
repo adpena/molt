@@ -27,12 +27,15 @@ mod demand;
 mod demand_flow;
 mod schedule;
 mod settled;
+use demand::DemandTransfers;
 pub use demand::{
-    DemandDiscovery, DemandError, DemandOwner, DemandTransfers, MappingOwner, MappingWrite,
-    OpenDemand, ReceiverFacts,
+    DemandDiscovery, DemandError, DemandOwner, MappingOwner, MappingWrite, OpenDemand,
+    ReceiverFacts,
 };
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
-pub use settled::{PendingProvider, SettledProgram, SettledSource};
+pub use settled::{
+    CatalogAction, PendingProvider, ProviderSequence, SettledProgram, SettledSource,
+};
 
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
@@ -2277,11 +2280,15 @@ mod tests {
         let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]));
         let bounded = premise_policy(&unrelated);
         let wide = premise_policy(&CallbackWritable::ALL);
-        let mut prior = DemandTransfers::default();
+        let mut prior = ProviderSequence::default();
         for (text, reuse, reached) in [
-            ("from provider import load\nload('first')\n", false, true),
             (
-                "from provider import load\nload('first')\nprint(2)\n",
+                "from provider import load\nload('first')\nprint(1)\n",
+                false,
+                true,
+            ),
+            (
+                "from provider import load\nload('first')\nprint(1)\nprint(2)\n",
                 true,
                 true,
             ),
@@ -2290,6 +2297,7 @@ mod tests {
             let entry = parse(text);
             let mut cache = ProgramScanCache::default();
             let mut evaluation = OwnerEvaluationCache::default();
+            let mut sequence = ProviderSequence::start(&mut cache);
             for (count, policy, effect_reached) in [
                 (1, &narrow, None),
                 (3, &narrow, Some(reached)),
@@ -2313,13 +2321,36 @@ mod tests {
                 });
                 let before = cache.demands.evaluations;
                 let catalog = ProgramCatalog::new(&modules[..count]).unwrap();
-                let answer = cache
-                    .settle_resident(&catalog, &[ENTRY], &mut evaluation, Some(&prior))
+                let action = sequence
+                    .advance(
+                        &mut cache,
+                        &catalog,
+                        &[ENTRY],
+                        &mut evaluation,
+                        Some(&prior),
+                    )
                     .unwrap();
                 let fresh = ProgramScanCache::default()
-                    .discover_catalog_demands(&catalog, &[ENTRY])
+                    .settle(&catalog, &[ENTRY])
                     .unwrap();
-                assert_eq!(answer.demand(), &fresh);
+                match action {
+                    CatalogAction::Settled(answer) => {
+                        assert!(fresh.pending_providers().next().is_none());
+                        assert_eq!(answer.demand(), fresh.demand());
+                    }
+                    CatalogAction::Resolve(queries) => {
+                        let row = |q: PendingProvider<'_>| {
+                            (q.importer, q.name.to_owned(), q.reached_by_import)
+                        };
+                        assert!(
+                            queries
+                                .pending()
+                                .map(row)
+                                .eq(fresh.pending_providers().map(row))
+                        );
+                    }
+                }
+                let fresh = fresh.demand();
                 if std::ptr::eq(policy, &bounded) {
                     assert_eq!(cache.demands.evaluations, before);
                 }
@@ -2328,7 +2359,8 @@ mod tests {
                 }
             }
             assert_eq!(cache.demands.evaluations == 0, reuse);
-            prior = cache.take_demand_transfers();
+            assert_eq!(cache.settled.solves == 0, reuse);
+            prior = sequence.finish(&mut cache);
         }
     }
 

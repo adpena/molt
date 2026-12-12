@@ -473,8 +473,8 @@ pub struct UnitScan {
     /// Exact local callees of reachable initializer sites, in evaluation order.
     pub local_calls: Vec<LocalFunctionCall>,
     pub(super) initializer_flow: Option<InitializerFlow>,
-    /// Reached call expressions in immediate regions, in source-key order.
-    /// The transfer can also record deferred or dead call expressions.
+    /// Reached sites of the source and member calls above. Other call
+    /// expressions cannot add an edge to the cross-module flow.
     pub(super) reached_call_sites: Vec<SourceKey>,
     /// Each `await` or `yield from` of a source value in the unit's region,
     /// with that value's origins, in key order (`source_values.completions`).
@@ -881,6 +881,15 @@ pub fn scan_unit(
     out.elements = evaluation.source_elements(region, &scopes);
     out.calls = evaluation.source_calls(region, &scopes);
     out.member_calls = evaluation.source_member_calls(region, &scopes);
+    out.reached_call_sites.retain(|site| {
+        out.calls
+            .binary_search_by_key(site, |call| call.owner)
+            .is_ok()
+            || out
+                .member_calls
+                .binary_search_by_key(site, |row| row.call.owner)
+                .is_ok()
+    });
     out.completions = evaluation.source_completions(region, &scopes);
     // Execution admits providers only for reached syntax. The lowering
     // inventory below uses the same rules over all emitted regions.

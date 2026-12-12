@@ -422,8 +422,12 @@ struct SourceDemands {
     /// initializer enters this solve. Demand grows only by adding modules.
     published: HashMap<ModuleId, HashMap<Name, usize>>,
     sites: Vec<Site>,
-    /// (site, callee, what binds its first parameter).
-    targets: BTreeSet<(usize, Callable, Binding)>,
+    /// A newly reached import sink wakes only sites that call it.
+    callers: HashMap<Callable, BTreeSet<(usize, Binding)>>,
+    refinements: Vec<(Callable, usize, Binding)>,
+    /// A contextual argument outside the finite literal domain can become
+    /// admissible when an ordinary call supplies another literal.
+    awaiting_literal: BTreeSet<(Callable, usize, Binding)>,
     observed: HashSet<(ModuleId, *const UnitScan)>,
     read: BTreeSet<(ModuleId, SourceKey)>,
     open: BTreeSet<OpenDemand>,
@@ -782,7 +786,17 @@ impl SourceDemands {
         let Some(declaration) = declarations.get(&function) else {
             return;
         };
-        self.targets.insert((site, function, binding));
+        if !self
+            .callers
+            .entry(function)
+            .or_default()
+            .insert((site, binding))
+        {
+            return;
+        }
+        if self.sinks.contains(&function) {
+            self.refinements.push((function, site, binding));
+        }
         let caller = self.sites[site].module;
         let scan = Arc::clone(&self.sites[site].scan);
         let row = Site {
@@ -855,9 +869,48 @@ impl SourceDemands {
                     .register(Value::Source(caller, *source), Use::Forward(formal));
             }
         }
-        if !self.sinks.contains(&(module, declaration.owner)) {
+    }
+
+    fn wake_callers(&mut self, target: Callable) {
+        if let Some(callers) = self.callers.get(&target) {
+            self.refinements.extend(
+                callers
+                    .iter()
+                    .map(|&(site, binding)| (target, site, binding)),
+            );
+        }
+    }
+
+    fn mark_sink(&mut self, target: Callable) {
+        if self.sinks.insert(target) {
+            self.wake_callers(target);
+        }
+    }
+
+    /// The operand edges are already bound. Propagate only the import
+    /// requirement and finite arguments along this incoming edge.
+    fn refine(
+        &mut self,
+        target: Callable,
+        index: usize,
+        binding: Binding,
+        declaration: &Declaration,
+    ) {
+        if declaration.kind != FunctionKind::Sync {
             return;
         }
+        let row = &self.sites[index];
+        let caller = row.module;
+        let row = Site {
+            module: caller,
+            scan: Arc::clone(&row.scan),
+            row: row.row,
+        };
+        let site = row.call();
+        let Some(operands) = direct_operands(site, declaration, binding) else {
+            return;
+        };
+        let module = target.0;
         if let Some(frame) = site.frame
             && operands.iter().any(|(_, index)| {
                 site.argument_strings
@@ -865,7 +918,7 @@ impl SourceDemands {
                     .is_none_or(Option::is_none)
             })
         {
-            self.sinks.insert((caller, frame));
+            self.mark_sink((caller, frame));
         }
         let classes = self.partitions.get(&(module, declaration.owner));
         let arguments: Vec<_> = operands
@@ -897,6 +950,7 @@ impl SourceDemands {
                     },
                 ));
             } else {
+                self.awaiting_literal.insert((target, index, binding));
                 // A contextual string constructed by arbitrary recursion can
                 // grow without bound. Keep the precise open call for the
                 // general solver instead of scheduling an unbounded sequence.
@@ -918,6 +972,7 @@ impl SourceDemands {
         inputs: &CatalogModules<'_, '_, '_>,
         publications: &HashMap<ModuleId, Arc<InitializerPublication>>,
     ) {
+        let literals = self.literal_inputs.len();
         for (&id, module) in graph {
             let ordinary = std::iter::once(&module.initializer)
                 .chain(module.owners.values())
@@ -929,10 +984,19 @@ impl SourceDemands {
                         .map(|(_, unit)| unit),
                 );
             for unit in ordinary {
+                if self.observed.contains(&(id, Arc::as_ptr(&unit.scan))) {
+                    continue;
+                }
                 for (owner, classes) in &unit.scan.partitions {
-                    self.partitions
-                        .entry((id, *owner))
-                        .or_insert_with(|| classes.clone());
+                    let target = (id, *owner);
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        self.partitions.entry(target)
+                    {
+                        entry.insert(classes.clone());
+                        if self.sinks.contains(&target) {
+                            self.wake_callers(target);
+                        }
+                    }
                 }
                 self.literal_inputs.extend(
                     unit.scan
@@ -948,9 +1012,13 @@ impl SourceDemands {
                         .iter()
                         .any(|site| site.request.is_none() && site.source.kind == SourceKind::Call)
                 {
-                    self.sinks.insert((id, function.owner));
+                    self.mark_sink((id, function.owner));
                 }
             }
+        }
+        if self.literal_inputs.len() != literals {
+            self.refinements
+                .extend(std::mem::take(&mut self.awaiting_literal));
         }
         let declarations: HashMap<_, _> = graph
             .iter()
@@ -1073,22 +1141,8 @@ impl SourceDemands {
                 }
             }
         }
-        // Newly admitted import sinks can refine an already reached site.
-        let sites: Vec<_> = self
-            .targets
-            .iter()
-            .copied()
-            .filter(|(_, target, _)| self.sinks.contains(target))
-            .collect();
-        for (site, target, binding) in sites {
-            let row = &self.sites[site];
-            let (caller, scan, row) = (row.module, Arc::clone(&row.scan), row.row);
-            let row = Site {
-                module: caller,
-                scan,
-                row,
-            };
-            self.call(caller, target.0, declarations[&target], row.call(), binding);
+        while let Some((target, site, binding)) = self.refinements.pop() {
+            self.refine(target, site, binding, declarations[&target]);
         }
     }
 
@@ -1252,11 +1306,11 @@ impl SourceDemands {
     fn entered_unbound(&self, function: Callable, class: Callable) -> Option<UnboundEntry> {
         if self.escaped.contains(&function) {
             Some(UnboundEntry::Escaped)
-        } else if self
-            .targets
-            .iter()
-            .any(|&(_, target, binding)| target == function && binding != Binding::Instance)
-        {
+        } else if self.callers.get(&function).is_some_and(|sites| {
+            sites
+                .iter()
+                .any(|&(_, binding)| binding != Binding::Instance)
+        }) {
             Some(UnboundEntry::DirectCall)
         } else if self.read.contains(&function) {
             Some(UnboundEntry::ClassSelection)
@@ -1856,13 +1910,29 @@ impl CachedDemandRows {
 /// Transfers reached during one discovery, including narrower premises
 /// before all writers were resolved. No provider, edge or root is retained.
 #[derive(Default)]
-pub struct DemandTransfers {
-    sources: HashMap<ModuleId, Vec<CachedDemandRows>>,
+pub(super) struct DemandTransfers {
+    sources: HashMap<ModuleId, Arc<Vec<CachedDemandRows>>>,
     #[cfg(test)]
     pub(super) evaluations: usize,
 }
 
 impl DemandTransfers {
+    /// Keep prior groups for modules validated without scanning. A solve
+    /// that actually read a module supersedes that group at publication.
+    pub(super) fn inherit(&mut self, id: ModuleId, prior: &Self, source: &Arc<ProgramSource>) {
+        if let Some(rows) = prior.sources.get(&id)
+            && rows
+                .first()
+                .is_some_and(|view| std::ptr::eq(view.source.as_ptr(), Arc::as_ptr(source)))
+        {
+            self.sources.entry(id).or_insert_with(|| Arc::clone(rows));
+        }
+    }
+
+    pub(super) fn publish(&mut self, reached: Self) {
+        self.sources.extend(reached.sources);
+    }
+
     pub(super) fn scan(
         &mut self,
         id: ModuleId,
@@ -1872,7 +1942,8 @@ impl DemandTransfers {
         prior: Option<&DemandTransfers>,
     ) -> Result<Arc<UnitScan>, OwnerQueryError> {
         let inputs = UnitPolicyInputs::from(module.policy);
-        let views = self.sources.entry(id).or_default();
+        let views = Arc::get_mut(self.sources.entry(id).or_default())
+            .expect("only published transfers are shared");
         let lookup = |view: &CachedDemandRows| view.lookup(module, &inputs, owner);
         if let Some(row) = views.iter().rev().find_map(lookup) {
             return Ok(row.scan);
@@ -1926,12 +1997,6 @@ impl DemandTransfers {
 }
 
 impl ProgramScanCache {
-    /// Publish only the transfers reached by this discovery with its source
-    /// generations. An edit can consult them during each new settlement.
-    pub fn take_demand_transfers(&mut self) -> DemandTransfers {
-        std::mem::take(&mut self.demands)
-    }
-
     /// Solve reached source calls without serializing local transfers. The
     /// caller owns actual source resolution and open runtime obligations.
     pub fn discover_demands(
@@ -1972,13 +2037,7 @@ impl ProgramScanCache {
         let mut scanned = BTreeSet::new();
         loop {
             program.initialize(modules, &mut |module| self.evaluate(module));
-            loop {
-                let previous_sinks = demands.sinks.len();
-                demands.collect(&program.discovered, modules, &program.publications);
-                if demands.sinks.len() == previous_sinks {
-                    break;
-                }
-            }
+            demands.collect(&program.discovered, modules, &program.publications);
             let next: Vec<_> = demands.scheduled.difference(&scanned).cloned().collect();
             if next.is_empty() {
                 break;
@@ -2003,6 +2062,7 @@ impl ProgramScanCache {
             let Some(module) = modules.get(id) else {
                 return false;
             };
+            let views = Arc::get_mut(views).expect("only published transfers are shared");
             views.retain(|view| std::ptr::eq(view.source.as_ptr(), Arc::as_ptr(module.source)));
             !views.is_empty()
         });
