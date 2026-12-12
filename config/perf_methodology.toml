@@ -126,8 +126,8 @@ schema = "molt-perf-methodology-v1"
 # v221 counts the catalog's declared applications in the nightly tier.
 # v222 leaves an axis whose CPython reference failed unmeasured, never RED, and
 # compares each axis from the commit that last measured it.
-version = 225
-content_sha256 = "7c580b4611109159ba8ce17f50668ba8355aa5dd9a2ddf94e11aaa943e91b271"
+version = 226
+content_sha256 = "35769aae6d5db561d5e7aaeb7db6e119c846202d0d9b7bfef74e87a4b1069b58"
 
 [[methodology]]
 path = "tools/safe_run.py"
