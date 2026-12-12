@@ -150,6 +150,7 @@ def _probe_ops(source: str, target: tuple[int, int]) -> list[SimpleIROp]:
         target_python=target,
         namespace_premise=PythonNamespacePremise((), 0, 0, ()),
     )
+    gen.namespace_own_writes = rust_own_namespace_writes(source, target_python=target)
     gen.visit(gen.prepare_source(source))
     return next(
         row["ops"]

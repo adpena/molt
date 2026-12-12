@@ -16,6 +16,7 @@ import pytest
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import SimpleTIRGenerator
 from molt.frontend._types import SimpleIROp
+from tests.namespace_summary_test_support import rust_own_namespace_writes
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -152,6 +153,10 @@ def _lower(source: str, open_graph: bool, version: tuple[int, int]) -> list[Simp
         target_python=version,
         namespace_premise=None if open_graph else PythonNamespacePremise((), 0, 0, ()),
     )
+    if not open_graph:
+        generator.namespace_own_writes = rust_own_namespace_writes(
+            source, target_python=version
+        )
     generator.visit(generator.prepare_source(source))
     return next(
         function["ops"]
