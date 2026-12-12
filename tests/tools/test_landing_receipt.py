@@ -6,6 +6,7 @@ repository and push to a real bare remote, so the refusal is Git's own.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -114,7 +115,16 @@ def test_main_push_without_a_receipt_is_refused(pushed) -> None:
 def test_a_matching_receipt_admits_the_exact_commit(pushed) -> None:
     repo, remote, base = pushed
     head = _out(repo, "rev-parse", "HEAD")
-    _receipt(repo, base=base, commit=head)
+    path = _receipt(repo, base=base, commit=head)
+    # The pinned trunk writer selects commands without backend profiles.
+    # Its exact push is authorized, but those gates cannot be replayed.
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["schema"] == "molt.landing-receipt.v1"
+    record["gates"] = [{"command": "build"}]
+    selection = b'{"gates": ["build"], "postsubmit_only": [], "waived": []}'
+    record["selection_sha256"] = hashlib.sha256(selection).hexdigest()
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert lr.read_receipt(repo / ".git", tree=record["tree"], base=base) is None
     _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     assert _remote_main(remote) == head
 
