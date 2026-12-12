@@ -1810,9 +1810,9 @@ impl SourceDemands {
     }
 }
 
-/// One source's latest observation. An entry may share this local answer with
-/// a sibling output even when their root-reachable graphs differ. Source,
-/// target, import context and the complete write premise qualify every reuse.
+/// Local queries reached under one source and binding premise. The
+/// projection's opaque set is a dependency only for guarded operands.
+/// Code rebinding separately binds its full set in UnitPolicyInputs.
 struct CachedDemandRows {
     source: Weak<ProgramSource>,
     context: Option<Box<str>>,
@@ -1823,68 +1823,106 @@ struct CachedDemandRows {
     rows: BTreeMap<DemandOwner, Arc<UnitScan>>,
 }
 
+impl CachedDemandRows {
+    fn matches(&self, module: &ProgramModule<'_, '_>, inputs: &UnitPolicyInputs) -> bool {
+        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(module.source))
+            && &self.inputs == inputs
+            && &self.callback == module.policy.callback
+            && self.context.as_deref() == module.context.module_name
+            && self.is_package == module.context.is_package
+    }
+
+    fn lookup(
+        &self,
+        module: &ProgramModule<'_, '_>,
+        inputs: &UnitPolicyInputs,
+        owner: &DemandOwner,
+    ) -> Option<Arc<UnitScan>> {
+        let row = self.rows.get(owner)?;
+        (self.matches(module, inputs)
+            && (!row.read_opaque || self.opaque.as_deref() == module.opaque_activation_sources))
+            .then(|| Arc::clone(row))
+    }
+}
+
+/// Transfers reached during one discovery, including narrower premises
+/// before all writers were resolved. No provider, edge or root is retained.
 #[derive(Default)]
-pub(super) struct DemandScanCache {
-    sources: HashMap<Box<str>, CachedDemandRows>,
+pub struct DemandTransfers {
+    sources: HashMap<ModuleId, Vec<CachedDemandRows>>,
     #[cfg(test)]
     pub(super) evaluations: usize,
 }
 
-impl DemandScanCache {
+impl DemandTransfers {
     pub(super) fn scan(
         &mut self,
+        id: ModuleId,
         module: &ProgramModule<'_, '_>,
         owner: &DemandOwner,
         evaluation: &mut OwnerEvaluationCache,
+        prior: Option<&DemandTransfers>,
     ) -> Result<Arc<UnitScan>, OwnerQueryError> {
         let inputs = UnitPolicyInputs::from(module.policy);
-        let valid = self.sources.get(module.name).is_some_and(|entry| {
-            std::ptr::eq(entry.source.as_ptr(), Arc::as_ptr(module.source))
-                && entry.inputs == inputs
-                && &entry.callback == module.policy.callback
-                && entry.context.as_deref() == module.context.module_name
-                && entry.is_package == module.context.is_package
-                && entry.opaque.as_deref() == module.opaque_activation_sources
-        });
-        if !valid {
-            self.sources.insert(
-                module.name.into(),
-                CachedDemandRows {
-                    source: Arc::downgrade(module.source),
-                    context: module.context.module_name.map(Into::into),
-                    is_package: module.context.is_package,
-                    inputs,
-                    callback: module.policy.callback.clone(),
-                    opaque: module.opaque_activation_sources.map(<[SourceKey]>::to_vec),
-                    rows: BTreeMap::new(),
-                },
-            );
+        let views = self.sources.entry(id).or_default();
+        let lookup = |view: &CachedDemandRows| view.lookup(module, &inputs, owner);
+        if let Some(row) = views.iter().find_map(lookup) {
+            return Ok(row);
         }
-        let entry = self.sources.get_mut(module.name).expect("validated source");
-        if let Some(row) = entry.rows.get(owner) {
-            return Ok(Arc::clone(row));
-        }
-        let query = OwnerQuery {
-            owner: owner.source,
-            arguments: &owner.arguments,
-            opaque_activation_sources: module.opaque_activation_sources,
+        let inherited = prior
+            .and_then(|p| p.sources.get(&id))
+            .and_then(|previous| previous.iter().find_map(lookup));
+        let row = if let Some(row) = inherited {
+            row
+        } else {
+            let query = OwnerQuery {
+                owner: owner.source,
+                arguments: &owner.arguments,
+                opaque_activation_sources: module.opaque_activation_sources,
+            };
+            #[cfg(test)]
+            {
+                self.evaluations += 1;
+            }
+            Arc::new(
+                module
+                    .scan_owners_resident(&[query], evaluation)?
+                    .pop()
+                    .expect("one scheduled body"),
+            )
         };
-        let row = Arc::new(
-            module
-                .scan_owners_resident(&[query], evaluation)?
-                .pop()
-                .expect("one scheduled body"),
-        );
-        entry.rows.insert(owner.clone(), Arc::clone(&row));
-        #[cfg(test)]
-        {
-            self.evaluations += 1;
-        }
+        let same_view = |view: &CachedDemandRows| {
+            view.matches(module, &inputs)
+                && view.opaque.as_deref() == module.opaque_activation_sources
+        };
+        let index = views.iter().position(same_view).unwrap_or_else(|| {
+            if prior.is_none() {
+                // Standalone catalogs have no intermediate provider views.
+                views.clear();
+            }
+            views.push(CachedDemandRows {
+                source: Arc::downgrade(module.source),
+                context: module.context.module_name.map(Into::into),
+                is_package: module.context.is_package,
+                inputs,
+                callback: module.policy.callback.clone(),
+                opaque: module.opaque_activation_sources.map(<[SourceKey]>::to_vec),
+                rows: BTreeMap::new(),
+            });
+            views.len() - 1
+        });
+        views[index].rows.insert(owner.clone(), Arc::clone(&row));
         Ok(row)
     }
 }
 
 impl ProgramScanCache {
+    /// Publish only the transfers reached by this discovery with its source
+    /// generations. An edit can consult them during each new settlement.
+    pub fn take_demand_transfers(&mut self) -> DemandTransfers {
+        std::mem::take(&mut self.demands)
+    }
+
     /// Solve reached source calls without serializing local transfers. The
     /// caller owns actual source resolution and open runtime obligations.
     pub fn discover_demands(
@@ -1901,7 +1939,13 @@ impl ProgramScanCache {
         catalog: &super::ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
     ) -> Result<DemandDiscovery, DemandError> {
-        self.solve_catalog_demands(catalog, roots, None, &mut OwnerEvaluationCache::default())
+        self.solve_catalog_demands(
+            catalog,
+            roots,
+            None,
+            &mut OwnerEvaluationCache::default(),
+            None,
+        )
     }
 
     pub(super) fn solve_catalog_demands(
@@ -1910,6 +1954,7 @@ impl ProgramScanCache {
         roots: &[ModuleId],
         reads: Option<&mut CatalogReads>,
         evaluation: &mut OwnerEvaluationCache,
+        prior: Option<&DemandTransfers>,
     ) -> Result<DemandDiscovery, DemandError> {
         let modules = &catalog.modules;
         let mut program =
@@ -1934,7 +1979,7 @@ impl ProgramScanCache {
                 let module = modules[&id];
                 let scan = self
                     .demands
-                    .scan(module, &owner, evaluation)
+                    .scan(id, module, &owner, evaluation, prior)
                     .map_err(|err| DemandError::Body(id, err))?;
                 let unit = program.admit(id, scan, modules, &mut |module| self.evaluate(module));
                 program
@@ -1945,10 +1990,12 @@ impl ProgramScanCache {
                     .insert(owner, unit);
             }
         }
-        self.demands.sources.retain(|name, cached| {
-            catalog.names.get(name.as_ref()).is_some_and(|id| {
-                std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id].source))
-            })
+        self.demands.sources.retain(|id, views| {
+            let Some(module) = modules.get(id) else {
+                return false;
+            };
+            views.retain(|view| std::ptr::eq(view.source.as_ptr(), Arc::as_ptr(module.source)));
+            !views.is_empty()
         });
         self.modules.retain(|name, cached| {
             catalog.names.get(name.as_ref()).is_some_and(|id| {

@@ -1,8 +1,9 @@
 //! Held output of an operation-scoped demand query, including the source
 //! generations needed to interpret its module IDs, source keys and obligations.
 use super::{
-    CatalogReads, DemandDiscovery, DemandError, LocalScans, ModuleId, OwnerEvaluationCache,
-    ProgramCatalog, ProgramModule, ProgramScanCache, ProgramSource, SourceAdmission,
+    CatalogReads, DemandDiscovery, DemandError, DemandTransfers, LocalScans, ModuleId,
+    OwnerEvaluationCache, ProgramCatalog, ProgramModule, ProgramScanCache, ProgramSource,
+    SourceAdmission,
 };
 use crate::closed_world::cfg::NameId;
 use crate::closed_world::premise::CallbackWritable;
@@ -156,6 +157,7 @@ impl ProgramScanCache {
         prior: &Arc<SettledProgram>,
         catalog: &ProgramCatalog<'_, '_, '_>,
         evaluation: &mut OwnerEvaluationCache,
+        prior_transfers: Option<&DemandTransfers>,
     ) -> Option<Arc<SettledProgram>> {
         let mut replacements = Vec::new();
         for (&id, generation) in &prior.sources {
@@ -173,7 +175,10 @@ impl ProgramScanCache {
                 return None;
             }
             for (owner, unit) in &reached.demanded {
-                let scan = self.demands.scan(module, owner, evaluation).ok()?;
+                let scan = self
+                    .demands
+                    .scan(id, module, owner, evaluation, prior_transfers)
+                    .ok()?;
                 if unit.scan() != scan.as_ref() {
                     return None;
                 }
@@ -199,7 +204,7 @@ impl ProgramScanCache {
         catalog: &ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
     ) -> Result<Arc<SettledProgram>, DemandError> {
-        self.settle_resident(catalog, roots, &mut OwnerEvaluationCache::default())
+        self.settle_resident(catalog, roots, &mut OwnerEvaluationCache::default(), None)
     }
 
     /// Retain shareable answers in the workspace. The mutable evaluator
@@ -209,13 +214,15 @@ impl ProgramScanCache {
         catalog: &ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
         evaluation: &mut OwnerEvaluationCache,
+        prior_transfers: Option<&DemandTransfers>,
     ) -> Result<Arc<SettledProgram>, DemandError> {
         self.settled.enter(catalog);
         let mut entries = roots.to_vec();
         entries.sort_unstable();
         entries.dedup();
         if let Some(prior) = self.settled.outputs.get(&entries).cloned() {
-            if let Some(answer) = self.replay_settled(&prior, catalog, evaluation) {
+            if let Some(answer) = self.replay_settled(&prior, catalog, evaluation, prior_transfers)
+            {
                 if !Arc::ptr_eq(&prior, &answer) {
                     self.settled.outputs.insert(entries, Arc::clone(&answer));
                 }
@@ -228,8 +235,13 @@ impl ProgramScanCache {
         {
             self.settled.solves += 1;
         }
-        let demand =
-            self.solve_catalog_demands(catalog, &entries, Some(&mut catalog_reads), evaluation)?;
+        let demand = self.solve_catalog_demands(
+            catalog,
+            &entries,
+            Some(&mut catalog_reads),
+            evaluation,
+            prior_transfers,
+        )?;
         // Publication can also consult a provider's name table without
         // scheduling the provider. Retain its source lease with the answer.
         let touched: BTreeSet<_> = demand

@@ -28,8 +28,8 @@ mod demand_flow;
 mod schedule;
 mod settled;
 pub use demand::{
-    DemandDiscovery, DemandError, DemandOwner, MappingOwner, MappingWrite, OpenDemand,
-    ReceiverFacts,
+    DemandDiscovery, DemandError, DemandOwner, DemandTransfers, MappingOwner, MappingWrite,
+    OpenDemand, ReceiverFacts,
 };
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
 pub use settled::{PendingProvider, SettledProgram, SettledSource};
@@ -978,13 +978,14 @@ struct CachedLocalScans {
 }
 
 /// Reuse local evaluations between solves over immutable source tables.
-/// Each module keeps only its latest evaluation. Catalog admission and
-/// cross-module publication run for every solve under the supplied policies.
+/// Keep the last initializer evaluation and the reached local transfers of
+/// one revision. Catalog admission and cross-module publication run for every
+/// solve under the supplied policies.
 #[derive(Default)]
 pub struct ProgramScanCache {
     modules: HashMap<Box<str>, CachedLocalScans>,
     lowering: schedule::InventoryCache,
-    demands: demand::DemandScanCache,
+    demands: DemandTransfers,
     settled: settled::SettledOutputs,
     #[cfg(test)]
     evaluations: usize,
@@ -2258,6 +2259,64 @@ mod tests {
                             )])
                 );
             }
+        }
+    }
+
+    #[test]
+    fn edit_reuses_reached_transfers_across_partial_catalogs_and_writer_changes() {
+        let parse = |text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
+        let provider = parse("def load(name):\n    return __import__(name)\n");
+        let effect = parse("");
+        let callback = closed_callback();
+        let narrow = premise_policy(&callback);
+        let wide = premise_policy(&CallbackWritable::ALL);
+        let mut prior = DemandTransfers::default();
+        for (text, reuse, reached) in [
+            ("from provider import load\nload('first')\n", false, true),
+            (
+                "from provider import load\nload('first')\nprint(2)\n",
+                true,
+                true,
+            ),
+            ("from provider import load\nload('second')\n", false, false),
+        ] {
+            let entry = parse(text);
+            let mut cache = ProgramScanCache::default();
+            let mut evaluation = OwnerEvaluationCache::default();
+            for (count, policy, effect_reached) in [
+                (1, &narrow, None),
+                (3, &narrow, Some(reached)),
+                (3, &wide, None),
+            ] {
+                let modules = [
+                    ("entry", &entry),
+                    ("provider", &provider),
+                    ("first", &effect),
+                ]
+                .map(|(name, source)| ProgramModule {
+                    name,
+                    source,
+                    context: ModuleContext {
+                        module_name: Some(name),
+                        is_package: false,
+                    },
+                    policy,
+                    opaque_activation_sources: Some(&[]),
+                });
+                let catalog = ProgramCatalog::new(&modules[..count]).unwrap();
+                let answer = cache
+                    .settle_resident(&catalog, &[ENTRY], &mut evaluation, Some(&prior))
+                    .unwrap();
+                let fresh = ProgramScanCache::default()
+                    .discover_catalog_demands(&catalog, &[ENTRY])
+                    .unwrap();
+                assert_eq!(answer.demand(), &fresh);
+                if let Some(reached) = effect_reached {
+                    assert_eq!(fresh.modules.contains_key(&ModuleId(2)), reached);
+                }
+            }
+            assert_eq!(cache.demands.evaluations == 0, reuse);
+            prior = cache.take_demand_transfers();
         }
     }
 

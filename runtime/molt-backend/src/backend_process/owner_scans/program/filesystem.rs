@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
-    CodegenRefusal, LoweringPlan, LoweringStage, MappingWrite, ModuleId, ProgramCatalog,
-    ProgramLeafKind, ProgramProviderReads, SettledProgram, SourceAdmission, import_ancestors,
+    CodegenRefusal, DemandTransfers, LoweringPlan, LoweringStage, MappingWrite, ModuleId,
+    ProgramCatalog, ProgramLeafKind, ProgramProviderReads, SettledProgram, SourceAdmission,
+    import_ancestors,
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
@@ -36,6 +37,9 @@ pub(super) struct DiscoveredSources {
     // selection policy and target. Direct discovery has no wire generation.
     request: Option<(Box<wire::ProgramFilesystemInputs>, Option<String>)>,
     program: Arc<SettledProgram>,
+    // Share immutable observations with the admitted source generations.
+    // A declined or concurrent request cannot consume another edit's rows.
+    transfers: DemandTransfers,
     redirects: ImportRedirects,
     mapping_writes: BTreeSet<MappingWrite>,
     lowering: Option<Arc<LoweringPlan>>,
@@ -2972,6 +2976,10 @@ pub(super) fn discover(
     #[cfg(test)]
     let mut lowering_plans = 0;
     let mut reached_writes = namespace::ReachedWrites::default();
+    // Provider discovery starts narrow even on edits. Reuse local answers
+    // across all its catalogs, without seeding any prior reachability.
+    let empty = DemandTransfers::default();
+    let prior_transfers = prior.map_or(&empty, |sources| &sources.transfers);
     let mut native_premise = None;
     loop {
         stage.close_initializers(session, &search, target, platform, &mut source_policy)?;
@@ -2990,7 +2998,12 @@ pub(super) fn discover(
             session
                 .filesystem
                 .scans
-                .settle_resident(catalog, &root_slots, &mut session.evaluation)
+                .settle_resident(
+                    catalog,
+                    &root_slots,
+                    &mut session.evaluation,
+                    Some(prior_transfers),
+                )
                 .map_err(|error| format!("filesystem source demand: {error:?}"))
         })?;
         let mut pending = answer.pending_providers().peekable();
@@ -3163,6 +3176,7 @@ pub(super) fn discover(
             return Ok(DiscoveredSources {
                 request: None,
                 program: answer,
+                transfers: session.filesystem.scans.take_demand_transfers(),
                 mapping_writes: reached_writes.mappings,
                 redirects,
                 lowering,
