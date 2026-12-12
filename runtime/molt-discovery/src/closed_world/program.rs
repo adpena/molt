@@ -1604,6 +1604,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(init.imports, ["eager"]);
+
+        let tree = source.tree();
+        let owner = tree
+            .walk(Tree::ROOT)
+            .into_iter()
+            .find(|&node| matches!(tree.node(node), Node::FunctionDef { .. }))
+            .unwrap();
+        let activated = scan_unit(
+            tree,
+            table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Owner(owner),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            activated.imports,
+            ["deferred", "literal", "typing", "string.templatelib"]
+        );
     }
 
     #[test]

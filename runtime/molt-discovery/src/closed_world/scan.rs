@@ -882,18 +882,43 @@ pub fn scan_unit(
     out.calls = evaluation.source_calls(region, &scopes);
     out.member_calls = evaluation.source_member_calls(region, &scopes);
     out.completions = evaluation.source_completions(region, &scopes);
-    // Executing a type parameter list or a `type` statement imports
-    // `typing`, after every other import (`needs_typing`).
-    if executed.iter().any(|&node| match tree.node(node) {
-        Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. } => {
-            !type_params.is_empty()
-        }
-        Node::TypeAlias { .. } => true,
-        _ => false,
-    }) {
-        out.imports.push("typing".to_owned());
+    // Execution admits providers only for reached syntax. The lowering
+    // inventory below uses the same rules over all emitted regions.
+    let mut providers = SyntaxProviders::default();
+    for node in executed {
+        providers.observe(tree.node(node));
     }
+    out.imports.extend(providers.names());
     Some(out)
+}
+
+#[derive(Default)]
+struct SyntaxProviders {
+    typing: bool,
+    template: bool,
+}
+
+impl SyntaxProviders {
+    fn observe(&mut self, node: &Node) {
+        match node {
+            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. } => {
+                self.typing |= !type_params.is_empty();
+            }
+            Node::TypeAlias { .. } => self.typing = true,
+            Node::TemplateStr { .. } => self.template = true,
+            _ => {}
+        }
+    }
+
+    fn names(self) -> impl Iterator<Item = String> {
+        use crate::catalog_generated::{TEMPLATE_MODULE, TYPING_MODULE};
+        // Stable order after explicit imports, independent of node iteration.
+        self.typing
+            .then_some(TYPING_MODULE)
+            .into_iter()
+            .chain(self.template.then_some(TEMPLATE_MODULE))
+            .map(str::to_owned)
+    }
 }
 
 /// Possible module reads while lowering the selected source. These sites do
@@ -928,6 +953,7 @@ pub(super) fn lowering_import_inventory(
         unreachable!("a program source is a module");
     };
     let mut nodes = Vec::new();
+    let mut providers = SyntaxProviders::default();
     let mut included = HashSet::new();
     // Plain import syntax already carries its declaration. Only the relative
     // projector needs to test a statement against its execution region.
@@ -941,17 +967,8 @@ pub(super) fn lowering_import_inventory(
                 included.insert(node);
                 nodes.push(node);
             }
-            Node::Import { .. }
-            | Node::ImportFrom { .. }
-            | Node::Call { .. }
-            | Node::TypeAlias { .. }
-            | Node::TemplateStr { .. } => nodes.push(node),
-            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. }
-                if !type_params.is_empty() =>
-            {
-                nodes.push(node)
-            }
-            _ => {}
+            Node::Import { .. } | Node::ImportFrom { .. } | Node::Call { .. } => nodes.push(node),
+            other => providers.observe(other),
         },
     );
     let mut projector = Projector {
@@ -1030,20 +1047,10 @@ pub(super) fn lowering_import_inventory(
                         .push(ImportSite::runtime(tree.source_key(node)));
                 }
             }
-            Node::TypeAlias { .. } => {
-                extra.insert("typing".to_owned());
-            }
-            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. }
-                if !type_params.is_empty() =>
-            {
-                extra.insert("typing".to_owned());
-            }
-            Node::TemplateStr { .. } => {
-                extra.insert(crate::catalog_generated::TEMPLATE_MODULE.to_owned());
-            }
-            _ => {}
+            _ => unreachable!("only explicit import candidates were collected"),
         }
     }
+    extra.extend(providers.names());
     extra.extend(projector.out.imports);
     for site in projector.out.sites {
         let requests_star = site.requests_star();
