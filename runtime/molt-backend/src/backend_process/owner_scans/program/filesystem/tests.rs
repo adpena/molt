@@ -3,6 +3,16 @@ use crate::backend_process::syntax_facts::text_key;
 use sha2::{Digest, Sha256};
 use std::fs;
 
+fn reached(sources: &DiscoveredSources, importer: ModuleId, name: &str) -> SourceAdmission {
+    sources
+        .program
+        .reached_providers()
+        .find_map(|(owner, requested, answer)| {
+            (owner == importer && requested == name).then_some(answer)
+        })
+        .unwrap_or_else(|| panic!("missing provider read for {name}"))
+}
+
 fn link_directory(root: &Path, alias: &Path, target: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(root.join(target), root.join(alias)).unwrap();
@@ -162,7 +172,7 @@ fn excluded_sources_stay_unopened_and_keep_their_provider_fence() {
     let excluded = run(&mut session, &mut resolver, None);
     let app = excluded.sources["app"].input.id;
     assert_eq!(
-        excluded.providers[&app]["dep"],
+        reached(&excluded, app, "dep"),
         SourceAdmission::PolicyExcluded
     );
     assert!(!excluded.sources.contains_key("dep"));
@@ -179,7 +189,7 @@ fn excluded_sources_stay_unopened_and_keep_their_provider_fence() {
     let admitted = run(&mut session, &mut resolver, Some(&excluded));
     assert_eq!(admitted.sources["dep"].capture.path(), shadow);
     assert_eq!(
-        admitted.providers[&app]["dep"],
+        reached(&admitted, app, "dep"),
         SourceAdmission::Admitted(admitted.sources["dep"].input.id)
     );
     admitted.validate().unwrap();
@@ -391,16 +401,11 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
             },
             |rejected| {
                 classifications.set(classifications.get() + 1);
-                assert_eq!(rejected.capture.path(), init);
-                assert_eq!(rejected.logical_filename, logical_filename);
-                assert_eq!(rejected.target, target);
-                match rejected.rejection {
-                    SyntaxRejection::Decode { bytes, cause } => {
-                        assert_eq!(bytes, invalid);
-                        assert_eq!(cause.kind(), std::io::ErrorKind::InvalidData);
-                    }
-                    SyntaxRejection::Parse { .. } => panic!("invalid bytes reached the parser"),
-                }
+                assert_eq!(rejected.path(), init);
+                assert_eq!(
+                    rejected.sha256(),
+                    &<[u8; 32]>::from(Sha256::digest(invalid))
+                );
                 diagnose.then(|| SourceAssessment::Refused(diagnostic()))
             },
         )
@@ -429,7 +434,7 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
     let app = first.sources["app"].input.id;
     let refused = first.refused["broken"].id;
     assert_eq!(
-        first.providers[&app]["broken"],
+        reached(&first, app, "broken"),
         SourceAdmission::Leaf(refused, ProgramLeafKind::RefusedSource)
     );
     assert_eq!(
@@ -505,7 +510,7 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
     repaired.validate().unwrap();
     assert!(repaired.refused.is_empty());
     assert_eq!(
-        repaired.providers[&app]["broken.child"],
+        reached(&repaired, app, "broken.child"),
         SourceAdmission::Admitted(repaired.sources["broken.child"].input.id)
     );
     if plan_lowering {
@@ -587,21 +592,8 @@ fn assert_entry_diagnostic(change: DiagnosticChange) {
             Ok(Some(binding))
         },
         |request| {
-            assert_eq!(request.capture.path(), path);
-            assert_eq!(
-                request.capture.sha256(),
-                &<[u8; 32]>::from(Sha256::digest(code))
-            );
-            assert_eq!(request.logical_filename, logical);
-            assert_eq!(request.target, target);
-            let SyntaxRejection::Parse {
-                text,
-                cause: ProgramSourceRefusal::Parse(_),
-            } = request.rejection
-            else {
-                panic!("expected a grammar rejection");
-            };
-            assert_eq!(text, "def f():\npass\n");
+            assert_eq!(request.path(), path);
+            assert_eq!(request.sha256(), &<[u8; 32]>::from(Sha256::digest(code)));
             match change {
                 DiagnosticChange::None => {}
                 DiagnosticChange::Contents => fs::write(&path, "pass\n").unwrap(),
@@ -709,11 +701,11 @@ fn module_entry_refuses_its_parent_before_admitting_the_child() {
                 Ok(Some(unsealed(name)))
             },
             |rejected| {
-                assert_eq!(rejected.capture.path(), init);
-                assert!(matches!(
-                    rejected.rejection,
-                    SyntaxRejection::Parse { text: "):\n", .. }
-                ));
+                assert_eq!(rejected.path(), init);
+                assert_eq!(
+                    rejected.sha256(),
+                    &<[u8; 32]>::from(Sha256::digest(b"):\n"))
+                );
                 Some(SourceAssessment::Refused(SyntaxDiagnostic {
                     kind: SyntaxErrorKind::Syntax,
                     args: SyntaxErrorArgs::Located {
@@ -754,7 +746,7 @@ fn unavailable_codec_feeds_captured_bytes_to_the_normal_parser() {
          prior,
          diagnostic_authority,
          support_roots: Vec<String>,
-         diagnose: &mut dyn FnMut(RejectedSource<'_>) -> Option<SourceAssessment>| {
+         diagnose: &mut dyn FnMut(&SourceCapture) -> Option<SourceAssessment>| {
             discover(
                 session,
                 resolver,
@@ -780,13 +772,9 @@ fn unavailable_codec_feeds_captured_bytes_to_the_normal_parser() {
                 diagnose,
             )
         };
-    let mut decode = |request: RejectedSource<'_>| {
-        assert_eq!(request.capture.path(), path);
-        let SyntaxRejection::Decode { bytes, cause } = request.rejection else {
-            panic!("expected a codec request");
-        };
-        assert_eq!(bytes, raw);
-        assert_eq!(cause.kind(), std::io::ErrorKind::Unsupported);
+    let mut decode = |request: &SourceCapture| {
+        assert_eq!(request.path(), path);
+        assert_eq!(request.sha256(), &<[u8; 32]>::from(Sha256::digest(raw)));
         Some(SourceAssessment::Decoded(
             "# coding: utf-7\r\nvalue = 'é'\r\n".into(),
         ))
@@ -1156,7 +1144,7 @@ fn a_root_owns_source_admission_and_reuses_syntax_across_byte_generations() {
     assert!(!plan.dependencies.contains_key(&unused));
     assert!(!first.program.demand().modules.contains_key(&unused));
     assert_eq!(
-        first.providers[&app.id]["optional"],
+        reached(&first, app.id, "optional"),
         SourceAdmission::ObservedAbsent
     );
     let AdmittedSource {
@@ -1167,11 +1155,11 @@ fn a_root_owns_source_admission_and_reuses_syntax_across_byte_generations() {
     let (namespace, portions) = &first.namespaces["plugins"];
     assert_eq!(portions, std::slice::from_ref(&plugins));
     assert_eq!(
-        first.providers[&app.id]["plugins"],
+        reached(&first, app.id, "plugins"),
         SourceAdmission::Leaf(*namespace, ProgramLeafKind::Namespace)
     );
     assert_eq!(
-        first.providers[&app.id]["plugins.support"],
+        reached(&first, app.id, "plugins.support"),
         SourceAdmission::Admitted(source_before.id)
     );
     assert_eq!(
@@ -1233,15 +1221,15 @@ fn a_root_owns_source_admission_and_reuses_syntax_across_byte_generations() {
     let dependency = third.sources["registration"].input.id;
     assert_eq!(third.program.pending_providers().count(), 0);
     assert_eq!(
-        third.providers[&root]["plugins"],
+        reached(&third, root, "plugins"),
         SourceAdmission::Admitted(package)
     );
     assert_eq!(
-        third.providers[&root]["plugins.support"],
+        reached(&third, root, "plugins.support"),
         SourceAdmission::ObservedAbsent
     );
     assert_eq!(
-        third.providers[&package]["registration"],
+        reached(&third, package, "registration"),
         SourceAdmission::Admitted(dependency)
     );
     assert!(!third.sources.contains_key("plugins.support"));
@@ -1463,22 +1451,22 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
     );
     assert_eq!(answer.sources["sealed.available"].capture.path(), available);
     assert_eq!(
-        answer.providers[&root]["sealed.unavailable"],
+        reached(&answer, root, "sealed.unavailable"),
         SourceAdmission::ObservedAbsent
     );
     assert_eq!(
-        answer.providers[&root]["process_bridge"],
+        reached(&answer, root, "process_bridge"),
         SourceAdmission::Leaf(
             answer.native_artifacts["process_bridge"].0,
             ProgramLeafKind::NativeArtifact
         )
     );
     assert_eq!(
-        answer.providers[&root]["frozen_helper"],
+        reached(&answer, root, "frozen_helper"),
         SourceAdmission::RuntimeOnly
     );
     assert_eq!(
-        answer.providers[&root]["target_refused"],
+        reached(&answer, root, "target_refused"),
         SourceAdmission::PolicyExcluded
     );
     assert_eq!(answer.sources.len(), 5);

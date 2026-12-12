@@ -40,7 +40,6 @@ pub(super) struct DiscoveredSources {
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, Option<[u8; 32]>)>,
     support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>>,
-    providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     sdk_root: Option<PathBuf>,
     stdlib_source_root: Option<PathBuf>,
@@ -724,27 +723,8 @@ pub(super) struct SyntaxDiagnostic {
     pub(super) overrides: Box<[SyntaxOverride]>,
 }
 
-pub(super) enum SyntaxRejection<'a> {
-    Decode {
-        bytes: &'a [u8],
-        cause: &'a std::io::Error,
-    },
-    Parse {
-        text: &'a str,
-        cause: &'a ProgramSourceRefusal,
-    },
-}
-
-/// Invoked only after verifying the physical generation and detecting a
-/// source rejection. An unsupported codec or an uncertain parser result can
-/// be declined. Neither an I/O error nor a failed premise can enter here.
-pub(super) struct RejectedSource<'a> {
-    pub(super) capture: &'a SourceCapture,
-    pub(super) logical_filename: &'a Path,
-    pub(super) target: TargetMinor,
-    pub(super) rejection: SyntaxRejection<'a>,
-}
-
+/// The driver assesses the held physical generation. Local decode and
+/// parse failures remain here to enforce which answers are admissible.
 #[derive(Clone)]
 pub(super) enum SourceAssessment {
     Refused(SyntaxDiagnostic),
@@ -965,7 +945,7 @@ struct DiscoveryStage<'prior> {
     sdk_sources: SdkSources<'prior>,
     admission: &'prior SourceAdmissionPolicy,
     diagnostic_authority: [u8; 32],
-    diagnose: &'prior mut dyn FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
+    diagnose: &'prior mut dyn FnMut(&SourceCapture) -> Option<SourceAssessment>,
 }
 
 impl DiscoveryStage<'_> {
@@ -1051,7 +1031,6 @@ impl DiscoveryStage<'_> {
         let sdk_root = sdk_expected.and(self.sdk_sources.root());
         let expected = sdk_expected.or(binding.pinned.as_ref());
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
-        let logical_filename = view.logical_filename.as_deref().unwrap_or(&path);
         if self.namespaces.contains_key(&name) || self.fixed.contains_key(&name) {
             return Err(format!("conflicting provider kinds for {}", name));
         }
@@ -1135,15 +1114,7 @@ impl DiscoveryStage<'_> {
         };
         let decoded = match CapturedSource::decode(&mut bytes, capture.sha256()) {
             Ok(source) => Ok((source, None)),
-            Err(cause) => match (self.diagnose)(RejectedSource {
-                capture: &capture,
-                logical_filename,
-                target,
-                rejection: SyntaxRejection::Decode {
-                    bytes: &bytes,
-                    cause: &cause,
-                },
-            }) {
+            Err(cause) => match (self.diagnose)(&capture) {
                 Some(SourceAssessment::Refused(diagnostic)) => Err(diagnostic),
                 Some(SourceAssessment::Decoded(text))
                     if cause.kind() == std::io::ErrorKind::Unsupported =>
@@ -1195,15 +1166,7 @@ impl DiscoveryStage<'_> {
                     Err(SourceInputError::Refused(
                         cause @ (ProgramSourceRefusal::Parse(_)
                         | ProgramSourceRefusal::SymbolTable(_)),
-                    )) => match (self.diagnose)(RejectedSource {
-                        capture: &capture,
-                        logical_filename,
-                        target,
-                        rejection: SyntaxRejection::Parse {
-                            text: &captured.text,
-                            cause: &cause,
-                        },
-                    }) {
+                    )) => match (self.diagnose)(&capture) {
                         Some(SourceAssessment::Refused(diagnostic)) => {
                             SourceDiagnostic::Syntax(diagnostic)
                         }
@@ -1971,9 +1934,9 @@ impl OwnerSession {
                     },
                 }))
             },
-            |rejected| {
-                let path = rejected.capture.path().to_str()?;
-                let raw_digest = bytes_to_lower_hex(rejected.capture.sha256());
+            |capture| {
+                let path = capture.path().to_str()?;
+                let raw_digest = bytes_to_lower_hex(capture.sha256());
                 let key = (path, raw_digest.as_str());
                 let answer = assessments
                     .iter()
@@ -2048,7 +2011,7 @@ impl OwnerSession {
         &mut self,
         request: FilesystemRevisionRequest<'_>,
         source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
-        diagnose: impl FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
+        diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
     ) -> Result<StagedFilesystemRevision, DiscoveryError> {
         let FilesystemRevisionRequest {
             operation,
@@ -2661,7 +2624,7 @@ pub(super) fn discover(
     // A located source may be excluded before it is opened. An error aborts
     // the revision and never becomes a missing provider.
     mut source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
-    mut diagnose: impl FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
+    mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
     let DiscoveryRequest {
         plan,
@@ -3103,7 +3066,6 @@ pub(super) fn discover(
                 namespaces: stage.namespaces,
                 native_artifacts: stage.native_artifacts,
                 support_roots,
-                providers: stage.providers,
                 resolved: stage.resolved,
                 sdk_root: stage.sdk_sources.root().map(Path::to_path_buf),
                 stdlib_source_root: stage.sdk_sources.source_root().map(Path::to_path_buf),
