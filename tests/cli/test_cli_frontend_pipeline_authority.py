@@ -23,6 +23,31 @@ from molt.browser_asset_closure import (
     wasm_loader_asset_payloads,
 )
 
+from molt.cli.syntax_facts import SyntaxFactsProducer
+
+
+@pytest.fixture
+def host_build_syntax_facts(
+    host_syntax_facts: SyntaxFactsProducer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the session's real compiler with each frontend build's own cache.
+
+    Tests stopping at frontend materialization share the admitted producer.
+    Their private product stores cannot prove provenance of a sibling's
+    Cargo Fresh result, and the host store is read-only inside a test.
+    """
+    from dataclasses import replace
+
+    from molt.cli.syntax_facts import SyntaxFactsTable
+    from molt.default_paths import syntax_facts_store_root
+
+    def table(*, cache_root: Path, **_options: object) -> SyntaxFactsTable:
+        producer = replace(host_syntax_facts, store=syntax_facts_store_root(cache_root))
+        return SyntaxFactsTable(lambda: producer)
+
+    monkeypatch.setattr(frontend_pipeline, "build_syntax_facts_table", table)
+
+
 _FRONTEND_PIPELINE_NAMES = (
     "_output_base_for_entry",
     "_prepare_frontend_analysis",
@@ -42,6 +67,7 @@ def test_cli_frontend_pipeline_authority_is_single_home() -> None:
         assert f"def {name}(" not in cli_source
 
 
+@pytest.mark.usefixtures("host_build_syntax_facts")
 def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -154,6 +180,7 @@ def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     ) == len(omitted)
 
 
+@pytest.mark.usefixtures("host_build_syntax_facts")
 def test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

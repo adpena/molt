@@ -507,6 +507,21 @@ copy of the memory reserve):
 
 ## Storage
 
+A macOS landing gate with shared Cargo access binds its resolved guard
+state root before launch. The queue's existing scratch policy then allocates
+the session beside that root. Pytest keeps its temporary directories under
+the lease, including a host compiler build started by a fixture. Explicit
+scratch selections retain their own admission checks. Gates without a
+shared writer keep the ordinary scratch preference.
+
+On 12 December the local portability gate of 746efc0a37 admitted an
+external target with 799 GB free. Its nested Cargo guard refused the
+temporary directory on the internal APFS pool reserved by post-submit.
+Binding the same marker root moved the scratch lease onto the external
+pool and the nested admission succeeded during the same reservation.
+The macOS cell still runs locally. Cargo keeps the lock on every actual
+output and temporary volume until its descendants close.
+
 Capacity includes where state lives. The frontend's source record store
 (`toolchain_source_records/<schema digest>/records.sqlite`) sits under the artifact
 root, which on the primary Mac is an external USB volume: 285 MB holding

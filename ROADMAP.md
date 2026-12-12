@@ -69,7 +69,9 @@ owns the current work and evidence.
   reader closes, including recovery after interruption. Qualify restored
   builds against warm and cold runs before retiring warm farm targets.
   See the [storage design](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11)
-  and HF-1047 and HF-1113–1115 in the findings ledger.
+  and HF-1047 and HF-1113–1115 in the findings ledger. Keep shared Cargo
+  gates and their [session scratch](docs/design/host_capacity.md#storage)
+  within the same capacity plan.
 - **Exercise the real release path early.** Drive one representative standalone
   native workload and one Wasm workload through the installed compiler, runtime
   selection, link/publication, execution and authenticated evidence receiver.
