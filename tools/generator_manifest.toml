@@ -550,6 +550,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/builtins/operator/basic_ops.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/operator/getter_objects.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/operator/sequence_ops.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/builtins/patterns.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_env_ffi.rs",
   "runtime/molt-runtime/src/attached_exports_generated/builtins/platform_importlib_ffi/bootstrap_loader.rs",
