@@ -654,6 +654,17 @@ def test_a_try_run_queues_ahead_of_earlier_development_work(tmp_path: Path) -> N
     try:
         assert host_capacity._first_in_line(queue, try_run)
         assert not host_capacity._first_in_line(queue, earlier)
+        # An unending stream of new try runs cannot pass a waiting postsubmit.
+        postsubmit, post_handle = host_capacity._take_ticket(
+            queue,
+            host_capacity.HostWorkClass.POSTSUBMIT.queue_rank,
+            arrival_ns=time.time_ns() - 61_000_000_000,
+        )
+        try:
+            assert host_capacity._first_in_line(queue, postsubmit)
+            assert not host_capacity._first_in_line(queue, try_run)
+        finally:
+            host_capacity._drop_ticket(postsubmit, post_handle)
     finally:
         host_capacity._drop_ticket(try_run, try_handle)
         host_capacity._drop_ticket(earlier, earlier_handle)
@@ -728,6 +739,19 @@ def test_fixed_development_share_waits_for_all_its_workers() -> None:
     assert _share(host_capacity.admit(budget, demand, ())) == (4, 8 * _GIB_BYTES)
 
 
+def test_a_compiler_tree_memory_floor_does_not_cap_pytest_cpus() -> None:
+    gib = _GIB_BYTES
+    demand = host_capacity.Demand(24, gib, minimum_cpus=1, memory_floor_bytes=8 * gib)
+    budget = host_capacity.HostBudget(24, 24 * gib, 16 * gib)
+    assert _share(host_capacity.admit(budget, demand, ())) == (16, 16 * gib)
+    held = host_capacity.Lease(22, 16 * gib, 16 * gib)
+    assert _share(host_capacity.admit(budget, demand, (held,))) == (2, 8 * gib)
+    held = host_capacity.Lease(4, 17 * gib, 17 * gib)
+    assert isinstance(
+        host_capacity.admit(budget, demand, (held,)), host_capacity.Refusal
+    )
+
+
 def test_impossible_live_memory_admission_refuses_before_waiting() -> None:
     budget = host_capacity.HostBudget(8, 4 * _GIB_BYTES, 3 * _GIB_BYTES)
     demand = host_capacity.Demand(1, 5 * _GIB_BYTES)
@@ -736,9 +760,12 @@ def test_impossible_live_memory_admission_refuses_before_waiting() -> None:
         host_capacity.admit(budget, demand, ())
 
 
+@pytest.mark.parametrize("postsubmit", [False, True])
 def test_development_grant_waits_for_live_memory_and_publishes_the_actual_share(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_poll: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_poll: None, postsubmit: bool
 ) -> None:
+    from tools.molt_dev_gates import _postsubmit_budget
+
     samples = iter((8 * _GIB_BYTES, 36 * _GIB_BYTES))
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 18)
     monkeypatch.setattr(
@@ -751,6 +778,7 @@ def test_development_grant_waits_for_live_memory_and_publishes_the_actual_share(
     with host_capacity.host_work_slot(
         state,
         label="wide consumer gate",
+        observe_budget=_postsubmit_budget if postsubmit else None,
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=waiting.append,
         demand=host_capacity.Demand(936, 4 * _GIB_BYTES, minimum_cpus=2),
@@ -793,7 +821,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=beside.append,
         demand=_demand(9),
-        budget=_BUDGET,
+        observe_budget=lambda: _BUDGET,
     ) as admission:
         assert beside == []  # admitted beside the other gate, never waiting
         assert _share(admission.lease) == nine
@@ -804,7 +832,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=beside.append,
         demand=host_capacity.Demand(12, int(2.5 * _GIB_BYTES), minimum_cpus=1),
-        budget=_BUDGET,
+        observe_budget=lambda: _BUDGET,
     ) as admission:
         assert beside == []
         assert _share(admission.lease) == nine
@@ -819,7 +847,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
             work=host_capacity.HostWorkClass.DEVELOPMENT,
             say=said.append,
             demand=_demand(942),
-            budget=_BUDGET,
+            observe_budget=lambda: _BUDGET,
         ) as admission:
             assert admission.lease is not None and admission.lease.cpus == 18
             admitted.set()
@@ -883,7 +911,7 @@ def test_an_abandoned_grant_is_no_share(tmp_path: Path) -> None:
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=said.append,
         demand=_demand(18),
-        budget=_BUDGET,
+        observe_budget=lambda: _BUDGET,
     ):
         assert said == []  # the dead holder's 18 workers never made it wait
     assert list(grants.iterdir()) == []

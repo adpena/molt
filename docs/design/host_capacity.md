@@ -245,10 +245,11 @@ live while it holds its ticket's lock, which the operating system drops when
 it dies, so an abandoned ticket never blocks the queue; the first waiter to
 find one unlocked removes it. A polling lock alone admitted whoever polled
 first: on 2026-11-14 a try run that had waited 21 minutes longer lost the
-slot to a newer one. A try run queues ahead of other development work
-(`HostWorkClass.TRY_RUN`): a ticket's name starts with its class rank, so
-the queue admits by rank, then arrival, and postsubmit and consumer gates
-yield to a waiting landing between their batches, never mid-gate. On
+slot to a newer one. A try run gets a finite head start over other work
+(`HostWorkClass.TRY_RUN`): the same adjusted arrival orders each
+[resource and build queue](landing_queue.md). Postsubmit and consumer
+gates can yield between batches, never mid-gate. A later try run cannot
+pass postsubmit after one minute. On
 2026-12-07 a landing's try run waited 568 s for postsubmit and two consumer
 gates, and one 27-file gate took 562.7 s beside them against 72.5 s in
 postsubmit. The operating system releases every lock when its holder dies.
@@ -504,6 +505,79 @@ copy of the memory reserve):
 - Decided against: passes that yield to a newer main (they starve; see
   `docs/ops/INTEGRATION.md`, queue postsubmit); a tunable kill margin over
   the share (a knob that hides a wrong declaration).
+
+## Farm placement and admission
+
+On 12 December 2026, 00:00–03:30 UTC, the Lima cohort completed 64 runs
+(18.29 per hour including failures). From launcher acknowledgement to slot
+acquisition the 52 shared-target exec arrivals with receipts averaged 85.09 s.
+Nine mixed landings averaged 113.70 s and four collectors averaged 43.23 s.
+The one target-free exec spent 56.81 s reaching a slot and 0.75 s executing.
+Those intervals include worker preflight. During a five-minute placement
+trial on 7b602401d2 (03:58–04:03 UTC) three additional target-free runs
+completed with both numbered locks held at admission, 36 per hour in that
+short window. Two exec jobs averaged 6.35 s to admission, a pytest
+measurement took 4.54 s. The first two finished before either numbered
+slot opened. The old policy would have waited at least 195 and 89 s for a
+slot on that timeline. The cohorts have different mixes and observation
+windows. Do not extrapolate a whole-farm speedup. The records cannot separate warm
+and cold builds. The inventory has two active numbered slots per Linux host.
+Historical lock files for retired slots are collector inputs only.
+
+The controller selects the execution OS before proof selection. It places
+the resulting gates together to preserve dependencies and exact-source
+custody. Each gate's declared Cargo effect survives the wire unchanged.
+An unclassified Cargo write keeps the full build budget. A cohort takes
+the union of effects. The executor's per-gate demand sizes pytest from
+its worker request and applies the Cargo memory floor where required.
+
+For each eligible host take one concurrent SSH observation of CPU count,
+one-minute load, available memory, filesystem free bytes, numbered flocks
+and live queue tickets. Read the existing locked grants in that same
+round trip. Apply the host budget's admission rule to the largest minimum
+request beside those leases, even if the holders have yet to reach their
+peaks. On Lima subtract committed growth reservations
+and this run's request from the backing capacity through BuildVolume.
+A shared writer publishes its purpose, process ID and open descriptor
+under its existing slot lock. Accept the hint only while that descriptor
+still names this locked file. A prior controller can otherwise leave an
+exec label under a postsubmit lock, observed on Lima in run 3d6c4ceb.
+An absent or stale binding counts as an unknown holder.
+Skip the postsubmit host for worker proofs and measurements while a held
+slot reports postsubmit or an unknown owner. A target-free postsubmit
+uses a distinct shared service lock so the same probe can see it without
+consuming a numbered slot. Ignore unlocked contents.
+Choose the lexicographic minimum in this order.
+
+1. No guest or backing deficit at the requested floor.
+2. A CPU and enough memory for the largest one-worker phase beside existing
+   grants and the host reserve.
+3. An available target without a writer queue, then fewer queued and held
+   writers. Ignore writer contention for runs independent of their targets.
+4. Lower maximum of projected CPU and memory shares, then lower CPU share,
+   then inventory name in lexical order. Use thousandths of usable capacity.
+   CPU adds the requested workers to the greater of load and live grants.
+   Memory adds the minimum request to the greater of occupied and committed
+   bytes. Both use the same leases as admission.
+
+On 12 December the CPU-only tie break chose the idle 24-CPU guest for a
+shared build. It completed 14 groups before the 600 s try-run budget expired.
+One 30 GiB reader request had 15,096,453,120 bytes available. A one-worker
+minimum can fit while parallel phases lose most of their workers. Rank the
+limiting resource even between two otherwise idle hosts. This is a placement
+estimate. The actual grant and the original deadline remain authoritative.
+
+A probe is advisory. The worker holds the service lifetime lock through
+descendant closure, rechecks actual capacity and acquires live CPU and memory
+leases for development work. Standalone static checks share that budget.
+A concurrent lock winner may change who waits. Never move a run after
+launch. The run record names the candidates, refusals, resource observations,
+score and selected host. The worker log gives actual acquisition and slot.
+An unreachable pool fails with the reasons before staging. The controller
+never retries an already dispatched command on the workstation.
+
+See [queue ordering](landing_queue.md#farm-priority) and
+[storage ownership](storage_authority.md#disposable-builders).
 
 ## Storage
 

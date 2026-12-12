@@ -5921,7 +5921,7 @@ def test_executor_writes_command_profiles_outside_the_source_tree(
 
     def run(
         _plan: object,
-        current: object,
+        current: proof_receipts.ReceiptCommand,
         _cancel: object,
         *,
         environment: dict[str, str],
@@ -6150,7 +6150,7 @@ def test_timeout_envelope_models_dependencies_and_resource_capacity() -> None:
 
 
 def _successful_synthetic_record(
-    command: proof_plan.ProofCommand,
+    command: proof_receipts.ReceiptCommand,
 ) -> dict[str, object]:
     return {
         **proof_receipts.command_record(command),
@@ -12608,6 +12608,52 @@ def test_executor_shares_one_cpu_budget_across_simultaneous_pytest_sessions(
         row["id"]: row["pytest_cpu_share"] for row in receipt["commands"]
     } == allocations
     assert live == 0
+
+
+@pytest.mark.parametrize("blocked_by_dependency", [True, False])
+def test_a_ready_pytest_gate_does_not_share_cpus_with_an_unadmitted_peer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked_by_dependency: bool
+) -> None:
+    from molt import host_capacity
+
+    monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: 24)
+    first = _synthetic_executor_command("synthetic.front")
+    second = _synthetic_executor_command(
+        "synthetic.next", dependencies=[first.id] if blocked_by_dependency else []
+    )
+    commands = tuple(
+        replace(command, data={**command.data, "pytest": ["tests/synthetic.py"]})
+        for command in (first, second)
+    )
+    plan = _synthetic_executor_plan(commands, limits={"resource-a": 2})
+    workers: list[int | None] = []
+
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_receipts.ReceiptCommand,
+        _cancel: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
+        workers.append(allocation.pytest_cpus)
+        return _successful_synthetic_record(command)
+
+    gib = 1024**3
+    assert (
+        _execute_synthetic_policy_commands(
+            plan,
+            commands,
+            tmp_path / "receipt.json",
+            run,
+            granted_memory_bytes=18 * gib,
+            distribute_spare_memory=True,
+            _pytest_worker_bytes=lambda _command: gib,
+            _pytest_memory_floor=lambda _command: (
+                0 if blocked_by_dependency else 10 * gib
+            ),
+        )
+        == 0
+    )
+    assert workers == [18, 18]
 
 
 @pytest.mark.parametrize("second_status", ["success", "failure"])

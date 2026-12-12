@@ -141,9 +141,10 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO, cast
 
 # Bind both tools and molt before loading any repository module; an editable
 # installation or an unrelated cwd must not select another checkout.
@@ -163,7 +164,9 @@ from tools.driver_errors import (  # noqa: E402
     EXIT_FAIL,
     EXIT_OK,
     EXIT_USAGE,
+    CandidateFailure,
     DriverError,
+    GateFailure,
     PublicationRace,
     PublicationUnconfirmed,
     RebaseConflict,
@@ -714,6 +717,9 @@ def run_captured_gate(
     context: GateEnvironment,
     cancelled: Callable[[], bool],
     streams: tuple[Path, Path] | None = None,
+    *,
+    timeout: float | None = None,
+    capture_limit_bytes: int | None = None,
 ) -> GateOutcome:
     """Run one landing gate in ``run_gate``'s environment, writing its streams
     to ``streams`` while it runs, under the executor's cancellation."""
@@ -733,18 +739,19 @@ def run_captured_gate(
                         f"cannot create refused gate stream {path}: {output_error}"
                     )
         raise
-    return GateOutcome(
-        _run_captured_gate(
-            cmd,
-            repo=repo,
-            env=env,
-            cancelled=cancelled,
-            streams=streams,
-            # The guard repeats this label every keepalive; keep it short.
-            label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
-            memory_lease=context.memory_lease,
-        )
+    result = _run_captured_gate(
+        cmd,
+        repo=repo,
+        env=env,
+        cancelled=cancelled,
+        streams=streams,
+        # The guard repeats this label every keepalive; keep it short.
+        label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
+        timeout=timeout,
+        memory_lease=context.memory_lease,
+        capture_limit_bytes=capture_limit_bytes,
     )
+    return GateOutcome(result)
 
 
 def _gate_environment(
@@ -1007,7 +1014,10 @@ def _gate_runtime(
     cancelled: Callable[[], bool] = lambda: False,
     cancel_reason: CancelReason | None = None,
     deferred: tuple[Deferred, ...] = (),
+    gate_timeout: float | None = None,
+    capture_limit_bytes: int | None = None,
 ) -> GateRuntime:
+    from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.proof_plan import load_toolchain_policies
 
     def source_changes() -> tuple[str, ...]:
@@ -1023,6 +1033,32 @@ def _gate_runtime(
         return {"commit": selected_commit, "tree": tree}
 
     from molt.dx import storage_path
+
+    if mode is LandingMode.POSTSUBMIT:
+        gate_timeout = FAST_LANDING_BUDGET.seconds
+
+    def capture(
+        command: str | tuple[str, ...],
+        cwd: Path,
+        environment: GateEnvironment,
+        stopped: Callable[[], bool],
+        streams: tuple[Path, Path] | None,
+    ) -> GateOutcome:
+        if capture_limit_bytes is not None:
+            return run_captured_gate(
+                command,
+                cwd,
+                environment,
+                stopped,
+                streams,
+                timeout=gate_timeout,
+                capture_limit_bytes=capture_limit_bytes,
+            )
+        if gate_timeout is None:
+            return run_captured_gate(command, cwd, environment, stopped, streams)
+        return run_captured_gate(
+            command, cwd, environment, stopped, streams, timeout=gate_timeout
+        )
 
     receipt_path = (
         storage_path(repo, "integration-receipts")
@@ -1043,7 +1079,7 @@ def _gate_runtime(
         toolchains=toolchains,
         receipt_path=receipt_path,
         output_dir=gate_output_dir(receipt_path),
-        run_captured_gate=lambda *args: run_captured_gate(*args),
+        run_captured_gate=capture,
         observe_capacity=observe_gate_capacity,
         say=_say,
         ok=_ok,
@@ -1059,6 +1095,7 @@ def _gate_runtime(
             if (common := _git_common_directory(repo)) is None
             else gate_result_cache.cache_directory(common)
         ),
+        admission_timeout=gate_timeout,
     )
 
 
@@ -1148,7 +1185,11 @@ def _consumer_proven_gates(
     ]
     records = [
         landing_receipt.gate_record(
-            phase="consumer", command=display(gate.command), seconds=None, log=None
+            phase="consumer",
+            command=display(gate.command),
+            seconds=None,
+            log=None,
+            backend_profile=gate.backend_profile,
         )
         for gate in gates
         if gate not in run
@@ -1174,6 +1215,7 @@ def _write_queue_receipt(
     postsubmit_only: Sequence[str] = (),
     carried: Sequence[Mapping[str, object]] = (),
     status: landing_receipt.ReceiptStatus = landing_receipt.ReceiptStatus.PASSED,
+    failures: Sequence[str] = (),
 ) -> str:
     """Record proven gates. Only a completed selection authorizes publication."""
     from tools.molt_dev_gates import display
@@ -1188,6 +1230,7 @@ def _write_queue_receipt(
             command=display(gate.command),
             seconds=elapsed.get(display(gate.command)),
             log=logs.get(display(gate.command)),
+            backend_profile=gate.backend_profile,
         )
         for gate in gates
     ] + [dict(record) for record in carried]
@@ -1202,6 +1245,7 @@ def _write_queue_receipt(
         gates=records,
         postsubmit_only=postsubmit_only,
         status=status,
+        failures=failures,
     )
     _ok(f"landing receipt {landing_receipt.write_receipt(common_dir, receipt)}")
     return tree
@@ -1220,6 +1264,8 @@ class _IntegrationProgress:
     # a failed landing restores the original, so its citations stay stable.
     unpublished_citation_amend: tuple[str, str] | None = None
     environments: dict[tuple[str, ...], GateEnvironment] = field(default_factory=dict)
+    stream: TextIO | None = field(default=None, repr=False)
+    _farm_attempts: int = field(default=0, init=False)
     # Concurrent gates emit from their own threads; one line at a time.
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -1228,6 +1274,37 @@ class _IntegrationProgress:
             self._emit(event, **details)
 
     def _emit(self, event: str, **details: object) -> None:
+        if self.stream is not None:
+            payload = {
+                "event": event,
+                "gate": details["gate_ordinal"],
+                "dir": details["directory"],
+                "attempt": details["attempt"],
+            }
+            if event.endswith("_started"):
+                if self._farm_attempts >= 1024:
+                    raise DriverError(
+                        "farm gate exceeded its 1024-attempt evidence budget"
+                    )
+                self._farm_attempts += 1
+            else:
+                # An attempted launch without proven closure leaves its start
+                # visible. The run's terminal receipt owns the failure reason.
+                if details.get("descendants_closed") is not True:
+                    return
+                payload.update(
+                    status=details.get("status", "failure"),
+                    rc=details.get("returncode"),
+                    ms=round(1000 * cast(float, details["duration_seconds"])),
+                    rss=details.get("peak_rss_bytes"),
+                    dropped=details.get("dropped_output_bytes"),
+                )
+            line = json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n"
+            if len(line) > 256:
+                raise DriverError("farm gate event exceeded its 256-byte record limit")
+            self.stream.write(line)
+            self.stream.flush()
+            return
         now = time.monotonic()
         payload = {
             "schema": "molt.integration-progress.v1",
@@ -1276,6 +1353,7 @@ def gate_environment(
     gates: Collection[SelectedGate] = (),
 ) -> ProcessEnvironmentBuilder:
     """The one baseline environment every landing gate projects from."""
+    from molt.memory_guard_paths import STATE_ROOT_ENV, memory_guard_state_root
     from tools.proof_queue_pkg.command_identity import CANONICAL_EXECUTION_ENV
 
     env = immutable_git_environment(os.environ)
@@ -1304,6 +1382,13 @@ def gate_environment(
     # gates instead share the DX pycache prefix outside the checkout, so each
     # module compiles once per source version rather than once per gate.
     env.update(CANONICAL_EXECUTION_ENV)
+    # Resolve an inherited relative override against the guarded checkout,
+    # since the controller's own source can be in a different worktree.
+    if env.get(STATE_ROOT_ENV, "").strip():
+        env[STATE_ROOT_ENV] = str(memory_guard_state_root(repo, env))
+    # Gate arguments own pytest options, including when the queue replays a
+    # failed gate to identify the culprit.
+    env.pop("PYTEST_ADDOPTS", None)
     env.pop("PYTHONDONTWRITEBYTECODE", None)
     env["PYTHONPYCACHEPREFIX"] = str(_gate_pycache_prefix(repo, env))
     env["MOLT_SESSION_ID"] = session_id
@@ -1554,13 +1639,21 @@ def _integrate_exclusive(
             )
 
     # --- step 5: gates (hazard 10) ------------------------------------------
-    from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
+    from tools.molt_dev_queue import (
+        main_health_report,
+        main_red_failures,
+        queue_paths,
+        recent_postsubmit_failures,
+    )
+    from tools.molt_dev_policy import FAST_LANDING_BUDGET, red_failures_left
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import gate_host, host_os
+    from tools.trunk_landing import farm_platform
 
-    farm_host = gate_host(repo, FarmPurpose.LANDING) or ""
+    farm_host = farm_platform(repo, FarmPurpose.LANDING)
+    paths = queue_paths(repo)
+    keep_going = main_health_report(paths) is not None
     recent_failures = live_red_tests(
-        git, selected_commit, recent_postsubmit_failures(queue_paths(repo))
+        git, selected_commit, recent_postsubmit_failures(paths)
     )
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
@@ -1569,7 +1662,8 @@ def _integrate_exclusive(
         upstream_before,
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
-        execution_os=(lambda: host_os(repo, farm_host)) if farm_host else None,
+        fail_fast=not keep_going,
+        execution_os=(lambda platform=farm_host: platform) if farm_host else None,
     )
     progress.source_commit = selected_commit
     progress.gate_total = len(gate_cmds)
@@ -1579,15 +1673,15 @@ def _integrate_exclusive(
         f"matched rules: {', '.join(r.name for r in matched_rules) or 'none'})"
     )
     selected_gates = gate_cmds
-    carried = _carry_prior_gates(git, repo, args, upstream_before, selected_commit)
-    if carried is not None:
-        gate_cmds, carried_records = carried(gate_cmds)
-    else:
-        carried_records = []
-    gate_cmds, proven_records = _consumer_proven_gates(
-        repo, git, selected_commit, gate_cmds
-    )
-    carried_records += proven_records
+    carried_records = []
+    if not keep_going:
+        carried = _carry_prior_gates(git, repo, args, upstream_before, selected_commit)
+        if carried is not None:
+            gate_cmds, carried_records = carried(gate_cmds)
+        gate_cmds, proven_records = _consumer_proven_gates(
+            repo, git, selected_commit, gate_cmds
+        )
+        carried_records += proven_records
     graph_selection = config.graph_selection(touched, recent_failures=recent_failures)
     if graph_selection is not None:
         _say(
@@ -1609,8 +1703,9 @@ def _integrate_exclusive(
             )
     remote_ran: list[SelectedGate] = []
     remote_seconds: list[tuple[float, str]] = []
+    failures: list[str] = []
     if farm_host and not dry:
-        from tools.trunk_landing import run_remote
+        from tools.trunk_landing import run_remote, run_remote_keep_going
 
         # Resolve the farm's execution cells before entering its queue.
         # Local admission records any cells neither of these hosts can run.
@@ -1629,11 +1724,11 @@ def _integrate_exclusive(
             )
         if remote_gates:
             _assert_integration_source(git, selected_commit)
-            farm_run = run_remote(
+            runner = run_remote_keep_going if keep_going else run_remote
+            farm_run = runner(
                 repo,
                 selected_commit,
                 remote_gates,
-                host=farm_host,
                 config=config,
                 purpose=FarmPurpose.LANDING,
             )
@@ -1641,11 +1736,19 @@ def _integrate_exclusive(
             remote_ran = [
                 gate
                 for ordinal, gate in enumerate(remote_gates)
-                if ordinal not in farm_run.deferred
+                if (
+                    ordinal in farm_run.passed
+                    if farm_run.failure is not None
+                    else ordinal not in farm_run.deferred
+                )
             ]
+            if farm_run.failure is not None:
+                failures.append(
+                    f"{farm_run.failure}\n    farm receipt: {farm_run.logs / 'receipt.json'}"
+                )
             gate_cmds.extend(remote_gates[ordinal] for ordinal in farm_run.deferred)
         if gate_cmds:
-            farm_host = ""
+            farm_host = None
     env = gate_environment(
         repo,
         session_id=args.session_id,
@@ -1655,6 +1758,7 @@ def _integrate_exclusive(
     progress.environments = {(): GateEnvironment(ProcessEnvironment(env), None, False)}
     cargo_outputs: dict[tuple[str, ...], tuple[Path, ...]] = {}
     capacity_requirements: dict[tuple[str, ...], int] = {}
+    unproved: list[str] = []
     if not dry and not farm_host:
         _assert_integration_source(git, selected_commit)
         prepared = config.prepare(
@@ -1666,6 +1770,8 @@ def _integrate_exclusive(
         )
         toolchains = prepared.fingerprints
         gate_cmds = prepared.runnable()
+        if keep_going:
+            unproved.extend(item.diagnostic() for item in prepared.deferred)
         environments = prepared.environments
         progress.environments = environments
         try:
@@ -1686,6 +1792,7 @@ def _integrate_exclusive(
         _assert_integration_source(git, selected_commit)
     gate_seconds: list[tuple[float, str]] = list(remote_seconds)
     gate_logs: Mapping[str, Path] = {}
+    local_passed: Sequence[SelectedGate] = ()
     if dry:
         for gate in gate_cmds:
             _assert_integration_source(git, selected_commit)
@@ -1715,7 +1822,9 @@ def _integrate_exclusive(
                 cancelled=advanced.is_set,
                 cancel_reason=CancelReason.UPSTREAM_ADVANCED,
                 deferred=prepared.deferred,
+                gate_timeout=FAST_LANDING_BUDGET.seconds if keep_going else None,
             )
+            runtime = replace(runtime, retry_failures=not keep_going)
             gate_logs = runtime.passed_logs
             try:
                 run_selected_gates(
@@ -1723,7 +1832,14 @@ def _integrate_exclusive(
                     runtime,
                     gate_seconds,
                     host_limit=lambda: concurrent_gate_limit(),
+                    keep_going=keep_going,
                 )
+            except CandidateFailure as exc:
+                if not keep_going or (
+                    isinstance(exc, GateFailure) and not exc.clean_closure
+                ):
+                    raise
+                failures.append(str(exc))
             except DiskCapacityError as exc:
                 raise DriverError(f"gate output capacity refused: {exc}") from exc
             except GateCancellation as exc:
@@ -1746,25 +1862,56 @@ def _integrate_exclusive(
                     f"{upstream_ref} advanced during gates for {git.short(selected_commit)}",
                     tested_tree=tested_tree,
                 ) from exc
+            local_passed = runtime.passed
+            if keep_going:
+                unproved.extend(
+                    f"red landing gate reached its {FAST_LANDING_BUDGET.seconds:g} s deadline: "
+                    + _gate_display(gate.command)
+                    for gate in gate_cmds
+                    if gate in runtime.timed_out
+                )
     if gate_seconds:
         _say(gate_time_summary(gate_seconds))
     tested_tree = None
     if not dry:
-        # Every selected gate passed on this exact tree: the receipt the
-        # pre-push hook requires (docs/design/landing_queue.md, section 9).
         _assert_integration_source(git, selected_commit)
+        passed = [*remote_ran, *local_passed]
+        if keep_going:
+            (failures if failures else unproved).extend(
+                f"selected gate without passing evidence: {_gate_display(gate.command)}"
+                for gate in selected_gates
+                if gate not in passed
+            )
+            missing = red_failures_left(
+                git, selected_commit, main_red_failures(paths), passed
+            )
+            if missing:
+                unproved.append(
+                    "red main still has unproved landing obligations: "
+                    + ", ".join(failure.name for failure in missing)
+                )
         tested_tree = _write_queue_receipt(
             repo,
             git,
             base=upstream_before,
             commit=selected_commit,
-            gates=[*remote_ran, *gate_cmds],
+            gates=passed,
             seconds=gate_seconds,
             logs=gate_logs,
             controller=progress.controller,
             postsubmit_only=left_to_postsubmit(graph_selection, selected_gates),
             carried=carried_records,
+            status=(
+                landing_receipt.ReceiptStatus.FAILED
+                if failures or unproved
+                else landing_receipt.ReceiptStatus.PASSED
+            ),
+            failures=[*failures, *unproved],
         )
+        if unproved:
+            raise DriverError("\n".join([*failures, *unproved]))
+        if failures:
+            raise CandidateFailure("\n".join(failures))
 
     # --- step 6: push (only after every gate is green) ----------------------
     _step(f"push to {upstream_ref}")

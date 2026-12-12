@@ -121,6 +121,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         stderr: Output | None,
         *,
         elapsed_s: float | None,
+        launched_argv: Sequence[str] | None = None,
         child_elapsed_s: float | None = None,
         cleanup_elapsed_s: float | None = None,
         violation: memory_guard.RssViolation | None = None,
@@ -153,10 +154,16 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         worker_peaks: WorkerPeakSummary | None = None,
         output_stall_s: float | None = None,
         child_cpu_seconds: float | None = None,
+        dropped_output_bytes: tuple[int, int] | None = None,
     ) -> None:
+        self.requested_argv = tuple(args)
         super().__init__(
-            args=list(args), returncode=returncode, stdout=stdout, stderr=stderr
+            args=list(self.requested_argv if launched_argv is None else launched_argv),
+            returncode=returncode,
+            stdout=stdout,
+            stderr=stderr,
         )
+        self.dropped_output_bytes = dropped_output_bytes
         self.elapsed_s = elapsed_s
         self.child_elapsed_s = child_elapsed_s
         self.cleanup_elapsed_s = cleanup_elapsed_s
@@ -1221,6 +1228,7 @@ def guarded_completed_process(
     stdout_capture_path: str | Path | None = None,
     stderr_capture_path: str | Path | None = None,
     capture_tail_bytes: int | None = None,
+    capture_limit_bytes: int | None = None,
     text: bool = True,
     timeout: float | None = None,
     limits: HarnessMemoryLimits | None = None,
@@ -1240,6 +1248,7 @@ def guarded_completed_process(
 ) -> GuardedCompletedProcess:
     """``memory_lease`` replaces the limits from ``env``: the kill limit is the
     lease's block budget, fixed, and its ledger decides a block overrun."""
+    requested_argv = tuple(command)
     command, env, no_output_timeout = _bound_git_transfer(
         command, cwd=cwd, env=env, capture_output=capture_output
     )
@@ -1320,6 +1329,11 @@ def guarded_completed_process(
             stdout_capture_path=stdout_capture_path,
             stderr_capture_path=stderr_capture_path,
             capture_tail_bytes=capture_tail_bytes,
+            **(
+                {}
+                if capture_limit_bytes is None
+                else {"capture_limit_bytes": capture_limit_bytes}
+            ),
             input=input,
             stream=stream,
             text=text,
@@ -1477,11 +1491,12 @@ def guarded_completed_process(
             text=text,
         )
     return GuardedCompletedProcess(
-        _launched_argv(command, guarded.child_process),
+        requested_argv,
         guarded.returncode,
         guarded.stdout,
         stderr,
         elapsed_s=guarded.elapsed_s,
+        launched_argv=_launched_argv(command, guarded.child_process),
         child_elapsed_s=guarded.child_elapsed_s,
         cleanup_elapsed_s=guarded.cleanup_elapsed_s,
         violation=guarded.violation,
@@ -1510,6 +1525,7 @@ def guarded_completed_process(
         descendants_closed=guarded.descendants_closed,
         worker_peaks=guarded.worker_peaks,
         output_stall_s=guarded.output_stall_s,
+        dropped_output_bytes=guarded.dropped_output_bytes,
     )
 
 
@@ -1571,6 +1587,7 @@ def guarded_completed_process_to_tempfiles(
     direct child exits.
     """
 
+    requested_argv = tuple(command)
     cwd = Path(cwd) if cwd is not None else None
     command, env, no_output_timeout = _bound_git_transfer(
         command, cwd=cwd, env=env, capture_output=True
@@ -1750,11 +1767,12 @@ def guarded_completed_process_to_tempfiles(
             ),
         )
     return GuardedCompletedProcess(
-        _launched_argv(command, guarded.child_process),
+        requested_argv,
         guarded.returncode,
         stdout,
         stderr,
         elapsed_s=guarded.elapsed_s,
+        launched_argv=_launched_argv(command, guarded.child_process),
         child_cpu_seconds=guarded.child_cpu_seconds,
         child_elapsed_s=guarded.child_elapsed_s,
         cleanup_elapsed_s=guarded.cleanup_elapsed_s,

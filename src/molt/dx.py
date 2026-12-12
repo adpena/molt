@@ -2420,7 +2420,7 @@ def product_store_dir(project_root: Path, env: Mapping[str, str]) -> Path:
     uses the store in that root's ``target`` directory, as every checkout of a
     user shares Go's build cache (``molt.cli.product_store``, design 56
     section 2.8). That covers checkout and session targets, and the farm's
-    per-slot targets (``trunk_loop.slot_cargo_target``): the store keys
+    run-owned targets under the farm custody root. The store keys
     entries by input identity and admits one builder per identity, so slots
     reuse one another's products. An explicit ``CARGO_TARGET_DIR`` outside
     the artifact root is operator-owned, so it keeps a store of its own. It
