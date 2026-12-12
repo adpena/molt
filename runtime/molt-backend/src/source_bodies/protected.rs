@@ -809,7 +809,7 @@ impl<'t> Emitter<'t> {
                 for arg in args {
                     self.emit_value(
                         OpKind::CallargsPushPos,
-                        [prepared.builder.clone(), arg],
+                        [prepared.builder.name.clone(), arg],
                         pos,
                     );
                 }

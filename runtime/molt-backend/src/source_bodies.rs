@@ -37,7 +37,7 @@ use molt_ir::tir::numeric_facts::IntRange;
 use molt_ir::tir::op_kinds_generated::{
     ExceptionEdgeKind, kind_defers_source_exception_check, simpleir_runtime_attribute_requirements,
 };
-use molt_ir::{OpIR, OpKind, ParameterCustody};
+use molt_ir::{CallArgumentForm, OpIR, OpKind, ParameterCustody};
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
 /// Only source nodes that introduced callable activations appear in the census.
@@ -258,9 +258,15 @@ enum BuilderTarget {
 }
 
 #[derive(Clone)]
+struct CallBuilder {
+    name: String,
+    form: CallArgumentForm,
+}
+
+#[derive(Clone)]
 struct PreparedCall {
     callable: String,
-    builder: String,
+    builder: CallBuilder,
 }
 
 struct Operand {
@@ -2490,6 +2496,15 @@ impl<'t> Emitter<'t> {
         Ok(self.value(join, pos))
     }
 
+    fn call_builder(&mut self, form: CallArgumentForm, pos: Option<Position>) -> CallBuilder {
+        let mut op = OpIR::new(OpKind::CallargsNew);
+        op.s_value = form.wire_token().map(str::to_owned);
+        CallBuilder {
+            name: self.value(op, pos).name,
+            form,
+        }
+    }
+
     fn prepare_method(
         &mut self,
         [callable, receiver]: [String; 2],
@@ -2497,10 +2512,10 @@ impl<'t> Emitter<'t> {
     ) -> PreparedCall {
         // The load's second result may be the null sentinel, which is
         // never an object slot. Consume it before any operand can suspend.
-        let builder = self.value(OpIR::new(OpKind::CallargsNew), pos).name;
+        let builder = self.call_builder(CallArgumentForm::Stack, pos);
         self.emit_effect(
             OpKind::CallargsPushMethodReceiver,
-            [builder.clone(), receiver],
+            [builder.name.clone(), receiver],
             pos,
         );
         PreparedCall { callable, builder }
@@ -2546,13 +2561,8 @@ impl<'t> Emitter<'t> {
             // Allocate at the first push. On a failed merge the mapping
             // retires before the older operands still awaiting expansion.
             let handle = builder
-                .get_or_insert_with(|| {
-                    let mut op = OpIR::new(OpKind::CallargsNew);
-                    op.s_value = molt_ir::CallArgumentForm::Expanded
-                        .wire_token()
-                        .map(str::to_owned);
-                    self.value(op, pos).name
-                })
+                .get_or_insert_with(|| self.call_builder(CallArgumentForm::Expanded, pos))
+                .name
                 .clone();
             let value = std::mem::take(&mut values[index]);
             if let Some(name) = key {
@@ -2573,9 +2583,9 @@ impl<'t> Emitter<'t> {
 
     fn finish_call(&mut self, prepared: PreparedCall, pos: Option<Position>) -> Operand {
         let mut call = OpIR::new(OpKind::CallBind);
-        call.args = Some(vec![prepared.callable, prepared.builder]);
+        call.args = Some(vec![prepared.callable, prepared.builder.name]);
         call.cold_mut().argument_custody = Some(vec![
-            ParameterCustody::Borrowed,
+            prepared.builder.form.callable_custody(),
             ParameterCustody::Transferred,
         ]);
         self.value(call, pos)

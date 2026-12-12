@@ -1572,10 +1572,7 @@ fn validate_source_call_forms(func: &FunctionIR) -> Result<(), String> {
             else {
                 continue;
             };
-            let expected = match form {
-                crate::CallArgumentForm::Stack => ParameterCustody::Transferred,
-                crate::CallArgumentForm::Expanded => ParameterCustody::Borrowed,
-            };
+            let expected = form.callable_custody();
             if custody.get(callable) != Some(&expected) {
                 return Err(format!(
                     "function `{}` op#{op_index} `{}`: {form:?} call form requires callable custody {expected:?}",
