@@ -1102,7 +1102,8 @@ impl DiscoveryStage<'_> {
                                 package.map(str::to_owned),
                                 Arc::clone(&prior.input.namespace),
                             )]
-                            .into(),
+                            .into_iter()
+                            .collect(),
                         });
                 if revision.digest == prior.input.key {
                     let id = prior.input.id;
