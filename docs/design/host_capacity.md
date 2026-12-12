@@ -550,7 +550,18 @@ Choose the lexicographic minimum in this order.
    grants and the host reserve.
 3. An available target without a writer queue, then fewer queued and held
    writers. Ignore writer contention for runs independent of their targets.
-4. Lower projected load per CPU, then inventory name in lexical order.
+4. Lower maximum of projected CPU and memory shares, then lower CPU share,
+   then inventory name in lexical order. Use thousandths of usable capacity.
+   CPU adds the requested workers to the greater of load and live grants.
+   Memory adds the minimum request to the greater of occupied and committed
+   bytes. Both use the same leases as admission.
+
+On 12 December the CPU-only tie break chose the idle 24-CPU guest for a
+shared build. It completed 14 groups before the 600 s try-run budget expired.
+One 30 GiB reader request had 15,096,453,120 bytes available. A one-worker
+minimum can fit while parallel phases lose most of their workers. Rank the
+limiting resource even between two otherwise idle hosts. This is a placement
+estimate. The actual grant and the original deadline remain authoritative.
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory

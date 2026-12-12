@@ -64,7 +64,8 @@ owns the current work and evidence.
   See [build early cutoff](docs/design/build_early_cutoff.md) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Make builds disposable.** Budget each physical volume before admitting
-  overlapping runs. Keep reusable outputs in bounded, content-addressed
+  overlapping runs. Rank hosts by the larger projected CPU or memory
+  share. Keep reusable outputs in bounded, content-addressed
   stores. Release each run's workspace and test outputs after its last
   reader closes, including recovery after interruption. Bound unit lookup
   once earlier reclaim has restored the admission floor. Qualify restored
