@@ -1,6 +1,6 @@
 # The compiler pipeline moves from Python to Rust
 
-Front-half order updated 2026-12-11. The integrator accepted the architecture on 2026-11-28. Public main
+Front-half order updated 2026-12-12. The integrator accepted the architecture on 2026-11-28. Public main
 `4fc623e19fcc` carries the admitted Rust discovery and binding reuse slice (HF-938).
 Public main `db23eff1b68d` carries opaque Rust callable
 operations through Python module and program assembly. Whole-module Rust lowering (HF-981) and
@@ -8,9 +8,9 @@ the Rust CLI driver (HF-982) remain open. This document owns the decision, bound
 
 ## Why
 
-The compiler still starts host Python and performs discovery, binding, lowering
-and build orchestration there. Those responsibilities determine the startup
-and rebuild costs. The emitted programs run independently of host Python.
+The compiler still starts host Python to admit inputs, consume binding facts,
+lower remaining bodies and assemble the build. Rust resolves the program graph
+and holds the source revisions that produced its answers. The emitted programs run independently of host Python.
 
 | Evidence (macOS arm64, 2026-11-28) | Python today | Rust reference |
 |---|---|---|
@@ -208,8 +208,8 @@ operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python still selects
 declarations, lowers other bodies, and publishes declaration location tables.
 Each refused body carries its owner, its first refusal and the innermost
-statement or expression that met it, as typed enums in the module's syntax
-facts. The facts store keeps them, so a store hit still reports them. The build
+statement or expression that met it. The callable publisher issues these
+typed facts with the selected program revision after import settlement. The build
 diagnostics list the rows as `source_body_refusals` and count them by cause and
 by cause and node class. That census chooses the next admitted body shape.
 
@@ -303,8 +303,9 @@ withdrawing the proof changes the receipt even when the source is identical.
 The public release LLVM experiment specialized and inlined an imported
 integer helper and still handled the arbitrary-precision call.
 
-The Python-led build currently requests writable frames and uses that
-conservative policy for supplied callable bodies. The experiment at
+The build requests writable frames when the program has a potential frame
+writer or lacks a namespace premise. A settled absence of writers lets the
+issuer use stable local homes. The experiment at
 `4e4057d37b` classified general attribute forwarding as a frame-local write.
 That expanded the dataclass witness from 15 to 34 modules and lost the
 computed SQL dialect provider in all three binding variants. A stable-frame
@@ -629,9 +630,8 @@ and resolution evidence can change independently. A catalog edit stages only
 its new or withdrawn inputs through the existing revision admission. Import
 cycle analysis enumerates reached modules and their edges. When the observed
 sources and lookup answers still agree, the compiler retains the settled root
-and its already projected wire rows. File admission still needs actual
-resolver observations before the ordinary build can use this ownership to
-retire Python graph convergence. Keep explicit controls for inserting an
+and its already projected wire rows. File admission binds the selected providers
+and unresolved candidates to those observations. Keep explicit controls for inserting an
 unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
@@ -822,26 +822,111 @@ the entire change removes from real builds.
    a held-out client. Measure cold, ready and edit work end to end.
 
 The schema for all four steps lives in `runtime/backend_protocol.toml` (version
-30 at `8d9a2abb07`). Change the shape there and generate both language bindings
+41 at `ee99741d2c`). Change the shape there and generate both language bindings
 and the daemon version together. The filesystem and namespace branches assigned
 overlapping version numbers to different shapes. Importing a generated file from
 either branch would silently split the contract.
 
 ### Reuse of earlier work
 
-The live branch already owns the binding masks, the refusal cause and the source
-owner. Preserve them. Take the computed-store transfer and static-rebind witness
-from `e0236c3c56` and `eae348d63b`. Include positional forwarding
-(`0e6ef3731d`, `a217a83410`), frame writer propagation (`33b53c18aa`) and
-the identity-catalog rows (`075006d1fb`, `e13c0aa5c0`) across all graph inputs.
-Check individual differences against the frozen import and owner vectors
-(`254c35b40c`, `aadabbd9ac`). Use the narrower filesystem slice through
-`0c5b3f9c79` for the held resolver, import site and publication fence. The
-larger `cc698cbd58` chain also changes body publication and assumes its own
-protocol. Take its missing semantics individually so the existing producers
-remain authoritative until replacement.
+The discovery cut uses the resolver, import sites and publication fence
+from the work through `0c5b3f9c79`. The later work through `cc698cbd58`
+supplies the provider worklist, namespace transfers and application
+integration. Both feed the existing source owner and callable publisher.
+Regenerate the common schema instead of merging the donors' incompatible
+protocol files. The separate fuzz workspace needs the filesystem dependencies
+from `671b2d1026` as well as the Python identity leaf.
+
+### Filesystem and namespace publication
+
+The driver supplies ordered roots, SDK membership, registry exports,
+admission policy and support roles. The Rust owner resolves entries and
+settles provider demand, namespace writes and callable publication against
+the same captures. A changed provider or changed bytes can invalidate a
+decision even if the importing source stayed fixed. The driver can assess
+a rejected source only against its physical path and digest. Decode and
+parse checks in the owner constrain which answer it accepts.
+
+A fresh revision starts with no known foreign writes or opaque activations.
+The solver adds each newly reached writer and escape. An unknown activation
+set already admits every caller, so settlement cannot recover the exact
+receiver in a closed module from that seed. The owner initializes this
+state once. The caller supplies the selected runtime's intrinsic mask.
+
+An import statement and a string passed to the import machinery have
+different grammars. The SQLGlot graph queried `sqlglot.dialects.return`.
+That name can be missing or name a source even though an import statement
+cannot spell it. For ordinary dotted identifiers use ty's runtime resolver.
+For string components outside that grammar, reuse the same Ruff database
+and package, file and namespace probes that serve top-level modules. Each
+child sees just the selected parent's locations. Lookups cannot introduce
+path separators or change roots. The location differential now includes
+keyword names such as `tests/differential/basic/lambda.py`.
+
+Three questions give different results for a dormant import. A provider
+selector returns a location without activating an entry. A lowering plan
+can require that location to generate a function. Only a reachable import
+executes its module. The plan must record a missing or refused package even
+when its caller never runs, and a repaired package can admit a child without
+changing execution reachability. The lookup differential uses the first
+query. The program differential compares actual CPython imports to the
+selected graph.
+
+A constructed object keeps its class origin across bound method selection.
+Declared writes, argument escape and unresolved stores constrain when the
+compiler can use the origin. Calling one method makes that member and
+applicable protocols reachable. Scheduling every method on construction
+pulled `math` into the minimal dataclass graph. Computed import arguments
+can also be slices of literals supplied by the caller. Retain those values
+through argument binding, but keep an open demand for recursion that can
+grow a new string without bound.
+
+The cut from `09bb77b750` through `ee99741d2c` removes the Python graph
+replay, graph discovery and source demand modules. Across 46 files under
+`src/molt` it removes 16,800 lines and adds 1,805. These counts describe
+ownership. The performance comparison still needs cold, ready and edited
+builds on the same workload and host.
+
+The source request acquires the build's selected compiler process before
+graph construction. The daemon holds one accepted filesystem revision.
+Each new client checks the complete selection policy and target, then
+replays provider reads, including absences, and checks source captures.
+A competing publication cannot replace a newer graph. Per-build state
+remains local to each connection. Writing the final output still requires
+its own source fence. The one-shot compiler has no cross-process reuse.
+After the 122.70 s edit below, `0c5de8358e` moved the existing scan
+owner to the workspace. An edit still rebinds policy. Unchanged files
+can carry their typed tree across connections under the same parse view.
+
+The class of a constructed object flows through source values and bound
+formals. A member store can shadow a method supplied by a base. An
+unresolved base or computed store and access to the instance dictionary
+also prevent a closed lookup proof. Publish the affected class definition
+in the namespace premise, including classes with no methods of their own.
 
 ### Observed coverage
+
+On Linux AArch64 at `d172d0eaf9`, an LLVM dev full SQLGlot build against
+target 3.15 compiled 173 modules with no cached bodies. The guest matched
+all 58,114 CPython 3.15.2 output bytes. CPython code objects identified
+5,183 optimized synchronous source definitions and lambdas without cells
+or free variables. Rust lowered 5,033 through callable publication and 51
+through Rust initializers. Of the rest, 63 hit a generator expression and
+17 a lambda. Conditional compilation skipped 18 under `TYPE_CHECKING` and
+one Windows-only definition. Another 4,204 optimized code objects were
+generated annotation functions. The four missing records across *all*
+execution kinds were two closure owners and their nested functions in
+`importlib.metadata._functools`.
+
+Cold wall time was 242.54 s and ready wall time 6.55 s. Maximum resident
+sizes from GNU time were 2,237,012 and 943,144 KiB respectively. The
+cold graph took 103.55 s, IR lowering 32.84 s and held compilation
+98.24 s. Ready graph time fell from 132.78 s at `ee99741d2c` to 0.079 s
+after the new client stopped repeating settlement. Appending a print to
+the entry invalidated that result. The edited guest matched all 58,127
+bytes. The edit took 122.70 s wall and 1,987,036 KiB, including 109.25 s
+in graph construction. Separate runs on a shared host do not qualify a
+throughput improvement.
 
 The cold SQLGlot build at `b86ecc97de` assigned 843 emitted functions (56,076 operations)
 to Rust and 10,461 (1,533,078 operations) to Python. The aggregate includes initializer
@@ -1538,12 +1623,11 @@ capture even when the previous record remains available for reusable inputs.
 If a higher-priority provider appears during lowering, reject publication and
 preserve the previous product. A subsequent build resolves the new provider.
 
-While the public driver still assembles a Python graph, its retained graph
-reader reuses the admitted entry snapshot. Runtime-import custody recomputes
-relocated AST digests from the same snapshots that qualified graph replay.
-Graph record publication uses captured source bytes still held by discovery.
-The final product publication checks those input generations against the
-live filesystem.
+The driver consumes the entry, ordered modules and lowering plan in the
+same filesystem result. It verifies that the requested entry owns the
+returned slot. A refused entry stops the build before body publication.
+The remaining per-source Python import-scan records serve separate readers.
+They no longer determine the program graph.
 
 The product record, settled source graph and completed lowering plan have
 separate admission checks. A verified product can skip compilation. When the
@@ -1557,9 +1641,8 @@ observations. Use the existing `validate_inputs` publication callback before
 committing native and linked Wasm outputs. A failed or superseded revision
 keeps the previous admitted result and any published product. The staged owner
 keeps its filesystem database and accepted graph across requests in one
-workspace in a single session. Normal commands open new connections. Before
-retiring persistent Python graph replay, retain the accepted compiler inputs
-and query state in the resident compiler across connections and qualify them
+workspace in a single session. Normal commands open new connections. Qualify reuse
+of accepted compiler inputs and query state across resident connections
 against the current workspace, compiler identity, target and search policy.
 Request-local publication state stays with the request. An incomplete change
 set or a directory replacement starts a fresh filesystem database. A tree
@@ -1625,11 +1708,10 @@ selection, runtime registry obligations and the lowering plan.
 Validate each reached native artifact with the existing manifest, ABI,
 symbol, export and support-source checks.
 
-Python owns entry resolution and graph discovery on the ordinary build
-today. Rust owns its syntax and dependency scheduling. Retire Python graph
-augmentation, persistence and replay when the held result supplies every
-ordinary consumer. The deletion tree must drive cold and edited builds
-through the same owner. Qualify Windows host capture and the production
+Ordinary builds consume Rust entry resolution, graph discovery and
+dependency scheduling through the held result. Cold and edited builds
+must both preserve the same provider and diagnostic contracts.
+Qualify Windows host capture and the production
 feature set separately from the native and Wasm guest targets.
 
 The resolver and its last admitted graph can transfer together to the next
@@ -1701,16 +1783,11 @@ source in an unsupported codec from the held bytes, and use the entry error
 before admitting the emission toolchain. A refused import
 supplies the existing guest error stub and stops lookups of children beneath a
 refused package. I/O failures, replaced captures and SDK digest mismatches
-fail the build input check. Ordinary builds still admit the
-graph through Python discovery or replay and still lower general source bodies
-in Python. Retiring those producers requires the cold and retained Rust graph
-routes to supply the same authoritative inputs to lowering and publication.
-
-Verify the graph cutover on ordinary cold and edited builds with tripwires at
-Python physical entry selection, graph discovery, augmentation, replay and
-the second lowering-plan request. Assert that the held Rust route executed and
-compare its ordered provider and graph decisions with captured reference
-observations. Keep the eligible product-hit control and force an edit through
+fail the build input check. Ordinary builds no longer run Python graph
+discovery, augmentation or whole-graph replay. The `discover_program`
+response includes the lowering plan. Compare its ordered provider and graph
+decisions with the target oracle on cold and edited builds. Keep the eligible
+product-hit control and force an edit through
 the resident compiler to distinguish graph reuse from skipping the compiler
 entirely. Remaining body lowerers consume the settled result. Verify their
 cutover with tripwires at the replaced
@@ -2055,19 +2132,33 @@ user sees.
 | E6 | Native extensions load only from admitted, source-built packages. CPython loads any `.so` on the path. | Existing build error: `module <importer> imports <name> (<path>), which resolves under an external root outside every admitted external package; admit its package ... or move it under a program root`. |
 | E7 | Resolution follows the declared target platform and Python minor, not the host. | New in 1a: build error `module <name> is not available for target <platform>/<minor>`, when only another target provides it. |
 
-The stated E4 map for pure-Python stdlib modules. CPython 3.15.2 imports each
-one on the SQLGlot build's route; the patched importer named here does not,
-because the Molt provider does that importer's work.
+For closure, start at the script, following successful import edges.
+Record fast-path imports of modules CPython already loaded and requests
+through importlib. Isolated startup, the runpy harness and the observation
+code have their own roots. A module they import also counts if the program
+requests it. The [resolution differential](../../tests/test_import_resolution_differential.py)
+owns the exact E4 edge map in `_PROVIDER_EDGES`. It ends a CPython
+implementation dependency only at its patched importer. Both CPython
+endpoints must come from its stdlib and the importing provider must come
+from Molt's stdlib. A direct program import, another importer and a local
+module shadowing the provider still require resolution.
 
-| CPython module | CPython importer | Molt provider |
-|---|---|---|
-| `re._casefix`, `re._compiler`, `re._constants`, `re._parser` | `re` | The `molt_re_*` Rust intrinsics behind the patched `re` |
-| `ast`, `dis`, `token`, `tokenize`, `linecache` | `inspect` | The `molt_inspect_*` Rust intrinsics behind the patched `inspect` |
-| `linecache` | `traceback` | The `molt_traceback_*` Rust intrinsics behind the patched `traceback` |
-| `_py_warnings` | `warnings` | `_warnings` and the `molt_warnings_*` Rust intrinsics behind the patched `warnings` |
-| `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
-| `_missing_stdlib_info` | `traceback` | Absent by design. CPython's build writes it to describe that build's disabled extensions; pinned `traceback.py` imports it inside `try`/`except ImportError` |
-| CPython's generated POSIX build table | `sysconfig` | [Molt derives configuration from the running binary](sysconfig_build_values.md). Only the exact stdlib source loaded by the oracle's `sysconfig` as its build variables must be absent. Program roots and other sources still require ordinary resolution. |
+On the SQLGlot route the patched providers use the following facilities.
+
+- Regular expressions, JSON and formatting use the Rust engine, codec
+  and string operations. Date, decimal and heap operations use intrinsics
+  in the public modules.
+- Annotation evaluation, signatures, data class fields and typing use
+  compiler metadata and runtime primitives. The traceback and warning
+  providers own their formatting. CPython's generated list of disabled
+  extensions describes that CPython build.
+- The metadata provider uses the runtime package index. The path provider
+  uses the shared path, stream and file metadata owners. Threads and
+  weak containers use the runtime registry and weak container operations.
+
+For `sysconfig` only the oracle's own generated POSIX build variables
+may be absent. [Molt derives configuration from the running binary](sysconfig_build_values.md).
+Program roots and other sources still require ordinary resolution.
 
 Three more stated classes count in the differential's summary, not as
 failures. "Unavailable (HF-855)": a module, or a data directory inside a
@@ -2392,10 +2483,10 @@ its closing line. Inside an edit, only a unique, byte-identical load of a
 name subscription and its two name operands at the same coordinates can
 retain a source witness.
 
-Persisted Python replay compares the complete fresh result digest for each
-changed query that requires evaluation. It reattaches the typed writer
-witnesses to revalidated coordinates and rechecks resolver topology and source
-leases before publication. The separate resident Rust settled-program store
+Before the cut, persisted Python replay compared the complete result digest
+for each changed query, reattached the typed writer witnesses to revalidated
+coordinates and rechecked resolver topology and source leases before
+publication. The resident Rust settled-program store
 rechecks its positive and negative catalog reads and consulted source leases
 on reuse.
 
