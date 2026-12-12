@@ -1107,7 +1107,7 @@ def _superseded_units(
     from molt.file_deletion import owned_leaf
 
     pending: list[tuple[int, Path]] = []
-    siblings: dict[Path, list[tuple[int, Path]]] = {}
+    packages_by_path: dict[Path, list[tuple[int, Path]]] = {}
     for profile in profiles:
         build = profile / "build"
         try:
@@ -1136,10 +1136,16 @@ def _superseded_units(
             except OSError:
                 continue
             if len(units) > 1 and units[0][0] < cutoff:
-                siblings[directory] = units
+                packages_by_path[directory] = units
                 pending.extend(item for item in units if item[0] < cutoff)
     heapq.heapify(pending)
 
+    # A test-heavy crate can have hundreds of different targets but just
+    # one build of each. Group the directory entries by Cargo's marker name
+    # before paying for any cold fingerprint contents. Names only exclude
+    # candidates. Both sides still require complete validated records.
+    roles: dict[Path, str] = {}
+    siblings: dict[tuple[Path, str], list[Path]] = {}
     records: dict[Path, CargoUnit | None] = {}
 
     def read(path: Path) -> CargoUnit | None:
@@ -1154,17 +1160,33 @@ def _superseded_units(
     newest: dict[tuple[Path, tuple[str, int, int, int, int]], int] = {}
     while pending:
         earliest, path = heapq.heappop(pending)
+        directory = path.parent
+        for _, sibling in packages_by_path.pop(directory, ()):
+            fingerprint = sibling / "fingerprint"
+            try:
+                info = fingerprint.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+                    continue
+                with os.scandir(fingerprint) as entries:
+                    (role,) = (e.name[:-5] for e in entries if e.name.endswith(".json"))
+            except (OSError, ValueError):
+                continue
+            group = siblings.setdefault((directory, role), [])
+            group.append(sibling)
+            if len(group) > 1:
+                roles[group[0]] = roles[sibling] = role
+        if path not in roles:
+            continue
+        unexamined = siblings[directory, roles[path]]
         unit = read(path)
         if unit is None or unit.last_use_ns >= cutoff:
             continue
         if earliest < unit.last_use_ns:
             heapq.heappush(pending, (unit.last_use_ns, path))
             continue
-        directory = path.parent
         key = directory, unit.family
-        unexamined = siblings[directory]
         while newest.get(key, 0) <= unit.last_use_ns and unexamined:
-            witness = read(unexamined.pop()[1])
+            witness = read(unexamined.pop())
             if witness is not None:
                 found = directory, witness.family
                 newest[found] = max(newest.get(found, 0), witness.last_use_ns)

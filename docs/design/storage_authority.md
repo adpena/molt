@@ -1152,7 +1152,15 @@ window, build-script trees and ambiguous records. Last use takes the newer
 of writes and observed reads of the fingerprint marker or outputs. Linux
 relatime can coalesce reads, so age alone cannot grant custody. Recheck each
 unit under the locks, rename to the index tombstone, delete and remeasure.
-Cargo can rebuild an evicted variant on later demand.
+Cargo can rebuild an evicted variant on later demand. Group marker names
+within each package before reading cold fingerprints. A lone role has no
+possible successor. Only the complete records can establish supersession.
+
+On Lima two collected, retired runs still charged 20 GiB each to the
+backing volume. Key each hold by commit and run ID. Before reserving,
+read only those runs on the selected host and device. An interrupted
+release is safe to finish after the matching record reaches a terminal
+state. Missing, mismatched and active records retain their charges.
 
 Below the build floor the existing full collector can also reclaim idle
 targets. For explicit recovery run

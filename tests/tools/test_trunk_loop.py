@@ -325,11 +325,14 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
         BuildVolume, "_lock", property(lambda dev: tmp_path / f"{dev.device}.lock")
     )
     first, second = (f"20261210T000000Z-{ordinal:032x}" for ordinal in (1, 2))
-    record_path = tmp_path / first / "run.json"
+    commit = "1" * 40
+    record_path = tmp_path / commit / "lima" / "runs" / first / "run.json"
     nonce = first.partition("-")[2]
     record: dict[str, object] = {
+        "schema": trunk_loop.SCHEMA,
+        "host": {"name": "lima"},
         "run_id": first,
-        "commit": "1" * 40,
+        "commit": commit,
         "state": trunk_loop.RunState.PREPARING.value,
         "lima_backing_device": volume.device,
         "stage": f"/tmp/molt-cross-{nonce}",
@@ -341,7 +344,7 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
         return 45 * gib
 
     def reserve(owner: str) -> None:
-        volume.reserve_lima(owner, tmp_path, 20 * gib, measure_free_bytes=free)
+        volume.reserve_lima(commit, owner, tmp_path, 20 * gib, measure_free_bytes=free)
 
     with volume.local_cargo():
         with pytest.raises(DiskCapacityError, match="live Cargo build"):
@@ -354,12 +357,19 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
     with pytest.raises(DiskCapacityError, match=first):
         with volume.local_cargo():
             pytest.fail("Cargo started on the reserved Lima device")
+    trunk_loop._release_terminal_holds(volume, tmp_path, "lima")
     with pytest.raises(DiskCapacityError) as excess:
         reserve(second)
     assert excess.value.rejected[0].required_bytes == 65 * gib
     if closure == "cancelled":
         trunk_loop.transition(record, trunk_loop.RunState.CANCELLED)
-        trunk_loop._write_run_record(record_path, record)
+        # The collector exits between publishing closure and releasing space.
+        trunk_loop.write_json(record_path, {**record, "nonce": "other"})
+        trunk_loop._release_terminal_holds(volume, tmp_path, "lima")
+        with pytest.raises(DiskCapacityError):
+            reserve(second)
+        trunk_loop.write_json(record_path, record)
+        trunk_loop._release_terminal_holds(volume, tmp_path, "lima")
     else:
 
         def inactive(
@@ -406,7 +416,7 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
     with volume.local_cargo(), volume.local_cargo():
         pass
     reserve(second)
-    volume.release_lima(second)
+    volume.release_lima(commit, second)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")

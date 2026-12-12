@@ -815,12 +815,24 @@ class BuildVolume:
     def _reservations(self) -> Iterator[Path]:
         return self._lock.with_suffix(".lima").glob("*.reserved")
 
-    def _reservation(self, owner: str) -> Path:
-        if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}", owner):
+    def _reservation(self, commit: str, owner: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(
+            r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}", owner
+        ):
             raise ValueError(
                 f"invalid farm run identity for volume reservation: {owner!r}"
             )
-        return self._lock.with_suffix(".lima") / f"{owner}.reserved"
+        return self._lock.with_suffix(".lima") / f"{commit}.{owner}.reserved"
+
+    def lima_runs(self) -> Iterator[tuple[str, str]]:
+        """Only admit keys that address exactly one run under the selected host."""
+        for path in self._reservations():
+            commit, _, owner = path.stem.partition(".")
+            try:
+                self._reservation(commit, owner)
+            except ValueError:
+                continue  # Unknown holds remain charged.
+            yield commit, owner
 
     def _busy(self, owner: str) -> DiskCapacityError:
         return DiskCapacityError(
@@ -845,6 +857,7 @@ class BuildVolume:
 
     def reserve_lima(
         self,
+        commit: str,
         owner: str,
         path: Path,
         growth_bytes: int,
@@ -862,7 +875,7 @@ class BuildVolume:
         try:
             if self != BuildVolume.at(path):
                 raise self._busy("a replaced backing device")
-            reservation = self._reservation(owner)
+            reservation = self._reservation(commit, owner)
             committed = 0
             for active in self._reservations():
                 try:
@@ -885,8 +898,8 @@ class BuildVolume:
         finally:
             _release_file_lock(handle)
 
-    def release_lima(self, owner: str) -> None:
-        self._reservation(owner).unlink(missing_ok=True)
+    def release_lima(self, commit: str, owner: str) -> None:
+        self._reservation(commit, owner).unlink(missing_ok=True)
 
 
 @contextmanager

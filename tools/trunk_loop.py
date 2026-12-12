@@ -44,6 +44,7 @@ bind_repository_imports(__file__)
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
+    from molt.disk_capacity import BuildVolume
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
 
@@ -132,7 +133,37 @@ def _release_lima_reservation(path: Path, record: Mapping[str, object]) -> None:
 
         if not isinstance(device, int) or isinstance(device, bool):
             raise ValueError("Lima backing device must be the reserved device number")
-        BuildVolume(device).release_lima(path.parent.name)
+        commit = record["commit"]
+        if not isinstance(commit, str):
+            raise ValueError("Lima backing reservation requires a commit")
+        BuildVolume(device).release_lima(commit, path.parent.name)
+
+
+def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None:
+    """Recover an interrupted release without sweeping historical runs.
+
+    Run states have no exits from closure. The same durable publication that
+    permits normal release is enough even if a later retirement is pending.
+    """
+    for commit, owner in backing.lima_runs():
+        path = runs / commit / host / "runs" / owner / "run.json"
+        try:
+            record = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("schema") == SCHEMA
+            and record.get("run_id") == owner
+            and record.get("nonce") == owner.partition("-")[2]
+            and record.get("commit") == commit
+            and isinstance(record.get("host"), dict)
+            and record["host"].get("name") == host
+            and record.get("lima_backing_device") == backing.device
+            and isinstance(record.get("state"), str)
+            and record["state"] in _TERMINAL_RUN_STATES
+        ):
+            _release_lima_reservation(path, record)
 
 
 def _write_run_record(path: Path, record: dict) -> None:
@@ -1478,9 +1509,8 @@ def start(
 
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + transport._nonce
     artifact = artifact_root(repo)
-    run_root = (
-        artifact / "evidence" / "trunk-loop" / subject / host.name / "runs" / run_id
-    )
+    runs = artifact / "evidence" / "trunk-loop"
+    run_root = runs / subject / host.name / "runs" / run_id
     if not maintenance:
         require_build_capacity((run_root,), artifact_root=artifact)
     run_root.mkdir(parents=True, exist_ok=False)
@@ -1516,10 +1546,11 @@ def start(
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
             if backing is not None:
+                _release_terminal_holds(backing, runs, host.name)
 
                 def reserve() -> None:
                     backing.reserve_lima(
-                        run_id, host.lima_dir, host.proof_build_gb * 1024**3
+                        subject, run_id, host.lima_dir, host.proof_build_gb * 1024**3
                     )
 
                 if deficit := lima_backing_deficit(host, transport, admit=reserve):
