@@ -1,5 +1,7 @@
 //! Host-tool process budgets, independent of compiler IR and runtime allocations.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_HOST_PROCESS");
+
 mod cpu;
 mod resident;
 pub use cpu::current_process_cpu_time;

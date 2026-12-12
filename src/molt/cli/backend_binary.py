@@ -25,6 +25,7 @@ from molt.cli.backend_generation import (
 from molt.cli.build_locks import BuildLockAcquisitionError, _build_lock
 from molt.cli.cache_fingerprints import (
     _SOURCE_TREE_FINGERPRINT_TRANSACTION,
+    _source_tree_fingerprint_transaction,
     _backend_source_identity_inputs,
     _backend_source_paths,
 )
@@ -36,7 +37,6 @@ from molt.cli.cargo_execution import (
     _run_resolved_cargo_plan,
 )
 from molt.cli.command_runtime import _run_subprocess_captured_to_tempfiles
-from molt.cli.compiler_metadata import _compiler_clean_source_state
 from molt.cli.diagnostic_text import cargo_failure_summary
 from molt.cli.compiler_identity import (
     BackendBuildAdmission,
@@ -52,7 +52,6 @@ from molt.cli.runtime_fingerprints import (
     _admitted_runtime_fingerprint,
     _fingerprint_payload,
     _read_runtime_fingerprint,
-    _stored_fingerprint_matches_clean_source_state,
     _stored_fingerprint_matches_source_metadata,
 )
 from molt.cli.rust_cpu_policy import RustCpuPolicy
@@ -76,6 +75,7 @@ from molt.toolchain_identity import (
     StableRegularFileIdentity,
     StableRegularFileObservation,
     stable_executable_probe,
+    stable_regular_file_version,
     verify_stable_regular_file_identity,
 )
 
@@ -295,9 +295,9 @@ def _backend_fingerprint_path(
 ) -> Path:
     """This checkout's identity memo for the backend variant ``artifact``.
 
-    It holds the source identity and the metadata that let a later build reuse
-    it without hashing sources. Selection and bytes live in the product store,
-    never here.
+    It holds the source identity, metadata for reuse without hashing sources
+    and the last admitted content and environment for Cargo Fresh verification.
+    Only the product store selects an executable.
     """
     namespace = hashlib.sha256(os.fsencode(project_root.resolve())).hexdigest()
     return _artifact_state_path_for_build_state_root(
@@ -470,10 +470,14 @@ def _require_unpublished_host_tool(
 
 
 def _remember_backend_identity(
-    memo: Path, stored: Mapping[str, Any] | None, fingerprint: Mapping[str, Any]
+    memo: Path,
+    stored: Mapping[str, object] | None,
+    fingerprint: Mapping[str, object],
+    binary: StableRegularFileIdentity,
 ) -> None:
-    """Keep this checkout's identity memo current; a failed write costs a rehash."""
+    """Only successful admission can establish a prior for a Fresh result."""
     current = {key: fingerprint.get(key) for key in _BACKEND_IDENTITY_MEMO_KEYS}
+    current["artifact_content_identity"] = artifact_bytes_identity(binary)
     if stored is not None and all(
         stored.get(key) == value for key, value in current.items()
     ):
@@ -489,7 +493,7 @@ _BACKEND_IDENTITY_MEMO_KEYS = (
     "rustc",
     "inputs_digest",
     "meta_digest",
-    "source_state",
+    "cargo_environment",
 )
 
 
@@ -558,6 +562,7 @@ def _backend_probe_validation_matches(
         return False
 
 
+@_source_tree_fingerprint_transaction()
 def _backend_fingerprint(
     project_root: Path,
     *,
@@ -572,16 +577,16 @@ def _backend_fingerprint(
         _backend_source_paths(project_root, backend_features, product=product),
         product=product,
     )
-    admitted: tuple[Path, ...] | None = None
+    # Explicit compiler inputs may be ignored by Git. Use the same admitted
+    # files for the build record, metadata fast path and content identity.
+    admitted = admitted_source_files(source_paths)
     if _input_report.active():
-        # Enumerate every backend source for the build record, whichever
-        # shortcut this fingerprint takes below.
-        admitted = admitted_source_files(source_paths)
         for directory in source_directories(admitted, source_paths):
             _input_report.report_directory(directory)
         for path in (*admitted, project_root / "Cargo.lock"):
             _input_report.report_file(path)
-    meta = f"source_schema:5\nprofile:{cargo_profile}\n"
+    # Earlier receipts can select a Cargo executable from another source.
+    meta = f"source_schema:6\nprofile:{cargo_profile}\n"
     meta += f"cargo_build:{build_admission.fingerprint}\n"
     meta += f"features:{','.join(backend_features)}\n"
     meta += f"locked_dependencies:{lock_digest}\n"
@@ -593,23 +598,6 @@ def _backend_fingerprint(
             if item.label == "tool/rustc"
         )
     )
-    source_state = _compiler_clean_source_state(project_root)
-    if _stored_fingerprint_matches_clean_source_state(
-        stored_fingerprint,
-        source_state=source_state,
-        rustc=rustc_info,
-        meta_digest=meta_digest,
-    ):
-        assert stored_fingerprint is not None
-        return {
-            "hash": cast(str, stored_fingerprint.get("hash")),
-            "rustc": rustc_info,
-            "inputs_digest": stored_fingerprint.get("inputs_digest"),
-            "meta_digest": meta_digest,
-            "source_state": source_state,
-        }
-    if admitted is None:
-        admitted = admitted_source_files(source_paths)
     inputs_meta = _hash_source_tree_metadata(admitted, project_root)
     inputs_digest = inputs_meta[0] if inputs_meta is not None else None
     if _stored_fingerprint_matches_source_metadata(
@@ -624,7 +612,6 @@ def _backend_fingerprint(
             "rustc": rustc_info,
             "inputs_digest": inputs_digest,
             "meta_digest": meta_digest,
-            "source_state": source_state,
         }
 
     hasher = hashlib.sha256()
@@ -640,7 +627,6 @@ def _backend_fingerprint(
         "rustc": rustc_info,
         "inputs_digest": inputs_digest,
         "meta_digest": meta_digest,
-        "source_state": source_state,
     }
 
 
@@ -701,19 +687,6 @@ def admitted_backend_binary(
         f"no backend compiler is stored for this checkout's inputs "
         f"({identity} in {store.root}): {binary}"
     )
-
-
-def _publish_backend_generation_from(
-    coordinate: Path, source: Path, *, label: str
-) -> StableRegularFileIdentity:
-    """Publish an executable's bytes as a generation of ``coordinate``.
-
-    A generation is the exact source bytes: a copy keeps the linker signature
-    valid, and re-signing would only rewrite the bytes (and the compiler
-    identity) on every build.
-    """
-    with stable_executable_probe(source, label=label) as (_entrypoint, identity):
-        return publish_backend_generation(coordinate, identity.path, observed=identity)
 
 
 def _stored_receipt_identity(fingerprint: Mapping[str, Any]) -> dict[str, Any]:
@@ -940,7 +913,9 @@ def _admit_stored_backend(
             fingerprint=admission.fingerprint,
             identity=admission.observation.identity,
         ):
-            _remember_backend_identity(memo_path, memo, fingerprint)
+            _remember_backend_identity(
+                memo_path, memo, admission.fingerprint, admission.observation.identity
+            )
             return _backend_ensure_success(
                 coordinate=admission.stored.coordinate,
                 observation=admission.observation,
@@ -1301,7 +1276,9 @@ def _admit_backend_binary(
         def _admitted(
             admission: StoredHostToolAdmission,
         ) -> _BackendBinaryEnsureResult:
-            _remember_backend_identity(memo_path, memo, fingerprint)
+            _remember_backend_identity(
+                memo_path, memo, admission.fingerprint, admission.observation.identity
+            )
             return _backend_ensure_success(
                 coordinate=admission.stored.coordinate,
                 observation=admission.observation,
@@ -1396,20 +1373,27 @@ def _admit_backend_binary(
         # rejects A -> B -> A edits while Cargo could have consumed B, even when
         # bytes and mtime are restored before the final content comparison.
         try:
-            source_generation = CompilerSourceGeneration.capture(
-                [
-                    *_backend_source_paths(
-                        project_root, backend_features, product=product
-                    ),
-                    project_root / "Cargo.lock",
-                ]
+            source_paths = _backend_source_paths(
+                project_root, backend_features, product=product
             )
+            source_generation = CompilerSourceGeneration.capture(
+                [*source_paths, project_root / "Cargo.lock"]
+            )
+            inputs = source_generation.cargo_inputs(
+                project_root, product, cargo_output, fingerprint["hash"]
+            )
+            plan = build_admission.plan.with_compiler_inputs(inputs)
         except (OSError, ValueError) as exc:
             return _backend_ensure_failure("backend_source_identity", str(exc))
-        cmd = list(build_admission.plan.command)
+        cmd = list(plan.command)
         try:
             build_admission.prove_source_build_ready()
             source_generation.verify()
+            previous = (
+                stable_regular_file_version(cargo_output, label="previous Cargo output")
+                if os.path.lexists(cargo_output)
+                else None
+            )
         except (OSError, ValueError) as exc:
             return _backend_ensure_failure(
                 "backend_source_identity", str(exc), command=cmd
@@ -1417,7 +1401,7 @@ def _admit_backend_binary(
         stage_start = time.perf_counter()
         try:
             build = _run_resolved_cargo_plan(
-                build_admission.plan,
+                plan,
                 timeout=cargo_timeout,
                 json_output=json_output,
                 label=f"{tool_label} build",
@@ -1470,6 +1454,9 @@ def _admit_backend_binary(
 
             build_admission.verify()
             source_generation.verify()
+            produced = stable_regular_file_version(
+                cargo_output, label="Cargo executable"
+            )
             with _fresh_compiler_identity_inputs():
                 current = _backend_fingerprint(
                     project_root,
@@ -1495,12 +1482,8 @@ def _admit_backend_binary(
         # freshly built bytes as a generation of its own variant, so builds
         # with different feature sets (native vs wasm vs rust) never replace
         # each other's compiler, and no build replaces one that another holds.
-        if not cargo_output.exists():
-            return _backend_ensure_failure(
-                "backend_artifact", f"{tool_label} binary missing after rebuild."
-            )
         try:
-            environment = build_admission.plan.environment
+            environment = plan.environment
             reads = cargo_build_reads(
                 build.stdout,
                 workspace_root=project_root,
@@ -1519,11 +1502,12 @@ def _admit_backend_binary(
                     for resource in custody.files
                 ),
                 environment=environment,
+                host_tool=inputs,
             )
             uncovered = uncovered_build_inputs(
                 reads,
                 project_root,
-                _backend_source_paths(project_root, backend_features, product=product),
+                source_paths,
                 identity=product.value,
             )
             build_admission.verify()
@@ -1547,9 +1531,29 @@ def _admit_backend_binary(
             return _backend_ensure_failure("product_store", str(exc), command=cmd)
         try:
             acquired_at_ns = time.time_ns()
-            rebuilt_generation = _publish_backend_generation_from(
-                stored.coordinate, cargo_output, label="rebuilt Cargo backend output"
-            )
+            with stable_executable_probe(
+                cargo_output, label="Cargo host-tool executable"
+            ) as (_, binary):
+                verify_stable_regular_file_identity(produced, label="Cargo executable")
+                if reads.executable_fresh is True:
+                    if (
+                        memo is None
+                        or _artifact_semantic_identity(memo)
+                        != _artifact_semantic_identity(fingerprint)
+                        or memo.get("cargo_environment") != reads.environment.to_dict()
+                        or memo.get("artifact_content_identity")
+                        != artifact_bytes_identity(binary)
+                    ):
+                        raise CompilerIdentityError(
+                            f"Cargo Fresh has no matching prior source, environment and bytes for {cargo_output}"
+                        )
+                elif reads.executable_fresh is not False or previous == produced:
+                    raise CompilerIdentityError(
+                        f"Cargo did not produce a new executable generation for {cargo_output}"
+                    )
+                rebuilt_generation = publish_backend_generation(
+                    stored.coordinate, binary.path, observed=binary
+                )
         except (OSError, RuntimeError, ValueError) as exc:
             return _backend_ensure_failure("backend_artifact", str(exc))
         # Admit the built compiler before publishing provenance. A failed probe
@@ -1589,7 +1593,12 @@ def _admit_backend_binary(
                 f"{tool_label} artifact provenance publication failed: {exc}",
                 command=cmd,
             )
-        _remember_backend_identity(memo_path, memo, fingerprint)
+        _remember_backend_identity(
+            memo_path,
+            memo,
+            {**fingerprint, "cargo_environment": reads.environment.to_dict()},
+            rebuilt_generation,
+        )
         return _backend_ensure_success(
             coordinate=stored.coordinate,
             observation=StableRegularFileObservation(

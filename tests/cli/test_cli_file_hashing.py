@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from molt import file_hashing
+from molt.source_admission import admitted_source_files
 
 
 def test_sha256_primitives_share_file_hashing_authority(tmp_path: Path) -> None:
@@ -39,7 +40,9 @@ def test_source_fingerprint_files_are_deterministic_and_filtered(
     ]
 
     assert files == ["src/a.py", "src/b.rs"]
-    metadata = file_hashing._hash_source_tree_metadata([source_root], root)
+    metadata = file_hashing._hash_source_tree_metadata(
+        admitted_source_files((source_root,)), root
+    )
     assert metadata is not None
     assert metadata[1] == 2
 
@@ -101,7 +104,6 @@ def test_git_admission_is_shared_by_every_identity_walk(tmp_path, monkeypatch):
         RuntimeTreeIndex,
         verify_runtime_source_trees,
     )
-    from molt.source_admission import admitted_source_files
     from tests.compiler_identity_helper import (
         compiler_build_admission,
         write_compiler_lock,
@@ -160,13 +162,14 @@ def test_git_admission_is_shared_by_every_identity_walk(tmp_path, monkeypatch):
             signature, "frontend-semantic-tooling", ""
         )
         digest = hashlib.sha256()
-        file_hashing._hash_source_tree_paths(directories, root, digest)
+        admitted = admitted_source_files(directories)
+        file_hashing._hash_source_tree_paths(admitted, root, digest)
         return (
             runtime,
             compiler,
             frontend_key,
             digest.hexdigest(),
-            file_hashing._hash_source_tree_metadata(directories, root),
+            file_hashing._hash_source_tree_metadata(admitted, root),
             _link_fingerprint(project_root=root, inputs=directories, link_cmd=["link"]),
         )
 
@@ -216,7 +219,6 @@ def test_git_admission_is_shared_by_every_identity_walk(tmp_path, monkeypatch):
 def test_git_inventory_refreshes_untracked_and_ignore_edits_without_index_change(
     tmp_path,
 ):
-    from molt.source_admission import admitted_source_files
 
     root = tmp_path.resolve()
     _git(root, "init", "-q")
@@ -259,7 +261,6 @@ def test_python_producer_admission_preserves_file_link_labels_and_target_bytes(
     import hashlib
 
     from molt.cli import cache_fingerprints
-    from molt.source_admission import admitted_source_files
 
     root = tmp_path.resolve()
     source = root / "src/molt/frontend"

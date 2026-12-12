@@ -18,7 +18,6 @@ from tests.process_guard_common import install_module_view
 
 BACKEND_EXECUTION = importlib.import_module("molt.cli.backend_execution")
 COMMAND_RUNTIME = importlib.import_module("molt.cli.command_runtime")
-COMPILER_METADATA = importlib.import_module("molt.cli.compiler_metadata")
 LOCKFILES = importlib.import_module("molt.cli.lockfiles")
 SETUP_READINESS = importlib.import_module("molt.cli.setup_readiness")
 WASM_TOOLCHAIN = importlib.import_module("molt.cli.wasm_toolchain")
@@ -340,7 +339,6 @@ def test_backend_daemon_spawn_uses_guard_context_and_sentinel(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    COMPILER_METADATA._rustc_version.cache_clear()
     # A guarded pytest session puts tmp_path inside its command scratch, where
     # the CLI refuses persistent daemon paths (tests/test_backend_daemon_argv.py
     # owns that refusal). This test spawns from paths outside any scratch.
@@ -459,7 +457,6 @@ def test_backend_daemon_spawn_uses_guard_context_and_sentinel(
     spawn_env = cast(dict[str, str], captured["popen_kwargs"]["env"])
     assert ("MallocSpaceEfficient" in spawn_env) == (sys.platform == "darwin")
     assert sentinel_events == ["start", "exit"]
-    COMPILER_METADATA._rustc_version.cache_clear()
 
 
 def test_backend_daemon_request_uses_request_scoped_sentinel(

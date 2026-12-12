@@ -25471,11 +25471,6 @@ def test_ensure_backend_binary_runs_cargo_beside_an_attested_cargo_output(
 
     monkeypatch.setattr(
         cli_backend_binary,
-        "_backend_source_paths",
-        lambda *args, **kwargs: [backend_source],
-    )
-    monkeypatch.setattr(
-        cli_backend_binary,
         "_backend_fingerprint",
         lambda *args, **kwargs: dict(fingerprint),
     )

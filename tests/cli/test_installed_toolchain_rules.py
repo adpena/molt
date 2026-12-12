@@ -17,7 +17,7 @@ import pytest
 
 from molt import compiler_distribution as distribution
 from molt import source_root
-from molt.cli import compiler_metadata, project_roots, setup_readiness
+from molt.cli import project_roots, setup_readiness
 from molt.cli import toolchain_validation, wasm_toolchain
 from molt.cli.installation_diagnostics import installation_checks
 from tests.cli.test_installed_runtime import bundle as bundle
@@ -157,16 +157,6 @@ def test_installed_update_plans_no_rust_toolchain_steps(bundle, monkeypatch):
         "rustup" in " ".join(step.cmd) or step.cmd[:1] == ["cargo"] for step in steps
     )
     assert any("does not use or update Rust" in warning for warning in warnings)
-
-
-def test_installed_compiler_cache_keys_never_probe_host_rustc(bundle, monkeypatch):
-    monkeypatch.setattr(compiler_metadata, "_compiler_root", lambda: bundle / "source")
-    monkeypatch.setattr(
-        compiler_metadata,
-        "_run_completed_command",
-        lambda *a, **k: pytest.fail("installed metadata ran rustc"),
-    )
-    assert compiler_metadata._rustc_version.__wrapped__() is None
 
 
 def test_installed_native_symbol_consumers_never_discover_rust(bundle, monkeypatch):

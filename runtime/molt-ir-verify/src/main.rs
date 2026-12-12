@@ -1,5 +1,7 @@
 //! Long-lived NDJSON transport for the canonical `molt-ir` structural verifier.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_IR_VERIFY");
+
 use std::io::{self, BufRead, Write};
 
 use molt_host_process::{current_process_cpu_time, current_process_peak_rss_bytes};

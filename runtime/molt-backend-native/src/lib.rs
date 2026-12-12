@@ -7,6 +7,8 @@
 // code reads them through `molt_ir::backend_environment` (clippy.toml).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BACKEND_NATIVE");
+
 #[cfg(all(
     feature = "native-backend",
     not(any(

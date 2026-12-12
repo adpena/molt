@@ -7,6 +7,8 @@
 // code reads them through `molt_ir::backend_environment` (clippy.toml).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BACKEND");
+
 // Immutable IR/data lives in molt-ir; pass/fact orchestration and SimpleIR<->TIR
 // round-tripping live in molt-passes behind molt-tir re-exports; backend
 // projection and representation planning live in molt-tir. Keep backend-local
