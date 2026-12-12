@@ -577,16 +577,26 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         self, *, func_symbol: str, func_name: str
     ) -> str:
         func_info = self.funcs_map[func_symbol]
+        params = list(func_info["params"])
+        body = func_info.get("source_callable_body")
+        if body is not None and body.nested is not None:
+            projection = {"unsupported": "kernel declares nested code"}
+        else:
+            # Project the same CPU body the descriptor is attached to, before
+            # the frame publisher adds source-position markers.
+            ops = (
+                body.materialize_ops(func_symbol)
+                if body is not None
+                else self.map_ops_to_json(func_info["ops"], function_name=func_symbol)
+            )
+            projection = project_kernel_ops(params, ops)
         payload = {
             "schema_version": 4,
             "kind": "molt_gpu_kernel",
             "symbol": func_symbol,
             "name": func_name,
-            "params": list(func_info["params"]),
-            **project_kernel_ops(
-                list(func_info["params"]),
-                self.map_ops_to_json(func_info["ops"], function_name=func_name),
-            ),
+            "params": params,
+            **projection,
         }
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 

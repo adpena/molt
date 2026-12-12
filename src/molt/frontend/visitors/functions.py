@@ -316,9 +316,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
             if (
-                self._enter_direct_callable(
-                    node, params, generated=generated or is_gpu_kernel
-                )
+                self._enter_direct_callable(node, params, generated=generated)
                 != SourceCallableDecision.ACCEPTED
             ):
                 self._prebox_scope_cell_vars(
