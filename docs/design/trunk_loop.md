@@ -221,43 +221,35 @@ pinned controller launches the worker directly. It preserves the controller's
 original process acknowledgement. This lets a landing test a candidate's
 worker under main's controller.
 Before running commands the worker stores its held slot flock in that service
-and durably publishes its slot number. The manager keeps the flock through
+and publishes the build slot number or null for independent work. The manager keeps the flock through
 service stop, including while stopping descendants that closed their inherited
-descriptor. WSL keeps its client waiting for the service. Reusing the slot,
-reclaiming its Cargo target, and retiring a run's stage and worktrees use that
-flock. Retirement refuses a launched run with a missing slot record.
+descriptor. WSL keeps its client waiting for the service. The service
+state decides retirement of its own stage and worktrees.
 The service publishes the terminal receipt after its worker tree stops.
 Collection accepts it after the service stops. Cancellation
 uses the nonce-owned service's stop operation. Native Windows and macOS
 retain their runs if a cancellation would need to signal a process.
 
-Each slot's Cargo target has its own storage index under the host custody
-root. Windows and macOS lack this farm lock handoff. Their slot targets and
+Linux runs retire their Cargo target with the stage. Previously indexed slot
+targets remain under the farm collector. Windows and macOS lack this farm
+lock handoff. Their slot targets and
 launched run allocations stay outside automatic farm reclamation.
 
-`tools/trunk_landing.gate_host` routes each farm run by its typed purpose
-(`cross_run.FarmPurpose`: landing, precheck, postsubmit, exec) to the one inventory
-host whose `gate_purposes` hold it, when that host answers an SSH probe;
-`MOLT_LANDING_GATE_HOST` names a host or `local` for every purpose. Since 2026-12-07
-gates run on Linux (owner): Mac landings took 51-91 minutes, and the macOS first-launch
-assessment (HF-1059) refused three of them. molt-gate takes landings, prechecks and postsubmit;
-since 2026-12-08 the Mac's Lima VM `molt-linux` takes the consumer
-gate's importer run and `trunk_landing.py exec`, so lane work stops queueing behind
-landings. A Lima host's SSH route comes from Lima's own `ssh.config`, and its admission
-reads the Mac volume under the VM's sparse disk image (`require_lima_backing_room`),
-not the guest's df. Gates bound only to another
-OS's portability cells run on the Mac after the farm run, as do gates whose toolchains
-the farm refused; static gates always run on the Mac and launch no new executable. The consumer gate sends its importer session to the farm when the checkout's
-HEAD is exactly the gated tree, then reruns only the failures here (alone, then on base) to
-separate flakes and main's own defects. With the farm, the Mac landing runner executes
-its selected gate cohorts on the admitted Linux host. Queue records, locking,
-candidate construction, merge, push and lane retirement stay with the Mac.
+The inventory declares eligible purposes. `tools/trunk_landing.farm_platform`
+identifies the OS before gate selection. `place_run` then applies the
+[placement policy](host_capacity.md#farm-placement-and-admission) to the
+actual gates. Both Linux hosts accept worker proofs and measurements.
+The x86 host has the landing, precheck and postsubmit cells. Only the
+workstation owns merge, publication, queue records and lane retirement.
+Consumer importers require an exact committed tree.
 
-A lane offloads one heavy command (a differential family, a crate test cell) with
-`tools/trunk_landing.py exec --repo <checkout> --host molt-gate [--toolchain NAME] -- CMD`.
-It runs CMD through the same staged-source executor at the checkout's HEAD, which must not
-move while it runs, checks the receipt the same way, prints the log directory and publishes
-nothing.
+Run a worker proof with
+`tools/trunk_landing.py exec --repo <checkout> [--toolchain NAME] -- CMD`.
+Declare `--measurement` for measurements. Use `--cargo-target-access none`
+for a toolchain probe with no target writes and `isolated` for an independent
+build. An undeclared Cargo command requires a shared target. The checkout
+must stay at the selected HEAD until collection. The controller prints the
+placement and collected log directory and publishes nothing.
 
 The Mac routes each selected try-run gate by its proof cells, as an execution
 platform routes an action (Bazel execution platforms): a gate bound only to
@@ -277,7 +269,7 @@ stay infrastructure failures. Transport logs, per-gate streams and executor
 receipts remain in the trunk run's evidence custody. This opt-in changes the
 execution platform to Linux; it does not prove platform-specific Mac obligations.
 
-Postsubmit routes the same way when its runner starts with `MOLT_LANDING_GATE_HOST`:
+Postsubmit uses the same placement policy and
 every gate the farm OS admits runs on the farm with keep-going (the request's
 `keep_going`), so one red run still reports all of main's failures, and the Mac
 runs only the gates bound to its own cells. The farm's gate logs and JUnit are
@@ -288,8 +280,10 @@ Mac share finishes. Measured motivation (2026-11-29): one postsubmit of 3952c10d
 spent 23,156 gate-seconds (about 4 hours wall) on the CPU-saturated Mac while
 molt-gate's 24 cores were idle.
 
-Each farm worker slot builds into its own Cargo target,
-`<custody_root>/target/.farm-slot-<N>/target/cargo`, across run worktrees.
+A Linux shared writer takes a numbered grant. Its Cargo target lives
+under its nonce-owned stage. Kache and the content-addressed product
+store remain shared under the artifact root. A build never opens an
+earlier worker's mutable target. See the [restore trials](storage_authority.md#disposable-builders).
 On a measured shortfall the collector tries one host-wide flock and exits
 successfully if it is held. It first retires idle shared-stdlib generations
 on the short volume, in last-use order. The canonical generation directories
@@ -308,7 +302,7 @@ target's last-use stamp. It tries stale toolchain partitions under the target's
 lock before handing the recorded coordinate to the Cargo collector. The newest
 partition stays with a retained target. A build or record lock protects the
 target. The collector measures free
-bytes after collection. On Lima, a collection that regained guest space runs
+bytes after collection. Only a measured Lima backing deficit calls for
 `fstrim` on the filesystem holding the farm's custody root, so the Mac can
 reuse those blocks from the sparse VM image. The previous slot locations are
 outside this collector's custody. Existing guarded-controller cache retention remains enabled;
@@ -318,9 +312,8 @@ from this path selection. Existing hand-made environments remain in custody
 until the replacement passes on their host.
 
 Lima backing-volume admission discards guest free blocks after a measured
-shortfall. If the Mac still lacks space, the collector in the provisioned
-inventory checkout reclaims against the remaining deficit without staging
-source or syncing an environment. A fresh Mac measurement decides whether
+shortfall. If the Mac still lacks space, the exact staged controller runs the
+command-free collector against the remaining deficit. A fresh Mac measurement decides whether
 staging can start. Gate code runs from exact staged checkouts. Explicit host
 provisioning checks out its selected commit before running doctor.
 
@@ -472,12 +465,10 @@ provisioning. Compare it with launch and the first gate's start to measure
 the slot wait and the subsequent preparation separately. An admission that
 stopped before taking a worker slot records a null timestamp.
 
-Each run's request names its `FarmPurpose`. Waiters take worker slots by
-purpose (landing and precheck, then post-submit, then exec), then by recorded creation
-time. Only a landing or a precheck holds the host's integration slot, and it waits for that
-slot before it takes a worker slot; post-submit and exec runs are development
-work within the host's memory budget (2026-12-07: every run held the
-integration slot, so three worker slots ran one run at a time).
+Each request carries a `FarmPurpose`. The [priority rule](landing_queue.md#farm-priority)
+bounds overtaking at the numbered target queue. A run without a shared writer
+holds a shared service lock so maintenance still observes it. Only landing
+and precheck hold the integration lock, acquired before a target.
 
 Admission is cooperative: each run takes its slots with its own
 controller's code. A design that had main's code admit every run, from a

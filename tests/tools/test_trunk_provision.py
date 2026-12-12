@@ -426,7 +426,9 @@ def test_wsl_admission_runs_once_per_guest_state_and_headroom_every_run(
     host = host_named("molt-gate")
     admitted = []
     monkeypatch.setattr(
-        trunk_loop, "admit_wsl_profile", lambda h, t: admitted.append("profile")
+        trunk_loop,
+        "admit_wsl_profile",
+        lambda h, t, *, growth_bytes: admitted.append("profile"),
     )
     monkeypatch.setattr(
         trunk_loop, "admit_wsl_guest", lambda h, t: admitted.append("guest")
@@ -442,8 +444,8 @@ def test_wsl_admission_runs_once_per_guest_state_and_headroom_every_run(
             stored[:] = [script.split("printf '%s\\n' ")[1].split()[0]]
             return ""
 
-    def runs(h: cross_run.Host = host) -> int:
-        trunk_loop.admit_wsl_host(h, Transport())
+    def runs(h: cross_run.Host = host, growth: int | None = None) -> int:
+        trunk_loop.admit_wsl_host(h, Transport(), growth_bytes=growth)
         return admitted.count("guest")
 
     assert runs() == 1
@@ -453,9 +455,14 @@ def test_wsl_admission_runs_once_per_guest_state_and_headroom_every_run(
         before = admitted.count("guest")
         assert runs() == before + 1
     assert runs(replace(host, wsl_memory_gb=8)) == 5
-    used[0] = host.wsl_disk_gb * 1024**2
+    used[0] = (host.wsl_disk_gb - 6) * 1024**2
     with pytest.raises(ValueError, match="exceeds"):
         runs()
+    runs(growth=4 * 1024**3)
+    used[0] = host.wsl_disk_gb * 1024**2
+    with pytest.raises(ValueError, match="exceeds"):
+        runs(growth=4 * 1024**3)
+    runs(growth=0)
 
 
 @pytest.mark.parametrize("pending", [False, True])

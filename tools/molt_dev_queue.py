@@ -913,7 +913,7 @@ def _run_postsubmit_shares(
         GateCancellation,
     )
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import RemoteGateSuperseded, gate_host, host_os
+    from tools.trunk_landing import RemoteGateSuperseded, farm_platform
 
     red: list[CandidateFailure] = []
     checked_at = 0.0  # last check of ``moved``
@@ -929,10 +929,10 @@ def _run_postsubmit_shares(
 
     run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
     repo = git.repo
-    host = gate_host(repo, FarmPurpose.POSTSUBMIT)
+    host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     if not host:
         return run_local(git, head, gates, policy, config, output)
-    foreign = config.foreign_cells(host_os(repo, host))
+    foreign = config.foreign_cells(host)
     remote = [gate for gate in gates if config.runs_on(gate, foreign)]
     if not remote:
         return run_local(git, head, gates, policy, config, output)
@@ -1121,7 +1121,7 @@ def _run_postsubmit_farm_share(
 
     The same routing as the try run (docs/design/trunk_loop.md): a gate bound
     only to this host's portability cells stays here; every other gate runs on
-    ``MOLT_LANDING_GATE_HOST`` with keep-going, so one run still reports all of
+    the selected Linux worker with keep-going, so one run still reports all of
     main's failures. The farm's gate logs and JUnit are copied to
     ``output/farm``, an evidence root every postsubmit reader inventories.
     """
@@ -1133,7 +1133,6 @@ def _run_postsubmit_farm_share(
         repo,
         head,
         gates,
-        host=host,
         config=config,
         purpose=FarmPurpose.POSTSUBMIT,
         superseded=superseded,

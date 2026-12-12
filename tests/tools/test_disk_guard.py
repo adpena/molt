@@ -2021,7 +2021,9 @@ def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypa
     assert retired_roots["cargo-target"] in resolved_owners
 
 
-@pytest.mark.parametrize("boundary", ["before", "sizing", "target-during-sizing", "after-rename"])
+@pytest.mark.parametrize(
+    "boundary", ["before", "sizing", "target-during-sizing", "after-rename"]
+)
 def test_retirement_keeps_reused_checkout_or_cargo_coordinate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
 ) -> None:
@@ -2048,7 +2050,9 @@ def test_retirement_keeps_reused_checkout_or_cargo_coordinate(
                 (target / "next").write_bytes(b"next")
         return count
 
-    def reuse_target(path: Path, *, owning_root: Path | None = None) -> tuple[bool, str]:
+    def reuse_target(
+        path: Path, *, owning_root: Path | None = None
+    ) -> tuple[bool, str]:
         if path.parent.name == "tombstones":
             # A new writer can claim the target while the old tree is removed.
             target.mkdir()
@@ -2078,7 +2082,9 @@ def test_retirement_keeps_reused_checkout_or_cargo_coordinate(
         assert all(root.is_dir() for root in roots.values())
 
 
-def test_retirement_rechecks_index_identity_and_split_build_locks(tmp_path: Path) -> None:
+def test_retirement_rechecks_index_identity_and_split_build_locks(
+    tmp_path: Path,
+) -> None:
     from molt import artifact_index
     from molt.build_state_layout import build_state_address
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock

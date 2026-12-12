@@ -93,7 +93,10 @@ from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from collections.abc import Callable, Iterator
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from molt.host_capacity import HostWorkClass
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -366,17 +369,23 @@ class FarmPurpose(StrEnum):
     POSTSUBMIT = "postsubmit"
     # A lane's offloaded command: `trunk_landing.py exec`, the consumer gate.
     EXEC = "exec"
+    MEASUREMENT = "measurement"
+
+    @property
+    def work_class(self) -> HostWorkClass:
+        from molt.host_capacity import HostWorkClass
+
+        return {
+            FarmPurpose.LANDING: HostWorkClass.INTEGRATION,
+            FarmPurpose.PRECHECK: HostWorkClass.INTEGRATION,
+            FarmPurpose.POSTSUBMIT: HostWorkClass.POSTSUBMIT,
+            FarmPurpose.EXEC: HostWorkClass.DEVELOPMENT,
+            FarmPurpose.MEASUREMENT: HostWorkClass.MEASUREMENT,
+        }[self]
 
     @property
     def slot_rank(self) -> int:
-        """The worker-slot queue order: landing and precheck, then
-        post-submit, then exec."""
-        return {
-            FarmPurpose.LANDING: 0,
-            FarmPurpose.PRECHECK: 0,
-            FarmPurpose.POSTSUBMIT: 1,
-            FarmPurpose.EXEC: 2,
-        }[self]
+        return self.work_class.queue_rank
 
     @property
     def integration(self) -> bool:
@@ -416,8 +425,7 @@ class Host:
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
     proof_build_gb: int = HOST_STORAGE.farm_proof_build.bytes // GIB
-    # The farm runs this host takes by default unless MOLT_LANDING_GATE_HOST
-    # names another (tools/trunk_landing.gate_host); one host per purpose.
+    # Eligible work. Placement uses the current resources of all candidates.
     gate_purposes: tuple[FarmPurpose, ...] = ()
     # Concurrent trunk workers this host runs (each in its own staged
     # worktree); bounded by its memory.
@@ -644,13 +652,13 @@ def parse_inventory(path: Path) -> list[Host]:
                     f"host {name!r}: docker transport requires 'container'"
                 )
         hosts.append(host)
-    for purpose in FarmPurpose:
-        routed = [host.name for host in hosts if purpose in host.gate_purposes]
-        if len(routed) > 1:
-            raise ValueError(
-                f"inventory {path}: more than one host takes {purpose} runs: "
-                + ", ".join(routed)
-            )
+    for host in hosts:
+        if host.gate_purposes and (
+            host.os is not HostOS.LINUX or host.transport != "ssh"
+        ):
+            raise ValueError(f"{host.name}: farm gates require Linux over SSH")
+        if host.max_workers < 1:
+            raise ValueError(f"{host.name}: max_workers must be positive")
     return hosts
 
 

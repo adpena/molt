@@ -605,17 +605,19 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
     if not args.dry_run:
         # The host that executes the try run decides: precheck_landing sends
-        # it to the PRECHECK host, and gate_host caches that choice for this
-        # process, so both read one answer. Gates that stay here under a farm
+        # it to the PRECHECK platform. The scheduler chooses a host only
+        # after the gates are known. Gates that stay here under a farm
         # host (this host's cells, farm deferrals) probe before they start
         # (molt_dev_precheck); static gates launch no new executable.
         from tools.cross_run import FarmPurpose
-        from tools.trunk_landing import gate_host, host_os
+        from tools.trunk_landing import farm_platform
 
-        farm_host = None if args.keep_going else gate_host(repo, FarmPurpose.PRECHECK)
+        farm_host = (
+            None if args.keep_going else farm_platform(repo, FarmPurpose.PRECHECK)
+        )
         progress.stage = FastStage.PROBE
         refuse_first_launch_stall(
-            host_first_launch_check(farm_host and host_os(repo, farm_host)),
+            host_first_launch_check(farm_host),
             Path(sys.executable).resolve(),
         )
     # The last complete receipt of this run: a later attempt reruns only the
