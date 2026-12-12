@@ -585,11 +585,31 @@ One owner and one lifetime each.
 | Change | one branch in `refs/heads` | the coordination record | it lands, or is abandoned or superseded with evidence |
 | Workspace | a slot worktree | the process that holds its lease | that process exits; the slot directory stays warm |
 | Record | a ledger or design row | the row's owner | never; it is the durable result |
-| Archive | one ref in `refs/archive/<term-end>/…` | `cleanup` | its term ends; `cleanup` writes a bundle, then deletes the ref |
 
 A result that will never land is a Record, not a ref. Twenty-one
 branches kept only as witnesses become rows that cite a commit in an
-Archive.
+archived tip until the row holds the fact itself.
+
+#### Archive is debt, not a primitive
+
+DECIDED 2026-12-12 (owner): in an ideal repository no archived, preserved
+or hidden ref exists. We land early, so the only unlanded work is work in
+progress. Unlanded work decays: main moves under it, and its signal
+becomes hard to tell from noise.
+
+- **Target.** Zero refs outside `refs/heads`, `refs/remotes`, `refs/tags`
+  and the queue's own `refs/molt/last-green`. Every other ref counts as
+  debt. `cleanup` reports the count; the count only falls.
+- **Transition only.** An archived tip sits between "verdict given" and
+  "idea landed or result recorded". It is never a resting place.
+- **Owner and date.** Every archived ref has an owner and a harvest date
+  in its manifest row. The 30-day term is a ceiling, not a rest period.
+- **One entry.** A ref enters the archive only through retirement with a
+  verdict. No tool or person writes any other hidden namespace.
+- **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
+  the fact into its design or ledger row) or DROP (nothing unique). The ref
+  goes when its exit lands. Measured staleness ranks the order:
+  `logs/agents/flagship-20261206/handoff-20261208/HARVEST-PLAN-20261212.md`.
 
 #### Identity and names
 
@@ -642,7 +662,8 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 - Every terminal exit names its evidence: a main commit, a Record row, or
   the replacing Change.
 - A terminal Change holds no branch, no workspace lease and no archive
-  unless its exit says so (`abandoned` may archive for a fixed term).
+  unless its exit says so. `abandoned` may archive its tip only until its
+  Record lands (Archive is debt, above).
 - Quint invariants: every terminal state has evidence; no terminal Change
   holds a lease; each workspace has at most one writer; no Change enters
   `enrolled` while its owner holds a write lease.
@@ -774,7 +795,8 @@ approved."):
 1. Branch prefix stays `lane/`, plus `probe/` (Identity and names).
 2. Archive term: 30 days as refs under `refs/archive/<term-end>/`, then
    one bundle (slice 5). Deleting the older hidden refs (slice 5b) needs
-   a separate approval.
+   a separate approval. Amended the same day: the term is a ceiling, the
+   target count is zero (Archive is debt, above).
 3. WIP cap: two `open` or `enrolled` Changes per worker, integrator
    exempt (Limits and creation gate). This section owns it.
 
