@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import operator
 import sys
-from typing import Any
+from collections.abc import Callable
 
 import pytest
 
@@ -21,11 +21,11 @@ from tests.namespace_summary_test_support import rust_own_namespace_writes
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
-def _execute_expression_ops(ops: list[SimpleIROp], inputs: dict[str, Any]) -> Any:
+def _execute_expression_ops(ops: list[SimpleIROp], inputs: dict[str, _Probe]) -> object:
     missing = object()
-    values = dict(inputs)
-    variables: dict[str, Any] = {}
-    homes: dict[int, Any] = {}
+    values: dict[str, object] = dict(inputs)
+    variables: dict[str, object] = {}
+    homes: dict[int, object] = {}
     frames: list[tuple[bool, bool]] = []
     active = True
     completed_branch = False
@@ -40,7 +40,7 @@ def _execute_expression_ops(ops: list[SimpleIROp], inputs: dict[str, Any]) -> An
         "contains": operator.contains,
     }
 
-    def read(value: str) -> Any:
+    def read(value: str) -> object:
         return values[value]
 
     for op in ops:
@@ -137,7 +137,9 @@ class _Probe:
         return self._compare(other, ">=")
 
 
-def _observe(run: Any, *, first: bool, raises: bool) -> tuple[Any, list[str]]:
+def _observe(
+    run: Callable[[dict[str, _Probe]], object], *, first: bool, raises: bool
+) -> tuple[tuple[str, object], list[str]]:
     events: list[str] = []
     inputs = {name: _Probe(name, events, first, raises) for name in "abcd"}
     try:
@@ -205,12 +207,12 @@ def test_expression_callback_trace_matches_running_cpython(
         else f"return {expression}"
     )
     source = f"def probe(a,b,c,d):\n {body}\n"
-    namespace: dict[str, Any] = {}
+    namespace: dict[str, object] = {}
     exec(compile(source, "<truth-oracle>", "exec"), namespace)
     ops = _lower(source, open_graph, sys.version_info[:2])
-    expected = _observe(
-        lambda inputs: namespace["probe"](**inputs), first=first, raises=raises
-    )
+    probe = namespace["probe"]
+    assert callable(probe)
+    expected = _observe(lambda inputs: probe(**inputs), first=first, raises=raises)
     actual = _observe(
         lambda inputs: _execute_expression_ops(ops, inputs), first=first, raises=raises
     )

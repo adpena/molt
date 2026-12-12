@@ -370,7 +370,7 @@ class SourceCallableBody:
         # The Rust templates name the original captured operands. Apply
         # the same alias choices as on the generic row before splicing.
         forwarded = {ops[i]["out"]: ops[i]["args"][0] for i in elided}
-        bound: list[dict[str, Any]] = []
+        bound: list[Mapping[str, object]] = []
         remaining = set(bindings)
         for row, op in enumerate(ops):
             if row in elided:

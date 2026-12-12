@@ -17,6 +17,7 @@ from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.compiler_analysis.python_identity_catalog_generated import ALL_INVALID_MEMBERS
 
+from molt.frontend._types import SimpleIROp
 from molt.frontend import (
     BoundMethodHint,
     BuiltinClass,
@@ -211,7 +212,7 @@ def _function_kinds(generator: SimpleTIRGenerator, symbol: str) -> set[str]:
     return {op["kind"] for op in _function_ops(generator, symbol)}
 
 
-def _function_ops(generator: SimpleTIRGenerator, symbol: str):
+def _function_ops(generator: SimpleTIRGenerator, symbol: str) -> list[SimpleIROp]:
     return next(
         function["ops"]
         for function in generator.to_json()["functions"]
