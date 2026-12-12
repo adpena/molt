@@ -542,14 +542,26 @@ in the research notes.
 - Google trunk-based development (Potvin and Levenberg, CACM 2016;
   *Software Engineering at Google*, ch. 16): a branch is a short-lived
   exception, and a workspace is cheap and disposable.
-- Graphite and git-town: a stack records each parent explicitly.
-  Graphite later moved that metadata from refs to a real store.
-- GitHub merge queue, Zuul and Uber SubmitQueue: a failed or stale
-  candidate leaves the queue and needs a new request.
+- git-town: a stack records each parent explicitly
+  (`git-town-branch.<name>.parent`).
+- GitHub merge queue, Zuul, Rust bors and Uber SubmitQueue: a failed or
+  stale candidate leaves the queue and needs a new request (Rust: the
+  culprit loses its approval).
+- Gerrit ships age-based auto-abandon off (`changeCleanup.abandonAfter`
+  defaults to 0), and an abandoned change can be restored.
+- Branch studies: in Windows, removing high-cost branches would save 8.9
+  days of delay per change for 0.04 added conflicts (Bird and
+  Zimmermann, FSE 2012). DORA associates higher delivery performance
+  with three or fewer active branches and daily merges to trunk.
 - Git worktree locks are pins, not leases. Deleting a branch deletes its
   reflog, so the reflog is not an archive.
-- Papers on many concurrent coding agents (arXiv:2603.21489 and others)
-  use one worktree per agent. None studies lifecycle or cleanup.
+- Papers on concurrent coding agents use one worktree per agent
+  (arXiv:2603.21489). Agent pull requests conflict in 27.67% of simulated
+  merges (arXiv:2604.03551), against 10 to 20% for human merges (Ghiotto
+  et al., TSE 2020). Parallel agents that share helpers interfere in 97%
+  of constructed runs, and a message describing the finished concurrent
+  change recovers 82% (arXiv:2609.25396). None studies lifecycle or
+  cleanup.
 
 #### What already exists and stays
 
@@ -641,9 +653,14 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 #### Limits and creation gate
 
 - **Gate.** The `reference-transaction` hook (Git 2.28 and later) refuses
-  a new `refs/heads/*` ref in the prepared state unless a coordination
-  record names that branch. It acts only on creations (old id is zero),
-  so fetches and updates pay nothing.
+  a new `refs/heads/*` ref unless a coordination record names that
+  branch. Git runs the hook for every ref update, once per state, so
+  each commit and fetch starts it several times. The hook acts only in
+  the `preparing` state, before Git locks refs. It exits at once for
+  every other state, for names outside `refs/heads/`, and for lines with
+  a nonzero old id. An all-zero old id means a new ref or a forced
+  update (githooks(5)), so the hook reads that one ref to confirm it is
+  absent before it checks the record.
 - **Cap.** The same hook refuses a new Change when its owner already has
   the capped number of `open` or `enrolled` Changes. The current owner
   rule is two chains per worker (2026-12-08). This section becomes the
@@ -655,6 +672,12 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 - **Staleness.** `lane list` and the next `lane start` by the same owner
   report any of that owner's Changes without a new commit for 7 days, as
   a question for the owner. No daemon and no automatic deletion.
+- **Overlap notice.** Coordination records already carry `owned_paths`.
+  `lane start` names every open Change whose owned paths overlap the new
+  one. When a Change lands, its owner's record names the overlapping
+  open Changes, and their next `lane list` shows the landed commit. The
+  notice is advice, never a gate: cheap Git features predict conflicts
+  poorly (F1 0.57 to 0.68, arXiv:1907.06274).
 
 #### Migration in landable slices
 
@@ -663,7 +686,7 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
 | 0 | This design and its ledger row | nothing |
 | 1 | Record schema: kind, state, evidence, parent, ledger rows, owner; `lane start` writes it; `lane list` shows it; adopt the 180 current branches from `branch-verdicts-20261212.tsv` (pass 2) | nothing |
 | 2 | Retire strict verdicts through `cleanup`; turn the 21 witness branches into Record rows that cite archived commits | branches with strict verdicts |
-| 3 | Open-record index and the reference-transaction gate with the cap | hand branch creation outside `lane start` |
+| 3 | Open-record index, the reference-transaction gate with the cap, and the overlap notice | hand branch creation outside `lane start` |
 | 4 | Queue: a failed or stale request returns its Change to `open` (with harvest-queue-stop) | stale pending retests |
 | 5 | Archive: map the 14 hidden namespaces into `refs/archive/<term-end>/…`; `cleanup` bundles and deletes at term end | `refs/preserved`, `refs/molt/orphan`, `refs/w3-custody`, `refs/integrator-recovery`, `refs/harvest`, `refs/codex/*` and other ad-hoc namespaces, after owner approval of the term |
 | 6 | Fold the remaining `drift_harvest.py` verdicts and bundles into `cleanup`; check consumers of `claim_lane.py` and `docs/agent/CLAIMS.md` | `tools/drift_harvest.py`, then `tools/claim_lane.py` if it has no consumer |
@@ -677,9 +700,11 @@ refs and needs owner approval of the term.
 - Listing branches: 0.02 s for 180 refs. Listing worktrees: 0.05 s for 80.
 - Globbing all coordination records: 0.24 s for 808. The gate must not
   do this; the index reads one owner directory.
-- The hook runs only on branch creation. One Python start costs tens of
-  milliseconds; a shell check of one directory costs less. Measure before
-  choosing.
+- The hook starts on every ref transaction, several times per commit.
+  One Python start costs tens of milliseconds, too much for every
+  commit. The fast exit must be a shell check of the state argument and
+  the stdin lines; only a real branch creation reads the index. Slice 3
+  measures the per-commit cost and keeps it under 5 ms.
 - The pack holds 608 MB in 388,644 objects. Archive refs keep objects
   alive; bundles at term end let `git gc` drop them from the pack.
 
@@ -706,6 +731,15 @@ refs and needs owner approval of the term.
   liveness. The lease decides liveness.
 - **A new tool.** `lane`, `land`, `cleanup` and the coordination record
   already own these facts.
+- **Anonymous heads with optional names** (Jujutsu, Sapling). Those tools
+  replace names with a smartlog and an operation log. Plain Git has
+  neither: an unnamed tip survives only in a reflog that expires and dies
+  with branch deletion. This would mean adopting Jujutsu or Sapling.
+- **Auto-abandon by age** (Gerrit `changeCleanup`). Gerrit ships it off.
+  Age is not liveness.
+- **reftable now.** It wins at hundreds of thousands of refs (Android,
+  866k refs: cold lookup 409,660 µs to 33.9 µs). This repository has
+  about 3,000. Revisit past 100,000.
 
 #### Open decisions for the owner
 
