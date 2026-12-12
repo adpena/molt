@@ -78,7 +78,7 @@ fn nearest_multiple(value: &BigInt, divisor: &BigInt, fractional_tail: bool) -> 
 }
 
 fn integer_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
-    let Some(payload) = int_method_value_bits_or_error(py, value, "__round__") else {
+    let Some(payload) = int_method_value_bits_or_error(py, value, NameId::DunderRound) else {
         return MoltObject::none().bits();
     };
     // The normalized payload remains owned across digit-conversion callbacks.
@@ -132,7 +132,7 @@ fn integer_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
 }
 
 fn float_round(py: &PyToken<'_>, value: u64, digits: u64) -> u64 {
-    let Some(value) = float_value_or_descriptor_error(py, value, "__round__") else {
+    let Some(value) = float_value_or_descriptor_error(py, value, NameId::DunderRound) else {
         return MoltObject::none().bits();
     };
     if obj_from_bits(digits).is_none() {

@@ -6,9 +6,8 @@
 
 use crate::BuiltinExc;
 use crate::*;
+use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 use std::mem::size_of;
-
-const WORD: usize = size_of::<u64>();
 
 #[cfg(test)]
 #[path = "native_instance_tests.rs"]
@@ -74,18 +73,16 @@ impl NativePayload {
     }
 
     /// Length is used only by immutable inline values. Mutable native payloads
-    /// own stable Vec pointers, so their changing content cannot move the tail.
+    /// store a fixed-size backing handle, so their content cannot move the tail.
     fn native_bytes(self, length: usize) -> Option<usize> {
         match self {
             Self::Tuple => super::layout::TupleStorage::object_size(length)?
                 .checked_sub(size_of::<MoltHeader>()),
             Self::String => super::layout::StringStorage::payload_size(length),
             Self::Bytes => super::layout::InlineBytesStorage::payload_size(length),
-            Self::Bytearray => {
-                Some(size_of::<*mut crate::object::molt_vec::MoltVec<u8>>() + size_of::<u64>())
-            }
-            Self::Set | Self::Frozenset => Some(size_of::<HashStorage<SetEntry>>()),
-            Self::Complex => Some(size_of::<crate::builtins::numbers::ComplexParts>()),
+            Self::Bytearray => Some(size_of::<super::layout::ByteArrayPayload>()),
+            Self::Set | Self::Frozenset => Some(size_of::<SetStorage>()),
+            Self::Complex => Some(size_of::<molt_codegen_abi::ComplexParts>()),
             Self::FileHandle => Some(size_of::<*mut MoltFileHandle>()),
         }
     }
@@ -134,7 +131,9 @@ impl NativePayload {
 }
 
 fn align(bytes: usize) -> Option<usize> {
-    bytes.checked_add(WORD - 1).map(|bytes| bytes & !(WORD - 1))
+    bytes
+        .checked_add(SEQUENCE_STORAGE_WORD_BYTES - 1)
+        .map(|bytes| bytes & !(SEQUENCE_STORAGE_WORD_BYTES - 1))
 }
 
 /// Read the same sealed root distinction used to allocate and publish the tail.
@@ -267,14 +266,17 @@ pub(crate) unsafe fn alloc_unpublished(
             if kind == NativePayload::FileHandle {
                 // Every concrete IO root retains its actual class identity.
                 super::ObjectAuxPreselection::ClassInline
-            } else if kind == NativePayload::Frozenset {
+            } else if matches!(kind, NativePayload::Frozenset | NativePayload::Tuple) {
                 super::ObjectAuxPreselection::StateInline
             } else {
                 super::ObjectAuxPreselection::Default
             }
         } else if matches!(
             kind,
-            NativePayload::String | NativePayload::Bytes | NativePayload::Frozenset
+            NativePayload::String
+                | NativePayload::Bytes
+                | NativePayload::Frozenset
+                | NativePayload::Tuple
         ) {
             super::ObjectAuxPreselection::Sidecar // Hash state and class share existing sidecar.
         } else {

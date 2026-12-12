@@ -1,6 +1,7 @@
 // Binary pickle unpickling (load) VM: stack items, apply ops, global resolution.
 
 use super::*;
+use crate::RuntimeName;
 
 #[derive(Clone, Debug)]
 pub(crate) enum PickleVmItem {
@@ -262,7 +263,11 @@ pub(crate) fn pickle_lookup_extension_bits(
     find_class_bits: Option<u64>,
     protocol: u8,
 ) -> Result<u64, u64> {
-    let copyreg_bits = pickle_resolve_global_bits(_py, "copyreg", "_inverted_registry")?;
+    let copyreg_bits = pickle_resolve_global_bits(
+        _py,
+        "copyreg",
+        crate::NameId::PrivateInvertedRegistry.as_str(),
+    )?;
     let Some(dict_ptr) = obj_from_bits(copyreg_bits).as_ptr() else {
         dec_ref_bits(_py, copyreg_bits);
         return Err(

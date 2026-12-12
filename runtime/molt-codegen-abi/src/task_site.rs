@@ -27,27 +27,14 @@ use crate::boxed_word::{generate_box_inline_int, generate_inline_int_fits};
 use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
 use crate::{
-    TASK_KIND_COROUTINE, TASK_KIND_FUTURE, TASK_KIND_GENERATOR,
-    THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+    GENERATOR_CONTROL_BYTES, SEQUENCE_STORAGE_WORD_BYTES, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+    TaskRuntimeKind,
 };
 
-/// The runtime object kind `molt_task_new` allocates.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TaskRuntimeKind {
-    Future,
-    Generator,
-    Coroutine,
-}
-
-impl TaskRuntimeKind {
-    /// The `kind` word `molt_task_new` takes.
-    pub const fn bits(self) -> i64 {
-        match self {
-            Self::Future => TASK_KIND_FUTURE,
-            Self::Generator => TASK_KIND_GENERATOR,
-            Self::Coroutine => TASK_KIND_COROUTINE,
-        }
-    }
+fn task_word_bytes(index: usize) -> Option<i64> {
+    i64::try_from(index)
+        .ok()?
+        .checked_mul(SEQUENCE_STORAGE_WORD_BYTES as i64)
 }
 
 /// What a constructor does with a task it initialized.
@@ -125,27 +112,21 @@ impl TaskConstructorLayout {
 
     /// Byte offset of payload slot 0: past the generator control area for a
     /// generator, at the start for a future or coroutine.
-    pub const fn payload_base_offset(self, generator_control_bytes: i32) -> i32 {
+    pub const fn payload_base_offset(self) -> i32 {
         match self.runtime_kind {
-            TaskRuntimeKind::Generator => generator_control_bytes,
+            TaskRuntimeKind::Generator => GENERATOR_CONTROL_BYTES,
             TaskRuntimeKind::Future | TaskRuntimeKind::Coroutine => 0,
         }
     }
 
-    pub fn validate_closure_size(
-        self,
-        closure_size: i64,
-        arity: usize,
-        has_closure: bool,
-        generator_control_bytes: i32,
-    ) {
+    pub fn validate_closure_size(self, closure_size: i64, arity: usize, has_closure: bool) {
         if closure_size < 0 {
             panic!(
                 "{} closure size must be non-negative",
                 self.diagnostic_name()
             );
         }
-        let needed = self.required_closure_size(arity, has_closure, generator_control_bytes);
+        let needed = self.required_closure_size(arity, has_closure);
         if closure_size < needed {
             panic!(
                 "{} closure size too small for trampoline",
@@ -155,23 +136,13 @@ impl TaskConstructorLayout {
     }
 
     /// Minimum extent for every ordinary or trampoline task constructor.
-    pub fn required_closure_size(
-        self,
-        arity: usize,
-        has_closure: bool,
-        generator_control_bytes: i32,
-    ) -> i64 {
-        if generator_control_bytes < 0 {
-            panic!("generator control size must be non-negative");
-        }
+    pub fn required_closure_size(self, arity: usize, has_closure: bool) -> i64 {
         let payload_slots = arity
             .checked_add(usize::from(has_closure))
             .unwrap_or_else(|| panic!("{} payload slot count overflow", self.diagnostic_name()));
-        let payload_bytes = i64::try_from(payload_slots)
-            .ok()
-            .and_then(|slots| slots.checked_mul(8))
+        let payload_bytes = task_word_bytes(payload_slots)
             .unwrap_or_else(|| panic!("{} payload byte size overflow", self.diagnostic_name()));
-        i64::from(self.payload_base_offset(generator_control_bytes))
+        i64::from(self.payload_base_offset())
             .checked_add(payload_bytes)
             .unwrap_or_else(|| panic!("{} closure size overflow", self.diagnostic_name()))
     }
@@ -282,7 +253,6 @@ fn generate_box_raw_int<B: TaskSiteBuilder>(b: &mut B, raw: B::Word) -> B::Word 
 pub fn generate_task_construction<B: TaskSiteBuilder>(
     b: &mut B,
     layout: TaskConstructorLayout,
-    generator_control_bytes: i32,
     poll: B::Word,
     frame_bytes: B::Word,
     context: TaskFrameContext<B::Word>,
@@ -295,18 +265,18 @@ pub fn generate_task_construction<B: TaskSiteBuilder>(
         }
         TaskFrameContext::NoFrame => b.constant(crate::box_none_bits() as u64),
     };
-    let kind = b.constant(layout.runtime_kind().bits() as u64);
+    let kind = b.constant(layout.runtime_kind().bits());
     let task = b.task_new(poll, frame_bytes, kind, function);
     let result = b.local();
     b.set(result, task);
     let none = b.constant(crate::box_none_bits() as u64);
     let allocated = b.compare(WordComparison::NotEqual, task, none);
-    let payload_base = layout.payload_base_offset(generator_control_bytes);
+    let payload_base = layout.payload_base_offset();
     b.if_then(allocated, |b| {
         let address = crate::boxed_word::generate_ptr_payload(b, task);
         let slot_offset = |slot: usize| {
-            i32::try_from(slot * 8)
-                .ok()
+            task_word_bytes(slot)
+                .and_then(|bytes| i32::try_from(bytes).ok())
                 .and_then(|bytes| payload_base.checked_add(bytes))
                 .unwrap_or_else(|| panic!("{} payload offset overflow", layout.diagnostic_name()))
         };
@@ -342,9 +312,11 @@ pub fn generate_task_construction<B: TaskSiteBuilder>(
                     b.retain(closure);
                 }
                 for index in 0..count {
-                    let offset = i32::try_from(index * 8).unwrap_or_else(|_| {
-                        panic!("{} argument offset overflow", layout.diagnostic_name())
-                    });
+                    let offset = task_word_bytes(index)
+                        .and_then(|bytes| i32::try_from(bytes).ok())
+                        .unwrap_or_else(|| {
+                            panic!("{} argument offset overflow", layout.diagnostic_name())
+                        });
                     let word = b.load_word(arguments, offset);
                     b.store_word(address, slot_offset(first + index), word);
                     b.retain(word);

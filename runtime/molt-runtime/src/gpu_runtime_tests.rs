@@ -1059,8 +1059,10 @@ fn gpu_descriptor_follows_code_owner_and_ignores_public_attribute() {
             crate::builtins::attributes::object_setattr_raw(
                 py,
                 function,
-                name,
-                "__molt_gpu_descriptor__",
+                crate::builtins::attributes::MutationAttribute::new(
+                    name,
+                    "__molt_gpu_descriptor__",
+                ),
                 replacement_bits,
             )
             .expect("raw descriptor metadata assignment succeeds");

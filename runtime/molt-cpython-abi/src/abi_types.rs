@@ -1,12 +1,15 @@
-//! CPython 3.12 stable ABI type definitions — `repr(C)` layout compatible
+//! CPython GIL ABI type definitions with `repr(C)` layouts
 //! with real CPython extension `.so` files.
 //!
 //! These types deliberately mirror CPython's internal structs so that C code
-//! compiled against CPython 3.12 headers can call our ABI functions and
+//! compiled against admitted CPython headers can call our ABI functions and
 //! receive correctly-structured pointers.
 //!
-//! All layouts validated against cpython/Include/object.h (CPython 3.12.x).
+//! Layout and coverage are checked independently for each admitted C view.
 
+pub use molt_codegen_abi::{CLongDigit, CLongSign, CObjectRefcount, IMMORTAL_REFCNT};
+use molt_codegen_abi::{CPYTHON_LONG_SMALL_BIT, CPYTHON_LONG_TAG_BITS};
+use molt_lang_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION;
 use molt_lang_obj_model::{BuiltinExc, ExceptionBaseSpec};
 use std::ffi::c_void;
 use std::os::raw::{c_char, c_double, c_int, c_uint, c_ulong};
@@ -14,108 +17,111 @@ use std::os::raw::{c_char, c_double, c_int, c_uint, c_ulong};
 pub type Py_ssize_t = isize;
 pub type Py_hash_t = molt_lang_obj_model::hash_policy::HashWord;
 pub type Py_uhash_t = molt_lang_obj_model::hash_policy::UnsignedHashWord;
-pub type PyCFunction = unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject;
-pub type PyCFunctionWithKeywords =
-    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> *mut PyObject;
-pub type PyCFunctionFast =
-    unsafe extern "C" fn(*mut PyObject, *mut *mut PyObject, Py_ssize_t) -> *mut PyObject;
-pub type PyCFunctionFastWithKeywords = unsafe extern "C" fn(
-    *mut PyObject,
-    *mut *mut PyObject,
-    Py_ssize_t,
-    *mut PyObject,
-) -> *mut PyObject;
-pub type PyCMethod = unsafe extern "C" fn(
-    *mut PyObject,
-    *mut PyTypeObject,
-    *mut *mut PyObject,
-    usize,
-    *mut PyObject,
-) -> *mut PyObject;
-pub type PyVectorcallFunc =
-    unsafe extern "C" fn(*mut PyObject, *mut *mut PyObject, usize, *mut PyObject) -> *mut PyObject;
-pub type PyCapsuleDestructor = unsafe extern "C" fn(*mut PyObject);
-pub type PyDescrGetFunc =
-    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> *mut PyObject;
-pub type PyDescrSetFunc =
-    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int;
+include!("callable_layout_generated.rs");
 
-/// `PyGetSetDef` getter: `PyObject *(*getter)(PyObject *self, void *closure)`.
-/// Mirrors CPython `Include/descrobject.h`.
-pub type getter = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> *mut PyObject;
-/// `PyGetSetDef` setter: `int (*setter)(PyObject *self, PyObject *value, void *closure)`.
-pub type setter = unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut c_void) -> c_int;
+include!("scalar_layout_generated.rs");
 
-/// Opaque reference-counted object header.
-///
-/// Every `PyObject*` points to a struct whose first two fields are
-/// `ob_refcnt` and `ob_type`. All higher-level types embed this as their
-/// first field (`ob_base`).
-///
-/// In our implementation, `ob_refcnt` is a *logical* ref-count managed by the
-/// bridge; actual Molt GC tracks the canonical lifetime separately.
-#[repr(C)]
-pub struct PyObject {
-    /// Logical reference count. Incremented/decremented via Py_INCREF/DECREF.
-    /// When it hits zero the bridge releases the Molt-side handle.
-    pub ob_refcnt: Py_ssize_t,
+impl PyObject {
+    /// Initialize a C-native object or managed view with a logical count.
+    pub const fn new(count: Py_ssize_t, ob_type: *mut PyTypeObject) -> Self {
+        Self {
+            refcount: CObjectRefcount::new(count),
+            ob_type,
+        }
+    }
 
-    /// Pointer to the type object. Points into our static type registry.
-    pub ob_type: *mut PyTypeObject,
+    pub(crate) const fn static_immortal(ob_type: *mut PyTypeObject) -> Self {
+        Self {
+            refcount: CObjectRefcount::static_immortal(),
+            ob_type,
+        }
+    }
 }
+
+const _: () = {
+    assert!(core::mem::size_of::<CObjectRefcount>() == core::mem::size_of::<Py_ssize_t>());
+    assert!(core::mem::align_of::<CObjectRefcount>() == core::mem::align_of::<Py_ssize_t>());
+};
 
 unsafe impl Send for PyObject {}
 unsafe impl Sync for PyObject {}
 
-#[repr(C)]
-pub struct PyMutex {
-    pub _bits: usize,
+impl PyMutex {
+    pub const fn new() -> Self {
+        Self {
+            raw: <parking_lot::RawMutex as parking_lot::lock_api::RawMutex>::INIT,
+        }
+    }
 }
 
-unsafe impl Send for PyMutex {}
-unsafe impl Sync for PyMutex {}
-
-/// Variable-length object (list, tuple, bytes, str).
-#[repr(C)]
-pub struct PyVarObject {
-    pub ob_base: PyObject,
-    pub ob_size: Py_ssize_t,
+impl Default for PyMutex {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-/// CPython PyTypeObject — minimal subset of fields actually accessed by most
-/// C extensions via the stable ABI.
-///
-/// Full layout has 50+ fields; we include the first 36 that matter for
-/// `PyType_Ready`, `PyArg_ParseTuple`, and common type checks.
-#[repr(C)]
-pub struct PyTupleObject {
-    pub ob_base: PyVarObject,
-    /// CPython's variable-sized inline item tail.  The allocation is
-    /// `offset_of!(PyTupleObject, ob_item) + ob_size * sizeof(PyObject*)`;
-    /// `[1]` describes the first inline slot, not a separately allocated
-    /// pointer vector.
-    pub ob_item: [*mut PyObject; 1],
-}
+const _: () = {
+    assert!(core::mem::size_of::<PyMutex>() == CPYTHON_MUTEX_BYTES);
+    assert!(core::mem::align_of::<PyMutex>() == CPYTHON_MUTEX_BYTES);
+};
+
+include!("sequence_layout_generated.rs");
 
 unsafe impl Send for PyTupleObject {}
 unsafe impl Sync for PyTupleObject {}
 
-#[repr(C)]
-pub struct PyLongValue {
-    pub lv_tag: usize,
-    pub ob_digit: [u32; 1],
+/// CPython's pointer-width integer tag. Foreign C may supply any raw word.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CLongTag(usize);
+
+impl CLongTag {
+    pub const fn new(sign: CLongSign, digits: usize) -> Option<Self> {
+        if matches!(sign, CLongSign::Zero) != (digits == 0)
+            || digits > (usize::MAX >> CPYTHON_LONG_TAG_BITS)
+        {
+            return None;
+        }
+        Some(Self((digits << CPYTHON_LONG_TAG_BITS) | sign as usize))
+    }
+
+    pub const fn from_raw(raw: usize) -> Self {
+        Self(raw)
+    }
+
+    pub const fn as_raw(self) -> usize {
+        self.0
+    }
+
+    pub(crate) const fn small(self) -> Self {
+        Self(self.0 | CPYTHON_LONG_SMALL_BIT)
+    }
+
+    pub const fn is_small_integer(self) -> bool {
+        self.0 & CPYTHON_LONG_SMALL_BIT != 0
+    }
+
+    pub(crate) const fn shape(self) -> Option<CLongShape> {
+        let Some(sign) = CLongSign::from_tag(self.0) else {
+            return None;
+        };
+        let digits = self.0 >> CPYTHON_LONG_TAG_BITS;
+        if matches!(sign, CLongSign::Zero) != (digits == 0) {
+            return None;
+        }
+        Some(CLongShape { sign, digits })
+    }
 }
 
-#[repr(C)]
-pub struct PyLongObject {
-    pub ob_base: PyObject,
-    pub long_value: PyLongValue,
+#[derive(Clone, Copy)]
+pub(crate) struct CLongShape {
+    pub sign: CLongSign,
+    pub digits: usize,
 }
 
-#[repr(C)]
-pub struct PyFloatObject {
-    pub ob_base: PyObject,
-    pub ob_fval: c_double,
+impl PyLongObject {
+    pub(crate) const TAG_OFFSET: usize = core::mem::offset_of!(Self, long_value.lv_tag);
+    pub(crate) const DIGITS_OFFSET: usize = core::mem::offset_of!(Self, long_value.ob_digit);
 }
 
 unsafe impl Send for PyFloatObject {}
@@ -124,130 +130,63 @@ unsafe impl Sync for PyFloatObject {}
 unsafe impl Send for PyLongObject {}
 unsafe impl Sync for PyLongObject {}
 
-#[repr(C)]
-pub struct PyBytesObject {
-    pub ob_base: PyVarObject,
-    pub ob_shash: Py_hash_t,
-    pub ob_sval: [c_char; 1],
-}
-
 unsafe impl Send for PyBytesObject {}
 unsafe impl Sync for PyBytesObject {}
 
-#[repr(C)]
-pub struct PyByteArrayObject {
-    pub ob_base: PyVarObject,
-    pub ob_alloc: Py_ssize_t,
-    pub ob_bytes: *mut c_char,
-    pub ob_start: *mut c_char,
-    pub ob_exports: Py_ssize_t,
+/// Checked extent for a C record ending in an inline one-element array.
+/// The Rust prefix remains writable even when the logical tail is empty.
+pub(crate) fn c_flexible_array_layout<Record, Element>(
+    tail_offset: usize,
+    elements: usize,
+) -> Option<std::alloc::Layout> {
+    let tail_end =
+        tail_offset.checked_add(elements.checked_mul(std::mem::size_of::<Element>())?)?;
+    std::alloc::Layout::from_size_align(
+        tail_end.max(std::mem::size_of::<Record>()),
+        std::mem::align_of::<Record>(),
+    )
+    .ok()
 }
+
+impl PyBytesObject {
+    /// The C object, its byte tail and its trailing NUL share one allocation.
+    pub fn allocation_layout(len: usize) -> Option<std::alloc::Layout> {
+        c_flexible_array_layout::<Self, u8>(
+            std::mem::offset_of!(Self, ob_sval),
+            len.checked_add(1)?,
+        )
+        .map(|layout| layout.pad_to_align())
+    }
+
+    /// The generated CPython prefix ends at the first inline byte.
+    pub unsafe fn data(object: *mut Self) -> *mut u8 {
+        unsafe { std::ptr::addr_of_mut!((*object).ob_sval).cast() }
+    }
+}
+
+include!("bytearray_layout_generated.rs");
+include!("dict_layout_generated.rs");
 
 unsafe impl Send for PyByteArrayObject {}
 unsafe impl Sync for PyByteArrayObject {}
 
-#[allow(non_camel_case_types)]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Py_complex {
-    pub real: c_double,
-    pub imag: c_double,
-}
-
-#[repr(C)]
-pub struct PyComplexObject {
-    pub ob_base: PyObject,
-    pub cval: Py_complex,
-}
-
 unsafe impl Send for PyComplexObject {}
 unsafe impl Sync for PyComplexObject {}
 
-#[repr(C)]
-pub struct PyCapsuleObject {
-    pub ob_base: PyObject,
-    pub pointer: *mut c_void,
-    pub name: *const c_char,
-    pub context: *mut c_void,
-    pub destructor: Option<PyCapsuleDestructor>,
-}
+include!("capsule_layout_generated.rs");
 
 unsafe impl Send for PyCapsuleObject {}
 unsafe impl Sync for PyCapsuleObject {}
 
-#[repr(C)]
-pub struct PySliceObject {
-    pub ob_base: PyObject,
-    pub start: *mut PyObject,
-    pub stop: *mut PyObject,
-    pub step: *mut PyObject,
-}
-
 unsafe impl Send for PySliceObject {}
 unsafe impl Sync for PySliceObject {}
 
-#[repr(C)]
-pub struct PyCodeObject {
-    pub ob_base: PyObject,
-    pub _co_firsttraceable: c_int,
-}
-
-#[repr(C)]
-pub struct PyFrameObject {
-    pub ob_base: PyObject,
-    pub f_back: *mut PyFrameObject,
-    pub f_code: *mut PyCodeObject,
-    pub f_globals: *mut PyObject,
-    pub f_locals: *mut PyObject,
-    pub f_lineno: c_int,
-}
+include!("inspection_layout_generated.rs");
 
 unsafe impl Send for PyCodeObject {}
 unsafe impl Sync for PyCodeObject {}
 unsafe impl Send for PyFrameObject {}
 unsafe impl Sync for PyFrameObject {}
-
-#[repr(C)]
-pub struct PyDateTime_Delta {
-    pub ob_base: PyObject,
-    pub hashcode: Py_hash_t,
-    pub days: c_int,
-    pub seconds: c_int,
-    pub microseconds: c_int,
-}
-
-#[repr(C)]
-pub struct PyDateTime_TZInfo {
-    pub ob_base: PyObject,
-}
-
-#[repr(C)]
-pub struct PyDateTime_Date {
-    pub ob_base: PyObject,
-    pub hashcode: Py_hash_t,
-    pub hastzinfo: c_char,
-    pub data: [u8; 4],
-}
-
-#[repr(C)]
-pub struct PyDateTime_Time {
-    pub ob_base: PyObject,
-    pub hashcode: Py_hash_t,
-    pub hastzinfo: c_char,
-    pub data: [u8; 6],
-    pub fold: u8,
-    pub tzinfo: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PyDateTime_DateTime {
-    pub ob_base: PyObject,
-    pub hashcode: Py_hash_t,
-    pub hastzinfo: c_char,
-    pub data: [u8; 10],
-    pub fold: u8,
-    pub tzinfo: *mut PyObject,
-}
 
 unsafe impl Send for PyDateTime_Delta {}
 unsafe impl Sync for PyDateTime_Delta {}
@@ -260,252 +199,112 @@ unsafe impl Sync for PyDateTime_Time {}
 unsafe impl Send for PyDateTime_DateTime {}
 unsafe impl Sync for PyDateTime_DateTime {}
 
-#[repr(C)]
-pub struct PyTypeObject {
-    pub ob_base: PyVarObject,
-    pub tp_name: *const c_char,
-    pub tp_basicsize: Py_ssize_t,
-    pub tp_itemsize: Py_ssize_t,
-    pub tp_dealloc: Option<unsafe extern "C" fn(*mut PyObject)>,
-    pub tp_vectorcall_offset: Py_ssize_t,
-    pub tp_getattr: Option<unsafe extern "C" fn(*mut PyObject, *const c_char) -> *mut PyObject>,
-    pub tp_setattr:
-        Option<unsafe extern "C" fn(*mut PyObject, *const c_char, *mut PyObject) -> c_int>,
-    pub tp_as_async: *mut c_void,
-    pub tp_repr: Option<unsafe extern "C" fn(*mut PyObject) -> *mut PyObject>,
-    pub tp_as_number: *mut c_void,
-    pub tp_as_sequence: *mut c_void,
-    pub tp_as_mapping: *mut c_void,
-    pub tp_hash: Option<unsafe extern "C" fn(*mut PyObject) -> Py_hash_t>,
-    pub tp_call:
-        Option<unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> *mut PyObject>,
-    pub tp_str: Option<unsafe extern "C" fn(*mut PyObject) -> *mut PyObject>,
-    pub tp_getattro: Option<unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject>,
-    pub tp_setattro:
-        Option<unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int>,
-    pub tp_as_buffer: *mut c_void,
-    pub tp_flags: c_ulong,
-    pub tp_doc: *const c_char,
-    pub tp_traverse: Option<unsafe extern "C" fn(*mut PyObject, *mut c_void, *mut c_void) -> c_int>,
-    pub tp_clear: Option<unsafe extern "C" fn(*mut PyObject) -> c_int>,
-    pub tp_richcompare:
-        Option<unsafe extern "C" fn(*mut PyObject, *mut PyObject, c_int) -> *mut PyObject>,
-    pub tp_weaklistoffset: Py_ssize_t,
-    pub tp_iter: Option<unsafe extern "C" fn(*mut PyObject) -> *mut PyObject>,
-    pub tp_iternext: Option<unsafe extern "C" fn(*mut PyObject) -> *mut PyObject>,
-    /// Null-terminated declaration tables retain their canonical entry types,
-    /// matching the C header; only Stable-ABI slot transport erases pointers.
-    pub tp_methods: *mut PyMethodDef,
-    pub tp_members: *mut PyMemberDef,
-    pub tp_getset: *mut PyGetSetDef,
-    pub tp_base: *mut PyTypeObject,
-    pub tp_dict: *mut PyObject,
-    pub tp_descr_get: Option<PyDescrGetFunc>,
-    pub tp_descr_set: Option<PyDescrSetFunc>,
-    pub tp_dictoffset: Py_ssize_t,
-    pub tp_init: Option<unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int>,
-    pub tp_alloc: Option<unsafe extern "C" fn(*mut PyTypeObject, Py_ssize_t) -> *mut PyObject>,
-    pub tp_new: Option<
-        unsafe extern "C" fn(*mut PyTypeObject, *mut PyObject, *mut PyObject) -> *mut PyObject,
-    >,
-    pub tp_free: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub tp_is_gc: Option<unsafe extern "C" fn(*mut PyObject) -> c_int>,
-    pub tp_bases: *mut PyObject,
-    pub tp_mro: *mut PyObject,
-    pub tp_cache: *mut PyObject,
-    pub tp_subclasses: *mut c_void,
-    pub tp_weaklist: *mut PyObject,
-    pub tp_del: Option<unsafe extern "C" fn(*mut PyObject)>,
-    pub tp_version_tag: c_uint,
-    pub tp_finalize: Option<unsafe extern "C" fn(*mut PyObject)>,
-    pub tp_vectorcall: *mut c_void,
-    pub tp_watched: u8,
-}
+include!("type_layout_generated.rs");
 
 unsafe impl Send for PyTypeObject {}
 unsafe impl Sync for PyTypeObject {}
 
-/// Method descriptor — `tp_methods` array entry.
-#[repr(C)]
-pub struct PyMethodDef {
-    pub ml_name: *const c_char,
-    pub ml_meth: Option<PyCFunction>,
-    pub ml_flags: c_int,
-    pub ml_doc: *const c_char,
+include!("descriptor_layout_generated.rs");
+
+#[derive(Clone, Copy)]
+pub(crate) enum WrapperInvocation {
+    Positional(PyWrapperFunc),
+    Keywords(PyWrapperFuncKeywords),
 }
 
-/// `tp_getset` array entry — computed attribute descriptor definition.
-/// Layout is byte-identical to CPython 3.12 `PyGetSetDef`
-/// (`Include/descrobject.h`): `{name, get, set, doc, closure}`. Static C
-/// extensions (every numpy type with a `tp_getset` table) declare these
-/// statically and rely on `PyType_Ready` to turn each into a `getset_descriptor`
-/// stored in `tp_dict`.
-#[repr(C)]
-pub struct PyGetSetDef {
-    pub name: *const c_char,
-    pub get: Option<getter>,
-    pub set: Option<setter>,
-    pub doc: *const c_char,
-    pub closure: *mut c_void,
+impl WrapperInvocation {
+    pub(crate) fn same_adapter(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Positional(left), Self::Positional(right)) => std::ptr::fn_addr_eq(left, right),
+            (Self::Keywords(left), Self::Keywords(right)) => std::ptr::fn_addr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl PyWrapperBase {
+    /// The foreign declaration must pair the active union arm with its flags.
+    pub(crate) unsafe fn invocation(&self) -> Option<WrapperInvocation> {
+        if self.flags & PyWrapperFlag_KEYWORDS != 0 {
+            unsafe { self.wrapper.keywords }.map(WrapperInvocation::Keywords)
+        } else {
+            unsafe { self.wrapper.positional }.map(WrapperInvocation::Positional)
+        }
+    }
+
+    pub(crate) const fn with_invocation(mut self, invocation: WrapperInvocation) -> Self {
+        match invocation {
+            WrapperInvocation::Positional(adapter) => {
+                self.wrapper = PyWrapperCallback {
+                    positional: Some(adapter),
+                };
+                self.flags &= !PyWrapperFlag_KEYWORDS;
+            }
+            WrapperInvocation::Keywords(adapter) => {
+                self.wrapper = PyWrapperCallback {
+                    keywords: Some(adapter),
+                };
+                self.flags |= PyWrapperFlag_KEYWORDS;
+            }
+        }
+        self
+    }
+
+    /// Both declarations follow the wrapper flags and callback C contract.
+    pub(crate) unsafe fn has_same_adapter(&self, other: &Self) -> bool {
+        match (unsafe { self.invocation() }, unsafe { other.invocation() }) {
+            (Some(left), Some(right)) => left.same_adapter(right),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 unsafe impl Send for PyGetSetDef {}
 unsafe impl Sync for PyGetSetDef {}
-
-/// `tp_members` array entry — struct-member attribute descriptor definition.
-/// Layout is byte-identical to CPython 3.12 `PyMemberDef`
-/// (`Include/descrobject.h`): `{name, type, offset, flags, doc}`.
-#[repr(C)]
-pub struct PyMemberDef {
-    pub name: *const c_char,
-    pub type_: c_int,
-    pub offset: Py_ssize_t,
-    pub flags: c_int,
-    pub doc: *const c_char,
-}
-
 unsafe impl Send for PyMemberDef {}
 unsafe impl Sync for PyMemberDef {}
-
-/// Common descriptor header — CPython `PyDescrObject` (`PyDescr_COMMON`).
-/// Every descriptor (getset, member, method) embeds this as its first field so
-/// `d_type`/`d_name` are readable through a common `PyDescrObject*` view.
-#[repr(C)]
-pub struct PyDescrObject {
-    pub ob_base: PyObject,
-    /// Type the descriptor belongs to (owned reference).
-    pub d_type: *mut PyTypeObject,
-    /// Attribute name as an interned `str` object (owned reference).
-    pub d_name: *mut PyObject,
-    /// Cached qualified name (owned reference, initially NULL).
-    pub d_qualname: *mut PyObject,
-}
-
-/// Native method and classmethod descriptors share CPython's descriptor header
-/// and borrow a declaration whose storage outlives the declaring type.
-#[repr(C)]
-pub struct PyMethodDescrObject {
-    pub d_common: PyDescrObject,
-    pub d_method: *mut PyMethodDef,
-    pub vectorcall: Option<PyVectorcallFunc>,
-}
-
 unsafe impl Send for PyMethodDescrObject {}
 unsafe impl Sync for PyMethodDescrObject {}
-
-/// `getset_descriptor` object — CPython `PyGetSetDescrObject`. Holds a borrowed
-/// pointer to the caller's static `PyGetSetDef` (which must outlive the type).
-#[repr(C)]
-pub struct PyGetSetDescrObject {
-    pub d_common: PyDescrObject,
-    pub d_getset: *mut PyGetSetDef,
-}
-
 unsafe impl Send for PyGetSetDescrObject {}
 unsafe impl Sync for PyGetSetDescrObject {}
-
-/// `member_descriptor` object — CPython `PyMemberDescrObject`. Holds a borrowed
-/// pointer to the caller's static `PyMemberDef`.
-#[repr(C)]
-pub struct PyMemberDescrObject {
-    pub d_common: PyDescrObject,
-    pub d_member: *mut PyMemberDef,
-}
-
 unsafe impl Send for PyMemberDescrObject {}
 unsafe impl Sync for PyMemberDescrObject {}
-
-pub type PyWrapperFunc =
-    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut c_void) -> *mut PyObject;
-pub type PyWrapperFuncKeywords =
-    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut c_void, *mut PyObject) -> *mut PyObject;
-
-/// CPython Include/cpython/descrobject.h `struct wrapperbase`.
-/// A descriptor borrows this declaration for its entire lifetime.
-#[repr(C)]
-pub struct PyWrapperBase {
-    pub name: *const c_char,
-    pub offset: c_int,
-    pub function: *mut c_void,
-    pub wrapper: Option<PyWrapperFunc>,
-    pub doc: *const c_char,
-    pub flags: c_int,
-    pub name_strobj: *mut PyObject,
-}
-
 unsafe impl Send for PyWrapperBase {}
 unsafe impl Sync for PyWrapperBase {}
-
-pub const PyWrapperFlag_KEYWORDS: c_int = 1;
-
-/// wrapper_descriptor object - CPython PyWrapperDescrObject.
-#[repr(C)]
-pub struct PyWrapperDescrObject {
-    pub d_common: PyDescrObject,
-    pub d_base: *mut PyWrapperBase,
-    pub d_wrapped: *mut c_void,
-}
-
 unsafe impl Send for PyWrapperDescrObject {}
 unsafe impl Sync for PyWrapperDescrObject {}
 
-/// CPython Objects/descrobject.c `wrapperobject`.
-#[repr(C)]
-pub struct PyMethodWrapperObject {
-    pub ob_base: PyObject,
-    pub descr: *mut PyWrapperDescrObject,
-    pub self_: *mut PyObject,
-}
+include!("module_layout_generated.rs");
 
-/// Module definition — used by `PyModuleDef_Init`.
-#[repr(C)]
-pub struct PyModuleDef {
-    pub m_base: PyModuleDef_Base,
-    pub m_name: *const c_char,
-    pub m_doc: *const c_char,
-    pub m_size: Py_ssize_t,
-    pub m_methods: *mut PyMethodDef,
-    pub m_slots: *mut PyModuleDef_Slot,
-    pub m_traverse: *mut c_void,
-    pub m_clear: *mut c_void,
-    pub m_free: *mut c_void,
-}
+include!("thread_state_layout_generated.rs");
 
-#[repr(C)]
-pub struct PyModuleDef_Slot {
-    pub slot: c_int,
-    pub value: *mut c_void,
-}
+impl PyThreadState {
+    pub(crate) fn native_view(interp: *mut PyInterpreterState, id: u64) -> Self {
+        // Every field is an integer, nullable pointer or nullable C function.
+        // The runtime does not instantiate CPython's interpreter machinery.
+        let mut state: Self = unsafe { core::mem::zeroed() };
+        state.interp = interp;
+        state.id = id;
+        state._status = THREAD_STATUS_INITIALIZED | THREAD_STATUS_BOUND;
+        state
+    }
 
-#[repr(C)]
-pub struct PyModuleDef_Base {
-    pub ob_base: PyObject,
-    pub m_init: Option<unsafe extern "C" fn() -> *mut PyObject>,
-    pub m_index: Py_ssize_t,
-    pub m_copy: *mut PyObject,
-}
+    pub(crate) fn publish_attachment(&mut self, attached: bool) {
+        self.holds_gil = c_int::from(attached);
+        let state = if attached {
+            self._status |= THREAD_STATUS_ACTIVE;
+            CThreadAttachmentKind::Attached
+        } else {
+            self._status &= !THREAD_STATUS_ACTIVE;
+            CThreadAttachmentKind::Detached
+        };
+        self.state.publish(state);
+    }
 
-#[repr(C)]
-pub struct PyInterpreterState {
-    pub _molt_reserved: c_int,
-}
-
-#[allow(non_camel_case_types)]
-#[repr(C)]
-pub struct _PyErr_StackItem {
-    pub exc_type: *mut PyObject,
-    pub exc_value: *mut PyObject,
-    pub exc_traceback: *mut PyObject,
-    pub previous_item: *mut _PyErr_StackItem,
-}
-
-#[repr(C)]
-pub struct PyThreadState {
-    pub interp: *mut PyInterpreterState,
-    pub current_exception: *mut PyObject,
-    pub exc_info: *mut _PyErr_StackItem,
-    pub exc_state: _PyErr_StackItem,
-    pub _molt_reserved: c_int,
+    pub(crate) fn is_attached(&self) -> bool {
+        self.state.is_attached()
+    }
 }
 
 unsafe impl Send for PyInterpreterState {}
@@ -513,99 +312,7 @@ unsafe impl Sync for PyInterpreterState {}
 unsafe impl Send for _PyErr_StackItem {}
 unsafe impl Sync for _PyErr_StackItem {}
 
-#[repr(C)]
-pub struct PyBaseExceptionObject {
-    pub ob_base: PyObject,
-    pub dict: *mut PyObject,
-    pub args: *mut PyObject,
-    pub notes: *mut PyObject,
-    pub traceback: *mut PyObject,
-    pub context: *mut PyObject,
-    pub cause: *mut PyObject,
-    pub suppress_context: c_char,
-}
-
-unsafe impl Send for PyBaseExceptionObject {}
-unsafe impl Sync for PyBaseExceptionObject {}
-
-/// Exact CPython 3.12 typed builtin-exception layouts from
-/// Include/cpython/pyerrors.h. Every struct embeds the complete
-/// PyBaseExceptionObject prefix; field order is ABI, not presentation order.
-#[repr(C)]
-pub struct PyBaseExceptionGroupObject {
-    pub base: PyBaseExceptionObject,
-    pub msg: *mut PyObject,
-    pub excs: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PySyntaxErrorObject {
-    pub base: PyBaseExceptionObject,
-    pub msg: *mut PyObject,
-    pub filename: *mut PyObject,
-    pub lineno: *mut PyObject,
-    pub offset: *mut PyObject,
-    pub end_lineno: *mut PyObject,
-    pub end_offset: *mut PyObject,
-    pub text: *mut PyObject,
-    pub print_file_and_line: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PyImportErrorObject {
-    pub base: PyBaseExceptionObject,
-    pub msg: *mut PyObject,
-    pub name: *mut PyObject,
-    pub path: *mut PyObject,
-    pub name_from: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PyUnicodeErrorObject {
-    pub base: PyBaseExceptionObject,
-    pub encoding: *mut PyObject,
-    pub object: *mut PyObject,
-    pub start: Py_ssize_t,
-    pub end: Py_ssize_t,
-    pub reason: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PySystemExitObject {
-    pub base: PyBaseExceptionObject,
-    pub code: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PyOSErrorObject {
-    pub base: PyBaseExceptionObject,
-    pub myerrno: *mut PyObject,
-    pub strerror: *mut PyObject,
-    pub filename: *mut PyObject,
-    pub filename2: *mut PyObject,
-    #[cfg(windows)]
-    pub winerror: *mut PyObject,
-    pub written: Py_ssize_t,
-}
-
-#[repr(C)]
-pub struct PyStopIterationObject {
-    pub base: PyBaseExceptionObject,
-    pub value: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PyNameErrorObject {
-    pub base: PyBaseExceptionObject,
-    pub name: *mut PyObject,
-}
-
-#[repr(C)]
-pub struct PyAttributeErrorObject {
-    pub base: PyBaseExceptionObject,
-    pub obj: *mut PyObject,
-    pub name: *mut PyObject,
-}
+include!("exception_layout_generated.rs");
 
 macro_rules! exception_object_send_sync {
     ($($ty:ty),+ $(,)?) => {
@@ -617,6 +324,7 @@ macro_rules! exception_object_send_sync {
 }
 
 exception_object_send_sync!(
+    PyBaseExceptionObject,
     PyBaseExceptionGroupObject,
     PySyntaxErrorObject,
     PyImportErrorObject,
@@ -627,30 +335,6 @@ exception_object_send_sync!(
     PyNameErrorObject,
     PyAttributeErrorObject,
 );
-
-pub const fn exception_layout_basicsize(
-    kind: molt_lang_obj_model::ExceptionLayoutKind,
-) -> Py_ssize_t {
-    use molt_lang_obj_model::ExceptionLayoutKind;
-    match kind {
-        ExceptionLayoutKind::Base => std::mem::size_of::<PyBaseExceptionObject>() as Py_ssize_t,
-        ExceptionLayoutKind::Group => {
-            std::mem::size_of::<PyBaseExceptionGroupObject>() as Py_ssize_t
-        }
-        ExceptionLayoutKind::Syntax => std::mem::size_of::<PySyntaxErrorObject>() as Py_ssize_t,
-        ExceptionLayoutKind::Import => std::mem::size_of::<PyImportErrorObject>() as Py_ssize_t,
-        ExceptionLayoutKind::Unicode => std::mem::size_of::<PyUnicodeErrorObject>() as Py_ssize_t,
-        ExceptionLayoutKind::SystemExit => std::mem::size_of::<PySystemExitObject>() as Py_ssize_t,
-        ExceptionLayoutKind::OSError => std::mem::size_of::<PyOSErrorObject>() as Py_ssize_t,
-        ExceptionLayoutKind::StopIteration => {
-            std::mem::size_of::<PyStopIterationObject>() as Py_ssize_t
-        }
-        ExceptionLayoutKind::NameError => std::mem::size_of::<PyNameErrorObject>() as Py_ssize_t,
-        ExceptionLayoutKind::AttributeError => {
-            std::mem::size_of::<PyAttributeErrorObject>() as Py_ssize_t
-        }
-    }
-}
 
 /// Resolve the inherited CPython exception root from exact static builtin type
 /// identity.  A user or extension type may choose any ``tp_name``; names are
@@ -699,75 +383,6 @@ pub unsafe fn exception_typed_object_slot(
     Some(unsafe { base.cast::<u8>().add(offset).cast::<*mut PyObject>() })
 }
 
-/// Byte offset of a typed builtin-exception field from the complete object
-/// address. Descriptor generation consumes the same field identity table as
-/// runtime storage/projection; no independent per-type offset list exists.
-pub const fn exception_typed_field_offset(
-    field: molt_lang_obj_model::ExceptionTypedField,
-) -> Option<Py_ssize_t> {
-    use molt_lang_obj_model::ExceptionTypedField;
-    let offset = match field {
-        ExceptionTypedField::GroupMessage => core::mem::offset_of!(PyBaseExceptionGroupObject, msg),
-        ExceptionTypedField::GroupExceptions => {
-            core::mem::offset_of!(PyBaseExceptionGroupObject, excs)
-        }
-        ExceptionTypedField::SyntaxMessage => core::mem::offset_of!(PySyntaxErrorObject, msg),
-        ExceptionTypedField::SyntaxFilename => {
-            core::mem::offset_of!(PySyntaxErrorObject, filename)
-        }
-        ExceptionTypedField::SyntaxLineNumber => {
-            core::mem::offset_of!(PySyntaxErrorObject, lineno)
-        }
-        ExceptionTypedField::SyntaxOffset => core::mem::offset_of!(PySyntaxErrorObject, offset),
-        ExceptionTypedField::SyntaxEndLineNumber => {
-            core::mem::offset_of!(PySyntaxErrorObject, end_lineno)
-        }
-        ExceptionTypedField::SyntaxEndOffset => {
-            core::mem::offset_of!(PySyntaxErrorObject, end_offset)
-        }
-        ExceptionTypedField::SyntaxText => core::mem::offset_of!(PySyntaxErrorObject, text),
-        ExceptionTypedField::SyntaxPrintFileAndLine => {
-            core::mem::offset_of!(PySyntaxErrorObject, print_file_and_line)
-        }
-        ExceptionTypedField::ImportMessage => core::mem::offset_of!(PyImportErrorObject, msg),
-        ExceptionTypedField::ImportName => core::mem::offset_of!(PyImportErrorObject, name),
-        ExceptionTypedField::ImportPath => core::mem::offset_of!(PyImportErrorObject, path),
-        ExceptionTypedField::ImportNameFrom => {
-            core::mem::offset_of!(PyImportErrorObject, name_from)
-        }
-        ExceptionTypedField::UnicodeEncoding => {
-            core::mem::offset_of!(PyUnicodeErrorObject, encoding)
-        }
-        ExceptionTypedField::UnicodeObject => core::mem::offset_of!(PyUnicodeErrorObject, object),
-        ExceptionTypedField::UnicodeStart => core::mem::offset_of!(PyUnicodeErrorObject, start),
-        ExceptionTypedField::UnicodeEnd => core::mem::offset_of!(PyUnicodeErrorObject, end),
-        ExceptionTypedField::UnicodeReason => core::mem::offset_of!(PyUnicodeErrorObject, reason),
-        ExceptionTypedField::SystemExitCode => core::mem::offset_of!(PySystemExitObject, code),
-        ExceptionTypedField::OSErrorErrno => core::mem::offset_of!(PyOSErrorObject, myerrno),
-        ExceptionTypedField::OSErrorStrError => core::mem::offset_of!(PyOSErrorObject, strerror),
-        ExceptionTypedField::OSErrorFilename => core::mem::offset_of!(PyOSErrorObject, filename),
-        ExceptionTypedField::OSErrorFilename2 => core::mem::offset_of!(PyOSErrorObject, filename2),
-        #[cfg(windows)]
-        ExceptionTypedField::OSErrorWinError => core::mem::offset_of!(PyOSErrorObject, winerror),
-        #[cfg(not(windows))]
-        ExceptionTypedField::OSErrorWinError => return None,
-        ExceptionTypedField::OSErrorCharactersWritten => {
-            core::mem::offset_of!(PyOSErrorObject, written)
-        }
-        ExceptionTypedField::StopIterationValue => {
-            core::mem::offset_of!(PyStopIterationObject, value)
-        }
-        ExceptionTypedField::NameErrorName => core::mem::offset_of!(PyNameErrorObject, name),
-        ExceptionTypedField::AttributeErrorObject => {
-            core::mem::offset_of!(PyAttributeErrorObject, obj)
-        }
-        ExceptionTypedField::AttributeErrorName => {
-            core::mem::offset_of!(PyAttributeErrorObject, name)
-        }
-    };
-    Some(offset as Py_ssize_t)
-}
-
 /// Initialize CPython's non-zero typed scalar sentinel after zero allocation.
 ///
 /// # Safety
@@ -781,63 +396,7 @@ pub unsafe fn initialize_exception_typed_scalars(
     }
 }
 
-#[repr(C)]
-pub struct PyCFunctionObject {
-    pub ob_base: PyObject,
-    pub m_ml: *mut PyMethodDef,
-    pub m_self: *mut PyObject,
-    pub m_module: *mut PyObject,
-    pub m_weakreflist: *mut PyObject,
-    pub vectorcall: Option<PyVectorcallFunc>,
-}
-
-#[repr(C)]
-pub struct PyCMethodObject {
-    pub func: PyCFunctionObject,
-    pub mm_class: *mut PyTypeObject,
-}
-
-#[repr(C)]
-pub struct Py_tss_t {
-    pub _is_initialized: c_int,
-    pub _key: usize,
-}
-
-#[repr(C)]
-pub struct PyASCIIObject {
-    pub ob_base: PyObject,
-    pub length: Py_ssize_t,
-    pub hash: Py_hash_t,
-    pub state: c_uint,
-    pub wstr: *mut u32,
-}
-
-#[repr(C)]
-pub struct PyCompactUnicodeObject {
-    pub base: PyASCIIObject,
-    pub utf8_length: Py_ssize_t,
-    pub utf8: *mut c_char,
-    pub wstr_length: Py_ssize_t,
-}
-
-/// Exact CPython 3.12 public list prefix. Unlike tuples, list elements live in
-/// a separately allocated pointer array and `allocated` records its capacity.
-#[repr(C)]
-pub struct PyListObject {
-    pub ob_base: PyVarObject,
-    pub ob_item: *mut *mut PyObject,
-    pub allocated: Py_ssize_t,
-}
-
-#[repr(C)]
-pub struct PyMethodObject {
-    pub ob_base: PyObject,
-    pub im_func: *mut PyObject,
-    pub im_self: *mut PyObject,
-    // Required CPython field; remains null while native weakrefs are unsupported.
-    pub im_weakreflist: *mut PyObject,
-    pub vectorcall: Option<PyVectorcallFunc>,
-}
+include!("unicode_layout_generated.rs");
 
 unsafe impl Send for PyCFunctionObject {}
 unsafe impl Sync for PyCFunctionObject {}
@@ -846,20 +405,8 @@ unsafe impl Sync for PyCMethodObject {}
 unsafe impl Send for PyMethodObject {}
 unsafe impl Sync for PyMethodObject {}
 
-#[repr(C)]
-pub struct PyType_Slot {
-    pub slot: c_int,
-    pub pfunc: *mut c_void,
-}
-
-#[repr(C)]
-pub struct PyType_Spec {
-    pub name: *const c_char,
-    pub basicsize: c_int,
-    pub itemsize: c_int,
-    pub flags: c_uint,
-    pub slots: *mut PyType_Slot,
-}
+pub use crate::type_slots::TypeSlotCode;
+include!("type_spec_layout_generated.rs");
 
 impl PyType_Spec {
     /// Narrow `Py_TPFLAGS_*` bits (C `unsigned long`, the `tp_flags` width)
@@ -904,204 +451,10 @@ unsafe impl Sync for PyType_Spec {}
 unsafe impl Send for PyModuleDef_Slot {}
 unsafe impl Sync for PyModuleDef_Slot {}
 
-// ── Number / Sequence / Mapping / Async / Buffer protocol tables ──────────────
-//
-// `PyTypeObject` stores `tp_as_number`/`tp_as_sequence`/`tp_as_mapping`/
-// `tp_as_async`/`tp_as_buffer` as opaque `*mut c_void` (nothing on the Rust side
-// dereferences them by field — the typed view lives in the C header). To let
-// `PyType_FromSpecWithBases` place `Py_nb_*`/`Py_sq_*`/`Py_mp_*`/`Py_am_*`/
-// `Py_bf_*` slot pointers into the correct field, these structs mirror the exact
-// field order of CPython 3.12's `PyNumberMethods`/`PySequenceMethods`/
-// `PyMappingMethods`/`PyAsyncMethods`/`PyBufferProcs` (and this crate's own
-// `include/Python.h`). Every member is a function pointer or `void*`, so all
-// fields are pointer-sized and the layout is byte-identical to the header; we
-// type them as `*mut c_void` because we only *store* the slot pointer here, never
-// call through it. Field order is load-bearing — a reordering is a silent
-// miscompile — so it is kept 1:1 with the header and CPython `Include/cpython/
-// object.h`.
-#[repr(C)]
-pub struct PyNumberMethods {
-    pub nb_add: *mut c_void,
-    pub nb_subtract: *mut c_void,
-    pub nb_multiply: *mut c_void,
-    pub nb_remainder: *mut c_void,
-    pub nb_divmod: *mut c_void,
-    pub nb_power: *mut c_void,
-    pub nb_negative: *mut c_void,
-    pub nb_positive: *mut c_void,
-    pub nb_absolute: *mut c_void,
-    pub nb_bool: *mut c_void,
-    pub nb_invert: *mut c_void,
-    pub nb_lshift: *mut c_void,
-    pub nb_rshift: *mut c_void,
-    pub nb_and: *mut c_void,
-    pub nb_xor: *mut c_void,
-    pub nb_or: *mut c_void,
-    pub nb_int: *mut c_void,
-    pub nb_reserved: *mut c_void,
-    pub nb_float: *mut c_void,
-    pub nb_inplace_add: *mut c_void,
-    pub nb_inplace_subtract: *mut c_void,
-    pub nb_inplace_multiply: *mut c_void,
-    pub nb_inplace_remainder: *mut c_void,
-    pub nb_inplace_power: *mut c_void,
-    pub nb_inplace_lshift: *mut c_void,
-    pub nb_inplace_rshift: *mut c_void,
-    pub nb_inplace_and: *mut c_void,
-    pub nb_inplace_xor: *mut c_void,
-    pub nb_inplace_or: *mut c_void,
-    pub nb_floor_divide: *mut c_void,
-    pub nb_true_divide: *mut c_void,
-    pub nb_inplace_floor_divide: *mut c_void,
-    pub nb_inplace_true_divide: *mut c_void,
-    pub nb_index: *mut c_void,
-    pub nb_matrix_multiply: *mut c_void,
-    pub nb_inplace_matrix_multiply: *mut c_void,
-}
-
-#[repr(C)]
-pub struct PySequenceMethods {
-    pub sq_length: *mut c_void,
-    pub sq_concat: *mut c_void,
-    pub sq_repeat: *mut c_void,
-    pub sq_item: *mut c_void,
-    pub was_sq_slice: *mut c_void,
-    pub sq_ass_item: *mut c_void,
-    pub was_sq_ass_slice: *mut c_void,
-    pub sq_contains: *mut c_void,
-    pub sq_inplace_concat: *mut c_void,
-    pub sq_inplace_repeat: *mut c_void,
-}
-
-#[repr(C)]
-pub struct PyMappingMethods {
-    pub mp_length: *mut c_void,
-    pub mp_subscript: *mut c_void,
-    pub mp_ass_subscript: *mut c_void,
-}
-
-#[repr(C)]
-pub struct PyAsyncMethods {
-    pub am_await: *mut c_void,
-    pub am_aiter: *mut c_void,
-    pub am_anext: *mut c_void,
-    pub am_send: *mut c_void,
-}
-
-#[repr(C)]
-pub struct PyBufferProcs {
-    pub bf_getbuffer: *mut c_void,
-    pub bf_releasebuffer: *mut c_void,
-}
-
-/// `struct _specialization_cache` (CPython v3.12.0 Include/cpython/object.h),
-/// embedded by value at the tail of `PyHeapTypeObject`.
-#[repr(C)]
-pub struct SpecializationCache {
-    pub getitem: *mut PyObject,
-    pub getitem_version: u32,
-}
-
-/// `PyHeapTypeObject` / `struct _heaptypeobject` — the real allocation shape of a
-/// heap type (a type created by `PyType_FromSpec*`). Field order is byte-for-byte
-/// CPython v3.12.0 (Include/cpython/object.h) and matches
-/// `include/Python.h`'s `_heaptypeobject`: the `PyTypeObject` header, the five
-/// inline protocol sub-tables, then `ht_name`/`ht_slots`/`ht_qualname`/
-/// `ht_cached_keys`/`ht_module`/`_ht_tpname`/`_spec_cache`. A `PyType_FromSpec`
-/// type MUST be allocated as this (not a bare `Box<PyTypeObject>`) or an
-/// extension's `((PyHeapTypeObject*)type)->ht_name`/`ht_module` reads run OOB past
-/// the 416-byte `PyTypeObject` (matrix PyTypeObject #3, L3). The five sub-table
-/// fields are present for layout fidelity (so `ht_*` land at the CPython offsets);
-/// spec construction points `tp_as_*` at these inline owned tables.
-#[repr(C)]
-pub struct PyHeapTypeObject {
-    pub ht_type: PyTypeObject,
-    pub as_async: PyAsyncMethods,
-    pub as_number: PyNumberMethods,
-    pub as_mapping: PyMappingMethods,
-    pub as_sequence: PySequenceMethods,
-    pub as_buffer: PyBufferProcs,
-    pub ht_name: *mut PyObject,
-    pub ht_slots: *mut PyObject,
-    pub ht_qualname: *mut PyObject,
-    /// `struct _dictkeysobject *` — opaque to the ABI.
-    pub ht_cached_keys: *mut c_void,
-    pub ht_module: *mut PyObject,
-    pub _ht_tpname: *mut c_char,
-    pub _spec_cache: SpecializationCache,
-}
-
 unsafe impl Send for PyHeapTypeObject {}
 unsafe impl Sync for PyHeapTypeObject {}
 
-/// CPython METH flags (tp_methods ml_flags).
-pub const METH_VARARGS: c_int = 0x0001;
-pub const METH_KEYWORDS: c_int = 0x0002;
-pub const METH_NOARGS: c_int = 0x0004;
-pub const METH_O: c_int = 0x0008;
-pub const METH_CLASS: c_int = 0x0010;
-pub const METH_STATIC: c_int = 0x0020;
-pub const METH_COEXIST: c_int = 0x0040;
-pub const METH_FASTCALL: c_int = 0x0080;
-pub const METH_METHOD: c_int = 0x0200;
-
-/// CPython 3.12 descriptor declaration relative to a negative spec basicsize.
-pub const Py_RELATIVE_OFFSET: c_int = 8;
-
-/// PyType tp_flags bits.
-pub const Py_TPFLAGS_BASETYPE: c_ulong = 1 << 10;
-pub const Py_TPFLAGS_READY: c_ulong = 1 << 12;
-pub const Py_TPFLAGS_READYING: c_ulong = 1 << 13;
-pub const Py_TPFLAGS_HEAPTYPE: c_ulong = 1 << 9;
-pub const Py_TPFLAGS_HAVE_GC: c_ulong = 1 << 14;
-pub const Py_TPFLAGS_HAVE_VERSION_TAG: c_ulong = 1 << 18;
-pub const Py_TPFLAGS_CHECKTYPES: c_ulong = 0;
-pub const Py_TPFLAGS_HAVE_NEWBUFFER: c_ulong = 0;
-pub const Py_TPFLAGS_IS_ABSTRACT: c_ulong = 1 << 20;
-pub const Py_TPFLAGS_BASE_EXC_SUBCLASS: c_ulong = 1 << 30;
-// ── Full tp_flags surface (values verified against CPython v3.12.0
-// Include/object.h). The `*_SUBCLASS` fast-check bits + the protocol/behaviour
-// flags were previously undefined on the Rust side, so the builtin static type
-// shells could not carry them and `PyType_FastSubclass`/`PyType_HasFeature`
-// answered wrong (matrix PyTypeObject #1/#2, L3).
-pub const Py_TPFLAGS_MANAGED_WEAKREF: c_ulong = 1 << 3;
-pub const Py_TPFLAGS_MANAGED_DICT: c_ulong = 1 << 4;
-pub const Py_TPFLAGS_SEQUENCE: c_ulong = 1 << 5;
-pub const Py_TPFLAGS_MAPPING: c_ulong = 1 << 6;
-pub const Py_TPFLAGS_DISALLOW_INSTANTIATION: c_ulong = 1 << 7;
-pub const Py_TPFLAGS_IMMUTABLETYPE: c_ulong = 1 << 8;
-pub const Py_TPFLAGS_HAVE_VECTORCALL: c_ulong = 1 << 11;
-pub const Py_TPFLAGS_METHOD_DESCRIPTOR: c_ulong = 1 << 17;
-pub const Py_TPFLAGS_VALID_VERSION_TAG: c_ulong = 1 << 19;
-/// Undocumented CPython-internal flag (Include/object.h @ v3.12.0): the type
-/// matches itself as a `match`-statement class pattern. Set on the self-matching
-/// builtin leaf types (int/float/str/bytes/bytearray/list/tuple/dict/set).
-pub const _Py_TPFLAGS_MATCH_SELF: c_ulong = 1 << 22;
-pub const Py_TPFLAGS_ITEMS_AT_END: c_ulong = 1 << 23;
-pub const Py_TPFLAGS_LONG_SUBCLASS: c_ulong = 1 << 24;
-pub const Py_TPFLAGS_LIST_SUBCLASS: c_ulong = 1 << 25;
-pub const Py_TPFLAGS_TUPLE_SUBCLASS: c_ulong = 1 << 26;
-pub const Py_TPFLAGS_BYTES_SUBCLASS: c_ulong = 1 << 27;
-pub const Py_TPFLAGS_UNICODE_SUBCLASS: c_ulong = 1 << 28;
-pub const Py_TPFLAGS_DICT_SUBCLASS: c_ulong = 1 << 29;
-pub const Py_TPFLAGS_TYPE_SUBCLASS: c_ulong = 1 << 31;
-/// `Py_TPFLAGS_DEFAULT` is **0** on a standard (non-STACKLESS) CPython v3.12.0
-/// build (`Include/object.h`: `Py_TPFLAGS_HAVE_STACKLESS_EXTENSION | 0`, and the
-/// stackless bit is 0 off-Stackless). The prior `= Py_TPFLAGS_BASETYPE` was a
-/// duplicate-authority drift vs the C header's correct `Py_TPFLAGS_DEFAULT (0)`
-/// (matrix PyTypeObject #5); a flag computation seeded from it would silently
-/// mark every type BASETYPE.
-pub const Py_TPFLAGS_DEFAULT: c_ulong = 0;
-
-/// The `(major<<24)|(minor<<16)|(micro<<8)|level` hex Python version — the ONE
-/// version authority the ABI is pinned to. The `Py_Version` data symbol below
-/// re-exports it and the immortal-refcount authority derives from it, so there
-/// is a single source of truth for "which CPython are we".
-pub const PY_VERSION_HEX: c_ulong = 0x030c00f0;
-
-/// Target CPython minor version, extracted from [`PY_VERSION_HEX`] (12 for 3.12).
-pub const TARGET_PY_MINOR: u32 =
-    ((crate::platform::c_ulong_to_u64(PY_VERSION_HEX) >> 16) & 0xff) as u32;
+pub const PY_VERSION_HEX: c_ulong = DEFAULT_TARGET_PYTHON_VERSION.hex() as c_ulong;
 
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
@@ -1111,120 +464,13 @@ pub static Py_Version: c_ulong = PY_VERSION_HEX;
 #[unsafe(no_mangle)]
 pub static mut Py_OptimizeFlag: c_int = 0;
 
-// ─── Immortal reference-count authority ────────────────────────────────────
-//
-// THE single source of truth for the immortal `ob_refcnt` encoding. Every
-// static singleton — `Py_None`/`Py_True`/`Py_False`, the `PyExc_*` singletons,
-// the builtin `Py*_Type` statics, the canonical `_Py_*Struct` data symbols, the
-// `NotImplemented`/`Ellipsis`/UTC sentinels — MUST initialise `ob_refcnt` to
-// [`IMMORTAL_REFCNT`], and refcount immortality is decided ONLY by
-// [`is_immortal_refcnt`]. This collapses the four historical encodings the
-// binary-contract matrix flagged (`1`, `0` (zeroed), `1 << 30`, and the C
-// header macro) to ONE; the anti-duplication invariant is machine-checked by
-// `all_static_singletons_share_the_one_immortal_encoding` /
-// `no_raw_immortal_literal_outside_the_authority` below.
-//
-// Value + detection mirror CPython's `_Py_IMMORTAL_REFCNT` / `_Py_IsImmortal`,
-// verified against the primary source (python/cpython Include/object.h in
-// v3.12.0/v3.13.0, Include/refcount.h in v3.14.0):
-//   3.12/3.13  64-bit: UINT_MAX (0xFFFF_FFFF); 32-bit: UINT_MAX>>2 (0x3FFF_FFFF)
-//   3.14       64-bit: _Py_IMMORTAL_INITIAL_REFCNT = 3<<30; 32-bit: 5<<28
-//   _Py_IsImmortal 64-bit: (int32)ob_refcnt < 0; 32-bit: == the sentinel (3.12/
-//   3.13) / >= the sentinel (3.14). Both 3.12 and 3.14 64-bit values keep bit 31
-//   of the low word set, so the 64-bit predicate is version-independent.
-// Because the value derives from [`TARGET_PY_MINOR`] (i.e. the single
-// [`PY_VERSION_HEX`] knob), the constant is version-gated honest-early (M02)
-// without introducing a second version authority.
-
-/// CPython's immortal `ob_refcnt` initial value for a target minor version and
-/// pointer width (in bytes). `const fn` so it can drive `static` initialisers.
-const fn immortal_refcnt_for(py_minor: u32, ptr_bytes: usize) -> Py_ssize_t {
-    if ptr_bytes > 4 {
-        // 64-bit (LP64/LLP64). `_Py_IsImmortal` tests `(int32)ob_refcnt < 0`, so
-        // any value whose low-word bit 31 is set reads immortal.
-        if py_minor >= 14 {
-            (3_u64 << 30) as Py_ssize_t // _Py_IMMORTAL_INITIAL_REFCNT (3.14)
-        } else {
-            u32::MAX as Py_ssize_t // _Py_IMMORTAL_REFCNT == UINT_MAX (3.12/3.13)
-        }
-    } else if py_minor >= 14 {
-        (5_u32 << 28) as Py_ssize_t // _Py_IMMORTAL_INITIAL_REFCNT 32-bit (3.14)
-    } else {
-        (u32::MAX >> 2) as Py_ssize_t // UINT_MAX>>2 == 0x3FFF_FFFF (3.12/3.13)
-    }
-}
-
-/// THE immortal `ob_refcnt` value, for the pinned target version and this
-/// target's pointer width. Matches the C header's `_Py_IMMORTAL_REFCNT`.
-pub const IMMORTAL_REFCNT: Py_ssize_t =
-    immortal_refcnt_for(TARGET_PY_MINOR, core::mem::size_of::<*const ()>());
-
-// Compile-time invariant, enforced on BOTH the native and wasm32 builds (the
-// host-only runtime tests never execute the 32-bit path): the immortal value is
-// a positive refcount and, on 64-bit, carries low-word bit 31 so CPython's
-// `_Py_IsImmortal` ((int32)ob_refcnt < 0) classifies it immortal.
-const _: () = {
-    assert!(
-        IMMORTAL_REFCNT > 0,
-        "immortal refcount must be a positive ob_refcnt"
-    );
-    #[cfg(target_pointer_width = "64")]
-    assert!(
-        IMMORTAL_REFCNT & 0x8000_0000 != 0,
-        "64-bit immortal value must set low-word bit 31 (_Py_IsImmortal)"
-    );
-};
-
-/// Immortality predicate — the sole immortal test, mirroring CPython
-/// `_Py_IsImmortal` for the target pointer width. `Py_INCREF`/`Py_DECREF` route
-/// through this instead of an ad-hoc threshold.
+/// Interpret the logical count after target-width C-view conversion.
 #[inline]
-pub fn is_immortal_refcnt(rc: Py_ssize_t) -> bool {
-    #[cfg(target_pointer_width = "64")]
-    {
-        // (int32)rc < 0  ⇔  low-word bit 31 set. Mask form is cast-truncation-free.
-        rc & 0x8000_0000 != 0
-    }
-    #[cfg(not(target_pointer_width = "64"))]
-    {
-        if TARGET_PY_MINOR >= 14 {
-            rc >= IMMORTAL_REFCNT
-        } else {
-            rc == IMMORTAL_REFCNT
-        }
-    }
+pub const fn is_immortal_refcnt(count: Py_ssize_t) -> bool {
+    count >= molt_codegen_abi::MINIMUM_IMMORTAL_REFCNT
 }
 
-/// Type IDs used internally by the bridge to fast-path type checks.
-/// These are NOT CPython ob_type pointers — they are Molt-side type tags.
-#[repr(u8)]
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub enum MoltTypeTag {
-    None = 0,
-    Bool = 1,
-    Int = 2,
-    Float = 3,
-    Str = 4,
-    Bytes = 5,
-    List = 6,
-    Tuple = 7,
-    Dict = 8,
-    Set = 9,
-    Type = 10,
-    Module = 11,
-    Capsule = 12,
-    Complex = 13,
-    FrozenSet = 14,
-    Traceback = 15,
-    Exception = 16,
-    /// Runtime function or bound-method storage, independent of semantic class.
-    RuntimeCallable = 17,
-    MemoryView = 18,
-    Slice = 19,
-    /// Ordinary Python method, with canonical PyMethodObject projection.
-    BoundMethod = 20,
-    Other = 255,
-}
+include!("bridge_kind_generated.rs");
 
 /// Sentinel: a `*mut PyObject` value for `None` / error returns.
 pub const PY_NULL: *mut PyObject = std::ptr::null_mut();
@@ -1232,10 +478,7 @@ pub const PY_NULL: *mut PyObject = std::ptr::null_mut();
 /// Py_RETURN_NONE equivalent (returns a borrowed ref to None object).
 /// Callers must Py_INCREF before storing.
 #[unsafe(no_mangle)]
-pub static mut Py_None: PyObject = PyObject {
-    ob_refcnt: IMMORTAL_REFCNT, // effectively immortal
-    ob_type: std::ptr::null_mut(),
-};
+pub static mut Py_None: PyObject = PyObject::static_immortal(std::ptr::null_mut());
 
 /// `Py_True` — the live molt-header singleton (`include/Python.h`:
 /// `#define Py_True (&Py_True)`), the symbol every witness extension compiled
@@ -1253,12 +496,9 @@ pub static mut Py_None: PyObject = PyObject {
 /// as `_Py_TrueStruct` through `bridge::pyobj_to_handle_static`.
 #[unsafe(no_mangle)]
 pub static mut _Py_TrueStruct: PyLongObject = PyLongObject {
-    ob_base: PyObject {
-        ob_refcnt: IMMORTAL_REFCNT,
-        ob_type: &raw mut PyBool_Type,
-    },
+    ob_base: PyObject::static_immortal(&raw mut PyBool_Type),
     long_value: PyLongValue {
-        lv_tag: 8,
+        lv_tag: CLongTag::new(CLongSign::Positive, 1).unwrap(),
         ob_digit: [1],
     },
 };
@@ -1269,12 +509,9 @@ pub static mut _Py_TrueStruct: PyLongObject = PyLongObject {
 /// long_value.ob_digit[0]` reads `0` IN BOUNDS.
 #[unsafe(no_mangle)]
 pub static mut _Py_FalseStruct: PyLongObject = PyLongObject {
-    ob_base: PyObject {
-        ob_refcnt: IMMORTAL_REFCNT,
-        ob_type: &raw mut PyBool_Type,
-    },
+    ob_base: PyObject::static_immortal(&raw mut PyBool_Type),
     long_value: PyLongValue {
-        lv_tag: 1,
+        lv_tag: CLongTag::new(CLongSign::Zero, 0).unwrap(),
         ob_digit: [0],
     },
 };
@@ -1289,17 +526,12 @@ pub use _Py_TrueStruct as Py_True;
 /// reflected operation.  Must be distinct from Py_None.
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
-pub static mut Py_NotImplementedSentinel: PyObject = PyObject {
-    ob_refcnt: IMMORTAL_REFCNT,
-    ob_type: std::ptr::null_mut(),
-};
+pub static mut Py_NotImplementedSentinel: PyObject =
+    PyObject::static_immortal(std::ptr::null_mut());
 
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
-pub static mut Py_EllipsisObject: PyObject = PyObject {
-    ob_refcnt: IMMORTAL_REFCNT,
-    ob_type: std::ptr::null_mut(),
-};
+pub static mut Py_EllipsisObject: PyObject = PyObject::static_immortal(std::ptr::null_mut());
 
 // We can't use the macro with const-init for tp_name (C strings aren't const).
 // Instead the names are patched by the canonical process ABI bootstrap.
@@ -1431,9 +663,10 @@ pub static mut PyDateTime_TZInfoType: PyTypeObject = unsafe { std::mem::zeroed()
 
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
-pub static mut PyDateTime_TimeZone_UTC_Object: PyObject = PyObject {
-    ob_refcnt: IMMORTAL_REFCNT,
-    ob_type: std::ptr::null_mut(),
+pub static mut PyDateTime_TimeZone_UTC_Object: PyDateTime_TimeZone = PyDateTime_TimeZone {
+    ob_base: PyObject::static_immortal(std::ptr::null_mut()),
+    offset: std::ptr::null_mut(),
+    name: std::ptr::null_mut(),
 };
 
 // ── CPython 3.12 builtin tuple slot adapters ────────────────────────────────
@@ -1669,14 +902,29 @@ unsafe extern "C" fn tuple_slot_subscript(
     }
 }
 
-/// CPython 3.12 `tuplehash`: one-lane xxHash permutation, intentionally not
-/// cached.  Element hashes continue to come from the single `PyObject_Hash`
-/// authority, preserving cross-type equality/hash invariants.
+/// Hash a native C tuple through the same accumulator as the managed path.
 unsafe extern "C" fn tuple_slot_hash(tuple: *mut PyObject) -> Py_hash_t {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    if let Some(value) = crate::bridge::resolved_molt_handle(tuple) {
+        return crate::bridge::molt_hash_from_bits(value.bits());
+    }
     let len = unsafe { crate::api::sequences::PyTuple_Size(tuple) };
     if len < 0 {
-        return -1;
+        return C_SEQUENCE_HASH_UNSET;
     }
+    let hash = unsafe { &(*tuple.cast::<PyTupleObject>()).ob_hash };
+    let cached = hash.load(Relaxed);
+    if cached != C_SEQUENCE_HASH_UNSET {
+        return cached;
+    }
+    if unsafe { crate::api::memory::Py_EnterRecursiveCall(c" while hashing a tuple".as_ptr()) } != 0
+    {
+        return C_SEQUENCE_HASH_UNSET;
+    }
+    let _recursion = std::mem::DropGuard::new((), |()| unsafe {
+        crate::api::memory::Py_LeaveRecursiveCall()
+    });
     let mut accumulator = molt_lang_obj_model::hash_policy::TupleHashAccumulator::new();
     for index in 0..len {
         let item = unsafe { crate::api::sequences::PyTuple_GetItem(tuple, index) };
@@ -1692,7 +940,9 @@ unsafe extern "C" fn tuple_slot_hash(tuple: *mut PyObject) -> Py_hash_t {
         }
         accumulator.push(lane as i64);
     }
-    accumulator.finish_tuple(len as usize) as Py_hash_t
+    let result = accumulator.finish_tuple(len as usize) as Py_hash_t;
+    hash.store(result, Relaxed);
+    result
 }
 
 #[cfg(test)]
@@ -1734,7 +984,7 @@ mod tuple_hash_policy_tests {
 
 unsafe extern "C" fn tuple_slot_traverse(
     tuple: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<PyGcVisitProc>,
     argument: *mut c_void,
 ) -> c_int {
     if crate::bridge::GLOBAL_BRIDGE
@@ -1743,11 +993,9 @@ unsafe extern "C" fn tuple_slot_traverse(
     {
         return unsafe { crate::api::memory::molt_managed_gc_traverse(tuple, visit, argument) };
     }
-    if visit.is_null() {
+    let Some(visit) = visit else {
         return 0;
-    }
-    type VisitProc = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
-    let visit: VisitProc = unsafe { std::mem::transmute(visit) };
+    };
     let len = unsafe { crate::api::sequences::PyTuple_GET_SIZE(tuple) };
     for index in (0..len.max(0)).rev() {
         let item = unsafe { crate::api::sequences::PyTuple_GET_ITEM(tuple, index) };
@@ -1822,13 +1070,20 @@ unsafe extern "C" fn tuple_slot_new(
     subtype
 }
 
-static mut MOLT_LONG_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
-static mut MOLT_FLOAT_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
-static mut MOLT_COMPLEX_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
-static mut MOLT_BOOL_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
-static mut MOLT_SET_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
-static mut MOLT_FROZENSET_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
-static mut MOLT_DICT_AS_NUMBER: PyNumberMethods = unsafe { std::mem::zeroed() };
+static mut MOLT_LONG_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::Int>();
+static mut MOLT_FLOAT_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::Float>();
+static mut MOLT_COMPLEX_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::Complex>();
+static mut MOLT_BOOL_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::Bool>();
+static mut MOLT_SET_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::Set>();
+static mut MOLT_FROZENSET_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::FrozenSet>();
+static mut MOLT_DICT_AS_NUMBER: PyNumberMethods =
+    crate::api::typeobj::builtin_number_table::<crate::api::typeobj::number_owner::Dict>();
 
 /// Process-owned type storage, installed only by the canonical ABI bootstrap.
 ///
@@ -1843,7 +1098,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
             // Builtin type statics are `std::mem::zeroed()` (ob_refcnt == 0 ==
             // MORTAL). Immortal-init them through the single authority so a net
             // over-DECREF cannot `tp_dealloc` a statically-allocated type.
-            $ty.ob_base.ob_base.ob_refcnt = IMMORTAL_REFCNT;
+            $ty.ob_base.ob_base.refcount = CObjectRefcount::static_immortal();
             // Every type object's metatype is `type` (CPython `Py_TYPE(&Py*_Type)
             // == &PyType_Type`). `zeroed()` left `ob_type` NULL, so hashing a
             // static type object (numpy hashes the `object` type during dtype
@@ -1892,7 +1147,9 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         set_name!(PySlice_Type, b"slice\0");
         set_name!(PyTraceBack_Type, b"traceback\0");
         set_name!(PyMemoryView_Type, b"memoryview\0");
-        PyMemoryView_Type.tp_basicsize = std::mem::size_of::<PyMemoryViewObject>() as Py_ssize_t;
+        PyMemoryView_Type.tp_basicsize =
+            std::mem::offset_of!(PyMemoryViewObject, ob_array) as Py_ssize_t;
+        PyMemoryView_Type.tp_itemsize = std::mem::size_of::<Py_ssize_t>() as Py_ssize_t;
         set_name!(PyDateTime_DateType, b"datetime.date\0");
         set_name!(PyDateTime_DateTimeType, b"datetime.datetime\0");
         set_name!(PyDateTime_TimeType, b"datetime.time\0");
@@ -1901,41 +1158,27 @@ pub(crate) unsafe fn initialize_static_type_storage() {
 
         // These process-owned tables are installed once with the static shells.
         // Runtime rebinding changes namespace custody, never their physical ABI.
-        MOLT_LONG_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::Int as u8 }>();
-        PyLong_Type.tp_as_number = (&raw mut MOLT_LONG_AS_NUMBER).cast();
-        MOLT_FLOAT_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::Float as u8 }>();
-        PyFloat_Type.tp_as_number = (&raw mut MOLT_FLOAT_AS_NUMBER).cast();
-        MOLT_COMPLEX_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::Complex as u8 }>();
-        PyComplex_Type.tp_as_number = (&raw mut MOLT_COMPLEX_AS_NUMBER).cast();
-        MOLT_BOOL_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::Bool as u8 }>();
-        PyBool_Type.tp_as_number = (&raw mut MOLT_BOOL_AS_NUMBER).cast();
-        MOLT_SET_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::Set as u8 }>();
-        PySet_Type.tp_as_number = (&raw mut MOLT_SET_AS_NUMBER).cast();
-        MOLT_FROZENSET_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::FrozenSet as u8 }>();
-        PyFrozenSet_Type.tp_as_number = (&raw mut MOLT_FROZENSET_AS_NUMBER).cast();
-        MOLT_DICT_AS_NUMBER =
-            crate::api::typeobj::builtin_number_table::<{ MoltTypeTag::Dict as u8 }>();
-        PyDict_Type.tp_as_number = (&raw mut MOLT_DICT_AS_NUMBER).cast();
+        PyLong_Type.tp_as_number = &raw mut MOLT_LONG_AS_NUMBER;
+        PyFloat_Type.tp_as_number = &raw mut MOLT_FLOAT_AS_NUMBER;
+        PyComplex_Type.tp_as_number = &raw mut MOLT_COMPLEX_AS_NUMBER;
+        PyBool_Type.tp_as_number = &raw mut MOLT_BOOL_AS_NUMBER;
+        PySet_Type.tp_as_number = &raw mut MOLT_SET_AS_NUMBER;
+        PyFrozenSet_Type.tp_as_number = &raw mut MOLT_FROZENSET_AS_NUMBER;
+        PyDict_Type.tp_as_number = &raw mut MOLT_DICT_AS_NUMBER;
 
         // The builtin list owns physical sequence slots. Managed/native
         // descendants inherit these exact functions through declared owners.
         crate::api::sequences::list_slots::initialize();
 
-        MOLT_TUPLE_AS_SEQUENCE.sq_length = tuple_slot_length as *mut c_void;
-        MOLT_TUPLE_AS_SEQUENCE.sq_concat = tuple_slot_concat as *mut c_void;
-        MOLT_TUPLE_AS_SEQUENCE.sq_repeat = tuple_slot_repeat as *mut c_void;
-        MOLT_TUPLE_AS_SEQUENCE.sq_item = tuple_slot_item as *mut c_void;
-        MOLT_TUPLE_AS_SEQUENCE.sq_contains = tuple_slot_contains as *mut c_void;
-        MOLT_TUPLE_AS_MAPPING.mp_length = tuple_slot_length as *mut c_void;
-        MOLT_TUPLE_AS_MAPPING.mp_subscript = tuple_slot_subscript as *mut c_void;
-        PyTuple_Type.tp_as_sequence = (&raw mut MOLT_TUPLE_AS_SEQUENCE).cast::<c_void>();
-        PyTuple_Type.tp_as_mapping = (&raw mut MOLT_TUPLE_AS_MAPPING).cast::<c_void>();
+        MOLT_TUPLE_AS_SEQUENCE.sq_length = Some(tuple_slot_length);
+        MOLT_TUPLE_AS_SEQUENCE.sq_concat = Some(tuple_slot_concat);
+        MOLT_TUPLE_AS_SEQUENCE.sq_repeat = Some(tuple_slot_repeat);
+        MOLT_TUPLE_AS_SEQUENCE.sq_item = Some(tuple_slot_item);
+        MOLT_TUPLE_AS_SEQUENCE.sq_contains = Some(tuple_slot_contains);
+        MOLT_TUPLE_AS_MAPPING.mp_length = Some(tuple_slot_length);
+        MOLT_TUPLE_AS_MAPPING.mp_subscript = Some(tuple_slot_subscript);
+        PyTuple_Type.tp_as_sequence = &raw mut MOLT_TUPLE_AS_SEQUENCE;
+        PyTuple_Type.tp_as_mapping = &raw mut MOLT_TUPLE_AS_MAPPING;
         PyTuple_Type.tp_dealloc = Some(crate::api::sequences::molt_tuple_subtype_dealloc);
         PyTuple_Type.tp_hash = Some(tuple_slot_hash);
         PyTuple_Type.tp_traverse = Some(tuple_slot_traverse);
@@ -2000,7 +1243,8 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyFloat_Type.tp_hash = Some(crate::api::typeobj::molt_generic_hash);
         PyComplex_Type.tp_hash = Some(crate::api::typeobj::molt_generic_hash);
         PyUnicode_Type.tp_hash = Some(crate::api::typeobj::molt_generic_hash);
-        PyBytes_Type.tp_hash = Some(crate::api::typeobj::molt_generic_hash);
+        PyBytes_Type.tp_hash = Some(crate::api::typeobj::molt_declaring_bytes_hash);
+        PyBytes_Type.tp_dealloc = Some(crate::api::strings::molt_native_bytes_dealloc);
         // `tp_richcompare`: per-type value comparison mirroring the landed
         // container slots. int-vs-non-int / float-vs-other / str-vs-non-str /
         // bytes-vs-non-bytes / complex-ordering all defer with NotImplemented
@@ -2013,13 +1257,13 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyBytes_Type.tp_richcompare = Some(crate::api::typeobj::molt_bytes_richcompare);
         PyByteArray_Type.tp_richcompare = Some(crate::api::typeobj::molt_bytearray_richcompare);
         PyBytes_Type.tp_as_buffer = Box::into_raw(Box::new(PyBufferProcs {
-            bf_getbuffer: crate::api::typeobj::molt_bytes_getbuffer as *mut c_void,
-            bf_releasebuffer: std::ptr::null_mut(),
+            bf_getbuffer: Some(crate::api::typeobj::molt_bytes_getbuffer),
+            bf_releasebuffer: None,
         }))
         .cast();
         PyByteArray_Type.tp_as_buffer = Box::into_raw(Box::new(PyBufferProcs {
-            bf_getbuffer: crate::api::strings::molt_bytearray_getbuffer as *mut c_void,
-            bf_releasebuffer: crate::api::strings::molt_bytearray_releasebuffer as *mut c_void,
+            bf_getbuffer: Some(crate::api::strings::molt_bytearray_getbuffer),
+            bf_releasebuffer: Some(crate::api::strings::molt_bytearray_releasebuffer),
         }))
         .cast();
         // Numeric base repr reads storage; inherited object.str consults the
@@ -2051,6 +1295,10 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyContextVar_Type.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
         PyContext_Type.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
         PyContextToken_Type.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
+        PyCapsule_Type.tp_basicsize = std::mem::size_of::<PyCapsuleObject>() as Py_ssize_t;
+        PyCapsule_Type.tp_flags |= Py_TPFLAGS_HAVE_GC;
+        PyCapsule_Type.tp_traverse = Some(crate::api::capsule::molt_capsule_traverse);
+        PyCapsule_Type.tp_clear = Some(crate::api::capsule::molt_capsule_clear);
         PyCapsule_Type.tp_dealloc = Some(crate::api::capsule::molt_capsule_dealloc);
         // Exact slices have one runtime owner and a concrete bridge projection.
         // The collector traverses runtime fields; C field mirrors add no graph edges.
@@ -2063,22 +1311,22 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         PyMemoryView_Type.tp_flags |= Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_SEQUENCE;
         PyMemoryView_Type.tp_traverse = Some(crate::api::memory::molt_managed_gc_traverse);
         PyMemoryView_Type.tp_as_buffer = Box::into_raw(Box::new(PyBufferProcs {
-            bf_getbuffer: crate::api::buffer::managed_storage_getbuffer as *mut c_void,
-            bf_releasebuffer: crate::api::memory::memoryview_releasebuffer as *mut c_void,
+            bf_getbuffer: Some(crate::api::buffer::managed_storage_getbuffer),
+            bf_releasebuffer: Some(crate::api::memory::memoryview_releasebuffer),
         }))
         .cast();
         PyMemoryView_Type.tp_as_mapping = Box::into_raw(Box::new(PyMappingMethods {
-            mp_length: crate::api::object::PyObject_Size as *mut c_void,
-            mp_subscript: crate::api::object::PyObject_GetItem as *mut c_void,
-            mp_ass_subscript: crate::api::object::molt_ass_subscript as *mut c_void,
+            mp_length: Some(crate::api::object::PyObject_Size),
+            mp_subscript: Some(crate::api::object::PyObject_GetItem),
+            mp_ass_subscript: Some(crate::api::object::molt_ass_subscript),
         }))
         .cast();
         PyMemoryView_Type.tp_iter = Some(crate::api::object::PyObject_GetIter);
         let mut sequence: PySequenceMethods = std::mem::zeroed();
-        sequence.sq_length = crate::api::object::PyObject_Size as *mut c_void;
-        sequence.sq_item = crate::api::memory::memoryview_item as *mut c_void;
-        sequence.sq_ass_item = crate::api::memory::memoryview_ass_item as *mut c_void;
-        PyMemoryView_Type.tp_as_sequence = Box::into_raw(Box::new(sequence)).cast();
+        sequence.sq_length = Some(crate::api::object::PyObject_Size);
+        sequence.sq_item = Some(crate::api::memory::memoryview_item);
+        sequence.sq_ass_item = Some(crate::api::memory::memoryview_ass_item);
+        PyMemoryView_Type.tp_as_sequence = Box::into_raw(Box::new(sequence));
         PyMemoryView_Type.tp_hash = Some(crate::api::typeobj::molt_generic_hash);
         PyMemoryView_Type.tp_richcompare = Some(crate::api::memory::memoryview_richcompare);
         PyMemoryView_Type.tp_repr = Some(crate::api::typeobj::molt_native_repr);
@@ -2196,7 +1444,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // real namespace/slot readiness after production hooks are installed.
         for object in type_static_ptrs() {
             let tp = object.cast::<PyTypeObject>();
-            if let Some(protocols) = crate::api::typeobj::process_runtime_protocols(tp) {
+            if let Some(protocols) = crate::bridge::GLOBAL_BRIDGE.runtime_protocols_for_type(tp) {
                 protocols.attach(tp);
                 (*tp).tp_flags &= !Py_TPFLAGS_READY;
             }
@@ -2292,7 +1540,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
             Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
             object
         );
-        PyTraceBack_Type.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
+        PyTraceBack_Type.tp_basicsize = std::mem::size_of::<PyTracebackObject>() as Py_ssize_t;
         // complex — BASETYPE.
         shell!(
             PyComplex_Type,
@@ -2309,6 +1557,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
                 | _Py_TPFLAGS_MATCH_SELF,
             object
         );
+        PyUnicode_Type.tp_basicsize = std::mem::size_of::<PyUnicodeObject>() as Py_ssize_t;
         // bytes — BYTES_SUBCLASS|BASETYPE|MATCH_SELF; variable-length (ob_sval tail).
         shell!(
             PyBytes_Type,
@@ -2363,6 +1612,7 @@ pub(crate) unsafe fn initialize_static_type_storage() {
                 | Py_TPFLAGS_MAPPING,
             object
         );
+        PyDict_Type.tp_basicsize = std::mem::size_of::<PyDictObject>() as Py_ssize_t;
         // set / frozenset — HAVE_GC|BASETYPE|MATCH_SELF.
         shell!(
             PySet_Type,
@@ -2399,7 +1649,11 @@ pub(crate) unsafe fn initialize_static_type_storage() {
         // ob_type patch is needed here.
         Py_NotImplementedSentinel.ob_type = &raw mut PyNotImplemented_Type;
         Py_EllipsisObject.ob_type = &raw mut PyEllipsis_Type;
-        PyDateTime_TimeZone_UTC_Object.ob_type = &raw mut PyDateTime_TZInfoType;
+        PyDateTime_TimeZone_UTC_Object.ob_base.ob_type = crate::bridge::GLOBAL_BRIDGE
+            .datetime_state()
+            .timezone_type();
+        PyDateTime_TimeZone_UTC_Object.offset =
+            crate::bridge::GLOBAL_BRIDGE.datetime_state().zero_delta();
     }
 }
 
@@ -2597,7 +1851,7 @@ unsafe fn init_exception_singleton_type(
     let root = spec.layout_root();
     let layout = spec.layout();
     unsafe {
-        (*ty).ob_base.ob_base.ob_refcnt = IMMORTAL_REFCNT;
+        (*ty).ob_base.ob_base.refcount = CObjectRefcount::static_immortal();
         (*ty).ob_base.ob_base.ob_type = &raw mut PyType_Type;
         (*ty).tp_name = tp_name;
         (*ty).tp_basicsize = exception_layout_basicsize(layout);
@@ -2631,7 +1885,7 @@ unsafe fn init_exception_singleton_type(
         // allocating a namespace or recursively trying type readiness.
         let (string, repr) = spec.effective_render_slots();
         (*ty).tp_str = Some(crate::api::errors::exception_str_slot(string));
-        (*ty).tp_repr = repr.then_some(crate::api::errors::molt_native_exception_repr);
+        (*ty).tp_repr = Some(crate::api::errors::exception_repr_slot(repr));
     }
 }
 
@@ -2984,14 +2238,18 @@ mod exc_hierarchy_tests {
     }
 
     #[test]
-    fn typed_exception_structs_match_cpython_312_field_order() {
+    fn typed_exception_structs_match_cpython_315_field_order() {
         use std::mem::{offset_of, size_of};
 
         let base = size_of::<PyBaseExceptionObject>();
         let pointer = size_of::<*mut PyObject>();
         assert_eq!(offset_of!(PyBaseExceptionGroupObject, msg), base);
         assert_eq!(offset_of!(PyBaseExceptionGroupObject, excs), base + pointer);
-        assert_eq!(size_of::<PyBaseExceptionGroupObject>(), base + 2 * pointer);
+        assert_eq!(
+            offset_of!(PyBaseExceptionGroupObject, excs_str),
+            base + 2 * pointer
+        );
+        assert_eq!(size_of::<PyBaseExceptionGroupObject>(), base + 3 * pointer);
 
         assert_eq!(offset_of!(PySyntaxErrorObject, msg), base);
         assert_eq!(
@@ -2999,7 +2257,11 @@ mod exc_hierarchy_tests {
             base + 4 * pointer
         );
         assert_eq!(offset_of!(PySyntaxErrorObject, text), base + 6 * pointer);
-        assert_eq!(size_of::<PySyntaxErrorObject>(), base + 8 * pointer);
+        assert_eq!(
+            offset_of!(PySyntaxErrorObject, metadata),
+            base + 8 * pointer
+        );
+        assert_eq!(size_of::<PySyntaxErrorObject>(), base + 9 * pointer);
 
         assert_eq!(offset_of!(PyImportErrorObject, msg), base);
         assert_eq!(
@@ -3117,60 +2379,7 @@ pub unsafe fn describe_unresolved_pyobject(ptr: *const PyObject) -> String {
     }
 }
 
-/// Py_HASH_EXTERNAL constant — used by some extensions.
-pub const Py_HASH_EXTERNAL: c_int = 0;
-pub const PyBUF_SIMPLE: c_int = 0;
-pub const PyBUF_WRITABLE: c_int = 0x0001;
-pub const PyBUF_WRITEABLE: c_int = PyBUF_WRITABLE;
-pub const PyBUF_READ: c_int = 0x0100;
-pub const PyBUF_WRITE: c_int = 0x0200;
-pub const PyBUF_FORMAT: c_int = 0x0004;
-pub const PyBUF_ND: c_int = 0x0008;
-pub const PyBUF_STRIDES: c_int = 0x0010 | PyBUF_ND;
-pub const PyBUF_C_CONTIGUOUS: c_int = 0x0020 | PyBUF_STRIDES;
-pub const PyBUF_F_CONTIGUOUS: c_int = 0x0040 | PyBUF_STRIDES;
-pub const PyBUF_ANY_CONTIGUOUS: c_int = 0x0080 | PyBUF_STRIDES;
-pub const PyBUF_INDIRECT: c_int = 0x0100 | PyBUF_STRIDES;
-pub const PyBUF_CONTIG_RO: c_int = PyBUF_ND;
-pub const PyBUF_CONTIG: c_int = PyBUF_ND | PyBUF_WRITABLE;
-pub const PyBUF_RECORDS_RO: c_int = PyBUF_STRIDES | PyBUF_FORMAT;
-pub const PyBUF_RECORDS: c_int = PyBUF_STRIDES | PyBUF_FORMAT | PyBUF_WRITABLE;
-pub const PyBUF_FULL_RO: c_int = PyBUF_INDIRECT | PyBUF_FORMAT;
-pub const PyBUF_FULL: c_int = PyBUF_INDIRECT | PyBUF_FORMAT | PyBUF_WRITABLE;
-
-#[allow(non_upper_case_globals)]
-pub const Py_mp_subscript: c_int = 5;
-
-/// Buffer protocol — minimal Py_buffer struct.
-#[repr(C)]
-pub struct Py_buffer {
-    pub buf: *mut std::ffi::c_void,
-    pub obj: *mut PyObject,
-    pub len: Py_ssize_t,
-    pub itemsize: Py_ssize_t,
-    pub readonly: c_int,
-    pub ndim: c_int,
-    pub format: *mut std::os::raw::c_char,
-    pub shape: *mut Py_ssize_t,
-    pub strides: *mut Py_ssize_t,
-    pub suboffsets: *mut Py_ssize_t,
-    pub internal: *mut std::ffi::c_void,
-}
-
-#[repr(C)]
-pub struct PyMemoryViewObject {
-    pub ob_base: PyObject,
-    pub view: Py_buffer,
-    pub base: *mut PyObject,
-    /// Stable physical geometry only. The semantic MemoryView owns its exporter.
-    pub ob_shape: [Py_ssize_t; 64],
-    pub ob_strides: [Py_ssize_t; 64],
-}
-
-// Literal capacities above keep the C-layout generator
-// (tools/gen_cpython_abi_layout.py) parseable; these bind them to the single
-// authority so they cannot drift.
-const _: () = assert!(crate::hooks::MOLT_BUFFER_MAX_NDIM == 64);
+include!("buffer_layout_generated.rs");
 
 unsafe impl Send for PyMemoryViewObject {}
 unsafe impl Sync for PyMemoryViewObject {}
@@ -3222,10 +2431,7 @@ mod unresolved_pyobject_tests {
             exc_singleton_name((&raw const PyExc_ValueError).cast::<PyObject>()),
             Some("PyExc_ValueError")
         );
-        let mut unrelated = PyObject {
-            ob_refcnt: 1,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut unrelated = PyObject::new(1, std::ptr::null_mut());
         assert_eq!(
             exc_singleton_name(&raw mut unrelated as *const PyObject),
             None
@@ -3249,10 +2455,7 @@ mod unresolved_pyobject_tests {
         // A bare sentinel (ob_type == NULL) that is not an exception singleton —
         // the split-runtime duplicated-data-symbol signature. The message names
         // the runtime's canonical sentinel addresses for comparison.
-        let mut bare = PyObject {
-            ob_refcnt: IMMORTAL_REFCNT,
-            ob_type: std::ptr::null_mut(),
-        };
+        let mut bare = PyObject::static_immortal(std::ptr::null_mut());
         let desc = unsafe { describe_unresolved_pyobject(&raw mut bare) };
         assert!(
             desc.starts_with("bare-sentinel(ob_type=NULL"),
@@ -3265,10 +2468,7 @@ mod unresolved_pyobject_tests {
         // A type object (ob_type == &PyType_Type) is reported as a type-object.
         let mut named_type: PyTypeObject = unsafe { std::mem::zeroed() };
         named_type.tp_name = c"widget".as_ptr();
-        let mut type_instance = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut named_type,
-        };
+        let mut type_instance = PyObject::new(1, &raw mut named_type);
         // Point PyType_Type's identity check: mark the object's type as
         // PyType_Type so the classifier reports a type-object.
         unsafe {
@@ -3330,27 +2530,21 @@ mod unresolved_pyobject_tests {
 
 #[cfg(test)]
 mod immortal_authority_tests {
-    //! Lane ABI-SINGLETON-IMMORTAL — the immortal-refcount authority is SINGLE
-    //! (one value, one predicate) and every static singleton routes through it.
+    //! CPython count encoding and lifetime behavior of static native storage.
     use super::*;
 
-    /// The one immortal value equals CPython's `_Py_IMMORTAL_REFCNT` for this
-    /// target width (primary source: python/cpython v3.12.0 Include/object.h —
-    /// `UINT_MAX` / `UINT_MAX >> 2`), and the predicate mirrors `_Py_IsImmortal`.
+    /// CPython 3.15 Include/refcount.h uses different count thresholds on
+    /// GIL LP64/LLP64 and ILP32, and distinct flags for static objects.
     #[test]
     fn immortal_refcnt_matches_cpython_for_this_width() {
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(
-            IMMORTAL_REFCNT,
-            u32::MAX as Py_ssize_t,
-            "3.12/3.13 64-bit immortal must be UINT_MAX (0xFFFF_FFFF)"
-        );
+        let (initial, minimum, static_initial) = (3 << 30, 1 << 31, 3 << 30);
         #[cfg(target_pointer_width = "32")]
-        assert_eq!(
-            IMMORTAL_REFCNT,
-            (u32::MAX >> 2) as Py_ssize_t,
-            "3.12/3.13 32-bit immortal must be UINT_MAX>>2 (0x3FFF_FFFF)"
-        );
+        let (initial, minimum, static_initial) = (5 << 28, 1 << 30, 7 << 28);
+        assert_eq!(IMMORTAL_REFCNT, initial);
+        assert_eq!(CObjectRefcount::static_immortal().get(), static_initial);
+        assert!(is_immortal_refcnt(minimum));
+        assert!(!is_immortal_refcnt(minimum - 1));
         assert!(
             is_immortal_refcnt(IMMORTAL_REFCNT),
             "the immortal value must read immortal"
@@ -3383,14 +2577,15 @@ mod immortal_authority_tests {
             (&raw mut Py_False).cast::<PyObject>(),
             &raw mut Py_NotImplementedSentinel,
             &raw mut Py_EllipsisObject,
-            &raw mut PyDateTime_TimeZone_UTC_Object,
+            (&raw mut PyDateTime_TimeZone_UTC_Object).cast(),
         ];
         singletons.extend(exc_singletons().map(|(_, pointer)| pointer));
         singletons.extend(type_static_ptrs());
         for p in singletons {
-            let rc = unsafe { (*p).ob_refcnt };
+            let rc = unsafe { (*p).refcount.get() };
             assert_eq!(
-                rc, IMMORTAL_REFCNT,
+                rc,
+                CObjectRefcount::static_immortal().get(),
                 "singleton @ {p:p} uses a non-authority refcnt encoding: {rc:#x}"
             );
             assert!(
@@ -3494,7 +2689,7 @@ mod immortal_authority_tests {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
         crate::bridge::molt_cpython_abi_init();
         let exc = (&raw mut PyExc_ValueError).cast::<crate::abi_types::PyObject>();
-        let rc_before = unsafe { (*exc).ob_refcnt };
+        let rc_before = unsafe { (*exc).refcount.get() };
         assert!(
             is_immortal_refcnt(rc_before),
             "PyExc_ValueError must be immortal (pre-fix it was the mortal `1`)"
@@ -3504,38 +2699,10 @@ mod immortal_authority_tests {
             unsafe { crate::api::refcount::Py_DECREF(exc) };
         }
         assert_eq!(
-            unsafe { (*exc).ob_refcnt },
+            unsafe { (*exc).refcount.get() },
             rc_before,
             "immortal exception singleton refcount changed under DECREF"
         );
-    }
-
-    /// Anti-duplication teeth (textual): no raw immortal-refcount literal survives
-    /// outside the single authority. Needles are reconstructed at runtime so this
-    /// scanner never matches itself. The legitimate flag `= 1 << 30`
-    /// (`Py_TPFLAGS_BASE_EXC_SUBCLASS`) is not an `ob_refcnt` initialiser, so the
-    /// `ob_refcnt:`/`ob_refcnt =` prefix keeps it out of scope.
-    #[test]
-    fn no_raw_immortal_literal_outside_the_authority() {
-        let sources: [(&str, &str); 3] = [
-            ("abi_types.rs", include_str!("abi_types.rs")),
-            ("api/refcount.rs", include_str!("api/refcount.rs")),
-            ("api/object.rs", include_str!("api/object.rs")),
-        ];
-        let forbidden: [String; 3] = [
-            ["ob_refcnt: 1 ", "<< 30"].concat(), // struct-init immortal literal
-            ["ob_refcnt = 1 ", "<< 30"].concat(), // assignment immortal literal
-            ["(1 ", "<< 29)"].concat(),          // the old ad-hoc immortal threshold
-        ];
-        for (name, src) in sources {
-            for needle in &forbidden {
-                assert!(
-                    !src.contains(needle.as_str()),
-                    "{name} re-introduced a raw immortal encoding `{needle}` — \
-                     route it through abi_types::IMMORTAL_REFCNT / is_immortal_refcnt",
-                );
-            }
-        }
     }
 
     /// Direct C ownership operations on an immortal exception type are no-ops.
@@ -3546,17 +2713,17 @@ mod immortal_authority_tests {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
         crate::bridge::molt_cpython_abi_init();
         let exc = (&raw mut PyExc_TypeError).cast::<crate::abi_types::PyObject>();
-        let rc_before = unsafe { (*exc).ob_refcnt };
+        let rc_before = unsafe { (*exc).refcount.get() };
         for _ in 0..16 {
             unsafe { crate::api::refcount::Py_INCREF(exc) };
         }
         assert_eq!(
-            unsafe { (*exc).ob_refcnt },
+            unsafe { (*exc).refcount.get() },
             rc_before,
             "Py_INCREF changed an immortal exception type"
         );
         assert!(
-            is_immortal_refcnt(unsafe { (*exc).ob_refcnt }),
+            is_immortal_refcnt(unsafe { (*exc).refcount.get() }),
             "singleton must remain immortal after bridge round-trips"
         );
     }
@@ -3574,7 +2741,7 @@ mod immortal_authority_tests {
             std::ptr::eq(unsafe { (*none_struct).ob_type }, &raw mut PyNone_Type),
             "_Py_NoneStruct.ob_type must be &PyNone_Type (was NULL → null-deref)"
         );
-        assert!(is_immortal_refcnt(unsafe { (*none_struct).ob_refcnt }));
+        assert!(is_immortal_refcnt(unsafe { (*none_struct).refcount.get() }));
         let bridge = &*crate::bridge::GLOBAL_BRIDGE;
         let via_struct = unsafe { bridge.molt_value_for_pyobj(none_struct) };
         let via_py_none = unsafe { bridge.molt_value_for_pyobj(&raw mut Py_None) };
@@ -3602,15 +2769,19 @@ mod immortal_authority_tests {
         let f = &raw const crate::api::object::_Py_FalseStruct;
         unsafe {
             assert_eq!((*t).long_value.ob_digit[0], 1, "True ob_digit[0]");
-            assert_eq!((*t).long_value.lv_tag, 8, "True lv_tag == _PyLong_TRUE_TAG");
+            assert_eq!(
+                (*t).long_value.lv_tag.as_raw(),
+                8,
+                "True lv_tag == _PyLong_TRUE_TAG"
+            );
             assert!(
                 std::ptr::eq((*t).ob_base.ob_type, &raw mut PyBool_Type),
                 "True ob_type == &PyBool_Type"
             );
-            assert!(is_immortal_refcnt((*t).ob_base.ob_refcnt));
+            assert!(is_immortal_refcnt((*t).ob_base.refcount.get()));
             assert_eq!((*f).long_value.ob_digit[0], 0, "False ob_digit[0]");
             assert_eq!(
-                (*f).long_value.lv_tag,
+                (*f).long_value.lv_tag.as_raw(),
                 1,
                 "False lv_tag == _PyLong_FALSE_TAG"
             );
@@ -3657,7 +2828,7 @@ mod immortal_authority_tests {
         let f = &raw const Py_False;
         unsafe {
             // True: lv_tag == _PyLong_TRUE_TAG == 8, ob_digit[0] == 1, in bounds.
-            assert_eq!((*t).long_value.lv_tag, 8, "Py_True lv_tag");
+            assert_eq!((*t).long_value.lv_tag.as_raw(), 8, "Py_True lv_tag");
             assert_eq!(
                 (*t).long_value.ob_digit[0],
                 1,
@@ -3667,9 +2838,9 @@ mod immortal_authority_tests {
                 std::ptr::eq((*t).ob_base.ob_type, &raw mut PyBool_Type),
                 "Py_True ob_type == &PyBool_Type"
             );
-            assert!(is_immortal_refcnt((*t).ob_base.ob_refcnt));
+            assert!(is_immortal_refcnt((*t).ob_base.refcount.get()));
             // False: lv_tag == _PyLong_FALSE_TAG == 1, ob_digit[0] == 0.
-            assert_eq!((*f).long_value.lv_tag, 1, "Py_False lv_tag");
+            assert_eq!((*f).long_value.lv_tag.as_raw(), 1, "Py_False lv_tag");
             assert_eq!(
                 (*f).long_value.ob_digit[0],
                 0,
@@ -3679,7 +2850,7 @@ mod immortal_authority_tests {
                 std::ptr::eq((*f).ob_base.ob_type, &raw mut PyBool_Type),
                 "Py_False ob_type == &PyBool_Type"
             );
-            assert!(is_immortal_refcnt((*f).ob_base.ob_refcnt));
+            assert!(is_immortal_refcnt((*f).ob_base.refcount.get()));
         }
     }
 
@@ -3844,11 +3015,11 @@ mod immortal_authority_tests {
 
     /// Layout gate (ABI-TYPEOBJECT-L4 #4): the Rust `PyHeapTypeObject` mirror is
     /// byte-compatible with `include/Python.h`'s `_heaptypeobject` and CPython
-    /// v3.12.0 `struct _heaptypeobject`. Field order is load-bearing (an
+    /// 3.15 `struct _heaptypeobject`. Field order is load-bearing (an
     /// extension casts `type` to `PyHeapTypeObject*` and reads the ht_* tail by
     /// offset), so this pins every offset: the header, the five inline protocol
     /// sub-tables in CPython order (no padding), then the pointer run
-    /// ht_name/ht_slots/ht_qualname/ht_cached_keys/ht_module, _ht_tpname,
+    /// ht_name/ht_slots/ht_qualname/ht_cached_keys/ht_module, _ht_tpname, ht_token,
     /// _spec_cache. A reorder or stray pad fails here (drift catch); the C
     /// compiler's `_Static_assert` on the same struct is the cross-check.
     #[test]
@@ -3890,9 +3061,25 @@ mod immortal_authority_tests {
             offset_of!(PyHeapTypeObject, _ht_tpname),
             after_subtables + 5 * p
         );
-        // _spec_cache: { PyObject *getitem; uint32_t getitem_version; }.
+        assert_eq!(
+            offset_of!(PyHeapTypeObject, ht_token),
+            after_subtables + 6 * p
+        );
+        assert_eq!(
+            offset_of!(PyHeapTypeObject, _spec_cache),
+            after_subtables + 7 * p
+        );
         assert_eq!(offset_of!(SpecializationCache, getitem), 0);
         assert_eq!(offset_of!(SpecializationCache, getitem_version), p);
+        assert_eq!(offset_of!(SpecializationCache, init), 2 * p);
+        assert_eq!(
+            offset_of!(PyTypeObject, tp_versions_used),
+            (offset_of!(PyTypeObject, tp_watched) + size_of::<u8>()).next_multiple_of(2)
+        );
+        assert_eq!(
+            offset_of!(PyTypeObject, _tp_iteritem) + p,
+            size_of::<PyTypeObject>()
+        );
         // Strictly larger than a bare PyTypeObject (the pre-fix under-allocation).
         assert!(
             size_of::<PyHeapTypeObject>() > size_of::<PyTypeObject>(),
@@ -3935,37 +3122,22 @@ mod tuple_type_shell_tests {
             assert!((*ty).tp_free.is_some());
             assert!((*ty).tp_richcompare.is_some());
 
-            let sequence = (*ty).tp_as_sequence.cast::<PySequenceMethods>();
+            let sequence = (*ty).tp_as_sequence;
             assert!(!sequence.is_null());
-            assert!(!(*sequence).sq_length.is_null());
-            assert!(!(*sequence).sq_concat.is_null());
-            assert!(!(*sequence).sq_repeat.is_null());
-            assert!(!(*sequence).sq_item.is_null());
-            assert!((*sequence).sq_ass_item.is_null());
-            assert!(!(*sequence).sq_contains.is_null());
-            assert!((*sequence).sq_inplace_concat.is_null());
-            assert!((*sequence).sq_inplace_repeat.is_null());
+            assert!((*sequence).sq_length.is_some());
+            assert!((*sequence).sq_concat.is_some());
+            assert!((*sequence).sq_repeat.is_some());
+            assert!((*sequence).sq_item.is_some());
+            assert!((*sequence).sq_ass_item.is_none());
+            assert!((*sequence).sq_contains.is_some());
+            assert!((*sequence).sq_inplace_concat.is_none());
+            assert!((*sequence).sq_inplace_repeat.is_none());
 
-            let mapping = (*ty).tp_as_mapping.cast::<PyMappingMethods>();
+            let mapping = (*ty).tp_as_mapping;
             assert!(!mapping.is_null());
-            assert!(!(*mapping).mp_length.is_null());
-            assert!(!(*mapping).mp_subscript.is_null());
-            assert!((*mapping).mp_ass_subscript.is_null());
+            assert!((*mapping).mp_length.is_some());
+            assert!((*mapping).mp_subscript.is_some());
+            assert!((*mapping).mp_ass_subscript.is_none());
         }
     }
-}
-
-/// CPython's descriptor ABI, shared by static and heap struct-sequence types.
-#[repr(C)]
-pub struct PyStructSequence_Field {
-    pub name: *const std::os::raw::c_char,
-    pub doc: *const std::os::raw::c_char,
-}
-
-#[repr(C)]
-pub struct PyStructSequence_Desc {
-    pub name: *const std::os::raw::c_char,
-    pub doc: *const std::os::raw::c_char,
-    pub fields: *mut PyStructSequence_Field,
-    pub n_in_sequence: c_int,
 }

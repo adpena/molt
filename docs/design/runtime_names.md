@@ -2,7 +2,9 @@
 
 The runtime-known name vocabulary is declared in
 `runtime/molt-ir/src/tir/runtime_names.toml`. `tools/gen_runtime_names.py`
-generates the closed `NameId` enum, its spellings, and isolate-owned name slots.
+generates `molt_codegen_abi::NameId` and its spelling table. The runtime and
+CPython ABI consume that identity through their existing shared dependency.
+The runtime owns the canonical name object and its atomic slot in each isolate.
 The generator is registered in `tools/generator_manifest.toml`; regenerate with
 `tools/generators.py write --only tools/gen_runtime_names.py`.
 
@@ -14,6 +16,11 @@ one reference; lookups borrow it, and runtime teardown clears
 all generated slots through the existing atomic-cache release authority. Failure
 to allocate a name remains raw zero and must propagate as allocation failure,
 never an attribute miss. There is no byte-keyed static-slot dispatcher.
+
+Native slot declarations carry `NameId` and project a NUL-terminated spelling
+into C wrapper metadata. Type mutation admits the name once per binding cohort
+and indexes its slot declarations in original order. The runtime hook admits
+the name's ordinal before checking the retained callable declaration.
 
 The dynamic decoder samples three bounded byte windows to index a generated
 bucket. One packed word gives its candidate range. Byte equality against the

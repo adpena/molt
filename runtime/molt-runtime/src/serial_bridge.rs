@@ -744,15 +744,6 @@ extern "C" fn bridge_format_obj_str(
 }
 
 // ---------------------------------------------------------------------------
-// Bytearray helpers
-// ---------------------------------------------------------------------------
-
-#[allow(improper_ctypes_definitions)]
-extern "C" fn bridge_bytearray_vec(ptr: *mut u8) -> *mut crate::object::molt_vec::MoltVec<u8> {
-    unsafe { crate::object::layout::bytearray_vec_ptr(ptr) }
-}
-
-// ---------------------------------------------------------------------------
 // Container helpers
 // ---------------------------------------------------------------------------
 
@@ -1056,7 +1047,6 @@ static RUNTIME_VTABLE: RuntimeVtable = RuntimeVtable {
     call_callable0: bridge_call_callable0,
     call_callable2: bridge_call_callable2,
     intern_static_name: bridge_intern_static_name,
-    bytearray_vec: bridge_bytearray_vec,
     dict_get_in_place: bridge_dict_get_in_place,
     dict_set_in_place: bridge_dict_set_in_place,
     list_len: bridge_list_len,

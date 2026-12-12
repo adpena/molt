@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use molt_codegen_abi::Buffer2DPackedElement;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
@@ -10,7 +11,7 @@ use crate::{
 };
 
 // The first payload word of each variant points directly at its cell array.
-molt_codegen_abi::define_buffer2d_storage!(FixedBacking<i64>, FixedBacking<u64>);
+molt_codegen_abi::define_buffer2d_storage!(FixedBacking<Buffer2DPackedElement>, FixedBacking<u64>);
 
 pub(crate) unsafe fn visit_owned_values(buffer: *mut Buffer2D, mut visit: impl FnMut(u64)) {
     if buffer.is_null() {
@@ -151,11 +152,15 @@ fn drop_staged(_py: &PyToken<'_>, storage: Buffer2DStorage) {
     }
 }
 
-fn allocate_i64_storage(_py: &PyToken<'_>, len: usize, init: i64) -> Option<FixedBacking<i64>> {
+fn allocate_i64_storage(
+    _py: &PyToken<'_>,
+    len: usize,
+    init: i64,
+) -> Option<FixedBacking<Buffer2DPackedElement>> {
     let Some(mut cells) = FixedBacking::with_capacity(len) else {
         return memory_error(_py);
     };
-    cells.resize(len, init);
+    cells.resize(len, Buffer2DPackedElement::new(init));
     Some(cells)
 }
 
@@ -282,7 +287,7 @@ fn checked_buffer(_py: &PyToken<'_>, bits: u64) -> Option<*mut Buffer2D> {
 
 fn exact_at(storage: &Buffer2DStorage, index: usize) -> ExactInt {
     match storage {
-        Buffer2DStorage::I64(cells) => ExactInt::I64(cells[index]),
+        Buffer2DStorage::I64(cells) => ExactInt::I64(cells[index].value()),
         Buffer2DStorage::Boxed(cells) => {
             let bits = cells[index];
             ExactInt::Big(
@@ -410,9 +415,8 @@ pub(crate) fn molt_buffer2d_get_attached_body(
         let cols = usize::try_from(cols).expect("non-empty Buffer2D columns fit usize");
         let index = row * cols + col;
         match unsafe { &(*buf_ptr).data } {
-            Buffer2DStorage::I64(cells) => {
-                owned_i64_bits(_py, cells[index]).unwrap_or_else(|| MoltObject::none().bits())
-            }
+            Buffer2DStorage::I64(cells) => owned_i64_bits(_py, cells[index].value())
+                .unwrap_or_else(|| MoltObject::none().bits()),
             Buffer2DStorage::Boxed(cells) => {
                 let bits = cells[index];
                 inc_ref_bits(_py, bits);
@@ -469,15 +473,20 @@ pub(crate) fn molt_buffer2d_set_attached_body(
         match unsafe { &mut (*buf_ptr).data } {
             Buffer2DStorage::I64(cells) => match value {
                 ExactInt::I64(value) => {
-                    cells[index] = value;
+                    cells[index] = Buffer2DPackedElement::new(value);
                 }
                 ExactInt::Big(value) => {
                     let values = cells[..index]
                         .iter()
                         .copied()
-                        .map(ExactInt::I64)
+                        .map(|cell| ExactInt::I64(cell.value()))
                         .chain(std::iter::once(ExactInt::Big(value)))
-                        .chain(cells[index + 1..].iter().copied().map(ExactInt::I64));
+                        .chain(
+                            cells[index + 1..]
+                                .iter()
+                                .copied()
+                                .map(|cell| ExactInt::I64(cell.value())),
+                        );
                     let Some(boxed) = allocate_boxed_values(_py, cells.len(), values) else {
                         return MoltObject::none().bits();
                     };
@@ -545,12 +554,14 @@ pub(crate) fn molt_buffer2d_matmul_attached_body(
             for col in 0..b_cols {
                 let value = compute_cell(a, b, row, col, a_cols, b_cols);
                 match (&mut staged, value) {
-                    (Buffer2DStorage::I64(cells), ExactInt::I64(value)) => cells.push(value),
+                    (Buffer2DStorage::I64(cells), ExactInt::I64(value)) => {
+                        cells.push(Buffer2DPackedElement::new(value));
+                    }
                     (Buffer2DStorage::I64(cells), ExactInt::Big(value)) => {
                         let values = cells
                             .iter()
                             .copied()
-                            .map(ExactInt::I64)
+                            .map(|cell| ExactInt::I64(cell.value()))
                             .chain(std::iter::once(ExactInt::Big(value)));
                         let Some(boxed) = allocate_boxed_values(_py, len, values) else {
                             return MoltObject::none().bits();
@@ -876,7 +887,7 @@ mod tests {
                     panic!("failed promotion must leave packed storage authoritative");
                 };
                 assert_eq!(values.as_ptr(), original_storage);
-                assert_eq!(&**values, &[i64::MAX, i64::MAX, i64::MAX]);
+                assert!(values.iter().map(|cell| cell.value()).eq([i64::MAX; 3]));
             }
 
             usage.max_allocations.set(Some(baseline_allocations + 4));
@@ -945,8 +956,8 @@ mod tests {
                 let Buffer2DStorage::I64(right_values, ..) = (unsafe { &(*right_ptr).data }) else {
                     panic!("matmul must not promote its right input");
                 };
-                assert_eq!(&**left_values, &[i64::MAX]);
-                assert_eq!(&**right_values, &[1, 2, 3]);
+                assert!(left_values.iter().map(|cell| cell.value()).eq([i64::MAX]));
+                assert!(right_values.iter().map(|cell| cell.value()).eq([1, 2, 3]));
             }
 
             usage.remaining_allocations.set(Some(6));

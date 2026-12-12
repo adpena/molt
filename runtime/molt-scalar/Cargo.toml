@@ -1,0 +1,11 @@
+[package]
+name = "molt-scalar"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Exact scalar operations shared by TIR and the standalone runtime"
+
+[lints]
+workspace = true

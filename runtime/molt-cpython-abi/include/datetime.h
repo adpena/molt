@@ -72,58 +72,7 @@ extern PyObject *molt_cpython_abi_date_from_timestamp(
     PyObject *typeobj,
     PyObject *args);
 
-typedef struct {
-    PyTypeObject *DateType;
-    PyTypeObject *DateTimeType;
-    PyTypeObject *TimeType;
-    PyTypeObject *DeltaType;
-    PyTypeObject *TZInfoType;
-    PyObject *TimeZone_UTC;
-    PyObject *(*Date_FromDate)(int, int, int, PyTypeObject *);
-    PyObject *(*DateTime_FromDateAndTime)(
-        int, int, int, int, int, int, int, PyObject *, PyTypeObject *);
-    PyObject *(*Time_FromTime)(int, int, int, int, PyObject *, PyTypeObject *);
-    PyObject *(*Delta_FromDelta)(int, int, int, int, PyTypeObject *);
-    PyObject *(*TimeZone_FromTimeZone)(PyObject *, PyObject *);
-    PyObject *(*DateTime_FromTimestamp)(PyObject *, PyObject *, PyObject *);
-    PyObject *(*Date_FromTimestamp)(PyObject *, PyObject *);
-    PyObject *(*DateTime_FromDateAndTimeAndFold)(
-        int, int, int, int, int, int, int, PyObject *, int, PyTypeObject *);
-    PyObject *(*Time_FromTimeAndFold)(int, int, int, int, PyObject *, int, PyTypeObject *);
-} PyDateTime_CAPI;
-
-#if defined(__GNUC__) || defined(__clang__)
-#define _MOLT_CPYTHON_ABI_DATETIME_UNUSED __attribute__((unused))
-#else
-#define _MOLT_CPYTHON_ABI_DATETIME_UNUSED
-#endif
-
-static PyDateTime_CAPI _molt_datetime_capi_singleton _MOLT_CPYTHON_ABI_DATETIME_UNUSED = {
-    &PyDateTime_DateType,
-    &PyDateTime_DateTimeType,
-    &PyDateTime_TimeType,
-    &PyDateTime_DeltaType,
-    &PyDateTime_TZInfoType,
-    &PyDateTime_TimeZone_UTC_Object,
-    molt_cpython_abi_date_from_date,
-    molt_cpython_abi_datetime_from_date_and_time,
-    molt_cpython_abi_time_from_time,
-    molt_cpython_abi_delta_from_delta,
-    molt_cpython_abi_timezone_from_timezone,
-    molt_cpython_abi_datetime_from_timestamp,
-    molt_cpython_abi_date_from_timestamp,
-    molt_cpython_abi_datetime_from_date_and_time_and_fold,
-    molt_cpython_abi_time_from_time_and_fold,
-};
-static PyDateTime_CAPI *PyDateTimeAPI _MOLT_CPYTHON_ABI_DATETIME_UNUSED = NULL;
-
-static inline void _molt_datetime_import(void) {
-    if (PyDateTimeAPI == NULL) {
-        PyDateTimeAPI = &_molt_datetime_capi_singleton;
-    }
-}
-
-#define PyDateTime_IMPORT _molt_datetime_import()
+#include <_molt_datetime_abi.generated.h>
 
 #define PyDate_FromDate(year, month, day) \
     molt_cpython_abi_date_from_date((year), (month), (day), &PyDateTime_DateType)
@@ -172,7 +121,5 @@ static inline int PyDelta_Check(PyObject *obj) {
 #ifdef __cplusplus
 }
 #endif
-
-#undef _MOLT_CPYTHON_ABI_DATETIME_UNUSED
 
 #endif

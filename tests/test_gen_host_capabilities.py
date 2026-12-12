@@ -8,7 +8,6 @@ from tests.wasm_execution_manifest import (
 )
 
 import importlib
-import ast
 import re
 from pathlib import Path
 from types import ModuleType
@@ -48,15 +47,28 @@ def test_runtime_python_default_follows_the_target_authority(
 
     gen = _gen()
     # A non-default minor and nonzero release fields catch partial projections
-    # and hard-coded copies of today's 3.12.0 default.
+    # and hard-coded copies of the default.
     target = TargetPythonVersion(3, 14, 7, "candidate", 2)
     monkeypatch.setattr(gen, "_DEFAULT_TARGET_PYTHON_VERSION", target)
-    for source in (gen.render_rust_python_policy(),):
-        default = re.search(
-            r"pub const DEFAULT_TARGET_PYTHON_VERSION:[^=]+=(.*?);", source
-        )
-        assert default is not None
-        assert ast.literal_eval(default[1].strip()) == (3, 14, 7, "candidate", 2)
+    default = re.search(
+        r"pub const DEFAULT_TARGET_PYTHON_VERSION:[^=]+=(.*?);",
+        gen.render_rust_python_policy(),
+        re.DOTALL,
+    )
+    assert default is not None
+    assert re.findall(r"(\w+): ([\w:]+)", default[1]) == [
+        ("major", "3"),
+        ("minor", "14"),
+        ("micro", "7"),
+        ("releaselevel", "PythonReleaseLevel::Candidate"),
+        ("serial", "2"),
+    ]
+    c_source = gen.render_c_python_policy()
+    assert "\n#define PY_MINOR_VERSION 14\n" in c_source
+    assert "\n#define PY_MICRO_VERSION 7\n" in c_source
+    assert "\n#define PY_RELEASE_LEVEL 0xc\n" in c_source
+    assert "\n#define PY_RELEASE_SERIAL 2\n" in c_source
+    assert '\n#define PY_VERSION "3.14.7rc2"\n' in c_source
 
 
 def test_explicit_policy_tier_is_ambientless_and_tiers_are_monotone() -> None:
@@ -219,7 +231,7 @@ def test_profile_and_runtime_consumers_have_no_handwritten_grant_tables() -> Non
     wasi = (ROOT / "wasm/run_wasm.js").read_text(encoding="utf-8")
     assert "from molt._host_capabilities_generated import CAPABILITY_PROFILES" in policy
     assert "const TIER_SAFE" not in runtime
-    assert "grants_for_tier" in runtime
+    assert "RuntimeCapabilityTier::grants" in runtime
     assert "EXPLICIT_CAPABILITY_TIER" in browser
     assert ": 'full'" not in browser
     assert "wasiEnvMap.set('MOLT_EXECUTION_TARGET', 'browser')" in browser

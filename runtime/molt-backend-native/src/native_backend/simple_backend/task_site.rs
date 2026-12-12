@@ -106,13 +106,5 @@ pub(crate) fn emit_task_construction(
 
         tasks: Some(tasks),
     };
-    generate_task_construction(
-        &mut frames,
-        layout,
-        crate::GENERATOR_CONTROL_BYTES,
-        poll,
-        frame_bytes,
-        context,
-        payload,
-    )
+    generate_task_construction(&mut frames, layout, poll, frame_bytes, context, payload)
 }

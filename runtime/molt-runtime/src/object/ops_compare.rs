@@ -4,7 +4,7 @@
 use crate::BuiltinExc;
 use crate::*;
 use molt_obj_model::MoltObject;
-use molt_obj_model::sequence_compare::RichCompareOp;
+use molt_scalar::comparison::RichCompareOp;
 use std::cmp::Ordering;
 
 pub(crate) mod builtin_families;
@@ -141,9 +141,7 @@ fn compare_builtin_equality_value(
     match compare_numbers_outcome(lhs, rhs) {
         CompareOutcome::Ordered(ordering) => return comparison_order_to_value(ordering, op),
         CompareOutcome::Unordered => {
-            return CompareValueOutcome::Value(
-                MoltObject::from_bool(op == RichCompareOp::Ne).bits(),
-            );
+            return CompareValueOutcome::Value(MoltObject::from_bool(op.test_partial(None)).bits());
         }
         CompareOutcome::Error => return CompareValueOutcome::Error,
         CompareOutcome::NotComparable => {}
@@ -273,7 +271,7 @@ impl SequenceComparison {
                 || crate::object::list_storage::native_list(right).is_some())
         {
             let Some(list) =
-                crate::object::list_storage::ListStorage::admit(py, left, op.method_name())
+                crate::object::list_storage::ListStorage::admit(py, left, rich_compare_name_id(op))
             else {
                 return MoltObject::none().bits();
             };
@@ -283,9 +281,11 @@ impl SequenceComparison {
             && (crate::object::tuple_storage::native_tuple(left).is_some()
                 || crate::object::tuple_storage::native_tuple(right).is_some())
         {
-            let Some(tuple) =
-                crate::object::tuple_storage::TupleStorage::admit(py, left, op.method_name())
-            else {
+            let Some(tuple) = crate::object::tuple_storage::TupleStorage::admit(
+                py,
+                left,
+                rich_compare_name_id(op),
+            ) else {
                 return MoltObject::none().bits();
             };
             return tuple.compare(right, op);
@@ -303,7 +303,7 @@ impl SequenceComparison {
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '{}' requires a '{}' object but received a '{}'",
-                    op.method_name(),
+                    rich_compare_name_id(op).as_str(),
                     expected,
                     type_name(py, obj_from_bits(left)),
                 ),
@@ -501,20 +501,17 @@ fn compare_cell_value(
 /// return `NotImplemented` for any non-cell peer so the generic rich-compare
 /// dispatcher can try reflection or its normal fallback without re-entering
 /// the same cell method.
-fn cell_compare_method(
-    _py: &PyToken<'_>,
-    lhs_bits: u64,
-    rhs_bits: u64,
-    method: &str,
-    op: RichCompareOp,
-) -> u64 {
+fn cell_compare_method(_py: &PyToken<'_>, lhs_bits: u64, rhs_bits: u64, op: RichCompareOp) -> u64 {
     let lhs = obj_from_bits(lhs_bits);
     if crate::object::cells::cell_ptr_from_bits(lhs_bits).is_none() {
         let received = type_name(_py, lhs);
         return raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
-            &format!("descriptor '{method}' requires a 'cell' object but received a '{received}'"),
+            &format!(
+                "descriptor '{}' requires a 'cell' object but received a '{received}'",
+                rich_compare_name_id(op).as_str()
+            ),
         );
     }
     if crate::object::cells::cell_ptr_from_bits(rhs_bits).is_none() {
@@ -536,7 +533,7 @@ fn method_compare(py: &PyToken<'_>, left: u64, right: u64, op: RichCompareOp) ->
             BuiltinExc::TypeError,
             &format!(
                 "descriptor '{}' requires a 'method' object but received a '{}'",
-                op.method_name(),
+                rich_compare_name_id(op).as_str(),
                 type_name(py, obj_from_bits(left)),
             ),
         );
@@ -583,37 +580,37 @@ pub(crate) fn molt_method_ne_attached_body(_py: &crate::PyToken<'_>, left: u64, 
 
 pub(crate) fn molt_cell_eq_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        cell_compare_method(_py, a, b, "__eq__", RichCompareOp::Eq)
+        cell_compare_method(_py, a, b, RichCompareOp::Eq)
     })
 }
 
 pub(crate) fn molt_cell_ne_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        cell_compare_method(_py, a, b, "__ne__", RichCompareOp::Ne)
+        cell_compare_method(_py, a, b, RichCompareOp::Ne)
     })
 }
 
 pub(crate) fn molt_cell_lt_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        cell_compare_method(_py, a, b, "__lt__", RichCompareOp::Lt)
+        cell_compare_method(_py, a, b, RichCompareOp::Lt)
     })
 }
 
 pub(crate) fn molt_cell_le_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        cell_compare_method(_py, a, b, "__le__", RichCompareOp::Le)
+        cell_compare_method(_py, a, b, RichCompareOp::Le)
     })
 }
 
 pub(crate) fn molt_cell_gt_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        cell_compare_method(_py, a, b, "__gt__", RichCompareOp::Gt)
+        cell_compare_method(_py, a, b, RichCompareOp::Gt)
     })
 }
 
 pub(crate) fn molt_cell_ge_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        cell_compare_method(_py, a, b, "__ge__", RichCompareOp::Ge)
+        cell_compare_method(_py, a, b, RichCompareOp::Ge)
     })
 }
 
@@ -728,8 +725,19 @@ fn compare_op_symbol(op: CompareOp) -> &'static str {
     }
 }
 
+pub(crate) const fn rich_compare_name_id(op: RichCompareOp) -> crate::NameId {
+    match op {
+        RichCompareOp::Lt => crate::NameId::DunderLt,
+        RichCompareOp::Le => crate::NameId::DunderLe,
+        RichCompareOp::Eq => crate::NameId::DunderEq,
+        RichCompareOp::Ne => crate::NameId::DunderNe,
+        RichCompareOp::Gt => crate::NameId::DunderGt,
+        RichCompareOp::Ge => crate::NameId::DunderGe,
+    }
+}
+
 fn rich_compare_name(py: &PyToken<'_>, op: RichCompareOp) -> u64 {
-    crate::NameId::from(op).bits(py)
+    rich_compare_name_id(op).bits(py)
 }
 
 fn compare_object_value_for_op(
@@ -786,9 +794,9 @@ fn compare_builtin_value(
     }
     match compare_numbers_outcome(lhs, rhs) {
         CompareOutcome::Ordered(ordering) => comparison_order_to_value(ordering, rich_order(op)),
-        CompareOutcome::Unordered => {
-            CompareValueOutcome::Value(MoltObject::from_bool(false).bits())
-        }
+        CompareOutcome::Unordered => CompareValueOutcome::Value(
+            MoltObject::from_bool(rich_order(op).test_partial(None)).bits(),
+        ),
         CompareOutcome::Error => CompareValueOutcome::Error,
         CompareOutcome::NotComparable => compare_builtin_storage(_py, lhs, rhs, rich_order(op)),
     }

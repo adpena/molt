@@ -81,9 +81,7 @@ pub(crate) unsafe fn has_sequence_table(py: &PyToken<'_>, receiver: u64) -> bool
                     obj_from_bits(base)
                         .as_ptr()
                         .and_then(|base| crate::object::class_storage::class_native_protocols(base))
-                        .is_some_and(|slots| {
-                            slots & molt_cpython_abi::hooks::NativeProtocolSlot::SEQUENCE_MASK != 0
-                        })
+                        .is_some_and(molt_cpython_abi::hooks::NativeProtocolMask::has_sequence)
                 })
     }
 }
@@ -206,7 +204,8 @@ pub(crate) extern "C" fn string_mod_slot(__context: u64, value: u64, args: u64) 
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(ptr) = crate::object::ops_string::validate_string_receiver(py, value, "__mod__")
+        let Some(ptr) =
+            crate::object::ops_string::validate_string_receiver(py, value, NameId::DunderMod)
         else {
             return MoltObject::none().bits();
         };
@@ -862,7 +861,7 @@ pub(crate) extern "C" fn complex_neg_slot(__context: u64, value: u64) -> u64 {
         let Some(ptr) = complex_ptr_from_bits(value) else {
             return not_implemented_bits(py);
         };
-        let value = unsafe { *complex_ref(ptr) };
+        let value = unsafe { complex_parts(ptr) };
         complex_bits(py, -value.re, -value.im)
     })
 }
@@ -878,7 +877,7 @@ pub(crate) extern "C" fn complex_abs_slot(__context: u64, value: u64) -> u64 {
         let Some(ptr) = complex_ptr_from_bits(value) else {
             return not_implemented_bits(py);
         };
-        let value = unsafe { *complex_ref(ptr) };
+        let value = unsafe { complex_parts(ptr) };
         float_result_bits(py, value.re.hypot(value.im))
     })
 }
@@ -889,7 +888,7 @@ pub(crate) extern "C" fn complex_bool_slot(__context: u64, value: u64) -> u64 {
         let Some(ptr) = complex_ptr_from_bits(value) else {
             return not_implemented_bits(py);
         };
-        let value = unsafe { *complex_ref(ptr) };
+        let value = unsafe { complex_parts(ptr) };
         MoltObject::from_bool(value.re != 0.0 || value.im != 0.0).bits()
     })
 }

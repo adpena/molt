@@ -831,9 +831,12 @@ pub(crate) extern "C" fn memoryview_exit_method(__context: u64, args: u64, kwarg
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) =
-            crate::builtins::native_arguments::NativeArguments::read(py, "__exit__", args, kwargs)
-        else {
+        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
+            py,
+            crate::NameId::DunderExit.as_str(),
+            args,
+            kwargs,
+        ) else {
             return MoltObject::none().bits();
         };
         let Some(&receiver) = call.positional.first() else {
@@ -981,7 +984,7 @@ pub(crate) unsafe fn molt_buffer_export_attached_body(
                     }
                 }
             };
-            let Some(export) = MoltBufferView::from_typed_storage(&storage) else {
+            let Some(export) = super::memoryview::buffer_view_from_typed_storage(&storage) else {
                 return 1;
             };
             *out_ptr = export;

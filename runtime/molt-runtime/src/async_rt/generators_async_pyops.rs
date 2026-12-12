@@ -1,22 +1,10 @@
-//! Shared asyncio Python-object call, exception, waiter, and slot helpers.
+//! Shared asyncio Python-object call, exception, and waiter helpers.
 //!
 //! These helpers are used by ready queues, task groups, combinators,
 //! event-loop glue, process futures, and socket/stream I/O. Keeping them
 //! separate prevents any one async primitive family from owning the bridge.
 
 use super::*;
-
-#[cfg(molt_net)]
-pub(crate) unsafe fn asyncio_drop_slot_ref(_py: &PyToken<'_>, payload_ptr: *mut u64, idx: usize) {
-    unsafe {
-        crate::object::payload_refs::store_owned(
-            _py,
-            payload_ptr.cast(),
-            idx * std::mem::size_of::<u64>(),
-            MoltObject::none().bits(),
-        );
-    }
-}
 
 pub(crate) unsafe fn asyncio_clear_pending_exception(_py: &PyToken<'_>) {
     if !exception_pending(_py) {

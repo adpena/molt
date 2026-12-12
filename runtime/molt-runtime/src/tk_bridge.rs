@@ -34,7 +34,7 @@ pub extern "C" fn __molt_tk_has_capability(
         let name = unsafe {
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(name_ptr, name_len))
         };
-        let allowed = crate::has_capability(_py, name);
+        let allowed = crate::has_named_capability(_py, name);
         let decision = if allowed {
             AuditDecision::Allowed
         } else {

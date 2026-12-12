@@ -38,7 +38,7 @@ unsafe extern "C" {
 
 fn native_heap_type(basicsize: usize, itemsize: usize) -> PyTypeObject {
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-    ty.ob_base.ob_base.ob_refcnt = 16;
+    ty.ob_base.ob_base.refcount.set(16);
     ty.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
     ty.tp_name = c"NativeAllocationProbe".as_ptr();
     ty.tp_basicsize = basicsize as Py_ssize_t;
@@ -80,7 +80,7 @@ fn both_c_headers_share_allocation_initialization_and_custom_alloc_dispatch() {
                 0
             );
             for ty in [&fixed, &variable, &custom] {
-                assert_eq!(ty.ob_base.ob_base.ob_refcnt, 16);
+                assert_eq!(ty.ob_base.ob_base.refcount.get(), 16);
             }
             assert!(errors::PyErr_Occurred().is_null());
             assert!(!crate::exception_pending(py));

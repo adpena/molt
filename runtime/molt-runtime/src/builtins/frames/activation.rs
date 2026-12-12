@@ -17,7 +17,7 @@
 use crate::BuiltinExc;
 use std::collections::HashMap;
 
-use molt_codegen_abi::{FRAME_HOME_CELL, FRAME_HOME_HOLDS_REFERENCE, FRAME_HOME_PLAIN};
+use molt_codegen_abi::FrameHomeKind;
 use molt_obj_model::MoltObject;
 
 use super::bindings::{
@@ -25,24 +25,27 @@ use super::bindings::{
     frame_bindings_release_extras, frame_bindings_retire_activation, frame_policy_for_code, shared,
 };
 use super::namespace::admit_compiled_namespace;
-use crate::async_rt::generators::{FrameState, activation_frame_state};
+use crate::async_rt::generators::activation_frame_state;
 use crate::object::aux_header::{
-    object_frame_bindings_bits, object_frame_code_bits, object_frame_locals_phase,
-    object_frame_locals_prestart, object_mark_frame_locals_prestart, object_set_frame_locals_phase,
-    object_take_frame_bindings_bits,
+    object_frame_bindings_bits, object_frame_code_bits, object_frame_locals_state,
+    object_set_frame_locals_state, object_take_frame_bindings_bits,
 };
 use crate::object::cells::{cell_ptr_from_bits, cell_replace_value, cell_value_bits};
-use crate::object::code_layout::{admitted_code_slot_for_name, code_slots};
+use crate::object::code_auxiliary::CodeLayoutLifetime;
+use crate::object::code_layout::{
+    CodeName, CodeNameAdmissionError, CodeNameId, admitted_code_slot_for_name, code_slots,
+};
 use crate::object::payload_refs::exchange_owned;
 use crate::state::runtime_state::{
     StatefulCodeSlotMap, StatefulLocalSlot, StatefulLocalsLayout, StatefulLocalsLease,
     release_stateful_locals_layout,
 };
 use crate::{
-    PyToken, TYPE_ID_GENERATOR, TYPE_ID_STRING, TYPE_ID_TUPLE, alloc_dict_with_pairs, dec_ref_bits,
-    exception_pending, inc_ref_bits, is_missing_bits, missing_bits, obj_from_bits, object_type_id,
-    raise_exception, runtime_state, to_i64,
+    PyToken, TYPE_ID_CODE, TYPE_ID_GENERATOR, TYPE_ID_STRING, TYPE_ID_TUPLE, alloc_dict_with_pairs,
+    dec_ref_bits, exception_pending, inc_ref_bits, is_missing_bits, missing_bits, obj_from_bits,
+    object_type_id, raise_exception, runtime_state, to_i64,
 };
+use molt_codegen_abi::{FrameLocalsState, FrameState, StatefulBindingOffset};
 
 /// Edges retained across an allocation that may run finalizers. Released
 /// together after the consumer has taken its own references.
@@ -81,14 +84,18 @@ fn tuple_items(py: &PyToken<'_>, bits: u64, what: &str) -> Option<Vec<u64>> {
     }
 }
 
-fn slot_offset(py: &PyToken<'_>, bits: u64, what: &str) -> Option<usize> {
-    match to_i64(obj_from_bits(bits)) {
-        Some(value) if value >= 0 && value % 8 == 0 => usize::try_from(value).ok(),
-        _ => schema_error(
+fn admitted_offset(bits: u64) -> Option<StatefulBindingOffset> {
+    let bytes = usize::try_from(to_i64(obj_from_bits(bits))?).ok()?;
+    StatefulBindingOffset::from_bytes(bytes)
+}
+
+fn slot_offset(py: &PyToken<'_>, bits: u64, what: &str) -> Option<StatefulBindingOffset> {
+    admitted_offset(bits).or_else(|| {
+        schema_error(
             py,
             &format!("stateful locals {what} must be an aligned nonnegative offset"),
-        ),
-    }
+        )
+    })
 }
 
 /// Validate the compiler's `(names, (parameter_count, offsets, cells,
@@ -99,15 +106,22 @@ fn parse_layout(
     names_bits: u64,
     layout_bits: u64,
 ) -> Option<StatefulLocalsLayout> {
-    let names = tuple_items(py, names_bits, "names")?;
-    for &bits in &names {
-        let is_str = obj_from_bits(bits)
-            .as_ptr()
-            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING);
-        if !is_str {
+    let names = tuple_items(py, names_bits, "names")?
+        .into_iter()
+        .map(|bits| CodeName::admit(py, bits))
+        .collect::<Result<Vec<_>, _>>();
+    let names = match names {
+        Ok(names) => names,
+        Err(CodeNameAdmissionError::NotString) => {
             return schema_error(py, "stateful locals names must be str");
         }
-    }
+        Err(CodeNameAdmissionError::Allocation) => {
+            if !exception_pending(py) {
+                crate::record_memory_error_without_allocation(py);
+            }
+            return None;
+        }
+    };
     let fields = tuple_items(py, layout_bits, "layout")?;
     let &[
         count_bits,
@@ -136,7 +150,7 @@ fn parse_layout(
         return schema_error(py, "stateful locals layout shape mismatch");
     }
     let mut slots = Vec::with_capacity(offsets.len());
-    let mut previous: Option<usize> = None;
+    let mut previous: Option<StatefulBindingOffset> = None;
     for (index, (&offset_bits, &cell_bits)) in offsets.iter().zip(&cells).enumerate() {
         let offset = slot_offset(py, offset_bits, "slot")?;
         if previous.is_some_and(|previous| offset <= previous) {
@@ -155,7 +169,7 @@ fn parse_layout(
             _ => return schema_error(py, "stateful local cell ordinal must be -1 or nonnegative"),
         };
         slots.push(StatefulLocalSlot {
-            name_bits: names[index],
+            name: names[index],
             offset,
             parameter: index < parameter_count,
             cell,
@@ -186,7 +200,7 @@ fn parse_layout(
     } else {
         let offset = slot_offset(py, iterator_bits, "prepared iterator")?;
         if parameter_count != 1
-            || slots[0].offset.checked_add(8) != Some(offset)
+            || slots[0].offset.end() != offset.bytes()
             || slots.iter().any(|slot| slot.offset == offset)
             || closure_offset == Some(offset)
         {
@@ -197,11 +211,15 @@ fn parse_layout(
         }
         Some(offset)
     };
+    let class_cell = free_var_names
+        .iter()
+        .position(|name| CodeNameId::builtin(name.bits) == Some(crate::NameId::DunderClass));
     Some(StatefulLocalsLayout {
         slots,
         closure_offset,
         prepared_iterator_offset,
         free_var_names,
+        class_cell,
         code_slot_map: std::sync::OnceLock::new(),
     })
 }
@@ -241,9 +259,12 @@ unsafe fn activation_terminal(ptr: *mut u8) -> bool {
     unsafe { activation_frame_state(ptr).is_terminal() }
 }
 
-unsafe fn payload_word(ptr: *mut u8, payload_size: usize, offset: usize) -> Option<u64> {
-    let end = offset.checked_add(std::mem::size_of::<u64>())?;
-    (end <= payload_size).then(|| unsafe { *(ptr.add(offset) as *const u64) })
+unsafe fn payload_word(
+    ptr: *mut u8,
+    payload_size: usize,
+    offset: StatefulBindingOffset,
+) -> Option<u64> {
+    (offset.end() <= payload_size).then(|| unsafe { ptr.add(offset.bytes()).cast::<u64>().read() })
 }
 
 pub(super) enum LocalsProjectionError {
@@ -376,11 +397,11 @@ unsafe fn activation_free_cells(
         return layout_violation(py, "stateful closure does not match its free variables");
     };
     let mut cells = Vec::with_capacity(closure_cells.len());
-    for (&name_bits, &cell_bits) in layout.free_var_names.iter().zip(&closure_cells) {
+    for (name, &cell_bits) in layout.free_var_names.iter().zip(&closure_cells) {
         if cell_ptr_from_bits(cell_bits).is_none() {
             return layout_violation(py, "stateful closure item is not a cell");
         }
-        cells.push((name_bits, cell_bits));
+        cells.push((name.bits, cell_bits));
     }
     Ok(cells)
 }
@@ -408,8 +429,10 @@ pub(crate) fn activation_python_context(
         Some(slot) if !no_arguments => {
             match unsafe { payload_word(task, payload_size, slot.offset) } {
                 Some(bits) => {
-                    let phase = object_frame_locals_phase(task);
-                    if slot.cell.is_some_and(|ordinal| phase > ordinal + 1)
+                    let phase = object_frame_locals_state(task);
+                    if slot
+                        .cell
+                        .is_some_and(|ordinal| phase.has_published(ordinal))
                         && cell_ptr_from_bits(bits).is_some()
                     {
                         PythonArgumentZero::Cell(bits)
@@ -422,14 +445,11 @@ pub(crate) fn activation_python_context(
         }
         _ => PythonArgumentZero::NoArgument,
     };
-    let class_cell_bits = unsafe { activation_free_cells(py, task, &layout, payload_size) }
-        .ok()
-        .and_then(|cells| {
-            cells
-                .into_iter()
-                .find(|&(name, _)| unsafe { name_key(name) } == b"__class__")
-                .map(|(_, cell)| cell)
-        });
+    let class_cell_bits = layout.class_cell.and_then(|index| {
+        unsafe { activation_free_cells(py, task, &layout, payload_size) }
+            .ok()
+            .and_then(|cells| cells.get(index).map(|&(_, cell)| cell))
+    });
     super::PythonFrameContext {
         argument_zero,
         class_cell_bits,
@@ -444,7 +464,7 @@ unsafe fn try_activation_binding_pairs(
         let Some(layout) = activation_layout(py, ptr) else {
             return Ok(Vec::new());
         };
-        let phase = object_frame_locals_phase(ptr);
+        let phase = object_frame_locals_state(ptr);
         let payload_size = crate::object::object_payload_size(ptr);
         // Retained names and values, released together unless the pairs are
         // returned.
@@ -455,13 +475,13 @@ unsafe fn try_activation_binding_pairs(
         let mut pairs = Vec::with_capacity(layout.slots.len() + layout.free_var_names.len());
         for slot in &layout.slots {
             let StatefulLocalSlot {
-                name_bits,
+                name,
                 offset,
                 parameter,
                 cell,
             } = *slot;
             // Only the constructor has written a created activation's slots.
-            if phase == 0 && !parameter {
+            if phase == FrameLocalsState::CREATED && !parameter {
                 continue;
             }
             let Some(bits) = payload_word(ptr, payload_size, offset) else {
@@ -469,7 +489,7 @@ unsafe fn try_activation_binding_pairs(
             };
             // A cell variable holds its plain initial binding until the
             // prologue publishes its cell.
-            let value = if cell.is_some_and(|ordinal| phase > ordinal + 1) {
+            let value = if cell.is_some_and(|ordinal| phase.has_published(ordinal)) {
                 let Some(cell_ptr) = cell_ptr_from_bits(bits) else {
                     return layout_violation(py, "stateful cell slot does not hold a cell");
                 };
@@ -480,9 +500,9 @@ unsafe fn try_activation_binding_pairs(
             if is_missing_bits(py, value) {
                 continue;
             }
-            edges.push(name_bits);
+            edges.push(name.bits);
             edges.push(value);
-            pairs.push((name_bits, value));
+            pairs.push((name.bits, value));
         }
         for (name_bits, cell_bits) in activation_free_cells(py, ptr, &layout, payload_size)? {
             let value =
@@ -510,25 +530,9 @@ pub(crate) unsafe fn activation_finished(ptr: *mut u8) -> bool {
     unsafe { activation_terminal(ptr) }
 }
 
-/// The contents of a validated `str` name.
-///
-/// # Safety
-/// The name must outlive the returned slice.
-unsafe fn name_key<'a>(bits: u64) -> &'a [u8] {
-    unsafe {
-        let name = obj_from_bits(bits)
-            .as_ptr()
-            .expect("validated binding name");
-        std::slice::from_raw_parts(
-            crate::object::string_bytes(name),
-            crate::object::string_len(name),
-        )
-    }
-}
-
 /// One binding taken out of a finishing activation: its code slot (`None`
 /// when the code object does not name it), storage kind and owned bits.
-type TakenBinding = (Option<usize>, i64, u64);
+type TakenBinding = (Option<usize>, FrameHomeKind, u64);
 
 /// Take every public binding out of a finishing activation's task payload,
 /// each task slot left None: a published cell moves as the frame's cell, a
@@ -545,45 +549,58 @@ unsafe fn take_activation_bindings(
     unsafe {
         let payload_size = crate::object::object_payload_size(ptr);
         // Registration validated increasing offsets: the last one admits all.
-        if layout.slots.last().is_some_and(|slot| {
-            slot.offset
-                .checked_add(8)
-                .is_none_or(|end| end > payload_size)
-        }) {
+        if layout
+            .slots
+            .last()
+            .is_some_and(|slot| slot.offset.end() > payload_size)
+        {
             return Vec::new();
         }
-        // A poll's names are fixed: the first dying activation maps them, and
-        // a code object other than the cached one is mapped afresh.
-        let fresh;
-        let map = match layout.code_slot_map.get() {
-            Some(map) if map.code_bits == code_bits => map,
-            Some(_) => {
-                fresh = layout_code_slot_map(layout, code_bits);
-                &fresh
+        // Subsequent activations with the same lexical owner use the admitted
+        // indices directly. Other owners cannot reuse its address identity.
+        let code = obj_from_bits(code_bits)
+            .as_ptr()
+            .filter(|code| object_type_id(*code) == TYPE_ID_CODE);
+        let uncached;
+        let code_slot_of = if let Some(map) = layout.code_slot_map.get() {
+            if code.is_some_and(|code| map.owner.matches(code)) {
+                &map.slots
+            } else {
+                uncached = layout_code_slot_map(py, layout, code);
+                &uncached
             }
-            None => layout
+        } else if let Some(owner) = code.and_then(|code| CodeLayoutLifetime::admit(py, code)) {
+            &layout
                 .code_slot_map
-                .get_or_init(|| layout_code_slot_map(layout, code_bits)),
+                .get_or_init(|| StatefulCodeSlotMap {
+                    owner,
+                    slots: layout_code_slot_map(py, layout, code),
+                })
+                .slots
+        } else {
+            uncached = layout_code_slot_map(py, layout, code);
+            &uncached
         };
-        let code_slot_of: &[Option<usize>] = &map.slots;
-        let phase = object_frame_locals_phase(ptr);
+        let phase = object_frame_locals_state(ptr);
         let none = MoltObject::none().bits();
         let mut taken = Vec::with_capacity(layout.slots.len() + layout.free_var_names.len());
         for (index, slot) in layout.slots.iter().enumerate() {
-            if phase == 0 && !slot.parameter {
+            if phase == FrameLocalsState::CREATED && !slot.parameter {
                 continue;
             }
-            let published = slot.cell.is_some_and(|ordinal| phase > ordinal + 1);
+            let published = slot
+                .cell
+                .is_some_and(|ordinal| phase.has_published(ordinal));
             inc_ref_bits(py, none);
-            let bits = exchange_owned(py, ptr, slot.offset, none);
+            let bits = exchange_owned(py, ptr, slot.offset.bytes(), none);
             if is_missing_bits(py, bits) {
                 dec_ref_bits(py, bits);
                 continue;
             }
             let kind = if published {
-                FRAME_HOME_CELL
+                FrameHomeKind::Cell
             } else {
-                FRAME_HOME_PLAIN
+                FrameHomeKind::Plain
             };
             taken.push((code_slot_of[index], kind, bits));
         }
@@ -592,7 +609,7 @@ unsafe fn take_activation_bindings(
                 inc_ref_bits(py, cell_bits);
                 taken.push((
                     code_slot_of[layout.slots.len() + free],
-                    FRAME_HOME_CELL,
+                    FrameHomeKind::Cell,
                     cell_bits,
                 ));
             }
@@ -608,6 +625,7 @@ pub(super) fn spliced_offset_slot(
     code_bits: u64,
     offset: usize,
 ) -> Option<usize> {
+    let offset = StatefulBindingOffset::from_bytes(offset)?;
     let code = obj_from_bits(code_bits).as_ptr()?;
     let key = unsafe { crate::object::layout::code_callable_fn_ptr(code) };
     let layout = runtime_state(py)
@@ -626,26 +644,29 @@ pub(super) fn spliced_offset_slot(
     }
     // The linked frame holds its code and the lease holds the name. A packed
     // offset still uses the actual linked code's lexical binding order.
-    unsafe { admitted_code_slot_for_name(code, name_key(slot.name_bits)) }
+    unsafe { admitted_code_slot_for_name(py, code, slot.name.id) }
 }
 
 /// Map each binding of `layout` to the code slot `code_bits` gives its name:
 /// the first slot of that name, as `code_slots` orders them.
-fn layout_code_slot_map(layout: &StatefulLocalsLayout, code_bits: u64) -> StatefulCodeSlotMap {
-    let code_names = obj_from_bits(code_bits)
-        .as_ptr()
-        .and_then(|code| unsafe { code_slots(code) }.ok())
+fn layout_code_slot_map(
+    py: &PyToken<'_>,
+    layout: &StatefulLocalsLayout,
+    code: Option<*mut u8>,
+) -> Box<[Option<usize>]> {
+    let code_names = code
+        .and_then(|code| unsafe { code_slots(py, code) }.ok())
         .map(|slots| slots.names)
         .unwrap_or_default();
-    let mut by_name: HashMap<&[u8], usize> = HashMap::with_capacity(code_names.len());
+    let mut by_name: HashMap<CodeNameId, usize> = HashMap::with_capacity(code_names.len());
     for (index, &name) in code_names.iter().enumerate() {
-        by_name.entry(unsafe { name_key(name) }).or_insert(index);
+        let id = CodeNameId::lookup(py, name).expect("published code name");
+        by_name.entry(id).or_insert(index);
     }
-    let slots = layout
-        .name_bits()
-        .map(|name| by_name.get(unsafe { name_key(name) }).copied())
-        .collect();
-    StatefulCodeSlotMap { code_bits, slots }
+    layout
+        .names()
+        .map(|name| by_name.get(&name.id).copied())
+        .collect()
 }
 
 /// Release taken bindings in the target's frame-clear order over their code
@@ -659,7 +680,7 @@ fn release_taken(py: &PyToken<'_>, taken: Vec<TakenBinding>, policy: FramePolicy
     let mut by_slot: Vec<Option<u64>> = vec![None; count];
     let mut unnamed = Vec::new();
     for (slot, kind, bits) in taken {
-        if kind & FRAME_HOME_HOLDS_REFERENCE == 0 {
+        if !kind.holds_reference() {
             continue;
         }
         match slot {
@@ -730,13 +751,13 @@ pub(crate) unsafe fn activation_exit_bindings(py: &PyToken<'_>, ptr: *mut u8, st
             .filter(|&offset| {
                 payload_word(ptr, crate::object::object_payload_size(ptr), offset).is_some()
             })
-            .map_or(none, |offset| exchange_owned(py, ptr, offset, none));
+            .map_or(none, |offset| exchange_owned(py, ptr, offset.bytes(), none));
         if let Some(payload) = payload
             && shared(payload)
         {
             let taken = take_activation_bindings(py, ptr, &layout, code_bits, true);
             let mut unnamed = Vec::new();
-            let retired: Vec<(usize, i64, u64)> = taken
+            let retired: Vec<_> = taken
                 .into_iter()
                 .filter_map(|(slot, kind, bits)| match slot {
                     Some(slot) => Some((slot, kind, bits)),
@@ -840,7 +861,7 @@ unsafe fn init_body_prefix(
         if layout
             .slots
             .last()
-            .is_some_and(|slot| slot.offset.checked_add(8).is_none_or(|end| end > size))
+            .is_some_and(|slot| slot.offset.end() > size)
         {
             return frame_write_violation(py, "stateful local slot lies outside its activation");
         }
@@ -853,7 +874,7 @@ unsafe fn init_body_prefix(
             .slots
             .iter()
             .filter(|slot| !slot.parameter)
-            .any(|slot| !obj_from_bits(*ptr.add(slot.offset).cast::<u64>()).is_none())
+            .any(|slot| !obj_from_bits(*ptr.add(slot.offset.bytes()).cast::<u64>()).is_none())
         {
             return frame_write_violation(
                 py,
@@ -862,7 +883,7 @@ unsafe fn init_body_prefix(
         }
         for slot in layout.slots.iter().filter(|slot| !slot.parameter) {
             inc_ref_bits(py, missing);
-            let previous = exchange_owned(py, ptr, slot.offset, missing);
+            let previous = exchange_owned(py, ptr, slot.offset.bytes(), missing);
             // Proven None above: this cannot run a finalizer midway through
             // initialization and needs no allocated displaced-edge buffer.
             dec_ref_bits(py, previous);
@@ -892,17 +913,17 @@ pub(crate) unsafe fn activation_write_binding(
     value: u64,
 ) -> Result<(), ()> {
     unsafe {
-        let Some(key) = obj_from_bits(key)
+        if !obj_from_bits(key)
             .as_ptr()
-            .filter(|key| object_type_id(*key) == TYPE_ID_STRING)
-            .map(|key| {
-                std::slice::from_raw_parts(
-                    crate::object::string_bytes(key),
-                    crate::object::string_len(key),
-                )
-            })
-        else {
+            .is_some_and(|ptr| object_type_id(ptr) == TYPE_ID_STRING)
+        {
             return frame_write_violation(py, "frame slot key is not a str");
+        }
+        let Some(key) = CodeNameId::lookup(py, key) else {
+            return frame_write_violation(
+                py,
+                "stateful frame slot has no storage in its activation",
+            );
         };
         if activation_terminal(ptr) {
             return frame_write_violation(py, "finished activation frame is not live");
@@ -911,16 +932,12 @@ pub(crate) unsafe fn activation_write_binding(
             return frame_write_violation(py, "stateful frame has no registered layout");
         };
         let payload_size = crate::object::object_payload_size(ptr);
-        if let Some(slot) = layout
-            .slots
-            .iter()
-            .find(|slot| name_key(slot.name_bits) == key)
-        {
-            let mut phase = object_frame_locals_phase(ptr);
-            if phase == 0 && !slot.parameter {
+        if let Some(slot) = layout.slots.iter().find(|slot| slot.name.id == key) {
+            let mut phase = object_frame_locals_state(ptr);
+            if phase == FrameLocalsState::CREATED && !slot.parameter {
                 init_body_prefix(py, ptr, &layout)?;
-                object_mark_frame_locals_prestart(ptr);
-                phase = 1;
+                phase = FrameLocalsState::PROXY_INITIALIZED;
+                object_set_frame_locals_state(ptr, phase);
             }
             let Some(bits) = payload_word(ptr, payload_size, slot.offset) else {
                 return frame_write_violation(
@@ -928,7 +945,10 @@ pub(crate) unsafe fn activation_write_binding(
                     "stateful local slot lies outside its activation",
                 );
             };
-            if slot.cell.is_some_and(|ordinal| phase > ordinal + 1) {
+            if slot
+                .cell
+                .is_some_and(|ordinal| phase.has_published(ordinal))
+            {
                 let Some(cell) = cell_ptr_from_bits(bits) else {
                     return frame_write_violation(py, "stateful cell slot does not hold a cell");
                 };
@@ -940,7 +960,7 @@ pub(crate) unsafe fn activation_write_binding(
                     Some(Displacement::plan(py, payload, bits)?)
                 };
                 inc_ref_bits(py, value);
-                let previous = exchange_owned(py, ptr, slot.offset, value);
+                let previous = exchange_owned(py, ptr, slot.offset.bytes(), value);
                 // Published first: a finalizer the release runs sees the new
                 // binding.
                 match displacement {
@@ -948,11 +968,7 @@ pub(crate) unsafe fn activation_write_binding(
                     None => dec_ref_bits(py, previous),
                 }
             }
-        } else if let Some(index) = layout
-            .free_var_names
-            .iter()
-            .position(|&name| name_key(name) == key)
-        {
+        } else if let Some(index) = layout.free_var_names.iter().position(|name| name.id == key) {
             let cells = match activation_free_cells(py, ptr, &layout, payload_size) {
                 Ok(cells) => cells,
                 Err(error) => {
@@ -1118,11 +1134,12 @@ pub(crate) fn molt_frame_locals_begin_attached_body(_py: &crate::PyToken<'_>) ->
             return MoltObject::none().bits();
         };
         let ptr = obj_from_bits(owner).as_ptr().unwrap();
-        if object_frame_locals_prestart(ptr) {
-            unsafe { object_set_frame_locals_phase(ptr, 1) };
+        let state = object_frame_locals_state(ptr);
+        if state == FrameLocalsState::PROXY_INITIALIZED {
+            unsafe { object_set_frame_locals_state(ptr, FrameLocalsState::INITIALIZED) };
             return MoltObject::none().bits();
         }
-        if object_frame_locals_phase(ptr) != 0 {
+        if state != FrameLocalsState::CREATED {
             return raise_exception::<u64>(
                 py,
                 BuiltinExc::SystemError,
@@ -1132,7 +1149,7 @@ pub(crate) fn molt_frame_locals_begin_attached_body(_py: &crate::PyToken<'_>) ->
         if unsafe { init_body_prefix(py, ptr, &layout) }.is_err() {
             return MoltObject::none().bits();
         }
-        unsafe { object_set_frame_locals_phase(ptr, 1) };
+        unsafe { object_set_frame_locals_state(ptr, FrameLocalsState::INITIALIZED) };
         MoltObject::none().bits()
     })
 }
@@ -1149,40 +1166,36 @@ pub(crate) fn molt_frame_cell_publish_attached_body(
             return MoltObject::none().bits();
         };
         let ptr = obj_from_bits(owner).as_ptr().unwrap();
-        let Some(offset) = to_i64(obj_from_bits(offset_bits)).and_then(|n| usize::try_from(n).ok())
-        else {
+        let Some(offset) = admitted_offset(offset_bits) else {
             return raise_exception::<u64>(
                 py,
                 BuiltinExc::SystemError,
                 "stateful cell offset is invalid",
             );
         };
-        let phase = crate::object::aux_header::object_frame_locals_phase(ptr);
-        let admitted = layout
+        let phase = crate::object::aux_header::object_frame_locals_state(ptr);
+        let next = layout
             .slots
             .binary_search_by_key(&offset, |slot| slot.offset)
             .ok()
-            .is_some_and(|index| {
-                layout.slots[index]
-                    .cell
-                    .is_some_and(|ordinal| phase == ordinal + 1)
-            });
+            .and_then(|index| layout.slots[index].cell)
+            .and_then(|ordinal| phase.publish_cell(ordinal));
         let size = unsafe { crate::object::object_payload_size(ptr) };
-        if !admitted
-            || offset.checked_add(8).is_none_or(|end| end > size)
-            || cell_ptr_from_bits(cell_bits).is_none()
-        {
+        let Some(next) =
+            next.filter(|_| offset.end() <= size && cell_ptr_from_bits(cell_bits).is_some())
+        else {
             return raise_exception::<u64>(
                 py,
                 BuiltinExc::SystemError,
                 "stateful cell publication violates its layout",
             );
-        }
+        };
         inc_ref_bits(py, owner);
         inc_ref_bits(py, cell_bits);
-        let previous =
-            unsafe { crate::object::payload_refs::exchange_owned(py, ptr, offset, cell_bits) };
-        unsafe { crate::object::aux_header::object_set_frame_locals_phase(ptr, phase + 1) };
+        let previous = unsafe {
+            crate::object::payload_refs::exchange_owned(py, ptr, offset.bytes(), cell_bits)
+        };
+        unsafe { crate::object::aux_header::object_set_frame_locals_state(ptr, next) };
         dec_ref_bits(py, previous);
         dec_ref_bits(py, owner);
         MoltObject::none().bits()

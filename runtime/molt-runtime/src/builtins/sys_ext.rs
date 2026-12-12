@@ -441,17 +441,17 @@ pub(crate) fn molt_sys_getprofile_attached_body(_py: &crate::PyToken<'_>) -> u64
 /// `sys.intern(string)` -> interned string
 pub(crate) fn molt_sys_intern_attached_body(_py: &crate::PyToken<'_>, s_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let s = match string_obj_to_owned(obj_from_bits(s_bits)) {
-            Some(s) => s,
-            None => {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::TypeError,
-                    "intern() argument 1 must be str, not other type",
-                );
-            }
+        let Some(source) = obj_from_bits(s_bits)
+            .as_ptr()
+            .filter(|ptr| unsafe { object_type_id(*ptr) == TYPE_ID_STRING })
+        else {
+            return raise_exception::<u64>(
+                _py,
+                BuiltinExc::TypeError,
+                "intern() argument 1 must be str, not other type",
+            );
         };
-        let ptr = crate::object::builders::alloc_interned_string(_py, s.as_bytes());
+        let ptr = crate::object::builders::intern_string_owned(_py, source);
         if ptr.is_null() {
             return MoltObject::none().bits();
         }
@@ -528,8 +528,8 @@ pub(crate) fn molt_sys_getsizeof_attached_body(
                 // Runtime exceptions have one compact common prefix plus the exact
                 // schema-owned typed tail selected from their real class MRO.
                 (std::mem::size_of::<MoltHeader>()
-                    + crate::builtins::exceptions::exception_payload_words(ptr)
-                        * std::mem::size_of::<u64>()) as i64
+                    + crate::builtins::exceptions::exception_payload_bytes(ptr))
+                    as i64
             },
             TYPE_ID_BIGINT => 32, // approximation for arbitrary-precision int
             TYPE_ID_CODE => 176,  // CPython code object: ~176 bytes
@@ -1355,11 +1355,11 @@ mod tests {
     fn sys_metadata_version_components_publish_full_width_owned_integers() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
-            let info = crate::state::runtime_state::PythonVersionInfo {
+            let info = molt_obj_model::python_version::PythonVersionInfo {
                 major: 3,
                 minor: 12,
                 micro: i64::MAX,
-                releaselevel: "final".to_owned(),
+                releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                 serial: i64::MAX,
             };
             let bits = crate::object::ops_sys::alloc_sys_version_info_tuple(py, &info).unwrap();
@@ -1661,10 +1661,13 @@ mod tests {
             let interned_bits = molt_sys_intern_attached_body(_py, input_bits);
             let interned_ptr = obj_from_bits(interned_bits).as_ptr().unwrap();
             let interned_refs = ref_count(interned_ptr);
-            assert_eq!(
-                molt_sys_intern_attached_body(_py, input_bits),
-                interned_bits
-            );
+            let repeated = molt_sys_intern_attached_body(_py, input_bits);
+            assert_eq!(repeated, interned_bits);
+            if !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {
+                assert_eq!(interned_bits, input_bits);
+                assert_eq!(ref_count(interned_ptr), interned_refs + 1);
+            }
+            dec_ref_bits(_py, repeated);
 
             let trace_ptr = crate::object::builders::alloc_test_function_obj(_py, 0, 0);
             let trace_bits = MoltObject::from_ptr(trace_ptr).bits();
@@ -1739,10 +1742,9 @@ mod tests {
             let input2_ptr = alloc_string(_py, b"sys-ext-runtime-intern-2");
             let input2_bits = MoltObject::from_ptr(input2_ptr).bits();
             let interned2_bits = molt_sys_intern_attached_body(_py, input2_bits);
-            assert_eq!(
-                molt_sys_intern_attached_body(_py, input2_bits),
-                interned2_bits
-            );
+            let repeated = molt_sys_intern_attached_body(_py, input2_bits);
+            assert_eq!(repeated, interned2_bits);
+            dec_ref_bits(_py, repeated);
 
             sys_ext_clear_state(_py, state);
             dec_ref_bits(_py, interned2_bits);

@@ -53,13 +53,13 @@ fn native_descriptor_reentry_retains_original_type_and_namespace_entry() {
         let mut metaclass: PyTypeObject = std::mem::zeroed();
         metaclass.tp_dealloc = Some(retire_test_type);
         let mut original: PyTypeObject = std::mem::zeroed();
-        original.ob_base.ob_base.ob_refcnt = 1; // receiver owns this heap-type reference
+        original.ob_base.ob_base.refcount.set(1); // receiver owns this heap-type reference
         original.ob_base.ob_base.ob_type = &raw mut metaclass;
         original.tp_name = c"OriginalReceiver".as_ptr();
         original.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_READY;
         original.tp_dict = mapping::PyDict_New();
         let mut replacement: PyTypeObject = std::mem::zeroed();
-        replacement.ob_base.ob_base.ob_refcnt = 1;
+        replacement.ob_base.ob_base.refcount.set(1);
         replacement.tp_name = c"ReplacementReceiver".as_ptr();
         let mut descriptor_type: PyTypeObject = std::mem::zeroed();
         descriptor_type.tp_name = c"ClassSwitchDescriptor".as_ptr();
@@ -67,10 +67,7 @@ fn native_descriptor_reentry_retains_original_type_and_namespace_entry() {
         let name = strings::PyUnicode_FromString(c"field".as_ptr());
         let mut descriptor = ClassSwitchDescriptor {
             prefix: Descriptor {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut descriptor_type,
-                },
+                object: PyObject::new(1, &raw mut descriptor_type),
                 receiver: ptr::null_mut(),
                 operand: ptr::null_mut(),
                 calls: 0,
@@ -83,10 +80,7 @@ fn native_descriptor_reentry_retains_original_type_and_namespace_entry() {
             mapping::PyDict_SetItem(original.tp_dict, name, &raw mut descriptor.prefix.object),
             0
         );
-        let mut receiver = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut original,
-        };
+        let mut receiver = PyObject::new(1, &raw mut original);
         let result =
             object::_PyObject_GenericGetAttrWithDict(&raw mut receiver, name, ptr::null_mut(), 0);
         assert_eq!(result, &raw mut receiver);
@@ -95,7 +89,7 @@ fn native_descriptor_reentry_retains_original_type_and_namespace_entry() {
             OLD_TYPE_FINALIZED.load(Ordering::SeqCst),
             "old type retires only after lookup ends"
         );
-        assert_eq!(descriptor.prefix.object.ob_refcnt, 1);
+        assert_eq!(descriptor.prefix.object.refcount.get(), 1);
         refcount::Py_DECREF(result);
         refcount::Py_DECREF(receiver.ob_type.cast());
         refcount::Py_DECREF(original.tp_dict);
@@ -306,10 +300,7 @@ fn native_descriptor_completion_uses_explicit_status_and_rejects_silent_failure(
         let mut kind: PyTypeObject = std::mem::zeroed();
         kind.tp_name = c"MalformedNativeDescriptor".as_ptr();
         let mut descriptor = Descriptor {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             receiver: ptr::null_mut(),
             operand: ptr::null_mut(),
             calls: 0,
@@ -358,7 +349,7 @@ fn native_descriptor_completion_uses_explicit_status_and_rejects_silent_failure(
             errors::PyErr_Clear();
         }
         drop(descriptor_owner);
-        assert_eq!(descriptor.object.ob_refcnt, 1);
+        assert_eq!(descriptor.object.refcount.get(), 1);
         assert!(errors::PyErr_Occurred().is_null());
     });
 }
@@ -372,10 +363,7 @@ fn native_generic_lookup_preserves_descriptor_precedence_and_optional_errors() {
         descriptor_type.tp_name = c"SetOnlyDescriptor".as_ptr();
         descriptor_type.tp_descr_set = Some(set);
         let mut descriptor = Descriptor {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut descriptor_type,
-            },
+            object: PyObject::new(1, &raw mut descriptor_type),
             receiver: ptr::null_mut(),
             operand: ptr::null_mut(),
             calls: 0,
@@ -383,14 +371,11 @@ fn native_generic_lookup_preserves_descriptor_precedence_and_optional_errors() {
         let name = strings::PyUnicode_FromString(c"field".as_ptr());
         let instance_dict = mapping::PyDict_New();
         let mut receiver_type: PyTypeObject = std::mem::zeroed();
-        receiver_type.ob_base.ob_base.ob_refcnt = 1;
+        receiver_type.ob_base.ob_base.refcount.set(1);
         receiver_type.tp_name = c"NativeReceiver".as_ptr();
         receiver_type.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_READY;
         receiver_type.tp_dict = mapping::PyDict_New();
-        let mut receiver = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut receiver_type,
-        };
+        let mut receiver = PyObject::new(1, &raw mut receiver_type);
         assert_eq!(
             mapping::PyDict_SetItem(receiver_type.tp_dict, name, &raw mut descriptor.object),
             0
@@ -434,7 +419,7 @@ fn native_generic_lookup_preserves_descriptor_precedence_and_optional_errors() {
         refcount::Py_DECREF(instance_dict);
         refcount::Py_DECREF(receiver_type.tp_dict);
         refcount::Py_DECREF(name);
-        assert_eq!(descriptor.object.ob_refcnt, 1);
+        assert_eq!(descriptor.object.refcount.get(), 1);
     });
 }
 
@@ -447,10 +432,7 @@ fn physical_descriptor_get_set_delete_preserve_absence_and_exact_values() {
         kind.tp_descr_get = Some(get);
         kind.tp_descr_set = Some(set);
         let mut descriptor = Descriptor {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             receiver: ptr::null_mut(),
             operand: ptr::null_mut(),
             calls: 0,
@@ -527,7 +509,8 @@ fn physical_descriptor_get_set_delete_preserve_absence_and_exact_values() {
         dec_ref_bits(py, value);
         dec_ref_bits(py, bits);
         assert_eq!(
-            descriptor.object.ob_refcnt, 1,
+            descriptor.object.refcount.get(),
+            1,
             "all crossing owners released"
         );
         assert!(!exception_pending(py));
@@ -590,10 +573,7 @@ fn native_descriptor_operations_use_their_own_status_and_exact_selected_error() 
         kind.tp_descr_set = Some(set);
         let mut descriptor = SelectedFailureDescriptor {
             descriptor: Descriptor {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut kind,
-                },
+                object: PyObject::new(1, &raw mut kind),
                 receiver: ptr::null_mut(),
                 operand: ptr::null_mut(),
                 calls: 0,
@@ -647,7 +627,7 @@ fn native_descriptor_operations_use_their_own_status_and_exact_selected_error() 
         selected(first.as_ptr());
         errors::PyErr_Clear();
         drop(descriptor_owner);
-        assert_eq!(descriptor.descriptor.object.ob_refcnt, 1);
+        assert_eq!(descriptor.descriptor.object.refcount.get(), 1);
     });
 }
 
@@ -754,7 +734,7 @@ fn capi_native_family_checks_distinguish_semantic_subclasses_from_storage() {
                 assert!(!view.is_null());
                 if let Some(pointer) = obj_from_bits(instance).as_ptr() {
                     assert_eq!(
-                        molt_cpython_abi::abi_types::is_immortal_refcnt((*view).ob_refcnt),
+                        molt_cpython_abi::abi_types::is_immortal_refcnt((*view).refcount.get()),
                         (*crate::header_from_obj_ptr(pointer)).ref_count_snapshot()
                             == molt_codegen_abi::IMMORTAL_REFCOUNT,
                         "ABI lifetime follows runtime ownership, including empty subclasses"

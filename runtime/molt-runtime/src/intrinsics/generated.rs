@@ -3956,6 +3956,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_datetime_as_int),
     },
     IntrinsicSpec {
+        name: "molt_datetime_capi",
+        symbol: "molt_datetime_capi",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_datetime_capi),
+    },
+    IntrinsicSpec {
         name: "molt_datetime_combine",
         symbol: "molt_datetime_combine",
         arity: 8,
@@ -18925,4 +18933,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x292286ad0f871d1b;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xb105231d9d7acd2b;

@@ -1,4 +1,5 @@
 use super::*;
+use molt_codegen_abi::IoEvents;
 
 pub(super) fn io_worker(
     origin: crate::state::runtime_state::RuntimeWorkerOrigin,
@@ -31,7 +32,7 @@ pub(super) fn io_worker(
         if !poller.running.load(AtomicOrdering::Acquire) {
             break;
         }
-        let mut ready_futures: Vec<(PtrSlot, u32, usize, i64)> = Vec::new();
+        let mut ready_futures: Vec<(PtrSlot, IoEvents, usize, i64)> = Vec::new();
         {
             let mut waiters = poller.waiters.lock().unwrap();
             let mut sockets = poller.sockets.lock().unwrap();
@@ -45,23 +46,23 @@ pub(super) fn io_worker(
                 let Some(entry) = sockets.get_mut(&socket_id) else {
                     continue;
                 };
-                let mut ready_mask = 0;
+                let mut ready_mask = IoEvents::NONE;
                 if event.is_readable() {
-                    ready_mask |= IO_EVENT_READ;
+                    ready_mask |= IoEvents::READ;
                 }
                 if event.is_writable() {
-                    ready_mask |= IO_EVENT_WRITE;
+                    ready_mask |= IoEvents::WRITE;
                 }
                 if event.is_error() || event.is_read_closed() || event.is_write_closed() {
-                    ready_mask |= IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE;
+                    ready_mask |= IoEvents::ALL;
                 }
-                if ready_mask == 0 {
+                if ready_mask.is_empty() {
                     continue;
                 }
                 let mut remaining: Vec<PtrSlot> = Vec::with_capacity(entry.waiters.len());
                 for waiter in entry.waiters.drain() {
                     if let Some(info) = waiters.get(&waiter) {
-                        if (info.events & ready_mask) != 0 {
+                        if info.events.intersects(ready_mask) {
                             if trace_io_poller() {
                                 let fd = entry.debug_fd;
                                 eprintln!(

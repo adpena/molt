@@ -263,8 +263,9 @@ fn serial_bridge_interns_protocol_names_in_runtime_state() {
         let bits = bridge_intern_static_name(_py.attached_context(), key.as_ptr(), key.len());
         assert!(!exception_pending(_py));
         assert_eq!(
-            crate::NameId::DunderAbs
-                .slot(&runtime_state(_py).names)
+            runtime_state(_py)
+                .names
+                .slot(crate::NameId::DunderAbs)
                 .load(Ordering::Acquire),
             bits
         );

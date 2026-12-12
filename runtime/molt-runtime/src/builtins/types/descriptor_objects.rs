@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::{ClassEdgeOwnership, object_init_class_edge_unpublished};
 
 #[derive(Clone, Copy)]

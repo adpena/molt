@@ -34,18 +34,11 @@ fn group_args(py: &crate::PyToken<'_>, items: &[u64]) -> (u64, u64) {
 }
 
 fn admit(request: u32, name: &CStr, args: u64) -> (c_int, u64, u64) {
-    let mut message = 0;
-    let mut exceptions = 0;
-    let status = unsafe {
-        hook_exception_group_admit(
-            request,
-            name.as_ptr(),
-            args,
-            &raw mut message,
-            &raw mut exceptions,
-        )
-    };
-    (status, message, exceptions)
+    let mut admission = molt_cpython_abi::hooks::ExceptionGroupAdmission::default();
+    let status =
+        unsafe { hook_exception_group_admit(request, name.as_ptr(), args, &raw mut admission) };
+    assert_eq!(admission.sequence_repr, 0);
+    (status, admission.message, admission.exceptions)
 }
 
 fn take_pending(py: &crate::PyToken<'_>, kind: &str) -> String {
@@ -263,6 +256,27 @@ fn native_group_allocation_consumes_runtime_admission() {
             .expect("group exceptions slot");
             assert_eq!(*field, children, "the exact tuple is the exceptions field");
             refcount::Py_DECREF(group);
+
+            let list = refcount::OwnedPyObject::from_owned(sequences::PyList_New(0));
+            assert_eq!(sequences::PyList_Append(list.as_ptr(), value), 0);
+            let args_from_list = refcount::OwnedPyObject::from_owned(pair(text, list.as_ptr()));
+            let group_from_list =
+                refcount::OwnedPyObject::from_owned(errors::molt_native_exception_new(
+                    &raw mut PyExc_BaseExceptionGroup,
+                    args_from_list.as_ptr(),
+                    ptr::null_mut(),
+                ));
+            assert!(!group_from_list.as_ptr().is_null());
+            assert_eq!(sequences::PyList_Append(list.as_ptr(), value), 0);
+            let rendered = refcount::OwnedPyObject::from_owned(typeobj::PyObject_Repr(
+                group_from_list.as_ptr(),
+            ));
+            let bytes = strings::PyUnicode_AsUTF8(rendered.as_ptr());
+            assert!(!bytes.is_null());
+            assert_eq!(
+                CStr::from_ptr(bytes),
+                c"ExceptionGroup('native', [ValueError('native')])"
+            );
 
             // Item identity is the real native/managed type, with CPython's text.
             let bad_children = pair(value, text);

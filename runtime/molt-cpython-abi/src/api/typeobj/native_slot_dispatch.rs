@@ -19,105 +19,135 @@ pub(super) const fn dispatcher(slot: SlotWrapper) -> *mut c_void {
     }
     match slot {
         SlotWrapper::Direct(DirectSlot::Repr) => pointer!(repr),
-        SlotWrapper::Direct(DirectSlot::Str) => pointer!(unary::<{ ts::Py_tp_str }>),
+        SlotWrapper::Direct(DirectSlot::Str) => pointer!(unary::<{ ts::Py_tp_str.as_abi() }>),
         SlotWrapper::Direct(DirectSlot::Hash) => pointer!(hash),
         SlotWrapper::Direct(DirectSlot::Call) => pointer!(call),
         SlotWrapper::Direct(DirectSlot::GetAttr) => pointer!(getattribute),
         SlotWrapper::Direct(DirectSlot::SetAttr) => pointer!(setattribute),
         SlotWrapper::Direct(DirectSlot::RichCompare) => pointer!(compare),
         SlotWrapper::Direct(DirectSlot::Iter) => pointer!(iter),
-        SlotWrapper::Direct(DirectSlot::IterNext) => pointer!(unary::<{ ts::Py_tp_iternext }>),
+        SlotWrapper::Direct(DirectSlot::IterNext) => {
+            pointer!(unary::<{ ts::Py_tp_iternext.as_abi() }>)
+        }
         SlotWrapper::Direct(DirectSlot::DescrGet) => pointer!(descriptor_get),
         SlotWrapper::Direct(DirectSlot::DescrSet) => pointer!(descriptor_set),
         SlotWrapper::Direct(DirectSlot::Init) => pointer!(init),
         SlotWrapper::Direct(DirectSlot::New) => pointer!(new),
         SlotWrapper::Direct(DirectSlot::Finalize) => pointer!(finalize),
-        SlotWrapper::Mapping(MappingSlot::Length) => pointer!(length::<{ ts::Py_mp_length }>),
+        SlotWrapper::Mapping(MappingSlot::Length) => {
+            pointer!(length::<{ ts::Py_mp_length.as_abi() }>)
+        }
         SlotWrapper::Mapping(MappingSlot::Subscript) => pointer!(subscript),
         SlotWrapper::Mapping(MappingSlot::AssSubscript) => pointer!(setitem),
-        SlotWrapper::Sequence(SequenceSlot::Length) => pointer!(length::<{ ts::Py_sq_length }>),
+        SlotWrapper::Sequence(SequenceSlot::Length) => {
+            pointer!(length::<{ ts::Py_sq_length.as_abi() }>)
+        }
         SlotWrapper::Sequence(SequenceSlot::Item) => pointer!(getitem_index),
         SlotWrapper::Sequence(SequenceSlot::AssItem) => pointer!(setitem_index),
         SlotWrapper::Sequence(SequenceSlot::Contains) => pointer!(contains),
         // CPython leaves these NULL for Python methods: abstract sequence APIs
         // fall through to numeric slots, preserving NotImplemented semantics.
         SlotWrapper::Sequence(_) => ptr::null_mut(),
-        SlotWrapper::Async(AsyncSlot::Await) => pointer!(async_unary::<{ ts::Py_am_await }>),
-        SlotWrapper::Async(AsyncSlot::Iter) => pointer!(async_unary::<{ ts::Py_am_aiter }>),
-        SlotWrapper::Async(AsyncSlot::Next) => pointer!(async_unary::<{ ts::Py_am_anext }>),
+        SlotWrapper::Async(AsyncSlot::Await) => {
+            pointer!(async_unary::<{ ts::Py_am_await.as_abi() }>)
+        }
+        SlotWrapper::Async(AsyncSlot::Iter) => {
+            pointer!(async_unary::<{ ts::Py_am_aiter.as_abi() }>)
+        }
+        SlotWrapper::Async(AsyncSlot::Next) => {
+            pointer!(async_unary::<{ ts::Py_am_anext.as_abi() }>)
+        }
         SlotWrapper::Buffer(BufferSlot::Get) => pointer!(buffer::get),
         SlotWrapper::Buffer(BufferSlot::Release) => pointer!(buffer::release),
-        SlotWrapper::Number(NumberSlot::Negative) => pointer!(unary::<{ ts::Py_nb_negative }>),
-        SlotWrapper::Number(NumberSlot::Positive) => pointer!(unary::<{ ts::Py_nb_positive }>),
-        SlotWrapper::Number(NumberSlot::Absolute) => pointer!(unary::<{ ts::Py_nb_absolute }>),
-        SlotWrapper::Number(NumberSlot::Invert) => pointer!(unary::<{ ts::Py_nb_invert }>),
-        SlotWrapper::Number(NumberSlot::Int) => pointer!(unary::<{ ts::Py_nb_int }>),
-        SlotWrapper::Number(NumberSlot::Float) => pointer!(unary::<{ ts::Py_nb_float }>),
-        SlotWrapper::Number(NumberSlot::Index) => pointer!(unary::<{ ts::Py_nb_index }>),
+        SlotWrapper::Number(NumberSlot::Negative) => {
+            pointer!(unary::<{ ts::Py_nb_negative.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::Positive) => {
+            pointer!(unary::<{ ts::Py_nb_positive.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::Absolute) => {
+            pointer!(unary::<{ ts::Py_nb_absolute.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::Invert) => pointer!(unary::<{ ts::Py_nb_invert.as_abi() }>),
+        SlotWrapper::Number(NumberSlot::Int) => pointer!(unary::<{ ts::Py_nb_int.as_abi() }>),
+        SlotWrapper::Number(NumberSlot::Float) => pointer!(unary::<{ ts::Py_nb_float.as_abi() }>),
+        SlotWrapper::Number(NumberSlot::Index) => pointer!(unary::<{ ts::Py_nb_index.as_abi() }>),
         SlotWrapper::Number(NumberSlot::Bool) => pointer!(truth),
         SlotWrapper::Number(NumberSlot::Power) => pointer!(power),
         SlotWrapper::Number(NumberSlot::InPlacePower) => pointer!(inplace_power),
-        SlotWrapper::Number(NumberSlot::Add) => pointer!(binary::<{ ts::Py_nb_add }>),
-        SlotWrapper::Number(NumberSlot::Subtract) => pointer!(binary::<{ ts::Py_nb_subtract }>),
-        SlotWrapper::Number(NumberSlot::Multiply) => pointer!(binary::<{ ts::Py_nb_multiply }>),
-        SlotWrapper::Number(NumberSlot::Remainder) => pointer!(binary::<{ ts::Py_nb_remainder }>),
-        SlotWrapper::Number(NumberSlot::Divmod) => pointer!(binary::<{ ts::Py_nb_divmod }>),
-        SlotWrapper::Number(NumberSlot::LShift) => pointer!(binary::<{ ts::Py_nb_lshift }>),
-        SlotWrapper::Number(NumberSlot::RShift) => pointer!(binary::<{ ts::Py_nb_rshift }>),
-        SlotWrapper::Number(NumberSlot::And) => pointer!(binary::<{ ts::Py_nb_and }>),
-        SlotWrapper::Number(NumberSlot::Xor) => pointer!(binary::<{ ts::Py_nb_xor }>),
-        SlotWrapper::Number(NumberSlot::Or) => pointer!(binary::<{ ts::Py_nb_or }>),
+        SlotWrapper::Number(NumberSlot::Add) => pointer!(binary::<{ ts::Py_nb_add.as_abi() }>),
+        SlotWrapper::Number(NumberSlot::Subtract) => {
+            pointer!(binary::<{ ts::Py_nb_subtract.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::Multiply) => {
+            pointer!(binary::<{ ts::Py_nb_multiply.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::Remainder) => {
+            pointer!(binary::<{ ts::Py_nb_remainder.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::Divmod) => {
+            pointer!(binary::<{ ts::Py_nb_divmod.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::LShift) => {
+            pointer!(binary::<{ ts::Py_nb_lshift.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::RShift) => {
+            pointer!(binary::<{ ts::Py_nb_rshift.as_abi() }>)
+        }
+        SlotWrapper::Number(NumberSlot::And) => pointer!(binary::<{ ts::Py_nb_and.as_abi() }>),
+        SlotWrapper::Number(NumberSlot::Xor) => pointer!(binary::<{ ts::Py_nb_xor.as_abi() }>),
+        SlotWrapper::Number(NumberSlot::Or) => pointer!(binary::<{ ts::Py_nb_or.as_abi() }>),
         SlotWrapper::Number(NumberSlot::FloorDivide) => {
-            pointer!(binary::<{ ts::Py_nb_floor_divide }>)
+            pointer!(binary::<{ ts::Py_nb_floor_divide.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::TrueDivide) => {
-            pointer!(binary::<{ ts::Py_nb_true_divide }>)
+            pointer!(binary::<{ ts::Py_nb_true_divide.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::MatrixMultiply) => {
-            pointer!(binary::<{ ts::Py_nb_matrix_multiply }>)
+            pointer!(binary::<{ ts::Py_nb_matrix_multiply.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceAdd) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_add }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_add.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceSubtract) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_subtract }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_subtract.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceMultiply) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_multiply }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_multiply.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceRemainder) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_remainder }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_remainder.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceLShift) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_lshift }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_lshift.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceRShift) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_rshift }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_rshift.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceAnd) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_and }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_and.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceXor) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_xor }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_xor.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceOr) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_or }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_or.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceFloorDivide) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_floor_divide }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_floor_divide.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceTrueDivide) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_true_divide }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_true_divide.as_abi() }>)
         }
         SlotWrapper::Number(NumberSlot::InPlaceMatrixMultiply) => {
-            pointer!(single_binary::<{ ts::Py_nb_inplace_matrix_multiply }>)
+            pointer!(single_binary::<{ ts::Py_nb_inplace_matrix_multiply.as_abi() }>)
         }
         _ => ptr::null_mut(),
     }
 }
 
 unsafe fn name<const SLOT: c_int>(variant: usize) -> OwnedPyObject {
-    let slot = stable_slot_wrapper(SLOT).expect("declared slot id");
+    let slot = stable_slot_wrapper(ts::TypeSlotCode::from_abi(SLOT)).expect("declared slot id");
     let declaration = SLOT_WRAPPER_DEFS
         .iter()
         .filter(|row| row.slot == slot)
@@ -172,7 +202,7 @@ unsafe fn invoke<const SLOT: c_int>(
 
 unsafe extern "C" fn repr(receiver: *mut PyObject) -> *mut PyObject {
     unsafe {
-        match special::<{ ts::Py_tp_repr }>(receiver, 0) {
+        match special::<{ ts::Py_tp_repr.as_abi() }>(receiver, 0) {
             Ok(Some(method)) => {
                 let method = method.into_ptr();
                 let result = object::PyObject_CallNoArgs(method);
@@ -200,7 +230,8 @@ unsafe extern "C" fn async_unary<const SLOT: c_int>(receiver: *mut PyObject) -> 
                 result
             }
             Err(crate::ErrorIndicatorSet) | Ok(None) => {
-                let slot = stable_slot_wrapper(SLOT).expect("declared async slot");
+                let slot = stable_slot_wrapper(ts::TypeSlotCode::from_abi(SLOT))
+                    .expect("declared async slot");
                 let declaration = SLOT_WRAPPER_DEFS
                     .iter()
                     .find(|row| row.slot == slot)
@@ -227,7 +258,7 @@ unsafe extern "C" fn single_binary<const SLOT: c_int>(
 }
 
 unsafe extern "C" fn subscript(receiver: *mut PyObject, argument: *mut PyObject) -> *mut PyObject {
-    unsafe { invoke::<{ ts::Py_mp_subscript }>(receiver, 0, &[argument], false) }
+    unsafe { invoke::<{ ts::Py_mp_subscript.as_abi() }>(receiver, 0, &[argument], false) }
 }
 
 pub(super) unsafe extern "C" fn next_not_implemented(receiver: *mut PyObject) -> *mut PyObject {
@@ -289,7 +320,7 @@ unsafe fn binary_dispatch<const SLOT: c_int>(
     unsafe {
         let left_type = crate::bridge::semantic_type(left);
         let right_type = crate::bridge::semantic_type(right);
-        let slot = stable_slot_wrapper(SLOT).unwrap();
+        let slot = stable_slot_wrapper(ts::TypeSlotCode::from_abi(SLOT)).unwrap();
         let target = dispatcher(slot);
         let left_dispatches = slot_wrapper_ptr(left_type, slot) == target;
         let mut right_dispatches =
@@ -342,10 +373,10 @@ unsafe extern "C" fn power(
 ) -> *mut PyObject {
     unsafe {
         if modulo.is_null() || modulo == &raw mut Py_None {
-            return binary_dispatch::<{ ts::Py_nb_power }>(left, right, None);
+            return binary_dispatch::<{ ts::Py_nb_power.as_abi() }>(left, right, None);
         }
-        if (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14) {
-            binary_dispatch::<{ ts::Py_nb_power }>(left, right, Some(modulo))
+        if crate::hooks::target_python_version().at_least(3, 14) {
+            binary_dispatch::<{ ts::Py_nb_power.as_abi() }>(left, right, Some(modulo))
         } else {
             // Older slot_nb_power is left-only even when the raw ternary
             // engine reached this wrapper through the exponent/modulus type.
@@ -354,7 +385,7 @@ unsafe extern "C" fn power(
             if slot_wrapper_ptr(ty, slot) != dispatcher(slot) {
                 return object::Py_NewRef(&raw mut Py_NotImplementedSentinel);
             }
-            invoke::<{ ts::Py_nb_power }>(left, 0, &[right, modulo], true)
+            invoke::<{ ts::Py_nb_power.as_abi() }>(left, 0, &[right, modulo], true)
         }
     }
 }
@@ -365,7 +396,7 @@ unsafe extern "C" fn inplace_power(
 ) -> *mut PyObject {
     // Python-defined __ipow__ is binary in every declared semantic target.
     // The raw C ternary slot and its explicit descriptor wrapper stay ternary.
-    unsafe { invoke::<{ ts::Py_nb_inplace_power }>(left, 0, &[right], true) }
+    unsafe { invoke::<{ ts::Py_nb_inplace_power.as_abi() }>(left, 0, &[right], true) }
 }
 
 unsafe extern "C" fn length<const SLOT: c_int>(receiver: *mut PyObject) -> Py_ssize_t {
@@ -401,16 +432,16 @@ unsafe extern "C" fn length<const SLOT: c_int>(receiver: *mut PyObject) -> Py_ss
 
 unsafe extern "C" fn truth(receiver: *mut PyObject) -> c_int {
     unsafe {
-        let (method, using_len) = match special::<{ ts::Py_nb_bool }>(receiver, 0) {
+        let (method, using_len) = match special::<{ ts::Py_nb_bool.as_abi() }>(receiver, 0) {
             Err(crate::ErrorIndicatorSet) => return -1,
             Ok(Some(method)) => (method, false),
-            Ok(None) => match special::<{ ts::Py_sq_length }>(receiver, 0) {
+            Ok(None) => match special::<{ ts::Py_sq_length.as_abi() }>(receiver, 0) {
                 Err(crate::ErrorIndicatorSet) => return -1,
                 Ok(None) => return 1,
                 Ok(Some(method)) => (method, true),
             },
         };
-        let modern = (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14);
+        let modern = crate::hooks::target_python_version().at_least(3, 14);
         if modern && !using_len && method.as_ptr() == &raw mut Py_None {
             drop(method);
             let name = super::object_type_name_with_precision(receiver, 200);
@@ -453,7 +484,7 @@ unsafe extern "C" fn truth(receiver: *mut PyObject) -> c_int {
 
 unsafe extern "C" fn hash(receiver: *mut PyObject) -> isize {
     unsafe {
-        let method = match special::<{ ts::Py_tp_hash }>(receiver, 0) {
+        let method = match special::<{ ts::Py_tp_hash.as_abi() }>(receiver, 0) {
             Ok(Some(method)) if method.as_ptr() != &raw mut Py_None => method,
             _ => return PyObject_HashNotImplemented(receiver),
         };
@@ -507,9 +538,9 @@ unsafe extern "C" fn setitem(
 ) -> c_int {
     unsafe {
         ignored_result(if value.is_null() {
-            invoke::<{ ts::Py_mp_ass_subscript }>(receiver, 1, &[key], false)
+            invoke::<{ ts::Py_mp_ass_subscript.as_abi() }>(receiver, 1, &[key], false)
         } else {
-            invoke::<{ ts::Py_mp_ass_subscript }>(receiver, 0, &[key, value], false)
+            invoke::<{ ts::Py_mp_ass_subscript.as_abi() }>(receiver, 0, &[key, value], false)
         })
     }
 }
@@ -519,7 +550,7 @@ unsafe extern "C" fn getitem_index(receiver: *mut PyObject, index: Py_ssize_t) -
         if index.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        invoke::<{ ts::Py_sq_item }>(receiver, 0, &[index.as_ptr()], false)
+        invoke::<{ ts::Py_sq_item.as_abi() }>(receiver, 0, &[index.as_ptr()], false)
     }
 }
 unsafe extern "C" fn setitem_index(
@@ -533,15 +564,15 @@ unsafe extern "C" fn setitem_index(
             return -1;
         }
         ignored_result(if value.is_null() {
-            invoke::<{ ts::Py_sq_ass_item }>(receiver, 1, &[index.as_ptr()], false)
+            invoke::<{ ts::Py_sq_ass_item.as_abi() }>(receiver, 1, &[index.as_ptr()], false)
         } else {
-            invoke::<{ ts::Py_sq_ass_item }>(receiver, 0, &[index.as_ptr(), value], false)
+            invoke::<{ ts::Py_sq_ass_item.as_abi() }>(receiver, 0, &[index.as_ptr(), value], false)
         })
     }
 }
 unsafe extern "C" fn contains(receiver: *mut PyObject, value: *mut PyObject) -> c_int {
     unsafe {
-        let method = match special::<{ ts::Py_sq_contains }>(receiver, 0) {
+        let method = match special::<{ ts::Py_sq_contains.as_abi() }>(receiver, 0) {
             Err(crate::ErrorIndicatorSet) => return -1,
             Ok(None) => {
                 return crate::api::abstract_sequence::iter_search(
@@ -577,7 +608,9 @@ unsafe extern "C" fn compare(
     other: *mut PyObject,
     operation: c_int,
 ) -> *mut PyObject {
-    unsafe { invoke::<{ ts::Py_tp_richcompare }>(receiver, operation as usize, &[other], true) }
+    unsafe {
+        invoke::<{ ts::Py_tp_richcompare.as_abi() }>(receiver, operation as usize, &[other], true)
+    }
 }
 unsafe extern "C" fn setattribute(
     receiver: *mut PyObject,
@@ -586,15 +619,15 @@ unsafe extern "C" fn setattribute(
 ) -> c_int {
     unsafe {
         ignored_result(if value.is_null() {
-            invoke::<{ ts::Py_tp_setattro }>(receiver, 1, &[key], false)
+            invoke::<{ ts::Py_tp_setattro.as_abi() }>(receiver, 1, &[key], false)
         } else {
-            invoke::<{ ts::Py_tp_setattro }>(receiver, 0, &[key, value], false)
+            invoke::<{ ts::Py_tp_setattro.as_abi() }>(receiver, 0, &[key, value], false)
         })
     }
 }
 unsafe extern "C" fn getattribute(receiver: *mut PyObject, key: *mut PyObject) -> *mut PyObject {
     unsafe {
-        let result = invoke::<{ ts::Py_tp_getattro }>(receiver, 0, &[key], false);
+        let result = invoke::<{ ts::Py_tp_getattro.as_abi() }>(receiver, 0, &[key], false);
         if !result.is_null()
             || errors::PyErr_ExceptionMatches((&raw mut PyExc_AttributeError).cast()) == 0
         {
@@ -602,7 +635,7 @@ unsafe extern "C" fn getattribute(receiver: *mut PyObject, key: *mut PyObject) -
         }
         // A missing fallback must preserve the original AttributeError.
         let raised = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
-        match special::<{ ts::Py_tp_getattro }>(receiver, 1) {
+        match special::<{ ts::Py_tp_getattro.as_abi() }>(receiver, 1) {
             Err(crate::ErrorIndicatorSet) => ptr::null_mut(),
             Ok(None) => {
                 errors::PyErr_SetRaisedException(raised.into_ptr());
@@ -629,7 +662,7 @@ unsafe fn not_iterable(receiver: *mut PyObject) -> *mut PyObject {
 }
 unsafe extern "C" fn iter(receiver: *mut PyObject) -> *mut PyObject {
     unsafe {
-        match special::<{ ts::Py_tp_iter }>(receiver, 0) {
+        match special::<{ ts::Py_tp_iter.as_abi() }>(receiver, 0) {
             Ok(Some(method)) if method.as_ptr() != &raw mut Py_None => {
                 let method = method.into_ptr();
                 let result = object::PyObject_CallNoArgs(method);
@@ -641,7 +674,7 @@ unsafe extern "C" fn iter(receiver: *mut PyObject) -> *mut PyObject {
                 // slot_tp_iter clears a failed __iter__ lookup before trying
                 // the sequence protocol, including descriptor lookup errors.
                 errors::PyErr_Clear();
-                match special::<{ ts::Py_sq_item }>(receiver, 0) {
+                match special::<{ ts::Py_sq_item.as_abi() }>(receiver, 0) {
                     Ok(Some(method)) => {
                         crate::api::refcount::Py_DECREF(method.into_ptr());
                         object::PySeqIter_New(receiver)
@@ -662,7 +695,7 @@ unsafe extern "C" fn descriptor_get(
         if tp.is_null() {
             return ptr::null_mut();
         }
-        let key = name::<{ ts::Py_tp_descr_get }>(0);
+        let key = name::<{ ts::Py_tp_descr_get.as_abi() }>(0);
         if key.as_ptr().is_null() {
             return ptr::null_mut();
         }
@@ -711,9 +744,9 @@ unsafe extern "C" fn descriptor_set(
 ) -> c_int {
     unsafe {
         ignored_result(if value.is_null() {
-            invoke::<{ ts::Py_tp_descr_set }>(receiver, 1, &[instance], false)
+            invoke::<{ ts::Py_tp_descr_set.as_abi() }>(receiver, 1, &[instance], false)
         } else {
-            invoke::<{ ts::Py_tp_descr_set }>(receiver, 0, &[instance, value], false)
+            invoke::<{ ts::Py_tp_descr_set.as_abi() }>(receiver, 0, &[instance, value], false)
         })
     }
 }
@@ -746,7 +779,7 @@ unsafe extern "C" fn call(
     args: *mut PyObject,
     kwargs: *mut PyObject,
 ) -> *mut PyObject {
-    unsafe { call_tuple::<{ ts::Py_tp_call }>(receiver, args, kwargs) }
+    unsafe { call_tuple::<{ ts::Py_tp_call.as_abi() }>(receiver, args, kwargs) }
 }
 unsafe extern "C" fn init(
     receiver: *mut PyObject,
@@ -754,7 +787,7 @@ unsafe extern "C" fn init(
     kwargs: *mut PyObject,
 ) -> c_int {
     unsafe {
-        let result = call_tuple::<{ ts::Py_tp_init }>(receiver, args, kwargs);
+        let result = call_tuple::<{ ts::Py_tp_init.as_abi() }>(receiver, args, kwargs);
         if result.is_null() {
             return -1;
         }
@@ -778,7 +811,7 @@ unsafe extern "C" fn new(
     kwargs: *mut PyObject,
 ) -> *mut PyObject {
     unsafe {
-        let key = name::<{ ts::Py_tp_new }>(0);
+        let key = name::<{ ts::Py_tp_new.as_abi() }>(0);
         if key.as_ptr().is_null() {
             return ptr::null_mut();
         }
@@ -809,7 +842,7 @@ unsafe extern "C" fn new(
 }
 unsafe extern "C" fn finalize(receiver: *mut PyObject) {
     errors::with_preserved_error(|| unsafe {
-        if let Ok(Some(method)) = special::<{ ts::Py_tp_finalize }>(receiver, 0) {
+        if let Ok(Some(method)) = special::<{ ts::Py_tp_finalize.as_abi() }>(receiver, 0) {
             let result = OwnedPyObject::from_owned(object::PyObject_CallNoArgs(method.as_ptr()));
             if result.as_ptr().is_null() {
                 errors::PyErr_WriteUnraisable(method.as_ptr());
@@ -858,25 +891,47 @@ unsafe fn declaring_numeric_call<const SLOT: c_int>(
     }
 }
 
+pub(crate) mod number_owner {
+    use super::MoltTypeTag;
+
+    /// Type parameter used to specialize C callbacks without encoding the
+    /// declaring owner as an untyped const generic.
+    pub(crate) trait DeclaringBuiltin {
+        const KIND: MoltTypeTag;
+    }
+
+    macro_rules! declare {
+        ($($name:ident),* $(,)?) => {$(
+            pub(crate) struct $name;
+            impl DeclaringBuiltin for $name {
+                const KIND: MoltTypeTag = MoltTypeTag::$name;
+            }
+        )*};
+    }
+    declare!(Int, Bool, Float, Complex, Dict, Set, FrozenSet);
+}
+
 // These slots invoke the namespace of their declaring builtin, not the
 // physical carrier fallback selected by bridge::tag_to_type. In particular,
 // int's slot still declares int when its receiver is a bool.
-fn numeric_declaring_type<const TAG: u8>() -> *mut PyTypeObject {
-    match TAG {
-        value if value == MoltTypeTag::Int as u8 => &raw mut PyLong_Type,
-        value if value == MoltTypeTag::Bool as u8 => &raw mut PyBool_Type,
-        value if value == MoltTypeTag::Float as u8 => &raw mut PyFloat_Type,
-        value if value == MoltTypeTag::Complex as u8 => &raw mut PyComplex_Type,
+fn numeric_declaring_type<Owner: number_owner::DeclaringBuiltin>() -> *mut PyTypeObject {
+    match Owner::KIND {
+        MoltTypeTag::Int => &raw mut PyLong_Type,
+        MoltTypeTag::Bool => &raw mut PyBool_Type,
+        MoltTypeTag::Float => &raw mut PyFloat_Type,
+        MoltTypeTag::Complex => &raw mut PyComplex_Type,
         _ => unreachable!("builtin numeric table tag"),
     }
 }
 
-unsafe fn numeric_operand_admitted<const TAG: u8>(value: *mut PyObject) -> bool {
+unsafe fn numeric_operand_admitted<Owner: number_owner::DeclaringBuiltin>(
+    value: *mut PyObject,
+) -> bool {
     unsafe {
         numbers::PyLong_Check(value) != 0
-            || (TAG == MoltTypeTag::Float as u8 || TAG == MoltTypeTag::Complex as u8)
+            || (Owner::KIND == MoltTypeTag::Float || Owner::KIND == MoltTypeTag::Complex)
                 && numbers::PyFloat_Check(value) != 0
-            || TAG == MoltTypeTag::Complex as u8 && numbers::PyComplex_Check(value) != 0
+            || Owner::KIND == MoltTypeTag::Complex && numbers::PyComplex_Check(value) != 0
     }
 }
 
@@ -903,7 +958,7 @@ unsafe fn native_numeric_argument(value: *mut PyObject) -> crate::api::refcount:
 /// A raw float/complex slot can be selected through a right operand or modulus.
 /// Admit its left carrier through the declared conversion, never __float__ or
 /// __complex__ on the operand's dynamic class.
-unsafe fn numeric_declaring_receiver<const TAG: u8>(
+unsafe fn numeric_declaring_receiver<Owner: number_owner::DeclaringBuiltin>(
     value: *mut PyObject,
 ) -> crate::api::refcount::OwnedPyObject {
     unsafe {
@@ -911,22 +966,22 @@ unsafe fn numeric_declaring_receiver<const TAG: u8>(
         if value.as_ptr().is_null() {
             return value;
         }
-        if TAG == MoltTypeTag::Float as u8 && numbers::PyFloat_Check(value.as_ptr()) == 0 {
+        if Owner::KIND == MoltTypeTag::Float && numbers::PyFloat_Check(value.as_ptr()) == 0 {
             return crate::api::refcount::OwnedPyObject::from_owned(declaring_numeric_call::<
-                { ts::Py_nb_float },
+                { ts::Py_nb_float.as_abi() },
             >(
                 &raw mut PyLong_Type,
                 &[value.as_ptr()],
             ));
         }
-        if TAG == MoltTypeTag::Complex as u8 && numbers::PyComplex_Check(value.as_ptr()) == 0 {
+        if Owner::KIND == MoltTypeTag::Complex && numbers::PyComplex_Check(value.as_ptr()) == 0 {
             let declaring = if numbers::PyLong_Check(value.as_ptr()) != 0 {
                 &raw mut PyLong_Type
             } else {
                 &raw mut PyFloat_Type
             };
             let real = crate::api::refcount::OwnedPyObject::from_owned(declaring_numeric_call::<
-                { ts::Py_nb_float },
+                { ts::Py_nb_float.as_abi() },
             >(
                 declaring,
                 &[value.as_ptr()],
@@ -946,26 +1001,29 @@ unsafe fn numeric_declaring_receiver<const TAG: u8>(
     }
 }
 
-unsafe extern "C" fn native_number_binary<const TAG: u8, const SLOT: c_int>(
+unsafe extern "C" fn native_number_binary<
+    Owner: number_owner::DeclaringBuiltin,
+    const SLOT: c_int,
+>(
     a: *mut PyObject,
     b: *mut PyObject,
 ) -> *mut PyObject {
     let _gil = crate::hooks::RuntimeGilGuard::ensure();
     unsafe {
-        if !numeric_operand_admitted::<TAG>(a) {
+        if !numeric_operand_admitted::<Owner>(a) {
             return object::Py_NewRef(&raw mut Py_NotImplementedSentinel);
         }
-        if TAG == MoltTypeTag::Bool as u8
+        if Owner::KIND == MoltTypeTag::Bool
             && (a != (&raw mut Py_True).cast() && a != (&raw mut Py_False).cast()
                 || b != (&raw mut Py_True).cast() && b != (&raw mut Py_False).cast())
         {
-            return native_number_binary::<{ MoltTypeTag::Int as u8 }, SLOT>(a, b);
+            return native_number_binary::<number_owner::Int, SLOT>(a, b);
         }
-        let left = numeric_declaring_receiver::<TAG>(a);
+        let left = numeric_declaring_receiver::<Owner>(a);
         if left.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        if !numeric_operand_admitted::<TAG>(b) {
+        if !numeric_operand_admitted::<Owner>(b) {
             return object::Py_NewRef(&raw mut Py_NotImplementedSentinel);
         }
         let right = native_numeric_argument(b);
@@ -973,39 +1031,39 @@ unsafe extern "C" fn native_number_binary<const TAG: u8, const SLOT: c_int>(
             return ptr::null_mut();
         }
         declaring_numeric_call::<SLOT>(
-            numeric_declaring_type::<TAG>(),
+            numeric_declaring_type::<Owner>(),
             &[left.as_ptr(), right.as_ptr()],
         )
     }
 }
 
-unsafe extern "C" fn native_number_power<const TAG: u8>(
+unsafe extern "C" fn native_number_power<Owner: number_owner::DeclaringBuiltin>(
     a: *mut PyObject,
     b: *mut PyObject,
     modulus: *mut PyObject,
 ) -> *mut PyObject {
     let _gil = crate::hooks::RuntimeGilGuard::ensure();
     unsafe {
-        if TAG == MoltTypeTag::Float as u8 && !modulus.is_null() && modulus != &raw mut Py_None {
+        if Owner::KIND == MoltTypeTag::Float && !modulus.is_null() && modulus != &raw mut Py_None {
             errors::PyErr_SetString(
                 (&raw mut PyExc_TypeError).cast(),
                 c"pow() 3rd argument not allowed unless all arguments are integers".as_ptr(),
             );
             return ptr::null_mut();
         }
-        if !numeric_operand_admitted::<TAG>(a)
-            || TAG == MoltTypeTag::Int as u8
+        if !numeric_operand_admitted::<Owner>(a)
+            || Owner::KIND == MoltTypeTag::Int
                 && !modulus.is_null()
                 && modulus != &raw mut Py_None
                 && numbers::PyLong_Check(modulus) == 0
         {
             return object::Py_NewRef(&raw mut Py_NotImplementedSentinel);
         }
-        let left = numeric_declaring_receiver::<TAG>(a);
+        let left = numeric_declaring_receiver::<Owner>(a);
         if left.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        if !numeric_operand_admitted::<TAG>(b) {
+        if !numeric_operand_admitted::<Owner>(b) {
             return object::Py_NewRef(&raw mut Py_NotImplementedSentinel);
         }
         let right = native_numeric_argument(b);
@@ -1022,28 +1080,34 @@ unsafe extern "C" fn native_number_power<const TAG: u8>(
         if modulus.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        declaring_numeric_call::<{ ts::Py_nb_power }>(
-            numeric_declaring_type::<TAG>(),
+        declaring_numeric_call::<{ ts::Py_nb_power.as_abi() }>(
+            numeric_declaring_type::<Owner>(),
             &[left.as_ptr(), right.as_ptr(), modulus.as_ptr()],
         )
     }
 }
 
-unsafe extern "C" fn native_number_unary<const TAG: u8, const SLOT: c_int>(
+unsafe extern "C" fn native_number_unary<
+    Owner: number_owner::DeclaringBuiltin,
+    const SLOT: c_int,
+>(
     a: *mut PyObject,
 ) -> *mut PyObject {
     let _gil = crate::hooks::RuntimeGilGuard::ensure();
     unsafe {
-        let argument = numeric_declaring_receiver::<TAG>(a);
+        let argument = numeric_declaring_receiver::<Owner>(a);
         if argument.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        declaring_numeric_call::<SLOT>(numeric_declaring_type::<TAG>(), &[argument.as_ptr()])
+        declaring_numeric_call::<SLOT>(numeric_declaring_type::<Owner>(), &[argument.as_ptr()])
     }
 }
-unsafe extern "C" fn native_number_bool<const TAG: u8>(a: *mut PyObject) -> c_int {
+unsafe extern "C" fn native_number_bool<Owner: number_owner::DeclaringBuiltin>(
+    a: *mut PyObject,
+) -> c_int {
     unsafe {
-        let result = OwnedPyObject::from_owned(native_number_unary::<TAG, { ts::Py_nb_bool }>(a));
+        let result =
+            OwnedPyObject::from_owned(native_number_unary::<Owner, { ts::Py_nb_bool.as_abi() }>(a));
         if result.as_ptr().is_null() {
             -1
         } else {
@@ -1061,7 +1125,7 @@ unsafe extern "C" fn native_container_binary<const DICT: bool, const SLOT: c_int
     let _gil = crate::hooks::RuntimeGilGuard::ensure();
     unsafe {
         let inplace = matches!(
-            SLOT,
+            ts::TypeSlotCode::from_abi(SLOT),
             ts::Py_nb_inplace_or
                 | ts::Py_nb_inplace_and
                 | ts::Py_nb_inplace_subtract
@@ -1113,48 +1177,44 @@ unsafe extern "C" fn native_container_binary<const DICT: bool, const SLOT: c_int
 /// The actual static ABI projection. Immutable numeric types have no in-place
 /// or matrix-multiply slots; bool inherits every int pointer except its four
 /// declared overrides. Python method names remain in the canonical slot rows.
-pub(super) fn builtin_number_table<const TAG: u8>() -> PyNumberMethods {
+pub(crate) const fn builtin_number_table<Owner: number_owner::DeclaringBuiltin>() -> PyNumberMethods
+{
     let mut table: PyNumberMethods = unsafe { std::mem::zeroed() };
     macro_rules! binary {
         ($field:ident, $slot:ident) => {
-            table.$field = native_number_binary::<TAG, { ts::$slot }> as *const () as *mut c_void;
+            table.$field = Some(native_number_binary::<Owner, { ts::$slot.as_abi() }>);
         };
     }
     macro_rules! unary {
         ($field:ident, $slot:ident) => {
-            table.$field = native_number_unary::<TAG, { ts::$slot }> as *const () as *mut c_void;
+            table.$field = Some(native_number_unary::<Owner, { ts::$slot.as_abi() }>);
         };
     }
-    if TAG == MoltTypeTag::Dict as u8 {
-        table.nb_or = native_container_binary::<true, { ts::Py_nb_or }> as *const () as *mut c_void;
+    if matches!(Owner::KIND, MoltTypeTag::Dict) {
+        table.nb_or = Some(native_container_binary::<true, { ts::Py_nb_or.as_abi() }>);
         table.nb_inplace_or =
-            native_container_binary::<true, { ts::Py_nb_inplace_or }> as *const () as *mut c_void;
+            Some(native_container_binary::<true, { ts::Py_nb_inplace_or.as_abi() }>);
         return table;
     }
-    if TAG == MoltTypeTag::Set as u8 || TAG == MoltTypeTag::FrozenSet as u8 {
-        table.nb_subtract =
-            native_container_binary::<false, { ts::Py_nb_subtract }> as *const () as *mut c_void;
-        table.nb_and =
-            native_container_binary::<false, { ts::Py_nb_and }> as *const () as *mut c_void;
-        table.nb_or =
-            native_container_binary::<false, { ts::Py_nb_or }> as *const () as *mut c_void;
-        table.nb_xor =
-            native_container_binary::<false, { ts::Py_nb_xor }> as *const () as *mut c_void;
-        if TAG == MoltTypeTag::Set as u8 {
+    if matches!(Owner::KIND, MoltTypeTag::Set | MoltTypeTag::FrozenSet) {
+        table.nb_subtract = Some(native_container_binary::<false, { ts::Py_nb_subtract.as_abi() }>);
+        table.nb_and = Some(native_container_binary::<false, { ts::Py_nb_and.as_abi() }>);
+        table.nb_or = Some(native_container_binary::<false, { ts::Py_nb_or.as_abi() }>);
+        table.nb_xor = Some(native_container_binary::<false, { ts::Py_nb_xor.as_abi() }>);
+        if matches!(Owner::KIND, MoltTypeTag::Set) {
             table.nb_inplace_subtract =
-                native_container_binary::<false, { ts::Py_nb_inplace_subtract }> as *const ()
-                    as *mut c_void;
-            table.nb_inplace_and = native_container_binary::<false, { ts::Py_nb_inplace_and }>
-                as *const () as *mut c_void;
-            table.nb_inplace_or = native_container_binary::<false, { ts::Py_nb_inplace_or }>
-                as *const () as *mut c_void;
-            table.nb_inplace_xor = native_container_binary::<false, { ts::Py_nb_inplace_xor }>
-                as *const () as *mut c_void;
+                Some(native_container_binary::<false, { ts::Py_nb_inplace_subtract.as_abi() }>);
+            table.nb_inplace_and =
+                Some(native_container_binary::<false, { ts::Py_nb_inplace_and.as_abi() }>);
+            table.nb_inplace_or =
+                Some(native_container_binary::<false, { ts::Py_nb_inplace_or.as_abi() }>);
+            table.nb_inplace_xor =
+                Some(native_container_binary::<false, { ts::Py_nb_inplace_xor.as_abi() }>);
         }
         return table;
     }
-    if TAG == MoltTypeTag::Bool as u8 {
-        table = builtin_number_table::<{ MoltTypeTag::Int as u8 }>();
+    if matches!(Owner::KIND, MoltTypeTag::Bool) {
+        table = builtin_number_table::<number_owner::Int>();
         binary!(nb_and, Py_nb_and);
         binary!(nb_or, Py_nb_or);
         binary!(nb_xor, Py_nb_xor);
@@ -1165,19 +1225,19 @@ pub(super) fn builtin_number_table<const TAG: u8>() -> PyNumberMethods {
     binary!(nb_subtract, Py_nb_subtract);
     binary!(nb_multiply, Py_nb_multiply);
     binary!(nb_true_divide, Py_nb_true_divide);
-    table.nb_power = native_number_power::<TAG> as *const () as *mut c_void;
+    table.nb_power = Some(native_number_power::<Owner>);
     unary!(nb_negative, Py_nb_negative);
     unary!(nb_positive, Py_nb_positive);
     unary!(nb_absolute, Py_nb_absolute);
-    table.nb_bool = native_number_bool::<TAG> as *const () as *mut c_void;
-    if TAG != MoltTypeTag::Complex as u8 {
+    table.nb_bool = Some(native_number_bool::<Owner>);
+    if !matches!(Owner::KIND, MoltTypeTag::Complex) {
         binary!(nb_remainder, Py_nb_remainder);
         binary!(nb_divmod, Py_nb_divmod);
         binary!(nb_floor_divide, Py_nb_floor_divide);
         unary!(nb_int, Py_nb_int);
         unary!(nb_float, Py_nb_float);
     }
-    if TAG == MoltTypeTag::Int as u8 {
+    if matches!(Owner::KIND, MoltTypeTag::Int) {
         unary!(nb_invert, Py_nb_invert);
         unary!(nb_index, Py_nb_index);
         binary!(nb_lshift, Py_nb_lshift);

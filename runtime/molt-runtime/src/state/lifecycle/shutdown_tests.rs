@@ -232,7 +232,7 @@ fn prepare_native_type_cycles(py: &PyToken<'_>) -> [usize; 2] {
 
     unsafe {
         let mut slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: std::ptr::null_mut(),
         }];
         let mut spec = PyType_Spec {

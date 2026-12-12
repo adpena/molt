@@ -80,7 +80,7 @@ def equivalent(left, right, sharing=False):
 
 values = [
     None, False, True, StopIteration, Ellipsis,
-    -5, 0, 256, 257, -(2**31), 2**31, -(2**130), 2**129 + 32769,
+    -5, 0, 256, 257, 1024, 1025, -(2**31), 2**31, -(2**130), 2**129 + 32769,
     0.0, -0.0, 1.25, 1e-20, 1e20, float("inf"), float("-inf"), float("nan"),
     complex(1.25, -0.0), complex(float("nan"), float("inf")),
     "", "ascii text", "x" * 255, "x" * 256, "é漢", "\ud800\udfff",
@@ -125,7 +125,10 @@ for version in range(3):
 # interning state is chosen explicitly at runtime on both sides.
 word = sys.intern("marshal" + str(len(values)))
 child = [1, word, b"data"]
-payload = [child, child, float("1.25"), int("1234567"), complex("1+2j")]
+payload = [
+    child, child, float("1.25"), int("1234567"), complex("1+2j"),
+    int("1024"), int("1024"), int("1025"),
+]
 for version in range(3, marshal.version + 1):
     blob = marshal.dumps(payload, version)
     decoded = marshal.loads(blob)

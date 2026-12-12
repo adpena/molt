@@ -1586,6 +1586,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_csv_writer_new": ("molt_csv_writer_new", 6),
     "molt_csv_writer_writerow": ("molt_csv_writer_writerow", 3),
     "molt_csv_writer_writerows": ("molt_csv_writer_writerows", 3),
+    "molt_datetime_capi": ("molt_datetime_capi", 0),
     "molt_datetime_ctime": ("molt_datetime_ctime", 6),
     "molt_datetime_days_in_month": ("molt_datetime_days_in_month", 2),
     "molt_datetime_format_isodate": ("molt_datetime_format_isodate", 3),
@@ -2411,7 +2412,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0x292286ad0f871d1b
+INTRINSIC_MANIFEST_FINGERPRINT = 0xb105231d9d7acd2b
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

@@ -4,6 +4,7 @@
 //! `molt_glob*` and `molt_os_*` extern functions.
 
 use crate::BuiltinExc;
+use molt_codegen_abi::StatField;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
@@ -238,8 +239,8 @@ pub(crate) fn molt_path_symlink_attached_body(
     target_is_directory_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !has_capability(_py, "fs.write") {
-            return raise_capability_denied(_py, "fs.write");
+        if !has_capability(_py, crate::CapabilityId::FsWrite) {
+            return raise_capability_denied(_py, crate::CapabilityId::FsWrite);
         }
         let src = match path_from_bits(_py, src_bits) {
             Ok(path) => path,
@@ -280,8 +281,8 @@ pub(crate) fn molt_path_mkdir_attached_body(
     mode_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !has_capability(_py, "fs.write") {
-            return raise_capability_denied(_py, "fs.write");
+        if !has_capability(_py, crate::CapabilityId::FsWrite) {
+            return raise_capability_denied(_py, crate::CapabilityId::FsWrite);
         }
         let path = match path_from_bits(_py, path_bits) {
             Ok(path) => path,
@@ -326,8 +327,8 @@ pub(crate) fn molt_path_mkdir_attached_body(
 
 pub(crate) fn molt_path_unlink_attached_body(_py: &crate::PyToken<'_>, path_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !has_capability(_py, "fs.write") {
-            return raise_capability_denied(_py, "fs.write");
+        if !has_capability(_py, crate::CapabilityId::FsWrite) {
+            return raise_capability_denied(_py, crate::CapabilityId::FsWrite);
         }
         let path = match path_from_bits(_py, path_bits) {
             Ok(path) => path,
@@ -356,8 +357,8 @@ pub(crate) fn molt_path_unlink_attached_body(_py: &crate::PyToken<'_>, path_bits
 
 pub(crate) fn molt_path_rmdir_attached_body(_py: &crate::PyToken<'_>, path_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !has_capability(_py, "fs.write") {
-            return raise_capability_denied(_py, "fs.write");
+        if !has_capability(_py, crate::CapabilityId::FsWrite) {
+            return raise_capability_denied(_py, crate::CapabilityId::FsWrite);
         }
         let path = match path_from_bits(_py, path_bits) {
             Ok(path) => path,
@@ -941,8 +942,8 @@ pub(crate) fn molt_path_glob_attached_body(
     legacy_parsed_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !has_capability(_py, "fs.read") {
-            return raise_capability_denied(_py, "fs.read");
+        if !has_capability(_py, crate::CapabilityId::FsRead) {
+            return raise_capability_denied(_py, crate::CapabilityId::FsRead);
         }
         let (pattern, bytes_pattern) =
             if let Some(pattern) = string_obj_bytes(obj_from_bits(pattern_bits)) {
@@ -1341,8 +1342,8 @@ pub(crate) fn glob_parse_args(
     recursive_bits: u64,
     include_hidden_bits: u64,
 ) -> Result<GlobParsedArgs, u64> {
-    if !has_capability(_py, "fs.read") {
-        return Err(raise_capability_denied(_py, "fs.read"));
+    if !has_capability(_py, crate::CapabilityId::FsRead) {
+        return Err(raise_capability_denied(_py, crate::CapabilityId::FsRead));
     }
     let sep = path_sep_char();
 
@@ -1548,8 +1549,8 @@ pub(crate) fn molt_path_chmod_attached_body(
     mode_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if !has_capability(_py, "fs.write") {
-            return raise_capability_denied(_py, "fs.write");
+        if !has_capability(_py, crate::CapabilityId::FsWrite) {
+            return raise_capability_denied(_py, crate::CapabilityId::FsWrite);
         }
         let path = match path_from_bits(_py, path_bits) {
             Ok(path) => path,
@@ -1626,187 +1627,6 @@ pub(crate) fn molt_path_chmod_attached_body(
     })
 }
 
-/// One compile-target field order governs both the public type and every
-/// stat/lstat/fstat/at payload. Visible timestamps are integers; attributes keep
-/// the separately acquired fractional seconds and exact nanosecond integers.
-#[derive(Clone, Copy)]
-enum StatField {
-    Mode,
-    Ino,
-    Dev,
-    Nlink,
-    Uid,
-    Gid,
-    Size,
-    AtimeSeconds,
-    MtimeSeconds,
-    CtimeSeconds,
-    Atime,
-    Mtime,
-    Ctime,
-    AtimeNs,
-    MtimeNs,
-    CtimeNs,
-    #[cfg(any(unix, target_os = "wasi"))]
-    Blksize,
-    #[cfg(any(unix, target_os = "wasi"))]
-    Blocks,
-    #[cfg(any(unix, target_os = "wasi"))]
-    Rdev,
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    Flags,
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    Gen,
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        windows
-    ))]
-    Birthtime,
-    #[cfg(windows)]
-    BirthtimeNs,
-    #[cfg(windows)]
-    FileAttributes,
-    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
-    Fstype,
-    #[cfg(windows)]
-    ReparseTag,
-}
-impl StatField {
-    const ALL: &'static [Self] = &[
-        Self::Mode,
-        Self::Ino,
-        Self::Dev,
-        Self::Nlink,
-        Self::Uid,
-        Self::Gid,
-        Self::Size,
-        Self::AtimeSeconds,
-        Self::MtimeSeconds,
-        Self::CtimeSeconds,
-        Self::Atime,
-        Self::Mtime,
-        Self::Ctime,
-        Self::AtimeNs,
-        Self::MtimeNs,
-        Self::CtimeNs,
-        #[cfg(any(unix, target_os = "wasi"))]
-        Self::Blksize,
-        #[cfg(any(unix, target_os = "wasi"))]
-        Self::Blocks,
-        #[cfg(any(unix, target_os = "wasi"))]
-        Self::Rdev,
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        ))]
-        Self::Flags,
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        ))]
-        Self::Gen,
-        #[cfg(any(
-            target_vendor = "apple",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            windows
-        ))]
-        Self::Birthtime,
-        #[cfg(windows)]
-        Self::BirthtimeNs,
-        #[cfg(windows)]
-        Self::FileAttributes,
-        #[cfg(any(target_os = "solaris", target_os = "illumos"))]
-        Self::Fstype,
-        #[cfg(windows)]
-        Self::ReparseTag,
-    ];
-    fn description(self) -> (Option<&'static std::ffi::CStr>, &'static std::ffi::CStr) {
-        use StatField::*;
-        match self {
-            Mode => (Some(c"st_mode"), c"protection bits"),
-            Ino => (Some(c"st_ino"), c"inode"),
-            Dev => (Some(c"st_dev"), c"device"),
-            Nlink => (Some(c"st_nlink"), c"number of hard links"),
-            Uid => (Some(c"st_uid"), c"user ID of owner"),
-            Gid => (Some(c"st_gid"), c"group ID of owner"),
-            Size => (Some(c"st_size"), c"total size, in bytes"),
-            AtimeSeconds => (None, c"integer time of last access"),
-            MtimeSeconds => (None, c"integer time of last modification"),
-            CtimeSeconds => (None, c"integer time of last change"),
-            Atime => (Some(c"st_atime"), c"time of last access"),
-            Mtime => (Some(c"st_mtime"), c"time of last modification"),
-            Ctime => (Some(c"st_ctime"), c"time of last change"),
-            AtimeNs => (Some(c"st_atime_ns"), c"time of last access in nanoseconds"),
-            MtimeNs => (
-                Some(c"st_mtime_ns"),
-                c"time of last modification in nanoseconds",
-            ),
-            CtimeNs => (Some(c"st_ctime_ns"), c"time of last change in nanoseconds"),
-            #[cfg(any(unix, target_os = "wasi"))]
-            Blksize => (Some(c"st_blksize"), c"blocksize for filesystem I/O"),
-            #[cfg(any(unix, target_os = "wasi"))]
-            Blocks => (Some(c"st_blocks"), c"number of blocks allocated"),
-            #[cfg(any(unix, target_os = "wasi"))]
-            Rdev => (Some(c"st_rdev"), c"device type (if inode device)"),
-            #[cfg(any(
-                target_vendor = "apple",
-                target_os = "freebsd",
-                target_os = "openbsd",
-                target_os = "netbsd",
-                target_os = "dragonfly"
-            ))]
-            Flags => (Some(c"st_flags"), c"user defined flags for file"),
-            #[cfg(any(
-                target_vendor = "apple",
-                target_os = "freebsd",
-                target_os = "openbsd",
-                target_os = "netbsd",
-                target_os = "dragonfly"
-            ))]
-            Gen => (Some(c"st_gen"), c"generation number"),
-            #[cfg(any(
-                target_vendor = "apple",
-                target_os = "freebsd",
-                target_os = "openbsd",
-                target_os = "netbsd",
-                windows
-            ))]
-            Birthtime => (Some(c"st_birthtime"), c"time of creation"),
-            #[cfg(windows)]
-            BirthtimeNs => (Some(c"st_birthtime_ns"), c"time of creation in nanoseconds"),
-            #[cfg(windows)]
-            FileAttributes => (Some(c"st_file_attributes"), c"Windows file attribute bits"),
-            #[cfg(any(target_os = "solaris", target_os = "illumos"))]
-            Fstype => (Some(c"st_fstype"), c"Type of filesystem"),
-            #[cfg(windows)]
-            ReparseTag => (Some(c"st_reparse_tag"), c"Windows reparse tag"),
-        }
-    }
-}
-
 // Cold constructor copies the C description into the sealed native layout.
 // The cache, rather than the public os namespace, owns the resulting class.
 #[cold]
@@ -1830,7 +1650,7 @@ fn build_stat_result_class(py: &PyToken<'_>) -> u64 {
     let desc = PyStructSequence_Desc {
         name: c"os.stat_result".as_ptr(),
         doc: c"stat_result: Result from stat, fstat, or lstat.\n\nThis object may be accessed either as a tuple of\n  (mode, ino, dev, nlink, uid, gid, size, atime, mtime, ctime)\nor via the attributes st_mode, st_ino, st_dev, st_nlink, st_uid, and so on.\n\nPosix/windows: If your platform supports st_blksize, st_blocks, st_rdev,\nor st_flags, they are available as attributes only.\n\nSee os.stat for more information.".as_ptr(),
-        fields: fields.as_mut_ptr(), n_in_sequence: 10,
+        fields: fields.as_mut_ptr(), n_in_sequence: StatField::VISIBLE as i32,
     };
     let class = unsafe { crate::builtins::structseq::from_stat_description(py, &desc) };
     if exception_pending(py) || obj_from_bits(class).is_none() {
@@ -2211,7 +2031,7 @@ pub(crate) fn molt_os_rename_at_attached_body(
     dst_dir_fd_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.write");
+        let allowed = has_capability(_py, crate::CapabilityId::FsWrite);
         audit_capability_decision("os.rename_at", "fs.write", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(
@@ -2288,7 +2108,7 @@ pub(crate) fn molt_os_replace_at_attached_body(
     dst_dir_fd_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.write");
+        let allowed = has_capability(_py, crate::CapabilityId::FsWrite);
         audit_capability_decision("os.replace_at", "fs.write", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(
@@ -2367,7 +2187,7 @@ pub(crate) fn molt_os_link_at_attached_body(
     follow_symlinks_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.write");
+        let allowed = has_capability(_py, crate::CapabilityId::FsWrite);
         audit_capability_decision("os.link_at", "fs.write", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(

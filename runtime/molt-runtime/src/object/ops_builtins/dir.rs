@@ -173,7 +173,8 @@ unsafe fn dir_filter_native_callable_metadata(
     obj_bits: u64,
     dictionary: *mut u8,
 ) -> Result<(), ()> {
-    use crate::builtins::functions::native_callable::{CallableMetadata, NativeCallableKind};
+    use crate::builtins::functions::native_callable::NativeCallableKind;
+    use crate::object::function_metadata::CallableMetadata;
     let Some(pointer) = obj_from_bits(obj_bits).as_ptr() else {
         return Ok(());
     };
@@ -206,11 +207,15 @@ unsafe fn dir_default_collect_foreign(
 
     unsafe fn optional(
         object_ptr: *mut PyObject,
-        name: &std::ffi::CStr,
+        name: NameId,
     ) -> Result<Option<NativeObjectOwner>, ()> {
         let mut value = std::ptr::null_mut();
         let status = unsafe {
-            object::PyObject_GetOptionalAttrString(object_ptr, name.as_ptr(), &raw mut value)
+            object::PyObject_GetOptionalAttrString(
+                object_ptr,
+                name.as_c_str().as_ptr(),
+                &raw mut value,
+            )
         };
         match status {
             -1 => Err(()),
@@ -227,12 +232,12 @@ unsafe fn dir_default_collect_foreign(
         let Some(_recursion) = crate::state::recursion::RecursionGuard::enter(py) else {
             return Err(());
         };
-        if let Some(namespace) = unsafe { optional(class, c"__dict__") }?
+        if let Some(namespace) = unsafe { optional(class, NameId::DunderDict) }?
             && unsafe { mapping::PyDict_Update(dictionary, namespace.as_ptr()) } < 0
         {
             return Err(());
         }
-        if let Some(bases) = unsafe { optional(class, c"__bases__") }? {
+        if let Some(bases) = unsafe { optional(class, NameId::DunderBases) }? {
             let count = unsafe { abstract_sequence::PySequence_Size(bases.as_ptr()) };
             if count < 0 {
                 return Err(());
@@ -258,7 +263,7 @@ unsafe fn dir_default_collect_foreign(
             let source = ProtectedPyObject::from_owned(source);
             let dictionary = if type_directory {
                 mapping::PyDict_New()
-            } else if let Some(namespace) = optional(source.as_ptr(), c"__dict__")? {
+            } else if let Some(namespace) = optional(source.as_ptr(), NameId::DunderDict)? {
                 if mapping::PyDict_Check(namespace.as_ptr()) != 0 {
                     mapping::PyDict_Copy(namespace.as_ptr())
                 } else {
@@ -273,7 +278,7 @@ unsafe fn dir_default_collect_foreign(
             let dictionary = NativeObjectOwner::from_owned(dictionary);
             if type_directory {
                 merge_class(py, dictionary.as_ptr(), source.as_ptr())?;
-            } else if let Some(class) = optional(source.as_ptr(), c"__class__")? {
+            } else if let Some(class) = optional(source.as_ptr(), NameId::DunderClass)? {
                 merge_class(py, dictionary.as_ptr(), class.as_ptr())?;
             }
             if !type_directory
@@ -286,14 +291,14 @@ unsafe fn dir_default_collect_foreign(
             {
                 // Project the same role declarations as callable lookup. A
                 // type's own metadata does not become instance metadata.
-                use crate::builtins::functions::native_callable::CallableMetadata;
+                use crate::object::function_metadata::CallableMetadata;
                 let allowed = kind.metadata_fields();
                 let fields = CallableMetadata::all();
                 for field in fields {
                     if allowed.contains(&field) {
                         continue;
                     }
-                    let name = std::ffi::CString::new(field.name()).unwrap();
+                    let name = field.name_id().as_c_str();
                     let value =
                         mapping::_PyDict_GetItemStringWithError(dictionary.as_ptr(), name.as_ptr());
                     if value.is_null() {

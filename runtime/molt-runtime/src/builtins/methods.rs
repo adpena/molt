@@ -56,12 +56,7 @@ macro_rules! native_comparison_entry {
             let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
             crate::with_attached_entry_nopanic!(__attached_py, py, {
-                $family.invoke(
-                    py,
-                    left,
-                    right,
-                    molt_obj_model::sequence_compare::RichCompareOp::$op,
-                )
+                $family.invoke(py, left, right, molt_scalar::comparison::RichCompareOp::$op)
             })
         }
     };
@@ -70,13 +65,13 @@ pub(crate) use native_comparison_entry;
 
 macro_rules! native_comparison_descriptor {
     ($py:ident, $family:expr, $op:ident, $entry:ident) => {{
-        use molt_obj_model::sequence_compare::RichCompareOp;
+        use molt_scalar::comparison::RichCompareOp;
         Some(crate::builtins::methods::builtin_func_bits(
             $py,
             crate::builtins::functions::native_callable::NativeCallableSpec::declared(
                 crate::builtins::functions::native_callable::NativeCallableKind::WrapperDescriptor,
                 $family.owner($py),
-                crate::NameId::from(RichCompareOp::$op),
+                crate::object::ops_compare::rich_compare_name_id(RichCompareOp::$op),
             )
             .with_text_signature("($self, value, /)"),
             fn_ref!($entry),

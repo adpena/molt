@@ -73,32 +73,64 @@ pub fn io_mode() -> IoMode {
     }
 }
 
-/// Sentinel for "never writable" (distinct from "" which means "always allowed").
-const NEVER: &str = "!";
+/// The external host grants a mount can require.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MountCapability {
+    BundleRead,
+    TempRead,
+    TempWrite,
+    StateRead,
+    StateWrite,
+}
 
-/// (mount_prefix, read_capability, write_capability)
-/// Empty string "" = no capability required (always allowed).
-/// "!" = never allowed (read-only mount).
-/// Any other string = capability name that must be granted.
-const MOUNT_CAPABILITIES: &[(&str, &str, &str)] = &[
-    ("/bundle", "fs.bundle.read", NEVER),
-    ("/tmp", "fs.tmp.read", "fs.tmp.write"),
-    ("/state", "fs.state.read", "fs.state.write"),
-    ("/dev", "", ""), // always readable and writable
+impl MountCapability {
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::BundleRead => "fs.bundle.read",
+            Self::TempRead => "fs.tmp.read",
+            Self::TempWrite => "fs.tmp.write",
+            Self::StateRead => "fs.state.read",
+            Self::StateWrite => "fs.state.write",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MountWrite {
+    Unrestricted,
+    ReadOnly,
+    Requires(MountCapability),
+}
+
+const MOUNT_CAPABILITIES: &[(&str, Option<MountCapability>, MountWrite)] = &[
+    (
+        "/bundle",
+        Some(MountCapability::BundleRead),
+        MountWrite::ReadOnly,
+    ),
+    (
+        "/tmp",
+        Some(MountCapability::TempRead),
+        MountWrite::Requires(MountCapability::TempWrite),
+    ),
+    (
+        "/state",
+        Some(MountCapability::StateRead),
+        MountWrite::Requires(MountCapability::StateWrite),
+    ),
+    ("/dev", None, MountWrite::Unrestricted),
 ];
 
-/// Selected mount requirements. Read-only is a constraint, not a capability:
-/// callers report all missing grants before applying this constraint.
-#[derive(Debug)]
+/// Selected mount requirements. Callers check the grants before applying read-only.
+#[derive(Clone, Copy, Debug)]
 pub struct MountRequirements {
-    capabilities: [&'static str; 2],
-    count: usize,
+    capabilities: [Option<MountCapability>; 2],
     pub read_only: bool,
 }
 
 impl MountRequirements {
-    pub fn capabilities(&self) -> &[&'static str] {
-        &self.capabilities[..self.count]
+    pub fn capabilities(self) -> impl Iterator<Item = MountCapability> + Clone {
+        self.capabilities.into_iter().flatten()
     }
 }
 
@@ -114,21 +146,17 @@ pub fn mount_requirements(
                 && mount_prefix.starts_with(prefix)
                 && mount_prefix.as_bytes()[prefix.len()] == b'/')
     });
-    let Some((_, read_cap, write_cap)) = entry else {
+    let Some(&(_, read, write)) = entry else {
         return Err(VfsError::NotFound);
     };
-    let mut requirements = MountRequirements {
-        capabilities: [""; 2],
-        count: 0,
-        read_only: writable && *write_cap == NEVER,
+    let write_grant = match (writable, write) {
+        (true, MountWrite::Requires(capability)) => Some(capability),
+        _ => None,
     };
-    for (selected, capability) in [(readable, *read_cap), (writable, *write_cap)] {
-        if selected && !capability.is_empty() && capability != NEVER {
-            requirements.capabilities[requirements.count] = capability;
-            requirements.count += 1;
-        }
-    }
-    Ok(requirements)
+    Ok(MountRequirements {
+        capabilities: [if readable { read } else { None }, write_grant],
+        read_only: writable && matches!(write, MountWrite::ReadOnly),
+    })
 }
 
 #[cfg(test)]
@@ -144,15 +172,27 @@ mod tests {
         ] {
             for prefix in ["/tmp", "/tmp/child"] {
                 let selected = mount_requirements(prefix, read, write).unwrap();
-                assert_eq!(selected.capabilities(), expected);
+                assert_eq!(
+                    selected
+                        .capabilities()
+                        .map(MountCapability::token)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
                 assert!(!selected.read_only);
             }
         }
         let bundle = mount_requirements("/bundle", true, true).unwrap();
-        assert_eq!(bundle.capabilities(), ["fs.bundle.read"]);
+        assert_eq!(
+            bundle
+                .capabilities()
+                .map(MountCapability::token)
+                .collect::<Vec<_>>(),
+            ["fs.bundle.read"]
+        );
         assert!(bundle.read_only);
         let dev = mount_requirements("/dev/null", true, true).unwrap();
-        assert!(dev.capabilities().is_empty());
+        assert!(dev.capabilities().next().is_none());
         assert!(!dev.read_only);
     }
 

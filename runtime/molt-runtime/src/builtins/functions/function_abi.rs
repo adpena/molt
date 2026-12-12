@@ -7,6 +7,7 @@ use super::runtime_callables_generated as runtime_callables;
 use super::*;
 use crate::BuiltinExc;
 use crate::ClassEdgeOwnership;
+use crate::RuntimeName;
 use crate::object::layout::function_call_abi;
 use crate::object::object_init_class_edge_unpublished;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -1565,7 +1566,7 @@ pub(crate) fn molt_function_init_metadata_packed_attached_body(
         let Some(execution_kind) = obj_from_bits(metadata[11])
             .as_int()
             .and_then(|value| u64::try_from(value).ok())
-            .and_then(declaration_wire_generated::execution_kind)
+            .and_then(crate::object::layout::CodeExecutionKind::decode)
         else {
             return raise_exception::<_>(
                 _py,
@@ -2065,6 +2066,7 @@ pub(crate) fn molt_code_new_attached_body(
         let firstlineno = to_i64(obj_from_bits(firstlineno_bits)).unwrap_or(0);
         let ptr = alloc_code_obj(
             _py,
+            crate::object::layout::CodeScopeKind::Function,
             filename_bits,
             name_bits,
             firstlineno,
@@ -2760,6 +2762,7 @@ mod function_type_execution_kind_tests {
             let freevars_bits = MoltObject::from_ptr(freevars).bits();
             let code = alloc_code_obj(
                 _py,
+                crate::object::layout::CodeScopeKind::Function,
                 name_bits,
                 name_bits,
                 1,
@@ -2919,6 +2922,7 @@ mod function_type_execution_kind_tests {
 
             let code_ptr = alloc_code_obj(
                 _py,
+                crate::object::layout::CodeScopeKind::Function,
                 name_bits,
                 name_bits,
                 1,

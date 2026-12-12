@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::audit::AuditArgs;
 use crate::builtins::exceptions::{
     ExceptionFieldSlot, ExceptionValue, exception_class, exception_is_instance,
@@ -11,8 +12,8 @@ use crate::{
     contextlib_async_exitstack_enter_context_poll_fn_addr,
     contextlib_async_exitstack_exit_poll_fn_addr, contextlib_asyncgen_enter_poll_fn_addr,
     contextlib_asyncgen_exit_poll_fn_addr, dec_ref_bits, dict_get_in_place, dynamic_attr_name_bits,
-    exception_pending, exception_stack_pop, exception_stack_push, header_from_obj_ptr,
-    inc_ref_bits, is_registered_ptr, is_truthy, missing_bits, molt_call_bind_attached_body,
+    exception_pending, exception_stack_pop, exception_stack_push, inc_ref_bits, is_registered_ptr,
+    is_truthy, missing_bits, molt_call_bind_attached_body,
     molt_callargs_expand_kwstar_attached_body, molt_callargs_expand_star_attached_body,
     molt_callargs_new_attached_body, molt_future_new_attached_body, molt_future_poll_attached_body,
     molt_getattr_builtin_attached_body, molt_inspect_getasyncgenstate_attached_body,
@@ -22,35 +23,12 @@ use crate::{
     string_obj_to_owned,
 };
 
-const ASYNCGEN_ENTER_SLOT_AGEN: usize = 0;
-const ASYNCGEN_ENTER_SLOT_AWAIT: usize = 1;
-
-const ASYNCGEN_EXIT_SLOT_AGEN: usize = 0;
-const ASYNCGEN_EXIT_SLOT_EXC_TYPE: usize = 1;
-const ASYNCGEN_EXIT_SLOT_EXC: usize = 2;
-const ASYNCGEN_EXIT_SLOT_TB: usize = 3;
-const ASYNCGEN_EXIT_SLOT_AWAIT: usize = 4;
-const ASYNCGEN_EXIT_SLOT_MODE: usize = 5;
-const ASYNCGEN_EXIT_SLOT_NORMALIZED_EXC: usize = 6;
-const ASYNCGEN_EXIT_MODE_ANEXT: i64 = 1;
-const ASYNCGEN_EXIT_MODE_THROW: i64 = 2;
-
-const ASYNC_EXITSTACK_ENTER_SLOT_HANDLE: usize = 0;
-const ASYNC_EXITSTACK_ENTER_SLOT_CM: usize = 1;
-const ASYNC_EXITSTACK_ENTER_SLOT_AWAIT: usize = 2;
-
-const ASYNC_EXITSTACK_SLOT_HANDLE: usize = 0;
-const ASYNC_EXITSTACK_SLOT_CUR_TYPE: usize = 1;
-const ASYNC_EXITSTACK_SLOT_CUR_EXC: usize = 2;
-const ASYNC_EXITSTACK_SLOT_CUR_TB: usize = 3;
-const ASYNC_EXITSTACK_SLOT_RECEIVED_EXC: usize = 4;
-const ASYNC_EXITSTACK_SLOT_SUPPRESSED: usize = 5;
-const ASYNC_EXITSTACK_SLOT_ACTIVE_AWAIT: usize = 6;
-const ASYNC_EXITSTACK_SLOT_ACTIVE_KIND: usize = 7;
-const ASYNC_EXITSTACK_SLOT_CUR_EXC_OWNED: usize = 8;
-const ASYNC_EXITSTACK_ACTIVE_NONE: i64 = 0;
-const ASYNC_EXITSTACK_ACTIVE_EXIT: i64 = 1;
-const ASYNC_EXITSTACK_ACTIVE_CALLBACK: i64 = 2;
+use molt_codegen_abi::{
+    ActivationPayloadField, ContextlibAsyncExitStackEnterPayload,
+    ContextlibAsyncExitStackExitPayload, ContextlibAsyncGenEnterPayload,
+    ContextlibAsyncGenExitMode, ContextlibAsyncGenExitPayload, ContextlibExitStackAwait,
+    ContextlibPollPhase,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExitStackCallbackKind {
@@ -384,60 +362,62 @@ fn contextlib_clear_pending_exception_state(_py: &PyToken<'_>) {
     debug_assert!(!exception_pending(_py));
 }
 
-unsafe fn payload_slot(payload_ptr: *mut u64, idx: usize) -> u64 {
-    unsafe { *payload_ptr.add(idx) }
+unsafe fn payload_slot<P>(payload: *mut P, field: ActivationPayloadField<P>) -> u64 {
+    unsafe { field.address(payload).read() }
 }
 
-unsafe fn payload_replace_borrowed(py: &PyToken<'_>, payload_ptr: *mut u64, idx: usize, bits: u64) {
+unsafe fn payload_replace_borrowed<P>(
+    py: &PyToken<'_>,
+    payload: *mut P,
+    field: ActivationPayloadField<P>,
+    bits: u64,
+) {
+    unsafe { payload_refs::store_borrowed(py, payload.cast(), field.byte_offset(), bits) }
+}
+
+unsafe fn payload_replace_owned<P>(
+    py: &PyToken<'_>,
+    payload: *mut P,
+    field: ActivationPayloadField<P>,
+    bits: u64,
+) {
+    unsafe { payload_refs::store_owned(py, payload.cast(), field.byte_offset(), bits) }
+}
+
+unsafe fn payload_clear<P>(py: &PyToken<'_>, payload: *mut P, field: ActivationPayloadField<P>) {
+    unsafe { payload_replace_owned(py, payload, field, MoltObject::none().bits()) }
+}
+
+unsafe fn payload_set_bool<P>(payload: *mut P, field: ActivationPayloadField<P>, value: bool) {
     unsafe {
-        payload_refs::store_borrowed(
-            py,
-            payload_ptr.cast(),
-            idx * std::mem::size_of::<u64>(),
-            bits,
-        );
+        field
+            .address(payload)
+            .write(MoltObject::from_bool(value).bits())
     }
 }
 
-unsafe fn payload_replace_owned(py: &PyToken<'_>, payload_ptr: *mut u64, idx: usize, bits: u64) {
+unsafe fn payload_bool<P>(payload: *mut P, field: ActivationPayloadField<P>) -> bool {
     unsafe {
-        payload_refs::store_owned(
-            py,
-            payload_ptr.cast(),
-            idx * std::mem::size_of::<u64>(),
-            bits,
-        );
-    }
-}
-
-unsafe fn payload_clear(py: &PyToken<'_>, payload_ptr: *mut u64, idx: usize) {
-    unsafe {
-        payload_replace_owned(py, payload_ptr, idx, MoltObject::none().bits());
-    }
-}
-
-unsafe fn payload_set_bool(payload_ptr: *mut u64, idx: usize, value: bool) {
-    unsafe {
-        *payload_ptr.add(idx) = MoltObject::from_bool(value).bits();
-    }
-}
-
-unsafe fn payload_bool(payload_ptr: *mut u64, idx: usize) -> bool {
-    unsafe {
-        obj_from_bits(*payload_ptr.add(idx))
+        obj_from_bits(payload_slot(payload, field))
             .as_bool()
             .unwrap_or(false)
     }
 }
 
-unsafe fn payload_set_i64(payload_ptr: *mut u64, idx: usize, value: i64) {
+unsafe fn payload_set_i64<P>(payload: *mut P, field: ActivationPayloadField<P>, value: i64) {
     unsafe {
-        *payload_ptr.add(idx) = MoltObject::from_int(value).bits();
+        field
+            .address(payload)
+            .write(MoltObject::from_int(value).bits())
     }
 }
 
-unsafe fn payload_i64(payload_ptr: *mut u64, idx: usize) -> i64 {
-    unsafe { obj_from_bits(*payload_ptr.add(idx)).as_int().unwrap_or(0) }
+unsafe fn payload_i64<P>(payload: *mut P, field: ActivationPayloadField<P>) -> i64 {
+    unsafe {
+        obj_from_bits(payload_slot(payload, field))
+            .as_int()
+            .unwrap_or(0)
+    }
 }
 
 fn push_exit_callback(_py: &PyToken<'_>, handle: &mut ExitStackHandle, callback_bits: u64) -> u64 {
@@ -604,12 +584,12 @@ fn generator_did_not_yield(py: &PyToken<'_>, stop: u64) -> u64 {
 
 fn asyncgen_exit_handle_exception(
     _py: &PyToken<'_>,
-    mode: i64,
+    mode: Option<ContextlibAsyncGenExitMode>,
     raised_bits: u64,
     normalized_exc_bits: u64,
     tb_bits: u64,
 ) -> i64 {
-    if mode == ASYNCGEN_EXIT_MODE_ANEXT {
+    if mode == Some(ContextlibAsyncGenExitMode::Next) {
         if crate::builtins::exceptions::exception_matches_kind(
             _py,
             raised_bits,
@@ -620,7 +600,7 @@ fn asyncgen_exit_handle_exception(
         }
         return rethrow_with_owned_exception(_py, raised_bits) as i64;
     }
-    if mode == ASYNCGEN_EXIT_MODE_THROW {
+    if mode == Some(ContextlibAsyncGenExitMode::Throw) {
         return generator_exit_after_throw(
             _py,
             GeneratorProtocol::Async,
@@ -636,29 +616,33 @@ fn asyncgen_exit_handle_exception(
 // All three incoming references are owned; callbacks may install a later state.
 unsafe fn async_exitstack_publish_current_owned(
     py: &PyToken<'_>,
-    payload_ptr: *mut u64,
+    payload_ptr: *mut ContextlibAsyncExitStackExitPayload,
     current: [u64; 3],
     suppressed: bool,
     exception_owned: bool,
 ) {
     unsafe {
         let slots = [
-            ASYNC_EXITSTACK_SLOT_CUR_TYPE,
-            ASYNC_EXITSTACK_SLOT_CUR_EXC,
-            ASYNC_EXITSTACK_SLOT_CUR_TB,
+            ContextlibAsyncExitStackExitPayload::CUR_TYPE,
+            ContextlibAsyncExitStackExitPayload::CUR_EXC,
+            ContextlibAsyncExitStackExitPayload::CUR_TB,
         ];
         let previous: [u64; 3] = std::array::from_fn(|index| {
             payload_refs::exchange_owned(
                 py,
                 payload_ptr.cast(),
-                slots[index] * std::mem::size_of::<u64>(),
+                slots[index].byte_offset(),
                 current[index],
             )
         });
-        payload_set_bool(payload_ptr, ASYNC_EXITSTACK_SLOT_SUPPRESSED, suppressed);
         payload_set_bool(
             payload_ptr,
-            ASYNC_EXITSTACK_SLOT_CUR_EXC_OWNED,
+            ContextlibAsyncExitStackExitPayload::SUPPRESSED,
+            suppressed,
+        );
+        payload_set_bool(
+            payload_ptr,
+            ContextlibAsyncExitStackExitPayload::CUR_EXC_OWNED,
             exception_owned,
         );
         for bits in previous {
@@ -669,7 +653,7 @@ unsafe fn async_exitstack_publish_current_owned(
 
 unsafe fn async_exitstack_set_current_exception_owned(
     py: &PyToken<'_>,
-    payload_ptr: *mut u64,
+    payload_ptr: *mut ContextlibAsyncExitStackExitPayload,
     new_exc_bits: u64,
 ) -> bool {
     let value = ExceptionValue::adopt(py, new_exc_bits);
@@ -688,7 +672,10 @@ unsafe fn async_exitstack_set_current_exception_owned(
     true
 }
 
-unsafe fn async_exitstack_suppress_current(py: &PyToken<'_>, payload_ptr: *mut u64) {
+unsafe fn async_exitstack_suppress_current(
+    py: &PyToken<'_>,
+    payload_ptr: *mut ContextlibAsyncExitStackExitPayload,
+) {
     unsafe {
         async_exitstack_publish_current_owned(
             py,
@@ -700,9 +687,12 @@ unsafe fn async_exitstack_suppress_current(py: &PyToken<'_>, payload_ptr: *mut u
     }
 }
 
-unsafe fn async_exitstack_clear_current(py: &PyToken<'_>, payload_ptr: *mut u64) {
+unsafe fn async_exitstack_clear_current(
+    py: &PyToken<'_>,
+    payload_ptr: *mut ContextlibAsyncExitStackExitPayload,
+) {
     unsafe {
-        let suppressed = payload_bool(payload_ptr, ASYNC_EXITSTACK_SLOT_SUPPRESSED);
+        let suppressed = payload_bool(payload_ptr, ContextlibAsyncExitStackExitPayload::SUPPRESSED);
         async_exitstack_publish_current_owned(
             py,
             payload_ptr,
@@ -715,27 +705,34 @@ unsafe fn async_exitstack_clear_current(py: &PyToken<'_>, payload_ptr: *mut u64)
 
 unsafe fn async_exitstack_replace_active_owned(
     py: &PyToken<'_>,
-    payload_ptr: *mut u64,
+    payload_ptr: *mut ContextlibAsyncExitStackExitPayload,
     awaitable: u64,
-    kind: i64,
+    kind: ContextlibExitStackAwait,
 ) {
     unsafe {
         let previous = payload_refs::exchange_owned(
             py,
             payload_ptr.cast(),
-            ASYNC_EXITSTACK_SLOT_ACTIVE_AWAIT * std::mem::size_of::<u64>(),
+            ContextlibAsyncExitStackExitPayload::ACTIVE_AWAIT.byte_offset(),
             awaitable,
         );
-        payload_set_i64(payload_ptr, ASYNC_EXITSTACK_SLOT_ACTIVE_KIND, kind);
+        payload_set_i64(
+            payload_ptr,
+            ContextlibAsyncExitStackExitPayload::ACTIVE_KIND,
+            kind.word(),
+        );
         dec_ref_bits(py, previous);
     }
 }
 
-unsafe fn async_exitstack_result(payload_ptr: *mut u64) -> bool {
+unsafe fn async_exitstack_result(payload_ptr: *mut ContextlibAsyncExitStackExitPayload) -> bool {
     unsafe {
-        let received_exc = payload_bool(payload_ptr, ASYNC_EXITSTACK_SLOT_RECEIVED_EXC);
-        let suppressed = payload_bool(payload_ptr, ASYNC_EXITSTACK_SLOT_SUPPRESSED);
-        let current_type = payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_CUR_TYPE);
+        let received_exc = payload_bool(
+            payload_ptr,
+            ContextlibAsyncExitStackExitPayload::RECEIVED_EXC,
+        );
+        let suppressed = payload_bool(payload_ptr, ContextlibAsyncExitStackExitPayload::SUPPRESSED);
+        let current_type = payload_slot(payload_ptr, ContextlibAsyncExitStackExitPayload::CUR_TYPE);
         if received_exc && obj_from_bits(current_type).is_none() {
             return true;
         }
@@ -1044,7 +1041,7 @@ pub(crate) fn molt_contextlib_generator_exit_attached_body(
 }
 
 fn contextlib_asyncgen_enter_impl(_py: &PyToken<'_>, agen_bits: u64) -> u64 {
-    let payload = (2 * std::mem::size_of::<u64>()) as u64;
+    let payload = ContextlibAsyncGenEnterPayload::BYTES as u64;
     let future_bits =
         molt_future_new_attached_body(_py, contextlib_asyncgen_enter_poll_fn_addr(), payload);
     if obj_from_bits(future_bits).is_none() {
@@ -1055,10 +1052,16 @@ fn contextlib_asyncgen_enter_impl(_py: &PyToken<'_>, agen_bits: u64) -> u64 {
         return MoltObject::none().bits();
     }
     unsafe {
-        let payload_ptr = future_ptr as *mut u64;
-        *payload_ptr.add(ASYNCGEN_ENTER_SLOT_AGEN) = MoltObject::none().bits();
-        *payload_ptr.add(ASYNCGEN_ENTER_SLOT_AWAIT) = MoltObject::none().bits();
-        payload_replace_borrowed(_py, payload_ptr, ASYNCGEN_ENTER_SLOT_AGEN, agen_bits);
+        let payload_ptr = future_ptr.cast::<ContextlibAsyncGenEnterPayload>();
+        payload_ptr.write(ContextlibAsyncGenEnterPayload::initialized(
+            MoltObject::none().bits(),
+        ));
+        payload_replace_borrowed(
+            _py,
+            payload_ptr,
+            ContextlibAsyncGenEnterPayload::GENERATOR,
+            agen_bits,
+        );
     }
     future_bits
 }
@@ -1079,7 +1082,7 @@ fn contextlib_asyncgen_exit_impl(
     exc_bits: u64,
     tb_bits: u64,
 ) -> u64 {
-    let payload = (7 * std::mem::size_of::<u64>()) as u64;
+    let payload = ContextlibAsyncGenExitPayload::BYTES as u64;
     let future_bits =
         molt_future_new_attached_body(_py, contextlib_asyncgen_exit_poll_fn_addr(), payload);
     if obj_from_bits(future_bits).is_none() {
@@ -1090,15 +1093,39 @@ fn contextlib_asyncgen_exit_impl(
         return MoltObject::none().bits();
     }
     unsafe {
-        let payload_ptr = future_ptr as *mut u64;
-        for idx in 0..7 {
-            *payload_ptr.add(idx) = MoltObject::none().bits();
-        }
-        payload_replace_borrowed(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_AGEN, agen_bits);
-        payload_replace_borrowed(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_EXC_TYPE, exc_type_bits);
-        payload_replace_borrowed(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_EXC, exc_bits);
-        payload_replace_borrowed(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_TB, tb_bits);
-        payload_set_i64(payload_ptr, ASYNCGEN_EXIT_SLOT_MODE, 0);
+        let payload_ptr = future_ptr.cast::<ContextlibAsyncGenExitPayload>();
+        payload_ptr.write(ContextlibAsyncGenExitPayload::initialized(
+            MoltObject::none().bits(),
+        ));
+        payload_replace_borrowed(
+            _py,
+            payload_ptr,
+            ContextlibAsyncGenExitPayload::GENERATOR,
+            agen_bits,
+        );
+        payload_replace_borrowed(
+            _py,
+            payload_ptr,
+            ContextlibAsyncGenExitPayload::EXC_TYPE,
+            exc_type_bits,
+        );
+        payload_replace_borrowed(
+            _py,
+            payload_ptr,
+            ContextlibAsyncGenExitPayload::EXCEPTION,
+            exc_bits,
+        );
+        payload_replace_borrowed(
+            _py,
+            payload_ptr,
+            ContextlibAsyncGenExitPayload::TRACEBACK,
+            tb_bits,
+        );
+        payload_set_i64(
+            payload_ptr,
+            ContextlibAsyncGenExitPayload::MODE,
+            ContextlibAsyncGenExitMode::Initial.word(),
+        );
     }
     future_bits
 }
@@ -1479,7 +1506,7 @@ pub(crate) fn molt_contextlib_async_exitstack_enter_context_attached_body(
     cm_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let payload = (3 * std::mem::size_of::<u64>()) as u64;
+        let payload = ContextlibAsyncExitStackEnterPayload::BYTES as u64;
         let future_bits = molt_future_new_attached_body(
             _py,
             contextlib_async_exitstack_enter_context_poll_fn_addr(),
@@ -1493,11 +1520,19 @@ pub(crate) fn molt_contextlib_async_exitstack_enter_context_attached_body(
             return MoltObject::none().bits();
         }
         unsafe {
-            let payload_ptr = future_ptr as *mut u64;
-            *payload_ptr.add(ASYNC_EXITSTACK_ENTER_SLOT_HANDLE) = handle_bits;
-            *payload_ptr.add(ASYNC_EXITSTACK_ENTER_SLOT_CM) = MoltObject::none().bits();
-            *payload_ptr.add(ASYNC_EXITSTACK_ENTER_SLOT_AWAIT) = MoltObject::none().bits();
-            payload_replace_borrowed(_py, payload_ptr, ASYNC_EXITSTACK_ENTER_SLOT_CM, cm_bits);
+            let payload_ptr = future_ptr.cast::<ContextlibAsyncExitStackEnterPayload>();
+            payload_ptr.write(ContextlibAsyncExitStackEnterPayload::initialized(
+                MoltObject::none().bits(),
+            ));
+            ContextlibAsyncExitStackEnterPayload::HANDLE
+                .address(payload_ptr)
+                .write(handle_bits);
+            payload_replace_borrowed(
+                _py,
+                payload_ptr,
+                ContextlibAsyncExitStackEnterPayload::MANAGER,
+                cm_bits,
+            );
         }
         future_bits
     })
@@ -1511,7 +1546,7 @@ pub(crate) fn molt_contextlib_async_exitstack_exit_attached_body(
     tb_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let payload = (9 * std::mem::size_of::<u64>()) as u64;
+        let payload = ContextlibAsyncExitStackExitPayload::BYTES as u64;
         let future_bits = molt_future_new_attached_body(
             _py,
             contextlib_async_exitstack_exit_poll_fn_addr(),
@@ -1525,11 +1560,13 @@ pub(crate) fn molt_contextlib_async_exitstack_exit_attached_body(
             return MoltObject::none().bits();
         }
         unsafe {
-            let payload_ptr = future_ptr as *mut u64;
-            for idx in 0..9 {
-                *payload_ptr.add(idx) = MoltObject::none().bits();
-            }
-            *payload_ptr.add(ASYNC_EXITSTACK_SLOT_HANDLE) = handle_bits;
+            let payload_ptr = future_ptr.cast::<ContextlibAsyncExitStackExitPayload>();
+            payload_ptr.write(ContextlibAsyncExitStackExitPayload::initialized(
+                MoltObject::none().bits(),
+            ));
+            ContextlibAsyncExitStackExitPayload::HANDLE
+                .address(payload_ptr)
+                .write(handle_bits);
             inc_ref_bits(_py, exc_type_bits);
             inc_ref_bits(_py, exc_bits);
             inc_ref_bits(_py, tb_bits);
@@ -1542,13 +1579,13 @@ pub(crate) fn molt_contextlib_async_exitstack_exit_attached_body(
             );
             payload_set_bool(
                 payload_ptr,
-                ASYNC_EXITSTACK_SLOT_RECEIVED_EXC,
+                ContextlibAsyncExitStackExitPayload::RECEIVED_EXC,
                 !obj_from_bits(exc_type_bits).is_none(),
             );
             payload_set_i64(
                 payload_ptr,
-                ASYNC_EXITSTACK_SLOT_ACTIVE_KIND,
-                ASYNC_EXITSTACK_ACTIVE_NONE,
+                ContextlibAsyncExitStackExitPayload::ACTIVE_KIND,
+                ContextlibExitStackAwait::Inactive.word(),
             );
         }
         future_bits
@@ -1567,19 +1604,19 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_enter_poll_attached_body(
             if obj_ptr.is_null() {
                 return MoltObject::none().bits() as i64;
             }
-            let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < 2 * std::mem::size_of::<u64>() {
+            if payload_bytes < ContextlibAsyncGenEnterPayload::BYTES {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "invalid contextlib async payload",
                 );
             }
-            let payload_ptr = obj_ptr as *mut u64;
+            let payload_ptr = obj_ptr.cast::<ContextlibAsyncGenEnterPayload>();
 
-            if crate::object::object_state(obj_ptr) == 0 {
-                let agen_bits = payload_slot(payload_ptr, ASYNCGEN_ENTER_SLOT_AGEN);
+            if crate::object::object_state(obj_ptr) == ContextlibPollPhase::Initial.word() {
+                let agen_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncGenEnterPayload::GENERATOR);
                 let await_bits = call_method0(_py, agen_bits, crate::NameId::DunderAnext);
                 if exception_pending(_py) {
                     let raised_bits = take_pending_exception(_py);
@@ -1596,11 +1633,16 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_enter_poll_attached_body(
                 if exception_pending(_py) {
                     return MoltObject::none().bits() as i64;
                 }
-                payload_replace_owned(_py, payload_ptr, ASYNCGEN_ENTER_SLOT_AWAIT, await_bits);
-                crate::object::object_set_state(obj_ptr, 1);
+                payload_replace_owned(
+                    _py,
+                    payload_ptr,
+                    ContextlibAsyncGenEnterPayload::AWAITABLE,
+                    await_bits,
+                );
+                crate::object::object_set_state(obj_ptr, ContextlibPollPhase::Awaiting.word());
             }
 
-            let await_bits = payload_slot(payload_ptr, ASYNCGEN_ENTER_SLOT_AWAIT);
+            let await_bits = payload_slot(payload_ptr, ContextlibAsyncGenEnterPayload::AWAITABLE);
             if obj_from_bits(await_bits).is_none() {
                 return raise_exception::<i64>(
                     _py,
@@ -1612,7 +1654,7 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_enter_poll_attached_body(
             if res == pending_bits_i64() {
                 return res;
             }
-            payload_clear(_py, payload_ptr, ASYNCGEN_ENTER_SLOT_AWAIT);
+            payload_clear(_py, payload_ptr, ContextlibAsyncGenEnterPayload::AWAITABLE);
             if exception_pending(_py) {
                 let raised_bits = take_pending_exception(_py);
                 if crate::builtins::exceptions::exception_matches_kind(
@@ -1641,22 +1683,22 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
             if obj_ptr.is_null() {
                 return MoltObject::none().bits() as i64;
             }
-            let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < 7 * std::mem::size_of::<u64>() {
+            if payload_bytes < ContextlibAsyncGenExitPayload::BYTES {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "invalid contextlib async payload",
                 );
             }
-            let payload_ptr = obj_ptr as *mut u64;
+            let payload_ptr = obj_ptr.cast::<ContextlibAsyncGenExitPayload>();
 
-            if crate::object::object_state(obj_ptr) == 0 {
-                let agen_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_AGEN);
-                let exc_type_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_EXC_TYPE);
-                let exc_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_EXC);
-                let tb_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_TB);
+            if crate::object::object_state(obj_ptr) == ContextlibPollPhase::Initial.word() {
+                let agen_bits = payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::GENERATOR);
+                let exc_type_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::EXC_TYPE);
+                let exc_bits = payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::EXCEPTION);
+                let tb_bits = payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::TRACEBACK);
 
                 if obj_from_bits(exc_type_bits).is_none() {
                     let await_bits = call_method0(_py, agen_bits, crate::NameId::DunderAnext);
@@ -1664,7 +1706,7 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
                         let raised_bits = take_pending_exception(_py);
                         return asyncgen_exit_handle_exception(
                             _py,
-                            ASYNCGEN_EXIT_MODE_ANEXT,
+                            Some(ContextlibAsyncGenExitMode::Next),
                             raised_bits,
                             MoltObject::none().bits(),
                             MoltObject::none().bits(),
@@ -1674,13 +1716,18 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
                     if exception_pending(_py) {
                         return MoltObject::none().bits() as i64;
                     }
-                    payload_replace_owned(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_AWAIT, await_bits);
+                    payload_replace_owned(
+                        _py,
+                        payload_ptr,
+                        ContextlibAsyncGenExitPayload::AWAITABLE,
+                        await_bits,
+                    );
                     payload_set_i64(
                         payload_ptr,
-                        ASYNCGEN_EXIT_SLOT_MODE,
-                        ASYNCGEN_EXIT_MODE_ANEXT,
+                        ContextlibAsyncGenExitPayload::MODE,
+                        ContextlibAsyncGenExitMode::Next.word(),
                     );
-                    crate::object::object_set_state(obj_ptr, 1);
+                    crate::object::object_set_state(obj_ptr, ContextlibPollPhase::Awaiting.word());
                     return pending_bits_i64();
                 }
 
@@ -1692,7 +1739,7 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
                 payload_replace_owned(
                     _py,
                     payload_ptr,
-                    ASYNCGEN_EXIT_SLOT_NORMALIZED_EXC,
+                    ContextlibAsyncGenExitPayload::NORMALIZED_EXC,
                     normalized_exc,
                 );
                 let await_bits =
@@ -1701,9 +1748,9 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
                     let raised_bits = take_pending_exception(_py);
                     return asyncgen_exit_handle_exception(
                         _py,
-                        ASYNCGEN_EXIT_MODE_THROW,
+                        Some(ContextlibAsyncGenExitMode::Throw),
                         raised_bits,
-                        payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_NORMALIZED_EXC),
+                        payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::NORMALIZED_EXC),
                         tb_bits,
                     );
                 }
@@ -1711,17 +1758,22 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
                 if exception_pending(_py) {
                     return MoltObject::none().bits() as i64;
                 }
-                payload_replace_owned(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_AWAIT, await_bits);
+                payload_replace_owned(
+                    _py,
+                    payload_ptr,
+                    ContextlibAsyncGenExitPayload::AWAITABLE,
+                    await_bits,
+                );
                 payload_set_i64(
                     payload_ptr,
-                    ASYNCGEN_EXIT_SLOT_MODE,
-                    ASYNCGEN_EXIT_MODE_THROW,
+                    ContextlibAsyncGenExitPayload::MODE,
+                    ContextlibAsyncGenExitMode::Throw.word(),
                 );
-                crate::object::object_set_state(obj_ptr, 1);
+                crate::object::object_set_state(obj_ptr, ContextlibPollPhase::Awaiting.word());
                 return pending_bits_i64();
             }
 
-            let await_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_AWAIT);
+            let await_bits = payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::AWAITABLE);
             if obj_from_bits(await_bits).is_none() {
                 return raise_exception::<i64>(
                     _py,
@@ -1733,13 +1785,17 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
             if res == pending_bits_i64() {
                 return res;
             }
-            payload_clear(_py, payload_ptr, ASYNCGEN_EXIT_SLOT_AWAIT);
+            payload_clear(_py, payload_ptr, ContextlibAsyncGenExitPayload::AWAITABLE);
 
-            let mode = payload_i64(payload_ptr, ASYNCGEN_EXIT_SLOT_MODE);
-            let normalized_exc_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_NORMALIZED_EXC);
+            let mode = ContextlibAsyncGenExitMode::decode(payload_i64(
+                payload_ptr,
+                ContextlibAsyncGenExitPayload::MODE,
+            ));
+            let normalized_exc_bits =
+                payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::NORMALIZED_EXC);
             if exception_pending(_py) {
                 let raised_bits = take_pending_exception(_py);
-                let tb_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_TB);
+                let tb_bits = payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::TRACEBACK);
                 return asyncgen_exit_handle_exception(
                     _py,
                     mode,
@@ -1752,15 +1808,15 @@ pub(crate) unsafe fn molt_contextlib_asyncgen_exit_poll_attached_body(
             if !obj_from_bits(res as u64).is_none() {
                 dec_ref_bits(_py, res as u64);
             }
-            if mode == ASYNCGEN_EXIT_MODE_ANEXT {
+            if mode == Some(ContextlibAsyncGenExitMode::Next) {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "generator didn't stop",
                 );
             }
-            if mode == ASYNCGEN_EXIT_MODE_THROW {
-                let agen_bits = payload_slot(payload_ptr, ASYNCGEN_EXIT_SLOT_AGEN);
+            if mode == Some(ContextlibAsyncGenExitMode::Throw) {
+                let agen_bits = payload_slot(payload_ptr, ContextlibAsyncGenExitPayload::GENERATOR);
                 match asyncgen_state_closed(_py, agen_bits) {
                     Ok(true) => return MoltObject::from_bool(true).bits() as i64,
                     Ok(false) => {}
@@ -1793,19 +1849,19 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_enter_context_poll_attached
             if obj_ptr.is_null() {
                 return MoltObject::none().bits() as i64;
             }
-            let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < 3 * std::mem::size_of::<u64>() {
+            if payload_bytes < ContextlibAsyncExitStackEnterPayload::BYTES {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "invalid contextlib async payload",
                 );
             }
-            let payload_ptr = obj_ptr as *mut u64;
+            let payload_ptr = obj_ptr.cast::<ContextlibAsyncExitStackEnterPayload>();
 
-            if crate::object::object_state(obj_ptr) == 0 {
-                let cm_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_ENTER_SLOT_CM);
+            if crate::object::object_state(obj_ptr) == ContextlibPollPhase::Initial.word() {
+                let cm_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncExitStackEnterPayload::MANAGER);
                 let await_bits = call_method0(_py, cm_bits, crate::NameId::DunderAenter);
                 if exception_pending(_py) {
                     let raised_bits = take_pending_exception(_py);
@@ -1830,14 +1886,15 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_enter_context_poll_attached
                 payload_replace_owned(
                     _py,
                     payload_ptr,
-                    ASYNC_EXITSTACK_ENTER_SLOT_AWAIT,
+                    ContextlibAsyncExitStackEnterPayload::AWAITABLE,
                     await_bits,
                 );
-                crate::object::object_set_state(obj_ptr, 1);
+                crate::object::object_set_state(obj_ptr, ContextlibPollPhase::Awaiting.word());
                 return pending_bits_i64();
             }
 
-            let await_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_ENTER_SLOT_AWAIT);
+            let await_bits =
+                payload_slot(payload_ptr, ContextlibAsyncExitStackEnterPayload::AWAITABLE);
             if obj_from_bits(await_bits).is_none() {
                 return raise_exception::<i64>(
                     _py,
@@ -1849,12 +1906,16 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_enter_context_poll_attached
             if res == pending_bits_i64() {
                 return res;
             }
-            payload_clear(_py, payload_ptr, ASYNC_EXITSTACK_ENTER_SLOT_AWAIT);
+            payload_clear(
+                _py,
+                payload_ptr,
+                ContextlibAsyncExitStackEnterPayload::AWAITABLE,
+            );
             if exception_pending(_py) {
                 return res;
             }
 
-            let cm_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_ENTER_SLOT_CM);
+            let cm_bits = payload_slot(payload_ptr, ContextlibAsyncExitStackEnterPayload::MANAGER);
             let Some(exit_name_bits) = crate::NameId::DunderAexit.owned_bits(_py) else {
                 return MoltObject::none().bits() as i64;
             };
@@ -1872,7 +1933,8 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_enter_context_poll_attached
                 crate::AttributeLookup::Error => return MoltObject::none().bits() as i64,
             };
 
-            let handle_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_ENTER_SLOT_HANDLE);
+            let handle_bits =
+                payload_slot(payload_ptr, ContextlibAsyncExitStackEnterPayload::HANDLE);
             let push_res = {
                 let handle = match exitstack_from_bits_mut(_py, handle_bits) {
                     Ok(handle) => handle,
@@ -1907,22 +1969,26 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
             if obj_ptr.is_null() {
                 return MoltObject::none().bits() as i64;
             }
-            let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < 9 * std::mem::size_of::<u64>() {
+            if payload_bytes < ContextlibAsyncExitStackExitPayload::BYTES {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "invalid contextlib async payload",
                 );
             }
-            let payload_ptr = obj_ptr as *mut u64;
+            let payload_ptr = obj_ptr.cast::<ContextlibAsyncExitStackExitPayload>();
 
             loop {
-                let active_await_bits =
-                    payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_ACTIVE_AWAIT);
+                let active_await_bits = payload_slot(
+                    payload_ptr,
+                    ContextlibAsyncExitStackExitPayload::ACTIVE_AWAIT,
+                );
                 if !obj_from_bits(active_await_bits).is_none() {
-                    let active_kind = payload_i64(payload_ptr, ASYNC_EXITSTACK_SLOT_ACTIVE_KIND);
+                    let active_kind = ContextlibExitStackAwait::decode(payload_i64(
+                        payload_ptr,
+                        ContextlibAsyncExitStackExitPayload::ACTIVE_KIND,
+                    ));
                     let res = molt_future_poll_attached_body(_py, active_await_bits);
                     if res == pending_bits_i64() {
                         return res;
@@ -1932,7 +1998,7 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
                         _py,
                         payload_ptr,
                         MoltObject::none().bits(),
-                        ASYNC_EXITSTACK_ACTIVE_NONE,
+                        ContextlibExitStackAwait::Inactive,
                     );
 
                     if exception_pending(_py) {
@@ -1947,7 +2013,7 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
                         continue;
                     }
 
-                    if active_kind == ASYNC_EXITSTACK_ACTIVE_EXIT {
+                    if active_kind == Some(ContextlibExitStackAwait::Exit) {
                         let callback_suppressed = is_truthy(_py, obj_from_bits(res.bits()));
                         if exception_pending(_py) {
                             let new_exc_bits = take_pending_exception(_py);
@@ -1967,7 +2033,8 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
                     continue;
                 }
 
-                let handle_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_HANDLE);
+                let handle_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncExitStackExitPayload::HANDLE);
                 let callback = {
                     let handle = match exitstack_from_bits_mut(_py, handle_bits) {
                         Ok(handle) => handle,
@@ -1976,9 +2043,12 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
                     handle.callbacks.pop()
                 };
                 let Some(mut callback) = callback else {
-                    let current_exc_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_CUR_EXC);
-                    let current_exc_owned =
-                        payload_bool(payload_ptr, ASYNC_EXITSTACK_SLOT_CUR_EXC_OWNED);
+                    let current_exc_bits =
+                        payload_slot(payload_ptr, ContextlibAsyncExitStackExitPayload::CUR_EXC);
+                    let current_exc_owned = payload_bool(
+                        payload_ptr,
+                        ContextlibAsyncExitStackExitPayload::CUR_EXC_OWNED,
+                    );
                     if current_exc_owned && !obj_from_bits(current_exc_bits).is_none() {
                         inc_ref_bits(_py, current_exc_bits);
                         async_exitstack_clear_current(_py, payload_ptr);
@@ -1990,9 +2060,12 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
                 };
 
                 let callback_kind = callback.kind;
-                let current_type_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_CUR_TYPE);
-                let current_exc_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_CUR_EXC);
-                let current_tb_bits = payload_slot(payload_ptr, ASYNC_EXITSTACK_SLOT_CUR_TB);
+                let current_type_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncExitStackExitPayload::CUR_TYPE);
+                let current_exc_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncExitStackExitPayload::CUR_EXC);
+                let current_tb_bits =
+                    payload_slot(payload_ptr, ContextlibAsyncExitStackExitPayload::CUR_TB);
 
                 let out = match callback_kind {
                     ExitStackCallbackKind::Exit => call_callable3(
@@ -2039,9 +2112,9 @@ pub(crate) unsafe fn molt_contextlib_async_exitstack_exit_poll_attached_body(
                     continue;
                 }
                 let active_kind = if callback_kind == ExitStackCallbackKind::Exit {
-                    ASYNC_EXITSTACK_ACTIVE_EXIT
+                    ContextlibExitStackAwait::Exit
                 } else {
-                    ASYNC_EXITSTACK_ACTIVE_CALLBACK
+                    ContextlibExitStackAwait::Callback
                 };
                 async_exitstack_replace_active_owned(_py, payload_ptr, awaitable, active_kind);
             }
@@ -2083,7 +2156,8 @@ mod payload_publication_tests {
 
         {
             let py = __py;
-            let payload = ptr_from_bits(CALLBACK_OWNER.load(Ordering::Relaxed)).cast::<u64>();
+            let payload = ptr_from_bits(CALLBACK_OWNER.load(Ordering::Relaxed))
+                .cast::<ContextlibAsyncExitStackExitPayload>();
             let suppressed = EXPECT_SUPPRESSED.load(Ordering::Relaxed);
             unsafe {
                 for index in 0..3 {
@@ -2093,17 +2167,17 @@ mod payload_publication_tests {
                         MoltObject::from_int(11 + index as i64).bits()
                     };
                     assert_eq!(
-                        payload_slot(payload, ASYNC_EXITSTACK_SLOT_CUR_TYPE + index),
+                        payload.cast::<u64>().add(1 + index).read(),
                         expected,
                         "callback observed a partially published exception triple"
                     );
                 }
                 assert_eq!(
-                    payload_bool(payload, ASYNC_EXITSTACK_SLOT_SUPPRESSED),
+                    payload_bool(payload, ContextlibAsyncExitStackExitPayload::SUPPRESSED),
                     suppressed
                 );
                 assert_eq!(
-                    payload_bool(payload, ASYNC_EXITSTACK_SLOT_CUR_EXC_OWNED),
+                    payload_bool(payload, ContextlibAsyncExitStackExitPayload::CUR_EXC_OWNED),
                     !suppressed
                 );
                 async_exitstack_publish_current_owned(
@@ -2129,21 +2203,22 @@ mod payload_publication_tests {
 
         {
             let py = __py;
-            let payload = ptr_from_bits(CALLBACK_OWNER.load(Ordering::Relaxed)).cast::<u64>();
+            let payload = ptr_from_bits(CALLBACK_OWNER.load(Ordering::Relaxed))
+                .cast::<ContextlibAsyncExitStackExitPayload>();
             unsafe {
                 assert_eq!(
-                    payload_slot(payload, ASYNC_EXITSTACK_SLOT_ACTIVE_AWAIT),
+                    payload_slot(payload, ContextlibAsyncExitStackExitPayload::ACTIVE_AWAIT),
                     EXPECT_AWAIT.load(Ordering::Relaxed)
                 );
                 assert_eq!(
-                    payload_i64(payload, ASYNC_EXITSTACK_SLOT_ACTIVE_KIND),
+                    payload_i64(payload, ContextlibAsyncExitStackExitPayload::ACTIVE_KIND),
                     EXPECT_KIND.load(Ordering::Relaxed)
                 );
                 async_exitstack_replace_active_owned(
                     py,
                     payload,
                     MoltObject::from_int(77).bits(),
-                    ASYNC_EXITSTACK_ACTIVE_EXIT,
+                    ContextlibExitStackAwait::Exit,
                 );
             }
             CALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -2173,12 +2248,15 @@ mod payload_publication_tests {
     }
 
     fn owner(py: &crate::PyToken<'_>) -> u64 {
-        let owner = crate::molt_alloc_attached_body(py, (9 * std::mem::size_of::<u64>()) as u64);
-        let ptr = ptr_from_bits(owner).cast::<u64>();
+        let owner =
+            crate::molt_alloc_attached_body(py, ContextlibAsyncExitStackExitPayload::BYTES as u64);
+        let ptr = ptr_from_bits(owner).cast::<ContextlibAsyncExitStackExitPayload>();
         assert!(!ptr.is_null());
-        for index in 0..9 {
-            unsafe { ptr.add(index).write(MoltObject::none().bits()) };
-        }
+        unsafe {
+            ptr.write(ContextlibAsyncExitStackExitPayload::initialized(
+                MoltObject::none().bits(),
+            ))
+        };
         crate::molt_object_publish_initialized_attached_body(py, owner);
         owner
     }
@@ -2193,7 +2271,7 @@ mod payload_publication_tests {
             // reference slots; no exception dispatch is performed in this test.
             for suppressed in [false, true] {
                 let owner = owner(py);
-                let payload = ptr_from_bits(owner).cast::<u64>();
+                let payload = ptr_from_bits(owner).cast::<ContextlibAsyncExitStackExitPayload>();
                 let hook = function(py, exception_released as *const ());
                 let values: [u64; 3] = std::array::from_fn(|_| function(py, value as *const ()));
                 let weak: [u64; 3] = std::array::from_fn(|index| {
@@ -2201,14 +2279,24 @@ mod payload_publication_tests {
                 });
                 unsafe {
                     async_exitstack_publish_current_owned(py, payload, values, false, true);
-                    payload_replace_borrowed(py, payload, ASYNC_EXITSTACK_SLOT_CUR_TYPE, values[0]);
+                    payload_replace_borrowed(
+                        py,
+                        payload,
+                        ContextlibAsyncExitStackExitPayload::CUR_TYPE,
+                        values[0],
+                    );
                     let retained =
                         crate::builtins::weakref_type::molt_weakref_call_attached_body(py, weak[0]);
                     assert_eq!(
                         retained, values[0],
                         "borrowed self-assignment lost the sole owner"
                     );
-                    payload_replace_owned(py, payload, ASYNC_EXITSTACK_SLOT_CUR_TYPE, retained);
+                    payload_replace_owned(
+                        py,
+                        payload,
+                        ContextlibAsyncExitStackExitPayload::CUR_TYPE,
+                        retained,
+                    );
                 }
                 CALLBACK_OWNER.store(owner, Ordering::Relaxed);
                 CALLBACK_CALLS.store(0, Ordering::Relaxed);
@@ -2230,7 +2318,7 @@ mod payload_publication_tests {
                     assert_eq!(CALLBACK_CALLS.load(Ordering::Relaxed), 1);
                     for (index, owner) in weak.iter().enumerate() {
                         assert_eq!(
-                            payload_slot(payload, ASYNC_EXITSTACK_SLOT_CUR_TYPE + index),
+                            payload.cast::<u64>().add(1 + index).read(),
                             MoltObject::from_int(77).bits()
                         );
                         assert!(
@@ -2243,8 +2331,14 @@ mod payload_publication_tests {
                             "displaced owner leaked"
                         );
                     }
-                    assert!(!payload_bool(payload, ASYNC_EXITSTACK_SLOT_SUPPRESSED));
-                    assert!(payload_bool(payload, ASYNC_EXITSTACK_SLOT_CUR_EXC_OWNED));
+                    assert!(!payload_bool(
+                        payload,
+                        ContextlibAsyncExitStackExitPayload::SUPPRESSED
+                    ));
+                    assert!(payload_bool(
+                        payload,
+                        ContextlibAsyncExitStackExitPayload::CUR_EXC_OWNED
+                    ));
                     async_exitstack_clear_current(py, payload);
                 }
                 CALLBACK_OWNER.store(0, Ordering::Relaxed);
@@ -2262,9 +2356,12 @@ mod payload_publication_tests {
     fn payload_reference_active_await_publication_keeps_kind_coherent_through_callback_reentry() {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
-            for kind in [ASYNC_EXITSTACK_ACTIVE_NONE, ASYNC_EXITSTACK_ACTIVE_CALLBACK] {
+            for kind in [
+                ContextlibExitStackAwait::Inactive,
+                ContextlibExitStackAwait::Callback,
+            ] {
                 let owner = owner(py);
-                let payload = ptr_from_bits(owner).cast::<u64>();
+                let payload = ptr_from_bits(owner).cast::<ContextlibAsyncExitStackExitPayload>();
                 let old = function(py, value as *const ());
                 let hook = function(py, await_released as *const ());
                 let weak = watched(py, old, hook);
@@ -2273,10 +2370,10 @@ mod payload_publication_tests {
                         py,
                         payload,
                         old,
-                        ASYNC_EXITSTACK_ACTIVE_EXIT,
+                        ContextlibExitStackAwait::Exit,
                     )
                 };
-                let next = if kind == ASYNC_EXITSTACK_ACTIVE_NONE {
+                let next = if kind == ContextlibExitStackAwait::Inactive {
                     MoltObject::none().bits()
                 } else {
                     MoltObject::from_int(11).bits()
@@ -2284,17 +2381,17 @@ mod payload_publication_tests {
                 CALLBACK_OWNER.store(owner, Ordering::Relaxed);
                 CALLBACK_CALLS.store(0, Ordering::Relaxed);
                 EXPECT_AWAIT.store(next, Ordering::Relaxed);
-                EXPECT_KIND.store(kind, Ordering::Relaxed);
+                EXPECT_KIND.store(kind.word(), Ordering::Relaxed);
                 unsafe {
                     async_exitstack_replace_active_owned(py, payload, next, kind);
                     assert_eq!(CALLBACK_CALLS.load(Ordering::Relaxed), 1);
                     assert_eq!(
-                        payload_slot(payload, ASYNC_EXITSTACK_SLOT_ACTIVE_AWAIT),
+                        payload_slot(payload, ContextlibAsyncExitStackExitPayload::ACTIVE_AWAIT),
                         MoltObject::from_int(77).bits()
                     );
                     assert_eq!(
-                        payload_i64(payload, ASYNC_EXITSTACK_SLOT_ACTIVE_KIND),
-                        ASYNC_EXITSTACK_ACTIVE_EXIT
+                        payload_i64(payload, ContextlibAsyncExitStackExitPayload::ACTIVE_KIND),
+                        ContextlibExitStackAwait::Exit.word()
                     );
                 }
                 assert!(

@@ -16,7 +16,7 @@ unsafe extern "C" fn observe_type(_object: *mut PyObject) -> std::ffi::c_int {
 
 unsafe fn subject() -> OwnedPyObject {
     let mut slots = [PyType_Slot {
-        slot: 0,
+        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
         pfunc: ptr::null_mut(),
     }];
     let mut spec = PyType_Spec {
@@ -118,10 +118,7 @@ fn watcher_api_uses_canonical_errors_and_allows_unassignable_tags() {
             }
         }
         let mut unready: PyTypeObject = std::mem::zeroed();
-        unready.ob_base.ob_base = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyType_Type,
-        };
+        unready.ob_base.ob_base = PyObject::new(1, &raw mut PyType_Type);
         assert_eq!(typeobj::PyType_Watch(ids[0], (&raw mut unready).cast()), 0);
         expect_no_error(_py);
         assert_eq!(unready.tp_watched, 1 << ids[0]);
@@ -170,7 +167,7 @@ fn checked_type_observers_reject_terminal_managed_pins_without_resurrection() {
             OwnedPyObject::from_owned(strings::PyUnicode_FromString(c"__init__".as_ptr()));
         assert!(!typeobj::_PyType_Lookup(tp, lookup_name.as_ptr()).is_null());
         let header = crate::header_from_obj_ptr(pointer);
-        let c_refs = (*view).ob_refcnt;
+        let c_refs = (*view).refcount.get();
         let runtime_refs = (*header).ref_count_snapshot();
         let flags = (*tp).tp_flags;
         let version_tag = (*tp).tp_version_tag;
@@ -193,7 +190,7 @@ fn checked_type_observers_reject_terminal_managed_pins_without_resurrection() {
         assert_eq!(WATCHER_CALLS.with(Cell::get), 0);
         assert_eq!((*tp).tp_flags, flags);
         assert_eq!((*tp).tp_version_tag, version_tag);
-        assert_eq!((*view).ob_refcnt, c_refs);
+        assert_eq!((*view).refcount.get(), c_refs);
         assert_eq!((*header).ref_count_snapshot(), runtime_refs);
         expect_no_error(py);
         assert_eq!(typeobj::PyType_Unwatch(watcher, view), 0);

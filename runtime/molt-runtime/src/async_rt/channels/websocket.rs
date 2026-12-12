@@ -1,5 +1,7 @@
 use crate::BuiltinExc;
 use crossbeam_channel::{Receiver, Sender};
+#[cfg(molt_net)]
+use molt_codegen_abi::{IoEvents, IoWaitPhase, IoWaitPrefix};
 #[cfg(molt_has_net_io)]
 use std::net::TcpStream;
 #[cfg(molt_has_net_io)]
@@ -20,17 +22,14 @@ use crate::audit::AuditArgs;
 use crate::libc_compat as libc;
 #[cfg(molt_net)]
 use crate::string_obj_to_owned;
-#[cfg(molt_net)]
-use crate::{
-    IO_EVENT_ERROR, IO_EVENT_READ, IO_EVENT_WRITE, dec_ref_bits, header_from_obj_ptr, inc_ref_bits,
-    monotonic_now_secs, obj_from_bits, resolve_obj_ptr, runtime_state, to_f64, to_i64,
-};
 use crate::{
     MoltObject, PyToken, alloc_bytes, alloc_tuple, opaque_handle_bits, pending_bits_i64,
     ptr_from_bits, raise_exception, release_ptr, usize_from_bits,
 };
 #[cfg(molt_has_net_io)]
 use crate::{alloc_string, raise_os_error};
+#[cfg(molt_net)]
+use crate::{dec_ref_bits, monotonic_now_secs, obj_from_bits, runtime_state, to_i64};
 #[cfg(molt_has_net_io)]
 use mio::net::TcpStream as MioTcpStream;
 #[cfg(molt_has_net_io)]
@@ -615,38 +614,11 @@ fn ws_url_has_supported_scheme(url: &str) -> bool {
 }
 
 #[cfg(molt_has_net_io)]
-pub(crate) fn ws_wait_detach_resource(future_ptr: *mut u8) -> u64 {
-    if future_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    let _header = unsafe { header_from_obj_ptr(future_ptr) };
-    let payload_bytes = unsafe { crate::object::object_payload_size(future_ptr) };
-    if payload_bytes < std::mem::size_of::<u64>() {
-        return MoltObject::none().bits();
-    }
-    let payload_ptr = future_ptr as *mut u64;
-    unsafe { payload_ptr.replace(MoltObject::none().bits()) }
-}
-
-#[cfg(molt_has_net_io)]
 pub(crate) fn ws_wait_release_detached_resource(_py: &PyToken<'_>, ws_bits: u64) {
     let ws_ptr = ptr_from_bits(ws_bits);
     if !ws_ptr.is_null() {
         ws_ref_dec(_py, ws_ptr as *mut MoltWebSocket);
     }
-}
-
-#[cfg(molt_wasm_net)]
-pub(crate) fn ws_wait_detach_resource(future_ptr: *mut u8) -> u64 {
-    if future_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    let payload_bytes = unsafe { crate::object::object_payload_size(future_ptr) };
-    if payload_bytes < std::mem::size_of::<u64>() {
-        return MoltObject::none().bits();
-    }
-    let payload_ptr = future_ptr as *mut u64;
-    unsafe { payload_ptr.replace(MoltObject::none().bits()) }
 }
 
 #[cfg(molt_wasm_net)]
@@ -1141,23 +1113,16 @@ pub(crate) fn molt_ws_wait_new_attached_body(
         if events == 0 {
             return raise_exception::<_>(_py, BuiltinExc::ValueError, "events must be non-zero");
         }
-        let obj_bits = crate::molt_future_new_attached_body(
+        let obj_bits = crate::async_rt::io_poller::allocate_readiness_wait(
             _py,
             ws_wait_poll_fn_addr(),
-            (3 * std::mem::size_of::<u64>()) as u64,
+            ws_bits,
+            events_bits,
+            timeout_bits,
         );
-        let Some(obj_ptr) = resolve_obj_ptr(obj_bits) else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            let payload_ptr = obj_ptr as *mut u64;
-            *payload_ptr = ws_bits;
-            *payload_ptr.add(1) = events_bits;
-            *payload_ptr.add(2) = timeout_bits;
-            inc_ref_bits(_py, events_bits);
-            inc_ref_bits(_py, timeout_bits);
+        if !obj_from_bits(obj_bits).is_none() {
+            ws_ref_inc(ws_ptr as *mut MoltWebSocket);
         }
-        ws_ref_inc(ws_ptr as *mut MoltWebSocket);
         obj_bits
     })
 }
@@ -1195,23 +1160,16 @@ pub(crate) fn molt_ws_wait_new_attached_body(
         if events == 0 {
             return raise_exception::<_>(_py, BuiltinExc::ValueError, "events must be non-zero");
         }
-        let obj_bits = crate::molt_future_new_attached_body(
+        let obj_bits = crate::async_rt::io_poller::allocate_readiness_wait(
             _py,
             ws_wait_poll_fn_addr(),
-            (3 * std::mem::size_of::<u64>()) as u64,
+            ws_bits,
+            events_bits,
+            timeout_bits,
         );
-        let Some(obj_ptr) = resolve_obj_ptr(obj_bits) else {
-            return MoltObject::none().bits();
-        };
-        unsafe {
-            let payload_ptr = obj_ptr as *mut u64;
-            *payload_ptr = ws_bits;
-            *payload_ptr.add(1) = events_bits;
-            *payload_ptr.add(2) = timeout_bits;
-            inc_ref_bits(_py, events_bits);
-            inc_ref_bits(_py, timeout_bits);
+        if !obj_from_bits(obj_bits).is_none() {
+            ws_ref_inc(ws_ptr as *mut MoltWebSocket);
         }
-        ws_ref_inc(ws_ptr as *mut MoltWebSocket);
         obj_bits
     })
 }
@@ -1225,19 +1183,15 @@ pub(crate) unsafe fn molt_ws_wait_attached_body(_py: &crate::PyToken<'_>, obj_bi
         if obj_ptr.is_null() {
             return MoltObject::none().bits() as i64;
         }
-        // SAFETY: `obj_bits` must reference a live awaitable object.
-        let _header = unsafe { header_from_obj_ptr(obj_ptr) };
-        // SAFETY: header pointer came from a live object header.
         let payload_bytes = unsafe { crate::object::object_payload_size(obj_ptr) };
-        let payload_len = payload_bytes / std::mem::size_of::<u64>();
-        if payload_len < 2 {
+        if payload_bytes < IoWaitPrefix::BYTES {
             return raise_exception::<i64>(_py, BuiltinExc::TypeError, "ws wait payload too small");
         }
-        let payload_ptr = obj_ptr as *mut u64;
-        // SAFETY: payload layout is validated by `payload_len` above.
-        let ws_bits = unsafe { *payload_ptr };
-        // SAFETY: payload has at least two `u64` slots.
-        let events_bits = unsafe { *payload_ptr.add(1) };
+        let payload_ptr = obj_ptr.cast::<IoWaitPrefix>();
+        // SAFETY: the extent check admits the readiness prefix.
+        let ws_bits = unsafe { (*payload_ptr).target };
+        // SAFETY: the extent check admits the readiness prefix.
+        let events_bits = unsafe { (*payload_ptr).events };
         let ws_ptr = ptr_from_bits(ws_bits);
         if ws_ptr.is_null() {
             return raise_exception::<i64>(_py, BuiltinExc::TypeError, "invalid websocket");
@@ -1245,39 +1199,21 @@ pub(crate) unsafe fn molt_ws_wait_attached_body(_py: &crate::PyToken<'_>, obj_bi
         // SAFETY: ws bits are expected to point to a live websocket.
         let ws = unsafe { &*(ws_ptr as *mut MoltWebSocket) };
         if ws.closed.load(AtomicOrdering::Relaxed) {
-            let mask = IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE;
-            return MoltObject::from_int(mask as i64).bits() as i64;
+            let mask = IoEvents::ALL;
+            return MoltObject::from_int(i64::from(mask.bits())).bits() as i64;
         }
-        let events = to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32;
-        if events == 0 {
+        let events = IoEvents::from_bits(to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32);
+        if events.is_empty() {
             return raise_exception::<i64>(_py, BuiltinExc::ValueError, "events must be non-zero");
         }
         // SAFETY: header points at the awaitable header allocated for this object.
-        if crate::object::object_state(obj_ptr) == 0 {
-            let mut timeout: Option<f64> = None;
-            if payload_len >= 3 {
-                // SAFETY: payload length check guarantees index 2 exists.
-                let timeout_bits = unsafe { *payload_ptr.add(2) };
-                let timeout_obj = obj_from_bits(timeout_bits);
-                if !timeout_obj.is_none() {
-                    if let Some(val) = to_f64(timeout_obj) {
-                        if !val.is_finite() || val < 0.0 {
-                            return raise_exception::<i64>(
-                                _py,
-                                BuiltinExc::ValueError,
-                                "timeout must be non-negative",
-                            );
-                        }
-                        timeout = Some(val);
-                    } else {
-                        return raise_exception::<i64>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "timeout must be float or None",
-                        );
-                    }
-                }
-            }
+        if crate::object::object_state(obj_ptr) == IoWaitPhase::Initial as i64 {
+            let timeout = match unsafe {
+                crate::async_rt::io_poller::readiness_wait_timeout(_py, obj_ptr, payload_bytes)
+            } {
+                Ok(timeout) => timeout,
+                Err(error) => return error as i64,
+            };
             let mut deadline_bits = None;
             if let Some(val) = timeout {
                 if val == 0.0 {
@@ -1307,28 +1243,23 @@ pub(crate) unsafe fn molt_ws_wait_attached_body(_py: &crate::PyToken<'_>, obj_bi
             if let Err(err) = register_result {
                 return raise_os_error::<i64>(_py, err, "ws_wait");
             }
-            // SAFETY: timeout admission guarantees slot two exists when a deadline is present.
+            // SAFETY: timeout admission established room for the deadline.
             unsafe {
                 crate::async_rt::io_poller::publish_registered_wait(_py, obj_ptr, deadline_bits)
             };
             return pending_bits_i64();
         }
         if let Some(mask) = runtime_state(_py).io_poller().take_ready(obj_ptr) {
-            let res_bits = MoltObject::from_int(mask as i64).bits();
+            let res_bits = MoltObject::from_int(i64::from(mask.bits())).bits();
             return res_bits as i64;
         }
-        if payload_len >= 3 {
-            // SAFETY: payload length check guarantees index 2 exists.
-            let deadline_obj = obj_from_bits(unsafe { *payload_ptr.add(2) });
-            if let Some(deadline) = to_f64(deadline_obj)
-                && deadline.is_finite()
-                && monotonic_now_secs(_py) >= deadline
-            {
-                if let Some(poller) = runtime_state(_py).io_poller.get() {
-                    poller.cancel_waiter(obj_ptr);
-                }
-                return raise_exception::<i64>(_py, BuiltinExc::TimeoutError, "timed out");
+        if unsafe {
+            crate::async_rt::io_poller::readiness_wait_expired(_py, obj_ptr, payload_bytes)
+        } {
+            if let Some(poller) = runtime_state(_py).io_poller.get() {
+                poller.cancel_waiter(obj_ptr);
             }
+            return raise_exception::<i64>(_py, BuiltinExc::TimeoutError, "timed out");
         }
         pending_bits_i64()
     })
@@ -1343,19 +1274,15 @@ pub(crate) unsafe fn molt_ws_wait_attached_body(_py: &crate::PyToken<'_>, obj_bi
         if obj_ptr.is_null() {
             return MoltObject::none().bits() as i64;
         }
-        // SAFETY: `obj_bits` must reference a live awaitable object.
-        let header = unsafe { header_from_obj_ptr(obj_ptr) };
-        // SAFETY: header pointer came from a live object header.
         let payload_bytes = unsafe { crate::object::object_payload_size(obj_ptr) };
-        let payload_len = payload_bytes / std::mem::size_of::<u64>();
-        if payload_len < 2 {
+        if payload_bytes < IoWaitPrefix::BYTES {
             return raise_exception::<i64>(_py, BuiltinExc::TypeError, "ws wait payload too small");
         }
-        let payload_ptr = obj_ptr as *mut u64;
-        // SAFETY: payload layout is validated by `payload_len` above.
-        let ws_bits = unsafe { *payload_ptr };
-        // SAFETY: payload has at least two `u64` slots.
-        let events_bits = unsafe { *payload_ptr.add(1) };
+        let payload_ptr = obj_ptr.cast::<IoWaitPrefix>();
+        // SAFETY: the extent check admits the readiness prefix.
+        let ws_bits = unsafe { (*payload_ptr).target };
+        // SAFETY: the extent check admits the readiness prefix.
+        let events_bits = unsafe { (*payload_ptr).events };
         let ws_ptr = ptr_from_bits(ws_bits);
         if ws_ptr.is_null() {
             return raise_exception::<i64>(_py, BuiltinExc::TypeError, "invalid websocket");
@@ -1363,39 +1290,21 @@ pub(crate) unsafe fn molt_ws_wait_attached_body(_py: &crate::PyToken<'_>, obj_bi
         // SAFETY: ws bits are expected to point to a live websocket.
         let ws = unsafe { &*(ws_ptr as *mut MoltWebSocket) };
         if ws.closed.load(AtomicOrdering::Relaxed) {
-            let mask = IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE;
-            return MoltObject::from_int(mask as i64).bits() as i64;
+            let mask = IoEvents::ALL;
+            return MoltObject::from_int(i64::from(mask.bits())).bits() as i64;
         }
-        let events = to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32;
-        if events == 0 {
+        let events = IoEvents::from_bits(to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32);
+        if events.is_empty() {
             return raise_exception::<i64>(_py, BuiltinExc::ValueError, "events must be non-zero");
         }
         // SAFETY: header points at mutable state for this awaitable object.
-        if crate::object::object_state(obj_ptr) == 0 {
-            let mut timeout: Option<f64> = None;
-            if payload_len >= 3 {
-                // SAFETY: payload length check guarantees index 2 exists.
-                let timeout_bits = unsafe { *payload_ptr.add(2) };
-                let timeout_obj = obj_from_bits(timeout_bits);
-                if !timeout_obj.is_none() {
-                    if let Some(val) = to_f64(timeout_obj) {
-                        if !val.is_finite() || val < 0.0 {
-                            return raise_exception::<i64>(
-                                _py,
-                                BuiltinExc::ValueError,
-                                "timeout must be non-negative",
-                            );
-                        }
-                        timeout = Some(val);
-                    } else {
-                        return raise_exception::<i64>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "timeout must be float or None",
-                        );
-                    }
-                }
-            }
+        if crate::object::object_state(obj_ptr) == IoWaitPhase::Initial as i64 {
+            let timeout = match unsafe {
+                crate::async_rt::io_poller::readiness_wait_timeout(_py, obj_ptr, payload_bytes)
+            } {
+                Ok(timeout) => timeout,
+                Err(error) => return error as i64,
+            };
             let mut deadline_bits = None;
             if let Some(val) = timeout {
                 if val == 0.0 {
@@ -1424,28 +1333,23 @@ pub(crate) unsafe fn molt_ws_wait_attached_body(_py: &crate::PyToken<'_>, obj_bi
                     ),
                 );
             }
-            // SAFETY: timeout admission guarantees slot two exists when a deadline is present.
+            // SAFETY: timeout admission established room for the deadline.
             unsafe {
                 crate::async_rt::io_poller::publish_registered_wait(_py, obj_ptr, deadline_bits)
             };
             return pending_bits_i64();
         }
         if let Some(mask) = runtime_state(_py).io_poller().take_ready(obj_ptr) {
-            let res_bits = MoltObject::from_int(mask as i64).bits();
+            let res_bits = MoltObject::from_int(i64::from(mask.bits())).bits();
             return res_bits as i64;
         }
-        if payload_len >= 3 {
-            // SAFETY: payload length check guarantees index 2 exists.
-            let deadline_obj = obj_from_bits(unsafe { *payload_ptr.add(2) });
-            if let Some(deadline) = to_f64(deadline_obj)
-                && deadline.is_finite()
-                && monotonic_now_secs(_py) >= deadline
-            {
-                if let Some(poller) = runtime_state(_py).io_poller.get() {
-                    poller.cancel_waiter(obj_ptr);
-                }
-                return raise_exception::<i64>(_py, BuiltinExc::TimeoutError, "timed out");
+        if unsafe {
+            crate::async_rt::io_poller::readiness_wait_expired(_py, obj_ptr, payload_bytes)
+        } {
+            if let Some(poller) = runtime_state(_py).io_poller.get() {
+                poller.cancel_waiter(obj_ptr);
             }
+            return raise_exception::<i64>(_py, BuiltinExc::TimeoutError, "timed out");
         }
         pending_bits_i64()
     })
@@ -1497,7 +1401,7 @@ pub(crate) unsafe fn molt_ws_send_obj_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let send_data = match send_data_from_bits(data_bits) {
             Ok(data) => data,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
             SendData::Borrowed(ptr, len) => (ptr, len, None),

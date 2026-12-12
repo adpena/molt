@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::call::ExceptionBaselineGuard;
 use crate::call::type_policy::{
     InitArgPolicy, resolved_callable_identity, resolved_constructor_init_policy,

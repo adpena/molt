@@ -23,6 +23,41 @@ pub fn control_len_u32<T: TryInto<u32>>(len: T) -> Option<u32> {
     len.try_into().ok()
 }
 
+/// Portable socket length ceiling used by CPython for ancillary data.
+pub const MAX_CONTROL_BYTES: usize = libc::c_int::MAX as usize;
+
+#[inline]
+pub fn control_header_bytes() -> usize {
+    unsafe { libc::CMSG_LEN(0) as usize }
+}
+
+fn checked_control_extent(
+    data_bytes: usize,
+    overhead: usize,
+    extent: impl FnOnce(libc::c_uint) -> usize,
+) -> Option<usize> {
+    if data_bytes > MAX_CONTROL_BYTES.checked_sub(overhead)? {
+        return None;
+    }
+    let bytes = extent(data_bytes as libc::c_uint);
+    (data_bytes <= bytes && bytes <= MAX_CONTROL_BYTES).then_some(bytes)
+}
+
+/// Bytes in a control record excluding trailing padding.
+pub fn control_message_len(data_bytes: usize) -> Option<usize> {
+    checked_control_extent(data_bytes, control_header_bytes(), |bytes| unsafe {
+        libc::CMSG_LEN(bytes) as usize
+    })
+}
+
+/// Bytes needed to hold a control record, including its trailing padding.
+pub fn control_message_space(data_bytes: usize) -> Option<usize> {
+    let overhead = unsafe { libc::CMSG_SPACE(1) as usize };
+    checked_control_extent(data_bytes, overhead, |bytes| unsafe {
+        libc::CMSG_SPACE(bytes) as usize
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

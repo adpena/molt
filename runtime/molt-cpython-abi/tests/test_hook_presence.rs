@@ -67,7 +67,7 @@ fn installed_stub_equivalent_producers_never_select_physical_fallback() {
             errors::PyErr_Occurred(),
             (&raw mut PyExc_SystemError).cast()
         );
-        assert_eq!((*number).ob_refcnt, 1);
+        assert_eq!((*number).refcount.get(), 1);
         assert_eq!(numbers::PyLong_AsLong(number), 1000);
         errors::PyErr_Clear();
         refcount::Py_DECREF(number);

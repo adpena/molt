@@ -489,6 +489,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_dataclasses_set_init_template",
     "molt_date_fromisocalendar",
     "molt_datetime_as_int",
+    "molt_datetime_capi",
     "molt_datetime_combine",
     "molt_datetime_ctime",
     "molt_datetime_date_repr",

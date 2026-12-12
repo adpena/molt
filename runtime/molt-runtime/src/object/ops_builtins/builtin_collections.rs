@@ -205,7 +205,7 @@ impl BuiltinSum {
             && after < SumPhase::Complex
             && let Some(ptr) = complex_ptr_from_bits(result)
         {
-            let value = unsafe { *complex_ref(ptr) };
+            let value = unsafe { complex_parts(ptr) };
             dec_ref_bits(_py, result);
             return Self::Complex {
                 re: CompensatedSum::new(value.re),
@@ -256,7 +256,7 @@ impl BuiltinSum {
             }
             Self::Complex { re, im } => {
                 if let Some(ptr) = complex_ptr_from_bits(bits) {
-                    let value = unsafe { *complex_ref(ptr) };
+                    let value = unsafe { complex_parts(ptr) };
                     re.add(value.re);
                     im.add(value.im);
                     return true;
@@ -345,7 +345,7 @@ impl BuiltinSum {
             }
             Self::Complex { mut re, mut im } => {
                 let stays = if let Some(ptr) = complex_ptr_from_bits(bits) {
-                    let value = unsafe { *complex_ref(ptr) };
+                    let value = unsafe { complex_parts(ptr) };
                     re.add(value.re);
                     im.add(value.im);
                     true

@@ -7,6 +7,7 @@ use super::layout::{
 };
 use super::*;
 use crate::{MoltObject, alloc_dict_with_pairs, alloc_string, builtin_classes, dec_ref_bits};
+use molt_codegen_abi::WrapperReferenceSlot;
 
 #[test]
 fn wrapper_heap_kinds_and_builtin_classes_share_one_native_prefix_authority() {
@@ -70,9 +71,14 @@ fn exact_wrapper_lifecycle_composes_prefix_dictionary_and_class_edges() {
         assert!(!unsafe { property_getter_doc(property) });
 
         unsafe { heap_lifecycle::clear_cycle_edges(py, property) };
-        for index in 0..4 {
+        for slot in [
+            WrapperReferenceSlot::Getter,
+            WrapperReferenceSlot::Setter,
+            WrapperReferenceSlot::Deleter,
+            WrapperReferenceSlot::Doc,
+        ] {
             assert_eq!(
-                unsafe { wrapper_reference_bits(property, index) },
+                unsafe { wrapper_reference_bits(property, slot) },
                 MoltObject::none().bits()
             );
         }
@@ -148,12 +154,12 @@ fn wrapper_missing_targets_are_distinct_from_explicit_none() {
         ] {
             assert!(!object.is_null());
             assert_eq!(
-                unsafe { wrapper_reference_bits(object, 0) },
+                unsafe { wrapper_reference_bits(object, WrapperReferenceSlot::Function) },
                 MoltObject::none().bits()
             );
             unsafe { heap_lifecycle::clear_cycle_edges(py, object) };
             assert!(crate::is_missing_bits(py, unsafe {
-                wrapper_reference_bits(object, 0)
+                wrapper_reference_bits(object, WrapperReferenceSlot::Function)
             }));
             assert_eq!(unsafe { object_type_id(object) }, kind.type_id());
             dec_ref_bits(py, MoltObject::from_ptr(object).bits());
@@ -186,7 +192,7 @@ fn raw_zero_cannot_cross_a_wrapper_reference_boundary() {
             property_replace_name_bits(py, staticmethod, MoltObject::none().bits())
         });
         assert_eq!(
-            unsafe { wrapper_reference_bits(staticmethod, 0) },
+            unsafe { wrapper_reference_bits(staticmethod, WrapperReferenceSlot::Function) },
             target_bits
         );
         dec_ref_bits(py, target_bits);

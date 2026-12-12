@@ -1,4 +1,4 @@
-use super::class_storage::ClassReferenceSlot;
+use super::{ClassScalarStorage, class_storage::ClassReferenceSlot};
 use crate::BuiltinExc;
 use crate::{
     MoltObject, PyToken, TYPE_ID_CLASSMETHOD, TYPE_ID_CODE, TYPE_ID_LIST, TYPE_ID_MODULE,
@@ -8,9 +8,21 @@ use crate::{
     string_len,
 };
 use molt_codegen_abi::{
-    ClassScalarSlot, ITER_CACHED_TUPLE_OFFSET, ITER_EXPECTED_VERSION_OFFSET, ITER_INDEX_OFFSET,
-    ITER_PAYLOAD_BYTES, ITER_PROJECTION_OFFSET, ITER_TARGET_OFFSET, REVERSED_PAYLOAD_BYTES,
-    RangePayload,
+    BoundMethodPayload, CallIterPayload, ClassSlotRecord, DictSubclassTail, EnumeratePayload,
+    FilterPayload, FunctionPayloadSlot, GenericAliasPayload, InstanceDictTail, MapPayload,
+    ModulePayload, TypeParametersCache, UnionPayload, ZipPayload,
+};
+use molt_codegen_abi::{
+    CALL_ABI_ADOPTING_BIT, CODE_CALL_ABI_UNPUBLISHED, CODE_EXECUTION_KIND_MASK,
+    CODE_EXECUTION_KIND_UNPUBLISHED, CODE_FRAME_SLOT_BIAS, CODE_LEXICAL_SLOTS,
+    CODE_SIGNATURE_SLOTS, CodePayloadSlot,
+};
+use molt_codegen_abi::{
+    FUNCTION_WRAPPER_OWNED_SLOTS, FunctionWrapperPayload, PROPERTY_OWNED_SLOTS, PropertyPayload,
+    SuperPayload, WrapperReferenceSlot,
+};
+use molt_codegen_abi::{
+    ITER_CACHED_TUPLE_OFFSET, ITER_INDEX_OFFSET, ITER_TARGET_OFFSET, RangePayload, SlicePayload,
 };
 
 molt_codegen_abi::define_list_storage_slot!();
@@ -27,79 +39,26 @@ pub(crate) unsafe fn seq_vec_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVec<
     unsafe { *list_storage_slot(ptr) }
 }
 
-/// Inline string/bytes storage is `[len, data[0..len], 0]` after MoltHeader.
-/// The trailing NUL is owned storage outside the logical byte length. Native
-/// bytes subtype fields start after this extent. Strings additionally own the
-/// classification trailer defined by StringStorage before their subtype fields.
-#[repr(C)]
-pub(crate) struct InlineBytesStorage {
-    len: usize,
-    data: [u8; 0],
-}
+pub(crate) use molt_codegen_abi::InlineBytesStorage;
+use molt_codegen_abi::{INLINE_BYTES_TERMINATOR_BYTES, StringTrailer};
 
-impl InlineBytesStorage {
-    #[inline]
-    pub(crate) fn payload_size(len: usize) -> Option<usize> {
-        std::mem::size_of::<Self>().checked_add(len)?.checked_add(1)
-    }
-
-    #[inline]
-    pub(crate) fn object_size(len: usize) -> Option<usize> {
-        super::checked_object_total_size(Self::payload_size(len)?)
-    }
-
-    #[inline]
-    pub(crate) unsafe fn len(object: *mut u8) -> usize {
-        unsafe { (*object.cast::<Self>()).len }
-    }
-
-    #[inline]
-    pub(crate) unsafe fn data(object: *mut u8) -> *mut u8 {
-        unsafe { object.add(std::mem::size_of::<Self>()) }
-    }
-
-    /// The allocation must hold the kind's complete payload size, including
-    /// StringStorage's trailer for strings. Set only on
-    /// unpublished storage or a uniquely owned exact string whose size changes;
-    /// a native subtype's immutable length fixes its field offset permanently.
-    #[inline]
-    pub(crate) unsafe fn set_len(object: *mut u8, len: usize) {
-        unsafe {
-            Self::data(object).add(len).write(0);
-            (*object.cast::<Self>()).len = len;
-            if object_type_id(object) == TYPE_ID_STRING {
-                StringStorage::initialize_ascii(object);
-            }
+/// Set the length while the object is unpublished or exclusively owned.
+/// The allocation covers the new byte extent and any string trailer.
+#[inline]
+pub(crate) unsafe fn set_inline_bytes_len(object: *mut u8, len: usize) {
+    unsafe {
+        InlineBytesStorage::initialize_len(object, len);
+        if object_type_id(object) == TYPE_ID_STRING {
+            StringStorage::trailer(object).write(StringTrailer::unclassified());
         }
     }
 }
-
-/// String-only immutable-content fact, stored after the shared inline NUL in
-/// the trailer byte's low two bits. Length/data offsets and bytes storage are
-/// unchanged. All fresh and resized storage starts Unknown; producers may
-/// publish a fact only after filling it.
-#[repr(u8)]
-#[derive(Clone, Copy)]
-enum StringAscii {
-    Unknown = 0,
-    Ascii = 1,
-    NonAscii = 2,
-}
-
-const STRING_ASCII_MASK: u8 = 0b011;
-/// Trailer bit: a UTF-8 side cache (`ops_string_utf8`) holds an entry keyed
-/// by this string's address. Set by each insert, before it publishes the
-/// entry; read by `utf8_cache_forget`, so a string that was never cached is
-/// freed or resized without touching the caches. Fresh and resized storage
-/// starts clear.
-const STRING_SIDE_CACHED: u8 = 0b100;
 
 pub(crate) struct StringStorage;
 
 impl StringStorage {
     pub(crate) fn payload_size(len: usize) -> Option<usize> {
-        InlineBytesStorage::payload_size(len)?
-            .checked_add(std::mem::size_of::<std::sync::atomic::AtomicU8>())
+        InlineBytesStorage::payload_size(len)?.checked_add(std::mem::size_of::<StringTrailer>())
     }
 
     pub(crate) fn object_size(len: usize) -> Option<usize> {
@@ -111,60 +70,32 @@ impl StringStorage {
         payload_size.saturating_sub(Self::payload_size(0).unwrap())
     }
 
-    unsafe fn ascii_slot(object: *mut u8) -> *mut std::sync::atomic::AtomicU8 {
+    unsafe fn trailer(object: *mut u8) -> *mut StringTrailer {
         unsafe {
             debug_assert_eq!(object_type_id(object), TYPE_ID_STRING);
             InlineBytesStorage::data(object)
-                .add(InlineBytesStorage::len(object) + 1)
+                .add(InlineBytesStorage::len(object))
+                .add(INLINE_BYTES_TERMINATOR_BYTES)
                 .cast()
         }
     }
 
-    /// Exclusive construction/resize authority only; never reset a shared value.
-    unsafe fn initialize_ascii(object: *mut u8) {
-        unsafe {
-            Self::ascii_slot(object)
-                .write(std::sync::atomic::AtomicU8::new(StringAscii::Unknown as u8));
-        }
-    }
-
     pub(crate) unsafe fn known_ascii(object: *mut u8) -> Option<bool> {
-        match unsafe { &*Self::ascii_slot(object) }.load(std::sync::atomic::Ordering::Acquire)
-            & STRING_ASCII_MASK
-        {
-            value if value == StringAscii::Ascii as u8 => Some(true),
-            value if value == StringAscii::NonAscii as u8 => Some(false),
-            value if value == StringAscii::Unknown as u8 => None,
-            _ => unreachable!("invalid string ASCII state"),
-        }
+        unsafe { &*Self::trailer(object) }.known_ascii()
     }
 
-    /// Bytes must be initialized and immutable to other readers. Concurrent
-    /// first readers may compute the same fact; publication is convergent:
-    /// the state moves from Unknown (zero) to one value, so an OR publishes
-    /// it without disturbing the side-cache bit.
+    /// Immutable content makes concurrent ASCII publication converge.
     pub(crate) unsafe fn publish_ascii(object: *mut u8, ascii: bool) {
-        unsafe { &*Self::ascii_slot(object) }.fetch_or(
-            if ascii {
-                StringAscii::Ascii
-            } else {
-                StringAscii::NonAscii
-            } as u8,
-            std::sync::atomic::Ordering::Release,
-        );
+        unsafe { &*Self::trailer(object) }.publish_ascii(ascii);
     }
 
-    /// Record that a UTF-8 side cache keys an entry by this string. Call
-    /// before the entry is published.
+    /// Publish the side-cache bit before inserting the cache entry.
     pub(crate) unsafe fn mark_side_cached(object: *mut u8) {
-        unsafe { &*Self::ascii_slot(object) }
-            .fetch_or(STRING_SIDE_CACHED, std::sync::atomic::Ordering::Release);
+        unsafe { &*Self::trailer(object) }.mark_side_cached();
     }
 
     pub(crate) unsafe fn has_side_caches(object: *mut u8) -> bool {
-        unsafe { &*Self::ascii_slot(object) }.load(std::sync::atomic::Ordering::Acquire)
-            & STRING_SIDE_CACHED
-            != 0
+        unsafe { &*Self::trailer(object) }.is_side_cached()
     }
 
     pub(crate) unsafe fn is_ascii(object: *mut u8) -> bool {
@@ -192,7 +123,7 @@ impl TupleStorage {
     pub(crate) fn object_size(len: usize) -> Option<usize> {
         std::mem::size_of::<crate::MoltHeader>()
             .checked_add(std::mem::size_of::<Self>())?
-            .checked_add(len.checked_mul(std::mem::size_of::<u64>())?)
+            .checked_add(len.checked_mul(molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES)?)
     }
 }
 
@@ -291,60 +222,57 @@ pub(crate) unsafe fn list_storage_push<T>(
     true
 }
 
-pub(crate) unsafe fn bytearray_vec_ptr(ptr: *mut u8) -> *mut crate::object::molt_vec::MoltVec<u8> {
-    unsafe { *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u8>) }
-}
+#[repr(transparent)]
+pub(crate) struct ByteArrayPayload(*mut super::bytearray_storage::ByteArrayStorage);
 
-/// Same-size byte access only. Length/capacity changes must enter the counted
-/// export admission in `buffer_exports::bytearray_mutate`.
-pub(crate) unsafe fn bytearray_vec(ptr: *mut u8) -> &'static mut [u8] {
-    unsafe {
-        let vec_ptr = bytearray_vec_ptr(ptr);
-        (*vec_ptr).as_mut_slice()
+impl ByteArrayPayload {
+    pub(crate) unsafe fn write(
+        ptr: *mut u8,
+        storage: std::ptr::NonNull<super::bytearray_storage::ByteArrayStorage>,
+    ) {
+        unsafe { ptr.cast::<Self>().write(Self(storage.as_ptr())) };
+    }
+
+    pub(crate) unsafe fn read(ptr: *mut u8) -> *mut super::bytearray_storage::ByteArrayStorage {
+        unsafe { (*ptr.cast::<Self>()).0 }
     }
 }
 
-pub(crate) unsafe fn bytearray_vec_ref(
+pub(crate) unsafe fn bytearray_storage(
     ptr: *mut u8,
-) -> &'static crate::object::molt_vec::MoltVec<u8> {
-    unsafe {
-        let vec_ptr = bytearray_vec_ptr(ptr);
-        &*vec_ptr
-    }
+) -> &'static super::bytearray_storage::ByteArrayStorage {
+    unsafe { &*ByteArrayPayload::read(ptr) }
+}
+
+/// Same-size byte access only. Length and capacity changes enter the counted
+/// export admission. The caller holds runtime execution custody.
+pub(crate) unsafe fn bytearray_bytes_mut(ptr: *mut u8) -> &'static mut [u8] {
+    unsafe { &mut *bytearray_storage(ptr).contents() }
+}
+
+pub(crate) unsafe fn bytearray_bytes(ptr: *mut u8) -> &'static [u8] {
+    unsafe { &*bytearray_storage(ptr).contents() }
 }
 
 pub(crate) unsafe fn bytearray_len(ptr: *mut u8) -> usize {
-    unsafe { bytearray_vec_ref(ptr).len() }
+    unsafe { bytearray_bytes(ptr).len() }
 }
 
 pub(crate) unsafe fn bytearray_data(ptr: *mut u8) -> *const u8 {
-    unsafe { bytearray_vec_ref(ptr).as_ptr() }
+    unsafe { bytearray_bytes(ptr).as_ptr() }
 }
 
-/// Extra state exists only for the canonical dict/set iterator classes. The
-/// retained class edge, rather than the mutable target, admits this tail.
-#[repr(C)]
-pub(crate) struct HashIteratorState {
-    pub(crate) expected: usize,
-    pub(crate) remaining: isize,
-}
-pub(crate) unsafe fn hash_iterator_state(
-    ptr: *mut u8,
-    reverse: bool,
-) -> &'static mut HashIteratorState {
-    unsafe {
-        &mut *ptr
-            .add(if reverse {
-                REVERSED_PAYLOAD_BYTES
-            } else {
-                ITER_PAYLOAD_BYTES
-            })
-            .cast()
-    }
+#[inline]
+unsafe fn iter_target_slot(ptr: *mut u8) -> *mut u64 {
+    unsafe { ptr.add(ITER_TARGET_OFFSET as usize).cast() }
 }
 
 pub(crate) unsafe fn iter_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *ptr.add(ITER_TARGET_OFFSET as usize).cast::<u64>() }
+    unsafe { *iter_target_slot(ptr) }
+}
+
+pub(crate) unsafe fn iter_take_target_bits(ptr: *mut u8) -> u64 {
+    unsafe { iter_target_slot(ptr).replace(MoltObject::none().bits()) }
 }
 
 pub(crate) unsafe fn iter_index(ptr: *mut u8) -> usize {
@@ -374,166 +302,95 @@ pub(crate) unsafe fn iter_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8) {
     }
 }
 
-pub(crate) unsafe fn iter_expected_version(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(ITER_EXPECTED_VERSION_OFFSET) as *const u64) }
-}
-
-pub(crate) unsafe fn iter_set_expected_version(ptr: *mut u8, version: u64) {
-    unsafe { *(ptr.add(ITER_EXPECTED_VERSION_OFFSET) as *mut u64) = version }
-}
-
-pub(crate) unsafe fn iter_projection(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(ITER_PROJECTION_OFFSET) as *const u64) }
-}
-
-pub(crate) unsafe fn iter_set_projection(ptr: *mut u8, projection: u64) {
-    unsafe { *(ptr.add(ITER_PROJECTION_OFFSET) as *mut u64) = projection }
-}
-
 pub(crate) unsafe fn iter_set_target_bits(ptr: *mut u8, target_bits: u64) {
-    unsafe { *ptr.add(ITER_TARGET_OFFSET as usize).cast::<u64>() = target_bits }
+    unsafe { iter_target_slot(ptr).write(target_bits) }
 }
 
 pub(crate) unsafe fn enumerate_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<EnumeratePayload>()).iterator }
 }
 
 pub(crate) unsafe fn enumerate_index_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<EnumeratePayload>()).index }
 }
 
-pub(crate) unsafe fn enumerate_set_index_bits(ptr: *mut u8, idx_bits: u64) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = idx_bits;
-    }
+pub(crate) unsafe fn enumerate_set_index_bits(ptr: *mut u8, new_value: u64) {
+    unsafe { (*ptr.cast::<EnumeratePayload>()).index = new_value }
 }
-
-/// Offset of the cached inner `(idx, val)` 2-tuple pointer inside a
-/// TYPE_ID_ENUMERATE object. This is the user-visible tuple yielded
-/// from each `next()` call.
-const ENUMERATE_CACHED_INNER_OFFSET: usize = 2 * std::mem::size_of::<u64>();
-/// Offset of the cached outer `(item, done_false)` wrapper tuple pointer
-/// inside a TYPE_ID_ENUMERATE object.
-const ENUMERATE_CACHED_OUTER_OFFSET: usize =
-    ENUMERATE_CACHED_INNER_OFFSET + std::mem::size_of::<*mut u8>();
-
-/// Total payload bytes for a TYPE_ID_ENUMERATE object (after the header).
-pub(crate) const ENUMERATE_PAYLOAD_SIZE: usize =
-    ENUMERATE_CACHED_OUTER_OFFSET + std::mem::size_of::<*mut u8>();
 
 pub(crate) unsafe fn enumerate_cached_inner(ptr: *mut u8) -> *mut u8 {
-    unsafe { *(ptr.add(ENUMERATE_CACHED_INNER_OFFSET) as *const *mut u8) }
-}
-
-pub(crate) unsafe fn enumerate_set_cached_inner(ptr: *mut u8, tuple_ptr: *mut u8) {
-    unsafe {
-        *(ptr.add(ENUMERATE_CACHED_INNER_OFFSET) as *mut *mut u8) = tuple_ptr;
-    }
+    unsafe { (*ptr.cast::<EnumeratePayload>()).item }
 }
 
 pub(crate) unsafe fn enumerate_cached_outer(ptr: *mut u8) -> *mut u8 {
-    unsafe { *(ptr.add(ENUMERATE_CACHED_OUTER_OFFSET) as *const *mut u8) }
-}
-
-pub(crate) unsafe fn enumerate_set_cached_outer(ptr: *mut u8, tuple_ptr: *mut u8) {
-    unsafe {
-        *(ptr.add(ENUMERATE_CACHED_OUTER_OFFSET) as *mut *mut u8) = tuple_ptr;
-    }
+    unsafe { (*ptr.cast::<EnumeratePayload>()).pair }
 }
 
 pub(crate) unsafe fn call_iter_callable_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<CallIterPayload>()).callable }
 }
 
 pub(crate) unsafe fn call_iter_sentinel_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<CallIterPayload>()).sentinel }
 }
-
-/// Offset of the cached `(value, done)` wrapper tuple pointer inside a
-/// TYPE_ID_CALL_ITER object.
-const CALL_ITER_CACHED_OFFSET: usize = 2 * std::mem::size_of::<u64>();
-
-/// Total payload bytes for a TYPE_ID_CALL_ITER object (after the header).
-pub(crate) const CALL_ITER_PAYLOAD_SIZE: usize =
-    CALL_ITER_CACHED_OFFSET + std::mem::size_of::<*mut u8>();
 
 pub(crate) unsafe fn call_iter_cached_tuple(ptr: *mut u8) -> *mut u8 {
-    unsafe { *(ptr.add(CALL_ITER_CACHED_OFFSET) as *const *mut u8) }
+    unsafe { (*ptr.cast::<CallIterPayload>()).pair }
 }
 
-pub(crate) unsafe fn call_iter_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8) {
+pub(crate) unsafe fn zip_iters_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVec<u64> {
     unsafe {
-        *(ptr.add(CALL_ITER_CACHED_OFFSET) as *mut *mut u8) = tuple_ptr;
+        (&raw const (*ptr.cast::<ZipPayload<super::molt_vec::MoltVec<u64>>>()).iterators)
+            .read_unaligned()
     }
 }
 
-/// One physical zip payload on every pointer width. The result tuple is an
-/// owned cache, distinct from the tracked iterator vector and strict flag.
-#[repr(C)]
-pub(crate) struct ZipPayload {
-    pub(crate) iterators: *mut crate::object::molt_vec::MoltVec<u64>,
-    pub(crate) strict: u64,
-    pub(crate) result: u64,
-}
-
-pub(crate) unsafe fn zip_iters_ptr(ptr: *mut u8) -> *mut crate::object::molt_vec::MoltVec<u64> {
-    unsafe { std::ptr::addr_of!((*ptr.cast::<ZipPayload>()).iterators).read_unaligned() }
-}
-
 pub(crate) unsafe fn zip_strict_bits(ptr: *mut u8) -> u64 {
-    unsafe { std::ptr::addr_of!((*ptr.cast::<ZipPayload>()).strict).read_unaligned() }
+    unsafe {
+        (&raw const (*ptr.cast::<ZipPayload<super::molt_vec::MoltVec<u64>>>()).strict)
+            .read_unaligned()
+    }
 }
 
-pub(crate) unsafe fn zip_set_strict_bits(ptr: *mut u8, bits: u64) {
+pub(crate) unsafe fn zip_set_strict_bits(ptr: *mut u8, new_value: u64) {
     unsafe {
-        std::ptr::addr_of_mut!((*ptr.cast::<ZipPayload>()).strict).write_unaligned(bits);
+        (&raw mut (*ptr.cast::<ZipPayload<super::molt_vec::MoltVec<u64>>>()).strict)
+            .write_unaligned(new_value)
     }
 }
 
 pub(crate) unsafe fn zip_result_bits(ptr: *mut u8) -> u64 {
-    unsafe { std::ptr::addr_of!((*ptr.cast::<ZipPayload>()).result).read_unaligned() }
+    unsafe {
+        (&raw const (*ptr.cast::<ZipPayload<super::molt_vec::MoltVec<u64>>>()).result)
+            .read_unaligned()
+    }
 }
 
-pub(crate) unsafe fn zip_set_result_bits(ptr: *mut u8, bits: u64) {
+pub(crate) unsafe fn zip_set_result_bits(ptr: *mut u8, new_value: u64) {
     unsafe {
-        std::ptr::addr_of_mut!((*ptr.cast::<ZipPayload>()).result).write_unaligned(bits);
+        (&raw mut (*ptr.cast::<ZipPayload<super::molt_vec::MoltVec<u64>>>()).result)
+            .write_unaligned(new_value)
     }
 }
 
 pub(crate) unsafe fn map_func_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).function }
 }
 
-pub(crate) unsafe fn map_iters_ptr(ptr: *mut u8) -> *mut crate::object::molt_vec::MoltVec<u64> {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut *mut crate::object::molt_vec::MoltVec<u64>)
-    }
+pub(crate) unsafe fn map_iters_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVec<u64> {
+    unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).iterators }
 }
-
-/// Offset of the cached `(value, done)` wrapper tuple pointer inside a
-/// TYPE_ID_MAP object.
-const MAP_CACHED_OFFSET: usize =
-    std::mem::size_of::<u64>() + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>();
-
-/// Total payload bytes for a TYPE_ID_MAP object (after the header).
-pub(crate) const MAP_PAYLOAD_SIZE: usize = MAP_CACHED_OFFSET + std::mem::size_of::<*mut u8>();
 
 pub(crate) unsafe fn map_cached_tuple(ptr: *mut u8) -> *mut u8 {
-    unsafe { *(ptr.add(MAP_CACHED_OFFSET) as *const *mut u8) }
-}
-
-pub(crate) unsafe fn map_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8) {
-    unsafe {
-        *(ptr.add(MAP_CACHED_OFFSET) as *mut *mut u8) = tuple_ptr;
-    }
+    unsafe { (*ptr.cast::<MapPayload<super::molt_vec::MoltVec<u64>>>()).pair }
 }
 
 pub(crate) unsafe fn filter_func_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<FilterPayload>()).function }
 }
 
 pub(crate) unsafe fn filter_iter_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<FilterPayload>()).iterator }
 }
 
 pub(crate) unsafe fn range_start_bits(ptr: *mut u8) -> u64 {
@@ -549,72 +406,50 @@ pub(crate) unsafe fn range_step_bits(ptr: *mut u8) -> u64 {
 }
 
 pub(crate) unsafe fn slice_start_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<SlicePayload>()).start }
 }
 
 pub(crate) unsafe fn slice_stop_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<SlicePayload>()).stop }
 }
 
 pub(crate) unsafe fn slice_step_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<SlicePayload>()).step }
 }
 
 pub(crate) unsafe fn generic_alias_origin_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<GenericAliasPayload>()).origin }
 }
 
 pub(crate) unsafe fn generic_alias_args_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<GenericAliasPayload>()).args }
 }
 
 pub(crate) unsafe fn union_type_args_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<UnionPayload>()).args }
 }
 
 /// Nullable tuple caches are owned edges, with explicit publication across
 /// reentrant callbacks. Load-then-retain additionally requires the current
 /// PyToken/GilGuard runtime lock; atomics alone are not no-GIL-safe.
-pub(crate) unsafe fn generic_alias_parameters_cache(
-    ptr: *mut u8,
-) -> *mut std::sync::atomic::AtomicU64 {
-    unsafe { ptr.add(2 * std::mem::size_of::<u64>()).cast() }
+pub(crate) unsafe fn generic_alias_parameters_cache(ptr: *mut u8) -> *const TypeParametersCache {
+    unsafe { &raw const (*ptr.cast::<GenericAliasPayload>()).parameters }
 }
 
-pub(crate) unsafe fn union_type_parameters_cache(
-    ptr: *mut u8,
-) -> *mut std::sync::atomic::AtomicU64 {
-    unsafe { ptr.add(std::mem::size_of::<u64>()).cast() }
+pub(crate) unsafe fn union_type_parameters_cache(ptr: *mut u8) -> *const TypeParametersCache {
+    unsafe { &raw const (*ptr.cast::<UnionPayload>()).parameters }
 }
 
 pub(crate) unsafe fn generic_alias_parameters_bits(ptr: *mut u8) -> u64 {
-    unsafe { &*generic_alias_parameters_cache(ptr) }.load(std::sync::atomic::Ordering::Acquire)
-}
-
-pub(crate) unsafe fn union_type_parameters_bits(ptr: *mut u8) -> u64 {
-    unsafe { &*union_type_parameters_cache(ptr) }.load(std::sync::atomic::Ordering::Acquire)
-}
-
-pub(crate) unsafe fn generic_alias_take_parameters(ptr: *mut u8) -> u64 {
-    unsafe { &*generic_alias_parameters_cache(ptr) }.swap(
-        crate::MoltObject::none().bits(),
-        std::sync::atomic::Ordering::AcqRel,
-    )
-}
-
-pub(crate) unsafe fn union_type_take_parameters(ptr: *mut u8) -> u64 {
-    unsafe { &*union_type_parameters_cache(ptr) }.swap(
-        crate::MoltObject::none().bits(),
-        std::sync::atomic::Ordering::AcqRel,
-    )
+    unsafe { &*generic_alias_parameters_cache(ptr) }.load()
 }
 
 pub(crate) unsafe fn function_fn_ptr(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { *FunctionPayloadSlot::Identity.address(ptr) }
 }
 
 pub(crate) unsafe fn function_arity(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Arity.address(ptr) }
 }
 
 /// Decode the function metadata arity for host indexing/allocation without
@@ -628,7 +463,7 @@ pub(crate) unsafe fn function_arity_usize(ptr: *mut u8) -> Option<usize> {
 /// and lifecycle traversal. Typed callable metadata is separate. Capability is a class
 /// declaration; the physical slot alone does not expose a public __dict__.
 pub(crate) unsafe fn function_dict_bits_ptr(ptr: *mut u8) -> *mut u64 {
-    unsafe { ptr.add(2 * std::mem::size_of::<u64>()).cast() }
+    unsafe { FunctionPayloadSlot::Dict.address(ptr) }
 }
 
 #[cfg(test)]
@@ -654,22 +489,13 @@ pub(crate) unsafe fn function_set_dict_bits(ptr: *mut u8, bits: u64) {
 }
 
 pub(crate) unsafe fn function_closure_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::FUNCTION_CLOSURE_OFFSET as usize) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Closure.address(ptr) }
 }
 
-/// Immutable physical-call convention for a function object's first native
-/// argument. Public lexical closure storage is deliberately separate: an
-/// explicitly supplied empty `__closure__` tuple remains observable while its
-/// validated zero-freevar callable keeps the positional ABI. Internal runtime
-/// contexts publish `OpaqueContextFirst` directly, independent of representation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u64)]
-pub(crate) enum FunctionCallAbi {
-    Positional = 0,
-    LexicalClosureFirst = 1,
-    OpaqueContextFirst = 2,
-}
+molt_codegen_abi::define_code_word_kinds!();
 
+/// The physical entry transport is separate from public lexical closure
+/// storage. An explicitly supplied empty closure can keep the positional ABI.
 impl FunctionCallAbi {
     #[inline]
     pub(crate) fn requires_context(self) -> bool {
@@ -693,11 +519,6 @@ pub(crate) enum EntryCustody {
     Adopting,
 }
 
-/// A call-ABI word holds the `FunctionCallAbi` discriminant with the entry
-/// custody in bit 8; every other bit is zero. Function slot 12 and code slot
-/// 21 share the encoding.
-const CALL_ABI_ADOPTING_BIT: u64 = 1 << 8;
-
 fn call_abi_word(call_abi: FunctionCallAbi, custody: EntryCustody) -> u64 {
     let adopting = match custody {
         EntryCustody::Borrowing => 0,
@@ -707,12 +528,8 @@ fn call_abi_word(call_abi: FunctionCallAbi, custody: EntryCustody) -> u64 {
 }
 
 fn decode_call_abi_word(raw: u64, owner: &str) -> (FunctionCallAbi, EntryCustody) {
-    let call_abi = match raw & !CALL_ABI_ADOPTING_BIT {
-        0 => FunctionCallAbi::Positional,
-        1 => FunctionCallAbi::LexicalClosureFirst,
-        2 => FunctionCallAbi::OpaqueContextFirst,
-        _ => panic!("invalid {owner} call ABI {raw}"),
-    };
+    let call_abi = FunctionCallAbi::decode(raw & !CALL_ABI_ADOPTING_BIT)
+        .unwrap_or_else(|| panic!("invalid {owner} call ABI {raw}"));
     let custody = if raw & CALL_ABI_ADOPTING_BIT == 0 {
         EntryCustody::Borrowing
     } else {
@@ -722,12 +539,7 @@ fn decode_call_abi_word(raw: u64, owner: &str) -> (FunctionCallAbi, EntryCustody
 }
 
 unsafe fn function_call_abi_word(ptr: *mut u8) -> (FunctionCallAbi, EntryCustody) {
-    unsafe {
-        decode_call_abi_word(
-            *(ptr.add(12 * std::mem::size_of::<u64>()) as *const u64),
-            "function",
-        )
-    }
+    unsafe { decode_call_abi_word(*FunctionPayloadSlot::CallAbi.address(ptr), "function") }
 }
 
 unsafe fn function_store_call_abi_word(
@@ -736,7 +548,7 @@ unsafe fn function_store_call_abi_word(
     custody: EntryCustody,
 ) {
     unsafe {
-        *(ptr.add(12 * std::mem::size_of::<u64>()) as *mut u64) = call_abi_word(call_abi, custody);
+        *FunctionPayloadSlot::CallAbi.address(ptr) = call_abi_word(call_abi, custody);
     }
 }
 
@@ -814,7 +626,7 @@ pub(crate) unsafe fn function_set_closure_bits(
         if bits != 0 {
             inc_ref_bits(_py, bits);
         }
-        let closure_slot = ptr.add(molt_codegen_abi::FUNCTION_CLOSURE_OFFSET as usize) as *mut u64;
+        let closure_slot = FunctionPayloadSlot::Closure.address(ptr);
         let old_bits = closure_slot.replace(bits);
         function_store_call_abi_word(ptr, call_abi, function_entry_custody(ptr));
         if old_bits != 0 {
@@ -824,21 +636,21 @@ pub(crate) unsafe fn function_set_closure_bits(
 }
 
 pub(crate) unsafe fn function_code_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(4 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Code.address(ptr) }
 }
 
 pub(crate) unsafe fn function_trampoline_ptr(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(5 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Trampoline.address(ptr) }
 }
 
 pub(crate) unsafe fn function_annotations_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(6 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Annotations.address(ptr) }
 }
 
 pub(crate) unsafe fn function_set_annotations_bits(_py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
     unsafe {
         crate::gil_assert();
-        let slot = ptr.add(6 * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = FunctionPayloadSlot::Annotations.address(ptr);
         let old_bits = *slot;
         if old_bits != 0 {
             dec_ref_bits(_py, old_bits);
@@ -851,19 +663,21 @@ pub(crate) unsafe fn function_set_annotations_bits(_py: &PyToken<'_>, ptr: *mut 
 }
 
 pub(crate) unsafe fn function_annotate_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(7 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Annotate.address(ptr) }
 }
 
 pub(crate) unsafe fn function_call_target_ptr(ptr: *mut u8) -> *const () {
     unsafe {
-        *(ptr.add(molt_codegen_abi::FUNCTION_CALL_TARGET_OFFSET as usize) as *const *const ())
+        *FunctionPayloadSlot::CallTarget
+            .address(ptr)
+            .cast::<*const ()>()
     }
 }
 
 pub(crate) unsafe fn function_set_annotate_bits(_py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
     unsafe {
         crate::gil_assert();
-        let slot = ptr.add(7 * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = FunctionPayloadSlot::Annotate.address(ptr);
         let old_bits = *slot;
         if old_bits != 0 {
             dec_ref_bits(_py, old_bits);
@@ -878,8 +692,9 @@ pub(crate) unsafe fn function_set_annotate_bits(_py: &PyToken<'_>, ptr: *mut u8,
 #[cfg(test)]
 pub(crate) unsafe fn function_set_call_target_ptr(ptr: *mut u8, target: *const ()) {
     unsafe {
-        *(ptr.add(molt_codegen_abi::FUNCTION_CALL_TARGET_OFFSET as usize) as *mut *const ()) =
-            target;
+        *FunctionPayloadSlot::CallTarget
+            .address(ptr)
+            .cast::<*const ()>() = target;
     }
 }
 
@@ -895,11 +710,12 @@ pub(crate) unsafe fn function_replace_callable_identity(
 ) {
     unsafe {
         crate::gil_assert();
-        *(ptr as *mut u64) = identity.fn_ptr;
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = identity.arity;
-        *(ptr.add(5 * std::mem::size_of::<u64>()) as *mut u64) = identity.trampoline_ptr;
-        *(ptr.add(molt_codegen_abi::FUNCTION_CALL_TARGET_OFFSET as usize) as *mut *const ()) =
-            call_target;
+        *FunctionPayloadSlot::Identity.address(ptr) = identity.fn_ptr;
+        *FunctionPayloadSlot::Arity.address(ptr) = identity.arity;
+        *FunctionPayloadSlot::Trampoline.address(ptr) = identity.trampoline_ptr;
+        *FunctionPayloadSlot::CallTarget
+            .address(ptr)
+            .cast::<*const ()>() = call_target;
         function_store_call_abi_word(ptr, identity.call_abi, identity.custody);
     }
 }
@@ -1036,7 +852,7 @@ impl PreparedFunctionCode {
     pub(crate) unsafe fn publish(self, py: &PyToken<'_>, ptr: *mut u8) -> DisplacedFunctionCode {
         unsafe {
             crate::gil_assert();
-            let slot = ptr.add(4 * std::mem::size_of::<u64>()) as *mut u64;
+            let slot = FunctionPayloadSlot::Code.address(ptr);
             let old_bits = *slot;
             if old_bits != self.bits && self.bits != 0 {
                 inc_ref_bits(py, self.bits);
@@ -1116,7 +932,7 @@ pub(crate) unsafe fn function_set_code_bits(_py: &PyToken<'_>, ptr: *mut u8, bit
 pub(crate) unsafe fn function_set_trampoline_ptr(py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
     unsafe {
         crate::gil_assert();
-        *(ptr.add(5 * std::mem::size_of::<u64>()) as *mut u64) = bits;
+        *FunctionPayloadSlot::Trampoline.address(ptr) = bits;
         // WASM symbol identity also considers the trampoline. A fresh identity
         // must publish its binder policy even when its function key is stable.
         crate::call::bind::refresh_function_requires_binder_flag(py, ptr);
@@ -1125,7 +941,7 @@ pub(crate) unsafe fn function_set_trampoline_ptr(py: &PyToken<'_>, ptr: *mut u8,
 
 /// Read the captured globals dict bits from function slot 9.
 pub(crate) unsafe fn function_globals_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(9 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Globals.address(ptr) }
 }
 
 /// Store a globals dict on the function object (slot 9).  Takes its own
@@ -1137,8 +953,8 @@ pub(crate) unsafe fn function_set_globals_bits(
 ) -> Result<(), ()> {
     unsafe {
         crate::gil_assert();
-        let slot = ptr.add(9 * std::mem::size_of::<u64>()) as *mut u64;
-        let builtins_slot = ptr.add(11 * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = FunctionPayloadSlot::Globals.address(ptr);
+        let builtins_slot = FunctionPayloadSlot::Builtins.address(ptr);
         let builtins = crate::builtins::frames::frame_effective_builtins_bits(_py, bits)?;
         inc_ref_bits(_py, bits);
         inc_ref_bits(_py, builtins);
@@ -1157,7 +973,7 @@ pub(crate) unsafe fn function_set_globals_bits(
 /// must also consult the live binding metadata. A non-zero value requires
 /// consulting the live function and code authorities.
 pub(crate) unsafe fn function_mutation_version(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(10 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::MutationVersion.address(ptr) }
 }
 
 /// Bump the callable-shape mutation version stamp (slot 10).
@@ -1167,14 +983,14 @@ pub(crate) unsafe fn function_mutation_version(ptr: *mut u8) -> u64 {
 /// u64; wrap-around requires 2^64 mutations and is harmless for live guards.
 pub(crate) unsafe fn bump_function_mutation_version(ptr: *mut u8) {
     unsafe {
-        let slot = ptr.add(10 * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = FunctionPayloadSlot::MutationVersion.address(ptr);
         *slot = (*slot).wrapping_add(1);
     }
 }
 
 /// Builtins captured with the function namespace, never re-read at invocation.
 pub(crate) unsafe fn function_builtins_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(11 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *FunctionPayloadSlot::Builtins.address(ptr) }
 }
 
 pub(crate) unsafe fn ensure_function_code_bits(_py: &PyToken<'_>, func_ptr: *mut u8) -> u64 {
@@ -1230,6 +1046,7 @@ pub(crate) unsafe fn ensure_function_code_bits(_py: &PyToken<'_>, func_ptr: *mut
         let names_bits = MoltObject::from_ptr(names_ptr).bits();
         let code_ptr = alloc_code_obj(
             _py,
+            crate::object::layout::CodeScopeKind::Function,
             filename_bits,
             name_bits,
             0,
@@ -1461,27 +1278,9 @@ pub(crate) unsafe fn code_is_module(ptr: *mut u8) -> bool {
     unsafe { code_scope_kind(ptr) == CodeScopeKind::Module }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u64)]
-pub(crate) enum CodeScopeKind {
-    Function = 0,
-    Module = 1,
-    ClassBody = 2,
-}
-
 pub(crate) unsafe fn code_scope_kind(ptr: *mut u8) -> CodeScopeKind {
-    match unsafe { *ptr.cast::<u64>().add(26) } {
-        0 => CodeScopeKind::Function,
-        1 => CodeScopeKind::Module,
-        2 => CodeScopeKind::ClassBody,
-        _ => unreachable!("invalid code scope kind"),
-    }
-}
-
-pub(crate) unsafe fn code_set_scope_kind(ptr: *mut u8, kind: CodeScopeKind) {
-    unsafe {
-        *ptr.cast::<u64>().add(26) = kind as u64;
-    }
+    let word = unsafe { *CodePayloadSlot::Scope.address(ptr) };
+    CodeScopeKind::decode(word).expect("invalid code scope kind")
 }
 
 /// Owned Python-visible value, shared by introspection and replace validation.
@@ -1489,6 +1288,22 @@ impl CodeReplaceField {
     pub(crate) unsafe fn read(self, py: &PyToken<'_>, ptr: *mut u8) -> Result<u64, ()> {
         unsafe {
             use CodeReplaceField::*;
+            if let Some(artifact) = super::code_auxiliary::inspection(ptr) {
+                let owned = match self {
+                    Code => Some(artifact.bytecode),
+                    Consts => Some(artifact.consts),
+                    Exceptiontable => Some(artifact.exceptiontable),
+                    Stacksize => {
+                        return Ok(MoltObject::from_int(i64::from(artifact.stacksize)).bits());
+                    }
+                    Flags => return Ok(MoltObject::from_int(i64::from(artifact.flags)).bits()),
+                    _ => None,
+                };
+                if let Some(bits) = owned {
+                    inc_ref_bits(py, bits);
+                    return Ok(bits);
+                }
+            }
             let borrowed = match self {
                 Filename => code_filename_bits(ptr),
                 Name => code_name_bits(ptr),
@@ -1576,25 +1391,25 @@ impl CodeReplacementMetadata {
 }
 
 pub(crate) unsafe fn code_filename_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { *CodePayloadSlot::Filename.address(ptr) }
 }
 
 pub(crate) unsafe fn code_name_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Name.address(ptr) }
 }
 
 /// Allocation defaults come only from the code object. Compiled declaration
 /// publication replaces this unpublished pair once, before code-slot exposure.
 pub(crate) unsafe fn code_qualname_bits(ptr: *mut u8) -> u64 {
     unsafe {
-        let bits = *ptr.cast::<u64>().add(23);
+        let bits = *CodePayloadSlot::Qualname.address(ptr);
         if bits == 0 { code_name_bits(ptr) } else { bits }
     }
 }
 
 pub(crate) unsafe fn code_doc_bits(ptr: *mut u8) -> u64 {
     unsafe {
-        let bits = *ptr.cast::<u64>().add(24);
+        let bits = *CodePayloadSlot::Doc.address(ptr);
         if bits == 0 {
             MoltObject::none().bits()
         } else {
@@ -1605,7 +1420,7 @@ pub(crate) unsafe fn code_doc_bits(ptr: *mut u8) -> u64 {
 
 /// Zero is unpublished, distinct from a published Python None docstring.
 pub(crate) unsafe fn code_declaration_is_published(ptr: *mut u8) -> bool {
-    unsafe { *ptr.cast::<u64>().add(23) != 0 }
+    unsafe { *CodePayloadSlot::Qualname.address(ptr) != 0 }
 }
 
 #[must_use]
@@ -1664,8 +1479,8 @@ impl PreparedCodeDeclaration {
             for bits in self.0 {
                 inc_ref_bits(py, bits);
             }
-            *code.cast::<u64>().add(23) = self.0[0];
-            *code.cast::<u64>().add(24) = self.0[1];
+            *CodePayloadSlot::Qualname.address(code) = self.0[0];
+            *CodePayloadSlot::Doc.address(code) = self.0[1];
             super::gc::gc_track_owned_references(py, code, &self.0);
         }
     }
@@ -1684,46 +1499,44 @@ pub(crate) unsafe fn code_publish_declaration_metadata(
 }
 
 pub(crate) unsafe fn code_firstlineno(ptr: *mut u8) -> i64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const i64) }
+    unsafe { *CodePayloadSlot::Firstlineno.address(ptr).cast::<i64>() }
 }
 
 pub(crate) unsafe fn code_linetable_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(3 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Linetable.address(ptr) }
 }
 
 pub(crate) unsafe fn code_varnames_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(4 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Varnames.address(ptr) }
 }
 
 pub(crate) unsafe fn code_names_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(5 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Names.address(ptr) }
 }
 
 pub(crate) unsafe fn code_argcount(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(6 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Argcount.address(ptr) }
 }
 
 pub(crate) unsafe fn code_posonlyargcount(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(7 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Posonlyargcount.address(ptr) }
 }
 
 pub(crate) unsafe fn code_kwonlyargcount(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(8 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Kwonlyargcount.address(ptr) }
 }
 
 pub(crate) unsafe fn code_callable_fn_ptr(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(9 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Identity.address(ptr) }
 }
 
 pub(crate) unsafe fn code_callable_trampoline_ptr(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(10 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Trampoline.address(ptr) }
 }
 
 pub(crate) unsafe fn code_callable_arity(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(11 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::CallableArity.address(ptr) }
 }
-
-const CODE_CALL_ABI_UNPUBLISHED: u64 = u64::MAX;
 
 /// The complete native entry identity retained by a code object.
 ///
@@ -1745,20 +1558,16 @@ pub(crate) struct CodeCallableIdentity {
     pub(crate) call_target: *const (),
 }
 
-/// Code word 27: the executable target published with the callable identity.
-pub(crate) const CODE_CALL_TARGET_WORD: usize = 27;
-pub(crate) const CODE_PAYLOAD_WORDS: usize = CODE_CALL_TARGET_WORD + 1;
-
 unsafe fn code_call_target_slot(ptr: *mut u8) -> *mut *const () {
     // Code metadata is laid out in u64 words even on wasm32. Index the
     // payload first, then load or store the target with pointer provenance.
-    unsafe { ptr.cast::<u64>().add(CODE_CALL_TARGET_WORD).cast() }
+    unsafe { CodePayloadSlot::CallTarget.address(ptr).cast() }
 }
 
 pub(crate) unsafe fn code_callable_identity(ptr: *mut u8) -> Option<CodeCallableIdentity> {
     unsafe {
         let fn_ptr = code_callable_fn_ptr(ptr);
-        let raw_abi = *(ptr.add(21 * std::mem::size_of::<u64>()) as *const u64);
+        let raw_abi = *CodePayloadSlot::CallAbi.address(ptr);
         if fn_ptr == 0 {
             assert_eq!(
                 raw_abi, CODE_CALL_ABI_UNPUBLISHED,
@@ -1814,15 +1623,6 @@ pub(crate) unsafe fn function_code_signature_metadata_bits(
 /// trampoline.  This fact only selects that trampoline instead of the ordinary
 /// fixed-arity entry and preserves Python's function-kind introspection when a
 /// new function is reconstructed from the code object.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u64)]
-pub(crate) enum CodeExecutionKind {
-    Direct = 0,
-    Generator = 1,
-    Coroutine = 2,
-    AsyncGenerator = 3,
-}
-
 impl CodeExecutionKind {
     #[inline]
     pub(crate) fn requires_task_trampoline(self) -> bool {
@@ -1830,8 +1630,6 @@ impl CodeExecutionKind {
     }
 }
 
-const CODE_EXECUTION_KIND_UNPUBLISHED: u64 = u64::MAX;
-const CODE_EXECUTION_KIND_MASK: u64 = 0x03;
 pub(crate) const CO_OPTIMIZED: u64 = 0x01;
 pub(crate) const CO_NEWLOCALS: u64 = 0x02;
 pub(crate) const CO_VARARGS: u64 = 0x04;
@@ -1850,19 +1648,14 @@ const CODE_PROTOCOL_FLAGS_MASK: u64 =
 fn published_code_policy(raw: u64) -> (CodeExecutionKind, u64) {
     let unknown = raw & !(CODE_EXECUTION_KIND_MASK | CODE_PROTOCOL_FLAGS_MASK);
     assert_eq!(unknown, 0, "invalid published code policy bits 0x{raw:x}");
-    let kind = match raw & CODE_EXECUTION_KIND_MASK {
-        0 => CodeExecutionKind::Direct,
-        1 => CodeExecutionKind::Generator,
-        2 => CodeExecutionKind::Coroutine,
-        3 => CodeExecutionKind::AsyncGenerator,
-        _ => unreachable!("execution-kind mask is exhaustive"),
-    };
+    let kind = CodeExecutionKind::decode(raw & CODE_EXECUTION_KIND_MASK)
+        .expect("execution-kind mask is exhaustive");
     (kind, raw & CODE_PROTOCOL_FLAGS_MASK)
 }
 
 pub(crate) unsafe fn code_published_execution_kind(ptr: *mut u8) -> Option<CodeExecutionKind> {
     unsafe {
-        let raw = *(ptr.add(18 * std::mem::size_of::<u64>()) as *const u64);
+        let raw = *CodePayloadSlot::ExecutionKind.address(ptr);
         (raw != CODE_EXECUTION_KIND_UNPUBLISHED).then(|| published_code_policy(raw).0)
     }
 }
@@ -1873,7 +1666,7 @@ pub(crate) unsafe fn code_execution_kind(ptr: *mut u8) -> CodeExecutionKind {
 
 pub(crate) unsafe fn code_protocol_flags(ptr: *mut u8) -> u64 {
     unsafe {
-        let raw = *(ptr.add(18 * std::mem::size_of::<u64>()) as *const u64);
+        let raw = *CodePayloadSlot::ExecutionKind.address(ptr);
         if raw == CODE_EXECUTION_KIND_UNPUBLISHED {
             0
         } else {
@@ -1895,7 +1688,7 @@ pub(crate) unsafe fn code_publish_policy(
         "unsupported code protocol flags 0x{protocol_flags:x}"
     );
     unsafe {
-        let slot = ptr.add(18 * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = CodePayloadSlot::ExecutionKind.address(ptr);
         let published = kind as u64 | protocol_flags;
         if *slot == CODE_EXECUTION_KIND_UNPUBLISHED {
             *slot = published;
@@ -1912,6 +1705,9 @@ pub(crate) unsafe fn code_publish_policy(
 /// immutable code policy; signature slots add the standard vararg flags.
 pub(crate) unsafe fn code_flags(ptr: *mut u8) -> u64 {
     unsafe {
+        if let Some(artifact) = super::code_auxiliary::inspection(ptr) {
+            return u64::from(artifact.flags as u32);
+        }
         let mut flags = if code_scope_kind(ptr) != CodeScopeKind::Function {
             0
         } else {
@@ -1938,45 +1734,46 @@ pub(crate) unsafe fn code_flags(ptr: *mut u8) -> u64 {
 
 /// Exact compiled-entry identity, independent of source filename and code address.
 pub(crate) unsafe fn code_frame_slot_id(ptr: *mut u8) -> Option<u64> {
-    unsafe { (*(ptr.add(17 * std::mem::size_of::<u64>()) as *const u64)).checked_sub(1) }
+    unsafe { (*CodePayloadSlot::FrameSlot.address(ptr)).checked_sub(CODE_FRAME_SLOT_BIAS) }
 }
 
 pub(crate) unsafe fn code_set_frame_slot_id(ptr: *mut u8, id: u64) {
     unsafe {
-        *(ptr.add(17 * std::mem::size_of::<u64>()) as *mut u64) =
-            id.checked_add(1).expect("validated code slot");
+        *CodePayloadSlot::FrameSlot.address(ptr) = id
+            .checked_add(CODE_FRAME_SLOT_BIAS)
+            .expect("validated code slot");
     }
 }
 
 pub(crate) unsafe fn code_arg_names_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(12 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::ArgNames.address(ptr) }
 }
 
 pub(crate) unsafe fn code_signature_posonly_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(13 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Posonly.address(ptr) }
 }
 
 pub(crate) unsafe fn code_kwonly_names_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(14 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Kwonly.address(ptr) }
 }
 
 pub(crate) unsafe fn code_vararg_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(15 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Vararg.address(ptr) }
 }
 
 pub(crate) unsafe fn code_varkw_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(16 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Varkw.address(ptr) }
 }
 
 pub(crate) unsafe fn code_freevars_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(19 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Freevars.address(ptr) }
 }
 
 /// Optional compiler-owned hardware body description. Public function attributes
 /// are not an authority for these bytes. Zero is unpublished and allocates no
 /// secondary owner; a published field is immutable for the code's lifetime.
 pub(crate) unsafe fn code_gpu_descriptor_bits(ptr: *mut u8) -> u64 {
-    unsafe { *ptr.cast::<u64>().add(22) }
+    unsafe { *CodePayloadSlot::GpuDescriptor.address(ptr) }
 }
 
 pub(crate) unsafe fn code_publish_gpu_descriptor(
@@ -2006,7 +1803,7 @@ pub(crate) unsafe fn code_publish_gpu_descriptor(
             );
             return false;
         }
-        let slot = ptr.cast::<u64>().add(22);
+        let slot = CodePayloadSlot::GpuDescriptor.address(ptr);
         if *slot != 0 {
             if *slot == bits {
                 return true;
@@ -2026,7 +1823,7 @@ pub(crate) unsafe fn code_publish_gpu_descriptor(
 }
 
 pub(crate) unsafe fn code_cellvars_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(20 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *CodePayloadSlot::Cellvars.address(ptr) }
 }
 
 /// Publish the two positional lexical-name contracts as one immutable unit.
@@ -2056,12 +1853,15 @@ unsafe fn publish_code_lexical_metadata_deferred(
     lexical: [u64; 2],
 ) -> [u64; 2] {
     unsafe {
+        if [code_freevars_bits(ptr), code_cellvars_bits(ptr)] != lexical {
+            super::code_auxiliary::invalidate_frame_layout(ptr);
+        }
         let mut displaced = [0; 2];
         for bits in lexical {
             inc_ref_bits(py, bits);
         }
-        for (offset, bits) in lexical.into_iter().enumerate() {
-            let slot = ptr.add((19 + offset) * std::mem::size_of::<u64>()) as *mut u64;
+        for (offset, (field, bits)) in CODE_LEXICAL_SLOTS.into_iter().zip(lexical).enumerate() {
+            let slot = ptr.add(field.byte_offset() as usize) as *mut u64;
             displaced[offset] = std::mem::replace(&mut *slot, bits);
         }
         super::gc::gc_track_owned_references(py, ptr, &lexical);
@@ -2114,6 +1914,8 @@ pub(crate) unsafe fn validate_code_lexical_metadata(
             );
             return Err(());
         }
+        super::code_layout::admit_code_names(_py, freevars_bits)?;
+        super::code_layout::admit_code_names(_py, cellvars_bits)?;
         Ok(())
     }
 }
@@ -2185,8 +1987,9 @@ impl PreparedCodeSignature {
             for bits in self.0 {
                 inc_ref_bits(py, bits);
             }
-            for (offset, bits) in self.0.into_iter().enumerate() {
-                let slot = ptr.add((12 + offset) * std::mem::size_of::<u64>()) as *mut u64;
+            for (offset, (field, bits)) in CODE_SIGNATURE_SLOTS.into_iter().zip(self.0).enumerate()
+            {
+                let slot = ptr.add(field.byte_offset() as usize) as *mut u64;
                 displaced[offset] = std::mem::replace(&mut *slot, bits);
             }
             super::gc::gc_track_owned_references(py, ptr, &self.0);
@@ -2306,22 +2109,12 @@ unsafe fn code_validate_callable_identity(
 
 unsafe fn code_publish_callable_identity_unchecked(ptr: *mut u8, identity: CodeCallableIdentity) {
     unsafe {
-        *(ptr.add(9 * std::mem::size_of::<u64>()) as *mut u64) = identity.fn_ptr;
-        *(ptr.add(10 * std::mem::size_of::<u64>()) as *mut u64) = identity.trampoline_ptr;
-        *(ptr.add(11 * std::mem::size_of::<u64>()) as *mut u64) = identity.arity;
-        *(ptr.add(21 * std::mem::size_of::<u64>()) as *mut u64) =
-            call_abi_word(identity.call_abi, identity.custody);
+        *CodePayloadSlot::Identity.address(ptr) = identity.fn_ptr;
+        *CodePayloadSlot::Trampoline.address(ptr) = identity.trampoline_ptr;
+        *CodePayloadSlot::CallableArity.address(ptr) = identity.arity;
+        *CodePayloadSlot::CallAbi.address(ptr) = call_abi_word(identity.call_abi, identity.custody);
         *code_call_target_slot(ptr) = identity.call_target;
     }
-}
-
-/// Portable bound-callable payload. ABI consumers use accessors; this
-/// declaration owns allocation size, field positions and lifecycle edges.
-#[repr(C)]
-pub(crate) struct BoundMethodPayload {
-    pub(crate) function: u64,
-    pub(crate) receiver: u64,
-    pub(crate) module: u64,
 }
 
 pub(crate) unsafe fn bound_method_func_bits(ptr: *mut u8) -> u64 {
@@ -2352,20 +2145,14 @@ pub(crate) unsafe fn bound_method_take_module(ptr: *mut u8) -> u64 {
     }
 }
 
-pub(crate) unsafe fn bound_method_take_edges(ptr: *mut u8) -> [u64; 3] {
-    unsafe {
-        let payload = &mut *ptr.cast::<BoundMethodPayload>();
-        let absent = MoltObject::none().bits();
-        [
-            std::mem::replace(&mut payload.function, absent),
-            std::mem::replace(&mut payload.receiver, absent),
-            std::mem::replace(&mut payload.module, absent),
-        ]
-    }
+pub(crate) unsafe fn bound_method_take_edges(
+    ptr: *mut u8,
+) -> [u64; BoundMethodPayload::OWNED_COUNT] {
+    unsafe { (*ptr.cast::<BoundMethodPayload>()).take_owned(MoltObject::none().bits()) }
 }
 
 pub(crate) unsafe fn module_name_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<ModulePayload>()).name_bits }
 }
 
 pub(crate) unsafe fn module_dict_bits(ptr: *mut u8) -> u64 {
@@ -2374,8 +2161,12 @@ pub(crate) unsafe fn module_dict_bits(ptr: *mut u8) -> u64 {
 
 pub(crate) unsafe fn module_set_name_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
     inc_ref_bits(py, bits);
-    let previous = unsafe { ptr.cast::<u64>().replace(bits) };
+    let previous = unsafe { module_replace_name_bits(ptr, bits) };
     dec_ref_bits(py, previous);
+}
+
+pub(crate) unsafe fn module_replace_name_bits(ptr: *mut u8, bits: u64) -> u64 {
+    unsafe { std::mem::replace(&mut (*ptr.cast::<ModulePayload>()).name_bits, bits) }
 }
 
 pub(crate) unsafe fn class_name_bits(ptr: *mut u8) -> u64 {
@@ -2473,28 +2264,22 @@ pub(crate) unsafe fn class_mro_bits(ptr: *mut u8) -> u64 {
     unsafe { ClassReferenceSlot::Mro.load(ptr) }
 }
 
-unsafe fn class_layout_version_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe { &*ptr.add(ClassScalarSlot::LayoutVersion.byte_offset()).cast() }
-}
-
 pub(crate) unsafe fn class_layout_version_bits(ptr: *mut u8) -> u64 {
-    unsafe { class_layout_version_word(ptr).load(std::sync::atomic::Ordering::Acquire) }
+    unsafe { (*ClassScalarStorage::layout_version(ptr)).load(std::sync::atomic::Ordering::Acquire) }
 }
 
 pub(crate) unsafe fn class_set_layout_version_bits(ptr: *mut u8, bits: u64) {
     unsafe {
-        class_layout_version_word(ptr).fetch_max(bits, std::sync::atomic::Ordering::AcqRel);
+        (*ClassScalarStorage::layout_version(ptr))
+            .fetch_max(bits, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
 pub(crate) unsafe fn class_cached_layout_size(ptr: *mut u8) -> Option<usize> {
-    let cached_size =
-        unsafe { class_cached_size_word(ptr) }.load(std::sync::atomic::Ordering::Acquire);
+    let cached_size = unsafe {
+        (*ClassScalarStorage::cached_size(ptr)).load(std::sync::atomic::Ordering::Acquire)
+    };
     (cached_size != 0).then_some(cached_size)
-}
-
-unsafe fn class_cached_size_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicUsize {
-    unsafe { &*ptr.add(ClassScalarSlot::CachedSize.byte_offset()).cast() }
 }
 
 /// The private slot record owns declaration provenance and sealed admission
@@ -2524,15 +2309,9 @@ impl ClassDefinition {
 }
 
 /// # Safety
-/// `ptr` must be a live class object payload that outlives the reference.
-unsafe fn class_definition_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe { &*ptr.add(ClassScalarSlot::Definition.byte_offset()).cast() }
-}
-
-/// # Safety
 /// `ptr` must be a live class object payload.
 pub(crate) unsafe fn class_definition(ptr: *mut u8) -> Option<ClassDefinition> {
-    let word = unsafe { class_definition_word(ptr) };
+    let word = unsafe { &*ClassScalarStorage::definition(ptr) };
     std::num::NonZeroU64::new(word.load(std::sync::atomic::Ordering::Acquire)).map(ClassDefinition)
 }
 
@@ -2542,7 +2321,7 @@ pub(crate) unsafe fn class_definition(ptr: *mut u8) -> Option<ClassDefinition> {
 /// # Safety
 /// `ptr` must be a live class object payload.
 pub(crate) unsafe fn class_set_definition(ptr: *mut u8, definition: ClassDefinition) -> bool {
-    let word = unsafe { class_definition_word(ptr) };
+    let word = unsafe { &*ClassScalarStorage::definition(ptr) };
     word.compare_exchange(
         0,
         definition.0.get(),
@@ -2556,12 +2335,6 @@ pub(crate) unsafe fn class_set_definition(ptr: *mut u8, definition: ClassDefinit
 /// an owned item, or a pending exception where StopIteration is exhaustion.
 pub(crate) type NativeNextFn = unsafe extern "C" fn(u64, u64) -> u64;
 
-/// # Safety
-/// `ptr` must be a live class object payload that outlives the reference.
-unsafe fn class_native_next_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe { &*ptr.add(ClassScalarSlot::NativeNext.byte_offset()).cast() }
-}
-
 /// The native advance this exact class declared. A subclass declares none and
 /// so reaches its own or an inherited `__next__` through the special protocol.
 ///
@@ -2569,7 +2342,9 @@ unsafe fn class_native_next_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::Ato
 /// `ptr` must be a live class object payload.
 #[inline]
 pub(crate) unsafe fn class_native_next(ptr: *mut u8) -> Option<NativeNextFn> {
-    let address = unsafe { class_native_next_word(ptr) }.load(std::sync::atomic::Ordering::Acquire);
+    let address = unsafe {
+        (*ClassScalarStorage::native_next(ptr)).load(std::sync::atomic::Ordering::Acquire)
+    };
     // SAFETY: only `class_declare_native_next` writes this word, and only with
     // the address of a `NativeNextFn`.
     (address != 0).then(|| unsafe { std::mem::transmute::<usize, NativeNextFn>(address as usize) })
@@ -2582,8 +2357,10 @@ pub(crate) unsafe fn class_native_next(ptr: *mut u8) -> Option<NativeNextFn> {
 /// # Safety
 /// `ptr` must be an unpublished class object payload.
 pub(crate) unsafe fn class_declare_native_next(ptr: *mut u8, next: NativeNextFn) {
-    let previous = unsafe { class_native_next_word(ptr) }
-        .swap(next as usize as u64, std::sync::atomic::Ordering::Release);
+    let previous = unsafe {
+        (*ClassScalarStorage::native_next(ptr))
+            .swap(next as usize as u64, std::sync::atomic::Ordering::Release)
+    };
     assert_eq!(previous, 0, "a class declares its native next once");
 }
 
@@ -2595,10 +2372,10 @@ pub(crate) unsafe fn slot_record_parts(bits: u64) -> (u64, super::class_storage:
     unsafe {
         let record = obj_from_bits(bits).as_ptr().expect("sealed slot record");
         super::seq_access::with_immutable_tuple_slice(record, |record| {
-            assert_eq!(record.len(), 2, "invalid sealed slot record");
+            let record = ClassSlotRecord::read(record).expect("invalid sealed slot record");
             (
-                record[0],
-                super::class_storage::ClassSlotPolicy::decode(record[1]),
+                record.names(),
+                super::class_storage::ClassSlotPolicy::decode(record.policy()),
             )
         })
         .expect("sealed slot record must be an exact tuple")
@@ -2689,7 +2466,7 @@ pub(crate) unsafe fn class_set_field_layout_owned(ptr: *mut u8, bits: u64) {
 
 pub(crate) unsafe fn class_set_cached_layout_size(ptr: *mut u8, size: usize) {
     unsafe {
-        let slot = class_cached_size_word(ptr);
+        let slot = &*ClassScalarStorage::cached_size(ptr);
         match slot.compare_exchange(
             0,
             size,
@@ -2723,7 +2500,7 @@ pub(crate) unsafe fn class_set_qualname_bits(_py: &PyToken<'_>, ptr: *mut u8, bi
 
 unsafe fn advance_class_layout_version(ptr: *mut u8) {
     unsafe {
-        class_layout_version_word(ptr)
+        (*ClassScalarStorage::layout_version(ptr))
             .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
@@ -2782,44 +2559,39 @@ impl WrapperKind {
         }
     }
 
-    /// Reference-valued words owned by the native prefix. Property's final
-    /// `getter_doc` word is an immediate bool and deliberately excluded.
+    /// Reference-valued fields owned by the native prefix.
     #[inline(always)]
-    pub(crate) const fn reference_words(self) -> usize {
+    pub(crate) const fn reference_slots(self) -> &'static [WrapperReferenceSlot] {
         match self {
-            Self::Classmethod | Self::Staticmethod => 1,
-            Self::Property => 5,
-        }
-    }
-
-    #[inline(always)]
-    pub(crate) const fn prefix_words(self) -> usize {
-        match self {
-            Self::Classmethod | Self::Staticmethod => 1,
-            Self::Property => 6,
+            Self::Classmethod | Self::Staticmethod => &FUNCTION_WRAPPER_OWNED_SLOTS,
+            Self::Property => &PROPERTY_OWNED_SLOTS,
         }
     }
 
     #[inline(always)]
     pub(crate) const fn prefix_size(self) -> usize {
-        self.prefix_words() * std::mem::size_of::<u64>()
+        match self {
+            Self::Classmethod | Self::Staticmethod => std::mem::size_of::<FunctionWrapperPayload>(),
+            Self::Property => std::mem::size_of::<PropertyPayload>(),
+        }
     }
 }
 
 #[inline(always)]
 pub(crate) const fn class_native_prefix_size_for_type_id(type_id: u32) -> usize {
-    if type_id == TYPE_ID_MODULE || type_id == TYPE_ID_LIST {
-        // Native prefixes remain u64-aligned on wasm32 as well as native.
-        return std::mem::size_of::<u64>();
-    }
-    match WrapperKind::from_type_id(type_id) {
-        Some(kind) => kind.prefix_size(),
-        None => 0,
+    match type_id {
+        TYPE_ID_MODULE => std::mem::size_of::<ModulePayload>(),
+        // The list prefix reserves an ABI storage word on both native and wasm32.
+        TYPE_ID_LIST => molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES,
+        _ => match WrapperKind::from_type_id(type_id) {
+            Some(kind) => kind.prefix_size(),
+            None => 0,
+        },
     }
 }
 
 #[inline(always)]
-pub(crate) unsafe fn wrapper_reference_bits(ptr: *mut u8, index: usize) -> u64 {
+pub(crate) unsafe fn wrapper_reference_bits(ptr: *mut u8, slot: WrapperReferenceSlot) -> u64 {
     let kind = WrapperKind::from_type_id(unsafe { object_type_id(ptr) })
         .expect("wrapper reference access requires wrapper storage");
     assert!(
@@ -2827,10 +2599,10 @@ pub(crate) unsafe fn wrapper_reference_bits(ptr: *mut u8, index: usize) -> u64 {
         "wrapper reference access requires a complete native prefix"
     );
     assert!(
-        index < kind.reference_words(),
-        "wrapper reference index exceeds native prefix"
+        kind.reference_slots().contains(&slot),
+        "wrapper reference slot exceeds native prefix"
     );
-    unsafe { *ptr.cast::<u64>().add(index) }
+    unsafe { *slot.address(ptr) }
 }
 
 /// Canonical empty state for one wrapper-owned reference word. Property name
@@ -2840,15 +2612,12 @@ pub(crate) unsafe fn wrapper_reference_bits(ptr: *mut u8, index: usize) -> u64 {
 #[inline]
 pub(crate) fn wrapper_empty_reference_bits(
     py: &PyToken<'_>,
-    kind: WrapperKind,
-    index: usize,
+    slot: WrapperReferenceSlot,
 ) -> Option<u64> {
-    if index >= kind.reference_words() {
-        return None;
-    }
-    if matches!(kind, WrapperKind::Classmethod | WrapperKind::Staticmethod)
-        || (kind == WrapperKind::Property && index == 4)
-    {
+    if matches!(
+        slot,
+        WrapperReferenceSlot::Function | WrapperReferenceSlot::Name
+    ) {
         let missing = crate::missing_bits(py);
         return obj_from_bits(missing).as_ptr().map(|_| missing);
     }
@@ -2867,10 +2636,15 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
     py: &PyToken<'_>,
     ptr: *mut u8,
 ) -> bool {
-    if unsafe { object_type_id(ptr) } == TYPE_ID_LIST {
-        if unsafe { super::object_payload_size(ptr) } < 2 * std::mem::size_of::<u64>() {
+    let type_id = unsafe { object_type_id(ptr) };
+    if type_id == TYPE_ID_LIST || type_id == TYPE_ID_MODULE {
+        let minimum =
+            class_native_prefix_size_for_type_id(type_id) + std::mem::size_of::<InstanceDictTail>();
+        if unsafe { super::object_payload_size(ptr) } < minimum {
             return false;
         }
+    }
+    if type_id == TYPE_ID_LIST {
         let Some(values) = super::backing::tracked_vec_box_with_capacity::<u64>(0) else {
             let _ = crate::raise_exception::<u64>(
                 py,
@@ -2882,28 +2656,29 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
         unsafe { *list_storage_slot(ptr) = values };
         return true;
     }
-    if unsafe { object_type_id(ptr) } == TYPE_ID_MODULE {
-        if unsafe { super::object_payload_size(ptr) } < 2 * std::mem::size_of::<u64>() {
-            return false;
-        }
-        unsafe { *ptr.cast::<u64>() = MoltObject::none().bits() };
+    if type_id == TYPE_ID_MODULE {
+        unsafe {
+            ptr.cast::<ModulePayload>().write(ModulePayload {
+                name_bits: MoltObject::none().bits(),
+            });
+        };
         return true;
     }
-    let Some(kind) = WrapperKind::from_type_id(unsafe { object_type_id(ptr) }) else {
+    let Some(kind) = WrapperKind::from_type_id(type_id) else {
         return true;
     };
     if unsafe { super::object_payload_size(ptr) } < kind.prefix_size() {
         return false;
     }
     unsafe {
-        for index in 0..kind.reference_words() {
-            let Some(empty) = wrapper_empty_reference_bits(py, kind, index) else {
+        for &slot in kind.reference_slots() {
+            let Some(empty) = wrapper_empty_reference_bits(py, slot) else {
                 return false;
             };
-            *ptr.cast::<u64>().add(index) = empty;
+            *slot.address(ptr) = empty;
         }
         if kind == WrapperKind::Property {
-            *ptr.cast::<u64>().add(5) = MoltObject::from_bool(false).bits();
+            (*ptr.cast::<PropertyPayload>()).getter_doc = MoltObject::from_bool(false).bits();
         }
     }
     true
@@ -2915,11 +2690,11 @@ unsafe fn wrapper_replace_reference_bits(
     py: &PyToken<'_>,
     ptr: *mut u8,
     expected: WrapperKind,
-    index: usize,
+    slot: WrapperReferenceSlot,
     bits: u64,
 ) -> bool {
     if WrapperKind::from_type_id(unsafe { object_type_id(ptr) }) != Some(expected)
-        || index >= expected.reference_words()
+        || !expected.reference_slots().contains(&slot)
         || unsafe { super::object_payload_size(ptr) } < expected.prefix_size()
     {
         return false;
@@ -2930,7 +2705,7 @@ unsafe fn wrapper_replace_reference_bits(
         return false;
     }
     unsafe {
-        let slot = ptr.cast::<u64>().add(index);
+        let slot = slot.address(ptr);
         let old = *slot;
         if old == bits {
             return true;
@@ -2954,7 +2729,15 @@ pub(crate) unsafe fn classmethod_replace_func_bits(
     ptr: *mut u8,
     bits: u64,
 ) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Classmethod, 0, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Classmethod,
+            WrapperReferenceSlot::Function,
+            bits,
+        )
+    }
 }
 
 #[must_use]
@@ -2963,65 +2746,113 @@ pub(crate) unsafe fn staticmethod_replace_func_bits(
     ptr: *mut u8,
     bits: u64,
 ) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Staticmethod, 0, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Staticmethod,
+            WrapperReferenceSlot::Function,
+            bits,
+        )
+    }
 }
 
 #[must_use]
 pub(crate) unsafe fn property_replace_get_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u64) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Property, 0, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Property,
+            WrapperReferenceSlot::Getter,
+            bits,
+        )
+    }
 }
 
 #[must_use]
 pub(crate) unsafe fn property_replace_set_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u64) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Property, 1, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Property,
+            WrapperReferenceSlot::Setter,
+            bits,
+        )
+    }
 }
 
 #[must_use]
 pub(crate) unsafe fn property_replace_del_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u64) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Property, 2, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Property,
+            WrapperReferenceSlot::Deleter,
+            bits,
+        )
+    }
 }
 
 #[must_use]
 pub(crate) unsafe fn property_replace_doc_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u64) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Property, 3, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Property,
+            WrapperReferenceSlot::Doc,
+            bits,
+        )
+    }
 }
 
 #[must_use]
 pub(crate) unsafe fn property_replace_name_bits(py: &PyToken<'_>, ptr: *mut u8, bits: u64) -> bool {
-    unsafe { wrapper_replace_reference_bits(py, ptr, WrapperKind::Property, 4, bits) }
+    unsafe {
+        wrapper_replace_reference_bits(
+            py,
+            ptr,
+            WrapperKind::Property,
+            WrapperReferenceSlot::Name,
+            bits,
+        )
+    }
 }
 
 pub(crate) unsafe fn classmethod_func_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<FunctionWrapperPayload>()).function }
 }
 
 pub(crate) unsafe fn staticmethod_func_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<FunctionWrapperPayload>()).function }
 }
 
 pub(crate) unsafe fn property_get_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<PropertyPayload>()).getter }
 }
 
 pub(crate) unsafe fn property_set_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<PropertyPayload>()).setter }
 }
 
 pub(crate) unsafe fn property_del_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<PropertyPayload>()).deleter }
 }
 
 pub(crate) unsafe fn property_doc_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(3 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<PropertyPayload>()).doc }
 }
 
 pub(crate) unsafe fn property_name_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(4 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<PropertyPayload>()).name }
 }
 
 pub(crate) unsafe fn property_getter_doc(ptr: *mut u8) -> bool {
     unsafe {
-        obj_from_bits(*(ptr.add(5 * std::mem::size_of::<u64>()) as *const u64))
+        obj_from_bits((*ptr.cast::<PropertyPayload>()).getter_doc)
             .as_bool()
             .unwrap_or(false)
     }
@@ -3029,143 +2860,118 @@ pub(crate) unsafe fn property_getter_doc(ptr: *mut u8) -> bool {
 
 pub(crate) unsafe fn property_set_getter_doc(ptr: *mut u8, getter_doc: bool) {
     unsafe {
-        *(ptr.add(5 * std::mem::size_of::<u64>()) as *mut u64) =
-            MoltObject::from_bool(getter_doc).bits();
+        (*ptr.cast::<PropertyPayload>()).getter_doc = MoltObject::from_bool(getter_doc).bits();
     }
 }
-
-/// Immutable representation shared by builtin member and getset descriptors.
-/// The class edge owns the public descriptor type identity. Flavor and the
-/// callback's operation tag share one immediate control word, never a Python
-/// reference; public names remain metadata rather than callback dispatch keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u64)]
-pub(crate) enum NativeDescriptorFlavor {
-    Member = 1,
-    GetSet = 2,
-    /// Physical declared slot owned by the descriptor's sealed declaring class.
-    ManagedSlot = 3,
-    InstanceDictionary = 4,
-    CallableGetSet = 5,
-    RootMetadata = 6,
-    CallableMember = 7,
-    /// `__weakref__` of a class that adds weakref support: reads the first
-    /// registered weak reference; never writable.
-    InstanceWeakref = 8,
-}
-
-impl NativeDescriptorFlavor {
-    #[inline]
-    pub(crate) const fn from_raw(raw: u64) -> Option<Self> {
-        match raw {
-            1 => Some(Self::Member),
-            2 => Some(Self::GetSet),
-            3 => Some(Self::ManagedSlot),
-            4 => Some(Self::InstanceDictionary),
-            5 => Some(Self::CallableGetSet),
-            6 => Some(Self::RootMetadata),
-            7 => Some(Self::CallableMember),
-            8 => Some(Self::InstanceWeakref),
-            _ => None,
-        }
-    }
-}
-
-pub(crate) const NATIVE_DESCRIPTOR_REFERENCE_WORDS: usize = 6;
-pub(crate) const NATIVE_DESCRIPTOR_PREFIX_WORDS: usize = 7;
-pub(crate) const NATIVE_DESCRIPTOR_PREFIX_SIZE: usize =
-    NATIVE_DESCRIPTOR_PREFIX_WORDS * std::mem::size_of::<u64>();
 
 #[inline]
 fn native_descriptor_storage_is_valid(ptr: *mut u8) -> bool {
     !ptr.is_null()
         && unsafe { object_type_id(ptr) } == TYPE_ID_NATIVE_DESCRIPTOR
-        && unsafe { super::object_payload_size(ptr) } >= NATIVE_DESCRIPTOR_PREFIX_SIZE
+        && unsafe { super::object_payload_size(ptr) }
+            >= std::mem::size_of::<molt_codegen_abi::NativeDescriptorPayload>()
 }
 
+pub(crate) use molt_codegen_abi::NativeDescriptorFlavor;
+
 #[inline]
-pub(crate) unsafe fn native_descriptor_reference_bits(ptr: *mut u8, index: usize) -> u64 {
+pub(crate) unsafe fn native_descriptor_reference_bits(
+    ptr: *mut u8,
+    slot: molt_codegen_abi::NativeDescriptorReference,
+) -> u64 {
     assert!(
         native_descriptor_storage_is_valid(ptr),
         "native descriptor access requires a complete descriptor prefix"
     );
-    assert!(
-        index < NATIVE_DESCRIPTOR_REFERENCE_WORDS,
-        "native descriptor reference index exceeds its prefix"
-    );
-    unsafe { *ptr.cast::<u64>().add(index) }
+    let payload = unsafe { &*ptr.cast::<molt_codegen_abi::NativeDescriptorPayload>() };
+    slot.get(&payload.references)
 }
 
 #[inline]
 pub(crate) unsafe fn native_descriptor_owner_bits(ptr: *mut u8) -> u64 {
-    unsafe { native_descriptor_reference_bits(ptr, 0) }
+    unsafe {
+        native_descriptor_reference_bits(ptr, molt_codegen_abi::NativeDescriptorReference::Owner)
+    }
 }
 
 #[inline]
 pub(crate) unsafe fn native_descriptor_name_bits(ptr: *mut u8) -> u64 {
-    unsafe { native_descriptor_reference_bits(ptr, 1) }
+    unsafe {
+        native_descriptor_reference_bits(ptr, molt_codegen_abi::NativeDescriptorReference::Name)
+    }
 }
 
 #[inline]
 pub(crate) unsafe fn native_descriptor_doc_bits(ptr: *mut u8) -> u64 {
-    unsafe { native_descriptor_reference_bits(ptr, 2) }
+    unsafe {
+        native_descriptor_reference_bits(ptr, molt_codegen_abi::NativeDescriptorReference::Doc)
+    }
 }
 
 #[inline]
 pub(crate) unsafe fn native_descriptor_getter_bits(ptr: *mut u8) -> u64 {
-    unsafe { native_descriptor_reference_bits(ptr, 3) }
+    unsafe {
+        native_descriptor_reference_bits(ptr, molt_codegen_abi::NativeDescriptorReference::Getter)
+    }
 }
 
 #[inline]
 pub(crate) unsafe fn native_descriptor_setter_bits(ptr: *mut u8) -> u64 {
-    unsafe { native_descriptor_reference_bits(ptr, 4) }
+    unsafe {
+        native_descriptor_reference_bits(ptr, molt_codegen_abi::NativeDescriptorReference::Setter)
+    }
 }
 
 #[inline]
 pub(crate) unsafe fn native_descriptor_deleter_bits(ptr: *mut u8) -> u64 {
-    unsafe { native_descriptor_reference_bits(ptr, 5) }
+    unsafe {
+        native_descriptor_reference_bits(ptr, molt_codegen_abi::NativeDescriptorReference::Deleter)
+    }
 }
 
 #[inline]
-pub(crate) const fn native_descriptor_control(
-    flavor: NativeDescriptorFlavor,
-    operation: u32,
-) -> u64 {
-    (flavor as u64) | ((operation as u64) << 8)
-}
-
-#[inline]
-unsafe fn native_descriptor_control_parts(ptr: *mut u8) -> Option<(NativeDescriptorFlavor, u32)> {
+unsafe fn native_descriptor_control_parts(
+    ptr: *mut u8,
+) -> Option<(
+    molt_codegen_abi::NativeDescriptorFlavor,
+    crate::builtins::types::NativeDescriptorSelector,
+)> {
     if !native_descriptor_storage_is_valid(ptr) {
         return None;
     }
-    let control = unsafe { *ptr.cast::<u64>().add(NATIVE_DESCRIPTOR_REFERENCE_WORDS) };
-    let operation = u32::try_from(control >> 8).ok()?;
-    let flavor = NativeDescriptorFlavor::from_raw(control & 0xff)?;
-    Some((flavor, operation))
+    let payload = unsafe { &*ptr.cast::<molt_codegen_abi::NativeDescriptorPayload>() };
+    let (flavor, selector) = payload.control.parts()?;
+    Some((
+        flavor,
+        crate::builtins::types::NativeDescriptorSelector::from_wire(selector)?,
+    ))
 }
 
 #[inline]
-pub(crate) unsafe fn native_descriptor_flavor(ptr: *mut u8) -> Option<NativeDescriptorFlavor> {
+pub(crate) unsafe fn native_descriptor_flavor(
+    ptr: *mut u8,
+) -> Option<molt_codegen_abi::NativeDescriptorFlavor> {
     unsafe { native_descriptor_control_parts(ptr).map(|(flavor, _)| flavor) }
 }
 
 #[inline]
-pub(crate) unsafe fn native_descriptor_operation(ptr: *mut u8) -> Option<u32> {
+pub(crate) unsafe fn native_descriptor_operation(
+    ptr: *mut u8,
+) -> Option<crate::builtins::types::NativeDescriptorSelector> {
     unsafe { native_descriptor_control_parts(ptr).map(|(_, operation)| operation) }
 }
 
 pub(crate) unsafe fn super_type_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<SuperPayload>()).type_bits }
 }
 
 pub(crate) unsafe fn super_obj_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<SuperPayload>()).receiver }
 }
 
 /// Receiver class resolved once by supercheck, including proxy __class__.
 pub(crate) unsafe fn super_receiver_class_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { (*ptr.cast::<SuperPayload>()).receiver_class }
 }
 
 pub(crate) fn range_len_i64(start: i64, stop: i64, step: i64) -> i64 {
@@ -3187,8 +2993,6 @@ pub(crate) fn range_len_i64(start: i64, stop: i64, step: i64) -> i64 {
     1 + span / step_abs
 }
 
-pub(crate) const DICT_SUBCLASS_RESERVED_TAIL: usize = 2 * std::mem::size_of::<u64>();
-
 /// The DictSubclass shape owns its backing dictionary immediately before the
 /// ordinary instance dictionary. Allocation, seal, access and lifecycle share
 /// this one tail extent; there is no side-table representation for small objects.
@@ -3197,12 +3001,10 @@ pub(crate) unsafe fn dict_subclass_storage_slot(ptr: *mut u8) -> Option<*mut u64
         if super::object_shape_id(ptr) != super::ObjectShapeId::DictSubclass {
             return None;
         }
-        let payload = super::object_payload_size(ptr);
-        assert!(
-            payload >= DICT_SUBCLASS_RESERVED_TAIL,
-            "dict subclass lacks its sealed tail"
-        );
-        Some(ptr.add(payload - DICT_SUBCLASS_RESERVED_TAIL).cast())
+        let offset = super::object_payload_size(ptr)
+            .checked_sub(std::mem::size_of::<DictSubclassTail>())
+            .expect("dict subclass lacks its sealed tail");
+        Some(&raw mut (*ptr.add(offset).cast::<DictSubclassTail>()).backing_bits)
     }
 }
 
@@ -3246,6 +3048,7 @@ mod tests {
         let empty_tuple_bits = MoltObject::from_ptr(empty_tuple_ptr).bits();
         let code_ptr = crate::alloc_code_obj(
             _py,
+            crate::object::layout::CodeScopeKind::Function,
             filename_bits,
             name_bits,
             firstlineno,
@@ -3443,16 +3246,18 @@ mod tests {
 
     #[test]
     fn zip_strict_bits_unaligned_roundtrip() {
-        let mut buf = [0u8; std::mem::size_of::<ZipPayload>() + 1];
+        let mut buf =
+            [0u8; std::mem::size_of::<ZipPayload<crate::object::molt_vec::MoltVec<u64>>>() + 1];
         let ptr = unsafe { buf.as_mut_ptr().add(1) };
         let strict = 0xA5A5_5A5A_DEAD_BEEFu64;
         let result = 0x1234_5678_ABCD_EF01u64;
         unsafe {
-            ptr.cast::<ZipPayload>().write_unaligned(ZipPayload {
-                iterators: std::ptr::null_mut(),
-                strict: 0,
-                result: 0,
-            });
+            ptr.cast::<ZipPayload<crate::object::molt_vec::MoltVec<u64>>>()
+                .write_unaligned(ZipPayload {
+                    iterators: std::ptr::null_mut(),
+                    strict: 0,
+                    result: 0,
+                });
             zip_set_strict_bits(ptr, strict);
             zip_set_result_bits(ptr, result);
             assert!(zip_iters_ptr(ptr).is_null());

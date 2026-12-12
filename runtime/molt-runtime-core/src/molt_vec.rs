@@ -210,7 +210,6 @@ impl<T> MoltVec<T> {
             self.len
         );
         self.len -= 1;
-        // Both positions are in the previously initialized prefix.
         unsafe {
             let at = self.data.as_ptr().add(index);
             let value = at.read();

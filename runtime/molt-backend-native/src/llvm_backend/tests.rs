@@ -353,6 +353,7 @@ fn scoped_llvm_level_binds_the_effective_native_and_wasm_codegen_identity() {
                 std::sync::Arc::clone(&environment),
                 target,
             );
+            let identity = serde_json::to_value(identity).unwrap();
             assert_eq!(
                 identity["llvm_target"]["optimization"],
                 setting.unwrap_or("O3")

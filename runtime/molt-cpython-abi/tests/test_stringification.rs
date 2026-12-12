@@ -59,8 +59,9 @@ unsafe fn runtime_stringify(bits: u64, repr: bool) -> molt_cpython_abi::hooks::O
     }
 }
 
-unsafe extern "C" fn format_target_at_least(major: i64, minor: i64) -> bool {
-    FORMAT_TARGET_VERSION.with(std::cell::Cell::get) >= (major, minor)
+unsafe extern "C" fn format_target_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    support::fixture_python_version(FORMAT_TARGET_VERSION.with(std::cell::Cell::get))
 }
 
 unsafe extern "C" fn runtime_str(bits: u64) -> molt_cpython_abi::hooks::OwnedHandleResult {
@@ -87,7 +88,7 @@ unsafe extern "C" {
 fn install() -> support::AbiTestThreadStateTransaction {
     let mut hooks: RuntimeHooks = molt_cpython_abi::hooks::STUB_HOOKS;
     support::fake_runtime::wire(&mut hooks);
-    hooks.target_python_at_least = format_target_at_least;
+    hooks.target_python_version = format_target_version;
     hooks.object_str = runtime_str;
     hooks.object_repr = runtime_repr;
     support::enter_runtime_class_abi_test(hooks)
@@ -110,7 +111,7 @@ fn make_type(
     tp_repr: Option<unsafe extern "C" fn(*mut PyObject) -> *mut PyObject>,
 ) -> *mut PyTypeObject {
     let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
-    ty.ob_base.ob_base.ob_refcnt = 1;
+    ty.ob_base.ob_base.refcount.set(1);
     ty.tp_name = name;
     ty.tp_str = tp_str;
     ty.tp_repr = tp_repr;
@@ -121,10 +122,7 @@ fn make_type(
 /// is a foreign type. NOT bridge-registered, so `pyobj_to_handle` -> None (the
 /// foreign path).
 fn make_instance(ty: *mut PyTypeObject) -> *mut PyObject {
-    let obj = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    });
+    let obj = Box::new(PyObject::new(1, ty));
     Box::into_raw(obj)
 }
 
@@ -634,7 +632,7 @@ fn negative_star_precision_is_zero_for_every_string_conversion() {
         (*ty).ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
     }
     let inst = make_instance(ty);
-    let type_refcount = unsafe { (*ty).ob_base.ob_base.ob_refcnt };
+    let type_refcount = unsafe { (*ty).ob_base.ob_base.refcount.get() };
     let out = unsafe {
         molt_cpython_abi::api::errors::PyUnicode_FromFormat(
             c"%5.*s|%5.*ls|%5.*U|%5.*V|%5.*S|%5.*R|%5.*A|%5.*T|%5.*N".as_ptr(),
@@ -665,7 +663,7 @@ fn negative_star_precision_is_zero_for_every_string_conversion() {
         ["     "; 9].join("|")
     );
     assert_eq!(
-        unsafe { (*ty).ob_base.ob_base.ob_refcnt },
+        unsafe { (*ty).ob_base.ob_base.refcount.get() },
         type_refcount,
         "%T must retain and release the observed type exactly once"
     );

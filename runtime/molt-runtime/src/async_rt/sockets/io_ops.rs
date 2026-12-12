@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use molt_codegen_abi::IoEvents;
 
 #[cfg(molt_has_net_io)]
 /// # Safety
@@ -88,7 +89,7 @@ pub(crate) unsafe fn molt_socket_recv_attached_body(
                             let errno = raw.unwrap_or(libc::EWOULDBLOCK) as i64;
                             return raise_os_error_errno::<u64>(_py, errno, "recv: would block");
                         }
-                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                             if wait_err.kind() == ErrorKind::TimedOut {
                                 return raise_exception::<u64>(
                                     _py,
@@ -173,7 +174,7 @@ pub(crate) unsafe fn molt_socket_recv_into_attached_body(
                         if dontwait {
                             return raise_os_error::<u64>(_py, err, "recv_into");
                         }
-                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                             if wait_err.kind() == ErrorKind::TimedOut {
                                 return raise_exception::<u64>(
                                     _py,
@@ -217,7 +218,7 @@ pub(crate) unsafe fn molt_socket_send_attached_body(
         let nonblocking = matches!(socket_timeout(socket_ptr), Some(val) if val == Duration::ZERO);
         let send_data = match send_data_from_bits(data_bits) {
             Ok(data) => data,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
             SendData::Borrowed(ptr, len) => (ptr, len, None),
@@ -269,7 +270,7 @@ pub(crate) unsafe fn molt_socket_send_attached_body(
                     if dontwait || nonblocking {
                         return raise_os_error::<u64>(_py, err, "send");
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,
@@ -312,7 +313,7 @@ pub(crate) unsafe fn molt_socket_sendall_attached_body(
         let nonblocking = matches!(socket_timeout(socket_ptr), Some(val) if val == Duration::ZERO);
         let send_data = match send_data_from_bits(data_bits) {
             Ok(data) => data,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
             SendData::Borrowed(ptr, len) => (ptr, len, None),
@@ -359,7 +360,7 @@ pub(crate) unsafe fn molt_socket_sendall_attached_body(
                     if dontwait || nonblocking {
                         return raise_os_error::<u64>(_py, err, "sendall");
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,
@@ -403,7 +404,7 @@ pub(crate) unsafe fn molt_socket_sendto_attached_body(
             };
             let sockaddr = match sockaddr_from_bits(_py, addr_bits, family) {
                 Ok(addr) => addr,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let flags = to_i64(obj_from_bits(flags_bits)).unwrap_or(0) as i32;
             #[cfg(unix)]
@@ -414,7 +415,7 @@ pub(crate) unsafe fn molt_socket_sendto_attached_body(
                 matches!(socket_timeout(socket_ptr), Some(val) if val == Duration::ZERO);
             let send_data = match send_data_from_bits(data_bits) {
                 Ok(data) => data,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
                 SendData::Borrowed(ptr, len) => (ptr, len, None),
@@ -455,7 +456,7 @@ pub(crate) unsafe fn molt_socket_sendto_attached_body(
                         if dontwait || nonblocking {
                             return raise_os_error::<u64>(_py, err, "sendto");
                         }
-                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                             if wait_err.kind() == ErrorKind::TimedOut {
                                 return raise_exception::<u64>(
                                     _py,
@@ -546,7 +547,7 @@ pub(crate) unsafe fn molt_socket_recvfrom_attached_body(
                     if dontwait {
                         return raise_os_error::<u64>(_py, err, "recvfrom");
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,
@@ -641,7 +642,7 @@ pub(crate) unsafe fn molt_socket_recvfrom_into_attached_body(
                     if dontwait {
                         return raise_os_error::<u64>(_py, err, "recvfrom_into");
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,
@@ -686,7 +687,7 @@ pub(crate) unsafe fn molt_socket_sendmsg_attached_body(
             #[cfg(unix)]
             let mut ancillary_control = match encode_sendmsg_ancillary_buffer(&ancillary_items) {
                 Ok(val) => val,
-                Err(msg) => return raise_exception::<u64>(_py, BuiltinExc::RuntimeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let mut payload_chunks = match collect_sendmsg_payload(_py, buffers_bits) {
                 Ok(val) => val,
@@ -709,7 +710,7 @@ pub(crate) unsafe fn molt_socket_sendmsg_attached_body(
                 };
                 match sockaddr_from_bits(_py, address_bits, family) {
                     Ok(addr) => Some(addr),
-                    Err(msg) => return raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg),
+                    Err(error) => return error.raise(_py),
                 }
             };
             #[cfg(not(unix))]
@@ -863,7 +864,7 @@ pub(crate) unsafe fn molt_socket_sendmsg_attached_body(
                         if dontwait || nonblocking {
                             return raise_os_error::<u64>(_py, err, "sendmsg");
                         }
-                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                             if wait_err.kind() == ErrorKind::TimedOut {
                                 return raise_exception::<u64>(
                                     _py,
@@ -1058,7 +1059,7 @@ pub(crate) unsafe fn molt_socket_recvmsg_attached_body(
                         if dontwait || nonblocking {
                             return raise_os_error::<u64>(_py, err, "recvmsg");
                         }
-                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                             if wait_err.kind() == ErrorKind::TimedOut {
                                 return raise_exception::<u64>(
                                     _py,
@@ -1255,7 +1256,7 @@ pub(crate) unsafe fn molt_socket_recvmsg_into_attached_body(
                         if dontwait || nonblocking {
                             return raise_os_error::<u64>(_py, err, "recvmsg_into");
                         }
-                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                        if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                             if wait_err.kind() == ErrorKind::TimedOut {
                                 return raise_exception::<u64>(
                                     _py,

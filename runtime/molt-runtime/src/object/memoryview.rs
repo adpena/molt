@@ -314,47 +314,9 @@ pub(crate) unsafe fn memoryview_write_item_at(
     unsafe { memoryview_write_scalar_at(py, view, offset, fmt, value) }
 }
 
-pub const MOLT_BUFFER_MAX_NDIM: usize = 64;
-pub const MOLT_BUFFER_FORMAT_CAP: usize = 16;
+pub use molt_cpython_abi::hooks::{MOLT_BUFFER_FORMAT_CAP, MOLT_BUFFER_MAX_NDIM, MoltBufferView};
 pub(crate) const RELEASED_MEMORYVIEW_ERROR: &str =
     "operation forbidden on released memoryview object";
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MoltBufferView {
-    pub data: *mut u8,
-    pub len: u64,
-    pub backing_capacity: u64,
-    // Canonical bool exported as 0/1; importers reject every other value.
-    pub readonly: u32,
-    pub ndim: u32,
-    pub itemsize: u64,
-    pub offset: isize,
-    pub owner: u64,
-    pub base: u64,
-    pub shape: [isize; MOLT_BUFFER_MAX_NDIM],
-    pub strides: [isize; MOLT_BUFFER_MAX_NDIM],
-    pub format: [u8; MOLT_BUFFER_FORMAT_CAP],
-}
-
-impl Default for MoltBufferView {
-    fn default() -> Self {
-        Self {
-            data: std::ptr::null_mut(),
-            len: 0,
-            backing_capacity: 0,
-            readonly: 1,
-            ndim: 1,
-            itemsize: 1,
-            offset: 0,
-            owner: 0,
-            base: 0,
-            shape: [0; MOLT_BUFFER_MAX_NDIM],
-            strides: [0; MOLT_BUFFER_MAX_NDIM],
-            format: default_buffer_format(),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TypedStridedStorageError {
@@ -365,12 +327,6 @@ pub(crate) enum TypedStridedStorageError {
 
 pub(crate) fn raise_released_memoryview<T: crate::ExceptionSentinel>(_py: &PyToken<'_>) -> T {
     raise_exception(_py, BuiltinExc::ValueError, RELEASED_MEMORYVIEW_ERROR)
-}
-
-fn default_buffer_format() -> [u8; MOLT_BUFFER_FORMAT_CAP] {
-    let mut format = [0; MOLT_BUFFER_FORMAT_CAP];
-    format[0] = b'B';
-    format
 }
 
 fn buffer_format_from_bytes(format: &[u8]) -> [u8; MOLT_BUFFER_FORMAT_CAP] {
@@ -518,7 +474,7 @@ impl TypedStridedStorage {
         let len = memoryview_checked_nbytes(shape.as_slice(), itemsize)?;
         let bounds = memoryview_strided_bounds(shape.as_slice(), strides.as_slice(), itemsize)?;
         let format = if format_bits == 0 {
-            default_buffer_format()
+            MoltBufferView::default_format()
         } else {
             unsafe { memoryview_format_export_bytes(format_bits)? }
         };
@@ -701,33 +657,31 @@ impl TypedStridedStorage {
     }
 }
 
-impl MoltBufferView {
-    pub(crate) fn from_typed_storage(storage: &TypedStridedStorage) -> Option<Self> {
-        if storage.shape.len() != storage.strides.len()
-            || storage.shape.len() > MOLT_BUFFER_MAX_NDIM
-        {
-            return None;
-        }
-        let mut out = Self {
-            data: storage.data,
-            len: u64::try_from(storage.len).ok()?,
-            backing_capacity: u64::try_from(unsafe { storage.backing_capacity_len()? }).ok()?,
-            readonly: if storage.readonly { 1 } else { 0 },
-            ndim: storage.shape.len() as u32,
-            itemsize: u64::try_from(storage.itemsize).ok()?,
-            offset: storage.offset,
-            base: storage.base_bits,
-            format: storage.format,
-            ..Self::default()
-        };
-        for (slot, value) in out.shape.iter_mut().zip(storage.shape.iter().copied()) {
-            *slot = value;
-        }
-        for (slot, value) in out.strides.iter_mut().zip(storage.strides.iter().copied()) {
-            *slot = value;
-        }
-        Some(out)
+pub(crate) fn buffer_view_from_typed_storage(
+    storage: &TypedStridedStorage,
+) -> Option<MoltBufferView> {
+    if storage.shape.len() != storage.strides.len() || storage.shape.len() > MOLT_BUFFER_MAX_NDIM {
+        return None;
     }
+    let mut out = MoltBufferView {
+        data: storage.data,
+        len: u64::try_from(storage.len).ok()?,
+        backing_capacity: u64::try_from(unsafe { storage.backing_capacity_len()? }).ok()?,
+        readonly: if storage.readonly { 1 } else { 0 },
+        ndim: storage.shape.len() as u32,
+        itemsize: u64::try_from(storage.itemsize).ok()?,
+        offset: storage.offset,
+        base: storage.base_bits,
+        format: storage.format,
+        ..MoltBufferView::default()
+    };
+    for (slot, value) in out.shape.iter_mut().zip(storage.shape.iter().copied()) {
+        *slot = value;
+    }
+    for (slot, value) in out.strides.iter_mut().zip(storage.strides.iter().copied()) {
+        *slot = value;
+    }
+    Some(out)
 }
 
 pub(crate) fn memoryview_format_from_str(format: &str) -> Option<MemoryViewFormat> {

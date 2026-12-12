@@ -4,8 +4,8 @@ use crate::*;
 fn class_with_field(py: &PyToken<'_>) -> u64 {
     let name = dynamic_attr_name_bits(py, b"PollLogicalClass").unwrap();
     let field = dynamic_attr_name_bits(py, b"field").unwrap();
-    let offsets_key = dynamic_attr_name_bits(py, b"__molt_field_offsets__").unwrap();
-    let size_key = dynamic_attr_name_bits(py, b"__molt_layout_size__").unwrap();
+    let offsets_key = NameId::DunderMoltFieldOffsets.bits(py);
+    let size_key = NameId::DunderMoltLayoutSize.bits(py);
     let class = crate::molt_class_new_attached_body(py, name);
     let offsets = crate::alloc_dict_with_pairs(py, &[field, MoltObject::from_int(0).bits()]);
     assert!(!offsets.is_null());
@@ -15,7 +15,7 @@ fn class_with_field(py: &PyToken<'_>) -> u64 {
     assert!(!exception_pending(py));
     unsafe { class_finish_definition(py, obj_from_bits(class).as_ptr().unwrap()) }
         .expect("seal field layout");
-    for bits in [name, field, offsets_key, size_key, offsets] {
+    for bits in [name, field, offsets] {
         dec_ref_bits(py, bits);
     }
     class
@@ -44,7 +44,7 @@ fn every_available_task_shape_keeps_capture_and_dictionary_ownership_disjoint() 
             {
                 // Slot zero is empty, including for resource-bearing tasks.
                 // Slot one is an ordinary owned capture, not a dictionary.
-                let ptr = alloc_object_with_aux(
+                let ptr = alloc_object_zeroed_unpublished_with_aux(
                     py,
                     std::mem::size_of::<MoltHeader>() + 16,
                     TYPE_ID_OBJECT,
@@ -54,7 +54,7 @@ fn every_available_task_shape_keeps_capture_and_dictionary_ownership_disjoint() 
                 *ptr.cast::<u64>() = MoltObject::none().bits();
                 inc_ref_bits(py, owner);
                 *ptr.cast::<u64>().add(1) = owner;
-                assert!(object_init_shape_unpublished(ptr, shape));
+                object_init_task_unpublished(ptr, 0, shape);
                 assert!(object_init_class_edge_unpublished(
                     py,
                     ptr,
@@ -62,6 +62,7 @@ fn every_available_task_shape_keeps_capture_and_dictionary_ownership_disjoint() 
                     ClassEdgeOwnership::Owned
                 ));
                 object_mark_has_ptrs(py, ptr);
+                gc::gc_publish_initialized(py, ptr);
                 assert_eq!(object_class_bits(ptr), class);
                 assert!(!object_has_class_shape(ptr), "{shape:?}");
                 assert!(instance_dict_bits_ptr(ptr).is_null(), "{shape:?}");
@@ -127,7 +128,10 @@ fn task_construction_without_poll_address_still_owns_capture_storage() {
             let owner = MoltObject::from_ptr(alloc_list(py, &[])).bits();
             let owner_ptr = obj_from_bits(owner).as_ptr().unwrap();
             let baseline = (*header_from_obj_ptr(owner_ptr)).ref_count_snapshot();
-            for kind in [crate::TASK_KIND_FUTURE, crate::TASK_KIND_COROUTINE] {
+            for kind in [
+                molt_codegen_abi::TASK_KIND_FUTURE,
+                molt_codegen_abi::TASK_KIND_COROUTINE,
+            ] {
                 let task = crate::task_new_for_pending_invocation(py, 0, 8, kind);
                 let ptr = obj_from_bits(task).as_ptr().unwrap();
                 assert_eq!(object_shape_id(ptr), ObjectShapeId::GenericTaskPayload);
@@ -189,7 +193,7 @@ fn native_iterator_cursor_is_not_managed_field_or_dictionary_storage() {
                 value
             );
             let ptr = obj_from_bits(reader).as_ptr().unwrap();
-            let cursor = ptr.cast::<molt_codegen_abi::tee_step::TeeCursor>().read();
+            let cursor = ptr.cast::<molt_codegen_abi::TeeCursor>().read();
             assert_eq!(cursor.index, 1);
             let class = object_class_bits(ptr);
             let class_ptr = obj_from_bits(class).as_ptr().unwrap();
@@ -204,7 +208,7 @@ fn native_iterator_cursor_is_not_managed_field_or_dictionary_storage() {
                 field_storage::with_instance_fields(py, ptr, class_ptr, |fields| fields.len());
             assert_eq!(fields, 0);
             field_storage::reset(py, ptr);
-            let after = ptr.cast::<molt_codegen_abi::tee_step::TeeCursor>().read();
+            let after = ptr.cast::<molt_codegen_abi::TeeCursor>().read();
             assert_eq!(after.block_bits, cursor.block_bits);
             assert_eq!(after.index, cursor.index);
             let block_ptr = obj_from_bits(cursor.block_bits).as_ptr().unwrap();

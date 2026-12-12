@@ -581,7 +581,7 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
                 _py,
                 ptr,
                 object_class_bits(ptr),
-                super::attributes::IoOperation::Closed,
+                molt_codegen_abi::IoOperation::Closed,
             )
         };
         let Some(closed) = closed else {
@@ -654,7 +654,7 @@ pub(crate) fn molt_file_close_attached_body(_py: &crate::PyToken<'_>, handle_bit
                         Err(error) => return error,
                     },
                 ) {
-                    let data = match super::buffer::memory_backend_vec_ref_from_bits(
+                    let data = match super::buffer::memory_backend_bytes_from_bits(
                         _py,
                         memory_backend_bits(handle),
                     ) {

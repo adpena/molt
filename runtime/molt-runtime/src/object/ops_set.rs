@@ -819,7 +819,7 @@ pub(crate) fn molt_set_issubset_attached_body(
                         py,
                         set_bits,
                         other_bits,
-                        molt_obj_model::sequence_compare::RichCompareOp::Le,
+                        molt_scalar::comparison::RichCompareOp::Le,
                     );
             }
             let bits = set_intersection_bits(py, set, other_bits, TYPE_ID_SET);
@@ -857,7 +857,7 @@ pub(crate) fn molt_set_issuperset_attached_body(
                         py,
                         set_bits,
                         other_bits,
-                        molt_obj_model::sequence_compare::RichCompareOp::Ge,
+                        molt_scalar::comparison::RichCompareOp::Ge,
                     );
             }
             set_probe_iterable(py, set, other_bits, false)

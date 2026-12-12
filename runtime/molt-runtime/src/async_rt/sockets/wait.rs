@@ -2,6 +2,7 @@
 // Owns native poll/io-poller waiting and WASM host wait/would-block normalization.
 
 use super::*;
+use molt_codegen_abi::IoEvents;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn errno_from_rc(rc: i32) -> i32 {
@@ -17,7 +18,7 @@ pub(super) fn would_block_errno(errno: i32) -> bool {
 pub(crate) fn socket_wait_ready(
     _py: &PyToken<'_>,
     socket_ptr: *mut u8,
-    events: u32,
+    events: IoEvents,
 ) -> Result<(), std::io::Error> {
     let timeout = socket_timeout(socket_ptr);
     #[cfg(unix)]
@@ -52,14 +53,14 @@ pub(crate) fn socket_wait_ready(
 #[cfg(all(molt_has_net_io, unix))]
 pub(crate) fn socket_wait_ready_poll(
     fd: RawFd,
-    events: u32,
+    events: IoEvents,
     timeout: Option<Duration>,
 ) -> Result<(), std::io::Error> {
     let mut poll_events = 0;
-    if (events & IO_EVENT_READ) != 0 {
+    if events.intersects(IoEvents::READ) {
         poll_events |= libc::POLLIN;
     }
-    if (events & IO_EVENT_WRITE) != 0 {
+    if events.intersects(IoEvents::WRITE) {
         poll_events |= libc::POLLOUT;
     }
     let timeout_ms = match timeout {
@@ -107,7 +108,7 @@ fn guest_wait_result(
 pub(crate) fn socket_wait_ready(
     _py: &PyToken<'_>,
     handle: i64,
-    events: u32,
+    events: IoEvents,
 ) -> Result<(), molt_runtime_platform::synthetic_errno::GuestErrno> {
     use molt_runtime_platform::synthetic_errno::GuestErrno;
     let timeout_ms = match socket_timeout(handle) {
@@ -115,7 +116,7 @@ pub(crate) fn socket_wait_ready(
         Some(timeout) => timeout.as_millis().min(i64::MAX as u128) as i64,
         None => -1,
     };
-    let status = unsafe { crate::molt_socket_wait_host(handle, events, timeout_ms) };
+    let status = unsafe { crate::molt_socket_wait_host(handle, events.bits(), timeout_ms) };
     guest_wait_result(status)
 }
 

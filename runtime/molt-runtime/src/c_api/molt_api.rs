@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::BuiltinExc;
-use molt_codegen_abi::{C_HEAP_MAGIC, C_HEAP_REFCNT_IMMORTAL, CHeapHeader, CHeapKind};
+use molt_codegen_abi::{C_HEAP_MAGIC, CHeapHeader, CHeapKind};
 
 static C_HEAP_OBJECTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<usize>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
@@ -220,7 +220,7 @@ fn c_heap_header_has_self_typed_type_shape(
     header: &CHeapHeader,
     kind: CHeapKind,
 ) -> bool {
-    header.type_ptr.addr() == ptr && header.refcnt == C_HEAP_REFCNT_IMMORTAL && kind.is_type()
+    header.type_ptr.addr() == ptr && header.refcnt.is_immortal() && kind.is_type()
 }
 
 /// Admit a C-heap lease descriptor's PEP 3118 `format` only through the same
@@ -682,6 +682,25 @@ pub(crate) fn molt_object_getattr_attached_body(
     name_bits: MoltHandle,
 ) -> MoltHandle {
     molt_get_attr_name_attached_body(_py, obj_bits, name_bits)
+}
+
+pub(crate) fn object_getattr_known_name(
+    py: &PyToken<'_>,
+    object: MoltHandle,
+    name: crate::NameId,
+) -> MoltHandle {
+    let name_bits = name.bits(py);
+    if name_bits != 0 {
+        return molt_get_attr_name_attached_body(py, object, name_bits);
+    }
+    if exception_pending(py) {
+        return none_bits();
+    }
+    raise_exception::<u64>(
+        py,
+        BuiltinExc::RuntimeError,
+        "failed to intern attribute name",
+    )
 }
 
 pub(crate) unsafe fn molt_object_getattr_bytes_attached_body(
@@ -1403,14 +1422,7 @@ pub(crate) fn molt_module_add_type_attached_body(
         if require_type_handle(_py, type_bits).is_err() {
             return -1;
         }
-        let type_name_bits = unsafe {
-            molt_object_getattr_bytes_attached_body(
-                _py,
-                type_bits,
-                b"__name__".as_ptr(),
-                b"__name__".len() as u64,
-            )
-        };
+        let type_name_bits = object_getattr_known_name(_py, type_bits, crate::NameId::DunderName);
         if exception_pending(_py) {
             if !obj_from_bits(type_name_bits).is_none() {
                 dec_ref_bits(_py, type_name_bits);
@@ -1806,14 +1818,8 @@ pub(crate) unsafe fn molt_module_add_cfunction_bytes_attached_body(
             return -1;
         }
         let name_bits = MoltObject::from_ptr(name_ptr_obj).bits();
-        let module_name_bits = unsafe {
-            molt_object_getattr_bytes_attached_body(
-                _py,
-                module_bits,
-                b"__name__".as_ptr(),
-                b"__name__".len() as u64,
-            )
-        };
+        let module_name_bits =
+            object_getattr_known_name(_py, module_bits, crate::NameId::DunderName);
         if !obj_from_bits(module_name_bits).is_none() && !exception_pending(_py) {
             let _ = c_api_method_set_attr(
                 _py,
@@ -1898,14 +1904,8 @@ pub(crate) unsafe fn molt_module_add_cfunction_keywords_bytes_attached_body(
             return -1;
         }
         let name_bits = MoltObject::from_ptr(name_ptr_obj).bits();
-        let module_name_bits = unsafe {
-            molt_object_getattr_bytes_attached_body(
-                _py,
-                module_bits,
-                b"__name__".as_ptr(),
-                b"__name__".len() as u64,
-            )
-        };
+        let module_name_bits =
+            object_getattr_known_name(_py, module_bits, crate::NameId::DunderName);
         if !obj_from_bits(module_name_bits).is_none() && !exception_pending(_py) {
             let _ = c_api_method_set_attr(
                 _py,
@@ -2248,19 +2248,7 @@ pub(crate) unsafe fn molt_buffer_release_attached_body(
         unsafe {
             let owner = (*view).owner;
             let base = (*view).base;
-            (*view).data = std::ptr::null_mut();
-            (*view).len = 0;
-            (*view).backing_capacity = 0;
-            (*view).readonly = 1;
-            (*view).ndim = 1;
-            (*view).itemsize = 1;
-            (*view).offset = 0;
-            (*view).owner = 0;
-            (*view).base = 0;
-            (*view).shape = [0; MOLT_BUFFER_MAX_NDIM];
-            (*view).strides = [0; MOLT_BUFFER_MAX_NDIM];
-            (*view).format = [0; MOLT_BUFFER_FORMAT_CAP];
-            (*view).format[0] = b'B';
+            view.write(MoltBufferView::default());
             // Invalidate first, then discharge exactly one counted owner and
             // the distinct descriptor base edge. Repeated release is inert.
             crate::object::buffer_exports::release_owner(_py, owner);
@@ -2695,12 +2683,14 @@ pub(crate) unsafe fn molt_bytearray_as_ptr_attached_body(
 pub extern "C" fn molt_gil_release_guard() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::concurrency::GilReleaseGuard::suspend().into_encoded_state()
+        crate::concurrency::GilReleaseGuard::suspend()
+            .into_token()
+            .encode()
     }
     #[cfg(target_arch = "wasm32")]
     {
         // Single-threaded: no GIL state to save.
-        0
+        molt_codegen_abi::GilSuspensionToken::Logical.encode()
     }
 }
 
@@ -2711,7 +2701,8 @@ pub unsafe extern "C" fn molt_gil_reacquire_guard(token: u64) {
     {
         // SAFETY: this unsafe ABI requires the unmatched, same-thread token
         // returned by `molt_gil_release_guard` and consumes it exactly once.
-        drop(unsafe { crate::concurrency::GilReleaseGuard::from_encoded_state(token) });
+        let suspension = molt_codegen_abi::GilSuspensionToken::from_abi(token);
+        drop(unsafe { crate::concurrency::GilReleaseGuard::from_token(suspension) });
     }
     #[cfg(target_arch = "wasm32")]
     {

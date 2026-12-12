@@ -2563,6 +2563,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_datetime_capi",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_datetime_combine",
         arity: 8,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -16940,6 +16945,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_datetime_as_int" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_datetime_as_int__molt_context_66fa900595616b00",
+        },
+        "molt_datetime_capi" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_datetime_capi__molt_context_66fa900595616b00",
         },
         "molt_datetime_combine" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

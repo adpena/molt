@@ -259,7 +259,7 @@ impl ExceptionStorage {
                     };
                     let raw = *ptr.cast::<u8>().add(offset as usize).cast::<isize>();
                     if policy.missing_read == ExceptionMissingRead::AttributeError && raw == -1 {
-                        return fail(py, BuiltinExc::AttributeError, policy.python_name);
+                        return fail(py, BuiltinExc::AttributeError, policy.diagnostic_name());
                     }
                     return Some(ExceptionValue::adopt(py, int_bits_from_i64(py, raw as i64)));
                 }
@@ -278,7 +278,7 @@ impl ExceptionStorage {
                             Some(ExceptionValue::pin(py, MoltObject::none().bits()))
                         }
                         ExceptionMissingRead::AttributeError => {
-                            fail(py, BuiltinExc::AttributeError, policy.python_name)
+                            fail(py, BuiltinExc::AttributeError, policy.diagnostic_name())
                         }
                     };
                 }
@@ -317,7 +317,7 @@ impl ExceptionStorage {
                 let bits = unsafe {
                     match field {
                         ExceptionFieldSlot::Args => exception_materialized_args_bits(py, ptr)?,
-                        _ => *(ptr.add(field.offset() * std::mem::size_of::<u64>()) as *const u64),
+                        _ => *field.payload_slot().address(ptr),
                     }
                 };
                 Some(ExceptionValue::pin(py, bits))

@@ -40,7 +40,7 @@ fn init() -> support::AbiTestThreadStateTransaction {
         PARTIAL_PENDING.with(|state| state.set(false));
     }
     unsafe extern "C" fn save_pending(
-        callback: unsafe extern "C" fn(*mut std::ffi::c_void) -> std::ffi::c_int,
+        callback: molt_cpython_abi::hooks::SavedExceptionCallback,
         context: *mut std::ffi::c_void,
     ) {
         let saved = PARTIAL_PENDING.with(|state| state.replace(false));
@@ -770,7 +770,7 @@ mod native_retirement {
 
     unsafe fn exception(class: *mut PyTypeObject, role: usize) -> refcount::OwnedPyObject {
         let mut base: PyBaseExceptionObject = unsafe { std::mem::zeroed() };
-        base.ob_base.ob_refcnt = 1;
+        base.ob_base.refcount.set(1);
         base.ob_base.ob_type = class;
         unsafe {
             refcount::OwnedPyObject::from_owned(
@@ -783,10 +783,7 @@ mod native_retirement {
         unsafe {
             refcount::OwnedPyObject::from_owned(
                 Box::into_raw(Box::new(NativeInput {
-                    base: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: class,
-                    },
+                    base: PyObject::new(1, class),
                     role,
                 }))
                 .cast(),
@@ -869,10 +866,7 @@ mod native_retirement {
     fn saved_error_scope_distinguishes_success_failure_unwind_and_cleanup() {
         let _abi_test = init();
         let (class, _input_class) = classes();
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut PyTraceBack_Type);
         let prior = unsafe { exception(class.as_ptr(), 0) };
         let next = unsafe { exception(class.as_ptr(), 0) };
         let _pending = pending_reset();
@@ -1015,12 +1009,12 @@ mod native_retirement {
                         prior.as_ptr()
                     }),
                 );
-                let before = (*prior.as_ptr()).ob_refcnt;
+                let before = (*prior.as_ptr()).refcount.get();
                 assert!(errors::chain_owned_exception_context(
                     selected.as_ptr(),
                     object::Py_NewRef(prior.as_ptr()),
                 ));
-                assert_eq!((*prior.as_ptr()).ob_refcnt, before + 1);
+                assert_eq!((*prior.as_ptr()).refcount.get(), before + 1);
                 let context = refcount::OwnedPyObject::from_owned(errors::PyException_GetContext(
                     selected.as_ptr(),
                 ));
@@ -1038,12 +1032,12 @@ mod native_retirement {
                 }
                 // A repeated instance never gains a self context or a leaked
                 // reference; the existing graph is preserved.
-                let before = (*selected.as_ptr()).ob_refcnt;
+                let before = (*selected.as_ptr()).refcount.get();
                 assert!(errors::chain_owned_exception_context(
                     selected.as_ptr(),
                     object::Py_NewRef(selected.as_ptr()),
                 ));
-                assert_eq!((*selected.as_ptr()).ob_refcnt, before);
+                assert_eq!((*selected.as_ptr()).refcount.get(), before);
                 drop(context);
                 drop(observed_cause);
                 for value in [selected.as_ptr(), prior.as_ptr(), link.as_ptr()] {
@@ -1059,10 +1053,7 @@ mod native_retirement {
     fn replacement_publishes_exact_next_before_native_old_owner_retirement() {
         let _abi_test = init();
         let (class, _input_class) = classes();
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut PyTraceBack_Type);
         let next = unsafe { exception(class.as_ptr(), 0) };
         let _pending = pending_reset();
         unsafe {
@@ -1108,10 +1099,10 @@ mod native_retirement {
                 assert_eq!(selected.as_ptr(), expected, "{operation}");
                 drop(selected);
                 assert!(errors::PyErr_Occurred().is_null());
-                assert_eq!((*next.as_ptr()).ob_refcnt, 1);
+                assert_eq!((*next.as_ptr()).refcount.get(), 1);
             }
             drop(next);
-            assert_eq!(traceback.ob_refcnt, 1);
+            assert_eq!(traceback.refcount.get(), 1);
         }
     }
 
@@ -1162,10 +1153,7 @@ mod native_retirement {
     fn constructor_failure_and_invalid_result_retire_inputs_in_ingress_order() {
         let _abi_test = init();
         let (class, input_class) = classes();
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut PyTraceBack_Type);
         let failure = unsafe { exception(class.as_ptr(), 0) };
         let _pending = pending_reset();
         let _control = constructor_control();
@@ -1278,7 +1266,7 @@ mod native_retirement {
                 }
             }
             drop(failure);
-            assert_eq!(traceback.ob_refcnt, 1);
+            assert_eq!(traceback.refcount.get(), 1);
         }
     }
 
@@ -1352,7 +1340,7 @@ mod native_retirement {
                 );
                 drop(triple);
                 assert!(errors::PyErr_Occurred().is_null());
-                assert_eq!((*other.as_ptr()).ob_refcnt, 1);
+                assert_eq!((*other.as_ptr()).refcount.get(), 1);
             }
         }
     }
@@ -1379,17 +1367,14 @@ mod native_retirement {
         let (mut requested, _input_class) = classes();
         requested.ob_base.ob_base.ob_type = metaclass.as_ptr();
         let (actual_class, _actual_input_class) = classes();
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut PyTraceBack_Type);
         let actual = unsafe { exception(actual_class.as_ptr(), 0) };
         let _pending = pending_reset();
         let _control = constructor_control();
         FAILURE.with(|value| value.set(actual.as_ptr()));
         RESULT.with(|result| result.set(ConstructorResult::OtherException));
         unsafe {
-            assert_eq!(requested.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(requested.ob_base.ob_base.refcount.get(), 1);
             // Restore supplies the traceback after construction. The actual
             // instance remains independently owned so the observer can inspect
             // its exact selected identity and traceback safely.
@@ -1416,10 +1401,10 @@ mod native_retirement {
             );
             let selected = refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
             assert_eq!(selected.as_ptr(), actual.as_ptr());
-            assert_eq!(requested.ob_base.ob_base.ob_refcnt, 0);
+            assert_eq!(requested.ob_base.ob_base.refcount.get(), 0);
             drop(selected);
             drop(actual);
-            assert_eq!(traceback.ob_refcnt, 1);
+            assert_eq!(traceback.refcount.get(), 1);
         }
     }
 }

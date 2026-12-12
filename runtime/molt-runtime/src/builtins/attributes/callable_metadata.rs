@@ -1,7 +1,7 @@
 //! Declared callable members/getsets over existing private function/binding storage.
 use super::*;
 use crate::BuiltinExc;
-use crate::builtins::functions::native_callable::CallableMetadata;
+use crate::object::function_metadata::CallableMetadata;
 use crate::object::function_metadata::FunctionMetadataField as Field;
 
 pub(crate) unsafe fn read(
@@ -242,7 +242,7 @@ unsafe fn publish_fields(py: &PyToken<'_>, owner: u64, fields: &[CallableMetadat
                     } else {
                         crate::object::layout::NativeDescriptorFlavor::CallableGetSet
                     },
-                    operation: field.operation(),
+                    operation: crate::builtins::types::NativeDescriptorSelector::Callable(*field),
                     owner,
                     name,
                     doc: MoltObject::none().bits(),

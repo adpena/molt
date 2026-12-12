@@ -226,9 +226,9 @@ impl CFunctionConvention {
             return unsafe { type_error(error.message(name().as_bytes())) };
         }
         let args_ptr = if args.is_empty() {
-            ptr::null_mut()
+            ptr::null()
         } else {
-            args.as_ptr().cast_mut()
+            args.as_ptr()
         };
         // An empty names tuple is semantically no keywords, on every path.
         let names = if keyword_count == 0 {
@@ -270,7 +270,13 @@ impl CFunctionConvention {
                 }
                 Self::Method => {
                     let call: PyCMethod = std::mem::transmute(meth_target);
-                    call(self_obj, defining_class, args_ptr, positional_count, names)
+                    call(
+                        self_obj,
+                        defining_class,
+                        args_ptr,
+                        positional_count as Py_ssize_t,
+                        names,
+                    )
                 }
             }
         }

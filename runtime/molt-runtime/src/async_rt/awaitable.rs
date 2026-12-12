@@ -14,13 +14,8 @@ use crate::async_rt::generators::{
 };
 use crate::object::iterable::SpecialIterationStep;
 use crate::*;
+use molt_codegen_abi::{ActivationPayloadField, AwaitIteratorPayload, CoroutineWrapperPayload};
 use std::cell::RefCell;
-
-const ITERATOR: usize = 0;
-const YIELDED: usize = 1;
-const CHILD: usize = 2;
-const THROWN: usize = 3;
-const ITERATOR_SLOTS: usize = 4;
 
 enum ResumeRequest {
     Send(u64),
@@ -171,28 +166,18 @@ fn publish_yield(py: &PyToken<'_>, value: u64) {
     }
 }
 
-unsafe fn slot(ptr: *mut u8, index: usize) -> u64 {
-    unsafe { *ptr.cast::<u64>().add(index) }
-}
-
-unsafe fn replace_owned(py: &PyToken<'_>, ptr: *mut u8, index: usize, value: u64) {
-    unsafe {
-        crate::object::payload_refs::store_owned(
-            py,
-            ptr,
-            index * std::mem::size_of::<u64>(),
-            value,
-        );
-    }
-}
-
-unsafe fn take_slot(ptr: *mut u8, index: usize) -> u64 {
-    unsafe { crate::object::payload_refs::take(ptr, index * std::mem::size_of::<u64>()) }
+unsafe fn replace_owned<P>(
+    py: &PyToken<'_>,
+    ptr: *mut P,
+    field: ActivationPayloadField<P>,
+    value: u64,
+) {
+    unsafe { crate::object::payload_refs::store_owned(py, ptr.cast(), field.byte_offset(), value) }
 }
 
 unsafe fn clear_iterator(py: &PyToken<'_>, ptr: *mut u8) {
-    let values =
-        std::array::from_fn::<_, ITERATOR_SLOTS, _>(|index| unsafe { take_slot(ptr, index) });
+    let values = AwaitIteratorPayload::FIELDS
+        .map(|field| unsafe { crate::object::payload_refs::take(ptr, field.byte_offset()) });
     let awaited = unsafe { crate::object::aux_header::object_take_frame_awaited_bits(ptr) };
     crate::await_waiter_clear(py, ptr);
     for value in values {
@@ -221,7 +206,7 @@ fn is_iterator_adapter(ptr: *mut u8) -> bool {
 pub(crate) fn python_awaited_bits(py: &PyToken<'_>, bits: u64) -> u64 {
     let value = maybe_ptr_from_bits(bits)
         .filter(|&ptr| is_iterator_adapter(ptr))
-        .map(|ptr| unsafe { slot(ptr, ITERATOR) })
+        .map(|ptr| unsafe { (*ptr.cast::<AwaitIteratorPayload>()).iterator })
         .unwrap_or(bits);
     inc_ref_bits(py, value);
     value
@@ -231,11 +216,11 @@ fn iterator_poll_adapter(py: &PyToken<'_>, iterator: u64) -> u64 {
     let future = crate::molt_future_new_attached_body(
         py,
         crate::async_rt::poll::await_iterator_poll_fn_addr(),
-        (ITERATOR_SLOTS * std::mem::size_of::<u64>()) as u64,
+        AwaitIteratorPayload::BYTES as u64,
     );
     if let Some(ptr) = maybe_ptr_from_bits(future) {
         inc_ref_bits(py, iterator);
-        unsafe { replace_owned(py, ptr, ITERATOR, iterator) };
+        unsafe { replace_owned(py, ptr.cast(), AwaitIteratorPayload::ITERATOR, iterator) };
     }
     future
 }
@@ -340,11 +325,11 @@ pub(crate) fn molt_awaitable_await_attached_body(_py: &crate::PyToken<'_>, bits:
         let wrapper = crate::molt_future_new_attached_body(
             py,
             crate::async_rt::poll::coroutine_wrapper_poll_fn_addr(),
-            std::mem::size_of::<u64>() as u64,
+            CoroutineWrapperPayload::BYTES as u64,
         );
         if let Some(ptr) = maybe_ptr_from_bits(wrapper) {
             inc_ref_bits(py, bits);
-            unsafe { replace_owned(py, ptr, 0, bits) };
+            unsafe { replace_owned(py, ptr.cast(), CoroutineWrapperPayload::COROUTINE, bits) };
             if !unsafe {
                 crate::object::object_init_class_edge_unpublished(
                     py,
@@ -370,7 +355,7 @@ fn coroutine_receiver(py: &PyToken<'_>, bits: u64) -> Option<u64> {
         return Some(bits);
     }
     if is_coroutine_wrapper_bits(bits) {
-        let inner = unsafe { slot(ptr_from_bits(bits), 0) };
+        let inner = unsafe { (*ptr_from_bits(bits).cast::<CoroutineWrapperPayload>()).coroutine };
         if is_native_coroutine_bits(inner) {
             return Some(inner);
         }
@@ -582,7 +567,7 @@ fn asyncgen_awaitable_resume(py: &PyToken<'_>, receiver: u64, request: ResumeReq
         let message = crate::async_rt::generators::asyncgen_awaitable_reuse_message(py, ptr);
         return raise_exception::<_>(py, BuiltinExc::RuntimeError, message);
     }
-    let request = if crate::object::object_state(ptr) == 0 {
+    let request = if crate::async_rt::generators::asyncgen_awaitable_unstarted(ptr) {
         match request {
             ResumeRequest::Send(value) if !obj_from_bits(value).is_none() => {
                 if !unsafe {
@@ -593,9 +578,13 @@ fn asyncgen_awaitable_resume(py: &PyToken<'_>, receiver: u64, request: ResumeReq
                 ResumeRequest::Send(MoltObject::none().bits())
             }
             ResumeRequest::Throw(arguments) => {
-                unsafe {
+                if unsafe {
                     crate::async_rt::generators::asyncgen_awaitable_prime_throw(py, ptr, arguments)
-                };
+                }
+                .is_err()
+                {
+                    return MoltObject::none().bits();
+                }
                 ResumeRequest::Send(MoltObject::none().bits())
             }
             request => request,
@@ -822,7 +811,7 @@ pub(crate) unsafe fn molt_coroutine_wrapper_poll_attached_body(
 ) -> i64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let ptr = ptr_from_bits(raw);
-        let coroutine = unsafe { slot(ptr, 0) };
+        let coroutine = unsafe { (*ptr.cast::<CoroutineWrapperPayload>()).coroutine };
         let Some(inner) = coroutine_receiver(py, coroutine) else {
             return MoltObject::none().bits() as i64;
         };
@@ -1144,22 +1133,26 @@ pub(crate) unsafe fn molt_await_iterator_poll_attached_body(
 ) -> i64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let ptr = ptr_from_bits(raw);
-        let iterator = unsafe { slot(ptr, ITERATOR) };
+        let iterator = unsafe { (*ptr.cast::<AwaitIteratorPayload>()).iterator };
         if obj_from_bits(iterator).is_none() {
             return MoltObject::none().bits() as i64;
         }
         let mut request = take_request(ptr);
         if request.is_none() {
-            let queued = unsafe { take_slot(ptr, THROWN) };
+            let queued = unsafe {
+                crate::object::payload_refs::take(ptr, AwaitIteratorPayload::THROWN.byte_offset())
+            };
             if !obj_from_bits(queued).is_none() {
                 request = Some(ResumeRequest::Throw(queued));
             }
         }
-        let child = unsafe { slot(ptr, CHILD) };
+        let child = unsafe { (*ptr.cast::<AwaitIteratorPayload>()).child };
         if request.is_some() && !obj_from_bits(child).is_none() {
             // Retire the scheduling bridge before resuming its Python iterator.
             // Keep an owner through close so its finally block can unsubscribe.
-            let child = unsafe { take_slot(ptr, CHILD) };
+            let child = unsafe {
+                crate::object::payload_refs::take(ptr, AwaitIteratorPayload::CHILD.byte_offset())
+            };
             unsafe {
                 crate::object::aux_header::object_replace_frame_awaited_owned(py, ptr, 0);
             }
@@ -1183,7 +1176,12 @@ pub(crate) unsafe fn molt_await_iterator_poll_attached_body(
                 return result;
             }
             unsafe {
-                replace_owned(py, ptr, CHILD, MoltObject::none().bits());
+                replace_owned(
+                    py,
+                    ptr.cast(),
+                    AwaitIteratorPayload::CHILD,
+                    MoltObject::none().bits(),
+                );
             }
             if exception_pending(py) {
                 let exception = crate::molt_exception_last_pending_attached_body(py);
@@ -1194,7 +1192,12 @@ pub(crate) unsafe fn molt_await_iterator_poll_attached_body(
             }
         }
         unsafe {
-            replace_owned(py, ptr, YIELDED, MoltObject::none().bits());
+            replace_owned(
+                py,
+                ptr.cast(),
+                AwaitIteratorPayload::YIELDED,
+                MoltObject::none().bits(),
+            );
         }
         let request = request.unwrap_or(ResumeRequest::Send(MoltObject::none().bits()));
         let request_bits = request.bits();
@@ -1222,7 +1225,7 @@ pub(crate) unsafe fn molt_await_iterator_poll_attached_body(
             }
             Ok(SpecialIterationStep::Item(value)) => {
                 unsafe {
-                    replace_owned(py, ptr, YIELDED, value);
+                    replace_owned(py, ptr.cast(), AwaitIteratorPayload::YIELDED, value);
                 }
                 if direct_resume() {
                     publish_yield(py, value);
@@ -1240,13 +1243,13 @@ pub(crate) unsafe fn molt_await_iterator_poll_attached_body(
                     crate::clear_exception(py);
                     dec_ref_bits(py, child);
                     unsafe {
-                        replace_owned(py, ptr, THROWN, exception);
+                        replace_owned(py, ptr.cast(), AwaitIteratorPayload::THROWN, exception);
                     }
                     crate::wake_task_ptr(py, ptr);
                     return pending_bits_i64();
                 }
                 unsafe {
-                    replace_owned(py, ptr, CHILD, child);
+                    replace_owned(py, ptr.cast(), AwaitIteratorPayload::CHILD, child);
                 }
                 // Re-enter only through the existing scheduler. Registering the
                 // child poll now establishes the normal waiter/wake dependency.
@@ -1255,14 +1258,24 @@ pub(crate) unsafe fn molt_await_iterator_poll_attached_body(
                     let exception = crate::molt_exception_last_pending_attached_body(py);
                     crate::clear_exception(py);
                     unsafe {
-                        replace_owned(py, ptr, THROWN, exception);
-                        replace_owned(py, ptr, CHILD, MoltObject::none().bits());
+                        replace_owned(py, ptr.cast(), AwaitIteratorPayload::THROWN, exception);
+                        replace_owned(
+                            py,
+                            ptr.cast(),
+                            AwaitIteratorPayload::CHILD,
+                            MoltObject::none().bits(),
+                        );
                     }
                     crate::wake_task_ptr(py, ptr);
                 } else if result != pending_bits_i64() {
                     dec_ref_bits(py, result as u64);
                     unsafe {
-                        replace_owned(py, ptr, CHILD, MoltObject::none().bits());
+                        replace_owned(
+                            py,
+                            ptr.cast(),
+                            AwaitIteratorPayload::CHILD,
+                            MoltObject::none().bits(),
+                        );
                     }
                     crate::wake_task_ptr(py, ptr);
                 }
@@ -1312,7 +1325,7 @@ mod tests {
         crate::with_gil_entry_nopanic!(py, {
             unsafe {
                 let mut class: PyTypeObject = std::mem::zeroed();
-                class.ob_base.ob_base.ob_refcnt = 1;
+                class.ob_base.ob_base.refcount.set(1);
                 class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
                 class.tp_name = c"ForeignFutureMutation".as_ptr();
                 class.tp_base = &raw mut PyBaseObject_Type;
@@ -1343,10 +1356,7 @@ mod tests {
                 );
                 refcount::Py_DECREF(truth);
                 let mut future = Future {
-                    object: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut class,
-                    },
+                    object: PyObject::new(1, &raw mut class),
                     resets: 0,
                 };
                 let bits = GLOBAL_BRIDGE
@@ -1380,8 +1390,8 @@ mod tests {
                 let mro = std::mem::replace(&mut class.tp_mro, std::ptr::null_mut());
                 refcount::Py_DECREF(mro);
                 refcount::Py_DECREF(class.tp_dict);
-                assert_eq!(future.object.ob_refcnt, 1);
-                assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!(future.object.refcount.get(), 1);
+                assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
                 assert!(!exception_pending(py));
             }
         });
@@ -1460,14 +1470,18 @@ mod tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let poll = crate::provenance::abi::expose_function_address(immediate_poll as *const ());
-            let coroutine =
-                crate::task_new_for_pending_invocation(py, poll, 0, crate::TASK_KIND_COROUTINE);
+            let coroutine = crate::task_new_for_pending_invocation(
+                py,
+                poll,
+                0,
+                molt_codegen_abi::TASK_KIND_COROUTINE,
+            );
             let future = crate::molt_future_new_attached_body(py, poll, 0);
             let generator = crate::task_new_for_pending_invocation(
                 py,
                 poll,
-                crate::GEN_CONTROL_SIZE as u64,
-                crate::TASK_KIND_GENERATOR,
+                molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
+                molt_codegen_abi::TASK_KIND_GENERATOR,
             );
             let async_generator = crate::molt_asyncgen_new_attached_body(py, generator);
             let wrapper = molt_awaitable_await_attached_body(py, coroutine);
@@ -1610,7 +1624,7 @@ mod tests {
         let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
         let ptr = std::ptr::with_exposed_provenance_mut::<u8>(raw as usize);
-        crate::molt_raise_attached_body(__attached_py, unsafe { slot(ptr, 0) }) as i64
+        crate::molt_raise_attached_body(__attached_py, unsafe { ptr.cast::<u64>().read() }) as i64
     }
 
     extern "C" fn raising_pending_poll(__context: u64, raw: u64) -> i64 {
@@ -1636,7 +1650,7 @@ mod tests {
                                 immediate_poll as *const (),
                             ),
                             0,
-                            crate::TASK_KIND_COROUTINE,
+                            molt_codegen_abi::TASK_KIND_COROUTINE,
                         )
                     } else {
                         MoltObject::none().bits()
@@ -1655,10 +1669,17 @@ mod tests {
                         py,
                         crate::provenance::abi::expose_function_address(callback as *const ()),
                         std::mem::size_of::<u64>() as u64,
-                        crate::TASK_KIND_COROUTINE,
+                        molt_codegen_abi::TASK_KIND_COROUTINE,
                     );
                     inc_ref_bits(py, exception);
-                    unsafe { replace_owned(py, ptr_from_bits(coroutine), 0, exception) };
+                    unsafe {
+                        crate::object::payload_refs::store_owned(
+                            py,
+                            ptr_from_bits(coroutine),
+                            0,
+                            exception,
+                        )
+                    };
                     let result = molt_coroutine_send_method_attached_body(
                         py,
                         coroutine,
@@ -1711,7 +1732,7 @@ mod tests {
                     py,
                     crate::provenance::abi::expose_function_address(immediate_poll as *const ()),
                     0,
-                    crate::TASK_KIND_COROUTINE,
+                    molt_codegen_abi::TASK_KIND_COROUTINE,
                 );
                 let parent_ptr = ptr_from_bits(parent);
                 let child_ptr = ptr_from_bits(child);
@@ -1754,7 +1775,7 @@ mod tests {
                 py,
                 crate::provenance::abi::expose_function_address(immediate_poll as *const ()),
                 0,
-                crate::TASK_KIND_COROUTINE,
+                molt_codegen_abi::TASK_KIND_COROUTINE,
             );
             let before = refcount(coroutine);
             let wrapper = molt_awaitable_await_attached_body(py, coroutine);
@@ -1819,8 +1840,8 @@ mod tests {
             let generator = crate::task_new_for_pending_invocation(
                 py,
                 crate::provenance::abi::expose_function_address(immediate_poll as *const ()),
-                crate::GEN_CONTROL_SIZE as u64,
-                crate::TASK_KIND_GENERATOR,
+                molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
+                molt_codegen_abi::TASK_KIND_GENERATOR,
             );
             let asyncgen = crate::molt_asyncgen_new_attached_body(py, generator);
             let thrown =

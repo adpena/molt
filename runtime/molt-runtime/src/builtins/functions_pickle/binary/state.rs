@@ -192,6 +192,11 @@ pub(crate) fn pickle_emit_proto_header(state: &mut PickleDumpState) {
     state.push(state.protocol as u8);
 }
 
+pub(super) fn pickle_emit_known_global_opcode(state: &mut PickleDumpState, global: PickleGlobal) {
+    let (module, name) = global.wire_parts();
+    pickle_emit_global_opcode(state, module, name.as_str());
+}
+
 pub(crate) fn pickle_emit_global_opcode(state: &mut PickleDumpState, module: &str, name: &str) {
     state.push(PICKLE_OP_GLOBAL);
     state.extend(module.as_bytes());

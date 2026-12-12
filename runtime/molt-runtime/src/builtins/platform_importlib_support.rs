@@ -70,7 +70,7 @@ pub(super) struct ImportlibMetadataRecordEntry {
 }
 
 pub(super) fn bootstrap_path_sep() -> char {
-    if sys_platform_str().starts_with("win") {
+    if sys_platform().is_windows() {
         '\\'
     } else {
         '/'
@@ -1611,7 +1611,7 @@ pub(super) fn importlib_validate_extension_metadata(
                 ),
             ));
         }
-        let allowed = has_capability(_py, cap);
+        let allowed = has_named_capability(_py, cap);
         // Audit each individual capability check for extension loading.
         audit_emit(AuditEvent::new(
             "module.extension.cap_check",

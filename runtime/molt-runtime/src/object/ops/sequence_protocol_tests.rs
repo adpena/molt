@@ -3,7 +3,7 @@ use crate::BuiltinExc;
 use molt_cpython_abi::abi_types::{self, PyObject, PySequenceMethods, PyTypeObject};
 use molt_cpython_abi::api::{errors, object, refcount};
 use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 
 #[test]
 fn sequence_slice_failed_publication_retains_error_and_original_storage() {
@@ -267,17 +267,14 @@ fn sequence_length_hint_uses_type_lookup_and_distinguishes_lookup_from_call_fail
     molt_cpython_abi_test_support::link();
     crate::with_gil(|py| unsafe {
         let mut ty: PyTypeObject = std::mem::zeroed();
-        ty.ob_base.ob_base.ob_refcnt = 1;
+        ty.ob_base.ob_base.refcount.set(1);
         ty.tp_name = c"NativeHint".as_ptr();
         ty.tp_flags = abi_types::Py_TPFLAGS_READY;
         ty.tp_getattro = Some(ordinary_lookup);
         ty.tp_dict = mapping::PyDict_New();
         assert!(!ty.tp_dict.is_null());
         let name = strings::PyUnicode_FromString(c"__length_hint__".as_ptr());
-        let mut receiver = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut receiver = PyObject::new(1, &raw mut ty);
         let mut method = abi_types::PyMethodDef {
             ml_name: c"__length_hint__".as_ptr(),
             ml_meth: Some(hint),
@@ -293,10 +290,7 @@ fn sequence_length_hint_uses_type_lookup_and_distinguishes_lookup_from_call_fail
         let mut descriptor_type: PyTypeObject = std::mem::zeroed();
         descriptor_type.tp_name = c"HintDescriptor".as_ptr();
         descriptor_type.tp_descr_get = Some(lookup_failure);
-        let mut descriptor = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut descriptor_type,
-        };
+        let mut descriptor = PyObject::new(1, &raw mut descriptor_type);
         for probe in [
             molt_linked_type_identity_probe_length_hint,
             molt_public_type_identity_probe_length_hint,
@@ -363,8 +357,8 @@ fn sequence_length_hint_uses_type_lookup_and_distinguishes_lookup_from_call_fail
         }
         refcount::Py_DECREF(ty.tp_dict);
         refcount::Py_DECREF(name);
-        assert_eq!(descriptor.ob_refcnt, 1);
-        assert_eq!(receiver.ob_refcnt, 1);
+        assert_eq!(descriptor.refcount.get(), 1);
+        assert_eq!(receiver.refcount.get(), 1);
         assert!(!crate::exception_pending(py));
     });
 }
@@ -441,14 +435,11 @@ fn physical_sequence_admission_preserves_an_unrelated_raised_error() {
             std::ptr::null_mut()
         }
         let mut methods: PySequenceMethods = std::mem::zeroed();
-        methods.sq_item = item as *const () as *mut c_void;
+        methods.sq_item = Some(item);
         let mut ty: PyTypeObject = std::mem::zeroed();
-        ty.tp_as_sequence = (&raw mut methods).cast();
+        ty.tp_as_sequence = &raw mut methods;
         ty.tp_name = c"NativeSequence".as_ptr();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut object = PyObject::new(1, &raw mut ty);
         errors::PyErr_SetString(
             (&raw mut abi_types::PyExc_ValueError).cast(),
             c"native pending".as_ptr(),
@@ -744,15 +735,12 @@ fn indexed_foreign_reads_use_native_slots_and_preserve_result_ownership() {
             unsafe { molt_cpython_abi::api::numbers::PyLong_FromLongLong(index as i64) }
         }
         let mut methods: PySequenceMethods = std::mem::zeroed();
-        methods.sq_length = length as *const () as *mut c_void;
-        methods.sq_item = item as *const () as *mut c_void;
+        methods.sq_length = Some(length);
+        methods.sq_item = Some(item);
         let mut ty: PyTypeObject = std::mem::zeroed();
-        ty.tp_as_sequence = (&raw mut methods).cast();
+        ty.tp_as_sequence = &raw mut methods;
         ty.tp_name = c"NativeIndexedRead".as_ptr();
-        let mut native = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut native = PyObject::new(1, &raw mut ty);
         let receiver = GLOBAL_BRIDGE
             .molt_value_for_pyobj(&raw mut native)
             .expect("foreign receiver");
@@ -767,7 +755,7 @@ fn indexed_foreign_reads_use_native_slots_and_preserve_result_ownership() {
         );
         errors::PyErr_Clear();
         dec_ref_bits(py, receiver);
-        assert_eq!(native.ob_refcnt, 1);
+        assert_eq!(native.refcount.get(), 1);
         assert!(!crate::exception_pending(py));
     });
 }
@@ -971,21 +959,21 @@ fn builtin_numeric_c_tables_keep_declaring_owner_and_complete_slot_domains() {
             for slot in common {
                 assert!(
                     !typeobj::PyType_GetSlot(class, slot).is_null(),
-                    "slot {slot}"
+                    "slot {slot:?}"
                 );
             }
             for slot in real {
                 assert_eq!(
                     !typeobj::PyType_GetSlot(class, slot).is_null(),
                     has_real,
-                    "slot {slot}"
+                    "slot {slot:?}"
                 );
             }
             for slot in integral {
                 assert_eq!(
                     !typeobj::PyType_GetSlot(class, slot).is_null(),
                     has_integral,
-                    "slot {slot}"
+                    "slot {slot:?}"
                 );
             }
             for slot in [
@@ -1006,7 +994,7 @@ fn builtin_numeric_c_tables_keep_declaring_owner_and_complete_slot_domains() {
             ] {
                 assert!(
                     typeobj::PyType_GetSlot(class, slot).is_null(),
-                    "immutable slot {slot}"
+                    "immutable slot {slot:?}"
                 );
             }
         }
@@ -1120,7 +1108,7 @@ fn builtin_numeric_declaring_slots_cover_unary_binary_power_and_truth() {
         }
         let slot = |class, id| {
             let pointer = typeobj::PyType_GetSlot(class, id);
-            assert!(!pointer.is_null(), "required numeric slot {id}");
+            assert!(!pointer.is_null(), "required numeric slot {id:?}");
             pointer
         };
         let check = |result, class, real, imag, operation| {
@@ -1309,15 +1297,15 @@ fn builtin_container_number_tables_preserve_alias_and_view_fallback() {
         let right = OwnedPyObject::from_owned(sequences::PySet_New(std::ptr::null_mut()));
         assert_eq!(sequences::PySet_Add(left.as_ptr(), one.as_ptr()), 0);
         assert_eq!(sequences::PySet_Add(right.as_ptr(), two.as_ptr()), 0);
-        let before = (*left.as_ptr()).ob_refcnt;
+        let before = (*left.as_ptr()).refcount.get();
         let raw: Binary =
             std::mem::transmute(typeobj::PyType_GetSlot(set_type, slots::Py_nb_inplace_or));
         let aliased = OwnedPyObject::from_owned(raw(left.as_ptr(), right.as_ptr()));
         assert_eq!(aliased.as_ptr(), left.as_ptr());
-        assert_eq!((*left.as_ptr()).ob_refcnt, before + 1);
+        assert_eq!((*left.as_ptr()).refcount.get(), before + 1);
         assert_eq!(sequences::PySet_Size(left.as_ptr()), 2);
         drop(aliased);
-        assert_eq!((*left.as_ptr()).ob_refcnt, before);
+        assert_eq!((*left.as_ptr()).refcount.get(), before);
 
         let dictionary = OwnedPyObject::from_owned(mapping::PyDict_New());
         assert_eq!(

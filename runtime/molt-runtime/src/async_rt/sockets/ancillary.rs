@@ -6,6 +6,43 @@
 use super::*;
 use crate::BuiltinExc;
 
+pub(super) enum AncillaryError {
+    PayloadTooLarge,
+    #[cfg(all(molt_has_net_io, unix))]
+    HeaderOverflow,
+    #[cfg(target_arch = "wasm32")]
+    ItemCountTooLarge,
+    #[cfg(target_arch = "wasm32")]
+    ReadTooShort,
+    #[cfg(target_arch = "wasm32")]
+    ReadTooLarge,
+    #[cfg(target_arch = "wasm32")]
+    ReadTruncated,
+    #[cfg(target_arch = "wasm32")]
+    ReadTrailingBytes,
+}
+
+impl AncillaryError {
+    pub(super) fn raise(self, py: &PyToken<'_>) -> u64 {
+        let message = match self {
+            Self::PayloadTooLarge => "ancillary payload too large",
+            #[cfg(all(molt_has_net_io, unix))]
+            Self::HeaderOverflow => "ancillary header overflow",
+            #[cfg(target_arch = "wasm32")]
+            Self::ItemCountTooLarge => "ancillary item count too large",
+            #[cfg(target_arch = "wasm32")]
+            Self::ReadTooShort => "recvmsg ancillary payload too short",
+            #[cfg(target_arch = "wasm32")]
+            Self::ReadTooLarge => "recvmsg ancillary payload too large",
+            #[cfg(target_arch = "wasm32")]
+            Self::ReadTruncated => "recvmsg ancillary payload truncated",
+            #[cfg(target_arch = "wasm32")]
+            Self::ReadTrailingBytes => "recvmsg ancillary payload has trailing bytes",
+        };
+        raise_exception(py, BuiltinExc::RuntimeError, message)
+    }
+}
+
 #[cfg(molt_net)]
 pub(super) fn collect_sendmsg_payload(
     _py: &PyToken<'_>,
@@ -16,7 +53,7 @@ pub(super) fn collect_sendmsg_payload(
     for &value_bits in values.iter() {
         let send_data = match send_data_from_bits(value_bits) {
             Ok(val) => val,
-            Err(msg) => return Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg)),
+            Err(error) => return Err(error.raise(_py)),
         };
         match send_data {
             SendData::Borrowed(ptr, len) => {
@@ -126,7 +163,7 @@ pub(super) fn parse_sendmsg_ancillary_items(
                 unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
             }
             Ok(SendData::Owned(vec)) => vec,
-            Err(msg) => return Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg)),
+            Err(error) => return Err(error.raise(_py)),
         };
         out.push((level, kind, payload));
     }
@@ -134,34 +171,38 @@ pub(super) fn parse_sendmsg_ancillary_items(
 }
 
 #[cfg(all(molt_has_net_io, unix))]
-pub(super) fn encode_sendmsg_ancillary_buffer(items: &[AncillaryItem]) -> Result<Vec<u8>, String> {
+pub(super) fn encode_sendmsg_ancillary_buffer(
+    items: &[AncillaryItem],
+) -> Result<Vec<u8>, AncillaryError> {
+    use molt_runtime_platform::msghdr::{
+        MAX_CONTROL_BYTES, control_message_len, control_message_space, msg_controllen,
+    };
+
     if items.is_empty() {
         return Ok(Vec::new());
     }
     let mut total = 0usize;
     for (_, _, data) in items {
-        let len_u32 = u32::try_from(data.len()).map_err(|_| "ancillary payload too large")?;
-        let space = unsafe { libc::CMSG_SPACE(len_u32) as usize };
+        let space = control_message_space(data.len()).ok_or(AncillaryError::PayloadTooLarge)?;
         total = total
             .checked_add(space)
-            .ok_or_else(|| "ancillary payload too large".to_string())?;
+            .filter(|&total| total <= MAX_CONTROL_BYTES)
+            .ok_or(AncillaryError::PayloadTooLarge)?;
     }
     let mut control = vec![0u8; total];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_control = control.as_mut_ptr() as *mut c_void;
-    msg.msg_controllen = molt_runtime_platform::msghdr::msg_controllen(control.len())
-        .ok_or_else(|| "ancillary payload too large".to_string())?;
+    msg.msg_controllen = msg_controllen(control.len()).ok_or(AncillaryError::PayloadTooLarge)?;
     let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg as *const _) };
     for (level, kind, data) in items {
         if cmsg.is_null() {
-            return Err("ancillary header overflow".to_string());
+            return Err(AncillaryError::HeaderOverflow);
         }
-        let len_u32 = u32::try_from(data.len()).map_err(|_| "ancillary payload too large")?;
-        let cmsg_len = unsafe { libc::CMSG_LEN(len_u32) as usize };
+        let cmsg_len = control_message_len(data.len()).ok_or(AncillaryError::PayloadTooLarge)?;
         unsafe {
             (*cmsg).cmsg_level = *level;
             (*cmsg).cmsg_type = *kind;
-            (*cmsg).cmsg_len = cmsg_len as _;
+            (*cmsg).cmsg_len = msg_controllen(cmsg_len).ok_or(AncillaryError::PayloadTooLarge)?;
             let dst = libc::CMSG_DATA(cmsg as *const _);
             std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
             cmsg = libc::CMSG_NXTHDR(&msg as *const _, cmsg as *const _);
@@ -173,21 +214,19 @@ pub(super) fn encode_sendmsg_ancillary_buffer(items: &[AncillaryItem]) -> Result
 #[cfg(target_arch = "wasm32")]
 pub(super) fn encode_host_sendmsg_ancillary_buffer(
     items: &[AncillaryItem],
-) -> Result<Vec<u8>, String> {
-    let count_u32 =
-        u32::try_from(items.len()).map_err(|_| "ancillary item count too large".to_string())?;
+) -> Result<Vec<u8>, AncillaryError> {
+    let count_u32 = u32::try_from(items.len()).map_err(|_| AncillaryError::ItemCountTooLarge)?;
     let mut total = 4usize;
     for (_, _, data) in items {
         total = total
             .checked_add(12)
             .and_then(|v| v.checked_add(data.len()))
-            .ok_or_else(|| "ancillary payload too large".to_string())?;
+            .ok_or(AncillaryError::PayloadTooLarge)?;
     }
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(&count_u32.to_le_bytes());
     for (level, kind, data) in items {
-        let len_u32 =
-            u32::try_from(data.len()).map_err(|_| "ancillary payload too large".to_string())?;
+        let len_u32 = u32::try_from(data.len()).map_err(|_| AncillaryError::PayloadTooLarge)?;
         out.extend_from_slice(&level.to_le_bytes());
         out.extend_from_slice(&kind.to_le_bytes());
         out.extend_from_slice(&len_u32.to_le_bytes());
@@ -199,20 +238,23 @@ pub(super) fn encode_host_sendmsg_ancillary_buffer(
 #[cfg(target_arch = "wasm32")]
 pub(super) fn decode_host_recvmsg_ancillary_buffer(
     buf: &[u8],
-) -> Result<Vec<AncillaryItem>, String> {
+) -> Result<Vec<AncillaryItem>, AncillaryError> {
     if buf.len() < 4 {
-        return Err("recvmsg ancillary payload too short".to_string());
+        return Err(AncillaryError::ReadTooShort);
     }
     let count = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let mut offset = 4usize;
+    if count > (buf.len() - offset) / 12 {
+        return Err(AncillaryError::ReadTruncated);
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let header_end = match offset.checked_add(12) {
             Some(next) => next,
-            None => return Err("recvmsg ancillary payload too large".to_string()),
+            None => return Err(AncillaryError::ReadTooLarge),
         };
         if header_end > buf.len() {
-            return Err("recvmsg ancillary payload truncated".to_string());
+            return Err(AncillaryError::ReadTruncated);
         }
         let level = i32::from_le_bytes([
             buf[offset],
@@ -237,16 +279,16 @@ pub(super) fn decode_host_recvmsg_ancillary_buffer(
         offset += 4;
         let data_end = match offset.checked_add(data_len) {
             Some(end) => end,
-            None => return Err("recvmsg ancillary payload too large".to_string()),
+            None => return Err(AncillaryError::ReadTooLarge),
         };
         if data_end > buf.len() {
-            return Err("recvmsg ancillary payload truncated".to_string());
+            return Err(AncillaryError::ReadTruncated);
         }
         out.push((level, kind, buf[offset..data_end].to_vec()));
         offset = data_end;
     }
     if offset != buf.len() {
-        return Err("recvmsg ancillary payload has trailing bytes".to_string());
+        return Err(AncillaryError::ReadTrailingBytes);
     }
     Ok(out)
 }
@@ -257,7 +299,7 @@ pub(super) fn parse_recvmsg_ancillary_items(msg: &libc::msghdr) -> Vec<Ancillary
     let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(msg as *const _) };
     while !cmsg.is_null() {
         let cmsg_len = unsafe { (*cmsg).cmsg_len as usize };
-        let header_len = unsafe { libc::CMSG_LEN(0) as usize };
+        let header_len = molt_runtime_platform::msghdr::control_header_bytes();
         if cmsg_len >= header_len {
             let data_len = cmsg_len - header_len;
             let data_ptr = unsafe { libc::CMSG_DATA(cmsg as *const _) } as *const u8;

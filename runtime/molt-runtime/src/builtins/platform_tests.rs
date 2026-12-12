@@ -201,7 +201,7 @@ fn import_attempt_reports_a_resolver_miss_without_manufacturing_an_exception() {
 }
 
 fn bootstrap_module_file() -> String {
-    if sys_platform_str().starts_with("win") {
+    if sys_platform().is_windows() {
         "C:\\repo\\src\\molt\\stdlib\\sys.py".to_string()
     } else {
         "/repo/src/molt/stdlib/sys.py".to_string()
@@ -209,7 +209,7 @@ fn bootstrap_module_file() -> String {
 }
 
 fn bootstrap_stdlib_submodule_file() -> String {
-    if sys_platform_str().starts_with("win") {
+    if sys_platform().is_windows() {
         "C:\\repo\\src\\molt\\stdlib\\importlib\\util.py".to_string()
     } else {
         "/repo/src/molt/stdlib/importlib/util.py".to_string()
@@ -217,7 +217,7 @@ fn bootstrap_stdlib_submodule_file() -> String {
 }
 
 fn expected_stdlib_root() -> String {
-    if sys_platform_str().starts_with("win") {
+    if sys_platform().is_windows() {
         "C:\\repo\\src\\molt\\stdlib".to_string()
     } else {
         "/repo/src/molt/stdlib".to_string()
@@ -233,7 +233,7 @@ fn extension_boundary_temp_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 fn extension_boundary_filename() -> &'static str {
-    if sys_platform_str().starts_with("win") {
+    if sys_platform().is_windows() {
         "native.pyd"
     } else {
         "native.so"
@@ -241,7 +241,7 @@ fn extension_boundary_filename() -> &'static str {
 }
 
 fn extension_boundary_module_filename(module_basename: &str) -> String {
-    if sys_platform_str().starts_with("win") {
+    if sys_platform().is_windows() {
         format!("{module_basename}.pyd")
     } else {
         format!("{module_basename}.so")
@@ -644,7 +644,7 @@ fn write_valid_extension_manifest(
 
 #[test]
 fn sys_bootstrap_state_ignores_pythonpath_and_includes_module_roots_and_pwd() {
-    let sep = if sys_platform_str().starts_with("win") {
+    let sep = if sys_platform().is_windows() {
         ';'
     } else {
         ':'
@@ -662,7 +662,7 @@ fn sys_bootstrap_state_ignores_pythonpath_and_includes_module_roots_and_pwd() {
             let state = crate::with_gil_entry_nopanic!(py, {
                 sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
             });
-            let path_sep = if sys_platform_str().starts_with("win") {
+            let path_sep = if sys_platform().is_windows() {
                 '\\'
             } else {
                 '/'
@@ -698,7 +698,7 @@ fn sys_bootstrap_state_ignores_pythonpath_and_includes_module_roots_and_pwd() {
 
 #[test]
 fn sys_bootstrap_state_omits_cwd_when_dev_untrusted() {
-    let sep = if sys_platform_str().starts_with("win") {
+    let sep = if sys_platform().is_windows() {
         ';'
     } else {
         ':'
@@ -778,7 +778,7 @@ fn sys_bootstrap_state_ignores_virtual_env_site_packages_when_present() {
         stamp
     ));
     let venv_root = tmp.join("venv");
-    let site_packages = if sys_platform_str().starts_with("win") {
+    let site_packages = if sys_platform().is_windows() {
         venv_root.join("Lib").join("site-packages")
     } else {
         venv_root
@@ -1797,7 +1797,7 @@ fn importlib_spec_resolution_preserves_explicit_paths_over_bootstrap_roots() {
             ],
             || {
                 crate::with_gil_entry_nopanic!(_py, {
-                    assert!(has_capability(_py, "fs.read"));
+                    assert!(has_capability(_py, crate::CapabilityId::FsRead));
                     let bootstrap = crate::with_gil_entry_nopanic!(py, {
                         sys_bootstrap_state_from_module_file(py, Some(bootstrap_module_file()))
                     });
@@ -1985,7 +1985,7 @@ fn importlib_zip_source_exec_payload_reads_source_and_resolution() {
 
 #[test]
 fn importlib_search_paths_includes_bootstrap_roots_and_stdlib_candidates() {
-    let sep = if sys_platform_str().starts_with("win") {
+    let sep = if sys_platform().is_windows() {
         ';'
     } else {
         ':'
@@ -2003,7 +2003,7 @@ fn importlib_search_paths_includes_bootstrap_roots_and_stdlib_candidates() {
                 importlib_search_paths(py, &["src".to_string()], Some(bootstrap_module_file()))
             });
             assert!(resolved.iter().any(|entry| entry == "src"));
-            let path_sep = if sys_platform_str().starts_with("win") {
+            let path_sep = if sys_platform().is_windows() {
                 '\\'
             } else {
                 '/'
@@ -2267,7 +2267,7 @@ fn importlib_metadata_packages_distributions_payload_aggregates_top_level() {
 
 #[test]
 fn importlib_bootstrap_payload_reports_resolved_search_paths_and_env_fields() {
-    let sep = if sys_platform_str().starts_with("win") {
+    let sep = if sys_platform().is_windows() {
         ';'
     } else {
         ':'
@@ -2285,7 +2285,7 @@ fn importlib_bootstrap_payload_reports_resolved_search_paths_and_env_fields() {
             let payload = crate::with_gil_entry_nopanic!(py, {
                 importlib_bootstrap_payload(py, &["src".to_string()], Some(bootstrap_module_file()))
             });
-            let path_sep = if sys_platform_str().starts_with("win") {
+            let path_sep = if sys_platform().is_windows() {
                 '\\'
             } else {
                 '/'

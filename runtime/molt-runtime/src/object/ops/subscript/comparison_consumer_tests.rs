@@ -393,7 +393,7 @@ fn dataclass_equality_matches_versioned_operand_order_and_raw_result_contract() 
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         STATE.with(|state| *state.borrow_mut() = State::default());
-        let version = runtime_state(py).sys_version_info.lock().unwrap().clone();
+        let version = *runtime_state(py).sys_version_info.lock().unwrap();
         let probe_class = class(py, builtin_classes(py).object);
         install(py, probe_class, b"__eq__", equal as *const (), 2);
         let left_value = instance(py, probe_class);
@@ -465,11 +465,11 @@ fn dataclass_equality_matches_versioned_operand_order_and_raw_result_contract() 
         });
         for minor in [12, 13, 14] {
             *runtime_state(py).sys_version_info.lock().unwrap() =
-                Some(crate::state::runtime_state::PythonVersionInfo {
+                Some(molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
-                    releaselevel: "final".into(),
+                    releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
                 });
             STATE.with(|state| state.borrow_mut().events.clear());

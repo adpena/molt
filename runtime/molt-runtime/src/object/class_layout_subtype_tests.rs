@@ -93,7 +93,7 @@ fn managed_ancestry_keeps_published_native_mro_ownership_and_pending_identity() 
             assert!(!native_mro.is_null());
             assert!(!exception_pending(py));
             let managed_refs = (*header_from_obj_ptr(mro)).ref_count_snapshot();
-            let native_refs = (*native_mro).ob_refcnt;
+            let native_refs = (*native_mro).refcount.get();
             let pending = crate::builtins::exceptions::alloc_exception(
                 py,
                 BuiltinExc::ValueError,
@@ -113,7 +113,7 @@ fn managed_ancestry_keeps_published_native_mro_ownership_and_pending_identity() 
                     (*header_from_obj_ptr(mro)).ref_count_snapshot(),
                     managed_refs
                 );
-                assert_eq!((*native_mro).ob_refcnt, native_refs);
+                assert_eq!((*native_mro).refcount.get(), native_refs);
             }
             // Final counts establish lifetime balance, not the absence of a
             // transient pin: emitted-code and performance evidence own that.

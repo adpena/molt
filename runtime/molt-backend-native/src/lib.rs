@@ -90,16 +90,16 @@ pub use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, OpIR, PgoProfileIR, SimpleIR,
     validate_simple_ir,
 };
+#[cfg(feature = "jit")]
+pub use crate::native_backend::{
+    AssemblyError, JIT_FAILURE_STATUS, JitCompileError, JitEntryPoints, JitProgram,
+    JitSymbolLookup, probe_jit_execution,
+};
 #[cfg(feature = "native-backend")]
 pub use crate::native_backend::{
     CompileOutput, NativeBackendModuleContext, NativePreparedSource, NativeProgramScope,
     NativeSourceFunction, NativeTerminalArchive, NativeTerminalObject, PreparedJitApplication,
     SimpleBackend, TerminalObjectRow,
-};
-#[cfg(feature = "jit")]
-pub use crate::native_backend::{
-    JIT_FAILURE_STATUS, JitCompileError, JitEntryPoints, JitProgram, JitSymbolLookup,
-    probe_jit_execution,
 };
 pub use crate::passes::{
     apply_profile_order, build_const_int_map, compute_app_callable_manifest,
@@ -109,15 +109,34 @@ pub use crate::passes::{
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 #[allow(unused_imports)]
 pub(crate) use molt_codegen_abi::{
-    FUNC_DEFAULT_DICT_POP, FUNC_DEFAULT_DICT_UPDATE, FUNC_DEFAULT_NONE, GENERATOR_CONTROL_BYTES,
-    HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_PTRS, HEADER_FLAGS_OFFSET, HEADER_SIZE_BYTES,
-    HEADER_TYPE_ID_OFFSET, INT_MAX_INLINE, INT_MIN_INLINE, JIT_TYPE_ID_LIST_BOOL,
-    LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET, TASK_KIND_COROUTINE, TASK_KIND_FUTURE,
-    TASK_KIND_GENERATOR, TYPE_ID_FUNCTION, TYPE_ID_OBJECT, TYPE_ID_TYPE, pending_bits,
-    stable_ic_site_id,
+    GENERATOR_CONTROL_BYTES, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_PTRS, HEADER_FLAGS_OFFSET,
+    HEADER_SIZE_BYTES, HEADER_TYPE_ID_OFFSET, INT_MAX_INLINE, INT_MIN_INLINE,
+    JIT_TYPE_ID_LIST_BOOL, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET, TASK_KIND_COROUTINE,
+    TASK_KIND_FUTURE, TASK_KIND_GENERATOR, TYPE_ID_FUNCTION, TYPE_ID_OBJECT, TYPE_ID_TYPE,
+    pending_bits, stable_ic_site_id,
 };
 
 pub use molt_ir::stdlib_modules::{parse_stdlib_modules, stdlib_modules_from_env};
+
+#[cfg(any(feature = "native-backend", feature = "llvm"))]
+fn registry_initializer_at<'a>(
+    registry: &'a ModuleRegistryIR,
+    offset: u64,
+    symbol: &str,
+) -> &'a molt_ir::ir::ModuleRegistryRowIR {
+    let row =
+        molt_codegen_abi::module_registry::RegistryWireRow::row_at_init_ptr_relocation(offset)
+            .and_then(|row| registry.rows.get(row))
+            .unwrap_or_else(|| {
+                panic!("module registry relocation at {offset} has no initializer slot")
+            });
+    assert_eq!(
+        row.init_symbol.as_deref(),
+        Some(symbol),
+        "module registry relocation at {offset} disagrees with its initializer row"
+    );
+    row
+}
 
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 pub(crate) fn env_setting(

@@ -1920,8 +1920,8 @@ mod tests {
             let cookie = WeakContainerCookie::new(
                 state_bits,
                 super::WeakEntryId {
-                    slot: 0,
-                    generation: 1,
+                    slot: molt_codegen_abi::WeakSlot::from_index(0).expect("first weak slot"),
+                    generation: molt_codegen_abi::WeakEntryGeneration::INITIAL,
                 },
             )
             .expect("heap state bits are nonzero");

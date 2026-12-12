@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::pending_work::PendingWorkKind;
+use molt_codegen_abi::PendingWorkKind;
 
 #[test]
 fn route_publication_adopts_pending_calls_whose_notification_saw_no_runtime() {
@@ -26,12 +26,12 @@ fn route_publication_adopts_pending_calls_whose_notification_saw_no_runtime() {
             );
             let word = unsafe { &*state.pending_work.word_ptr() };
             assert_eq!(
-                word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+                word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
                 0
             );
             assert!(signal_runtime_state_publish(state));
             assert_ne!(
-                word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+                word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
                 0
             );
             crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(

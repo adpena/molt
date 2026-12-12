@@ -88,7 +88,7 @@ pub(crate) unsafe fn dict_mutate(
     key: *mut PyObject,
     value: *mut PyObject,
     delete: bool,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<crate::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> c_int {
     if op.is_null() || key.is_null() || (!delete && value.is_null()) {
@@ -871,7 +871,7 @@ pub unsafe extern "C" fn molt_dict_richcompare(
     w: *mut PyObject,
     op: c_int,
 ) -> *mut PyObject {
-    use molt_lang_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     if !RichCompareOp::from_i32(op).is_some_and(RichCompareOp::is_equality)
         || unsafe { PyDict_Check(v) } == 0
         || unsafe { PyDict_Check(w) } == 0
@@ -1004,7 +1004,6 @@ mod dict_anchor_tests {
     #[test]
     fn getitemstring_witherror_null_key_is_bad_internal_call() {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
-        crate::bridge::init_tag_table();
         unsafe {
             crate::api::errors::PyErr_Clear();
             let recv = GLOBAL_BRIDGE.owned_handle_to_pyobj(MoltObject::from_int(0xD1C7).bits());

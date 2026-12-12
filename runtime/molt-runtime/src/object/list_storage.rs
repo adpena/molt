@@ -4,12 +4,11 @@
 use crate::BuiltinExc;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
-use molt_cpython_abi::abi_types::{PyList_Type, PyMappingMethods, PyObject, PySequenceMethods};
-use molt_cpython_abi::api::abstract_sequence::{BinaryFunc, ObjObjProc, SsizeArgFunc};
+use molt_cpython_abi::abi_types::{PyList_Type, PyObject};
 use molt_cpython_abi::api::sequences;
 use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
 use molt_cpython_abi::hooks::DecodedHandleResult;
-use molt_obj_model::sequence_compare::RichCompareOp;
+use molt_scalar::comparison::RichCompareOp;
 
 #[derive(Clone, Copy)]
 enum Storage {
@@ -44,13 +43,14 @@ impl<'a, 'py> ListStorage<'a, 'py> {
         };
         Some(Self { py, bits, storage })
     }
-    pub(crate) fn admit(py: &'a PyToken<'py>, bits: u64, method: &str) -> Option<Self> {
+    pub(crate) fn admit(py: &'a PyToken<'py>, bits: u64, method: NameId) -> Option<Self> {
         Self::from_bits(py, bits).or_else(|| {
             raise_exception(
                 py,
                 BuiltinExc::TypeError,
                 &format!(
-                    "descriptor '{method}' requires a 'list' object but received a '{}'",
+                    "descriptor '{}' requires a 'list' object but received a '{}'",
+                    method.as_str(),
                     type_name(py, obj_from_bits(bits))
                 ),
             )
@@ -258,14 +258,26 @@ impl<'a, 'py> ListStorage<'a, 'py> {
             )
         })
     }
+    fn require_slot<F>(self, slot: Option<F>) -> Option<F> {
+        slot.or_else(|| {
+            raise_exception(
+                self.py,
+                BuiltinExc::SystemError,
+                "list physical slot is missing",
+            )
+        })
+    }
     pub(crate) fn concat(self, other: u64) -> u64 {
         let invoke = || -> Option<u64> {
             let left = self.project(self.bits)?;
             let right = self.project(other)?;
             unsafe {
-                let slots = PyList_Type.tp_as_sequence.cast::<PySequenceMethods>();
-                let concat =
-                    std::mem::transmute::<*mut std::ffi::c_void, BinaryFunc>((*slots).sq_concat);
+                let concat = self.require_slot(
+                    PyList_Type
+                        .tp_as_sequence
+                        .as_ref()
+                        .and_then(|slots| slots.sq_concat),
+                )?;
                 self.result(concat(left.as_ptr(), right.as_ptr()))
             }
         };
@@ -275,13 +287,14 @@ impl<'a, 'py> ListStorage<'a, 'py> {
         let invoke = || -> Option<u64> {
             let receiver = self.native().expect("native list adapter");
             unsafe {
-                let slots = PyList_Type.tp_as_sequence.cast::<PySequenceMethods>();
-                let slot = if in_place {
-                    (*slots).sq_inplace_repeat
-                } else {
-                    (*slots).sq_repeat
-                };
-                let repeat = std::mem::transmute::<*mut std::ffi::c_void, SsizeArgFunc>(slot);
+                let repeat =
+                    self.require_slot(PyList_Type.tp_as_sequence.as_ref().and_then(|slots| {
+                        if in_place {
+                            slots.sq_inplace_repeat
+                        } else {
+                            slots.sq_repeat
+                        }
+                    }))?;
                 self.result(repeat(receiver, count))
             }
         };
@@ -292,9 +305,12 @@ impl<'a, 'py> ListStorage<'a, 'py> {
             let receiver = self.native().expect("native list adapter");
             let key = self.project(key)?;
             unsafe {
-                let slots = PyList_Type.tp_as_mapping.cast::<PyMappingMethods>();
-                let get =
-                    std::mem::transmute::<*mut std::ffi::c_void, BinaryFunc>((*slots).mp_subscript);
+                let get = self.require_slot(
+                    PyList_Type
+                        .tp_as_mapping
+                        .as_ref()
+                        .and_then(|slots| slots.mp_subscript),
+                )?;
                 self.result(get(receiver, key.as_ptr()))
             }
         };
@@ -309,11 +325,12 @@ impl<'a, 'py> ListStorage<'a, 'py> {
                 None => None,
             };
             unsafe {
-                let slots = PyList_Type.tp_as_mapping.cast::<PyMappingMethods>();
-                let assign = std::mem::transmute::<
-                    *mut std::ffi::c_void,
-                    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> i32,
-                >((*slots).mp_ass_subscript);
+                let assign = self.require_slot(
+                    PyList_Type
+                        .tp_as_mapping
+                        .as_ref()
+                        .and_then(|slots| slots.mp_ass_subscript),
+                )?;
                 Some(
                     self.status(assign(
                         receiver,
@@ -332,9 +349,12 @@ impl<'a, 'py> ListStorage<'a, 'py> {
             let receiver = self.native().expect("native list adapter");
             let item = self.project(item)?;
             unsafe {
-                let slots = PyList_Type.tp_as_sequence.cast::<PySequenceMethods>();
-                let contains =
-                    std::mem::transmute::<*mut std::ffi::c_void, ObjObjProc>((*slots).sq_contains);
+                let contains = self.require_slot(
+                    PyList_Type
+                        .tp_as_sequence
+                        .as_ref()
+                        .and_then(|slots| slots.sq_contains),
+                )?;
                 let result = contains(receiver, item.as_ptr());
                 self.status(result)
                     .then(|| MoltObject::from_bool(result != 0).bits())

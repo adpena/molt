@@ -1,6 +1,7 @@
 //! Application-owned dense IDs behind stable, immutable slot symbols.
 
 use super::*;
+use molt_codegen_abi::{ModuleReadyWord, NamespaceValueWord};
 use molt_ir::code_slots::{
     CodeSlotBindings, ProgramSlotKind, program_slot_symbol, static_cell_block_symbol,
 };
@@ -31,8 +32,10 @@ impl SimpleBackend {
                 panic!("failed to declare {}: {e:?}", molt_ir::MODULE_READY_SYMBOL)
             });
         let mut ready = DataDescription::new();
-        ready.set_align(8);
-        ready.define_zeroinit(registry.ready_block_bytes());
+        ready.set_align(ModuleReadyWord::ALIGNMENT as u64);
+        ready.define_zeroinit(
+            ModuleReadyWord::block_words(registry.rows.len()) * ModuleReadyWord::BYTES,
+        );
         self.module
             .define_data(ready_id, &ready)
             .unwrap_or_else(|e| panic!("failed to define {}: {e:?}", molt_ir::MODULE_READY_SYMBOL));
@@ -70,15 +73,15 @@ impl SimpleBackend {
                 .unwrap_or_else(|error| panic!("failed to declare static cells {symbol}: {error}"));
             let word = match self.module.isa().endianness() {
                 cranelift_codegen::ir::Endianness::Little => {
-                    molt_codegen_abi::NAMESPACE_SLOT_UNBOUND.to_le_bytes()
+                    NamespaceValueWord::UNBOUND.bits().to_le_bytes()
                 }
                 cranelift_codegen::ir::Endianness::Big => {
-                    molt_codegen_abi::NAMESPACE_SLOT_UNBOUND.to_be_bytes()
+                    NamespaceValueWord::UNBOUND.bits().to_be_bytes()
                 }
             };
             let bytes: Vec<u8> = word.repeat(count as usize);
             let mut description = DataDescription::new();
-            description.set_align(8);
+            description.set_align(NamespaceValueWord::ALIGNMENT as u64);
             description.define(bytes.into_boxed_slice());
             self.module
                 .define_data(data, &description)

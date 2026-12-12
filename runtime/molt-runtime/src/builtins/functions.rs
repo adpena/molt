@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 const THIS_ENCODED: &str = concat!(
     "NoErapgvbaf sbe perngvat naq znavchyngvat P-glcr pbqrf.",
     " Gur P zbqhyr cebivqrf sbezhynf sbe qrpbqvat, rapbqvat,",
@@ -872,7 +873,7 @@ pub(crate) fn molt_pkgutil_iter_modules_attached_body(
     prefix_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = crate::has_capability(_py, "fs.read");
+        let allowed = crate::has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision("pkgutil.iter.modules", "fs.read", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(
@@ -903,7 +904,7 @@ pub(crate) fn molt_pkgutil_walk_packages_attached_body(
     prefix_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = crate::has_capability(_py, "fs.read");
+        let allowed = crate::has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision("pkgutil.walk.packages", "fs.read", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(
@@ -1184,7 +1185,7 @@ pub(crate) fn molt_compileall_compile_file_attached_body(
     fullname_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = crate::has_capability(_py, "fs.read");
+        let allowed = crate::has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "compileall.compile.file",
             "fs.read",
@@ -1211,7 +1212,7 @@ pub(crate) fn molt_compileall_compile_dir_attached_body(
     maxlevels_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = crate::has_capability(_py, "fs.read");
+        let allowed = crate::has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "compileall.compile.dir",
             "fs.read",
@@ -1242,7 +1243,7 @@ pub(crate) fn molt_compileall_compile_path_attached_body(
     maxlevels_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = crate::has_capability(_py, "fs.read");
+        let allowed = crate::has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "compileall.compile.path",
             "fs.read",

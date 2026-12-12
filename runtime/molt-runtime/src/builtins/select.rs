@@ -1,4 +1,6 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
+use molt_codegen_abi::IoEvents;
 use molt_obj_model::MoltObject;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -7,11 +9,10 @@ use crate::audit::AuditArgs;
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
 use crate::raise_os_error;
 use crate::{
-    IO_EVENT_ERROR, IO_EVENT_READ, IO_EVENT_WRITE, TYPE_ID_LIST, TYPE_ID_TUPLE,
-    alloc_dict_with_pairs, alloc_list, alloc_string, alloc_tuple, call_callable0, dec_ref_bits,
-    dynamic_attr_name_bits, exception_pending, inc_ref_bits, int_bits_from_i64, is_truthy,
-    molt_is_callable_attached_body, monotonic_now_secs, obj_from_bits, opaque_handle_bits,
-    ptr_from_bits, raise_exception, release_ptr, to_f64, to_i64,
+    TYPE_ID_LIST, TYPE_ID_TUPLE, alloc_dict_with_pairs, alloc_list, alloc_string, alloc_tuple,
+    call_callable0, dec_ref_bits, dynamic_attr_name_bits, exception_pending, inc_ref_bits,
+    int_bits_from_i64, is_truthy, molt_is_callable_attached_body, monotonic_now_secs,
+    obj_from_bits, opaque_handle_bits, ptr_from_bits, raise_exception, release_ptr, to_f64, to_i64,
 };
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as HashMapEntry;
@@ -43,7 +44,7 @@ const SELECT_KIND_POLL: i64 = 0;
 const SELECT_KIND_EPOLL: i64 = 1;
 const SELECT_KIND_KQUEUE: i64 = 2;
 const SELECT_KIND_DEVPOLL: i64 = 3;
-const SELECTOR_EVENT_MASK: u32 = IO_EVENT_READ | IO_EVENT_WRITE;
+const SELECTOR_EVENT_MASK: IoEvents = IoEvents::READ.union(IoEvents::WRITE);
 static SELECTOR_FILENO_NEXT: AtomicI64 = AtomicI64::new(10_000);
 
 #[derive(Copy, Clone)]
@@ -57,13 +58,13 @@ struct SelectWatch {
     obj_bits: u64,
     handle: i64,
     #[cfg_attr(windows, allow(dead_code))]
-    events: u32,
+    events: IoEvents,
     kind: WatchKind,
 }
 
 struct SelectorRegistryEntry {
     obj_bits: u64,
-    events: u32,
+    events: IoEvents,
 }
 
 struct SelectorRegistry {
@@ -239,7 +240,7 @@ fn object_to_handle(_py: &crate::PyToken<'_>, obj_bits: u64) -> Result<i64, u64>
     ))
 }
 
-fn parse_selector_events(_py: &crate::PyToken<'_>, events_bits: u64) -> Result<u32, u64> {
+fn parse_selector_events(_py: &crate::PyToken<'_>, events_bits: u64) -> Result<IoEvents, u64> {
     let Some(raw) = to_i64(obj_from_bits(events_bits)) else {
         return Err(raise_exception::<u64>(
             _py,
@@ -254,8 +255,8 @@ fn parse_selector_events(_py: &crate::PyToken<'_>, events_bits: u64) -> Result<u
             "events must be non-zero",
         ));
     }
-    let events = raw as u32;
-    if (events & !SELECTOR_EVENT_MASK) != 0 {
+    let events = IoEvents::from_bits(raw as u32);
+    if (events.bits() & !SELECTOR_EVENT_MASK.bits()) != 0 {
         return Err(raise_exception::<u64>(
             _py,
             BuiltinExc::ValueError,
@@ -379,7 +380,7 @@ fn add_watchers(
     _py: &crate::PyToken<'_>,
     watches: &mut Vec<SelectWatch>,
     objects: &[u64],
-    events: u32,
+    events: IoEvents,
     kind: WatchKind,
 ) -> Result<(), u64> {
     for &obj_bits in objects {
@@ -395,28 +396,28 @@ fn add_watchers(
 }
 
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
-fn poll_interest_from_events(events: u32) -> libc::c_short {
+fn poll_interest_from_events(events: IoEvents) -> libc::c_short {
     let mut interest: libc::c_short = 0;
-    if (events & IO_EVENT_READ) != 0 {
+    if events.intersects(IoEvents::READ) {
         interest |= libc::POLLIN as libc::c_short;
     }
-    if (events & IO_EVENT_WRITE) != 0 {
+    if events.intersects(IoEvents::WRITE) {
         interest |= libc::POLLOUT as libc::c_short;
     }
     interest
 }
 
 #[cfg(all(not(windows), not(target_arch = "wasm32")))]
-fn poll_mask_from_revents(revents: libc::c_short) -> u32 {
-    let mut mask = 0u32;
+fn poll_mask_from_revents(revents: libc::c_short) -> IoEvents {
+    let mut mask = IoEvents::NONE;
     if (revents & (libc::POLLIN | libc::POLLPRI | libc::POLLHUP) as libc::c_short) != 0 {
-        mask |= IO_EVENT_READ;
+        mask |= IoEvents::READ;
     }
     if (revents & (libc::POLLOUT as libc::c_short)) != 0 {
-        mask |= IO_EVENT_WRITE;
+        mask |= IoEvents::WRITE;
     }
     if (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) as libc::c_short) != 0 {
-        mask |= IO_EVENT_ERROR;
+        mask |= IoEvents::ERROR;
     }
     mask
 }
@@ -449,8 +450,8 @@ fn poll_masks_batch(
     _py: &crate::PyToken<'_>,
     watches: &[SelectWatch],
     timeout_ms: i32,
-) -> Result<Vec<u32>, u64> {
-    let mut masks = vec![0u32; watches.len()];
+) -> Result<Vec<IoEvents>, u64> {
+    let mut masks = vec![IoEvents::NONE; watches.len()];
     if watches.is_empty() {
         return Ok(masks);
     }
@@ -550,9 +551,7 @@ fn poll_masks_batch(
     for (watch_index, poll_index) in watch_poll_index.into_iter().enumerate() {
         if poll_index != usize::MAX {
             let mask = poll_mask_from_revents(pollfds[poll_index].revents);
-            if mask != 0 {
-                masks[watch_index] = mask;
-            }
+            masks[watch_index] = mask;
         }
     }
     Ok(masks)
@@ -563,7 +562,7 @@ fn poll_masks_batch(
     _py: &crate::PyToken<'_>,
     watches: &[SelectWatch],
     timeout_ms: i32,
-) -> Result<Vec<u32>, u64> {
+) -> Result<Vec<IoEvents>, u64> {
     let _ = (watches, timeout_ms);
     Err(raise_exception::<u64>(
         _py,
@@ -573,15 +572,15 @@ fn poll_masks_batch(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn poll_once(_py: &crate::PyToken<'_>, watch: &SelectWatch) -> Result<u32, u64> {
-    let rc = unsafe { crate::molt_socket_poll_host(watch.handle, watch.events) };
+fn poll_once(_py: &crate::PyToken<'_>, watch: &SelectWatch) -> Result<IoEvents, u64> {
+    let rc = unsafe { crate::molt_socket_poll_host(watch.handle, watch.events.bits()) };
     if rc == 0 {
-        return Ok(0);
+        return Ok(IoEvents::NONE);
     }
     if rc < 0 {
-        return Ok(IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE);
+        return Ok(IoEvents::ALL);
     }
-    Ok(rc as u32)
+    Ok(IoEvents::from_bits(rc as u32))
 }
 
 fn push_ready(ready: &mut Vec<u64>, obj_bits: u64) {
@@ -940,7 +939,7 @@ pub(crate) fn molt_select_selector_events_attached_body(
         let events = selector
             .entries
             .get(&fd)
-            .map(|entry| i64::from(entry.events))
+            .map(|entry| i64::from(entry.events.bits()))
             .unwrap_or(0);
         int_bits_from_i64(_py, events)
     })
@@ -1188,7 +1187,7 @@ pub(crate) fn molt_select_selector_poll_attached_body(
         }
 
         let deadline = timeout.map(|value| monotonic_now_secs(_py) + value);
-        let mut ready_masks: Vec<u32> = Vec::new();
+        let mut ready_masks: Vec<IoEvents> = Vec::new();
         let mut watches: Vec<SelectWatch> = Vec::with_capacity(selector.entries.len());
         for (fd, entry) in &selector.entries {
             watches.push(SelectWatch {
@@ -1207,7 +1206,7 @@ pub(crate) fn molt_select_selector_poll_attached_body(
                     Ok(masks) => masks,
                     Err(err) => return err,
                 };
-                if masks.iter().any(|mask| *mask != 0) {
+                if masks.iter().any(|mask| !mask.is_empty()) {
                     ready_masks = masks;
                 }
             }
@@ -1223,7 +1222,7 @@ pub(crate) fn molt_select_selector_poll_attached_body(
                     ready_masks.push(mask);
                 }
             }
-            if ready_masks.iter().any(|mask| *mask != 0) {
+            if ready_masks.iter().any(|mask| !mask.is_empty()) {
                 break;
             }
             if timeout == Some(0.0) {
@@ -1239,10 +1238,10 @@ pub(crate) fn molt_select_selector_poll_attached_body(
             }
         }
 
-        let ready_count = ready_masks.iter().filter(|mask| **mask != 0).count();
+        let ready_count = ready_masks.iter().filter(|mask| !mask.is_empty()).count();
         let mut tuple_bits: Vec<u64> = Vec::with_capacity(ready_count);
         for (watch, mask) in watches.iter().zip(ready_masks.into_iter()) {
-            if mask == 0 {
+            if mask.is_empty() {
                 continue;
             }
             let fd = watch.handle;
@@ -1251,7 +1250,7 @@ pub(crate) fn molt_select_selector_poll_attached_body(
                 release_bits(_py, &tuple_bits);
                 return MoltObject::none().bits();
             }
-            let mask_bits = int_bits_from_i64(_py, mask as i64);
+            let mask_bits = int_bits_from_i64(_py, i64::from(mask.bits()));
             if obj_from_bits(mask_bits).is_none() {
                 dec_ref_bits(_py, fd_bits);
                 release_bits(_py, &tuple_bits);
@@ -1357,7 +1356,7 @@ pub(crate) fn molt_select_select_attached_body(
             _py,
             &mut watches,
             &r_objects,
-            IO_EVENT_READ,
+            IoEvents::READ,
             WatchKind::Read,
         ) {
             release_bits(_py, &r_objects);
@@ -1369,7 +1368,7 @@ pub(crate) fn molt_select_select_attached_body(
             _py,
             &mut watches,
             &w_objects,
-            IO_EVENT_WRITE,
+            IoEvents::WRITE,
             WatchKind::Write,
         ) {
             release_bits(_py, &r_objects);
@@ -1381,7 +1380,7 @@ pub(crate) fn molt_select_select_attached_body(
             _py,
             &mut watches,
             &x_objects,
-            IO_EVENT_READ | IO_EVENT_WRITE,
+            IoEvents::READ | IoEvents::WRITE,
             WatchKind::Except,
         ) {
             release_bits(_py, &r_objects);
@@ -1440,7 +1439,7 @@ pub(crate) fn molt_select_select_attached_body(
             };
             #[cfg(target_arch = "wasm32")]
             let watch_masks = {
-                let mut masks: Vec<u32> = Vec::with_capacity(watches.len());
+                let mut masks: Vec<IoEvents> = Vec::with_capacity(watches.len());
                 for watch in &watches {
                     let mask = match poll_once(_py, watch) {
                         Ok(mask) => mask,
@@ -1460,24 +1459,24 @@ pub(crate) fn molt_select_select_attached_body(
             };
 
             for (watch, mask) in watches.iter().zip(watch_masks.into_iter()) {
-                if mask == 0 {
+                if mask.is_empty() {
                     continue;
                 }
                 match watch.kind {
                     WatchKind::Read => {
-                        if (mask & IO_EVENT_READ) != 0 {
+                        if mask.intersects(IoEvents::READ) {
                             inc_ref_bits(_py, watch.obj_bits);
                             push_ready(&mut ready_r, watch.obj_bits);
                         }
                     }
                     WatchKind::Write => {
-                        if (mask & IO_EVENT_WRITE) != 0 {
+                        if mask.intersects(IoEvents::WRITE) {
                             inc_ref_bits(_py, watch.obj_bits);
                             push_ready(&mut ready_w, watch.obj_bits);
                         }
                     }
                     WatchKind::Except => {
-                        if (mask & IO_EVENT_ERROR) != 0 {
+                        if mask.intersects(IoEvents::ERROR) {
                             inc_ref_bits(_py, watch.obj_bits);
                             push_ready(&mut ready_x, watch.obj_bits);
                         }

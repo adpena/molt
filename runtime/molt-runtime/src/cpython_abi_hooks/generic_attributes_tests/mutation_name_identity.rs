@@ -353,17 +353,14 @@ fn foreign_normal_mutation_receives_original_name_projection() {
         unsafe {
             let (name, spelling, name_class) = subclass_name(py);
             let mut class: PyTypeObject = std::mem::zeroed();
-            class.ob_base.ob_base.ob_refcnt = 1;
+            class.ob_base.ob_base.refcount.set(1);
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_base = &raw mut PyBaseObject_Type;
             class.tp_name = c"NativeNameOwner".as_ptr();
             class.tp_flags = Py_TPFLAGS_READY;
             class.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
             class.tp_setattro = Some(native_named_set);
-            let mut receiver = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut class,
-            };
+            let mut receiver = PyObject::new(1, &raw mut class);
             let bits = GLOBAL_BRIDGE
                 .molt_value_for_pyobj(&raw mut receiver)
                 .unwrap();
@@ -575,7 +572,9 @@ fn builtin_slot_namespace_rebuild_keeps_inherited_init_out_of_str() {
                         "epoch {epoch}"
                     );
                     assert!(!lookup(&raw mut PyFloat_Type, c"__repr__").is_null());
-                    if !(molt_cpython_abi::hooks::hooks_or_stubs().target_python_at_least)(3, 14) {
+                    if !(molt_cpython_abi::hooks::hooks_or_stubs().target_python_version)()
+                        .at_least(3, 14)
+                    {
                         // The pre-3.14 explicit manual-inheritance exception.
                         assert!(!lookup(&raw mut PyList_Type, c"__getattribute__").is_null());
                     }

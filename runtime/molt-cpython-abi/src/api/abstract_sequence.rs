@@ -9,24 +9,18 @@
 
 use crate::abi_types::{
     Py_ssize_t, PyListObject, PyMappingMethods, PyObject, PySequenceMethods, PyTupleObject,
-    PyTypeObject,
+    PyTypeObject, SsizeArgFunc,
 };
 use crate::bridge::{GLOBAL_BRIDGE, ResolvedPyObject};
 use crate::hooks::hooks_or_stubs;
 use molt_lang_obj_model::MoltObject;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 /// CPython `Include/object.h` rich-comparison opcode `Py_EQ` (the flag
 /// constants live only in the C header tier, per abi_types).
 const PY_EQ: c_int = 2;
-
-type LenFunc = unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t;
-pub type SsizeArgFunc = unsafe extern "C" fn(*mut PyObject, Py_ssize_t) -> *mut PyObject;
-pub type BinaryFunc = unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject;
-type SsizeObjArgProc = unsafe extern "C" fn(*mut PyObject, Py_ssize_t, *mut PyObject) -> c_int;
-pub type ObjObjProc = unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> c_int;
 
 #[derive(Clone, Copy)]
 enum SequenceNumericMode {
@@ -121,29 +115,28 @@ pub(crate) unsafe fn numeric_sequence_fallback(
         if left_type.is_null() {
             return Some(ptr::null_mut());
         }
-        let methods = (*left_type).tp_as_sequence.cast::<PySequenceMethods>();
+        let methods = (*left_type).tp_as_sequence;
         if !methods.is_null() {
             if op == NumberBinaryOp::Add {
                 let slot = if mode == NumberOperationMode::InPlace
-                    && !(*methods).sq_inplace_concat.is_null()
+                    && (*methods).sq_inplace_concat.is_some()
                 {
                     (*methods).sq_inplace_concat
                 } else {
                     (*methods).sq_concat
                 };
-                if !slot.is_null() {
-                    let call: BinaryFunc = std::mem::transmute(slot);
-                    return Some(call(left, right));
+                if let Some(slot) = slot {
+                    return Some(slot(left, right));
                 }
             } else {
                 let slot = if mode == NumberOperationMode::InPlace
-                    && !(*methods).sq_inplace_repeat.is_null()
+                    && (*methods).sq_inplace_repeat.is_some()
                 {
                     (*methods).sq_inplace_repeat
                 } else {
                     (*methods).sq_repeat
                 };
-                if !slot.is_null() {
+                if let Some(slot) = slot {
                     return Some(repeat_by_index(slot, left, right));
                 }
             }
@@ -158,12 +151,11 @@ pub(crate) unsafe fn numeric_sequence_fallback(
             if right_type.is_null() {
                 return Some(ptr::null_mut());
             }
-            let methods = (*right_type).tp_as_sequence.cast::<PySequenceMethods>();
-            if !methods.is_null() {
-                let slot = (*methods).sq_repeat;
-                if !slot.is_null() {
-                    return Some(repeat_by_index(slot, right, left));
-                }
+            let methods = (*right_type).tp_as_sequence;
+            if !methods.is_null()
+                && let Some(slot) = (*methods).sq_repeat
+            {
+                return Some(repeat_by_index(slot, right, left));
             }
         }
         None
@@ -172,7 +164,7 @@ pub(crate) unsafe fn numeric_sequence_fallback(
 
 /// One index conversion and the canonical Py_ssize_t overflow/error policy.
 unsafe fn repeat_by_index(
-    slot: *mut c_void,
+    slot: SsizeArgFunc,
     sequence: *mut PyObject,
     count: *mut PyObject,
 ) -> *mut PyObject {
@@ -193,8 +185,7 @@ unsafe fn repeat_by_index(
         if count == -1 && crate::api::errors::raised_error_pending() {
             return ptr::null_mut();
         }
-        let call: SsizeArgFunc = std::mem::transmute(slot);
-        call(sequence, count)
+        slot(sequence, count)
     }
 }
 
@@ -241,7 +232,7 @@ impl SequenceReceiver {
         if self.ty.is_null() {
             return None;
         }
-        let methods = unsafe { (*self.ty).tp_as_sequence }.cast::<PySequenceMethods>();
+        let methods = unsafe { (*self.ty).tp_as_sequence };
         if methods.is_null() {
             None
         } else {
@@ -253,7 +244,7 @@ impl SequenceReceiver {
         if self.ty.is_null() {
             return None;
         }
-        let methods = unsafe { (*self.ty).tp_as_mapping }.cast::<PyMappingMethods>();
+        let methods = unsafe { (*self.ty).tp_as_mapping };
         if methods.is_null() {
             None
         } else {
@@ -263,34 +254,13 @@ impl SequenceReceiver {
 }
 
 /// Helper: classify a heap-pointer handle.
-fn classify(bits: u64) -> u8 {
+fn classify(bits: u64) -> crate::abi_types::MoltTypeTag {
     let obj = MoltObject::from_bits(bits);
     if !obj.is_ptr() {
-        return crate::abi_types::MoltTypeTag::Other as u8;
+        return crate::abi_types::MoltTypeTag::Other;
     }
     let h = hooks_or_stubs();
     unsafe { h.classify_heap(bits) }
-}
-
-#[inline]
-fn tag_list() -> u8 {
-    crate::abi_types::MoltTypeTag::List as u8
-}
-#[inline]
-fn tag_tuple() -> u8 {
-    crate::abi_types::MoltTypeTag::Tuple as u8
-}
-#[inline]
-fn tag_str() -> u8 {
-    crate::abi_types::MoltTypeTag::Str as u8
-}
-#[inline]
-fn tag_bytes() -> u8 {
-    crate::abi_types::MoltTypeTag::Bytes as u8
-}
-#[inline]
-fn tag_dict() -> u8 {
-    crate::abi_types::MoltTypeTag::Dict as u8
 }
 
 /// Set a `TypeError` with a formatted message, unless an exception is already
@@ -323,27 +293,22 @@ unsafe fn type_name(o: *mut PyObject) -> String {
 /// absence is distinct from a failed managed observation or a failing slot.
 unsafe fn sequence_length(o: *mut PyObject, receiver: &SequenceReceiver) -> Option<Py_ssize_t> {
     let methods = unsafe { receiver.sequence_methods() }?;
-    let slot = unsafe { (*methods).sq_length };
-    if slot.is_null() {
-        return None;
-    }
-    let length: LenFunc = unsafe { std::mem::transmute::<*mut c_void, LenFunc>(slot) };
+    let length = unsafe { (*methods).sq_length }?;
     Some(unsafe { length(o) })
 }
 
 unsafe fn require_item_slot(o: *mut PyObject, receiver: &SequenceReceiver) -> Option<SsizeArgFunc> {
     unsafe {
-        if let Some(methods) = receiver.sequence_methods()
-            && !(*methods).sq_item.is_null()
+        if let Some(item) = receiver
+            .sequence_methods()
+            .and_then(|methods| (*methods).sq_item)
         {
-            return Some(std::mem::transmute::<*mut c_void, SsizeArgFunc>(
-                (*methods).sq_item,
-            ));
+            return Some(item);
         }
         let name = type_name(o);
         if receiver
             .mapping_methods()
-            .is_some_and(|methods| !(*methods).mp_subscript.is_null())
+            .is_some_and(|methods| (*methods).mp_subscript.is_some())
         {
             set_type_error(format!("{name} is not a sequence"));
         } else {
@@ -674,7 +639,9 @@ pub unsafe extern "C" fn PySequence_Size(o: *mut PyObject) -> Py_ssize_t {
     };
     if let Some(bits) = receiver.bits() {
         let tag = classify(bits);
-        if tag == tag_str() && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type) {
+        if tag == crate::abi_types::MoltTypeTag::Str
+            && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type)
+        {
             // len(str) counts CODE POINTS, not UTF-8 bytes.
             if let Some(bytes) = unsafe { str_slice(bits) }
                 && let Ok(text) = std::str::from_utf8(bytes)
@@ -682,13 +649,15 @@ pub unsafe extern "C" fn PySequence_Size(o: *mut PyObject) -> Py_ssize_t {
                 return text.chars().count() as Py_ssize_t;
             }
         }
-        if tag == tag_bytes()
+        if tag == crate::abi_types::MoltTypeTag::Bytes
             && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type)
             && let Some(bytes) = unsafe { bytes_slice(bits) }
         {
             return bytes.len() as Py_ssize_t;
         }
-        if tag == tag_dict() && receiver.is_exact(&raw mut crate::abi_types::PyDict_Type) {
+        if tag == crate::abi_types::MoltTypeTag::Dict
+            && receiver.is_exact(&raw mut crate::abi_types::PyDict_Type)
+        {
             // dict has mp_length but NO sq_length: CPython raises the
             // "is not a sequence" TypeError here, never returns the length.
             unsafe { set_type_error(format!("{} is not a sequence", type_name(o))) };
@@ -702,7 +671,7 @@ pub unsafe extern "C" fn PySequence_Size(o: *mut PyObject) -> Py_ssize_t {
     unsafe {
         if receiver
             .mapping_methods()
-            .is_some_and(|methods| !(*methods).mp_length.is_null())
+            .is_some_and(|methods| (*methods).mp_length.is_some())
         {
             set_type_error(format!("{} is not a sequence", type_name(o)));
         } else {
@@ -726,7 +695,9 @@ pub unsafe extern "C" fn PySequence_GetItem(o: *mut PyObject, i: Py_ssize_t) -> 
         let h = hooks_or_stubs();
         let tag = classify(bits);
 
-        if tag == tag_list() && receiver.is_exact(&raw mut crate::abi_types::PyList_Type) {
+        if tag == crate::abi_types::MoltTypeTag::List
+            && receiver.is_exact(&raw mut crate::abi_types::PyList_Type)
+        {
             let len = unsafe { crate::api::sequences::PyList_Size(o) };
             if len < 0 {
                 return ptr::null_mut();
@@ -734,7 +705,9 @@ pub unsafe extern "C" fn PySequence_GetItem(o: *mut PyObject, i: Py_ssize_t) -> 
             let index = if i < 0 { len + i } else { i };
             return unsafe { crate::api::sequences::PyList_GetItemRef(o, index) };
         }
-        if tag == tag_tuple() && receiver.is_exact(&raw mut crate::abi_types::PyTuple_Type) {
+        if tag == crate::abi_types::MoltTypeTag::Tuple
+            && receiver.is_exact(&raw mut crate::abi_types::PyTuple_Type)
+        {
             let len = unsafe { h.tuple_len(bits) };
             let actual_i = if i < 0 { len as Py_ssize_t + i } else { i };
             if actual_i < 0 || actual_i >= len as Py_ssize_t {
@@ -761,7 +734,9 @@ pub unsafe extern "C" fn PySequence_GetItem(o: *mut PyObject, i: Py_ssize_t) -> 
             unsafe { crate::api::refcount::Py_INCREF(pointer) };
             return pointer;
         }
-        if tag == tag_str() && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type) {
+        if tag == crate::abi_types::MoltTypeTag::Str
+            && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type)
+        {
             // str sq_item yields a 1-code-point str (code-point indexing).
             if let Some(bytes) = unsafe { str_slice(bits) }
                 && let Ok(text) = std::str::from_utf8(bytes)
@@ -794,7 +769,9 @@ pub unsafe extern "C" fn PySequence_GetItem(o: *mut PyObject, i: Py_ssize_t) -> 
                 return ptr::null_mut();
             }
         }
-        if tag == tag_bytes() && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type) {
+        if tag == crate::abi_types::MoltTypeTag::Bytes
+            && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type)
+        {
             // bytes sq_item yields an int in [0, 256).
             if let Some(bytes) = unsafe { bytes_slice(bits) } {
                 let n = bytes.len() as Py_ssize_t;
@@ -865,9 +842,12 @@ pub unsafe extern "C" fn PySequence_SetItem(
     };
     if let Some(bits) = receiver.bits() {
         let tag = classify(bits);
-        if (tag == tag_tuple() && receiver.is_exact(&raw mut crate::abi_types::PyTuple_Type))
-            || (tag == tag_str() && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type))
-            || (tag == tag_bytes() && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type))
+        if (tag == crate::abi_types::MoltTypeTag::Tuple
+            && receiver.is_exact(&raw mut crate::abi_types::PyTuple_Type))
+            || (tag == crate::abi_types::MoltTypeTag::Str
+                && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type))
+            || (tag == crate::abi_types::MoltTypeTag::Bytes
+                && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type))
         {
             // CPython: these types have no sq_ass_item — TypeError, not the
             // previous silent tuple mutation / bare -1.
@@ -881,22 +861,19 @@ pub unsafe extern "C" fn PySequence_SetItem(
         }
     }
     // Semantic slot tier: sq_ass_item(o, i, v).
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let sq_ass = unsafe { (*m).sq_ass_item };
-        if !sq_ass.is_null() {
-            let mut idx = i;
-            if idx < 0
-                && let Some(l) = unsafe { sequence_length(o, &receiver) }
-            {
-                if l < 0 {
-                    return -1;
-                }
-                idx += l;
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(assign) = unsafe { (*m).sq_ass_item }
+    {
+        let mut idx = i;
+        if idx < 0
+            && let Some(l) = unsafe { sequence_length(o, &receiver) }
+        {
+            if l < 0 {
+                return -1;
             }
-            let f: SsizeObjArgProc =
-                unsafe { std::mem::transmute::<*mut c_void, SsizeObjArgProc>(sq_ass) };
-            return unsafe { f(o, idx, v) };
+            idx += l;
         }
+        return unsafe { assign(o, idx, v) };
     }
     unsafe {
         set_type_error(format!(
@@ -920,22 +897,19 @@ pub unsafe extern "C" fn PySequence_DelItem(o: *mut PyObject, i: Py_ssize_t) -> 
         return -1;
     };
     // Semantic slot tier: sq_ass_item(o, i, NULL).
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let sq_ass = unsafe { (*m).sq_ass_item };
-        if !sq_ass.is_null() {
-            let mut idx = i;
-            if idx < 0
-                && let Some(l) = unsafe { sequence_length(o, &receiver) }
-            {
-                if l < 0 {
-                    return -1;
-                }
-                idx += l;
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(assign) = unsafe { (*m).sq_ass_item }
+    {
+        let mut idx = i;
+        if idx < 0
+            && let Some(l) = unsafe { sequence_length(o, &receiver) }
+        {
+            if l < 0 {
+                return -1;
             }
-            let f: SsizeObjArgProc =
-                unsafe { std::mem::transmute::<*mut c_void, SsizeObjArgProc>(sq_ass) };
-            return unsafe { f(o, idx, ptr::null_mut()) };
+            idx += l;
         }
+        return unsafe { assign(o, idx, ptr::null_mut()) };
     }
     unsafe {
         set_type_error(format!(
@@ -976,13 +950,10 @@ pub unsafe extern "C" fn PySequence_Contains(o: *mut PyObject, value: *mut PyObj
         return -1;
     };
     // Foreign types use sq_contains, then iterator search.
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let sq_contains = unsafe { (*m).sq_contains };
-        if !sq_contains.is_null() {
-            let f: ObjObjProc =
-                unsafe { std::mem::transmute::<*mut c_void, ObjObjProc>(sq_contains) };
-            return unsafe { f(o, value) };
-        }
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(contains) = unsafe { (*m).sq_contains }
+    {
+        return unsafe { contains(o, value) };
     }
     unsafe { iter_search(o, value, IterSearch::Contains) as c_int }
 }
@@ -1115,8 +1086,10 @@ pub unsafe extern "C" fn PySequence_Concat(s1: *mut PyObject, s2: *mut PyObject)
         let tag1 = classify(bits1);
         let tag2 = bits2.map(classify);
 
-        if tag1 == tag_str() && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type) {
-            if tag2 == Some(tag_str())
+        if tag1 == crate::abi_types::MoltTypeTag::Str
+            && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type)
+        {
+            if tag2 == Some(crate::abi_types::MoltTypeTag::Str)
                 && let (Some(a), Some(b)) = (unsafe { str_slice(bits1) }, unsafe {
                     str_slice(bits2.unwrap())
                 })
@@ -1143,8 +1116,10 @@ pub unsafe extern "C" fn PySequence_Concat(s1: *mut PyObject, s2: *mut PyObject)
             }
             return ptr::null_mut();
         }
-        if tag1 == tag_bytes() && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type) {
-            if tag2 == Some(tag_bytes())
+        if tag1 == crate::abi_types::MoltTypeTag::Bytes
+            && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type)
+        {
+            if tag2 == Some(crate::abi_types::MoltTypeTag::Bytes)
                 && let (Some(a), Some(b)) = (unsafe { bytes_slice(bits1) }, unsafe {
                     bytes_slice(bits2.unwrap())
                 })
@@ -1172,13 +1147,10 @@ pub unsafe extern "C" fn PySequence_Concat(s1: *mut PyObject, s2: *mut PyObject)
     // Semantic slot tier: sq_concat, then the shared reflected-aware nb_add
     // authority for user classes that expose sequence identity via sq_item but
     // implement concatenation only through __add__.
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let sq_concat = unsafe { (*m).sq_concat };
-        if !sq_concat.is_null() {
-            let f: BinaryFunc =
-                unsafe { std::mem::transmute::<*mut c_void, BinaryFunc>(sq_concat) };
-            return unsafe { f(s1, s2) };
-        }
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(concat) = unsafe { (*m).sq_concat }
+    {
+        return unsafe { concat(s1, s2) };
     }
     let Some(is_sequence) = (unsafe { sequence_check(s1) }) else {
         return ptr::null_mut();
@@ -1218,7 +1190,7 @@ pub unsafe extern "C" fn PySequence_Repeat(o: *mut PyObject, count: Py_ssize_t) 
         let h = hooks_or_stubs();
         let tag = classify(bits);
 
-        if tag == tag_str()
+        if tag == crate::abi_types::MoltTypeTag::Str
             && receiver.is_exact(&raw mut crate::abi_types::PyUnicode_Type)
             && let Some(a) = unsafe { str_slice(bits) }
         {
@@ -1234,7 +1206,7 @@ pub unsafe extern "C" fn PySequence_Repeat(o: *mut PyObject, count: Py_ssize_t) 
             };
             return ptr::null_mut();
         }
-        if tag == tag_bytes()
+        if tag == crate::abi_types::MoltTypeTag::Bytes
             && receiver.is_exact(&raw mut crate::abi_types::PyBytes_Type)
             && let Some(a) = unsafe { bytes_slice(bits) }
         {
@@ -1253,13 +1225,10 @@ pub unsafe extern "C" fn PySequence_Repeat(o: *mut PyObject, count: Py_ssize_t) 
     }
     // Semantic slot tier: sq_repeat, then the shared nb_multiply authority for user
     // sequence classes that implement only __mul__.
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let sq_repeat = unsafe { (*m).sq_repeat };
-        if !sq_repeat.is_null() {
-            let f: SsizeArgFunc =
-                unsafe { std::mem::transmute::<*mut c_void, SsizeArgFunc>(sq_repeat) };
-            return unsafe { f(o, count) };
-        }
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(repeat) = unsafe { (*m).sq_repeat }
+    {
+        return unsafe { repeat(o, count) };
     }
     let Some(is_sequence) = (unsafe { sequence_check(o) }) else {
         return ptr::null_mut();
@@ -1318,7 +1287,7 @@ pub(crate) unsafe fn extend_list(list: *mut PyObject, iterable: *mut PyObject) -
     {
         let items = if list == iterable {
             if unsafe { crate::api::sequences::PyList_CheckExact(list) } != 0
-                || unsafe { (hooks_or_stubs().target_python_at_least)(3, 13) }
+                || crate::hooks::target_python_version().at_least(3, 13)
             {
                 // Modern self-extension repeats live storage, even for subtypes.
                 unsafe { MaterializedPointers::from_list_storage(list) }
@@ -1483,7 +1452,7 @@ pub unsafe fn sequence_check(o: *mut PyObject) -> Option<bool> {
         return Some(false);
     }
     Some(match unsafe { receiver.sequence_methods() } {
-        Some(methods) => !unsafe { (*methods).sq_item }.is_null(),
+        Some(methods) => unsafe { (*methods).sq_item }.is_some(),
         None => false,
     })
 }
@@ -1576,17 +1545,10 @@ pub unsafe extern "C" fn PySequence_InPlaceConcat(
     };
     // Semantic slot tier: sq_inplace_concat, then sq_concat, then the shared
     // nb_inplace_add -> reflected-aware nb_add authority.
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let slot = unsafe { (*m).sq_inplace_concat };
-        if !slot.is_null() {
-            let f: BinaryFunc = unsafe { std::mem::transmute::<*mut c_void, BinaryFunc>(slot) };
-            return unsafe { f(o1, o2) };
-        }
-        let slot = unsafe { (*m).sq_concat };
-        if !slot.is_null() {
-            let f: BinaryFunc = unsafe { std::mem::transmute::<*mut c_void, BinaryFunc>(slot) };
-            return unsafe { f(o1, o2) };
-        }
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(concat) = unsafe { (*m).sq_inplace_concat.or((*m).sq_concat) }
+    {
+        return unsafe { concat(o1, o2) };
     }
     let Some(is_sequence) = (unsafe { sequence_check(o1) }) else {
         return ptr::null_mut();
@@ -1624,17 +1586,10 @@ pub unsafe extern "C" fn PySequence_InPlaceRepeat(
     let Some(receiver) = (unsafe { SequenceReceiver::observe(o) }) else {
         return ptr::null_mut();
     };
-    if let Some(m) = unsafe { receiver.sequence_methods() } {
-        let slot = unsafe { (*m).sq_inplace_repeat };
-        if !slot.is_null() {
-            let f: SsizeArgFunc = unsafe { std::mem::transmute::<*mut c_void, SsizeArgFunc>(slot) };
-            return unsafe { f(o, count) };
-        }
-        let slot = unsafe { (*m).sq_repeat };
-        if !slot.is_null() {
-            let f: SsizeArgFunc = unsafe { std::mem::transmute::<*mut c_void, SsizeArgFunc>(slot) };
-            return unsafe { f(o, count) };
-        }
+    if let Some(m) = unsafe { receiver.sequence_methods() }
+        && let Some(repeat) = unsafe { (*m).sq_inplace_repeat.or((*m).sq_repeat) }
+    {
+        return unsafe { repeat(o, count) };
     }
     let Some(is_sequence) = (unsafe { sequence_check(o) }) else {
         return ptr::null_mut();

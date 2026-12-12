@@ -9,6 +9,7 @@ from _intrinsics import require_intrinsic as _require_intrinsic
 
 
 _MOLT_INDEX = _require_intrinsic("molt_operator_index")
+_MOLT_DT_CAPI = _require_intrinsic("molt_datetime_capi")
 _MOLT_DT_VALIDATE_DATE = _require_intrinsic("molt_datetime_validate_date")
 _MOLT_DT_VALIDATE_TIME = _require_intrinsic("molt_datetime_validate_time")
 _MOLT_DT_IS_LEAP = _require_intrinsic("molt_datetime_is_leap")
@@ -1015,3 +1016,6 @@ timedelta.max = timedelta(
 date.min = date(MINYEAR, 1, 1)  # type: ignore[attr-defined]
 date.max = date(MAXYEAR, 12, 31)  # type: ignore[attr-defined]
 date.resolution = timedelta(days=1)  # type: ignore[attr-defined]
+
+
+datetime_CAPI = _MOLT_DT_CAPI()

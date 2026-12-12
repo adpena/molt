@@ -1,21 +1,5 @@
-/-
-  MoltTIR.Runtime.WasmNative — WASM/Native NaN-boxing constant agreement.
-
-  Proves that the WASM backend (runtime/molt-backend/src/wasm.rs) and native
-  backend (runtime/molt-backend/src/lib.rs) use identical NaN-boxing constants
-  and operations as formalized in NanBox.lean.
-
-  The Molt runtime defines constants in three places:
-  - runtime/molt-obj-model/src/lib.rs (primary)
-  - runtime/molt-backend/src/lib.rs (native codegen)
-  - runtime/molt-backend/src/wasm.rs (WASM codegen)
-  All three use the same bit patterns, proven here by native_decide.
-
-  Key results:
-  - All NaN-boxing constants agree across WASM, native, and formal model.
-  - WASM-specific derived constants are correctly computed.
-  - Boxing operations produce identical bit patterns.
--/
+/- The native and LLVM wasm32 lowering share the boxed word layout.
+   The payload width is generated from runtime/runtime_abi.toml. -/
 import MoltTIR.Runtime.NanBox
 
 namespace MoltTIR.Runtime.WasmNative
@@ -44,6 +28,25 @@ def INT_MIN_INLINE : Int := -(1 <<< (INT_WIDTH - 1) : Nat)
 
 /-- Maximum inline integer: 2^46 - 1 (wasm.rs:26). -/
 def INT_MAX_INLINE : Int := (1 <<< (INT_WIDTH - 1) : Nat) - 1
+
+/-- The shared late-TIR integer lane may add and subtract any inline pair
+    in a signed machine word, even when boxing the result needs a heap int.
+    Negating a boxed right operand for checked subtraction is safe too. -/
+theorem inline_add_sub_exact (x y : Int)
+    (hx : INT_MIN_INLINE ≤ x ∧ x ≤ INT_MAX_INLINE)
+    (hy : INT_MIN_INLINE ≤ y ∧ y ≤ INT_MAX_INLINE) :
+    (-(2^63) ≤ x + y ∧ x + y < 2^63) ∧
+    (-(2^63) ≤ x - y ∧ x - y < 2^63) ∧
+    (-(2^63) ≤ -y ∧ -y < 2^63) := by
+  have lo : INT_MIN_INLINE = -70368744177664 := by decide
+  have hi : INT_MAX_INLINE = 70368744177663 := by decide
+  rw [lo, hi] at hx hy
+  omega
+
+/-- The same permission for an unchecked product is unsound. -/
+theorem inline_mul_needs_check :
+    INT_MIN_INLINE * INT_MIN_INLINE ≥ (2^63 : Int) := by decide
+
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 4: Derived constant correctness

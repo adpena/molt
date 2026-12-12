@@ -54,7 +54,8 @@ impl<T: TypeStorage> NativeType<T> {
             .type_object()
             .ob_base
             .ob_base
-            .ob_refcnt = 1;
+            .refcount
+            .set(1);
         Self(allocation)
     }
 
@@ -124,7 +125,8 @@ impl<T: TypeStorage> Drop for NativeType<T> {
             refcount::Py_CLEAR(&raw mut ty.tp_bases);
             refcount::Py_CLEAR(&raw mut ty.tp_cache);
             assert_eq!(
-                ty.ob_base.ob_base.ob_refcnt, 1,
+                ty.ob_base.ob_base.refcount.get(),
+                1,
                 "native type retained a descriptor, MRO or instance owner"
             );
             for address in native_nodes {

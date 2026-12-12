@@ -2,6 +2,7 @@ use crate::BuiltinExc;
 #[cfg(test)]
 use crate::object_payload_size;
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 use molt_obj_model::MoltObject;
 
 use super::field_storage::{self, FieldStorage};
@@ -47,10 +48,10 @@ pub(super) unsafe fn object_field_slot_ptr(
 
         if (debug_field_bounds_enabled() || super::native_instance::has_fields(obj_ptr))
             && offset
-                .checked_add(std::mem::size_of::<u64>())
+                .checked_add(SEQUENCE_STORAGE_WORD_BYTES)
                 .is_none_or(|end| {
                     end > super::native_instance::field_payload_size(obj_ptr)
-                        .saturating_sub(std::mem::size_of::<u64>())
+                        .saturating_sub(SEQUENCE_STORAGE_WORD_BYTES)
                 })
         {
             raise_exception::<()>(
@@ -260,9 +261,9 @@ pub(crate) unsafe fn try_initialize_inferred_field(
     unsafe {
         // Even another instance of the same class has its own allocation.
         // The sticky dictionary check at the call site excludes retired rows.
-        let extent =
-            super::native_instance::field_payload_size(object).saturating_sub(size_of::<u64>());
-        if offset > extent || (extent - offset) / size_of::<u64>() <= following {
+        let extent = super::native_instance::field_payload_size(object)
+            .saturating_sub(SEQUENCE_STORAGE_WORD_BYTES);
+        if offset > extent || (extent - offset) / SEQUENCE_STORAGE_WORD_BYTES <= following {
             return false;
         }
         let slot = super::native_instance::field_base(object)

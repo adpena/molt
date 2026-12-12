@@ -802,7 +802,8 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
 
     // A module store borrows its operands and retires its discarded result.
     let ctx = Context::create();
-    let backend = make_backend(&ctx);
+    let mut backend = make_backend(&ctx);
+    admit_runtime_entry(&mut backend, RuntimeFn::ModuleSetAttr.symbol());
     let mut func = TirFunction::new(
         "module_store_owner".into(),
         vec![],
@@ -820,14 +821,19 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
     entry.terminator = Terminator::Return {
         values: vec![fallback],
     };
+    crate::tir::drop_phase::finalize_function_drops(
+        &Default::default(),
+        &mut func,
+        &crate::tir::target_info::TargetInfo::llvm_release_fast(),
+        None,
+    );
     let ir = try_lower_tir_to_llvm(&func, &backend)
         .unwrap_or_else(|error| panic!("module store: {:?}", error.diagnostics()))
         .print_to_string()
         .to_string();
     backend.module.verify().expect("module store ownership");
     let call = "call i64 @molt_module_set_attr(i64 %boxed_int, i64 %boxed_int, i64 %boxed_int)";
-    let release =
-        "call void @__molt_inline_release(i64 %module_call_owner_bits, i64 %rc_admission)";
+    let release = "call void @__molt_inline_release(i64 %boxed_call_owner_bits, i64 %rc_admission)";
     assert!(ir.contains_execution(call), "{ir}");
     assert!(
         ir.find_execution(call).unwrap() < ir.find_execution(release).unwrap(),
@@ -2003,6 +2009,12 @@ fn generated_runtime_call_agreement_imports_declared_llvm_function() {
                 .copied()
                 .filter(|&opcode| RuntimeCall::from_opcode(opcode) == Some(call));
             for opcode in std::iter::once(OpCode::Copy).chain(typed) {
+                if bound
+                    && opcode != OpCode::Copy
+                    && !molt_ir::tir::op_kinds_generated::opcode_accepts_result_count(opcode, 1)
+                {
+                    continue; // Statement opcodes have no source destination.
+                }
                 let ctx = Context::create();
                 let mut backend = make_backend(&ctx);
                 admit_runtime_entry(&mut backend, abi.symbol());

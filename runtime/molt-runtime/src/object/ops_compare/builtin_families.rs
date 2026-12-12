@@ -123,7 +123,7 @@ impl BuiltinComparison {
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '{}' requires a '{}' object but received a '{}'",
-                    op.method_name(),
+                    rich_compare_name_id(op).as_str(),
                     self.name(),
                     type_name(py, left),
                 ),
@@ -269,9 +269,9 @@ fn numeric(
         if !op.is_equality() {
             return CompareValueOutcome::NotComparable;
         }
-        let lhs = unsafe { *complex_ref(complex_ptr_from_bits(left.bits()).unwrap()) };
+        let lhs = unsafe { complex_parts(complex_ptr_from_bits(left.bits()).unwrap()) };
         let equal = if let Some(ptr) = complex_ptr_from_bits(right.bits()) {
-            let rhs = unsafe { *complex_ref(ptr) };
+            let rhs = unsafe { complex_parts(ptr) };
             lhs.re == rhs.re && lhs.im == rhs.im
         } else if let Some(rhs) = integer_value(right) {
             lhs.im == 0.0 && compare_bigint_float(&rhs, lhs.re) == Some(Ordering::Equal)
@@ -298,9 +298,5 @@ fn numeric(
             return CompareValueOutcome::NotComparable;
         }
     };
-    boolean(
-        order
-            .map(|order| op.test(order))
-            .unwrap_or(op == RichCompareOp::Ne),
-    )
+    boolean(op.test_partial(order))
 }

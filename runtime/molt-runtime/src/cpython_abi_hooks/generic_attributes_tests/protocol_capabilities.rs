@@ -2,7 +2,7 @@
 use super::*;
 use molt_cpython_abi::api::{abstract_mapping, abstract_sequence};
 
-unsafe fn assert_protocol_slots(class: *mut PyTypeObject, present: &[i32]) {
+unsafe fn assert_protocol_slots(class: *mut PyTypeObject, present: &[slots::TypeSlotCode]) {
     unsafe {
         for slot in [
             slots::Py_mp_ass_subscript,
@@ -20,7 +20,7 @@ unsafe fn assert_protocol_slots(class: *mut PyTypeObject, present: &[i32]) {
             assert_eq!(
                 !typeobj::PyType_GetSlot(class, slot).is_null(),
                 present.contains(&slot),
-                "protocol slot {slot}"
+                "protocol slot {slot:?}"
             );
         }
     }
@@ -167,7 +167,7 @@ fn native_dictionary_views_have_live_sequence_length_without_mapping_length() {
                     "{}",
                     native_error_description()
                 );
-                let expected: &[i32] = if contains {
+                let expected: &[slots::TypeSlotCode] = if contains {
                     &[slots::Py_sq_length, slots::Py_sq_contains]
                 } else {
                     &[slots::Py_sq_length]
@@ -293,7 +293,7 @@ extern "C" fn capture_protocol_args(__context: u64, args: u64) -> u64 {
     }
 }
 
-const TUPLE_PROTOCOL_SLOTS: &[i32] = &[
+const TUPLE_PROTOCOL_SLOTS: &[slots::TypeSlotCode] = &[
     slots::Py_mp_length,
     slots::Py_mp_subscript,
     slots::Py_sq_concat,
@@ -372,7 +372,7 @@ fn native_unraisable_args_inherit_tuple_protocol_slots_and_consumers() {
                 assert_eq!(
                     typeobj::PyType_GetSlot(class, slot),
                     typeobj::PyType_GetSlot(&raw mut PyTuple_Type, slot),
-                    "native inherited tuple slot {slot}"
+                    "native inherited tuple slot {slot:?}"
                 );
             }
             assert_eq!(abstract_sequence::PySequence_Check(args.as_ptr()), 1);
@@ -865,11 +865,8 @@ fn native_descriptor_diagnostics_use_semantic_receiver_types_without_hooks() {
             native.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
             native.tp_getattro = Some(diagnostic_identity_trap);
             assert_eq!(native.ready(), 0);
-            let type_references = native.ob_base.ob_base.ob_refcnt;
-            let mut receiver = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *native,
-            };
+            let type_references = native.ob_base.ob_base.refcount.get();
+            let mut receiver = PyObject::new(1, &raw mut *native);
             DIAGNOSTIC_IDENTITY_CALLS.with(|calls| calls.set(0));
             for (value, name) in [
                 (tuple.as_ptr(), "DiagnosticTuple"),
@@ -897,11 +894,13 @@ fn native_descriptor_diagnostics_use_semantic_receiver_types_without_hooks() {
             }
             assert_eq!(DIAGNOSTIC_IDENTITY_CALLS.with(Cell::get), 0);
             assert_eq!(
-                receiver.ob_refcnt, 1,
+                receiver.refcount.get(),
+                1,
                 "diagnostics retire temporary foreign receiver owners"
             );
             assert_eq!(
-                native.ob_base.ob_base.ob_refcnt, type_references,
+                native.ob_base.ob_base.refcount.get(),
+                type_references,
                 "diagnostics retire temporary foreign type owners"
             );
             assert!(errors::PyErr_Occurred().is_null());

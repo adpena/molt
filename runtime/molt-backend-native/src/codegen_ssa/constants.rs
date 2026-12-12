@@ -14,7 +14,7 @@ use molt_ir::tir::op_kinds_generated::{
     OwnedLiteralPayloadKind, opcode_owned_literal_payload_kind_table,
 };
 
-use super::builder::{CodegenBuilder, IntComparison, MachineKind};
+use super::builder::{CodegenBuilder, MachineKind, RichCompareOp};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
 use crate::tir::ops::{OpCode, TirOp};
@@ -47,7 +47,7 @@ fn string_literal_cell_ready<B: CodegenBuilder>(
         let cell = literal_cell(b, LiteralKind::Str, bytes);
         let word = b.load_word(cell, 0);
         let empty = b.constant(0);
-        b.int_compare(IntComparison::NotEqual, word, empty)
+        b.int_compare(RichCompareOp::Ne, word, empty)
     } else {
         b.bit_constant(false)
     }

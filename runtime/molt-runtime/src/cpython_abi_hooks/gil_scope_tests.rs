@@ -229,7 +229,11 @@ fn root_foreign_callouts_reject_missing_restore_before_return_cleanup() {
             unsafe { lose_custody() };
             std::ptr::null_mut()
         }
-        unsafe extern "C" fn traverse(_: *mut PyObject, _: *mut c_void, _: *mut c_void) -> i32 {
+        unsafe extern "C" fn traverse(
+            _: *mut PyObject,
+            _: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
+            _: *mut c_void,
+        ) -> i32 {
             unsafe { lose_custody() };
             0
         }
@@ -237,9 +241,8 @@ fn root_foreign_callouts_reject_missing_restore_before_return_cleanup() {
             unsafe { lose_custody() };
             0
         }
-        unsafe extern "C" fn free(_: *mut c_void) -> i32 {
+        unsafe extern "C" fn free(_: *mut c_void) {
             unsafe { lose_custody() };
-            0
         }
         unsafe extern "C" fn export(_: usize, _: *mut crate::MoltBufferView) -> i32 {
             unsafe { lose_custody() };
@@ -291,19 +294,19 @@ fn root_foreign_callouts_reject_missing_restore_before_return_cleanup() {
                 );
             } else if mode.starts_with("module-") {
                 let mut definition: PyModuleDef = std::mem::zeroed();
-                definition.m_base.ob_base.ob_refcnt = 1;
+                definition.m_base.ob_base.refcount.set(1);
                 definition.m_name = c"custody_module".as_ptr();
                 definition.m_size = 0;
                 match mode.as_str() {
-                    "module-traverse" => {
-                        definition.m_traverse = traverse as *const () as *mut c_void
-                    }
-                    "module-clear" => definition.m_clear = clear as *const () as *mut c_void,
-                    "module-free" => definition.m_free = free as *const () as *mut c_void,
+                    "module-traverse" => definition.m_traverse = Some(traverse),
+                    "module-clear" => definition.m_clear = Some(clear),
+                    "module-free" => definition.m_free = Some(free),
                     _ => unreachable!(),
                 }
-                let module =
-                    molt_cpython_abi::api::modules::PyModule_Create2(&raw mut definition, 1013);
+                let module = molt_cpython_abi::api::modules::PyModule_Create2(
+                    &raw mut definition,
+                    molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
+                );
                 assert!(!module.is_null());
                 let bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
                     .managed_handle_for_pyobj(module)

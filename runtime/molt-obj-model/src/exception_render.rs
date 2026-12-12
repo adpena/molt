@@ -64,6 +64,8 @@ pub trait ExceptionRenderContext {
     fn type_short_name(&self, class: Self::Object) -> Option<Vec<u8>>;
     fn tuple_len(&self, value: Option<Self::Object>) -> Option<usize>;
     fn tuple_item(&self, value: Self::Object, index: usize) -> Option<Self::Object>;
+    fn is_list(&self, value: Self::Object) -> bool;
+    fn tuple_as_list(&self, value: Self::Object) -> Option<Self::Owned>;
     /// CPython's exact-int-only SyntaxError line read uses C long and renders -1
     /// on overflow without setting an error. Subclasses do not enter this path.
     fn syntax_line(&self, value: Self::Object) -> Option<i64>;
@@ -146,6 +148,44 @@ pub fn render_exception_repr<C: ExceptionRenderContext>(
             out.extend_from_slice(&rendered_bytes(context, tuple, true)?);
         }
     }
+    context.string_from_bytes(&out)
+}
+
+pub fn render_exception_group_repr<C: ExceptionRenderContext>(
+    context: &C,
+    object: C::Object,
+) -> Option<C::Owned> {
+    use ExceptionTypedField::{GroupExceptions, GroupExceptionsRepr, GroupMessage};
+    let snapshot = context.capture(
+        object,
+        Some(ExceptionLayoutKind::Group),
+        true,
+        &[GroupMessage, GroupExceptions, GroupExceptionsRepr],
+    )?;
+    let children = if let Some(saved) = field::<C>(&snapshot, GroupExceptionsRepr) {
+        context.string_bytes(saved)?
+    } else {
+        let children = field::<C>(&snapshot, GroupExceptions)?;
+        let use_list = if let ExceptionRenderArgs::Tuple(args) = &snapshot.args {
+            let args = C::borrow(args);
+            context.tuple_len(Some(args))? == 2 && context.is_list(context.tuple_item(args, 1)?)
+        } else {
+            false
+        };
+        if use_list {
+            let list = context.tuple_as_list(children)?;
+            rendered_bytes(context, C::borrow(&list), true)?
+        } else {
+            rendered_bytes(context, children, true)?
+        }
+    };
+    let mut out = context.type_short_name(C::borrow(&snapshot.class))?;
+    out.push(b'(');
+    let message = field::<C>(&snapshot, GroupMessage)?;
+    out.extend_from_slice(&rendered_bytes(context, message, true)?);
+    out.extend_from_slice(b", ");
+    out.extend_from_slice(&children);
+    out.push(b')');
     context.string_from_bytes(&out)
 }
 

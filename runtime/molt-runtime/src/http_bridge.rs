@@ -668,7 +668,11 @@ pub extern "C" fn __molt_http_require_operation(
             );
             return 0;
         };
-        let extra: &[&'static str] = if environment != 0 { &["env.read"] } else { &[] };
+        let extra = (environment != 0)
+            .then_some(crate::async_rt::channels::CapabilityName::Known(
+                crate::CapabilityId::EnvRead,
+            ))
+            .into_iter();
         i32::from(
             crate::require_operation_with_capabilities::<u64>(
                 py,
@@ -692,7 +696,7 @@ pub extern "C" fn __molt_http_has_capability(
         let name = unsafe {
             std::str::from_utf8_unchecked(std::slice::from_raw_parts(name_ptr, name_len))
         };
-        let allowed = crate::has_capability(_py, name);
+        let allowed = crate::has_named_capability(_py, name);
         {
             let decision = if allowed {
                 AuditDecision::Allowed
@@ -776,15 +780,18 @@ pub extern "C" fn __molt_http_resolve_global_bits(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __molt_http_gil_release_new() -> u64 {
-    crate::concurrency::GilReleaseGuard::suspend().into_encoded_state()
+    crate::concurrency::GilReleaseGuard::suspend()
+        .into_token()
+        .encode()
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __molt_http_gil_release_drop(handle: u64) {
-    if handle != 0 {
+    let suspension = molt_codegen_abi::GilSuspensionToken::from_abi(handle);
+    if matches!(suspension, molt_codegen_abi::GilSuspensionToken::Native(_)) {
         // SAFETY: the HTTP guard is !Send/!Sync and consumes its unmatched
         // same-thread encoded custody exactly once.
-        drop(unsafe { crate::concurrency::GilReleaseGuard::from_encoded_state(handle) });
+        drop(unsafe { crate::concurrency::GilReleaseGuard::from_token(suspension) });
     }
 }
 
@@ -841,7 +848,7 @@ mod scalar_conversion_tests {
                     crate::object::object_type_id(ptr_from_bits(bits)),
                     crate::TYPE_ID_FOREIGN
                 );
-                let refs = (*native.as_ptr()).ob_refcnt;
+                let refs = (*native.as_ptr()).refcount.get();
                 let mut value = -99.0;
                 assert_eq!(
                     __molt_http_float_from_object_value(py.attached_context(), bits, &mut value),
@@ -849,7 +856,7 @@ mod scalar_conversion_tests {
                 );
                 assert_eq!(value, 4.25);
                 assert!(!exception_pending(py));
-                assert_eq!((*native.as_ptr()).ob_refcnt, refs);
+                assert_eq!((*native.as_ptr()).refcount.get(), refs);
                 for (text, expected) in [(b"2.5".as_slice(), Some(2.5)), (b"bad".as_slice(), None)]
                 {
                     let ptr = alloc_string(py, text);

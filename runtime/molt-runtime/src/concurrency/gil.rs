@@ -1,3 +1,4 @@
+use molt_codegen_abi::{GilCustodyToken, GilSuspensionToken};
 #[cfg(not(target_arch = "wasm32"))]
 use parking_lot::{Mutex, MutexGuard};
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,17 +110,17 @@ impl GilGuard {
     }
 
     #[inline(always)]
-    pub(crate) fn into_encoded_lane(self) -> u64 {
-        1
+    pub(crate) fn into_token(self) -> GilCustodyToken {
+        GilCustodyToken::Held
     }
 
     #[inline(always)]
     /// # Safety
     ///
-    /// `token` must come from an unmatched `into_encoded_lane` call on this
+    /// `token` must come from an unmatched `into_token` call on this
     /// thread and must be reconstructed exactly once.
-    pub(crate) unsafe fn from_encoded_lane(token: u64) -> Self {
-        assert_eq!(token, 1, "invalid wasm GIL custody lane {token}");
+    pub(crate) unsafe fn from_token(token: GilCustodyToken) -> Self {
+        let GilCustodyToken::Held = token;
         Self::new()
     }
 }
@@ -147,16 +148,20 @@ impl GilReleaseGuard {
     }
 
     #[inline(always)]
-    pub(crate) fn into_encoded_state(self) -> u64 {
-        0
+    pub(crate) fn into_token(self) -> GilSuspensionToken {
+        GilSuspensionToken::Logical
     }
 
     /// # Safety
     ///
-    /// `token` must come from an unmatched `into_encoded_state` call in the
+    /// `token` must come from an unmatched `into_token` call in the
     /// current execution context and must be reconstructed exactly once.
-    pub(crate) unsafe fn from_encoded_state(token: u64) -> Self {
-        assert_eq!(token, 0, "invalid wasm GIL release state {token}");
+    pub(crate) unsafe fn from_token(token: GilSuspensionToken) -> Self {
+        assert_eq!(
+            token,
+            GilSuspensionToken::Logical,
+            "invalid wasm GIL release state"
+        );
         Self::suspend()
     }
 }
@@ -267,15 +272,14 @@ pub(crate) fn yield_gil_to_waiter() {}
 /// Whether this guard still owns its normal depth unit or transferred it.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
-#[repr(u8)]
 enum GilGuardLane {
     /// Every live guard owns one depth unit, while the mutex acquisition lives
     /// in the destructor-free execution record. Guards may be dropped in
     /// any order; the mutex remains locked until the final 1->0 transition.
-    Main = 1,
+    Main,
     /// The guard's depth unit was transferred into a `GilReleaseGuard` while
     /// custody is suspended. Drop has no remaining release obligation.
-    Transferred = 2,
+    Transferred,
 }
 
 /// One unmatched suspend/restore transition, unique across native threads.
@@ -346,11 +350,13 @@ impl GilMutexCustody {
             .expect("positive GIL depth had no mutex custody")
     }
 
-    pub(crate) fn suspension_identity(&self) -> u64 {
+    pub(crate) fn suspension_token(&self) -> GilSuspensionToken {
         self.saved
             .borrow()
             .last()
-            .map_or(0, |saved| saved.id.0.get())
+            .map_or(GilSuspensionToken::Logical, |saved| {
+                GilSuspensionToken::Native(saved.id.0)
+            })
     }
 }
 
@@ -410,24 +416,20 @@ impl GilGuard {
         self.lane = GilGuardLane::Transferred;
     }
 
-    pub(crate) fn into_encoded_lane(mut self) -> u64 {
-        let token = self.lane as u64;
-        assert_ne!(self.lane as u8, GilGuardLane::Transferred as u8);
+    pub(crate) fn into_token(mut self) -> GilCustodyToken {
+        assert!(matches!(self.lane, GilGuardLane::Main));
         self.lane = GilGuardLane::Transferred;
-        token
+        GilCustodyToken::Held
     }
 
     /// # Safety
     ///
-    /// `token` must come from an unmatched `into_encoded_lane` call on this
+    /// `token` must come from an unmatched `into_token` call on this
     /// thread and must be reconstructed exactly once.
-    pub(crate) unsafe fn from_encoded_lane(token: u64) -> Self {
-        let lane = match token {
-            value if value == GilGuardLane::Main as u64 => GilGuardLane::Main,
-            _ => panic!("invalid encoded GIL custody lane {token}"),
-        };
+    pub(crate) unsafe fn from_token(token: GilCustodyToken) -> Self {
+        let GilCustodyToken::Held = token;
         Self {
-            lane,
+            lane: GilGuardLane::Main,
             tls: execution_tls(),
             _not_send_sync: std::marker::PhantomData,
         }
@@ -507,29 +509,27 @@ impl GilReleaseGuard {
         }
     }
 
-    pub(crate) fn into_encoded_state(mut self) -> u64 {
-        self.id
-            .take()
-            .expect("GIL suspension transferred twice")
-            .0
-            .get()
+    pub(crate) fn into_token(mut self) -> GilSuspensionToken {
+        GilSuspensionToken::Native(self.id.take().expect("GIL suspension transferred twice").0)
     }
 
     /// # Safety
     ///
-    /// `token` must come from an unmatched `into_encoded_state` call on this
+    /// `token` must come from an unmatched `into_token` call on this
     /// thread and must be reconstructed exactly once.
-    pub(crate) unsafe fn from_encoded_state(token: u64) -> Self {
-        let id = GilSuspensionId(NonZeroU64::new(token).expect("missing GIL suspension identity"));
+    pub(crate) unsafe fn from_token(token: GilSuspensionToken) -> Self {
+        let GilSuspensionToken::Native(id) = token else {
+            panic!("missing GIL suspension identity");
+        };
         let tls = execution_tls();
         assert_eq!(
-            tls.native_gil.suspension_identity(),
+            tls.native_gil.suspension_token(),
             token,
             "GIL restore crossed suspension ownership"
         );
         Self {
             tls,
-            id: Some(id),
+            id: Some(GilSuspensionId(id)),
             _not_send_sync: std::marker::PhantomData,
         }
     }
@@ -618,7 +618,7 @@ pub(crate) fn release_runtime_gil() {
         "runtime GIL release without installed custody"
     );
     // SAFETY: persistent owns exactly one transferred, same-thread depth unit.
-    drop(unsafe { GilGuard::from_encoded_lane(GilGuardLane::Main as u64) });
+    drop(unsafe { GilGuard::from_token(GilCustodyToken::Held) });
 }
 
 #[cfg(not(target_arch = "wasm32"))]

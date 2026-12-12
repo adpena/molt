@@ -4,7 +4,7 @@ use crate::BuiltinExc;
 use crate::object::seq_access::{
     PinnedSequenceItem, locked_len, pin_item, with_immutable_tuple_slice,
 };
-use molt_obj_model::sequence_compare::{
+use molt_scalar::comparison::{
     RichCompareOp, SequenceCompareContext, SequenceKind, compare_sequences,
 };
 

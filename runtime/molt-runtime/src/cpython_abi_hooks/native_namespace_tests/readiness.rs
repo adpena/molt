@@ -119,9 +119,9 @@ fn base_hash_addr() -> usize {
 fn ready_inherits_slots_through_single_inherit_chain() {
     let _guard = init();
 
-    // Root: defines tp_hash and an opaque tp_as_number table; readied first.
-    let mut number_methods: [u8; 256] = [0; 256];
-    let number_methods_ptr = number_methods.as_mut_ptr() as *mut std::os::raw::c_void;
+    // The root owns a complete table that children can borrow after readiness.
+    let mut number_methods: PyNumberMethods = unsafe { std::mem::zeroed() };
+    let number_methods_ptr = &raw mut number_methods;
     let mut generic = NativeType::<PyTypeObject>::new();
     generic.tp_name = c"generic".as_ptr();
     generic.tp_basicsize = 32;
@@ -181,16 +181,22 @@ unsafe extern "C" fn slot_call(
     &raw mut Py_None
 }
 
-unsafe extern "C" fn slot_marker() {}
-
 #[test]
 fn ready_synthesizes_slot_wrapper_dunders_and_unhashable_none() {
+    unsafe extern "C" fn length(_owner: *mut PyObject) -> Py_ssize_t {
+        0
+    }
+    unsafe extern "C" fn item(_owner: *mut PyObject, _index: Py_ssize_t) -> *mut PyObject {
+        unsafe { molt_cpython_abi::api::object::Py_NewRef(&raw mut Py_None) }
+    }
+    unsafe extern "C" fn contains(_owner: *mut PyObject, _candidate: *mut PyObject) -> c_int {
+        0
+    }
     let _guard = init();
     let mut sequence: PySequenceMethods = unsafe { std::mem::zeroed() };
-    let marker = slot_marker as *const () as *mut std::ffi::c_void;
-    sequence.sq_length = marker;
-    sequence.sq_item = marker;
-    sequence.sq_contains = marker;
+    sequence.sq_length = Some(length);
+    sequence.sq_item = Some(item);
+    sequence.sq_contains = Some(contains);
 
     let mut base = NativeType::<PyTypeObject>::new();
     base.tp_name = c"slot_wrapper_base".as_ptr();
@@ -198,7 +204,7 @@ fn ready_synthesizes_slot_wrapper_dunders_and_unhashable_none() {
     base.tp_repr = Some(slot_repr);
     base.tp_call = Some(slot_call);
     base.tp_richcompare = Some(slot_richcompare);
-    base.tp_as_sequence = (&mut sequence as *mut PySequenceMethods).cast();
+    base.tp_as_sequence = &raw mut sequence;
     assert_eq!(unsafe { ready(&mut *base) }, 0);
 
     let mut derived = NativeType::<PyTypeObject>::new();
@@ -246,10 +252,7 @@ fn ready_synthesizes_slot_wrapper_dunders_and_unhashable_none() {
         );
     }
 
-    let mut instance = PyObject {
-        ob_refcnt: 1,
-        ob_type: &mut *derived,
-    };
+    let mut instance = PyObject::new(1, &mut *derived);
     assert_eq!(
         unsafe { molt_cpython_abi::api::typeobj::PyObject_Hash(&mut instance) },
         42
@@ -430,7 +433,7 @@ fn ready_fills_tp_free_for_non_gc_type_like_bound_array_method() {
 
 unsafe extern "C" fn empty_traverse(
     _object: *mut PyObject,
-    _visit: *mut c_void,
+    _visit: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
     _arg: *mut c_void,
 ) -> c_int {
     0
@@ -591,7 +594,7 @@ fn type_traverse_visits_exact_heap_type_ownership_family() {
         unsafe {
             traverse(
                 (&raw mut heap.ht_type).cast(),
-                collect_type_reference as *mut c_void,
+                Some(collect_type_reference),
                 (&raw mut visited).cast(),
             )
         },
@@ -617,7 +620,7 @@ fn type_traverse_visits_exact_heap_type_ownership_family() {
         unsafe {
             traverse(
                 (&raw mut heap.ht_type).cast(),
-                collect_type_reference as *mut c_void,
+                Some(collect_type_reference),
                 (&raw mut visited).cast(),
             )
         },
@@ -644,8 +647,8 @@ fn type_clear_breaks_heap_type_mro_and_module_cycles() {
     let mut module: PyObject = unsafe { std::mem::zeroed() };
     let mut retained: [PyObject; 6] = unsafe { std::mem::zeroed() };
     let _borrowed_fields = BorrowedHeapTypeFields(&raw mut *heap);
-    mro.ob_refcnt = 2;
-    module.ob_refcnt = 2;
+    mro.refcount.set(2);
+    module.refcount.set(2);
     heap.ht_type.tp_mro = &raw mut mro;
     heap.ht_module = &raw mut module;
     heap.ht_name = &raw mut retained[0];
@@ -693,8 +696,8 @@ fn type_clear_breaks_heap_type_mro_and_module_cycles() {
     assert!(heap._spec_cache.getitem.is_null());
     assert_eq!(heap.ht_type.tp_version_tag, 0);
     assert_eq!(heap.ht_type.tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
-    assert_eq!(mro.ob_refcnt, 1);
-    assert_eq!(module.ob_refcnt, 1);
+    assert_eq!(mro.refcount.get(), 1);
+    assert_eq!(module.refcount.get(), 1);
 }
 
 static WATCH_CALLBACKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1030,10 +1033,7 @@ fn typecheck_matches_base_type_like_pyarray_descrcheck() {
 
     // The descriptor instance numpy's `tp_new` returns: its `ob_type` is the
     // concrete DType class, exactly like the result of `StringDType()`.
-    let mut descr_instance = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *string_dtype,
-    };
+    let mut descr_instance = PyObject::new(1, &raw mut *string_dtype);
     let inst = &raw mut descr_instance;
 
     // Exact-type arm (`Py_IS_TYPE`).
@@ -1086,10 +1086,7 @@ fn isinstance_matches_base_type_via_subtype_walk() {
     unrelated.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
     assert_eq!(unsafe { ready(&mut *unrelated) }, 0);
 
-    let mut instance = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *derived,
-    };
+    let mut instance = PyObject::new(1, &raw mut *derived);
     let inst = &raw mut instance;
 
     assert_eq!(
@@ -1245,10 +1242,7 @@ fn native_c3_metadata_and_slot_dispatch_agree_without_copying_declarations() {
             mapping::PyDict_GetItemWithError(right.tp_dict, key)
         );
         refcount::Py_DECREF(key);
-        let mut instance = PyObject {
-            ob_refcnt: 1,
-            ob_type: &mut *child,
-        };
+        let mut instance = PyObject::new(1, &mut *child);
         let rendered = typeobj::PyObject_Repr(&mut instance);
         assert!(!rendered.is_null());
         assert_eq!(
@@ -1315,10 +1309,10 @@ fn compact_static_temporary_heap_flag_preserves_guard_and_inherited_tables() {
 
     let _guard = init();
     let mut number: PyNumberMethods = unsafe { std::mem::zeroed() };
-    number.nb_add = inherited_add as *mut c_void;
+    number.nb_add = Some(inherited_add);
     let mut base = NativeType::<PyTypeObject>::subtype(&raw mut PyBaseObject_Type, c"GuardedBase");
     base.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
-    base.tp_as_number = (&raw mut number).cast();
+    base.tp_as_number = &raw mut number;
     assert_eq!(unsafe { base.ready() }, 0);
     let mut compact = NativeType::<GuardedType>::new();
     compact.guard = [0x1357_2468; GUARD_WORDS];

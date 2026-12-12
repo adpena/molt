@@ -441,6 +441,7 @@ fn traced_net_poll_kind(poll_fn_addr: u64) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::async_sleep_poll_fn_addr;
+    use crate::RuntimeName;
 
     #[test]
     fn runtime_poll_keys_resolve_through_the_key_table_on_every_target() {
@@ -494,8 +495,12 @@ mod tests {
             use crate::{dec_ref_bits, ptr_from_bits};
             let poll =
                 crate::provenance::abi::expose_function_address(fresh_result_poll as *const ());
-            let coroutine =
-                crate::task_new_for_pending_invocation(py, poll, 0, crate::TASK_KIND_COROUTINE);
+            let coroutine = crate::task_new_for_pending_invocation(
+                py,
+                poll,
+                0,
+                molt_codegen_abi::TASK_KIND_COROUTINE,
+            );
             assert!(!ptr_from_bits(coroutine).is_null());
             let result = crate::molt_future_poll_attached_body(py, coroutine) as u64;
             let result_ptr = ptr_from_bits(result);
@@ -685,11 +690,31 @@ mod tests {
             // CPython's no-column location form, first-line delta zero.
             let locations = MoltObject::from_ptr(crate::alloc_bytes(py, b"\xe8\x00")).bits();
             let code = crate::object::builders::alloc_code_obj(
-                py, name, name, 1, locations, empty, empty, 0, 0, 0,
+                py,
+                crate::object::layout::CodeScopeKind::Function,
+                name,
+                name,
+                1,
+                locations,
+                empty,
+                empty,
+                0,
+                0,
+                0,
             );
             let code_bits = MoltObject::from_ptr(code).bits();
             let replacement_code = crate::object::builders::alloc_code_obj(
-                py, name, name, 1, locations, empty, empty, 0, 0, 0,
+                py,
+                crate::object::layout::CodeScopeKind::Function,
+                name,
+                name,
+                1,
+                locations,
+                empty,
+                empty,
+                0,
+                0,
+                0,
             );
             let replacement_code_bits = MoltObject::from_ptr(replacement_code).bits();
             dec_ref_bits(py, locations);
@@ -729,9 +754,9 @@ mod tests {
                 |function: *mut u8| dec_ref_bits(py, MoltObject::from_ptr(function).bits());
 
             for kind in [
-                crate::TASK_KIND_GENERATOR,
-                crate::TASK_KIND_COROUTINE,
-                crate::TASK_KIND_FUTURE,
+                molt_codegen_abi::TASK_KIND_GENERATOR,
+                molt_codegen_abi::TASK_KIND_COROUTINE,
+                molt_codegen_abi::TASK_KIND_FUTURE,
             ] {
                 crate::molt_code_slot_set_attached_body(py, 0, code_bits, lexical);
                 unsafe {
@@ -747,7 +772,7 @@ mod tests {
                 let task = crate::task_new_for_pending_invocation(
                     py,
                     poll,
-                    crate::GEN_CONTROL_SIZE as u64,
+                    molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
                     kind,
                 );
                 drop(creation);
@@ -801,13 +826,13 @@ mod tests {
                     );
                 }
                 let mut views = Vec::new();
-                if kind == crate::TASK_KIND_GENERATOR {
+                if kind == molt_codegen_abi::TASK_KIND_GENERATOR {
                     views.push((task, b"gi_frame".as_slice()));
                     views.push((
                         crate::molt_asyncgen_new_attached_body(py, task),
                         b"ag_frame".as_slice(),
                     ));
-                } else if kind == crate::TASK_KIND_COROUTINE {
+                } else if kind == molt_codegen_abi::TASK_KIND_COROUTINE {
                     views.push((task, b"cr_frame".as_slice()));
                 }
                 for (owner, field) in views {
@@ -909,8 +934,8 @@ mod tests {
             let native_task = crate::task_new_for_pending_invocation(
                 py,
                 poll,
-                crate::GEN_CONTROL_SIZE as u64,
-                crate::TASK_KIND_FUTURE,
+                molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
+                molt_codegen_abi::TASK_KIND_FUTURE,
             );
             let native_ptr = crate::obj_from_bits(native_task).as_ptr().unwrap();
             assert_eq!(object_frame_globals_bits(native_ptr), 0);

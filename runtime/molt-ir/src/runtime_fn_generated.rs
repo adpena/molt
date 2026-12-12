@@ -747,6 +747,7 @@ pub enum RuntimeFn {
     DataclassesSetInitTemplate,
     DateFromisocalendar,
     DatetimeAsInt,
+    DatetimeCapi,
     DatetimeCombine,
     DatetimeCtime,
     DatetimeDateRepr,
@@ -3613,6 +3614,7 @@ impl RuntimeFn {
         Self::DataclassesSetInitTemplate,
         Self::DateFromisocalendar,
         Self::DatetimeAsInt,
+        Self::DatetimeCapi,
         Self::DatetimeCombine,
         Self::DatetimeCtime,
         Self::DatetimeDateRepr,
@@ -5863,7 +5865,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2862;
+    pub const COUNT: usize = 2863;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -16220,6 +16222,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFD5C57FBD20,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_datetime_capi",
+        linker_symbol: "molt_datetime_capi__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFC59ECCCFC1,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53645,7 +53664,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "186816b0b06f414560fd6f8ad0b5ed3b278ceeb8b11747fdd1a560c73317ead1";
+    "8e85033f01a0f8697c709c3560df8d00a47a24029726042c27decbba8de26669";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
@@ -54055,5 +54074,24 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::VecSum => Some(RuntimeFn::VecSum),
         crate::OpKind::WarnStderr => Some(RuntimeFn::WarnStderr),
         _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SplicedHomeKeySpace {
+    CodeSlot = 0,
+    StatefulOffset = 1,
+}
+impl SplicedHomeKeySpace {
+    pub const fn from_abi(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::CodeSlot),
+            1 => Some(Self::StatefulOffset),
+            _ => None,
+        }
+    }
+    pub const fn code(self) -> u8 {
+        self as u8
     }
 }

@@ -1,7 +1,11 @@
 //! Buffer lifetime and resize admission. Geometry never owns storage: every
 //! published export owns exactly one exporter reference and one counted pin.
 
+use super::bytearray_storage::{ByteArrayContents, ByteArrayStorage};
+use super::layout::bytearray_storage;
 use crate::BuiltinExc;
+use molt_cpython_abi::hooks::ByteArrayViewState;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::PyToken;
@@ -90,10 +94,14 @@ pub(crate) fn acquire_owner(py: &PyToken<'_>, source: u64) -> Result<u64, ()> {
                     return owner;
                 }
                 crate::TYPE_ID_BYTEARRAY => {
-                    let vec = super::layout::bytearray_vec_ptr(ptr);
+                    let storage = bytearray_storage(ptr);
                     let acquired = {
-                        let _lock = super::backing::tracked_vec_mutation_lock(vec);
-                        super::backing::tracked_vec_buffer_exports(vec).acquire()
+                        let _lock = storage.lock();
+                        let acquired = storage.exports.acquire();
+                        if acquired.is_ok() {
+                            publish_bytearray_view(ptr, storage, &*storage.contents());
+                        }
+                        acquired
                     };
                     if acquired.is_err() {
                         return export_overflow(py);
@@ -103,9 +111,11 @@ pub(crate) fn acquire_owner(py: &PyToken<'_>, source: u64) -> Result<u64, ()> {
                     if !super::memoryview::require_exportable(py, ptr) {
                         return Err(());
                     }
-                    if (*super::memoryview_ptr(ptr)).exports.acquire().is_err() {
+                    let exports = &(*super::memoryview_ptr(ptr)).exports;
+                    if exports.acquire().is_err() {
                         return export_overflow(py);
                     }
+                    publish_memoryview_exports(ptr, exports);
                 }
                 crate::TYPE_ID_OBJECT | crate::TYPE_ID_NATIVE_HANDLE => {
                     match crate::builtins::array_mod::array_buffer_owner_bits(py, source) {
@@ -306,7 +316,7 @@ impl<'a, 'py> ScopedBuffer<'a, 'py> {
                 };
                 let descriptor = buffer::descriptor_from_pybuffer(lease.descriptor())
                     .map_err(|_| BufferAccessError::Invalid)?;
-                let mut export = crate::cpython_abi_hooks::runtime_buffer_view_from_abi(descriptor);
+                let mut export = descriptor;
                 let rank = export.ndim as usize;
                 // Py_buffer.len is logical nbytes, not the addressed span of
                 // a strided export. The native lease guarantees that declared
@@ -342,7 +352,7 @@ impl<'a, 'py> ScopedBuffer<'a, 'py> {
         if flags & molt_cpython_abi::abi_types::PyBUF_WRITABLE != 0 && result.export.readonly != 0 {
             return Err(BufferAccessError::Invalid);
         }
-        let abi = crate::cpython_abi_hooks::abi_buffer_view_from_runtime(result.export);
+        let abi = result.export;
         if let Some(message) = buffer::descriptor_request_error(&abi, flags) {
             let message = std::str::from_utf8(&message[..message.len() - 1]).unwrap();
             crate::raise_exception::<()>(py, BuiltinExc::BufferError, message);
@@ -559,11 +569,16 @@ pub(crate) unsafe fn detach_owner(owner: u64) {
         };
         match crate::object_type_id(ptr) {
             crate::TYPE_ID_BYTEARRAY => {
-                let vec = super::layout::bytearray_vec_ptr(ptr);
-                let _lock = super::backing::tracked_vec_mutation_lock(vec);
-                super::backing::tracked_vec_buffer_exports(vec).release();
+                let storage = bytearray_storage(ptr);
+                let _lock = storage.lock();
+                storage.exports.release();
+                publish_bytearray_view(ptr, storage, &*storage.contents());
             }
-            crate::TYPE_ID_MEMORYVIEW => (*super::memoryview_ptr(ptr)).exports.release(),
+            crate::TYPE_ID_MEMORYVIEW => {
+                let exports = &(*super::memoryview_ptr(ptr)).exports;
+                exports.release();
+                publish_memoryview_exports(ptr, exports);
+            }
             _ => {} // Array lease Drop owns its one counter decrement.
         }
     }
@@ -573,6 +588,16 @@ pub(crate) fn release_owner(py: &PyToken<'_>, owner: u64) {
     if owner != 0 {
         unsafe { detach_owner(owner) };
         crate::dec_ref_bits(py, owner);
+    }
+}
+
+unsafe fn publish_memoryview_exports(ptr: *mut u8, exports: &BufferExports) {
+    let header = unsafe { &*crate::header_from_obj_ptr(ptr) };
+    if header.load_synchronized_flags() & crate::object::HEADER_FLAG_HAS_ABI_VIEW != 0 {
+        let count =
+            isize::try_from(exports.count()).expect("representable memoryview export count");
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE
+            .set_memoryview_exports(crate::MoltObject::from_ptr(ptr).bits(), count);
     }
 }
 
@@ -586,7 +611,7 @@ pub(crate) unsafe fn detach_memoryview_owner(
         let owner = std::mem::replace(&mut view.owner_bits, 0);
         let base = std::mem::replace(&mut view.base_bits, 0);
         view.data = std::ptr::null_mut();
-        view.released = 1;
+        view.released = true;
         let native = view.native_lease.take();
         molt_cpython_abi::bridge::GLOBAL_BRIDGE
             .invalidate_memoryview_view(crate::MoltObject::from_ptr(ptr).bits());
@@ -597,44 +622,66 @@ pub(crate) unsafe fn detach_memoryview_owner(
     }
 }
 
-/// Every bytearray backing owns one initialized NUL outside its logical Vec
-/// length. Establish this before publication: acquiring an export must never
-/// allocate, because an existing descriptor may already observe the address.
+/// Establish the trailing NUL before publication. Acquiring an export
+/// must preserve the address already visible to existing descriptors.
 pub(crate) fn bytearray_backing_from_slice(
     bytes: &[u8],
     capacity: usize,
-) -> Option<*mut crate::object::molt_vec::MoltVec<u8>> {
-    let capacity = capacity.max(bytes.len()).checked_add(1)?;
-    let vec = super::backing::tracked_vec_box_from_slice(bytes, capacity)?;
-    unsafe { (*vec).as_mut_ptr().add((*vec).len()).write(0) };
-    Some(vec)
+) -> Option<NonNull<ByteArrayStorage>> {
+    let storage = ByteArrayStorage::new(bytes.len(), capacity)?;
+    unsafe { (*storage.as_ref().contents()).copy_from_slice(bytes) };
+    Some(storage)
 }
 
-pub(crate) fn bytearray_backing_zeroed(
-    len: usize,
-) -> Option<*mut crate::object::molt_vec::MoltVec<u8>> {
-    let capacity = len.checked_add(1)?;
-    let vec = super::backing::tracked_vec_box_with_capacity::<u8>(capacity)?;
-    unsafe {
-        (*vec).resize(len, 0);
-        (*vec).as_mut_ptr().add(len).write(0);
-    }
-    Some(vec)
+pub(crate) fn bytearray_backing_zeroed(len: usize) -> Option<NonNull<ByteArrayStorage>> {
+    ByteArrayStorage::new(len, len)
 }
 
 /// Observe the live backing without allocating, copying or taking a new lease.
-/// The caller must own the bytearray and exclude concurrent Python mutation;
-/// any longer-lived buffer consumer must acquire the ordinary counted export.
+/// The caller must own the bytearray and exclude concurrent Python mutation.
+/// Longer-lived consumers acquire the ordinary counted export.
 pub(crate) unsafe fn bytearray_data(ptr: *mut u8) -> (*mut u8, usize) {
     unsafe {
-        let vec = super::layout::bytearray_vec_ptr(ptr);
-        let _lock = super::backing::tracked_vec_mutation_lock(vec);
-        let len = (*vec).len();
-        assert!(
-            (*vec).capacity() > len,
-            "bytearray backing lost its NUL capacity"
-        );
-        ((*vec).as_mut_ptr(), len)
+        let storage = bytearray_storage(ptr);
+        let _lock = storage.lock();
+        let contents = &*storage.contents();
+        (contents.data(), contents.len())
+    }
+}
+
+fn bytearray_view_state(
+    storage: &ByteArrayStorage,
+    contents: &ByteArrayContents,
+) -> ByteArrayViewState {
+    ByteArrayViewState {
+        backing: contents.owner(),
+        len: contents.len() as isize,
+        exports: isize::try_from(storage.exports.count())
+            .expect("representable bytearray export count"),
+    }
+}
+
+pub(crate) unsafe fn bytearray_snapshot(ptr: *mut u8) -> ByteArrayViewState {
+    unsafe {
+        let storage = bytearray_storage(ptr);
+        let _lock = storage.lock();
+        bytearray_view_state(storage, &*storage.contents())
+    }
+}
+
+unsafe fn publish_bytearray_view(
+    ptr: *mut u8,
+    storage: &ByteArrayStorage,
+    contents: &ByteArrayContents,
+) {
+    let header = unsafe { &*crate::header_from_obj_ptr(ptr) };
+    if header.load_synchronized_flags() & crate::object::HEADER_FLAG_HAS_ABI_VIEW != 0 {
+        unsafe {
+            molt_cpython_abi::bridge::GLOBAL_BRIDGE.update_bytearray_view(
+                crate::MoltObject::from_ptr(ptr).bits(),
+                bytearray_view_state(storage, contents),
+            )
+        };
     }
 }
 
@@ -666,7 +713,7 @@ pub(crate) unsafe fn bytearray_mutate<T>(
     py: &PyToken<'_>,
     ptr: *mut u8,
     new_len: usize,
-    mutate: impl FnOnce(&mut crate::object::molt_vec::MoltVec<u8>) -> T,
+    mutate: impl FnOnce(&mut ByteArrayContents) -> T,
 ) -> Option<T> {
     match unsafe { bytearray_try_mutate(ptr, new_len, mutate) } {
         Ok(out) => Some(out),
@@ -691,39 +738,35 @@ pub(crate) enum BufferMutationError {
 pub(crate) unsafe fn bytearray_try_mutate<T>(
     ptr: *mut u8,
     new_len: usize,
-    mutate: impl FnOnce(&mut crate::object::molt_vec::MoltVec<u8>) -> T,
+    mutate: impl FnOnce(&mut ByteArrayContents) -> T,
 ) -> Result<T, BufferMutationError> {
     unsafe {
-        let vec = super::layout::bytearray_vec_ptr(ptr);
-        let _lock = super::backing::tracked_vec_mutation_lock(vec);
-        if new_len != (*vec).len() && super::backing::tracked_vec_buffer_exports(vec).is_exported()
-        {
+        let storage = bytearray_storage(ptr);
+        let _lock = storage.lock();
+        let contents = &mut *storage.contents();
+        if new_len != contents.len() && storage.exports.is_exported() {
             return Err(BufferMutationError::Exported);
         }
-        let capacity = new_len
-            .checked_add(1)
+        let replaced = contents
+            .reserve_for_len(new_len)
             .ok_or(BufferMutationError::Allocation)?;
-        if !super::backing::tracked_vec_reserve_for_len(vec, capacity) {
-            return Err(BufferMutationError::Allocation);
-        }
-        let out = mutate(&mut *vec);
+        let out = mutate(contents);
         assert_eq!(
-            (*vec).len(),
+            contents.len(),
             new_len,
             "bytearray mutation violated admitted length"
         );
         // Same-size writes retain exported addresses and never need capacity.
-        (*vec).as_mut_ptr().add(new_len).write(0);
-        super::backing::tracked_vec_bump_mutation_epoch(vec);
+        contents.data().add(new_len).write(0);
+        publish_bytearray_view(ptr, storage, contents);
+        drop(_lock);
+        drop(replaced);
         Ok(out)
     }
 }
 
 pub(crate) unsafe fn bytearray_is_exported(ptr: *mut u8) -> bool {
-    unsafe {
-        super::backing::tracked_vec_buffer_exports(super::layout::bytearray_vec_ptr(ptr))
-            .is_exported()
-    }
+    unsafe { bytearray_storage(ptr).exports.is_exported() }
 }
 
 /// BytesIO forbids write/truncate/close while exporting even if the requested
@@ -827,7 +870,7 @@ mod compaction_tests {
                 assert!(!ptr.is_null());
                 assert!(unsafe { bytearray_remove_indices(py, ptr, &indices) });
                 assert_eq!(
-                    unsafe { super::super::layout::bytearray_vec_ref(ptr) },
+                    unsafe { super::super::layout::bytearray_bytes(ptr) },
                     expected
                 );
                 let (data, len) = unsafe { bytearray_data(ptr) };

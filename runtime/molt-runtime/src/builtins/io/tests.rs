@@ -607,7 +607,7 @@ fn buffered_reader_native_cursor_and_readinto1() {
         assert_eq!(to_i64(obj_from_bits(count)), Some(8));
         dec_ref_bits(py, count);
         assert_eq!(
-            bytearray_vec_ref(obj_from_bits(destination).as_ptr().unwrap()),
+            bytearray_bytes(obj_from_bits(destination).as_ptr().unwrap()),
             b"c\ndefghi"
         );
         dec_ref_bits(py, destination);

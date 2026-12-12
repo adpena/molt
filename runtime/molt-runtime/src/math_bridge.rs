@@ -991,8 +991,9 @@ mod tests {
                 __molt_math_intern_static_name(_py.attached_context(), key.as_ptr(), key.len());
             assert!(!exception_pending(_py));
             assert_eq!(
-                crate::NameId::DunderBool
-                    .slot(&runtime_state(_py).names)
+                runtime_state(_py)
+                    .names
+                    .slot(crate::NameId::DunderBool)
                     .load(Ordering::Acquire),
                 bits
             );
@@ -1116,9 +1117,9 @@ mod numeric_protocol_tests {
             let py = &py;
             FLOAT_CALLS.store(0, Ordering::SeqCst);
             let mut integer_slots: PyNumberMethods = std::mem::zeroed();
-            integer_slots.nb_float = float_override as *const () as *mut _;
+            integer_slots.nb_float = Some(float_override);
             let mut integer_type = NativeType::subtype(&raw mut PyLong_Type, c"math.NativeInteger");
-            integer_type.tp_as_number = (&raw mut integer_slots).cast();
+            integer_type.tp_as_number = &raw mut integer_slots;
             assert_eq!(integer_type.ready(), 0);
             // Genuine physical 2**1200, with an override that generic float
             // conversion must invoke and the actual-integer logarithm must ignore.
@@ -1128,7 +1129,11 @@ mod numeric_protocol_tests {
             ));
             assert!(!integer.as_ptr().is_null());
             let layout = integer.as_ptr().cast::<PyLongObject>();
-            (*layout).long_value.lv_tag = 41 << 3;
+            (*layout).long_value.lv_tag = molt_cpython_abi::abi_types::CLongTag::new(
+                molt_codegen_abi::CLongSign::Positive,
+                41,
+            )
+            .unwrap();
             let digits = (&raw mut (*layout).long_value.ob_digit).cast::<u32>();
             for index in 0..41 {
                 digits.add(index).write(u32::from(index == 40));
@@ -1188,9 +1193,9 @@ mod numeric_protocol_tests {
                 },
             ];
             let mut float_slots: PyNumberMethods = std::mem::zeroed();
-            float_slots.nb_float = float_override as *const () as *mut _;
+            float_slots.nb_float = Some(float_override);
             let mut float_type = NativeType::subtype(&raw mut PyFloat_Type, c"math.NativeFloat");
-            float_type.tp_as_number = (&raw mut float_slots).cast();
+            float_type.tp_as_number = &raw mut float_slots;
             float_type.tp_methods = methods.as_mut_ptr();
             assert_eq!(float_type.ready(), 0);
             let float = NativeObjectOwner::from_owned(typeobj::PyType_GenericAlloc(
@@ -1370,10 +1375,10 @@ mod numeric_protocol_tests {
             // The same magnitude returned by __index__ must overflow through
             // PyFloat_AsDouble; it is not eligible for actual-integer log handling.
             let mut index_slots: PyNumberMethods = std::mem::zeroed();
-            index_slots.nb_index = index_result as *const () as *mut _;
+            index_slots.nb_index = Some(index_result);
             let mut index_type =
                 NativeType::subtype(&raw mut PyBaseObject_Type, c"math.NativeIndex");
-            index_type.tp_as_number = (&raw mut index_slots).cast();
+            index_type.tp_as_number = &raw mut index_slots;
             assert_eq!(index_type.ready(), 0);
             let index = NativeObjectOwner::from_owned(typeobj::PyType_GenericAlloc(
                 &raw mut *index_type,
@@ -1391,7 +1396,11 @@ mod numeric_protocol_tests {
             ));
             assert!(!huge.as_ptr().is_null());
             let layout = huge.as_ptr().cast::<PyLongObject>();
-            (*layout).long_value.lv_tag = 41 << 3;
+            (*layout).long_value.lv_tag = molt_cpython_abi::abi_types::CLongTag::new(
+                molt_codegen_abi::CLongSign::Positive,
+                41,
+            )
+            .unwrap();
             let digits = (&raw mut (*layout).long_value.ob_digit).cast::<u32>();
             for index in 0..41 {
                 digits.add(index).write(u32::from(index == 40));
@@ -1449,10 +1458,10 @@ mod numeric_protocol_tests {
         crate::concurrency::gil::with_gil(|py| unsafe {
             let py = &py;
             let mut slots: PyNumberMethods = std::mem::zeroed();
-            slots.nb_index = index_result as *const () as *mut _;
+            slots.nb_index = Some(index_result);
             let mut index_type =
                 NativeType::subtype(&raw mut PyBaseObject_Type, c"math.MinusOneIndex");
-            index_type.tp_as_number = (&raw mut slots).cast();
+            index_type.tp_as_number = &raw mut slots;
             assert_eq!(index_type.ready(), 0);
             let index = NativeObjectOwner::from_owned(typeobj::PyType_GenericAlloc(
                 &raw mut *index_type,
@@ -1469,7 +1478,11 @@ mod numeric_protocol_tests {
             ));
             assert!(!integer.as_ptr().is_null());
             let integer_layout = integer.as_ptr().cast::<PyLongObject>();
-            (*integer_layout).long_value.lv_tag = (1 << 3) | 2;
+            (*integer_layout).long_value.lv_tag = molt_cpython_abi::abi_types::CLongTag::new(
+                molt_codegen_abi::CLongSign::Negative,
+                1,
+            )
+            .unwrap();
             (*integer_layout).long_value.ob_digit[0] = 1;
             let float = NativeObjectOwner::from_owned(typeobj::PyType_GenericAlloc(
                 &raw mut PyFloat_Type,
@@ -1578,10 +1591,10 @@ mod numeric_protocol_tests {
             result_type.tp_dealloc = Some(retiring_float_drop);
             assert_eq!(result_type.ready(), 0);
             let mut slots: PyNumberMethods = std::mem::zeroed();
-            slots.nb_float = retiring_float as *const () as *mut _;
+            slots.nb_float = Some(retiring_float);
             let mut input_type =
                 NativeType::subtype(&raw mut PyBaseObject_Type, c"math.FloatProducer");
-            input_type.tp_as_number = (&raw mut slots).cast();
+            input_type.tp_as_number = &raw mut slots;
             assert_eq!(input_type.ready(), 0);
             let input = NativeObjectOwner::from_owned(typeobj::PyType_GenericAlloc(
                 &raw mut *input_type,

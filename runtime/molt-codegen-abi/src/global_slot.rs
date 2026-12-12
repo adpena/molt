@@ -17,11 +17,7 @@
 use crate::NAMESPACE_SLOT_UNBOUND;
 use crate::boxed_word::generate_unbox_inline_int;
 use crate::word::{BranchBuilder, WordComparison};
-
-/// The slot words' address is published as an inline int of `address >>
-/// GLOBAL_SLOT_BASE_SHIFT`: slot words are 8-byte aligned, and the shifted
-/// address fits the inline payload on every target.
-pub const GLOBAL_SLOT_BASE_SHIFT: u32 = 3;
+use crate::{GLOBAL_SLOT_BASE_SHIFT, NamespaceValueWord};
 
 /// Backend spelling for a slot read: one raw 64-bit load and the backend's
 /// own retain of a value word (its instantiation of the shared refcount
@@ -44,7 +40,7 @@ pub fn generate_global_slot_read<B: SlotBuilder>(
 ) -> B::Word {
     let shifted = generate_unbox_inline_int(b, base);
     let address = b.shift_left(shifted, GLOBAL_SLOT_BASE_SHIFT);
-    let offset = i32::try_from(u64::from(index) * 8).expect("global slot offset fits i32");
+    let offset = NamespaceValueWord::offset(index).expect("global slot offset fits i32");
     let value = b.load_word(address, offset);
     let unbound = b.constant(NAMESPACE_SLOT_UNBOUND);
     let bound = b.compare(WordComparison::NotEqual, value, unbound);

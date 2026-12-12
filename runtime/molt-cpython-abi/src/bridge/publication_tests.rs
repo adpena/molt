@@ -5,6 +5,9 @@ use super::*;
 
 #[test]
 fn compact_type_protocol_storage_is_owned_without_admitting_a_heap_tail() {
+    unsafe extern "C" fn length(_object: *mut PyObject) -> crate::abi_types::Py_ssize_t {
+        0
+    }
     let first = ManagedTypeAllocation::new(unsafe { std::mem::zeroed() });
     let second = ManagedTypeAllocation::new(unsafe { std::mem::zeroed() });
     unsafe {
@@ -12,14 +15,10 @@ fn compact_type_protocol_storage_is_owned_without_admitting_a_heap_tail() {
         let second_type = second.get();
         assert!(!(*first_type).tp_as_sequence.is_null());
         assert_ne!((*first_type).tp_as_sequence, (*second_type).tp_as_sequence);
-        let first_sequence = (*first_type)
-            .tp_as_sequence
-            .cast::<crate::abi_types::PySequenceMethods>();
-        let second_sequence = (*second_type)
-            .tp_as_sequence
-            .cast::<crate::abi_types::PySequenceMethods>();
-        (*first_sequence).sq_length = first_type.cast();
-        assert!((*second_sequence).sq_length.is_null());
+        let first_sequence = (*first_type).tp_as_sequence;
+        let second_sequence = (*second_type).tp_as_sequence;
+        (*first_sequence).sq_length = Some(length);
+        assert!((*second_sequence).sq_length.is_none());
         (*first_type).tp_flags |= crate::abi_types::Py_TPFLAGS_HEAPTYPE;
         assert!(
             first.heap().is_none(),
@@ -38,7 +37,7 @@ fn install(
         let name = std::ffi::CString::new("PublicationCycle").unwrap();
         let mut object: PyTypeObject = unsafe { std::mem::zeroed() };
         // One caller reference and the transaction pin.
-        object.ob_base.ob_base.ob_refcnt = 2;
+        object.ob_base.ob_base.refcount.set(2);
         object.ob_base.ob_base.ob_type = &raw mut PyType_Type;
         object.tp_name = name.as_ptr();
         ManagedView::Type {
@@ -55,7 +54,6 @@ fn install(
     let entry = Box::new(BridgeEntry {
         view,
         bits,
-        unicode: None,
         publication: PublicationState::Building {
             owner: std::thread::current().id(),
         },
@@ -78,7 +76,6 @@ unsafe fn retain_edge(bridge: &ObjectBridge, bits: AbiHandle) -> *mut PyObject {
 }
 
 fn cycle(type_first: bool, commit: bool) {
-    init_tag_table();
     let bridge = ObjectBridge::new();
     let type_bits = MoltObject::from_int(71_001).bits();
     let tuple_bits = MoltObject::from_int(71_002).bits();
@@ -198,7 +195,6 @@ fn recursive_mro_then_type_commits_together() {
 
 #[test]
 fn independent_completed_view_survives_outer_failure() {
-    init_tag_table();
     let bridge = ObjectBridge::new();
     let outer_bits = MoltObject::from_int(72_001).bits();
     let inner_bits = MoltObject::from_int(72_002).bits();
@@ -214,7 +210,7 @@ fn independent_completed_view_survives_outer_failure() {
         unsafe { bridge.published_pyobj(inner_bits, false) },
         Some(inner)
     );
-    assert_eq!(unsafe { (*inner).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*inner).refcount.get() }, 1);
     assert_eq!(
         bridge.release_pyobj(inner),
         PyObjRelease::ManagedViewRetired
@@ -224,7 +220,6 @@ fn independent_completed_view_survives_outer_failure() {
 #[test]
 fn type_namespace_observation_failure_never_becomes_native_missing() {
     let _state = crate::api::object::AbiTestThreadStateTransaction::new();
-    init_tag_table();
     let bridge = ObjectBridge::new();
     let bits = MoltObject::from_int(71_901).bits();
     let (pointer, guard) = install(&bridge, bits, true);

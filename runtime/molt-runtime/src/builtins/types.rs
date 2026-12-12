@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 use crate::runtime_flags::{self, RuntimeFlag};
 use std::collections::HashSet;
@@ -241,6 +242,16 @@ pub(crate) struct RuntimeClassLayout {
     pub layout_size: i64,
     pub instance_shape: Option<crate::object::ObjectShapeId>,
     pub native_slots: Option<crate::object::class_storage::ClassSlotPolicy>,
+}
+
+impl RuntimeClassLayout {
+    pub(crate) const PYTHON_HEAP_DICT: Self = Self {
+        semantics: ClassSemanticPolicy::heap(false, true),
+        native_module: None,
+        layout_size: std::mem::size_of::<molt_codegen_abi::InstanceDictTail>() as i64,
+        instance_shape: None,
+        native_slots: None,
+    };
 }
 
 pub(crate) fn init_cached_runtime_class_configured(
@@ -768,7 +779,6 @@ include!("../attached_exports_generated/builtins/types.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MoltHeader;
     use crate::function_dict_bits;
     use crate::object::maybe_ptr_from_bits;
     use crate::object::seq_access::locked_len;
@@ -786,7 +796,7 @@ mod tests {
 
     unsafe fn ref_count(bits: u64) -> u32 {
         let ptr = maybe_ptr_from_bits(bits).expect("expected heap object");
-        let header = unsafe { ptr.sub(std::mem::size_of::<MoltHeader>()) as *const MoltHeader };
+        let header = unsafe { crate::header_from_obj_ptr(ptr) };
         unsafe { (*header).ref_count_snapshot() }
     }
 
@@ -1141,6 +1151,7 @@ mod tests {
 
                 let original = crate::alloc_code_obj(
                     _py,
+                    crate::object::layout::CodeScopeKind::Function,
                     filename_bits,
                     name_bits,
                     37,
@@ -1306,6 +1317,7 @@ mod tests {
                 let empty_bits = MoltObject::from_ptr(empty).bits();
                 let code = crate::alloc_code_obj(
                     _py,
+                    crate::object::layout::CodeScopeKind::Function,
                     name_bits,
                     name_bits,
                     1,

@@ -13,10 +13,9 @@ fn list_class(py: &PyToken<'_>, slots: Option<&[&[u8]]>) -> u64 {
             .map(|name| MoltObject::from_ptr(alloc_string(py, name)).bits())
             .collect();
         let declaration = MoltObject::from_ptr(crate::alloc_tuple(py, &fields)).bits();
-        let key = crate::dynamic_attr_name_bits(py, b"__slots__").unwrap();
+        let key = crate::NameId::DunderSlots.bits(py);
         crate::molt_set_attr_name_attached_body(py, class, key, declaration);
         dec_ref_bits(py, declaration);
-        dec_ref_bits(py, key);
         for field in fields {
             dec_ref_bits(py, field);
         }
@@ -140,8 +139,13 @@ fn exact_list_class_edge_does_not_admit_instance_state_or_reassignment() {
         let class_ptr = obj_from_bits(builtins.list).as_ptr().unwrap();
         let exact = unsafe { crate::call::class_init::alloc_instance_for_class(py, class_ptr) };
         let literal = MoltObject::from_ptr(crate::alloc_list(py, &[])).bits();
+        let literal_ptr = obj_from_bits(literal).as_ptr().unwrap();
+        assert_eq!(
+            unsafe { (*header_from_obj_ptr(literal_ptr)).aux_kind },
+            HeaderAuxKind::None
+        );
         let child = list_class(py, Some(&[]));
-        let class_name = crate::dynamic_attr_name_bits(py, b"__class__").unwrap();
+        let class_name = crate::NameId::DunderClass.bits(py);
         for bits in [literal, exact] {
             let ptr = obj_from_bits(bits).as_ptr().unwrap();
             assert!(!unsafe { field_storage::allows_dictionary(py, ptr) });
@@ -159,7 +163,6 @@ fn exact_list_class_edge_does_not_admit_instance_state_or_reassignment() {
             assert!(edges.iter().all(|edge| *edge == class_ptr));
             dec_ref_bits(py, bits);
         }
-        dec_ref_bits(py, class_name);
         dec_ref_bits(py, child);
         assert!(!crate::exception_pending(py));
     });
@@ -361,7 +364,7 @@ fn attached_list_init_self_alias_respects_target_and_iterator_custody() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     let observations = crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
-        let saved = state.sys_version_info.lock().unwrap().clone();
+        let saved = *state.sys_version_info.lock().unwrap();
         let class = list_class(py, None);
         for (name, callback) in [
             (b"__iter__".as_slice(), list_init_alias_iter as *const ()),
@@ -385,11 +388,11 @@ fn attached_list_init_self_alias_respects_target_and_iterator_custody() {
         let mut observations = Vec::new();
         for minor in [12, 13, 14, 15] {
             *state.sys_version_info.lock().unwrap() =
-                Some(crate::state::runtime_state::PythonVersionInfo {
+                Some(molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
-                    releaselevel: "final".to_owned(),
+                    releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
                 });
             for (exact, alias, fail) in [

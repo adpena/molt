@@ -11,6 +11,12 @@ def scan(body: str, *, function: str = "module_exec") -> tuple[str, ...]:
     )
 
 
+def test_datetime_capsule_import_requires_its_real_module() -> None:
+    assert scan("PyDateTime_IMPORT;") == ("datetime",)
+    assert scan("PyDateTime_IMPORT;", function="lazy_helper") == ("datetime",)
+    assert scan('/* PyDateTime_IMPORT */ "(PyDateTime_IMPORT)";') == ()
+
+
 @pytest.mark.parametrize(
     "callee",
     [

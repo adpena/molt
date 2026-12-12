@@ -149,7 +149,7 @@ fn first_default_target_publication_is_final_before_sys_import() {
                 default.major,
                 default.minor,
                 default.micro,
-                &default.releaselevel,
+                default.releaselevel.as_str(),
                 default.serial,
             );
             assert!(!exception_pending(py));

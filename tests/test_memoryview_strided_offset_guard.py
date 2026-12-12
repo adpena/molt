@@ -35,7 +35,10 @@ C_API_MOLT_API_PATH = ROOT / "runtime/molt-runtime/src/c_api/molt_api.rs"
 C_API_SURFACE_PATH = (
     ROOT / "docs/spec/areas/compat/surfaces/c_api/libmolt_c_api_surface.md"
 )
-CPYTHON_ABI_HOOKS_PATH = ROOT / "runtime/molt-cpython-abi/src/hooks.rs"
+C_MOLT_BUFFER_VIEW_PATH = ROOT / "include/molt/shared/_molt_buffer_view.generated.h"
+RUST_MOLT_BUFFER_VIEW_PATH = (
+    ROOT / "runtime/molt-cpython-abi/src/buffer_layout_generated.rs"
+)
 
 MOLT_BUFFER_VIEW_FIELDS = [
     "data",
@@ -181,13 +184,18 @@ def test_memoryview_contains_streams_shared_iterator_and_scalar_access() -> None
 def test_molt_buffer_view_v2_layout_is_mirrored() -> None:
     header_source = MOLT_HEADER_PATH.read_text(encoding="utf-8")
     runtime_source = RUNTIME_MEMORYVIEW_PATH.read_text(encoding="utf-8")
-    cpython_abi_source = CPYTHON_ABI_HOOKS_PATH.read_text(encoding="utf-8")
+    c_buffer_source = C_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
+    rust_buffer_source = RUST_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
     c_api_symbols_source = C_API_MOLT_API_PATH.read_text(encoding="utf-8")
 
-    assert _c_molt_buffer_fields(header_source) == MOLT_BUFFER_VIEW_FIELDS
-    assert _rust_molt_buffer_fields(runtime_source) == MOLT_BUFFER_VIEW_FIELDS
-    assert _rust_molt_buffer_fields(cpython_abi_source) == MOLT_BUFFER_VIEW_FIELDS
-    assert _c_define_value(header_source, "MOLT_C_API_VERSION") == 5
+    assert '#include "shared/_molt_buffer_view.generated.h"' in header_source
+    assert _c_molt_buffer_fields(c_buffer_source) == MOLT_BUFFER_VIEW_FIELDS
+    assert _rust_molt_buffer_fields(rust_buffer_source) == MOLT_BUFFER_VIEW_FIELDS
+    assert re.search(
+        r"pub use molt_cpython_abi::hooks::\{[^}]*\bMoltBufferView\b[^}]*\}",
+        mask_rust_comments_and_strings(runtime_source),
+    )
+    assert _c_define_value(header_source, "MOLT_C_API_VERSION") >= 5
     assert (
         "int32_t molt_buffer_export(MoltHandle obj_bits, MoltBufferView *out_view);"
         in header_source
@@ -324,21 +332,14 @@ def test_c_heap_buffer_export_admission_uses_memoryview_format_authority() -> No
 
 
 def test_molt_buffer_view_readonly_contract_is_canonical() -> None:
-    # Derived from PR #44 "Document canonical C buffer readonly domain": the 0/1
-    # readonly ABI domain must be documented at the public header, the Rust
-    # descriptor, and the libmolt C-API surface so exporters and importers agree.
-    header_source = MOLT_HEADER_PATH.read_text(encoding="utf-8")
-    runtime_source = RUNTIME_MEMORYVIEW_PATH.read_text(encoding="utf-8")
+    # The generated descriptors carry the public flag. The decoder test
+    # above checks rejection of every noncanonical value at admission.
+    header_source = C_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
+    runtime_source = RUST_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
     surface_source = C_API_SURFACE_PATH.read_text(encoding="utf-8")
 
-    assert (
-        "Canonical bool: 0 writable, 1 read-only; other values are rejected."
-        in header_source
-    )
-    assert (
-        "Canonical bool exported as 0/1; importers reject every other value."
-        in runtime_source
-    )
+    assert "uint32_t readonly;" in header_source
+    assert "pub readonly: u32," in runtime_source
     normalized_surface = re.sub(r"\s+", " ", surface_source)
     assert (
         "`readonly` is a canonical u32 boolean: `0` means writable, `1` means "

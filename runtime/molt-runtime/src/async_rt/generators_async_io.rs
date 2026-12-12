@@ -1,5 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
+use molt_codegen_abi::IoEvents;
+use molt_codegen_abi::{AsyncFdWatcherPayload, AsyncIoWaitSlot, AsyncServerAcceptPayload};
 #[path = "generators_async_stream.rs"]
 mod generators_async_stream;
 pub(crate) use generators_async_stream::*;
@@ -7,35 +9,18 @@ pub(crate) use generators_async_stream::*;
 mod generators_async_socket;
 pub(crate) use generators_async_socket::*;
 
-const ASYNCIO_SOCKET_IO_EVENT_READ: i64 = 1;
-const ASYNCIO_SOCKET_IO_EVENT_WRITE: i64 = 2;
-const ASYNCIO_FD_WATCHER_SLOT_REGISTRY: usize = 0;
-const ASYNCIO_FD_WATCHER_SLOT_FILENO: usize = 1;
-const ASYNCIO_FD_WATCHER_SLOT_CALLBACK: usize = 2;
-const ASYNCIO_FD_WATCHER_SLOT_ARGS: usize = 3;
-const ASYNCIO_FD_WATCHER_SLOT_EVENTS: usize = 4;
-const ASYNCIO_FD_WATCHER_SLOT_WAIT: usize = 5;
-const ASYNCIO_SERVER_ACCEPT_SLOT_SOCK: usize = 0;
-const ASYNCIO_SERVER_ACCEPT_SLOT_CALLBACK: usize = 1;
-const ASYNCIO_SERVER_ACCEPT_SLOT_LOOP: usize = 2;
-const ASYNCIO_SERVER_ACCEPT_SLOT_READER_CTOR: usize = 3;
-const ASYNCIO_SERVER_ACCEPT_SLOT_WRITER_CTOR: usize = 4;
-const ASYNCIO_SERVER_ACCEPT_SLOT_CLOSED_PROBE: usize = 5;
-const ASYNCIO_SERVER_ACCEPT_SLOT_FD: usize = 6;
-const ASYNCIO_SERVER_ACCEPT_SLOT_WAIT: usize = 7;
-
 unsafe fn asyncio_fd_ready_select_once(
     _py: &PyToken<'_>,
     fileno_bits: u64,
     events_bits: u64,
 ) -> Option<bool> {
-    let events = to_i64(obj_from_bits(events_bits)).unwrap_or(0);
+    let events = IoEvents::from_bits(to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32);
     let empty_ptr = alloc_list(_py, &[]);
     if empty_ptr.is_null() {
         return None;
     }
     let empty_bits = MoltObject::from_ptr(empty_ptr).bits();
-    let read_bits = if (events & ASYNCIO_SOCKET_IO_EVENT_READ) != 0 {
+    let read_bits = if events.intersects(IoEvents::READ) {
         let ptr = alloc_list(_py, &[fileno_bits]);
         if ptr.is_null() {
             dec_ref_bits(_py, empty_bits);
@@ -46,7 +31,7 @@ unsafe fn asyncio_fd_ready_select_once(
         inc_ref_bits(_py, empty_bits);
         empty_bits
     };
-    let write_bits = if (events & ASYNCIO_SOCKET_IO_EVENT_WRITE) != 0 {
+    let write_bits = if events.intersects(IoEvents::WRITE) {
         let ptr = alloc_list(_py, &[fileno_bits]);
         if ptr.is_null() {
             dec_ref_bits(_py, read_bits);
@@ -163,15 +148,19 @@ fn asyncio_retryable_socket_errno(errno: i64) -> bool {
         || errno == libc::EINPROGRESS as i64
 }
 
+fn boxed_io_events(events: IoEvents) -> MoltObject {
+    MoltObject::from_int(i64::from(events.bits()))
+}
+
 unsafe fn asyncio_pending_with_wait(
     _py: &PyToken<'_>,
-    payload_ptr: *mut u64,
-    slot_idx: usize,
+    owner: *mut u8,
+    wait: AsyncIoWaitSlot,
     fd_bits: u64,
-    io_events: i64,
+    io_events: MoltObject,
 ) -> i64 {
     unsafe {
-        let mut waiter_bits = *payload_ptr.add(slot_idx);
+        let mut waiter_bits = *wait.address(owner);
         if obj_from_bits(waiter_bits).is_none() {
             // Only int-like runtime objects are valid fd carriers here.
             // Raw bit reinterpretation can misread tagged sentinels (e.g. None) as fds.
@@ -194,19 +183,14 @@ unsafe fn asyncio_pending_with_wait(
                 molt_io_wait_new_attached_body(
                     _py,
                     MoltObject::from_int(fd).bits(),
-                    MoltObject::from_int(io_events).bits(),
+                    io_events.bits(),
                     MoltObject::none().bits(),
                 )
             };
             if obj_from_bits(waiter_bits).is_none() {
                 return waiter_bits as i64;
             }
-            crate::object::payload_refs::store_owned(
-                _py,
-                payload_ptr.cast(),
-                slot_idx * std::mem::size_of::<u64>(),
-                waiter_bits,
-            );
+            crate::object::payload_refs::store_owned(_py, owner, wait.byte_offset(), waiter_bits);
         }
         let wait_res = molt_future_poll_attached_body(_py, waiter_bits);
         if wait_res == pending_bits_i64() {
@@ -215,25 +199,19 @@ unsafe fn asyncio_pending_with_wait(
         if exception_pending(_py) {
             return wait_res;
         }
-        asyncio_drop_slot_ref(_py, payload_ptr, slot_idx);
+        asyncio_release_waiter(_py, owner, wait);
         pending_bits_i64()
     }
 }
 
 unsafe fn asyncio_pending_with_connect_retry(
     _py: &PyToken<'_>,
-    payload_ptr: *mut u64,
-    slot_idx: usize,
+    owner: *mut u8,
+    wait: AsyncIoWaitSlot,
     fd_bits: u64,
 ) -> i64 {
     unsafe {
-        asyncio_pending_with_wait(
-            _py,
-            payload_ptr,
-            slot_idx,
-            fd_bits,
-            ASYNCIO_SOCKET_IO_EVENT_WRITE,
-        )
+        asyncio_pending_with_wait(_py, owner, wait, fd_bits, boxed_io_events(IoEvents::WRITE))
     }
 }
 
@@ -264,8 +242,15 @@ fn asyncio_msg_dontwait() -> i64 {
     }
 }
 
-unsafe fn asyncio_drop_payload_slots<const N: usize>(_py: &PyToken<'_>, payload_ptr: *mut u64) {
-    unsafe { crate::object::payload_refs::clear_prefix::<N>(_py, payload_ptr.cast()) };
+fn asyncio_release_payload(py: &PyToken<'_>, values: impl IntoIterator<Item = u64>) {
+    for bits in values {
+        dec_ref_bits(py, bits);
+    }
+}
+
+unsafe fn asyncio_release_waiter(py: &PyToken<'_>, owner: *mut u8, wait: AsyncIoWaitSlot) {
+    let retired = unsafe { crate::object::payload_refs::take(owner, wait.byte_offset()) };
+    dec_ref_bits(py, retired);
 }
 
 /// # Safety
@@ -282,7 +267,7 @@ pub(crate) fn molt_asyncio_fd_watcher_new_attached_body(
         let obj_bits = molt_future_new_attached_body(
             _py,
             asyncio_fd_watcher_poll_fn_addr(),
-            (6 * std::mem::size_of::<u64>()) as u64,
+            (AsyncFdWatcherPayload::BYTES) as u64,
         );
         if obj_from_bits(obj_bits).is_none() {
             return obj_bits;
@@ -290,14 +275,16 @@ pub(crate) fn molt_asyncio_fd_watcher_new_attached_body(
         let Some(obj_ptr) = resolve_obj_ptr(obj_bits) else {
             return MoltObject::none().bits();
         };
-        let payload_ptr = obj_ptr as *mut u64;
+        let payload_ptr = obj_ptr.cast::<AsyncFdWatcherPayload>();
         unsafe {
-            *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_REGISTRY) = registry_bits;
-            *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_FILENO) = fileno_bits;
-            *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_CALLBACK) = callback_bits;
-            *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_ARGS) = args_bits;
-            *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_EVENTS) = events_bits;
-            *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_WAIT) = MoltObject::none().bits();
+            payload_ptr.write(AsyncFdWatcherPayload {
+                registry: registry_bits,
+                fileno: fileno_bits,
+                callback: callback_bits,
+                args: args_bits,
+                events: events_bits,
+                wait: MoltObject::none().bits(),
+            });
         }
         inc_ref_bits(_py, registry_bits);
         inc_ref_bits(_py, fileno_bits);
@@ -525,16 +512,16 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
             }
             let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < 6 * std::mem::size_of::<u64>() {
+            if payload_bytes < AsyncFdWatcherPayload::BYTES {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "invalid asyncio fd watcher payload",
                 );
             }
-            let payload_ptr = obj_ptr as *mut u64;
-            let registry_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_REGISTRY);
-            let fileno_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_FILENO);
+            let payload_ptr = obj_ptr.cast::<AsyncFdWatcherPayload>();
+            let registry_bits = (*payload_ptr).registry;
+            let fileno_bits = (*payload_ptr).fileno;
 
             let contains_bits = asyncio_call_method1(
                 _py,
@@ -550,13 +537,16 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
                 dec_ref_bits(_py, contains_bits);
             }
             if !still_registered {
-                asyncio_drop_payload_slots::<6>(_py, payload_ptr);
+                asyncio_release_payload(
+                    _py,
+                    (&mut *payload_ptr).take_owned(MoltObject::none().bits()),
+                );
                 return MoltObject::none().bits() as i64;
             }
 
-            let mut waiter_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_WAIT);
+            let mut waiter_bits = (*payload_ptr).wait;
             if obj_from_bits(waiter_bits).is_none() {
-                let events_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_EVENTS);
+                let events_bits = (*payload_ptr).events;
                 waiter_bits = molt_io_wait_new_attached_body(
                     _py,
                     fileno_bits,
@@ -588,10 +578,10 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
                         if obj_from_bits(waiter_bits).is_none() {
                             return waiter_bits as i64;
                         }
-                        *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_WAIT) = waiter_bits;
+                        (*payload_ptr).wait = waiter_bits;
                     }
                 } else {
-                    *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_WAIT) = waiter_bits;
+                    (*payload_ptr).wait = waiter_bits;
                 }
             }
 
@@ -609,10 +599,13 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
                         return raised as i64;
                     }
                     dec_ref_bits(_py, exc_bits);
-                    asyncio_drop_payload_slots::<6>(_py, payload_ptr);
+                    asyncio_release_payload(
+                        _py,
+                        (&mut *payload_ptr).take_owned(MoltObject::none().bits()),
+                    );
                     return MoltObject::none().bits() as i64;
                 }
-                asyncio_drop_slot_ref(_py, payload_ptr, ASYNCIO_FD_WATCHER_SLOT_WAIT);
+                asyncio_release_waiter(_py, obj_ptr, AsyncFdWatcherPayload::WAIT);
             }
 
             let contains_bits = asyncio_call_method1(
@@ -629,12 +622,15 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
                 dec_ref_bits(_py, contains_bits);
             }
             if !still_registered {
-                asyncio_drop_payload_slots::<6>(_py, payload_ptr);
+                asyncio_release_payload(
+                    _py,
+                    (&mut *payload_ptr).take_owned(MoltObject::none().bits()),
+                );
                 return MoltObject::none().bits() as i64;
             }
 
-            let callback_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_CALLBACK);
-            let args_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_ARGS);
+            let callback_bits = (*payload_ptr).callback;
+            let args_bits = (*payload_ptr).args;
             let callback_res = asyncio_call_with_args(_py, callback_bits, args_bits);
             if exception_pending(_py) {
                 let exc_bits = asyncio_take_pending_exception_bits(_py);
@@ -646,14 +642,15 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
                 }
                 let errno = asyncio_oserror_errno_from_exception(_py, exc_bits).unwrap_or(i64::MIN);
                 dec_ref_bits(_py, exc_bits);
-                let events_bits = *payload_ptr.add(ASYNCIO_FD_WATCHER_SLOT_EVENTS);
-                let default_events = ASYNCIO_SOCKET_IO_EVENT_READ | ASYNCIO_SOCKET_IO_EVENT_WRITE;
-                let events = to_i64(obj_from_bits(events_bits)).unwrap_or(default_events);
+                let events_bits = (*payload_ptr).events;
+                let events = to_i64(obj_from_bits(events_bits))
+                    .map(MoltObject::from_int)
+                    .unwrap_or_else(|| boxed_io_events(IoEvents::READ | IoEvents::WRITE));
                 if errno != i64::MIN && asyncio_retryable_socket_errno(errno) {
                     return asyncio_pending_with_wait(
                         _py,
-                        payload_ptr,
-                        ASYNCIO_FD_WATCHER_SLOT_WAIT,
+                        obj_ptr,
+                        AsyncFdWatcherPayload::WAIT,
                         fileno_bits,
                         events,
                     );
@@ -663,8 +660,8 @@ pub(crate) unsafe fn molt_asyncio_fd_watcher_poll_attached_body(
                 // Re-arm the watcher to avoid silently dropping callbacks on non-fatal errors.
                 return asyncio_pending_with_wait(
                     _py,
-                    payload_ptr,
-                    ASYNCIO_FD_WATCHER_SLOT_WAIT,
+                    obj_ptr,
+                    AsyncFdWatcherPayload::WAIT,
                     fileno_bits,
                     events,
                 );
@@ -696,7 +693,7 @@ pub(crate) fn molt_asyncio_server_accept_loop_new_attached_body(
         let obj_bits = molt_future_new_attached_body(
             _py,
             asyncio_server_accept_loop_poll_fn_addr(),
-            (8 * std::mem::size_of::<u64>()) as u64,
+            (AsyncServerAcceptPayload::BYTES) as u64,
         );
         if obj_from_bits(obj_bits).is_none() {
             if !obj_from_bits(fd_bits).is_none() {
@@ -710,16 +707,18 @@ pub(crate) fn molt_asyncio_server_accept_loop_new_attached_body(
             }
             return MoltObject::none().bits();
         };
-        let payload_ptr = obj_ptr as *mut u64;
+        let payload_ptr = obj_ptr.cast::<AsyncServerAcceptPayload>();
         unsafe {
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_SOCK) = sock_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_CALLBACK) = callback_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_LOOP) = loop_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_READER_CTOR) = reader_ctor_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_WRITER_CTOR) = writer_ctor_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_CLOSED_PROBE) = closed_probe_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_FD) = fd_bits;
-            *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_WAIT) = MoltObject::none().bits();
+            payload_ptr.write(AsyncServerAcceptPayload {
+                sock: sock_bits,
+                callback: callback_bits,
+                loop_bits,
+                reader_ctor: reader_ctor_bits,
+                writer_ctor: writer_ctor_bits,
+                closed_probe: closed_probe_bits,
+                fd: fd_bits,
+                wait: MoltObject::none().bits(),
+            });
         }
         inc_ref_bits(_py, sock_bits);
         inc_ref_bits(_py, callback_bits);
@@ -745,15 +744,15 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
             }
             let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < 8 * std::mem::size_of::<u64>() {
+            if payload_bytes < AsyncServerAcceptPayload::BYTES {
                 return raise_exception::<i64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "invalid asyncio server accept loop payload",
                 );
             }
-            let payload_ptr = obj_ptr as *mut u64;
-            let closed_probe_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_CLOSED_PROBE);
+            let payload_ptr = obj_ptr.cast::<AsyncServerAcceptPayload>();
+            let closed_probe_bits = (*payload_ptr).closed_probe;
             let closed_bits = call_callable0(_py, closed_probe_bits);
             if exception_pending(_py) {
                 return closed_bits as i64;
@@ -763,19 +762,22 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                 dec_ref_bits(_py, closed_bits);
             }
             if is_closed {
-                asyncio_drop_payload_slots::<8>(_py, payload_ptr);
+                asyncio_release_payload(
+                    _py,
+                    (&mut *payload_ptr).take_owned(MoltObject::none().bits()),
+                );
                 return MoltObject::none().bits() as i64;
             }
 
-            let mut waiter_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_WAIT);
+            let mut waiter_bits = (*payload_ptr).wait;
             if obj_from_bits(waiter_bits).is_none() {
-                let sock_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_SOCK);
-                let fd_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_FD);
+                let sock_bits = (*payload_ptr).sock;
+                let fd_bits = (*payload_ptr).fd;
                 waiter_bits = molt_asyncio_sock_accept_new_attached_body(_py, sock_bits, fd_bits);
                 if obj_from_bits(waiter_bits).is_none() {
                     return waiter_bits as i64;
                 }
-                *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_WAIT) = waiter_bits;
+                (*payload_ptr).wait = waiter_bits;
             }
 
             let wait_res = molt_future_poll_attached_body(_py, waiter_bits);
@@ -786,7 +788,10 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                 let exc_bits = asyncio_take_pending_exception_bits(_py);
                 if asyncio_exception_is_cancelled(_py, exc_bits) {
                     dec_ref_bits(_py, exc_bits);
-                    asyncio_drop_payload_slots::<8>(_py, payload_ptr);
+                    asyncio_release_payload(
+                        _py,
+                        (&mut *payload_ptr).take_owned(MoltObject::none().bits()),
+                    );
                     return MoltObject::none().bits() as i64;
                 }
                 let fatal = asyncio_exception_escapes_callback(_py, exc_bits);
@@ -796,11 +801,11 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                     return raised as i64;
                 }
                 dec_ref_bits(_py, exc_bits);
-                asyncio_drop_slot_ref(_py, payload_ptr, ASYNCIO_SERVER_ACCEPT_SLOT_WAIT);
+                asyncio_release_waiter(_py, obj_ptr, AsyncServerAcceptPayload::WAIT);
                 return pending_bits_i64();
             }
 
-            asyncio_drop_slot_ref(_py, payload_ptr, ASYNCIO_SERVER_ACCEPT_SLOT_WAIT);
+            asyncio_release_waiter(_py, obj_ptr, AsyncServerAcceptPayload::WAIT);
             let accepted_bits = wait_res as u64;
             let conn_bits = molt_getitem_method_attached_body(
                 _py,
@@ -841,7 +846,7 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                 dec_ref_bits(_py, setblocking_bits);
             }
 
-            let reader_ctor_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_READER_CTOR);
+            let reader_ctor_bits = (*payload_ptr).reader_ctor;
             let reader_bits = call_callable1(_py, reader_ctor_bits, conn_bits);
             if exception_pending(_py) {
                 let exc_bits = asyncio_take_pending_exception_bits(_py);
@@ -857,7 +862,7 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                 return pending_bits_i64();
             }
 
-            let writer_ctor_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_WRITER_CTOR);
+            let writer_ctor_bits = (*payload_ptr).writer_ctor;
             let writer_bits = call_callable1(_py, writer_ctor_bits, conn_bits);
             if exception_pending(_py) {
                 let exc_bits = asyncio_take_pending_exception_bits(_py);
@@ -876,7 +881,7 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                 return pending_bits_i64();
             }
 
-            let callback_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_CALLBACK);
+            let callback_bits = (*payload_ptr).callback;
             let callback_res = call_callable2(_py, callback_bits, reader_bits, writer_bits);
             if !obj_from_bits(reader_bits).is_none() {
                 dec_ref_bits(_py, reader_bits);
@@ -898,7 +903,7 @@ pub(crate) unsafe fn molt_asyncio_server_accept_loop_poll_attached_body(
                 return pending_bits_i64();
             }
 
-            let loop_bits = *payload_ptr.add(ASYNCIO_SERVER_ACCEPT_SLOT_LOOP);
+            let loop_bits = (*payload_ptr).loop_bits;
             let spawn_bits =
                 asyncio_call_method1(_py, loop_bits, crate::NameId::CreateTask, callback_res);
             if !obj_from_bits(callback_res).is_none() {

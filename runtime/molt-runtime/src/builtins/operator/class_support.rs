@@ -1,3 +1,7 @@
+use molt_codegen_abi::{
+    OperatorAttrGetterPayload, OperatorItemGetterPayload, OperatorMethodCallerPayload,
+};
+
 use crate::PyToken;
 use crate::builtins::functions::native_callable::NativeCallableKind;
 use crate::builtins::types::{
@@ -26,11 +30,11 @@ pub(super) fn itemgetter_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &operator.itemgetter_class,
-        "itemgetter",
+        crate::NameId::Itemgetter.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false),
-            native_module: Some("operator"),
-            layout_size: 16,
+            native_module: Some(crate::NameId::OperatorModule.as_str()),
+            layout_size: OperatorItemGetterPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::OperatorItemGetter),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -59,11 +63,11 @@ pub(super) fn attrgetter_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &operator.attrgetter_class,
-        "attrgetter",
+        crate::NameId::Attrgetter.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false),
-            native_module: Some("operator"),
-            layout_size: 16,
+            native_module: Some(crate::NameId::OperatorModule.as_str()),
+            layout_size: OperatorAttrGetterPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::OperatorAttrGetter),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -92,11 +96,11 @@ pub(super) fn methodcaller_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &operator.methodcaller_class,
-        "methodcaller",
+        crate::NameId::Methodcaller.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false),
-            native_module: Some("operator"),
-            layout_size: 32,
+            native_module: Some(crate::NameId::OperatorModule.as_str()),
+            layout_size: OperatorMethodCallerPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::OperatorMethodCaller),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },

@@ -8,27 +8,9 @@
 extern "C" {
 #endif
 
-#define MOLT_C_API_VERSION 5u
-#define MOLT_BUFFER_MAX_NDIM 64u
-#define MOLT_BUFFER_FORMAT_CAP 16u
-
+#define MOLT_C_API_VERSION 23u
 typedef uint64_t MoltHandle;
-
-typedef struct MoltBufferView {
-  uint8_t *data;
-  uint64_t len;
-  uint64_t backing_capacity;
-  /* Canonical bool: 0 writable, 1 read-only; other values are rejected. */
-  uint32_t readonly;
-  uint32_t ndim;
-  uint64_t itemsize;
-  intptr_t offset;
-  MoltHandle owner;
-  MoltHandle base;
-  intptr_t shape[MOLT_BUFFER_MAX_NDIM];
-  intptr_t strides[MOLT_BUFFER_MAX_NDIM];
-  char format[MOLT_BUFFER_FORMAT_CAP];
-} MoltBufferView;
+#include "shared/_molt_buffer_view.generated.h"
 
 typedef int32_t (*MoltCHeapBufferExporter)(uintptr_t ptr, MoltBufferView *out_view);
 typedef int32_t (*MoltCHeapBufferReleaser)(uintptr_t ptr, MoltBufferView *view);

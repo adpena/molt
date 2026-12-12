@@ -14,7 +14,7 @@ use crate::object::ops_sys::runtime_target_minor;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
 pub(crate) use molt_runtime_platform::env_support::{
-    locale_encoding, os_name_str, process_env_set, process_env_snapshot, set_locale,
+    locale_encoding, os_name_str, process_env_set, process_env_snapshot, set_locale, sys_platform,
     sys_platform_str,
 };
 pub(crate) use molt_runtime_platform::importlib_support::{
@@ -26,16 +26,6 @@ use molt_runtime_platform::path_text::{
 use molt_runtime_platform::uuid_support::{
     uuid_node, uuid_v1_bytes, uuid_v3_bytes, uuid_v4_bytes, uuid_v5_bytes,
 };
-
-// --- Platform constants ---
-
-// I/O readiness events shared by the networking I/O driver and `select`.
-#[cfg(any(molt_net, feature = "stdlib_select"))]
-pub(crate) const IO_EVENT_READ: u32 = 1;
-#[cfg(any(molt_net, feature = "stdlib_select"))]
-pub(crate) const IO_EVENT_WRITE: u32 = 1 << 1;
-#[cfg(any(molt_net, feature = "stdlib_select"))]
-pub(crate) const IO_EVENT_ERROR: u32 = 1 << 2;
 
 // --- errno/socket/env helpers ---
 
@@ -382,7 +372,7 @@ fn sys_bootstrap_state_from_module_file(
         .get()
         .expect("startup controls");
     let module_roots_raw = &startup.module_roots;
-    let windows_paths = sys_platform_str().starts_with("win");
+    let windows_paths = sys_platform().is_windows();
     let sep = if windows_paths { ';' } else { ':' };
     let path_sep = if windows_paths { '\\' } else { '/' };
     let pwd = startup.pwd.clone();
@@ -480,17 +470,13 @@ fn call_callable_positional(
     ))
 }
 
-fn importlib_extension_exec_unavailable(
-    _py: &PyToken<'_>,
-    module_name: &str,
-    path: &str,
-    kind: &str,
-) -> u64 {
+#[cfg(not(all(feature = "cext_loader", not(target_arch = "wasm32"))))]
+fn importlib_extension_exec_unavailable(_py: &PyToken<'_>, module_name: &str, path: &str) -> u64 {
     raise_exception::<u64>(
         _py,
         BuiltinExc::ImportError,
         &format!(
-            "{kind} module {module_name:?} at {path:?} has no compiler-emitted body in this binary"
+            "extension module {module_name:?} at {path:?} has no compiler-emitted body in this binary"
         ),
     )
 }
@@ -501,35 +487,85 @@ fn source_extension_libraries() -> &'static Mutex<Vec<libloading::Library>> {
 }
 
 #[cfg(all(feature = "source_extension_loader", not(target_arch = "wasm32")))]
+enum SourceExtensionLoadError {
+    InvalidModuleHandle,
+    NonModuleObject,
+    MissingModuleDictionary,
+    InvalidModuleDictionary,
+    DictionaryMergeRaised,
+    IncompleteDictionaryMerge,
+    UnavailableModules,
+    InvalidModulesDictionary,
+    ModulesKeyAllocation,
+    ModulesPublication,
+    TypeReadiness,
+    OpenLibrary(libloading::Error),
+    MissingInitSymbol(libloading::Error),
+    InitRaised,
+    NullInitResult,
+}
+
+#[cfg(all(feature = "source_extension_loader", not(target_arch = "wasm32")))]
+impl SourceExtensionLoadError {
+    fn diagnostic(&self, init_symbol: &str) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::InvalidModuleHandle => "PyInit returned an invalid module handle",
+            Self::NonModuleObject => "PyInit returned a non-module object",
+            Self::MissingModuleDictionary => "PyInit module has no dictionary",
+            Self::InvalidModuleDictionary => "PyInit module dictionary is not a dict",
+            Self::DictionaryMergeRaised => "module dictionary merge raised",
+            Self::IncompleteDictionaryMerge => "module dictionary merge did not complete",
+            Self::UnavailableModules => "failed to access sys.modules",
+            Self::InvalidModulesDictionary => "sys.modules is not a dict",
+            Self::ModulesKeyAllocation => "failed to allocate sys.modules key",
+            Self::ModulesPublication => "failed to install source extension in sys.modules",
+            Self::TypeReadiness => "C type readiness failed before extension loading",
+            Self::OpenLibrary(error) => return format!("dlopen failed: {error}").into(),
+            Self::MissingInitSymbol(error) => {
+                return format!("missing init symbol {init_symbol}: {error}").into();
+            }
+            Self::InitRaised => {
+                return format!("{init_symbol} raised during initialization").into();
+            }
+            Self::NullInitResult => return format!("{init_symbol} returned NULL").into(),
+        }
+        .into()
+    }
+}
+
+#[cfg(all(feature = "source_extension_loader", not(target_arch = "wasm32")))]
 fn source_extension_merge_module_dict(
     _py: &PyToken<'_>,
     namespace_ptr: *mut u8,
     module_bits: u64,
-) -> Result<(), String> {
+) -> Result<(), SourceExtensionLoadError> {
     let Some(module_ptr) = obj_from_bits(module_bits).as_ptr() else {
-        return Err("PyInit returned an invalid module handle".to_string());
+        return Err(SourceExtensionLoadError::InvalidModuleHandle);
     };
     if unsafe { object_type_id(module_ptr) } != TYPE_ID_MODULE {
-        return Err("PyInit returned a non-module object".to_string());
+        return Err(SourceExtensionLoadError::NonModuleObject);
     }
     let module_dict_bits = unsafe { crate::object::layout::module_dict_bits(module_ptr) };
     let Some(dict_ptr) = obj_from_bits(module_dict_bits).as_ptr() else {
-        return Err("PyInit module has no dictionary".to_string());
+        return Err(SourceExtensionLoadError::MissingModuleDictionary);
     };
     if unsafe { object_type_id(dict_ptr) } != TYPE_ID_DICT {
-        return Err("PyInit module dictionary is not a dict".to_string());
+        return Err(SourceExtensionLoadError::InvalidModuleDictionary);
     }
-    unsafe {
+    let completed = unsafe {
         crate::object::ops_dict::dict_update_apply(
             _py,
             MoltObject::from_ptr(namespace_ptr).bits(),
             crate::object::ops_dict::dict_update_set_in_place,
             module_dict_bits,
-        );
-    }
+        )
+    };
     if exception_pending(_py) {
         clear_exception(_py);
-        return Err("module dictionary merge raised".to_string());
+        return Err(SourceExtensionLoadError::DictionaryMergeRaised);
+    }
+    if !completed {
+        return Err(SourceExtensionLoadError::IncompleteDictionaryMerge);
     }
     Ok(())
 }
@@ -539,21 +575,21 @@ fn source_extension_install_sys_module(
     _py: &PyToken<'_>,
     module_name: &str,
     module_bits: u64,
-) -> Result<(), String> {
+) -> Result<(), SourceExtensionLoadError> {
     let modules_bits = match importlib_runtime_modules_bits(_py) {
         Ok(bits) => bits,
         Err(_) => {
             if exception_pending(_py) {
                 clear_exception(_py);
             }
-            return Err("failed to access sys.modules".to_string());
+            return Err(SourceExtensionLoadError::UnavailableModules);
         }
     };
     let Some(modules_ptr) = obj_from_bits(modules_bits).as_ptr() else {
-        return Err("sys.modules is not a dict".to_string());
+        return Err(SourceExtensionLoadError::InvalidModulesDictionary);
     };
     if unsafe { object_type_id(modules_ptr) } != TYPE_ID_DICT {
-        return Err("sys.modules is not a dict".to_string());
+        return Err(SourceExtensionLoadError::InvalidModulesDictionary);
     }
     let name_bits = match alloc_str_bits(_py, module_name) {
         Ok(bits) => bits,
@@ -561,7 +597,7 @@ fn source_extension_install_sys_module(
             if exception_pending(_py) {
                 clear_exception(_py);
             }
-            return Err("failed to allocate sys.modules key".to_string());
+            return Err(SourceExtensionLoadError::ModulesKeyAllocation);
         }
     };
     let set_result = importlib_dict_set_string_key(_py, modules_ptr, name_bits, module_bits);
@@ -572,7 +608,7 @@ fn source_extension_install_sys_module(
         if exception_pending(_py) {
             clear_exception(_py);
         }
-        return Err("failed to install source extension in sys.modules".to_string());
+        return Err(SourceExtensionLoadError::ModulesPublication);
     }
     Ok(())
 }
@@ -584,20 +620,20 @@ fn source_extension_loader_dlopen(
     module_name: &str,
     path: &str,
     init_symbol: &str,
-) -> Result<(), String> {
+) -> Result<(), SourceExtensionLoadError> {
     type InitFn = unsafe extern "C" fn() -> *mut u8;
     let _execution = crate::concurrency::execution::RuntimeExecutionGuard::enter();
     // A library constructor can read exported C type fields before PyInit.
     if !crate::cpython_abi_hooks::expose_cpython_types() {
-        return Err("C type readiness failed before extension loading".to_owned());
+        return Err(SourceExtensionLoadError::TypeReadiness);
     }
     let library = unsafe { libloading::Library::new(Path::new(path)) }
-        .map_err(|err| format!("dlopen failed: {err}"))?;
+        .map_err(SourceExtensionLoadError::OpenLibrary)?;
     let module_ptr = {
         let init_fn: libloading::Symbol<'_, InitFn> = unsafe {
             library
                 .get(init_symbol.as_bytes())
-                .map_err(|err| format!("missing init symbol {init_symbol}: {err}"))?
+                .map_err(SourceExtensionLoadError::MissingInitSymbol)?
         };
         let foreign = molt_cpython_abi::hooks::ForeignExecutionGuard::capture();
         let result = unsafe { init_fn() };
@@ -606,10 +642,10 @@ fn source_extension_loader_dlopen(
     };
     if exception_pending(_py) {
         clear_exception(_py);
-        return Err(format!("{init_symbol} raised during initialization"));
+        return Err(SourceExtensionLoadError::InitRaised);
     }
     if module_ptr.is_null() {
-        return Err(format!("{init_symbol} returned NULL"));
+        return Err(SourceExtensionLoadError::NullInitResult);
     }
     let module_bits = module_ptr as usize as u64;
     source_extension_merge_module_dict(_py, namespace_ptr, module_bits)?;
