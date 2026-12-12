@@ -146,7 +146,8 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
     for writer in ["prepared", "dispatch", "forwarded"] {
         assert_eq!(modules[writer]["len"], Err(BuiltinWriter::ComputedOwnWrite));
     }
-    let (mask, refusals) = lowering_fields(&inputs[0], &inputs);
+    let (mask, refusals) =
+        lowering_fields(ModuleId(0), &inputs[0], &inputs, &MappingSites::default());
     assert_eq!(
         mask,
         [
