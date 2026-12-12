@@ -101,10 +101,10 @@ class FarmState:
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
 
-    def protects_postsubmit(self, host: Host) -> bool:
-        return FarmPurpose.POSTSUBMIT in host.gate_purposes and (
-            FarmPurpose.POSTSUBMIT in self.holders or None in self.holders
-        )
+    def protects_postsubmit(self) -> bool:
+        # A live run can outlast the inventory that placed it. Only a
+        # descriptor-bound purpose excludes post-submit on an occupied slot.
+        return FarmPurpose.POSTSUBMIT in self.holders or None in self.holders
 
 
 def farm_state(host: Host) -> FarmState:
@@ -294,7 +294,7 @@ def place_run(
             if purpose in (
                 FarmPurpose.EXEC,
                 FarmPurpose.MEASUREMENT,
-            ) and state.protects_postsubmit(host):
+            ) and state.protects_postsubmit():
                 facts[host.name] = dict(
                     asdict(state), refused="postsubmit active or holder unknown"
                 )
@@ -1307,7 +1307,7 @@ def main() -> int:
             try:
                 state = farm_state(host)
                 target = reclaim_target_bytes({})
-                if state.protects_postsubmit(host):
+                if state.protects_postsubmit():
                     print(f"{host.name}: postsubmit active or holder unknown")
                 elif state.free_bytes < target:
                     reclaim_remote(

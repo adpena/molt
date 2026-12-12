@@ -12619,8 +12619,12 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(cargo) == "b"
     assert pick(python) == "a"
     states["b"] = room
-    candidates = trunk_landing._pinned_hosts(tools / "cross_hosts.toml")
-    candidates[1].gate_purposes += (FarmPurpose.POSTSUBMIT,)
+    # Both hosts now accept only exec. An older controller can still
+    # own the service lock or an unlabelled slot on either host.
+    states["a"] = replace(room, busy_slots=(0,), holders=(None,))
+    assert pick(python) == "b"
+    states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
+    assert pick(python) == "a"
     states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))
     assert pick(python) == "b"
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))

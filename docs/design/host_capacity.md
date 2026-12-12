@@ -543,8 +543,13 @@ under its existing slot lock. Accept the hint only while that descriptor
 still names this locked file. A prior controller can otherwise leave an
 exec label under a postsubmit lock, observed on Lima in run 3d6c4ceb.
 An absent or stale binding counts as an unknown holder.
-Skip the postsubmit host for worker proofs and measurements while a held
-slot reports postsubmit or an unknown owner. A target-free postsubmit
+Exclude any host from worker proofs, measurements and worker-initiated
+reclaim while a held slot reports postsubmit or an unknown owner. Current
+inventory governs new placements only. A prior controller placed postsubmit
+f483730e on Lima before the new inventory restricted that purpose to WSL.
+During the overlap with a worker build, six controller tests hit the disk
+floor at 23.57 GB free. They passed together after that build released its
+target. A target-free postsubmit
 uses a distinct shared service lock so the same probe can see it without
 consuming a numbered slot. Ignore unlocked contents.
 Choose the lexicographic minimum in this order.

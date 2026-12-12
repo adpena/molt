@@ -126,8 +126,9 @@ buffer kernels, behind the gate in
 ### Guardrails
 
 - Farm jobs carry the planner's resource and target effects into placement.
-  Place against live leases and bound overtaking in both queues. Share owned
-  build stores and retire each builder's private state with its run.
+  Respect live leases across controller changes and bound overtaking in
+  both queues. Share owned build stores and retire each builder's private
+  state with its run.
   Extend the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
   to heavy compiler builds and the full landing budget.
 
