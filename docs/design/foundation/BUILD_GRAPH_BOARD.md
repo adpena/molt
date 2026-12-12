@@ -25,15 +25,15 @@ None  -  every dependency edge respects the declared layer ordering.
 | 29 | `molt-text-storage` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
 | 27 | `molt-lang-obj-model` | L1 | molt-backend, molt-cext-discovery, molt-discovery, molt-gpu-runtime, molt-jit, molt-lang-cpython-abi... |
 | 23 | `molt-runtime-core` | L2 | molt-cext-discovery, molt-gpu-runtime, molt-jit, molt-runtime, molt-runtime-asyncio, molt-runtime-capi... |
-| 16 | `molt-scalar` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-ir, molt-jit, molt-lang-cpython-abi... |
+| 17 | `molt-scalar` | L0 | molt-backend, molt-backend-native, molt-cext-discovery, molt-ir, molt-ir-verify, molt-jit... |
 | 11 | `molt-runtime-platform` | L0 | molt-cext-discovery, molt-lang-cpython-abi, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto... |
-| 8 | `molt-host-process` | L0 | molt-backend, molt-backend-native, molt-jit, molt-launcher, molt-passes, molt-tir... |
+| 9 | `molt-host-process` | L0 | molt-backend, molt-backend-native, molt-ir-verify, molt-jit, molt-launcher, molt-passes... |
+| 9 | `molt-python-identity` | L0 | molt-backend, molt-backend-native, molt-discovery, molt-ir, molt-ir-verify, molt-jit... |
+| 9 | `molt-python-text` | L0 | molt-backend, molt-backend-native, molt-discovery, molt-ir, molt-ir-verify, molt-jit... |
 | 8 | `molt-lang-cpython-abi` | L3 | molt-cext-discovery, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto, molt-runtime-http... |
-| 8 | `molt-python-identity` | L0 | molt-backend, molt-backend-native, molt-discovery, molt-ir, molt-jit, molt-passes... |
-| 8 | `molt-python-text` | L0 | molt-backend, molt-backend-native, molt-discovery, molt-ir, molt-jit, molt-passes... |
 | 7 | `molt-artifact-publish` | L0 | molt-backend, molt-backend-native, molt-jit, molt-launcher, molt-passes, molt-tir... |
+| 7 | `molt-ir` | L0 | molt-backend, molt-backend-native, molt-ir-verify, molt-jit, molt-passes, molt-tir... |
 | 7 | `molt-runtime-capi` | L4 | molt-cext-discovery, molt-runtime, molt-runtime-compression, molt-runtime-crypto, molt-runtime-http, molt-runtime-path... |
-| 6 | `molt-ir` | L0 | molt-backend, molt-backend-native, molt-jit, molt-passes, molt-tir, molt-wasm-host |
 | 5 | `zlib-rs` | L0 | molt-backend, molt-cext-discovery, molt-discovery, molt-runtime, molt-runtime-compression |
 | 4 | `molt-passes` | L1 | molt-backend, molt-backend-native, molt-jit, molt-tir |
 | 4 | `molt-python-codec` | L1 | molt-backend, molt-cext-discovery, molt-runtime, molt-stdlib-text |
@@ -76,6 +76,7 @@ None  -  every dependency edge respects the declared layer ordering.
 | 0 | `molt-cext-discovery` | L7 |  |
 | 0 | `molt-embed` | L5 |  |
 | 0 | `molt-harness` | L0 |  |
+| 0 | `molt-ir-verify` | L1 |  |
 | 0 | `molt-jit` | L4 |  |
 | 0 | `molt-launcher` | L1 |  |
 | 0 | `molt-runtime-protobuf` | L0 |  |
@@ -85,7 +86,7 @@ None  -  every dependency edge respects the declared layer ordering.
 ## Declared layer map (`runtime/crate_graph.toml`)
 
 - **Layer 0:** `cranelift-object`, `molt-artifact-publish`, `molt-build-record`, `molt-codegen-abi`, `molt-db`, `molt-gpu`, `molt-harness`, `molt-host-process`, `molt-ir`, `molt-llvm-link`, `molt-python-identity`, `molt-python-text`, `molt-runtime-platform`, `molt-runtime-protobuf`, `molt-scalar`, `molt-source-capture`, `molt-text-storage`, `zlib-rs`
-- **Layer 1:** `molt-lang-obj-model`, `molt-launcher`, `molt-passes`, `molt-python-codec`, `molt-wasm-facts`, `molt-worker`
+- **Layer 1:** `molt-ir-verify`, `molt-lang-obj-model`, `molt-launcher`, `molt-passes`, `molt-python-codec`, `molt-wasm-facts`, `molt-worker`
 - **Layer 2:** `molt-discovery`, `molt-runtime-core`, `molt-tir`
 - **Layer 3:** `molt-backend-native`, `molt-gpu-runtime`, `molt-lang-cpython-abi`, `molt-runtime-asyncio`, `molt-runtime-audit`, `molt-runtime-collections`, `molt-runtime-constants`, `molt-runtime-diagnostics`, `molt-runtime-ipaddress`, `molt-runtime-itertools`, `molt-runtime-logging`, `molt-runtime-math`, `molt-runtime-regex`, `molt-runtime-resource`, `molt-runtime-stringprep`, `molt-runtime-tk`, `molt-runtime-vfs`, `molt-runtime-xml`, `molt-runtime-zoneinfo`, `molt-stdlib-graphlib`, `molt-stdlib-text`
 - **Layer 4:** `molt-backend`, `molt-jit`, `molt-runtime-capi`

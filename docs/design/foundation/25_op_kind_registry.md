@@ -1077,6 +1077,22 @@ within the same 32 kinds. On the pass test build the translation check
 took 367.5 ms, including source emission. The isolated CPython check took
 88 ms. Its stdout had one line per case.
 
+On 12 December 2026 the Linux AArch64 run dbf673ff checked tree
+0beacfa948a8 against aece000282. Cranelift dev matched all 6,942
+CPython 3.15.2 output lines. The earlier scalar migration alone had
+slowed bench_sum from 226 to 246 ms on a separate run. A guarded
+integer intermediate was being boxed again inside a loop in a cold
+module. Preserve the exact full-width result across one materialization
+only. Two boxes could expose different identities. Negating the minimum
+inline payload for checked subtraction also needs a full-width result.
+
+Across 20 interleaved executions per variant, bench_sum median wall time
+fell from 206.787 to 40.697 ms and CPU time from 200.073 to 39.531 ms.
+The held-out bench_float wall medians were 18.266 and 18.877 ms with
+overlapping ranges, and CPU medians were 17.840 and 18.431 ms.
+These are native execution observations for the combined change.
+They do not establish a compiler throughput gain or target parity.
+
 Running the pinned CPython batch continuously is a separate obligation
 from running the Rust test. A warmed compiler
 built each isolated imported-module witness in 2.7–4.3 s. Those product
