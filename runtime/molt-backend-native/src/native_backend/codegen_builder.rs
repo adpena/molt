@@ -11,12 +11,12 @@
 use cranelift_codegen::ir::{StackSlot, TrapCode};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::word::{BranchBuilder, WordBuilder};
+use molt_ir::tir::op_semantics::{Arithmetic, Bitwise};
 use target_lexicon::Architecture;
 
 use super::*;
 use crate::codegen_ssa::{
-    CheckedBinary, CodegenBuilder, FloatBinary, FloatComparison, IntBinary, IntComparison,
-    MachineKind, SiteBody,
+    CheckedBinary, CodegenBuilder, FloatBinary, IntBinary, MachineKind, RichCompareOp, SiteBody,
 };
 
 /// The trap a path that never executes ends with.
@@ -235,12 +235,12 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
     fn int_binary(&mut self, op: IntBinary, left: Value, right: Value, _exact: bool) -> Value {
         let ins = self.ins();
         match op {
-            IntBinary::Add => ins.iadd(left, right),
-            IntBinary::Sub => ins.isub(left, right),
-            IntBinary::Mul => ins.imul(left, right),
-            IntBinary::And => ins.band(left, right),
-            IntBinary::Or => ins.bor(left, right),
-            IntBinary::Xor => ins.bxor(left, right),
+            IntBinary::Arithmetic(Arithmetic::Add) => ins.iadd(left, right),
+            IntBinary::Arithmetic(Arithmetic::Sub) => ins.isub(left, right),
+            IntBinary::Arithmetic(Arithmetic::Mul) => ins.imul(left, right),
+            IntBinary::Bitwise(Bitwise::And) => ins.band(left, right),
+            IntBinary::Bitwise(Bitwise::Or) => ins.bor(left, right),
+            IntBinary::Bitwise(Bitwise::Xor) => ins.bxor(left, right),
             IntBinary::ShiftLeft => ins.ishl(left, right),
             IntBinary::ShiftRightArithmetic => ins.sshr(left, right),
             IntBinary::ShiftRightLogical => ins.ushr(left, right),
@@ -248,14 +248,14 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
             IntBinary::SignedRemainder => ins.srem(left, right),
         }
     }
-    fn int_compare(&mut self, comparison: IntComparison, left: Value, right: Value) -> Value {
+    fn int_compare(&mut self, comparison: RichCompareOp, left: Value, right: Value) -> Value {
         let condition = match comparison {
-            IntComparison::Equal => IntCC::Equal,
-            IntComparison::NotEqual => IntCC::NotEqual,
-            IntComparison::SignedLess => IntCC::SignedLessThan,
-            IntComparison::SignedLessOrEqual => IntCC::SignedLessThanOrEqual,
-            IntComparison::SignedGreater => IntCC::SignedGreaterThan,
-            IntComparison::SignedGreaterOrEqual => IntCC::SignedGreaterThanOrEqual,
+            RichCompareOp::Eq => IntCC::Equal,
+            RichCompareOp::Ne => IntCC::NotEqual,
+            RichCompareOp::Lt => IntCC::SignedLessThan,
+            RichCompareOp::Le => IntCC::SignedLessThanOrEqual,
+            RichCompareOp::Gt => IntCC::SignedGreaterThan,
+            RichCompareOp::Ge => IntCC::SignedGreaterThanOrEqual,
         };
         self.ins().icmp(condition, left, right)
     }
@@ -297,9 +297,9 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
 
     fn float_binary(&mut self, op: FloatBinary, left: Value, right: Value) -> Value {
         match op {
-            FloatBinary::Add => self.ins().fadd(left, right),
-            FloatBinary::Sub => self.ins().fsub(left, right),
-            FloatBinary::Mul => self.ins().fmul(left, right),
+            FloatBinary::Arithmetic(Arithmetic::Add) => self.ins().fadd(left, right),
+            FloatBinary::Arithmetic(Arithmetic::Sub) => self.ins().fsub(left, right),
+            FloatBinary::Arithmetic(Arithmetic::Mul) => self.ins().fmul(left, right),
             FloatBinary::Divide => self.ins().fdiv(left, right),
             FloatBinary::Remainder => {
                 let mut signature = self.module.make_signature();
@@ -324,16 +324,16 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
     fn float_constant(&mut self, value: f64) -> Value {
         self.ins().f64const(value)
     }
-    fn float_compare(&mut self, comparison: FloatComparison, left: Value, right: Value) -> Value {
+    fn float_compare(&mut self, comparison: RichCompareOp, left: Value, right: Value) -> Value {
         // Cranelift's float conditions other than `NotEqual` are ordered;
         // `NotEqual` is unordered-or-not-equal.
         let condition = match comparison {
-            FloatComparison::OrderedEqual => FloatCC::Equal,
-            FloatComparison::UnorderedOrNotEqual => FloatCC::NotEqual,
-            FloatComparison::OrderedLess => FloatCC::LessThan,
-            FloatComparison::OrderedLessOrEqual => FloatCC::LessThanOrEqual,
-            FloatComparison::OrderedGreater => FloatCC::GreaterThan,
-            FloatComparison::OrderedGreaterOrEqual => FloatCC::GreaterThanOrEqual,
+            RichCompareOp::Eq => FloatCC::Equal,
+            RichCompareOp::Ne => FloatCC::NotEqual,
+            RichCompareOp::Lt => FloatCC::LessThan,
+            RichCompareOp::Le => FloatCC::LessThanOrEqual,
+            RichCompareOp::Gt => FloatCC::GreaterThan,
+            RichCompareOp::Ge => FloatCC::GreaterThanOrEqual,
         };
         self.ins().fcmp(condition, left, right)
     }

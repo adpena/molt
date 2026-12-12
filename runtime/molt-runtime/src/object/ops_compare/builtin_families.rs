@@ -123,7 +123,7 @@ impl BuiltinComparison {
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '{}' requires a '{}' object but received a '{}'",
-                    op.method_name(),
+                    crate::NameId::from(op).as_str(),
                     self.name(),
                     type_name(py, left),
                 ),
@@ -298,9 +298,5 @@ fn numeric(
             return CompareValueOutcome::NotComparable;
         }
     };
-    boolean(
-        order
-            .map(|order| op.test(order))
-            .unwrap_or(op == RichCompareOp::Ne),
-    )
+    boolean(op.test_partial(order))
 }

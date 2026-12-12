@@ -213,6 +213,7 @@ molt_gpu_hip = ["molt-gpu-runtime?/hip-backend"]
 molt_gpu_primitives = ["dep:molt-gpu", "dep:molt-gpu-runtime"]
 
 [dependencies]
+molt-scalar = { path = "../molt-scalar" }
 molt-runtime-capi = { path = "../molt-runtime-capi" }
 # Core runtime (always required)
 molt-codegen-abi = { path = "../molt-codegen-abi" }

@@ -51,6 +51,7 @@ members = [
     "runtime/molt-gpu-runtime",
     "runtime/molt-ir",
     "runtime/molt-ir-verify",
+    "runtime/molt-scalar",
     "runtime/molt-python-identity",
     "runtime/molt-python-text",
     "runtime/molt-python-codec",
