@@ -3153,6 +3153,7 @@ def reclaim_slot_toolchain_partitions(
     required_free_bytes: int,
     measure: Callable[[Path], int],
     environ: Mapping[str, str],
+    proactive: bool,
 ) -> int:
     """Reclaim older compiler inputs while retaining the newest target graph."""
     from tools import disk_guard
@@ -3196,6 +3197,8 @@ def reclaim_slot_toolchain_partitions(
         if removed:
             print(f"{path}: replaced toolchain partition")
             free = measure(custody)
+            if proactive:
+                break  # One replaced partition per slot on the admission path.
         elif error is not None or skipped is not None:
             print(f"{path}: retained ({error or skipped})")
     return free
@@ -3382,7 +3385,7 @@ def collect_farm_targets(
     measure_free: Callable[[Path], int] | None = None,
     environ: Mapping[str, str] | None = None,
     held_slot_fd: int | None = None,
-    units_only: bool = False,
+    proactive: bool = False,
     backing_deficit: bool = False,
 ) -> None:
     """Reclaim farm artifacts from their recorded last use on one host."""
@@ -3415,11 +3418,11 @@ def collect_farm_targets(
         before = measure(custody)
         free = (
             measure(custody)
-            if not units_only and reclaim_farm_host_temp(host, custody)
+            if not proactive and reclaim_farm_host_temp(host, custody)
             else before
         )
         env = os.environ if environ is None else environ
-        if not units_only and free < required_free_bytes and host.checkout is not None:
+        if not proactive and free < required_free_bytes and host.checkout is not None:
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -3458,7 +3461,7 @@ def collect_farm_targets(
                         f"{host.name}: retired bytecode of {len(retired)} removed worktree(s)"
                     )
                     free = measure(custody)
-        if not units_only and free < required_free_bytes and host.checkout is not None:
+        if not proactive and free < required_free_bytes and host.checkout is not None:
             free = reclaim_farm_scratch(
                 host, custody, free, required_free_bytes, measure
             )
@@ -3539,18 +3542,18 @@ def collect_farm_targets(
                         ):
                             # Replaced compiler partitions have recorded last-use
                             # keys. Exhaust those before a cold fingerprint search.
-                            if not units_only:
-                                free = reclaim_slot_toolchain_partitions(
-                                    target,
-                                    custody=custody,
-                                    free=free,
-                                    required_free_bytes=required_free_bytes,
-                                    measure=measure,
-                                    environ=env,
-                                )
-                                if free >= required_free_bytes:
-                                    continue
-                                bounded = not backing_deficit and free >= floor
+                            free = reclaim_slot_toolchain_partitions(
+                                target,
+                                custody=custody,
+                                free=free,
+                                required_free_bytes=required_free_bytes,
+                                measure=measure,
+                                environ=env,
+                                proactive=proactive,
+                            )
+                            if free >= required_free_bytes:
+                                continue
+                            bounded = not backing_deficit and free >= floor
                             # Only the actual shortfall justifies a full merge
                             # by last use. A later admission can resume toward
                             # the higher watermark from the run-owner cursor.
@@ -3569,7 +3572,7 @@ def collect_farm_targets(
                     # Do not evict a whole target on an incomplete search.
                     if (
                         own
-                        or units_only
+                        or proactive
                         or bounded
                         or (not backing_deficit and free >= floor)
                     ):
@@ -3753,8 +3756,8 @@ def require_worker_capacity(
     Admit once after the worker takes its slot and before provisioning. A
     capacity observation before slot acquisition can expire while waiting.
 
-    At the reclaim watermark retire only superseded units. Below the
-    floor run the full collector and remeasure before admitting work.
+    At the reclaim watermark retire superseded partitions and units only.
+    Below the floor run the full collector and remeasure before admitting work.
     """
     from molt.disk_capacity import (
         DISK_GUARD_HIGH_WATER_ENV,
@@ -3809,7 +3812,7 @@ def require_worker_capacity(
                 required_free_bytes=reclaim_target_bytes(env),
                 environ=env,
                 held_slot_fd=held_slot_fd,
-                units_only=True,
+                proactive=True,
             )
         return
     device = root.stat().st_dev

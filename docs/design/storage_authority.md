@@ -1232,6 +1232,15 @@ search as soon as the floor is restored. A backing deficit has its own
 measured goal. Subsequent admissions continue toward the watermark within
 the ordinary per-slot slice.
 
+Lima e30f81ee started with 28,947,570,688 bytes free. The admission
+path skipped all replaced partitions, including one last modified at
+02:51:37 CT before the 03:07 start. The command-free collector had just
+recovered 1.82 GB from eligible partitions on the same host. Use the same
+partition check at the watermark under the slot, artifact and checkout
+locks. Keep the newest and the idle window. Limit ordinary admission to
+one successful partition retirement per slot before the bounded unit
+pass. A hard shortfall still runs full recovery.
+
 On Lima two collected, retired runs still charged 20 GiB each to the
 backing volume. Key each hold by commit and run ID. Before reserving,
 read only those runs on the selected host and device. An interrupted
