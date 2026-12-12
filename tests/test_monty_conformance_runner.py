@@ -384,8 +384,8 @@ def test_conformance_batch_server_starts_in_guarded_process_group(
 
 @pytest.mark.parametrize("closed", [True, False])
 def test_run_binary_reports_guard_timeout_as_timeout(
-    monkeypatch, tmp_path: Path, closed: bool
-):
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed: bool
+) -> None:
     binary = tmp_path / "molt-bin"
     binary.write_text("binary", encoding="utf-8")
 
