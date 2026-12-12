@@ -263,6 +263,13 @@ def test_serial_producer_selection_survives_actual_cold_and_warm_lowering(
         target_python=TargetPythonVersion(3, 12, 0),
         target_sys_platform=None,
     )
+    from molt.cli.source_body_publication import publish_callable_source
+
+    publication = publish_callable_source(
+        lease, "app", str(path), context.target_python, "script", None
+    )
+    assert publication is not None
+    context.module_source_catalog.source_body_publications["app"] = publication
     cold = frontend_worker._lower_module_serial_with_context(
         "app", path, lowering_context=context
     )

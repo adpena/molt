@@ -342,7 +342,6 @@ def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
     """Export metadata neither replaces live attributes nor imports a child."""
     from tests.test_frontend_builtin_call_lowering import (
         _binding_reads,
-        _import_transaction_details,
         _local_reads,
     )
 
@@ -351,13 +350,10 @@ def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
     load, call = _assert_loaded_method_call(
         ops, "distance_transform_edt", argument_count=1
     )
-    (name,) = [
-        op for op in ops if op["kind"] == "const_str" and op.get("s_value") == "ndimage"
-    ]
     (child,) = [
         op
         for op in ops
-        if op["kind"] == "module_get_attr" and op["args"][1] == name["out"]
+        if op["kind"] == "get_attr_generic_obj" and op["s_value"] == "ndimage"
     ]
     assert load["args"] == [child["out"]]
     assert ops.index(child) < ops.index(load) < ops.index(call)
@@ -366,11 +362,14 @@ def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
         _defined_before(ops, ops.index(call)) | set(function["params"])
     )
     (imported,) = [
-        op
-        for op in ops
-        if op["kind"] == "import_name" and op.get("import_form") == "dunder"
+        op for op in ops
+        if op["kind"] == "call" and op.get("s_value") == "molt_importlib_import_statement"
     ]
-    assert _import_transaction_details(ops) == [(imported_name, (), 0)]
+    values = {op["out"]: op for op in ops if op.get("out")}
+    name, _, _, members, level = imported["args"]
+    assert values[name]["s_value"] == imported_name
+    assert values[members]["kind"] == "const_none"
+    assert values[level].get("value", 0) == 0
     assert child["args"][0] in _binding_reads(
         ops[: ops.index(child)], {imported["out"]}
     )
@@ -612,7 +611,7 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
             "symbol": "molt_nativepkg_ndimage_distance_transform_edt",
         }
     }
-    for source in sources:
+    for method, source in zip((True, False), sources, strict=True):
         gen = SimpleTIRGenerator(
             known_modules={"nativepkg", "nativepkg.ndimage"},
             direct_call_modules={"__main__"},
@@ -624,6 +623,9 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
         ir = gen.to_json()
         ops = [op for fn in ir["functions"] for op in fn["ops"]]
         assert not any(op["kind"] == "invoke_ffi" for op in ops)
+        if method:
+            _assert_loaded_method_call(ops, "distance_transform_edt", argument_count=1)
+            continue
         assert any(
             op["kind"]
             in {
@@ -747,11 +749,7 @@ def test_native_callable_fixed_arity_is_enforced_by_the_published_wrapper() -> N
     )
     ops = [op for fn in gen.to_json()["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
-    assert any(
-        op["kind"]
-        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
-        for op in ops
-    )
+    _assert_loaded_method_call(ops, "distance_transform_edt", argument_count=2)
 
 
 def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
@@ -784,11 +782,7 @@ def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
     ir = gen.to_json()
     ops = [op for fn in ir["functions"] for op in fn["ops"]]
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
-    assert any(
-        op["kind"]
-        in {"call_bind", "call_func", "call_indirect", "call_keywords", "call_guarded"}
-        for op in ops
-    )
+    _assert_loaded_method_call(ops, "distance_transform_edt", argument_count=1)
 
 
 def test_native_callable_dotted_import_export_uses_normal_dispatch() -> None:

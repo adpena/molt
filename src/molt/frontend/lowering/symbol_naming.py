@@ -98,7 +98,8 @@ class SymbolNamingMixin(GeneratorMixinBase):
         node: ast.FunctionDef | ast.AsyncFunctionDef,
         *,
         kind: FunctionKind = FunctionKind.SYNC,
-    ) -> str:
+    ) -> tuple[str, bool]:
+        """Return the symbol and whether a generated definition reserved it."""
         definition = python_node_source_key(node)
         identity = (
             CallableId(self.module_name, definition)
@@ -111,8 +112,8 @@ class SymbolNamingMixin(GeneratorMixinBase):
             and reserved not in self.funcs_map
             and f"{reserved}_poll" not in self.funcs_map
         ):
-            return reserved
-        return self._function_symbol(node.name, kind=kind)
+            return reserved, isinstance(identity, GeneratedCallableId)
+        return self._function_symbol(node.name, kind=kind), False
 
     def _reserve_source_callables(self, tree: ast.Module) -> None:
         """Reserve code slots by source definition before lowering any body."""

@@ -82,7 +82,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
             kind = FunctionKind.ASYNC_GENERATOR
         func_name = node.name
         qualname = self._definition_qualname(node)
-        func_symbol = self._source_definition_symbol(node, kind=kind)
+        func_symbol, _ = self._source_definition_symbol(node, kind=kind)
         poll_func_name = f"{func_symbol}_poll"
         self._record_func_default_specs(poll_func_name, node.args)
         arg_nodes = physical_parameter_nodes(node.args)

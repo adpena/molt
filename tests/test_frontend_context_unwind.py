@@ -301,7 +301,7 @@ def test_exceptional_async_exit_retains_context_until_await_and_truth_finish() -
     pop = next(i for i, op in enumerate(tail) if op.kind == "EXCEPTION_POP")
     assert await_exit < truth < pop
     assert any(
-        op.kind == "GETATTR_GENERIC_OBJ" and op.args[1] == "__traceback__"
+        op.kind == "CALL" and op.args[0] == "molt_exception_traceback"
         for op in tail
     )
     cleanup_label = next(

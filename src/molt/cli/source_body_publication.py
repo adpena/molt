@@ -110,12 +110,27 @@ def inline_callable_bodies(
     premise: PythonNamespacePremise | None,
 ) -> SourceCallableBodies | None:
     """Use the selected source producer for an in-memory compilation unit."""
-    from molt.cli.syntax_facts import default_syntax_facts_table
     from molt.target_python import _parse_target_python_version
 
-    table = default_syntax_facts_table()
+    lease = _ModuleSourceLease.inline(Path(filename), text)
     target = _parse_target_python_version(f"{version[0]}.{version[1]}")
-    source = table.source_request(text, None, package=module.rpartition(".")[0])
+    publication = publish_callable_source(lease, module, filename, target, mode, premise)
+    return publication.read(lease, target.minor) if publication is not None else None
+
+
+def publish_callable_source(
+    lease: _ModuleSourceLease,
+    module: str,
+    filename: str,
+    target: TargetPythonVersion,
+    mode: ProgramInitializerMode,
+    premise: PythonNamespacePremise | None,
+) -> SourceBodyPublication | None:
+    """Issue a single source revision without a closed module registry."""
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    table = default_syntax_facts_table()
+    source = table.source_request(lease.read(), None, package=module.rpartition(".")[0])
     # Inline compilation has no registry to qualify an import hook.
     context = ProgramInitializerContext(
         module=module,
@@ -138,10 +153,9 @@ def inline_callable_bodies(
     )
     if answer.record is None:
         return None
-    lease = _ModuleSourceLease.inline(Path(filename), text)
     return SourceBodyPublication(
         store, answer.record, lease.source_sha256, lease.path
-    ).read(lease, target.minor)
+    )
 
 
 def _read_initializer_body(store: Path, digest: str, size: int) -> bytes:

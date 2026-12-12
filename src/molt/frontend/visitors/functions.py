@@ -119,7 +119,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
         func_name = node.name
         qualname = self._definition_qualname(node)
         if is_generator:
-            func_symbol = self._source_definition_symbol(
+            func_symbol, _ = self._source_definition_symbol(
                 node, kind=FunctionKind.GENERATOR
             )
             self._record_func_default_specs(func_symbol, node.args)
@@ -188,7 +188,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             return None
 
         func_name = node.name
-        func_symbol = self._source_definition_symbol(node)
+        func_symbol, generated = self._source_definition_symbol(node)
         self._record_func_default_specs(func_symbol, node.args)
         if not declaration_only:
             self.funcs_map.setdefault(
@@ -316,7 +316,9 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
             if (
-                self._enter_direct_callable(node, params, generated=is_gpu_kernel)
+                self._enter_direct_callable(
+                    node, params, generated=generated or is_gpu_kernel
+                )
                 != SourceCallableDecision.ACCEPTED
             ):
                 self._prebox_scope_cell_vars(

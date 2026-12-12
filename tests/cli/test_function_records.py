@@ -958,7 +958,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         "callable_declaration"
     ]
     assert closure_declaration["positional_only"] == ["arg"]
-    assert closure_declaration["freevars"] == ["__class__"]
+    assert closure_declaration["freevars"] == ["captured"]
     assert (closure_declaration["vararg"], closure_declaration["varkw"]) == (
         "items",
         "options",
