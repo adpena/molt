@@ -683,7 +683,7 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
         "literal [argument]",
     ]
 
-    def launch():
+    def launch() -> subprocess.CompletedProcess[str]:
         result = commands.run(
             command,
             cwd=project,
@@ -697,7 +697,7 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
         assert result.returncode == 23, result.stderr
         return result
 
-    def setup():
+    def setup() -> None:
         result = commands.run(
             [*command[:-1], "setup", "--install-cli-dependencies"],
             cwd=project,

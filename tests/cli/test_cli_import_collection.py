@@ -1896,7 +1896,9 @@ def test_build_module_lowering_metadata_precomputes_module_flags(
     }
 
 
-def test_find_project_root_observes_new_project_markers(tmp_path, monkeypatch):
+def test_find_project_root_observes_new_project_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("MOLT_PROJECT_ROOT", raising=False)
     nested = tmp_path / "a" / "b"
     nested.mkdir(parents=True)
@@ -1914,7 +1916,9 @@ def test_find_project_root_observes_new_project_markers(tmp_path, monkeypatch):
     assert PROJECT_ROOTS._find_project_root(entry) == tmp_path
 
 
-def test_compiler_source_root_is_independent_of_guest_cwd(tmp_path, monkeypatch):
+def test_compiler_source_root_is_independent_of_guest_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from molt import source_root
 
     expected = source_root.compiler_source_root()
