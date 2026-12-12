@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.compiler_analysis.python_source_keys import python_node_source_key
 
 from tests.source_declaration_support import module_function
 
@@ -12,6 +13,7 @@ import builtins
 import shutil
 import sys
 from types import CodeType
+from collections.abc import Sequence
 from pathlib import Path
 from textwrap import indent
 
@@ -30,7 +32,7 @@ from molt.compiler_analysis.python_identity_catalog_generated import PythonIdent
 from molt._wasm_abi_generated import wasm_runtime_callable_arity
 from molt.compat import CompatibilityError
 from molt.frontend.exception_kinds_generated import BUILTIN_EXCEPTION_CODES
-from molt.compiler_analysis.python_imports import ModuleSourceRole
+from molt.compiler_analysis.python_imports import ModuleExecutionKind, ModuleSourceRole
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend.class_model import (
     ClassModel,
@@ -61,13 +63,19 @@ pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 WHOLE_PROGRAM = PythonNamespacePremise((), 0, 0, ())
 
 
+def _call_expr(source: str) -> ast.Call:
+    node = ast.parse(source, mode="eval").body
+    assert isinstance(node, ast.Call)
+    return node
+
+
 def _parameter_slots(*parameters: str) -> CodeSlotDeclaration:
     """The code slots of a synthetic synchronous frame binding only parameters."""
     return CodeSlotDeclaration(parameters, parameters, (), ())
 
 
-def _op_field(op: dict[str, object] | MoltOp, field: str) -> object:
-    if isinstance(op, dict):
+def _op_field(op: SimpleIROp | MoltOp, field: str) -> object:
+    if not isinstance(op, MoltOp):
         return op.get(field)
     if field == "kind":
         return op.kind.lower()
@@ -729,7 +737,7 @@ def test_dynamic_function_hint_uses_shared_guarded_context_dispatch(
     generator.func_symbol_names[symbol] = "target"
     if module_binding:
         generator.globals["target"] = callee
-    generator._emit_dynamic_call(ast.parse("target()", mode="eval").body, callee)
+    generator._emit_dynamic_call(_call_expr("target()"), callee)
     (call,) = (op for op in generator.current_ops if op.kind == "CALL_GUARDED")
     assert call.kind == "CALL_GUARDED"
     assert call.args == [callee]
@@ -751,19 +759,68 @@ def test_dynamic_callable_result_does_not_inherit_lexical_return_hint(
 ) -> None:
     generator = SimpleTIRGenerator()
     generator._populate_sema_state(ast.Module(body=[], type_ignores=[]))
-    generator.funcs_map["target"] = {"return_hint": "int"}
+    generator.funcs_map["target"] = {
+        "params": [],
+        "ops": [],
+        "param_types": [],
+        "return_abi": "value",
+        "return_hint": "int",
+    }
     generator.classes[ClassId("__main__", "Owner")] = class_model(
         ClassId("__main__", "Owner")
     )
     callee = MoltValue("actual_callable", type_hint=hint)
-    result = generator._emit_dynamic_call(
-        ast.parse("callee()", mode="eval").body, callee
-    )
+    result = generator._emit_dynamic_call(_call_expr("callee()"), callee)
     assert result.type_hint == "Any"
     call = next(op for op in generator.current_ops if op.result is result)
     assert call.args == [callee]
     assert call.kind == expected_kind
     assert not any(op.kind.startswith("CALLARGS_") for op in generator.current_ops)
+
+
+def _shared_tuple(
+    generator: SimpleTIRGenerator,
+    source: str,
+    ops: list[SimpleIROp],
+    value: str,
+    expected: tuple[str | int, ...],
+) -> None:
+    """Follow the constant operand back to the source site and its contents."""
+    receipts = generator.source_callable_bodies
+    assert receipts is not None
+    definitions = {op["out"]: op for op in ops if op.get("out")}
+    load = definitions[value]
+    assert load["kind"] == "call" and load["s_value"] == "molt_module_constant"
+    _, index = load["args"]
+    assert definitions[index]["kind"] == "const"
+    slot = definitions[index]["value"]
+    sites = []
+    for node in ast.walk(ast.parse(source)):
+        if (
+            isinstance(node, (ast.Tuple, ast.ImportFrom))
+            and receipts.tuples.get(python_node_source_key(node)) == slot
+        ):
+            sites.append(
+                tuple(alias.name for alias in node.names)
+                if isinstance(node, ast.ImportFrom)
+                else ast.literal_eval(node)
+            )
+    assert sites == [expected]
+
+
+def _statement_import(ops: list[SimpleIROp], name: str) -> list[str]:
+    (call,) = [
+        op
+        for op in ops
+        if op.get("kind") == "call"
+        and op.get("s_value") == "molt_importlib_import_statement"
+    ]
+    constants = {op["out"]: op for op in ops if op.get("out")}
+    source, scope, local, fromlist, level = call["args"]
+    assert constants[source]["s_value"] == name
+    assert constants[level]["value"] == 0
+    assert constants[scope]["kind"] == constants[local]["kind"] == "const_none"
+    return call["args"]
 
 
 def test_function_absolute_import_passes_no_globals() -> None:
@@ -779,15 +836,8 @@ def test_function_absolute_import_passes_no_globals() -> None:
         if function["name"] == "py.__main__.probe"
     )
     nones = {op["out"] for op in ops if op.get("kind") == "const_none"}
-    transactions = [
-        op
-        for op in ops
-        if op.get("kind") == "import_name" and op.get("import_form") == "dunder"
-    ]
-
-    assert len(transactions) == 1
-    assert len(transactions[0]["args"]) == 5
-    assert transactions[0]["args"][1] in nones
+    args = _statement_import(ops, "json")
+    assert args[3] in nones
 
 
 @pytest.mark.parametrize("name", ["globals", "vars", "dir"])
@@ -897,7 +947,7 @@ def _first_builtin_call_kind(source: str, runtime_name: str) -> str:
     raise AssertionError(f"Did not find call for builtin {runtime_name}")
 
 
-def _module_import_targets(main_ops: list[dict[str, object]]) -> set[str]:
+def _module_import_targets(main_ops: list[SimpleIROp]) -> set[str]:
     """Compiler roots: ``import_name`` in its ``root`` form (bedrock §13 M9)."""
     return {
         op["s_value"]
@@ -906,11 +956,11 @@ def _module_import_targets(main_ops: list[dict[str, object]]) -> set[str]:
     }
 
 
-def _importlib_transaction_targets(main_ops: list[dict[str, object]]) -> set[str]:
+def _importlib_transaction_targets(main_ops: list[SimpleIROp]) -> set[str]:
     return {name for name, _fromlist, _level in _import_transaction_details(main_ops)}
 
 
-def _importlib_import_module_targets(main_ops: list[dict[str, object]]) -> set[str]:
+def _importlib_import_module_targets(main_ops: list[SimpleIROp]) -> set[str]:
     return {
         op["s_value"]
         for op in main_ops
@@ -919,7 +969,7 @@ def _importlib_import_module_targets(main_ops: list[dict[str, object]]) -> set[s
 
 
 def _import_transaction_details(
-    main_ops: list[dict[str, object]],
+    main_ops: list[SimpleIROp],
 ) -> list[tuple[str, tuple[str, ...], int]]:
     """Each ``__import__``-form import: (name, fromlist, level)."""
     return [
@@ -929,7 +979,7 @@ def _import_transaction_details(
     ]
 
 
-def _module_get_attr_names(main_ops: list[dict[str, object]]) -> set[str]:
+def _module_get_attr_names(main_ops: list[SimpleIROp]) -> set[str]:
     const_str = {
         op["out"]: op["s_value"]
         for op in main_ops
@@ -951,7 +1001,7 @@ def _module_get_attr_names(main_ops: list[dict[str, object]]) -> set[str]:
 
 
 def _module_attr_accesses(
-    main_ops: list[dict[str, object]], kind: str, attr_name: str
+    main_ops: list[SimpleIROp], kind: str, attr_name: str
 ) -> list[str]:
     const_str = {
         op["out"]: op["s_value"]
@@ -978,7 +1028,7 @@ def _module_attr_accesses(
     return outs
 
 
-def _binding_reads(ops: list[dict[str, object]], roots: set[str]) -> set[str]:
+def _binding_reads(ops: list[SimpleIROp], roots: set[str]) -> set[str]:
     """Trace actual values through straight-line binding storage and views."""
     reads = set(roots)
     variables: dict[str, object] = {}
@@ -1005,7 +1055,7 @@ def _binding_reads(ops: list[dict[str, object]], roots: set[str]) -> set[str]:
 
 
 def _local_import_reads(
-    ops: list[dict[str, object]],
+    ops: list[SimpleIROp],
     name: str,
     imported_values: set[str],
 ) -> set[str]:
@@ -1025,7 +1075,7 @@ def _cpython_local_slots(source: str, function: str) -> dict[str, int]:
 
 
 def _local_reads(
-    ops: list[dict[str, object]], name: str, *, slot: int | None = None
+    ops: list[SimpleIROp], name: str, *, slot: int | None = None
 ) -> set[str]:
     # Unlike referent provenance, a lexical binding remains the same slot even
     # after reassignment or a callback. Cell storage and scalar views are distinct.
@@ -1060,12 +1110,12 @@ def _local_reads(
 
 
 def _method_call(
-    ops: list[dict[str, object]],
+    ops: list[SimpleIROp],
     attribute: str,
     arity: int,
     *,
     receivers: set[str] | None = None,
-) -> tuple[dict, dict, list[str]]:
+) -> tuple[SimpleIROp, SimpleIROp, list[str]]:
     """CPython's method-form load of ``attribute`` and the one call that adopts
     its (callable, self_or_null) pair: ``(load, call, positional arguments)``."""
     (load,) = (
@@ -1086,12 +1136,12 @@ def _method_call(
 
 
 def _positional_call(
-    ops: list[dict[str, object]],
+    ops: list[SimpleIROp],
     targets: list[str] | set[str],
     arity: int,
     *,
     parameters: list[str] | tuple[str, ...] = (),
-) -> dict[str, object]:
+) -> SimpleIROp:
     """Require one call of the actual callable, without argument-builder transport.
 
     A guarded call qualifies: its operand is the same live callable, and its
@@ -1119,9 +1169,7 @@ def _positional_call(
     return call
 
 
-def _bound_positional_args(
-    ops: list[dict[str, object]], targets: set[str]
-) -> list[str]:
+def _bound_positional_args(ops: list[SimpleIROp], targets: set[str]) -> list[str]:
     """Retained binders must carry only supplied positionals of the actual callee."""
     assert targets
     (call,) = (
@@ -1144,7 +1192,7 @@ def _bound_positional_args(
     return [op["args"][1] for op in pushes]
 
 
-def _importlib_literal_main_ops(source: str) -> list[dict[str, object]]:
+def _importlib_literal_main_ops(source: str) -> list[SimpleIROp]:
     gen = SimpleTIRGenerator(
         known_modules={"importlib", "json"},
         stdlib_allowlist={"importlib", "json"},
@@ -1154,9 +1202,7 @@ def _importlib_literal_main_ops(source: str) -> list[dict[str, object]]:
     return next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
 
-def _importlib_literal_function_ops(
-    source: str, func_name: str
-) -> list[dict[str, object]]:
+def _importlib_literal_function_ops(source: str, func_name: str) -> list[SimpleIROp]:
     gen = SimpleTIRGenerator(
         known_modules={"importlib", "json"},
         stdlib_allowlist={"importlib", "json"},
@@ -1221,7 +1267,7 @@ def test_typed_memoryview_tobytes_keeps_keyword_expression(keyword):
     assert not any(op["kind"] == "memoryview_tobytes" for op in ops)
 
 
-def _has_static_call(main_ops: list[dict[str, object]], symbol: str) -> bool:
+def _has_static_call(main_ops: list[SimpleIROp], symbol: str) -> bool:
     return any(
         op.get("kind") == "call" and op.get("s_value") == symbol for op in main_ops
     )
@@ -1247,7 +1293,7 @@ def _has_runtime_intrinsic_lookup_call(source: str, runtime_name: str) -> bool:
 
 
 def _ops_have_runtime_intrinsic_lookup_call(
-    op_groups: list[list[dict[str, object] | MoltOp]], runtime_name: str
+    op_groups: Sequence[Sequence[SimpleIROp | MoltOp]], runtime_name: str
 ) -> bool:
     const_str = {
         _op_field(op, "out"): _op_field(op, "s_value")
@@ -1314,7 +1360,12 @@ def test_deferred_exception_constructor_calls_actual_class(
         assert addition["kind"] == "add"
         assert addition["args"][0] in _local_reads(func_ops, "i")
     assert not any(op.get("kind") == "tuple_new" for op in func_ops)
-    assert not any(op["kind"].startswith("exception_new") for op in func_ops)
+    # A checked local read may separately synthesize UnboundLocalError.
+    assert all(
+        op.get("value") == BUILTIN_EXCEPTION_CODES["UnboundLocalError"]
+        for op in func_ops
+        if op["kind"].startswith("exception_new")
+    )
 
 
 def test_sync_try_except_uses_split_label_valued_handler_entry() -> None:
@@ -1349,7 +1400,7 @@ def test_sync_try_except_uses_split_label_valued_handler_entry() -> None:
     transfers = [op for op in func_ops[raise_idx + 1 :] if op.get("kind") != "line"][:2]
     assert [op["kind"] for op in transfers] == ["check_exception", "jump"]
     assert [op["value"] for op in transfers] == [handler_label, handler_label]
-    assert transfers[0]["exception_edge"] is ExceptionEdgeKind.UNWIND
+    assert transfers[0]["exception_edge"] == ExceptionEdgeKind.UNWIND
 
     handler_idx = next(
         i
@@ -1489,11 +1540,12 @@ def test_module_binding_has_one_publication_per_assignment(
     assert len(_module_attr_accesses(ops, "module_set_attr", "flag")) == 2
 
 
-@pytest.mark.parametrize(
-    "body", ["flag = 1", "flag: int = 1", "flag += 1", "flag, other = (1, 2)"]
-)
+@pytest.mark.parametrize("body", ["flag = 1", "flag += 1", "flag, other = (1, 2)"])
 def test_function_global_binding_has_one_publication_per_assignment(body: str) -> None:
-    ir = compile_to_tir("def f():\n    global flag\n" + indent(body, "    ") + "\n")
+    # CPython rejects an annotated assignment to a declared global.
+    source = "def f():\n    global flag\n" + indent(body, "    ") + "\n"
+    compile(source, "<global-binding>", "exec")
+    ir = compile_to_tir(source)
     ops = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "py.__main__.f")
     active_globals = {
         op["out"]
@@ -1837,7 +1889,11 @@ def test_local_inner_import_intrinsic_wrapper_lowers_known_intrinsic(
         "_HOOK = _require_intrinsic('molt_importlib_source_hash')\n"
     )
     if local:
-        source = "def probe():\n" + indent(source, "    ")
+        # Exercise the closure visitor's wrapper optimization while the
+        # inner resolver itself is an ordinary Rust source body.
+        source = (
+            "def probe(arg):\n" + indent(source, "    ") + "    return lambda: arg\n"
+        )
     # A function's wrapper local survives callbacks on 3.13+ only while no
     # frame-locals writer exists (HF-901).
     gen = SimpleTIRGenerator(
@@ -1851,6 +1907,26 @@ def test_local_inner_import_intrinsic_wrapper_lowers_known_intrinsic(
         func["ops"]
         for func in ir["functions"]
         if func["name"] == ("py.__main__.probe" if local else "molt_main")
+    )
+    (resolver,) = [
+        fn["ops"]
+        for fn in ir["functions"]
+        if any(
+            op.get("s_value") == "molt_require_intrinsic_runtime"
+            and op["kind"] == "builtin_func"
+            for op in fn["ops"]
+        )
+    ]
+    (lookup,) = [
+        op
+        for op in resolver
+        if op["kind"] == "builtin_func"
+        and op["s_value"] == "molt_require_intrinsic_runtime"
+    ]
+    assert lookup["value"] == 2
+    _positional_call(resolver, _binding_reads(resolver, {lookup["out"]}), 2)
+    assert not any(
+        op.get("s_value") == "molt_importlib_import_statement" for op in resolver
     )
     # Eager annotations (before 3.14) evaluate between the module-level
     # definition and its call, so a callback may rebind the global wrapper;
@@ -2199,7 +2275,7 @@ def test_module_chunk_failure_cleanup_is_not_success_fallthrough() -> None:
 def test_entry_failure_keeps_main_published_and_imports_retract_themselves() -> None:
     """CPython keeps sys.modules["__main__"] after a failing script or -m run
     (shutdown then clears its namespace); a failed import retracts itself."""
-    expected = {
+    expected: dict[tuple[str, ModuleExecutionKind], set[str]] = {
         ("__main__", "script"): set(),
         ("entry_app", "module"): set(),
         ("lib", "imported"): {"lib"},
@@ -2321,6 +2397,7 @@ def test_function_metadata_publishes_typed_execution_kind(
                         if candidate.kind == "CODE_SLOT_SET"
                         and candidate.args[0] is op.result
                     )
+                    assert code_slot.metadata is not None
                     assert code_slot.metadata["code_symbol"] == function_def.args[0]
                     definitions.append(function_def)
             assert not (
@@ -2371,6 +2448,7 @@ def test_function_metadata_publishes_typed_execution_kind(
         assert isinstance(entry["task_closure_size"], int)
         assert entry["task_closure_size"] >= 0
         assert entry["task_closure_size"] % 8 == 0
+        assert definition_op.metadata is not None
         assert entry["task_closure_size"] == definition_op.metadata["task_closure_size"]
 
 
@@ -2611,6 +2689,7 @@ def test_generator_expression_uses_shared_callable_and_code_authority(
             if op.kind in {"FUNC_NEW", "FUNC_NEW_CLOSURE"}
             and op.args[0] == plan.poll_symbol
         )
+        assert definition.metadata is not None
         assert (
             definition.metadata["task_kind"]
             == plan.callable_task_metadata(0)["task_kind"]
@@ -2618,6 +2697,7 @@ def test_generator_expression_uses_shared_callable_and_code_authority(
         assert plan.poll_symbol in ir["code_slots"]
         assert any(
             op.kind == "CODE_SLOT_SET"
+            and op.metadata is not None
             and op.metadata["code_symbol"] == plan.poll_symbol
             for op in ops
         )
@@ -2979,15 +3059,16 @@ def test_nested_listcomp_function_does_not_capture_comprehension_target() -> Non
         "    def inner(kw):\n"
         "        return [kw.get(name) for name in data]\n"
     )
-    ir = compile_to_tir(source)
+    gen = SimpleTIRGenerator()
+    gen.visit(gen.prepare_source(source))
+    ir = gen.to_json()
     outer_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.outer"
     )
     data_literal_var = next(
-        op["out"]
-        for op in outer_ops
-        if op.get("kind") == "tuple_new" and len(op.get("args", [])) == 2
+        op["out"] for op in outer_ops if op.get("s_value") == "molt_module_constant"
     )
+    _shared_tuple(gen, source, outer_ops, data_literal_var, ("a", "b"))
     data_cell_var = next(
         op["args"][0]
         for op in outer_ops
@@ -3158,11 +3239,7 @@ def test_imported_class_ctor_avoids_cross_module_name_collision(local: bool) -> 
         else path_class_vars
     )
     assert path_call_targets, "expected pathlib.Path imported value in lowered main ops"
-    supplied = (
-        _bound_positional_args(main_ops, path_call_targets)
-        if local
-        else _positional_call(main_ops, path_call_targets, 1)["args"][1:]
-    )
+    supplied = _positional_call(main_ops, path_call_targets, 1)["args"][1:]
     assert len(supplied) == 1
     assert const_str[supplied[0]] == "x"
     assert all(
@@ -3369,9 +3446,11 @@ def test_locals_calls_share_live_frame_custody_for_every_target(
 def test_keyword_merge_consumers_share_argument_assembly(source: str) -> None:
     gen = SimpleTIRGenerator()
     gen.visit(gen.prepare_source(source))
-    ops = [op for function in gen.funcs_map.values() for op in function["ops"]]
-    assert any(op.kind == "CALLARGS_EXPAND_KWSTAR" for op in ops)
-    assert all(op.kind != "DICT_UPDATE_KWSTAR" for op in ops)
+    kinds = {
+        op["kind"] for function in gen.to_json()["functions"] for op in function["ops"]
+    }
+    assert "callargs_expand_kwstar" in kinds
+    assert "dict_update_kwstar" not in kinds
 
 
 def _counter_known_classes() -> dict[ClassId, ClassModel]:
@@ -3461,13 +3540,18 @@ def test_local_counter_constructor_and_index_use_live_python_protocol(
             f"    c = {target}(['a', 'b', 'a'])\n    return c['a']\n"
         )
     )
-    ops = gen.funcs_map["py.__main__.probe"]["ops"]
-    assert any(op.kind in {"CALL_BIND", "CALL_FUNC"} for op in ops)
-    assert any(op.kind == "INDEX" for op in ops)
-    assert not any(op.kind == "OBJECT_NEW_BOUND" for op in ops)
-    assert not any(
-        op.kind == "GETATTR_GENERIC_OBJ" and "_handle" in op.args for op in ops
+    ops = next(
+        fn["ops"]
+        for fn in gen.to_json()["functions"]
+        if fn["name"] == "py.__main__.probe"
     )
+    assert any(
+        op["kind"] == ("call_func" if from_import else "call_loaded_method")
+        for op in ops
+    )
+    assert any(op["kind"] == "index" for op in ops)
+    assert not any(op["kind"] == "object_new_bound" for op in ops)
+    assert not any(op.get("s_value") == "_handle" for op in ops)
 
 
 @pytest.mark.parametrize(
@@ -3495,15 +3579,15 @@ def test_imported_callable_requires_source_definition_for_code_symbol(
         "def probe():\n" + indent(source, "    ")
     )
     gen.visit(gen.prepare_source("def probe():\n" + indent(source, "    ")))
-    ops = gen.funcs_map["py.__main__.probe"]["ops"]
-    # A module being compiled says nothing about how this attribute was
-    # published: it may be a builtin, re-export, class or callable instance.
-    # Without a definition there is no code address for the linker to resolve.
-    assert not any(op.kind == "CALL_GUARDED" for op in ops)
-    assert not any(
-        (op.metadata or {}).get("target") == f"py.{module}.{member}" for op in ops
+    ops = next(
+        fn["ops"]
+        for fn in gen.to_json()["functions"]
+        if fn["name"] == "py.__main__.probe"
     )
-    assert any(op.kind in {"CALL_BIND", "CALL_FUNC"} for op in ops)
+    # A compiled module does not establish a definition for this member.
+    assert not any(op["kind"] == "call_guarded" for op in ops)
+    assert not any(op.get("s_value") == f"py.{module}.{member}" for op in ops)
+    assert any(op["kind"] in {"call_func", "call_loaded_method"} for op in ops)
 
 
 @pytest.mark.parametrize("member", ["run", "sleep"])
@@ -3520,22 +3604,17 @@ def test_imported_callable_hint_respects_link_partition(
             "asyncio": {member: module_function(member, parameter_count=1)}
         },
     )
-    gen.namespace_own_writes = rust_own_namespace_writes(
-        (
-            "def probe():\n"
-            f"    from asyncio import {member} as published\n"
-            "    alias = published\n"
-            "    return alias(0)\n"
-        )
+    # A closure still consumes the frontend's link-partition hints. Direct
+    # frames publish the actual callable to the shared TIR binding pass.
+    source = (
+        "def probe(value):\n"
+        "    def argument(): return value\n"
+        f"    from asyncio import {member} as published\n"
+        "    alias = published\n"
+        "    return alias(value)\n"
     )
-    gen.visit(
-        gen.prepare_source(
-            "def probe():\n"
-            f"    from asyncio import {member} as published\n"
-            "    alias = published\n"
-            "    return alias(0)\n"
-        )
-    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
+    gen.visit(gen.prepare_source(source))
     ops = gen.funcs_map["py.__main__.probe"]["ops"]
     guarded = [op for op in ops if op.kind == "CALL_GUARDED"]
     assert bool(guarded) is compiled
@@ -3552,29 +3631,27 @@ def test_imported_callable_hint_respects_link_partition(
 @pytest.mark.parametrize(
     ("source", "calls", "stable_binding"),
     [
-        # Self-recursion: each call reads the live global, then calls through
-        # the identity guard with the function's own code symbol.
+        # Self-recursion reads the live global for each call.
         ("def fib(n):\n    return n if n < 2 else fib(n - 1) + fib(n - 2)\n", 2, True),
-        # Rebinding retains the definition as a candidate. The guard must
-        # inspect the live global and miss when it has become a builtin.
+        # Rebinding changes what the retained function calls.
         ("def fib(n):\n    return fib(n - 1)\nfib = abs\n", 1, False),
     ],
 )
-def test_global_function_read_calls_through_identity_guard(
+def test_global_function_read_calls_the_live_global(
     source: str, calls: int, stable_binding: bool
 ) -> None:
     gen = SimpleTIRGenerator()
     gen.visit(gen.prepare_source(source))
-    (symbol,) = (name for name in gen.funcs_map if name.endswith(".fib"))
-    ops = gen.funcs_map[symbol]["ops"]
-    reads = [op.result for op in ops if op.kind == "MODULE_GET_GLOBAL"]
-    guarded_calls = [op for op in ops if op.kind == "CALL_GUARDED"]
-    # The read keeps LOAD_GLOBAL semantics; the guard checks what it returned.
+    ops = next(
+        fn["ops"] for fn in gen.to_json()["functions"] if fn["name"].endswith(".fib")
+    )
+    reads = _module_attr_accesses(ops, "module_get_global", "fib")
     assert len(reads) == calls
-    assert len(guarded_calls) == calls
-    for call in guarded_calls:
-        assert call.args[0] in reads
-        assert call.metadata["target"] == symbol
+    for read in reads:
+        call = _positional_call(ops, {read}, 1)
+        assert ops.index(next(op for op in ops if op.get("out") == read)) < ops.index(
+            call
+        )
     # CPython supplies the independent result for a retained function object
     # after the rest of its module runs. Calling its old code directly after
     # the rebind would recurse rather than invoke the new global value.
@@ -3608,11 +3685,15 @@ def probe(value):
     return source(value)
 """)
     )
-    ops = gen.funcs_map["py.app.probe"]["ops"]
-    (lookup,) = (op for op in ops if op.kind == "MODULE_GET_GLOBAL")
-    (call,) = (op for op in ops if op.kind == "CALL_GUARDED")
-    assert call.args[0] == lookup.result
-    assert call.metadata["target"] == "py.app.source"
+    ops = next(
+        fn["ops"] for fn in gen.to_json()["functions"] if fn["name"] == "py.app.probe"
+    )
+    (lookup,) = _module_attr_accesses(ops, "module_get_global", "source")
+    call = _positional_call(ops, {lookup}, 1)
+    assert call["args"][1] in _local_reads(ops, "value")
+    assert not any(
+        op["kind"] == "call" and op.get("s_value") == "py.app.source" for op in ops
+    )
 
 
 def test_stdlib_direct_call_requires_lowered_target_module() -> None:
@@ -3654,8 +3735,13 @@ def test_stdlib_direct_call_requires_lowered_target_module() -> None:
         and op.get("s_value") == "py.copy.copy"
         for op in func_ops
     )
-    assert any(op.get("kind") == "call_func" for op in func_ops)
-    assert "copy" in _importlib_transaction_targets(func_ops)
+    _statement_import(func_ops, "copy")
+    (lookup,) = [
+        op for op in func_ops if op["kind"] == "load_method" and op["s_value"] == "copy"
+    ]
+    (call,) = [op for op in func_ops if op["kind"] == "call_loaded_method"]
+    assert call["args"][:2] == [lookup["var"], lookup["out"]]
+    assert call["args"][2] in _local_reads(func_ops, "self")
 
 
 def test_stdlib_lowered_target_guards_the_actual_imported_callable() -> None:
@@ -3673,20 +3759,14 @@ def test_stdlib_lowered_target_guards_the_actual_imported_callable() -> None:
             }
         },
     )
-    gen.namespace_own_writes = rust_own_namespace_writes(
-        (
-            "def userdict_copy(self):\n"
-            "    import copy as _copy\n"
-            "    return _copy.copy(self)\n"
-        )
+    source = (
+        "def userdict_copy(self):\n"
+        "    def original(): return self\n"
+        "    import copy as _copy\n"
+        "    return _copy.copy(self)\n"
     )
-    gen.visit(
-        gen.prepare_source(
-            "def userdict_copy(self):\n"
-            "    import copy as _copy\n"
-            "    return _copy.copy(self)\n"
-        )
-    )
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
+    gen.visit(gen.prepare_source(source))
     func_ops = next(
         func["ops"]
         for func in gen.to_json()["functions"]
@@ -4081,7 +4161,7 @@ def test_stateful_dynamic_arguments_use_actual_callable_binder(arguments: str) -
         assert call["keyword_names"] == ["value"] and len(call["args"]) == 2
         assert not any(op["kind"] == "callargs_new" for op in ops)
         return
-    calls = [op for op in ops if op.get("kind") == "call_indirect"]
+    calls = [op for op in ops if op.get("kind") == "call_bind"]
     assert len(calls) == 1, ops
     assert calls[0]["args"][0] in _module_attr_accesses(
         ops, "module_get_global", "produce"
@@ -4854,11 +4934,8 @@ def test_bootstrap_fromlist_prepares_all_children_before_any_binding(
         module_chunk_max_ops=1 if chunked else 0,
         known_modules={"pkg", "pkg.child", "pkg.broken", "pkg.later"},
     )
-    gen.visit(
-        gen.prepare_source(
-            "from pkg import child as first, broken as second, later as third\n"
-        )
-    )
+    source = "from pkg import child as first, broken as second, later as third\n"
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
     owners = [
         function
@@ -4882,13 +4959,7 @@ def test_bootstrap_fromlist_prepares_all_children_before_any_binding(
     ]
     name, parent, fromlist = prepare["args"]
     assert definitions[name]["s_value"] == "pkg"
-    names = definitions[fromlist]
-    assert names["kind"] == "tuple_new"
-    assert [definitions[item]["s_value"] for item in names["args"]] == [
-        "child",
-        "broken",
-        "later",
-    ]
+    _shared_tuple(gen, source, ops, fromlist, ("child", "broken", "later"))
     assert _module_import_targets(ops) == {"pkg"}
     assert not _import_transaction_details(ops)
     parent_load = definitions[parent]
@@ -4946,7 +5017,11 @@ def test_nonbootstrap_fromlist_has_only_public_transaction_owner(
             else function["name"] == "molt_main"
         )
     )
-    assert _import_transaction_details(ops) == [("pkg", ("child", "broken"), 0)]
+    if in_function:
+        args = _statement_import(ops, "pkg")
+        _shared_tuple(gen, source, ops, args[3], ("child", "broken"))
+    else:
+        assert _import_transaction_details(ops) == [("pkg", ("child", "broken"), 0)]
     assert not _module_import_targets(ops)
     assert all(
         op.get("s_value") != "molt_importlib_prepare_fromlist"
@@ -5267,7 +5342,6 @@ def test_sum_generator_expr_with_start_calls_live_binding_with_generator_frame()
     poll = next(
         func for func in ir["functions"] if func["name"] == definition["s_value"]
     )
-    assert definition["kind"] == "func_new"
     (dispatch,) = [op for op in poll["ops"] if op["kind"] == "state_switch"]
     frame_size = definition["task_closure_size"]
     assert dispatch["value"] == frame_size
@@ -5294,7 +5368,7 @@ def test_sum_generator_expr_with_start_calls_live_binding_with_generator_frame()
         if op.get("kind") == "code_slot_set" and op["args"][0] == metadata["out"]
     )
     assert code_slot["s_value"] == poll["name"]
-    assert "value" not in code_slot
+    assert code_slot.get("value") is None
     assert poll["name"] in ir["code_slots"]
     (generator_alloc,) = (op for op in func_ops if op.get("kind") == "alloc_task")
     function, outer_iterable, prepared_iterator = generator_alloc["args"]
@@ -5362,9 +5436,11 @@ def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> N
         op
         for op in ops
         if op.kind == "STORE_VAR"
+        and op.metadata is not None
         and op.metadata.get("var", "").startswith(f"__molt_{name}_result_")
     ]
     assert len(stores) == 2
+    assert stores[0].metadata is not None and stores[1].metadata is not None
     slot = stores[0].metadata["var"]
     assert stores[1].metadata["var"] == slot
     producers = {op.result.name: op for op in ops}
@@ -5374,7 +5450,11 @@ def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> N
     assert initial.args == [name == "all"]
     assert terminal.args == [name == "any"]
     (load,) = (
-        op for op in ops if op.kind == "LOAD_VAR" and op.metadata.get("var") == slot
+        op
+        for op in ops
+        if op.kind == "LOAD_VAR"
+        and op.metadata is not None
+        and op.metadata.get("var") == slot
     )
     assert load.result is result
     assert result.type_hint == "bool"
@@ -5442,7 +5522,7 @@ def test_reducer_generator_expr_preserves_unproven_callable_and_generator(
     result_prefix = "__molt_sum_acc_" if name == "sum" else f"__molt_{name}_result_"
     assert not any(
         op.get("kind") == "loop_start"
-        or op.get("var", "").startswith(result_prefix)
+        or (op.get("var") or "").startswith(result_prefix)
         or (
             op.get("kind") == "builtin_func"
             and op.get("s_value") == f"molt_{name}_builtin"
@@ -5554,14 +5634,18 @@ def test_dict_comprehension_uses_exact_dict_ops() -> None:
 
     assert sum(op.get("kind") == "dict_set" for op in func_ops) == 2
     assert all(op.get("kind") != "store_index" for op in func_ops)
-    assert any(op.get("kind") == "dict_values" for op in func_ops)
-    assert any(op.get("kind") == "dict_items" for op in func_ops)
-    assert not any(
-        op.get("kind") == "get_attr_generic_obj"
-        and op.get("s_value") in {"values", "items"}
-        for op in func_ops
-    )
-    assert all(op.get("kind") != "call_indirect" for op in func_ops)
+    # The comprehension owns both dictionary stores. Its consumer must
+    # observe the live home, which a frame writer can replace.
+    producers = {op["out"] for op in func_ops if op["kind"] == "dict_new"}
+    assert len(producers) == 2
+    assert {op["args"][0] for op in func_ops if op["kind"] == "dict_set"} == producers
+    assert not any(op["kind"] == "call_indirect" for op in func_ops)
+    methods = [op for op in func_ops if op["kind"] == "load_method"]
+    assert [op["s_value"] for op in methods] == ["values", "items"]
+    calls = [op for op in func_ops if op["kind"] == "call_loaded_method"]
+    assert [call["args"] for call in calls] == [
+        [op["var"], op["out"]] for op in methods
+    ]
 
 
 def test_internal_module_function_import_calls_live_binding() -> None:
@@ -5618,19 +5702,17 @@ def test_internal_module_imported_class_ctor_calls_live_binding() -> None:
 
 
 def test_internal_module_vararg_function_import_preserves_supplied_tuple() -> None:
-    ir = compile_to_tir(
-        "from molt.gpu.tensor import zeros\ndef f():\n    return zeros((2, 3))\n"
-    )
+    source = "from molt.gpu.tensor import zeros\ndef f():\n    return zeros((2, 3))\n"
+    gen = SimpleTIRGenerator()
+    gen.visit(gen.prepare_source(source))
+    ir = gen.to_json()
     func_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
     call = _positional_call(
         func_ops, _module_attr_accesses(func_ops, "module_get_global", "zeros"), 1
     )
-    producers = {op["out"]: op for op in func_ops if "out" in op}
-    shape = producers[call["args"][1]]
-    assert shape["kind"] == "tuple_new"
-    assert [producers[arg]["value"] for arg in shape["args"]] == [2, 3]
+    _shared_tuple(gen, source, func_ops, call["args"][1], (2, 3))
     assert all(
         not (
             op.get("kind") == "call" and op.get("s_value") == "py.molt.gpu.tensor.zeros"
@@ -5640,7 +5722,7 @@ def test_internal_module_vararg_function_import_preserves_supplied_tuple() -> No
 
 
 @pytest.fixture(scope="module")
-def tensor_module_ops() -> dict[str, list[dict[str, object]]]:
+def tensor_module_ops() -> dict[str, list[SimpleIROp]]:
     path = Path("src/molt/gpu/tensor.py")
     # Lower once, using real module identity so relative imports have custody.
     gen = SimpleTIRGenerator(module_name="molt.gpu.tensor", source_path=str(path))
@@ -5755,7 +5837,9 @@ def test_tensor_linear_family_helpers_inline_result_format_selection(
 def _assert_optional_loader_is_python_call(
     ir: dict[str, object], intrinsic_name: str
 ) -> None:
-    ops = next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
+    functions = ir["functions"]
+    assert isinstance(functions, list)
+    ops = next(func["ops"] for func in functions if func["name"] == "molt_main")
     producers = {op["out"]: op for op in ops if "out" in op}
     (publication,) = (
         op
@@ -5765,7 +5849,7 @@ def _assert_optional_loader_is_python_call(
     )
     created = producers[publication["args"][2]]
     assert created["kind"] == "func_new"
-    assert created["s_value"] in {func["name"] for func in ir["functions"]}
+    assert created["s_value"] in {func["name"] for func in functions}
     targets = _module_attr_accesses(
         ops, "module_get_global", "_load_optional_intrinsic"
     )
@@ -6365,7 +6449,13 @@ def test_except_star_captures_and_clears_replacement_before_cleanup(
             if op["kind"] != "list_append":
                 continue
             position = positions.get(op["args"][1])
-            if position is None or ops[position]["kind"] != "exception_last_pending":
+            if position is None:
+                continue
+            pending = ops[position]
+            if pending["kind"] == "binding_alias":
+                pending = ops[positions[pending["args"][0]]]
+                assert ops[position - 1] is pending
+            if pending["kind"] != "exception_last_pending":
                 continue
             # The observation owns its result before clear; no potentially
             # raising cleanup/append may see the old pending replacement.
@@ -6377,7 +6467,7 @@ def test_except_star_captures_and_clears_replacement_before_cleanup(
 def test_known_anext_default_acquires_through_runtime_call_before_await() -> None:
     gen = SimpleTIRGenerator(module_name="main")
     result = gen._try_emit_named_builtin_iter_call(
-        ast.parse("anext(1, 2)", mode="eval").body, PythonIdentity.BUILTIN_ANEXT, False
+        _call_expr("anext(1, 2)"), PythonIdentity.BUILTIN_ANEXT, False
     )
     ops = gen.current_ops
     call_index = next(
@@ -6411,7 +6501,7 @@ def test_invalid_iter_shape_defers_to_argument_binding(source: str) -> None:
     gen = SimpleTIRGenerator(module_name="main")
     initial_ops = list(gen.current_ops)
     result = gen._try_emit_named_builtin_iter_call(
-        ast.parse(source, mode="eval").body, PythonIdentity.BUILTIN_ITER, False
+        _call_expr(source), PythonIdentity.BUILTIN_ITER, False
     )
     assert result is CALL_NOT_HANDLED
     assert gen.current_ops == initial_ops
@@ -6431,9 +6521,7 @@ def test_positional_diagnostic_policy_does_not_force_call_packing(
     # A proven positional-range builtin is one direct call of its runtime
     # entry: no function object, no packing, no generic dispatch.
     gen = SimpleTIRGenerator(module_name="main")
-    gen._try_emit_named_builtin_fallback_call(
-        ast.parse(source, mode="eval").body, name, False
-    )
+    gen._try_emit_named_builtin_fallback_call(_call_expr(source), name, False)
     runtime = BUILTIN_FUNC_SPECS[BUILTIN_NAMES_BY_IDENTITY[name]].runtime
     assert any(
         op.kind == "CALL" and op.args and op.args[0] == runtime

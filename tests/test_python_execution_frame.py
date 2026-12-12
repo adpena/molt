@@ -1,6 +1,7 @@
 """Source-frame argument zero and PEP 709 storage ownership."""
 
 import ast
+from types import CodeType
 from typing import Literal, get_args
 
 import pytest
@@ -43,7 +44,6 @@ def test_location_encoding_is_decoded_by_cpython_without_source_inference():
 
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
-    from types import CodeType
 
     source = "@decorate\nclass Subject:\n    raise RuntimeError('class body')\n"
     oracle = next(
@@ -84,8 +84,26 @@ def test_class_location_survives_synthetic_exception_checks() -> None:
         if op.get("s_value") == "molt_class_frame_set_location"
     ]
     assert len(location_indices) >= 2
-    assert len(set(location_indices)) == len(location_indices)
+    # The enclosing default resumes at its original position after each call.
+    # Only a repeated publication with no intervening site is redundant.
+    assert all(a != b for a, b in zip(location_indices, location_indices[1:]))
     assert sum(op["kind"] == "check_exception" for op in main) > len(location_indices)
+
+
+def _function_positions(functions, symbol, code_object):
+    module = next(f for f in functions if f["name"] == "molt_main")
+    definitions = {op["out"]: op for op in module["ops"] if op.get("out")}
+    constructor = next(
+        op
+        for op in module["ops"]
+        if op["kind"] == "code_slot_set" and op["s_value"] == symbol
+    )
+    code = definitions[constructor["args"][0]]
+    assert code["kind"] == "function_init_compiled"
+    locations = definitions[code["args"][5]]
+    assert locations["kind"] == "const_bytes"
+    table = bytes(locations["bytes"])
+    return list(code_object.replace(co_linetable=table).co_positions())
 
 
 @pytest.mark.usefixtures("host_ir_verifier")
@@ -93,23 +111,12 @@ def test_multiline_frame_reads_publish_the_expression_position():
     source = "def sample(frame):\n    return (\n        frame.f_lineno,\n        frame.f_lasti,\n    )\n"
     _, ir = compile_source(source, (3, 12))
     function = next(f for f in ir["functions"] if f["name"].endswith(".sample"))
-    module = next(f for f in ir["functions"] if f["name"] == "molt_main")
-    definitions = {op["out"]: op for op in module["ops"] if op.get("out")}
-    constructor = next(
-        op
-        for op in module["ops"]
-        if op["kind"] == "code_slot_set" and op["s_value"] == function["name"]
+    code = next(
+        item
+        for item in compile(source, "<oracle>", "exec").co_consts
+        if isinstance(item, CodeType)
     )
-    code = definitions[constructor["args"][0]]
-    assert code["kind"] == "function_init_compiled"
-    locations = definitions[code["args"][5]]
-    assert locations["kind"] == "const_bytes"
-    table = bytes(locations["bytes"])
-    positions = list(
-        compile("pass", "<position-oracle>", "exec")
-        .replace(co_firstlineno=1, co_linetable=table)
-        .co_positions()
-    )
+    positions = _function_positions(ir["functions"], function["name"], code)
     published = [
         positions[op["value"]]
         for op in function["ops"]
@@ -122,7 +129,6 @@ def test_multiline_frame_reads_publish_the_expression_position():
 
 def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
     import dis
-    from types import CodeType
 
     source = "def example(receiver, value):\n    return receiver.pick(\n        value\n    )\n"
     code = next(
@@ -136,15 +142,17 @@ def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
     gen = SimpleTIRGenerator(module_name="position")
     gen.visit(gen.prepare_source(source))
     symbol = "py.position.example"
-    ops = next(fn["ops"] for fn in gen.to_json()["functions"] if fn["name"] == symbol)
-    for kind, expected in (("load_method", lookup), ("call_loaded_method", call)):
-        op = next(row for row in ops if row["kind"] == kind)
-        assert (
-            op["source_line"],
-            op["source_end_line"],
-            op["col_offset"],
-            op["end_col_offset"],
-        ) == expected
+    functions = gen.to_json()["functions"]
+    ops = next(fn["ops"] for fn in functions if fn["name"] == symbol)
+    positions = _function_positions(functions, symbol, code)
+    current = None
+    observed = {}
+    for op in ops:
+        if op["kind"] == "frame_set_location":
+            current = positions[op["value"]]
+        elif op["kind"] in {"load_method", "call_loaded_method"}:
+            observed[op["kind"]] = current
+    assert observed == {"load_method": lookup, "call_loaded_method": call}
 
 
 @pytest.mark.usefixtures("host_ir_verifier")
@@ -1128,7 +1136,8 @@ def test_annotation_format_transport_is_not_a_source_binding(scope, kind, expres
     )
     source = {
         "module": f"format = 42\n{definition}\n",
-        "closure": f"def factory(format):\n    {definition}\n",
+        # Keep the closure case a closure even if the comprehension shadows format.
+        "closure": f"def factory(format):\n    def read(): return format\n    {definition}\n",
         "class": f"class Owner:\n    format = 42\n    {definition}\n",
     }[scope]
     generator, _ = compile_source(source)

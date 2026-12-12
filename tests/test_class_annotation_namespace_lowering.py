@@ -360,15 +360,16 @@ def test_class_docstring_namespace_prefix_order_and_site_match_cpython():
         for value in compile(source, "<oracle>", "exec").co_consts
         if isinstance(value, CodeType)
     )
-    expected = [
-        (
-            "__annotations__" if item.opname == "SETUP_ANNOTATIONS" else item.argval,
-            item.positions.lineno,
-        )
-        for item in dis.get_instructions(code)
-        if item.opname == "SETUP_ANNOTATIONS"
-        or (item.opname == "STORE_NAME" and item.argval == "__doc__")
-    ]
+    expected = []
+    for item in dis.get_instructions(code):
+        if item.opname == "SETUP_ANNOTATIONS" or (
+            item.opname == "STORE_NAME" and item.argval == "__doc__"
+        ):
+            assert item.positions is not None
+            name = (
+                "__annotations__" if item.opname == "SETUP_ANNOTATIONS" else item.argval
+            )
+            expected.append((name, item.positions.lineno))
     ir = _compile(source, (sys.version_info.major, sys.version_info.minor))
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
     strings = {op["out"]: op.get("s_value") for op in main if op["kind"] == "const_str"}
