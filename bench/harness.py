@@ -229,7 +229,11 @@ def run_cmd(
             env=env,
             limits=limits,
         )
-        return observed_run_outcome(proc, captured_stderr=proc.child_stderr)
+        # This harness measures child time and compares raw output. A short
+        # child can close before the first attributable RSS sample.
+        return observed_run_outcome(
+            proc, captured_stderr=proc.child_stderr, require_peak_rss=False
+        )
     except subprocess.TimeoutExpired as error:
         stdout = error.stdout
         stderr = error.stderr

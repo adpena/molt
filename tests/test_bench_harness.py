@@ -51,9 +51,6 @@ def test_bench_harness_run_cmd_uses_memory_guard(
             child_returncode=0,
             child_stderr="",
             descendants_closed=True,
-            peak=bench_harness.harness_memory_guard.memory_guard.RssViolation(
-                pid=1, rss_kb=1024, command="fixture", scope="process"
-            ),
         )
 
     monkeypatch.setattr(
@@ -81,6 +78,7 @@ def test_bench_harness_run_cmd_uses_memory_guard(
     )
 
     assert outcome.ok
+    assert outcome.peak_rss_mib is None
     assert (outcome.stdout, outcome.stderr, outcome.exit_code, outcome.elapsed_s) == (
         "ok\n",
         "",
