@@ -141,8 +141,11 @@ seconds (`shard_partition.lpt_shards`), and runs 5 times per axis: primitives at
 N=0 (startup) and N=K (per-op slope `(I(K)-I(0))/ops`), benchmarks whole.
 Loop/control work stays in the slope; `reduce_ex` and `new_and_update` execute
 K/10 operations and recursion K/100 depth-100 traversals. CPython 3.12.16
-(`-I -S -B`) runs each external-reference workload once for output only;
-the channel-throughput and pointer-registry intrinsic workloads use their
+(`-I -S -B`) runs each external-reference workload once for output only.
+A short launch can finish between RSS samples. Instruction evidence requires
+closed descendants, both captured streams and a valid elapsed time. Guard limits
+remain in force. A missing peak cannot qualify a memory measurement.
+The channel-throughput and pointer-registry intrinsic workloads use their
 declared exact output oracle. `compat.comparison.
 compare_outputs` (exact stdout, stderr and exit) decides `OUTPUT_DIFFERS` after
 successful reference admission and execution. A failed CPython reference run

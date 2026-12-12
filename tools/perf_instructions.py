@@ -74,7 +74,7 @@ from tools.perf_primitives import EMPTY, PRIMITIVES, STDLIB_PRIMITIVES, Primitiv
 from tools.instruction_signal import store_of, verdict_headline  # noqa: E402
 from tools.resource_pressure import plan_resource_pressure  # noqa: E402
 from tools.shard_partition import lpt_shards  # noqa: E402
-from tools.safe_run import observed_run_outcome  # noqa: E402
+from tools.safe_run import RunOutcome as GuardOutcome, observed_run_outcome  # noqa: E402
 from molt.python_interpreter import (  # noqa: E402
     BENCHMARK_PYTHON_ARGUMENTS,
     PythonInterpreter,
@@ -429,6 +429,28 @@ def select_counter(request: str, host: str | None = None) -> Counter:
     return chosen
 
 
+def _instruction_run(
+    command: Sequence[str],
+    *,
+    timeout: float,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> GuardOutcome:
+    """A short process may exit between RSS samples. All guard limits still apply."""
+    result = harness_memory_guard.guarded_completed_process(
+        list(command),
+        prefix="MOLT_BENCH",
+        env=env,
+        cwd=cwd or ROOT,
+        timeout=timeout,
+        text=False,
+        errors="surrogateescape",
+    )
+    return observed_run_outcome(
+        result, captured_stderr=result.child_stderr, require_peak_rss=False
+    )
+
+
 def observe(
     counter: Counter,
     command: list[str],
@@ -473,44 +495,24 @@ def observe(
             f"--log-file={prefix.with_suffix('.tool.txt')}",
             *command,
         ]
-    result = harness_memory_guard.guarded_completed_process(
-        argv,
-        prefix="MOLT_BENCH",
-        env=env,
-        cwd=cwd or ROOT,
-        timeout=timeout,
-        text=False,
-        errors="surrogateescape",
-    )
-    if (
-        result.infrastructure_failure
-        or result.orphaned_process_groups
-        or result.descendants_closed is not True
-        or result.cancelled
-        or result.guard_signal
-    ):
-        raise RuntimeError(
-            f"instruction measurement infrastructure failed: {argv!r}; "
-            f"{result.infrastructure_failure or result.orphaned_process_groups}"
-        )
-    completion = observed_run_outcome(result, captured_stderr=result.child_stderr)
-    if result.timed_out or result.violation is not None or result.returncode != 0:
+    completion = _instruction_run(argv, env=env, cwd=cwd, timeout=timeout)
+    if completion.status in ("timeout", "oom", "nonzero"):
+        timed_out = completion.status == "timeout"
         return ProgramFailed(
-            None if result.timed_out else result.returncode,
-            bool(result.timed_out),
-            f"rc={result.returncode} timed_out={bool(result.timed_out)} "
-            f"memory={result.violation is not None}: "
+            None if timed_out else completion.exit_code,
+            timed_out,
+            f"rc={completion.exit_code} timed_out={timed_out} "
+            f"memory={completion.status == 'oom'}: "
             + (completion.stderr or "")[-1000:],
         )
-    count = parse_count(counter, report.read_text(encoding="utf-8"))
-    return Measured(
-        Observation(
-            count,
-            completion.elapsed_s or 0.0,
-            completion.stdout or "",
-            completion.stderr or "",
+    output = completion.successful_output()
+    if not completion.ok or output is None or completion.elapsed_s is None:
+        raise RuntimeError(
+            f"instruction measurement infrastructure failed: {argv!r}; "
+            f"{completion.status}: {completion.stderr_tail or ''}"
         )
-    )
+    count = parse_count(counter, report.read_text(encoding="utf-8"))
+    return Measured(Observation(count, completion.elapsed_s, *output))
 
 
 @dataclass(frozen=True)
@@ -1350,27 +1352,18 @@ def _reference(
         env,
         run_args=None if n is None else (str(n),),
     )
-    command, child_env, cwd = (
-        list(invocation.command),
-        dict(invocation.environment),
-        invocation.cwd,
-    )
-    result = harness_memory_guard.guarded_completed_process(
-        command,
-        prefix="MOLT_BENCH",
-        env=child_env,
-        cwd=cwd or ROOT,
+    outcome = _instruction_run(
+        invocation.command,
+        env=invocation.environment,
+        cwd=invocation.cwd,
         timeout=timeout,
-        text=False,
-        errors="surrogateescape",
     )
-    outcome = observed_run_outcome(result, captured_stderr=result.child_stderr)
     if outcome.status == "nonzero":
         return CountFailure(
             Unmeasured.REFERENCE_FAILED,
             f"exit_code={outcome.exit_code}: {outcome.stderr or ''}",
         )
-    if not outcome.ok or outcome.exit_code != 0:
+    if not outcome.ok:
         # A guard, timeout or memory stop is host evidence (invariant 5).
         raise RuntimeError(
             f"{workload.name}: CPython reference stopped: "
@@ -1498,15 +1491,13 @@ def _compile_c(primitive: Primitive, out: Path, triple: str | None) -> Path:
 
 
 def _checked_tool(
-    command: Sequence[str], timeout: float, cwd: Path | None = None
+    command: Sequence[str], timeout: float, *, env: Mapping[str, str] | None = None
 ) -> str:
-    """One guarded toolchain command; a failure is an instrument stop."""
-    result = harness_memory_guard.guarded_completed_process(
-        list(command), prefix="MOLT_BENCH", cwd=cwd or ROOT, timeout=timeout
-    )
-    if result.returncode != 0 or result.timed_out or result.infrastructure_failure:
+    """One guarded toolchain command. A failure stops measurement."""
+    result = _instruction_run(command, env=env, timeout=timeout)
+    if not result.ok:
         raise RuntimeError(
-            f"{command[0]} failed (rc={result.returncode}): {(result.stderr or '')[-1000:]}"
+            f"{command[0]} failed ({result.status}, rc={result.exit_code}): {result.stderr_tail or ''}"
         )
     return result.stdout or ""
 
@@ -1699,17 +1690,13 @@ def _measure(
             for name in ("IMREFLAGS", "IMRE_ENCODED_FLAGS"):
                 build_env.pop(name, None)
             started = time.monotonic()
-            built = harness_memory_guard.guarded_completed_process(
+            outcome = _instruction_run(
                 command,
-                prefix="MOLT_BENCH",
                 cwd=scratch,
                 env=build_env,
                 timeout=ctx.get("build_timeout", bench.DEFAULT_BATCH_BUILD_TIMEOUT_S),
-                text=False,
-                errors="surrogateescape",
             )
             entry["build_s"] += round(time.monotonic() - started, 3)
-            outcome = observed_run_outcome(built, captured_stderr=built.child_stderr)
             if outcome.status == "nonzero":
                 unmeasured(
                     Subject.IMRE,
@@ -1979,7 +1966,7 @@ def _compile_receipt(source: Path, edited: Path, out: Path, path: CompilePath) -
         env["MOLT_BACKEND_DAEMON"] = "0"
     else:
         env.pop("MOLT_BACKEND_DAEMON", None)
-    result = harness_memory_guard.guarded_completed_process(
+    _checked_tool(
         [
             sys.executable,
             "-B",
@@ -1997,16 +1984,9 @@ def _compile_receipt(source: Path, edited: Path, out: Path, path: CompilePath) -
             "--json-out",
             str(receipt),
         ],
-        prefix="MOLT_BENCH",
-        cwd=ROOT,
         env=env,
         timeout=COMPILE_TIMEOUT_S,
     )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"compile cells ({path}) failed (rc={result.returncode}): "
-            f"{(result.stderr or '')[-1000:]}"
-        )
     return receipt
 
 
