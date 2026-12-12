@@ -10,7 +10,7 @@ from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
 from molt.frontend import SimpleTIRGenerator
 from molt.compat import CompatibilityError
 from molt.frontend.diagnostics import FrontendDiagnostic, FrontendRejection
-from molt.frontend._types import CodeSlotDeclaration
+from molt.frontend._types import ClassId, CodeSlotDeclaration
 from molt.compiler_analysis.python_lexical_scope import python_scope_syntax_error
 from tools.check_ir_structure import verify_frontend_tir
 
@@ -842,7 +842,9 @@ def test_rejected_function_family_restores_enclosing_frame(
         return original_visit(node)
 
     def reject_publication(
-        node: ast.FunctionDef | ast.Lambda, parameters: list[str]
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+        receiver_class: ClassId | None,
     ) -> None:
         raise rejection
 
