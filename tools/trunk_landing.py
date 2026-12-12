@@ -990,6 +990,23 @@ def refused_reasons(output: Path) -> dict[str, str]:
     return dict(_provision_admission(output).get("refused", {}))
 
 
+def landing_result(request: dict) -> dict:
+    """Bind an undecided run before either worker or executor admission."""
+    from tools.trunk_loop import TerminalStatus
+
+    return {
+        "schema": SCHEMA,
+        "source_commit": request["commit"],
+        "source_tree": request["tree"],
+        "source_tree_state": SourceTreeState.UNKNOWN,
+        "request_sha256": request_digest(request),
+        "status": TerminalStatus.INFRASTRUCTURE,
+        "passed": [],
+        "seconds": [],
+        "toolchains": {},
+    }
+
+
 def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
@@ -1000,20 +1017,10 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
     request = record["landing"]
     repo = Path(record["checkout"])
     git = drv.Git(repo)
-    seconds = []
     runtime = None
     reused: set[SelectedGate] = set()
-    result = {
-        "schema": SCHEMA,
-        "source_commit": request["commit"],
-        "source_tree": request["tree"],
-        "source_tree_state": SourceTreeState.UNKNOWN,
-        "request_sha256": request_digest(request),
-        "status": TerminalStatus.INFRASTRUCTURE,
-        "passed": [],
-        "seconds": seconds,
-        "toolchains": {},
-    }
+    result = landing_result(request)
+    seconds = result["seconds"]
     try:
         gates = decode_gates(request["gates"])
         drv._assert_integration_source(git, request["commit"])
@@ -1171,7 +1178,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
             ],
         )
     except Exception as exc:
-        result["error"] = f"{type(exc).__name__}: {exc}"
+        result["error"] = trunk_loop.failure_text(exc)
         # BaseException and unresolved owned children must never publish completion.
         if getattr(exc, "owned_process", None) is not None:
             raise

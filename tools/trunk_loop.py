@@ -4193,6 +4193,22 @@ def worker(record_path: Path) -> int:
                 ]
             ):
                 raise ValueError("remote source has tracked edits")
+        # A preceding controller can send a gate the candidate refuses.
+        # Admission needs its storage effect before starting the executor.
+        try:
+            demand = FarmDemand.selected(record["cells"], record.get("landing"))
+        except (KeyError, TypeError, ValueError) as exc:
+            from tools.trunk_landing import landing_result
+
+            if record["cells"] != ["landing"] or "landing" not in record:
+                raise
+            directory = stage / "landing"
+            directory.mkdir(exist_ok=False)
+            result = landing_result(record["landing"])
+            result["error"] = failure_text(exc)
+            write_json(directory / "receipt.json", result)
+            cells.append({"id": "landing", "returncode": 1, "receipt": True})
+            return 1
         env, admission = preflight_worker(
             record, stage, allow_split="landing" in record
         )
@@ -4206,7 +4222,6 @@ def worker(record_path: Path) -> int:
                     say=lambda line: print(line, flush=True),
                 )
             )
-        demand = FarmDemand.selected(record["cells"], record.get("landing"))
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
