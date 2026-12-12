@@ -20,7 +20,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools.gen_runtime_names import load_names  # noqa: E402
+from tools.gen_runtime_names import load_names as load_runtime_names  # noqa: E402
 from tools.generator_io import generator_main, rustfmt_source  # noqa: E402
 from tools.intrinsic_manifest import parse_intrinsic_manifest  # noqa: E402
 from tools.public_objects import (  # noqa: E402
@@ -1559,9 +1559,27 @@ def render_discovery_rust(schema: Schema) -> str:
         "use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};\n\n",
     ]
 
+    # Member selection uses the runtime registry's protocol names. A user
+    # spelling enters the program interner only when no such role applies.
+    registry = load_runtime_names()
+    roles = ("Call", "Getattr", "Init", "Class", "Dict")
+    lines.extend(
+        [
+            "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n",
+            "pub(crate) enum DemandProtocol {\n",
+            *(f"    {role},\n" for role in roles),
+            "}\nimpl DemandProtocol {\n",
+            "pub(crate) fn from_source(name: &str) -> Option<Self> { match name {\n",
+            *(
+                f'    "{registry["Dunder" + role]}" => Some(Self::{role}),\n'
+                for role in roles
+            ),
+            "_ => None,\n} }\n}\n",
+        ]
+    )
+
     # Use the same frame links as the runtime and the same callable identities
     # as the IR frame-introspection effect. Only the source reader sees text.
-    names = load_names()
     operations = tomllib.loads(
         (ROOT / "runtime/molt-ir/src/tir/op_kinds.toml").read_text(encoding="utf-8")
     )
@@ -1570,16 +1588,16 @@ def render_discovery_rust(schema: Schema) -> str:
         for row in operations["simpleir_runtime_qualified_callable"]
     }
     lines.append(
-        f'pub const FRAME_LOCALS: &str = "{names["FLocals"]}";\n'
+        f'pub const FRAME_LOCALS: &str = "{registry["FLocals"]}";\n'
         "#[derive(Clone, Copy, PartialEq, Eq, Hash)]\n"
         "pub enum FrameSource { Link, Suspension, Factory, Callback }\n"
         "pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {\n"
         "match (module, member) {\n"
     )
     for link in ("FBack", "TbFrame"):
-        lines.append(f'(_, "{names[link]}") => Some(FrameSource::Link),\n')
+        lines.append(f'(_, "{registry[link]}") => Some(FrameSource::Link),\n')
     for link in ("GiFrame", "CrFrame", "AgFrame"):
-        lines.append(f'(_, "{names[link]}") => Some(FrameSource::Suspension),\n')
+        lines.append(f'(_, "{registry[link]}") => Some(FrameSource::Suspension),\n')
     for symbol, role in (
         ("molt_getframe", "Factory"),
         ("molt_inspect_currentframe", "Factory"),
@@ -1755,6 +1773,12 @@ def render_discovery_rust(schema: Schema) -> str:
         for name, identity in schema.modules
     )
     lines.append("        _ => return None,\n    })\n}\n")
+    lines.append(
+        "\n/// The modules `canonical_import_identity` answers, sorted.\n"
+        "pub const CANONICAL_IMPORT_MODULES: &[&str] = &["
+        + ", ".join(f'"{name}"' for name in sorted(name for name, _ in schema.modules))
+        + "];\n"
+    )
     builtin_owner = dict(schema.modules)["builtins"]
     acquisitions = [
         *schema.acquisitions,
@@ -1788,8 +1812,11 @@ def render_discovery_rust(schema: Schema) -> str:
     write_guards: dict[str, dict[str, list[str]]] = {}
     for owner, name, _identity, guard in acquisitions:
         write_guards.setdefault(name, {}).setdefault(owner, []).append(guard)
+    wildcard_guards: dict[str, list[str]] = {}
     for owner, name, guards in schema.writes:
-        if name != "*":
+        if name == "*":
+            wildcard_guards.setdefault(owner, []).extend(guards)
+        else:
             write_guards.setdefault(name, {}).setdefault(owner, []).extend(guards)
     lines.append(
         "\n/// The members a write of each named member may change, per owner\n"
@@ -1806,6 +1833,26 @@ def render_discovery_rust(schema: Schema) -> str:
         )
         lines.append(f'        "{name}" => &[{rows}],\n')
     lines.append("        _ => &[],\n    }\n}\n")
+    lines.append(
+        "\n/// The members a write of any name may change, per owner\n"
+        "/// (`CANONICAL_WILDCARD_WRITES`).\n"
+        "pub const CANONICAL_WILDCARD_WRITES: &[(PythonIdentity, &[PythonMember])] = &[\n"
+    )
+    lines.extend(
+        f"    (PythonIdentity::{owner}, &["
+        + ", ".join(f"PythonMember::{guard}" for guard in dict.fromkeys(guards))
+        + "]),\n"
+        for owner, guards in wildcard_guards.items()
+    )
+    lines.append("];\n")
+    identity_bit = dict(schema.identity_bits)
+    any_module = 0
+    for _, identity in schema.modules:
+        any_module |= 1 << identity_bit[identity]
+    lines.append(
+        "\n/// Every canonical module (`ANY_CANONICAL_MODULE_IDENTITY`).\n"
+        f"pub const ANY_CANONICAL_MODULE_IDENTITY: IdentityMask = Bits([{_rust_words(any_module, identity_words)}]);\n"
+    )
     lines.append(
         "\n/// The callable `require_intrinsic(NAME)` returns\n"
         "/// (`INTRINSIC_CALLABLE_IDENTITIES`).\n"

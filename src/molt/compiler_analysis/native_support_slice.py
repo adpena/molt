@@ -93,14 +93,6 @@ class ModuleBodySelection:
         return selection
 
 
-def top_level_support_defs(tree: ast.Module) -> dict[str, SupportDef]:
-    return {
-        stmt.name: stmt
-        for stmt in tree.body
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    }
-
-
 def _assignment_bound_names(stmt: ast.stmt) -> set[str]:
     names: set[str] = set()
 

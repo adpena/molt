@@ -8,25 +8,46 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(super) type Callable = (ModuleId, SourceKey);
 
+/// A class can be called. The instance it returns instead exposes its
+/// initializer to writers. Both flow through the same slots and formals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Origin {
+    Callable(Callable),
+    Instance(Callable),
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Value {
     Source(ModuleId, SourceKey),
     Callee(usize),
+    /// The member a call dispatched by name selects on an instance: the
+    /// instance binds the member's first parameter.
+    Bound(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Forward(Value),
+    InstanceLoss(SourceKey),
     Invoke(usize),
+    /// Invoke at a site with the receiver bound to the first parameter.
+    InvokeBound(usize),
     Demand(OpenDemand),
+    /// Select a member by name (`SourceDemands::selects`) on each origin.
+    Select(usize),
+    /// A live class inherits from each origin.
+    Base,
 }
 #[derive(Default)]
 pub(super) struct CallableFlow {
-    values: HashMap<Value, Incidences<Callable, Use>>,
+    values: HashMap<Value, Incidences<Origin, Use>>,
     queue: VecDeque<Value>,
     queued: HashSet<Value>,
 }
 impl CallableFlow {
     pub(super) fn publish(&mut self, value: Value, origin: Callable) {
+        self.produce(value, Origin::Callable(origin));
+    }
+
+    pub(super) fn produce(&mut self, value: Value, origin: Origin) {
         if self.values.entry(value).or_default().publish(origin) && self.queued.insert(value) {
             self.queue.push_back(value);
         }
@@ -36,7 +57,26 @@ impl CallableFlow {
             self.queue.push_back(value);
         }
     }
-    pub(super) fn drain(&mut self, effects: &mut Vec<(Callable, Use)>) {
+    /// A callable instance may also occupy the callee slot.
+    pub(super) fn sole_callee(&self, site: usize, target: Callable) -> bool {
+        self.values
+            .get(&Value::Callee(site))
+            .is_some_and(|row| row.candidates().copied().eq([Origin::Callable(target)]))
+    }
+
+    /// The callable declarations published at a value so far.
+    pub(super) fn origins(&self, value: Value) -> impl Iterator<Item = &Callable> {
+        self.values
+            .get(&value)
+            .into_iter()
+            .flat_map(Incidences::candidates)
+            .filter_map(|origin| match origin {
+                Origin::Callable(key) => Some(key),
+                Origin::Instance(_) => None,
+            })
+    }
+
+    pub(super) fn drain(&mut self, effects: &mut Vec<(Origin, Use)>) {
         let mut joined = Vec::new();
         while let Some(value) = self.queue.pop_front() {
             self.queued.remove(&value);
@@ -46,7 +86,8 @@ impl CallableFlow {
                 .drain(|origin, usage| joined.push((*origin, *usage)));
             for (origin, usage) in joined.drain(..) {
                 match usage {
-                    Use::Forward(next) => self.publish(next, origin),
+                    Use::Forward(next) => self.produce(next, origin),
+                    Use::InstanceLoss(_) if matches!(origin, Origin::Callable(_)) => {}
                     _ => effects.push((origin, usage)),
                 }
             }

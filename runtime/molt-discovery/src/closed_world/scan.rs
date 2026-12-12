@@ -15,6 +15,7 @@
 //! its definition does. A nested function body never executes in its
 //! definer's unit.
 
+use crate::SourceKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -29,7 +30,8 @@ use crate::closed_world::regions::{RegionPhase, execution_regions, visit_lowerin
 use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
-    LoaderImportAnchor, ModuleEvaluation, SourceAttribute, SourceCall, SourceElement, is_loaded,
+    LoaderImportAnchor, MemberCall, ModuleEvaluation, SourceAttribute, SourceCall, SourceClass,
+    SourceElement, is_loaded,
 };
 use crate::facts::result::DemandPhase;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
@@ -49,7 +51,37 @@ pub struct ModuleContext<'a> {
 pub struct SourceBinding {
     pub alias: SourceKey,
     pub bases: Vec<String>,
-    pub member: Option<String>,
+    pub member: ImportedMember,
+}
+
+/// What an import alias binds of its base modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportedMember {
+    /// The module itself: `import a.b`, or a module an import call returns.
+    Module,
+    /// Every public name: `from m import *`.
+    All,
+    /// One member: `from m import x`.
+    Name(Box<str>),
+}
+
+impl ImportedMember {
+    fn of(member: &str) -> Self {
+        if member == "*" {
+            ImportedMember::All
+        } else {
+            ImportedMember::Name(member.into())
+        }
+    }
+
+    /// The `from` spelling, for the Python parity fixtures.
+    pub fn spelling(&self) -> Option<&str> {
+        match self {
+            ImportedMember::Module => None,
+            ImportedMember::All => Some("*"),
+            ImportedMember::Name(name) => Some(name),
+        }
+    }
 }
 
 /// The code one scan projects (`_collect_imports`' `source_owner`).
@@ -257,6 +289,12 @@ pub struct ImportSite {
 }
 
 impl ImportSite {
+    pub(super) fn requests_star(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|request| request.fromlist.iter().any(|member| member == "*"))
+    }
+
     /// A site whose request resolves statically to `name` and `fromlist`.
     fn proven(source: SourceKey, request: ImportRequest, base: &str) -> Self {
         let members: Vec<&str> = request.fromlist.iter().map(String::as_str).collect();
@@ -410,6 +448,12 @@ pub struct UnitScan {
     /// Member reads of source values in the unit's region, in key order
     /// (`source_values.attributes`).
     pub attributes: Vec<SourceAttribute>,
+    /// The member facts of each class statement executed in the unit's
+    /// region, in key order.
+    pub classes: Vec<SourceClass>,
+    /// The calls whose receiver may be an instance, which the program
+    /// dispatches by member name, in key order.
+    pub member_calls: Vec<MemberCall>,
     /// Each evaluated expression in the unit's region that may be a source
     /// callable, with those identities, in key order
     /// (`source_values.callables`).
@@ -833,8 +877,10 @@ pub fn scan_unit(
         out.partitions = vec![(tree.source_key(owner), classes)];
     }
     out.attributes = evaluation.source_attributes(region, &scopes);
+    out.classes = evaluation.source_classes(region, &scopes);
     out.elements = evaluation.source_elements(region, &scopes);
     out.calls = evaluation.source_calls(region, &scopes);
+    out.member_calls = evaluation.source_member_calls(region, &scopes);
     out.completions = evaluation.source_completions(region, &scopes);
     // Executing a type parameter list or a `type` statement imports
     // `typing`, after every other import (`needs_typing`).
@@ -1014,10 +1060,7 @@ pub(super) fn lowering_import_inventory(
                 site.owner_plan.modules.clone(),
             );
         }
-        if site
-            .request
-            .is_some_and(|request| request.fromlist.iter().any(|member| member == "*"))
-        {
+        if site.requests_star() {
             extra.extend(site.owner_plan.modules.iter().cloned());
             obligations.insert(
                 (site.source, LoweringImportRequirement::ReadStarExports),
@@ -1205,7 +1248,9 @@ impl Demands<'_, '_, '_> {
                 DemandPhase::Escape
             };
             for deferred in refs {
-                if deferred.source.kind == "Module" && deferred.phase == DemandPhase::Escape {
+                if deferred.source.kind == SourceKind::Module
+                    && deferred.phase == DemandPhase::Escape
+                {
                     self.row(deferred.source, escape, None);
                 }
             }
@@ -1892,7 +1937,7 @@ fn function_result(
                 evaluation.element_origins(
                     *value,
                     SourceKey {
-                        kind: "YieldFrom.elements",
+                        kind: SourceKind::YieldFromElements,
                         ..key
                     },
                 )
@@ -2149,7 +2194,7 @@ impl Projector<'_, '_, '_> {
             self.out.bindings.push(SourceBinding {
                 alias: tree.source_key(alias),
                 bases: vec![bound],
-                member: None,
+                member: ImportedMember::Module,
             });
         }
     }
@@ -2201,6 +2246,12 @@ impl Projector<'_, '_, '_> {
                 site
             }
             Some(LoaderImportAnchor::UnknownPackage) => {
+                // Code the pass cannot follow may rebind `__package__`, so
+                // the run-time loader resolves the target. The lexical
+                // package is the one the lowered body names, so its
+                // candidates enter the image as witnesses.
+                let lexical = ImportSite::proven(source, request.clone(), &base);
+                self.out.imports.extend(lexical.plan.modules);
                 let plan = ImportPlan {
                     modules: Vec::new(),
                     errors: vec![ImportError::UnknownPackage],
@@ -2235,7 +2286,7 @@ impl Projector<'_, '_, '_> {
             self.out.bindings.push(SourceBinding {
                 alias: tree.source_key(alias),
                 bases: vec![base.clone()],
-                member: Some((*member).to_owned()),
+                member: ImportedMember::of(member),
             });
         }
     }
@@ -2389,7 +2440,7 @@ impl Projector<'_, '_, '_> {
                 self.out.bindings.push(SourceBinding {
                     alias: source,
                     bases: plan.modules.clone(),
-                    member: None,
+                    member: ImportedMember::Module,
                 });
             }
             self.out.sites.push(ImportSite {
@@ -2454,10 +2505,8 @@ impl Projector<'_, '_, '_> {
                     .sites
                     .push(ImportSite::proven(source, request, name));
             }
-            if members.contains(&"*") {
-                // A star fromlist expands the module's exports at run time.
-                return;
-            }
+            // The call imports its name for any fromlist. A star member names
+            // no child: discovery expands it through the provider's `__all__`.
             self.out.imports.extend(candidates(name, &members));
         } else {
             // A fromlist no fact proves leaves the children to run time.
@@ -2468,7 +2517,7 @@ impl Projector<'_, '_, '_> {
         self.out.bindings.push(SourceBinding {
             alias: source,
             bases: absolute_dunder_returned_modules(&[name.to_string()], fromlist_truth),
-            member: None,
+            member: ImportedMember::Module,
         });
     }
 }

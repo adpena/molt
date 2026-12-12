@@ -16,7 +16,10 @@ from molt.compiler_analysis.python_source_keys import (
     decode_python_source_key,
     python_source_contains,
 )
-from molt.frontend.module_publication import operation_string_operands
+from molt.frontend.module_publication import (
+    FunctionAssemblyMetadata,
+    operation_string_operands,
+)
 
 from molt.msgpack_framing import container_header
 
@@ -115,10 +118,53 @@ class SourceInitializerDeclaration(
 ):
     signature: SignatureWire
     class_cell: bool
+    owner: PythonSourceKey | None = None
     python_body: bool = False
     execution_kind: Literal["sync", "gen", "async", "asyncgen"] = "sync"
     vararg: str | None = None
     varkw: str | None = None
+
+    def metadata(self, function: Mapping[str, Any]) -> FunctionAssemblyMetadata:
+        from molt.frontend._types import _MOLT_CLOSURE_PARAM
+
+        signature = self.signature
+        positional = signature["positional"]
+        keyword_only = signature["keyword_only"]
+        posonly = signature["positional_only"]
+        transport = function.get("params")
+        if self.execution_kind == "sync":
+            transport_params = [_MOLT_CLOSURE_PARAM] if self.class_cell else []
+            transport_params.extend(positional)
+            if self.vararg is not None:
+                transport_params.append(self.vararg)
+            transport_params.extend(keyword_only)
+            if self.varkw is not None:
+                transport_params.append(self.varkw)
+            valid_transport = transport == transport_params
+        else:
+            valid_transport = transport == ["self"]
+        if (
+            not valid_transport
+            or bool(self.vararg) != signature["var_positional"]
+            or bool(self.varkw) != signature["var_keyword"]
+            or not 0 <= posonly <= len(positional)
+        ):
+            raise ValueError("module declaration lost its supported call shape")
+        return {
+            "source_callable_body": True,
+            "callable_declaration": {
+                "execution_kind": self.execution_kind,
+                "positional_only": positional[:posonly],
+                "positional_or_keyword": positional[posonly:],
+                "keyword_only": keyword_only,
+                "vararg": self.vararg,
+                "varkw": self.varkw,
+                "positional_default_count": signature["positional_defaults"],
+                "keyword_defaults": signature["keyword_only_defaults"],
+                "freevars": ["__class__"] if self.class_cell else [],
+                "cellvars": [],
+            },
+        }
 
 
 class SourceInitializerAssembly(
@@ -221,6 +267,16 @@ def string_operands(
     yield from operation_string_operands(function)
 
 
+class NestedBody(msgspec.Struct, frozen=True, array_like=True):
+    frame: SourceFrameTemplate
+    functions: tuple[dict[str, Any], ...]
+    declarations: dict[str, SourceInitializerDeclaration]
+    slots: tuple[str, ...]
+
+
+_NESTED_DECODER = msgspec.msgpack.Decoder(NestedBody)
+
+
 @dataclass(frozen=True, slots=True)
 class SourceCallableBody:
     parameters: tuple[str, ...]
@@ -230,6 +286,8 @@ class SourceCallableBody:
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
 
+    nested: NestedBody | None = field(default=None, repr=False)
+    live_frame: bool = False
     _elided: tuple[SourceCapture, ...] = field(default=(), repr=False)
 
     def bind_captures(self, required: set[PythonSourceKey]) -> SourceCallableBody:
@@ -243,6 +301,8 @@ class SourceCallableBody:
 
     def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
         """Bind the declaration's code-owner symbol at the operation boundary."""
+        if self.nested is not None:
+            raise ValueError("nested code requires its published frame locations")
         if self._ops is not None:
             ops = _OPS_DECODER.decode(self._ops)
         elif self.frame_without_optional_captures is not None:
@@ -300,11 +360,13 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
+    nested: bytes | None = None
 
 
 class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
     source_key: str
     target_minor: int
+    live_frame: bool
     bodies: tuple[_CallableRecord, ...]
 
 
@@ -329,8 +391,15 @@ def decode_source_callable_record(
         # Raw retains the published array or its nil marker without decoding
         # either. A Raw | None field cannot admit the raw array in msgspec.
         editable_ops = None if memoryview(row.ops) == _ENCODED_NONE else row.ops
+        nested = _NESTED_DECODER.decode(row.nested) if row.nested is not None else None
         if (
-            (editable_ops is None) == (row.frame_without_optional_captures is None)
+            sum(
+                part is not None
+                for part in (editable_ops, row.frame_without_optional_captures, nested)
+            )
+            != 1
+            or nested is not None
+            and (row.captures or not nested.slots)
             or owner[-1] not in {"FunctionDef", "Lambda"}
             or owner[0] == 0
             or (previous is not None and previous >= owner)
@@ -355,7 +424,9 @@ def decode_source_callable_record(
             editable_ops,
             row.locals,
             row.captures,
-            row.frame_without_optional_captures,
+            nested.frame if nested is not None else row.frame_without_optional_captures,
+            nested,
+            live_frame=record.live_frame,
         )
         previous = owner
     return SourceCallableBodies(bodies)

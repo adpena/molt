@@ -420,46 +420,101 @@ pub enum Node {
     },
 }
 
-/// The AST constructors grouped by their CPython base. A shared constructor
-/// names its distinguishing flag and the class selected when that flag is set.
-/// Both discovery and the protocol consume the same exhaustive patterns.
+/// Source coordinates sort by CPython class spelling on the wire. Keep
+/// this table sorted so the program compares only discriminants. Transfer
+/// sites without an AST pattern are synthetic and never syntax refusals.
 #[macro_export]
-macro_rules! syntax_node_classes {
-    ($project:ident) => {
-        $crate::syntax_node_classes!(@expand $project;
-            Statement [
-                FunctionDef(is_async => AsyncFunctionDef), ClassDef, Return, Delete, Assign,
-                TypeAlias, AugAssign, AnnAssign, For(is_async => AsyncFor), While, If,
-                With(is_async => AsyncWith), Match, Raise, Try(is_star => TryStar),
-                Assert, Import, ImportFrom, Global, Nonlocal, Expr, Pass, Break, Continue,
-            ]
-            Expression [
-                BoolOp, NamedExpr, BinOp, UnaryOp, Lambda, IfExp, Dict, Set, ListComp,
-                SetComp, DictComp, GeneratorExp, Await, Yield, YieldFrom, Compare, Call,
-                FormattedValue, Interpolation, JoinedStr, TemplateStr, Constant, Attribute,
-                Subscript, Starred, Name, List, Tuple, Slice,
-            ]
-            Other [
-                Module, Comprehension = "comprehension", ExceptHandler, Arguments = "arguments",
-                Arg = "arg", Keyword = "keyword", Alias = "alias", WithItem = "withitem",
-                MatchCase = "match_case", MatchValue, MatchSingleton, MatchSequence,
-                MatchMapping, MatchClass, MatchStar, MatchAs, MatchOr, TypeVar, ParamSpec,
-                TypeVarTuple,
-            ]
-        );
-    };
-    (@expand $project:ident; $($family:ident [
-        $($node:ident $(($flag:ident => $alt:ident))? $(= $name:literal)?,)+
-    ])+) => {
-        $project! {
-            $($(
-                $($crate::Node::$node { $flag: true, .. } => $alt, stringify!($alt), $family;)?
-                $crate::Node::$node { .. } => $node, $crate::syntax_node_classes!(@name $node $($name)?), $family;
-            )+)+
+macro_rules! source_classes {
+    ($emit:ident) => {
+        $emit! {
+            AnnAssign = "AnnAssign" => Statement $crate::Node::AnnAssign { .. },
+            ArgumentReflectedGlobals = "Argument.reflected_globals",
+            Assert = "Assert" => Statement $crate::Node::Assert { .. },
+            Assign = "Assign" => Statement $crate::Node::Assign { .. },
+            AsyncFor = "AsyncFor" => Statement $crate::Node::For { is_async: true, .. },
+            AsyncFunctionDef = "AsyncFunctionDef" => Statement $crate::Node::FunctionDef { is_async: true, .. },
+            AsyncWith = "AsyncWith" => Statement $crate::Node::With { is_async: true, .. },
+            Attribute = "Attribute" => Expression $crate::Node::Attribute { .. },
+            AugAssign = "AugAssign" => Statement $crate::Node::AugAssign { .. },
+            Await = "Await" => Expression $crate::Node::Await { .. },
+            BinOp = "BinOp" => Expression $crate::Node::BinOp { .. },
+            BoolOp = "BoolOp" => Expression $crate::Node::BoolOp { .. },
+            Break = "Break" => Statement $crate::Node::Break,
+            Call = "Call" => Expression $crate::Node::Call { .. },
+            CallAttribute = "Call.attribute",
+            CallMappingValue = "Call.mapping_value",
+            CallReflectedBuiltins = "Call.reflected_builtins",
+            ClassDef = "ClassDef" => Statement $crate::Node::ClassDef { .. },
+            Compare = "Compare" => Expression $crate::Node::Compare { .. },
+            Constant = "Constant" => Expression $crate::Node::Constant { .. },
+            Continue = "Continue" => Statement $crate::Node::Continue,
+            DecoratorApply = "Decorator.apply",
+            DecoratorClassMethod = "Decorator.class_method",
+            DecoratorStaticMethod = "Decorator.static_method",
+            Delete = "Delete" => Statement $crate::Node::Delete { .. },
+            Dict = "Dict" => Expression $crate::Node::Dict { .. },
+            DictComp = "DictComp" => Expression $crate::Node::DictComp { .. },
+            ExceptHandler = "ExceptHandler" => Other $crate::Node::ExceptHandler { .. },
+            Expr = "Expr" => Statement $crate::Node::Expr { .. },
+            For = "For" => Statement $crate::Node::For { is_async: false, .. },
+            FormattedValue = "FormattedValue" => Expression $crate::Node::FormattedValue { .. },
+            FunctionDef = "FunctionDef" => Statement $crate::Node::FunctionDef { is_async: false, .. },
+            GeneratorExp = "GeneratorExp" => Expression $crate::Node::GeneratorExp { .. },
+            Global = "Global" => Statement $crate::Node::Global { .. },
+            If = "If" => Statement $crate::Node::If { .. },
+            IfExp = "IfExp" => Expression $crate::Node::IfExp { .. },
+            Import = "Import" => Statement $crate::Node::Import { .. },
+            ImportFrom = "ImportFrom" => Statement $crate::Node::ImportFrom { .. },
+            Interpolation = "Interpolation" => Expression $crate::Node::Interpolation { .. },
+            JoinedStr = "JoinedStr" => Expression $crate::Node::JoinedStr { .. },
+            Lambda = "Lambda" => Expression $crate::Node::Lambda { .. },
+            List = "List" => Expression $crate::Node::List { .. },
+            ListComp = "ListComp" => Expression $crate::Node::ListComp { .. },
+            MappingWrite = "Mapping.write",
+            Match = "Match" => Statement $crate::Node::Match { .. },
+            MatchAs = "MatchAs" => Other $crate::Node::MatchAs { .. },
+            MatchClass = "MatchClass" => Other $crate::Node::MatchClass { .. },
+            MatchMapping = "MatchMapping" => Other $crate::Node::MatchMapping { .. },
+            MatchOr = "MatchOr" => Other $crate::Node::MatchOr { .. },
+            MatchSequence = "MatchSequence" => Other $crate::Node::MatchSequence { .. },
+            MatchSingleton = "MatchSingleton" => Other $crate::Node::MatchSingleton { .. },
+            MatchStar = "MatchStar" => Other $crate::Node::MatchStar { .. },
+            MatchValue = "MatchValue" => Other $crate::Node::MatchValue { .. },
+            Module = "Module" => Other $crate::Node::Module { .. },
+            Name = "Name" => Expression $crate::Node::Name { .. },
+            NamedExpr = "NamedExpr" => Expression $crate::Node::NamedExpr { .. },
+            Nonlocal = "Nonlocal" => Statement $crate::Node::Nonlocal { .. },
+            ParamSpec = "ParamSpec" => Other $crate::Node::ParamSpec { .. },
+            Pass = "Pass" => Statement $crate::Node::Pass,
+            Raise = "Raise" => Statement $crate::Node::Raise { .. },
+            Return = "Return" => Statement $crate::Node::Return { .. },
+            Set = "Set" => Expression $crate::Node::Set { .. },
+            SetComp = "SetComp" => Expression $crate::Node::SetComp { .. },
+            Slice = "Slice" => Expression $crate::Node::Slice { .. },
+            Starred = "Starred" => Expression $crate::Node::Starred { .. },
+            Subscript = "Subscript" => Expression $crate::Node::Subscript { .. },
+            TemplateStr = "TemplateStr" => Expression $crate::Node::TemplateStr { .. },
+            Try = "Try" => Statement $crate::Node::Try { is_star: false, .. },
+            TryStar = "TryStar" => Statement $crate::Node::Try { is_star: true, .. },
+            Tuple = "Tuple" => Expression $crate::Node::Tuple { .. },
+            TypeAlias = "TypeAlias" => Statement $crate::Node::TypeAlias { .. },
+            TypeVar = "TypeVar" => Other $crate::Node::TypeVar { .. },
+            TypeVarTuple = "TypeVarTuple" => Other $crate::Node::TypeVarTuple { .. },
+            UnaryOp = "UnaryOp" => Expression $crate::Node::UnaryOp { .. },
+            While = "While" => Statement $crate::Node::While { .. },
+            With = "With" => Statement $crate::Node::With { is_async: false, .. },
+            Yield = "Yield" => Expression $crate::Node::Yield { .. },
+            YieldFrom = "YieldFrom" => Expression $crate::Node::YieldFrom { .. },
+            YieldFromElements = "YieldFrom.elements",
+            Alias = "alias" => Other $crate::Node::Alias { .. },
+            Arg = "arg" => Other $crate::Node::Arg { .. },
+            Arguments = "arguments" => Other $crate::Node::Arguments { .. },
+            Comprehension = "comprehension" => Other $crate::Node::Comprehension { .. },
+            Keyword = "keyword" => Other $crate::Node::Keyword { .. },
+            MatchCase = "match_case" => Other $crate::Node::MatchCase { .. },
+            Withitem = "withitem" => Other $crate::Node::WithItem { .. },
         }
     };
-    (@name $node:ident) => { stringify!($node) };
-    (@name $node:ident $name:literal) => { $name };
 }
 
 enum NodeFamily {
@@ -468,21 +523,41 @@ enum NodeFamily {
     Other,
 }
 
-macro_rules! discovery_classes {
-    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
-        impl Node {
-            /// The CPython class name (`type(node).__name__`).
-            pub fn kind(&self) -> &'static str {
-                match self { $($pattern => $name,)+ }
-            }
+macro_rules! source_kinds {
+    ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum SourceKind { $($class,)+ }
 
+        impl SourceKind {
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$class => $name,)+ }
+            }
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$class),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl Node {
             fn family(&self) -> NodeFamily {
-                match self { $($pattern => NodeFamily::$family,)+ }
+                match self { $($($pattern => NodeFamily::$family,)?) + }
+            }
+            pub fn kind(&self) -> SourceKind {
+                match self { $($($pattern => SourceKind::$class,)?) + }
             }
         }
     };
 }
-syntax_node_classes!(discovery_classes);
+
+source_classes!(source_kinds);
+
+impl std::fmt::Display for SourceKind {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.as_str())
+    }
+}
 
 impl Node {
     pub fn is_stmt(&self) -> bool {
@@ -947,5 +1022,18 @@ pub struct SourceKey {
     pub col: u32,
     pub end_line: u32,
     pub end_col: u32,
-    pub kind: &'static str,
+    pub kind: SourceKind,
+}
+
+impl SourceKey {
+    /// Keep the lexical source-class spelling at the wire boundary.
+    pub const fn coordinates(self) -> (u32, u32, u32, u32, &'static str) {
+        (
+            self.line,
+            self.col,
+            self.end_line,
+            self.end_col,
+            self.kind.as_str(),
+        )
+    }
 }

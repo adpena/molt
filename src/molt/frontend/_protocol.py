@@ -80,7 +80,6 @@ if TYPE_CHECKING:
     from molt.frontend.lowering.class_resolution import ClassDefinitionIndex
     from molt.frontend.class_model import ClassModel
     from molt.frontend.class_model import ClassView
-    from collections import Counter
     from molt.frontend.lowering.function_lifecycle import FrameRestoreScope
     from molt.compiler_analysis.python_function_kind import FunctionKind
     from molt.frontend.class_model import Member
@@ -196,7 +195,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     return_unwind_depth: Any
     scope_assigned: set[str]
     source_callable_bodies: SourceCallableBodies | None
-    source_callable_decisions: Counter[SourceCallableDecision]
+    source_callable_decisions: dict[SourceCallableDecision, list[PythonSourceKey]]
     source_callable_symbols: dict[CallableId, str]
     source_module_functions: Mapping[str, SourceFunctionDeclaration]
     source_path: Any

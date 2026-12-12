@@ -1,4 +1,4 @@
-//! Source candidate closure for a catalog of admitted program modules.
+//! Souce candidate closure for a catalog of admitted program modules.
 //!
 //! Each reached module contributes one initializer scan under its supplied
 //! premise. The scan retains the requests and binding facts that later rules
@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{
-    Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, UnitScan,
-    lowering_import_inventory, scan_unit,
+    Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, SourceAllExports,
+    UnitScan, lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
@@ -23,14 +23,9 @@ use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_mod
 mod call_sites;
 mod demand;
 mod demand_flow;
-mod revision;
 mod schedule;
 mod settled;
-pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand};
-pub use revision::{
-    FunctionBodyCorrespondence, SourceCorrespondence, match_function_body_edit,
-    match_module_statements,
-};
+pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand, ReceiverFacts};
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
 pub use settled::{PendingProvider, SettledProgram, SettledSource};
 
@@ -39,9 +34,6 @@ pub(crate) use owners::owner_transfer_kind;
 pub use owners::{OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind};
 
 mod publication;
-pub use publication::{
-    ImportedCallContext, ImportedFunctionPublication, PublicationObligation, PublishedFunction,
-};
 
 /// The typed slot of an admitted module in its owning catalog.
 /// A resident operation keeps this slot across source generations.
@@ -111,8 +103,65 @@ pub struct CallableStatementPlan<'a> {
 pub enum ProgramSourceRefusal {
     Parse(ParseRefusal),
     SymbolTable(symtable::SymtableError),
-    DocstringEncoding(Position, PythonString),
+    Codegen(CodegenRefusal),
     UnknownSupportRoots(Vec<Box<str>>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodegenRefusal {
+    DocstringEncoding(DocstringEncodingError),
+    Syntax {
+        position: Position,
+        message: &'static str,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct DocstringEncodingError {
+    pub position: Position,
+    pub encoding: &'static str,
+    pub object: Vec<u32>,
+    pub start: u64,
+    pub end: u64,
+    pub reason: &'static str,
+}
+
+impl DocstringEncodingError {
+    fn new(position: Position, text: &PythonString) -> Self {
+        // CPython expands tabs before it asks the strict encoder for UTF-8.
+        let mut object = Vec::new();
+        let mut column = 0;
+        for point in text.code_points() {
+            match char::from_u32(point) {
+                Some('\t') => {
+                    let spaces = 8 - column % 8;
+                    object.extend(std::iter::repeat_n(u32::from(b' '), spaces));
+                    column += spaces;
+                }
+                character => {
+                    object.push(point);
+                    column = match character {
+                        Some('\n' | '\r') => 0,
+                        _ => column + 1,
+                    };
+                }
+            }
+        }
+        let surrogate = |point: &u32| (0xd800..=0xdfff).contains(point);
+        let start = object
+            .iter()
+            .position(surrogate)
+            .expect("surrogate docstring");
+        let end = start + object[start..].iter().take_while(|p| surrogate(p)).count();
+        Self {
+            position,
+            encoding: "utf-8",
+            object,
+            start: start as u64,
+            end: end as u64,
+            reason: "surrogates not allowed",
+        }
+    }
 }
 
 /// One lowered source, together with its target's symbol table. Declarations
@@ -140,29 +189,120 @@ impl ProgramSyntax {
         })
     }
 
-    /// CPython code generation cleans docstrings through strict UTF-8.
-    pub fn docstring_encoding_error(&self) -> Option<(Position, &PythonString)> {
+    /// Check code-generation errors that can compete with docstring cleaning.
+    pub fn codegen_refusal(&self) -> Option<CodegenRefusal> {
         if self.symbols.is_err() || !self.target.docstrings_require_utf8() {
             return None;
         }
-        self.tree.nodes.iter().find_map(|node| {
-            let body = match node {
-                Node::Module { body }
-                | Node::FunctionDef { body, .. }
-                | Node::ClassDef { body, .. } => body,
-                _ => return None,
-            };
-            let &statement = body.first()?;
-            let Constant::Str(doc) = self.tree.statement_docstring(statement)? else {
-                return None;
-            };
-            doc.as_utf8().is_none().then(|| {
-                (
-                    self.tree.position(statement).expect("docstring position"),
-                    doc,
-                )
+        // Only a non-scalar docstring needs the ordered walk. Character
+        // validation on ordinary sources stays on their normal compiler path.
+        self.tree
+            .nodes
+            .iter()
+            .any(|node| {
+                let body = match node {
+                    Node::Module { body }
+                    | Node::FunctionDef { body, .. }
+                    | Node::ClassDef { body, .. } => body,
+                    _ => return false,
+                };
+                self.non_scalar_docstring(body).is_some()
             })
-        })
+            .then(|| self.codegen_statement(Tree::ROOT, CodegenScope::default()))
+            .flatten()
+    }
+
+    fn non_scalar_docstring(&self, body: &[NodeId]) -> Option<(NodeId, &PythonString)> {
+        let &first = body.first()?;
+        let Constant::Str(doc) = self.tree.statement_docstring(first)? else {
+            return None;
+        };
+        doc.as_utf8().is_none().then_some((first, doc))
+    }
+
+    fn codegen_statement(&self, id: NodeId, scope: CodegenScope) -> Option<CodegenRefusal> {
+        let walk = |body: &[NodeId], scope| {
+            body.iter()
+                .find_map(|&child| self.codegen_statement(child, scope))
+        };
+        let position = |id| self.tree.position(id).expect("codegen statement position");
+        let syntax = |message| {
+            Some(CodegenRefusal::Syntax {
+                position: position(id),
+                message,
+            })
+        };
+        let node = self.tree.node(id);
+        match node {
+            Node::Module { body }
+            | Node::ClassDef { body, .. }
+            | Node::FunctionDef { body, .. } => {
+                if let Some((statement, doc)) = self.non_scalar_docstring(body) {
+                    return Some(CodegenRefusal::DocstringEncoding(
+                        DocstringEncodingError::new(position(statement), doc),
+                    ));
+                }
+                walk(
+                    body,
+                    CodegenScope {
+                        inside_function: matches!(node, Node::FunctionDef { .. }),
+                        ..CodegenScope::default()
+                    },
+                )
+            }
+            Node::For { body, orelse, .. } | Node::While { body, orelse, .. } => walk(
+                body,
+                CodegenScope {
+                    loop_exit: LoopExit::Available,
+                    ..scope
+                },
+            )
+            .or_else(|| walk(orelse, scope)),
+            Node::Try {
+                is_star,
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } => {
+                let handler_scope = if *is_star {
+                    CodegenScope {
+                        loop_exit: LoopExit::ExceptStar,
+                        inside_except_star: true,
+                        ..scope
+                    }
+                } else {
+                    scope
+                };
+                let handlers = || walk(handlers, handler_scope);
+                walk(body, scope)
+                    .or_else(|| {
+                        if *is_star {
+                            handlers().or_else(|| walk(orelse, scope))
+                        } else {
+                            walk(orelse, scope).or_else(handlers)
+                        }
+                    })
+                    .or_else(|| walk(finalbody, scope))
+            }
+            Node::Return { .. } if !scope.inside_function => syntax("'return' outside function"),
+            Node::Return { .. } if scope.inside_except_star => syntax(EXCEPT_STAR_EXIT),
+            Node::Break | Node::Continue if scope.loop_exit == LoopExit::ExceptStar => {
+                syntax(EXCEPT_STAR_EXIT)
+            }
+            Node::Break if scope.loop_exit == LoopExit::Unavailable => {
+                syntax("'break' outside loop")
+            }
+            Node::Continue if scope.loop_exit == LoopExit::Unavailable => {
+                syntax("'continue' not properly in loop")
+            }
+            Node::If { body, orelse, .. } => walk(body, scope).or_else(|| walk(orelse, scope)),
+            Node::With { body, .. }
+            | Node::MatchCase { body, .. }
+            | Node::ExceptHandler { body, .. } => walk(body, scope),
+            Node::Match { cases, .. } => walk(cases, scope),
+            _ => None,
+        }
     }
 
     pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
@@ -183,6 +323,23 @@ impl ProgramSyntax {
         canonical::canonicalize(&mut self.tree);
         CanonicalProgramSyntax(self)
     }
+}
+
+const EXCEPT_STAR_EXIT: &str = "'break', 'continue' and 'return' cannot appear in an except* block";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LoopExit {
+    #[default]
+    Unavailable,
+    Available,
+    ExceptStar,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CodegenScope {
+    inside_function: bool,
+    inside_except_star: bool,
+    loop_exit: LoopExit,
 }
 
 impl CanonicalProgramSyntax {
@@ -248,11 +405,8 @@ impl ProgramSource {
         roots: &[Box<str>],
     ) -> Result<Self, ProgramSourceRefusal> {
         let syntax = ProgramSyntax::parse(text, target).map_err(ProgramSourceRefusal::Parse)?;
-        if let Some((position, text)) = syntax.docstring_encoding_error() {
-            return Err(ProgramSourceRefusal::DocstringEncoding(
-                position,
-                text.clone(),
-            ));
+        if let Some(error) = syntax.codegen_refusal() {
+            return Err(ProgramSourceRefusal::Codegen(error));
         }
         let mut syntax = syntax.into_canonical();
         if !roots.is_empty() {
@@ -577,6 +731,7 @@ impl SourceAdmission {
 pub struct UnitDiscovery {
     scan: Arc<UnitScan>,
     admissions: Vec<SourceAdmission>,
+    star_children: Vec<(String, SourceAdmission)>,
 }
 
 impl UnitDiscovery {
@@ -597,6 +752,11 @@ impl UnitDiscovery {
             .iter()
             .map(String::as_str)
             .zip(self.admissions.iter().copied())
+            .chain(
+                self.star_children
+                    .iter()
+                    .map(|(name, admission)| (name.as_str(), *admission)),
+            )
     }
 }
 
@@ -615,8 +775,6 @@ pub struct ModuleDiscovery {
     pub owners: BTreeMap<NodeId, UnitDiscovery>,
     /// Captured activations keyed by call node in this module's tree.
     pub contextual_calls: BTreeMap<NodeId, ContextualCallDiscovery>,
-    /// From-import bindings used as possible callees during initialization.
-    pub imported_functions: Vec<ImportedFunctionPublication>,
     /// Bodies reached by a program demand outside their initializer.
     pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
 }
@@ -628,6 +786,15 @@ impl ModuleDiscovery {
             .chain(self.owners.values())
             .chain(self.contextual_calls.values().map(|call| &call.unit))
             .chain(self.demanded.values())
+    }
+
+    /// The admitted providers the reached units import, including those a
+    /// contextual call's proven arguments select.
+    pub fn providers(&self) -> BTreeSet<ModuleId> {
+        self.reached_units()
+            .flat_map(UnitDiscovery::candidates)
+            .filter_map(|(_, admission)| admission.dependency())
+            .collect()
     }
 }
 
@@ -834,7 +1001,6 @@ fn discover_with<'source>(
     let catalog = ProgramCatalog::new(modules)?;
     let mut program = ReachedProgram::new(&catalog, roots, None)?;
     program.initialize(&catalog.modules, &mut evaluate);
-    program.project(&catalog.modules);
     Ok(program.discovered)
 }
 
@@ -1133,32 +1299,83 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         answer
     }
 
-    fn admit(&mut self, importer: ModuleId, scan: Arc<UnitScan>) -> UnitDiscovery {
+    fn admit_import(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
+        // Resident discovery must observe each package before requesting a child.
+        if self.catalog.require_provider_read {
+            for ancestor in import_ancestors(name) {
+                let parent = self.schedule_import(importer, ancestor);
+                if parent.dependency().is_none()
+                    || matches!(
+                        parent,
+                        SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
+                    )
+                {
+                    return parent;
+                }
+            }
+        }
+        self.schedule_import(importer, name)
+    }
+
+    fn admit(
+        &mut self,
+        importer: ModuleId,
+        scan: Arc<UnitScan>,
+        modules: &CatalogModules<'_, 'source, '_>,
+        evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
+    ) -> UnitDiscovery {
         let admissions = scan
             .imports
             .iter()
-            .map(|name| {
-                // Resident source discovery also owns package initialization.
-                // An unresolved prefix must be observed before its child can
-                // be selected. The supplied-catalog route already admits
-                // ancestors through its provider.
-                if self.catalog.require_provider_read {
-                    for ancestor in import_ancestors(name) {
-                        let parent = self.schedule_import(importer, ancestor);
-                        if parent.dependency().is_none()
-                            || matches!(
-                                parent,
-                                SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
-                            )
-                        {
-                            return parent;
-                        }
+            .map(|name| self.admit_import(importer, name))
+            .collect::<Vec<_>>();
+        let mut star_children = Vec::new();
+        for site in &scan.sites {
+            if !site.requests_star() {
+                continue;
+            }
+            for owner in &site.owner_plan.modules {
+                let Some(provider) = scan
+                    .imports
+                    .iter()
+                    .zip(&admissions)
+                    .find(|(name, _)| *name == owner)
+                    .and_then(|(_, admission)| admission.source())
+                    .map(|id| modules[&id])
+                    .filter(|module| module.context.is_package)
+                else {
+                    continue;
+                };
+                let exports = evaluate(provider).initializer;
+                let SourceAllExports::Known(names) = &exports.all_exports else {
+                    continue;
+                };
+                let Some(unicode) = molt_obj_model::unicode::UnicodeData::for_version((
+                    3,
+                    i64::from(provider.source.target().minor()),
+                )) else {
+                    continue;
+                };
+                for member in names.iter().filter(|name| {
+                    name.split('.')
+                        .all(|part| unicode.is_identifier(part.as_bytes()))
+                }) {
+                    let child = format!("{owner}.{member}");
+                    if scan.imports.contains(&child) {
+                        continue;
+                    }
+                    let admission = self.admit_import(importer, &child);
+                    if admission.dependency().is_some() {
+                        star_children.push((child, admission));
                     }
                 }
-                self.schedule_import(importer, name)
-            })
-            .collect();
-        UnitDiscovery { scan, admissions }
+            }
+        }
+        UnitDiscovery {
+            scan,
+            admissions,
+            star_children,
+        }
     }
 
     fn initialize(
@@ -1173,12 +1390,12 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 publication,
                 activations,
             } = evaluate(module);
-            let initializer = self.admit(id, initializer);
+            let initializer = self.admit(id, initializer, modules, evaluate);
             self.publications.insert(id, publication);
             let mut owners = BTreeMap::new();
             let mut contextual_calls = BTreeMap::new();
             for (activation, scan) in activations {
-                let unit = self.admit(id, scan);
+                let unit = self.admit(id, scan, modules, evaluate);
                 match activation {
                     ActivationScan::Owner(definition) => {
                         owners.insert(definition, unit);
@@ -1194,19 +1411,10 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                     initializer,
                     owners,
                     contextual_calls,
-                    imported_functions: Vec::new(),
                     demanded: BTreeMap::new(),
                 },
             );
         }
-    }
-    fn project(&mut self, modules: &CatalogModules<'_, '_, '_>) {
-        publication::project_calls(
-            modules,
-            &mut self.catalog,
-            &self.publications,
-            &mut self.discovered,
-        );
     }
 }
 
@@ -1395,7 +1603,7 @@ mod tests {
             ProgramCatalog::with_slots(slots[..count].iter().copied().zip(&modules[..count]))
                 .unwrap()
         };
-        let selected = BTreeSet::from([app, package]);
+        let selected = BTreeMap::from([(app, BTreeSet::new()), (package, BTreeSet::new())]);
         let mut cache = ProgramScanCache::default();
         let before = cache.plan_lowering(&catalog(2), &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 2);
@@ -1508,7 +1716,7 @@ mod tests {
                 catalog.require_provider_reads()
             }
         };
-        let selected = BTreeSet::from([app]);
+        let selected = BTreeMap::from([(app, BTreeSet::new())]);
         let mut cache = ProgramScanCache::default();
         let original = cache.plan_lowering(&entered(0, false), &selected).unwrap();
         assert!(original.dependencies[&app].is_empty());
@@ -1555,7 +1763,7 @@ mod tests {
         let owners = source.callable_owners();
         assert_eq!(
             owners.iter().map(|(key, _)| key.kind).collect::<Vec<_>>(),
-            ["FunctionDef", "Lambda"],
+            [crate::SourceKind::FunctionDef, crate::SourceKind::Lambda],
         );
         assert!(source.table.get().is_none());
         assert!(owners.iter().all(|(key, _)| source.has_owner(*key)));
@@ -1951,13 +2159,6 @@ mod tests {
             }
             if let Some(leaf) = expected {
                 assert!(
-                    result.modules[&roots[0]]
-                        .imported_functions
-                        .iter()
-                        .any(|r| !r.unresolved.is_empty()
-                            && r.functions.iter().any(|f| f.module == ModuleId(3)))
-                );
-                assert!(
                     result.modules[&ModuleId(3)]
                         .demanded
                         .keys()
@@ -2284,50 +2485,6 @@ mod tests {
     }
 
     #[test]
-    fn resident_publications_withdraw_unreached_owner_calls() {
-        let sources = [
-            "def run():\n    from bridge import dispatch\n    dispatch()\nrun()\n",
-            "def run():\n    from bridge import dispatch\n    dispatch()\nif False:\n    run()\n",
-            "from implementation import dispatch\n",
-            "def dispatch():\n    pass\n",
-        ];
-        let target = TargetMinor::from_minor(12).unwrap();
-        let revisions = sources.map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
-        let callback = closed_callback();
-        let policy = premise_policy(&callback);
-        let mut cache = ProgramScanCache::default();
-        for (entry_version, active) in [(0, true), (0, true), (1, false), (0, true)] {
-            let modules = [
-                ("entry", entry_version),
-                ("bridge", 2),
-                ("implementation", 3),
-            ]
-            .map(|(name, version)| ProgramModule {
-                name,
-                source: &revisions[version],
-                context: ModuleContext {
-                    module_name: Some(name),
-                    is_package: false,
-                },
-                policy: &policy,
-                opaque_activation_sources: None,
-            });
-            let actual = cache.discover(&modules, &[ENTRY]).unwrap();
-            assert_eq!(actual, discover_program(&modules, &[ENTRY]).unwrap());
-            if active {
-                let [row] = actual[&ENTRY].imported_functions.as_slice() else {
-                    panic!("expected one reached lexical owner call");
-                };
-                assert_eq!(row.functions.len(), 1);
-                assert_eq!(row.functions[0].module, ModuleId(2));
-            } else {
-                assert_eq!(actual.keys().copied().collect::<Vec<_>>(), [ENTRY]);
-                assert!(actual[&ENTRY].imported_functions.is_empty());
-            }
-        }
-    }
-
-    #[test]
     fn deferred_batch_uses_each_owners_arguments_and_checks_shape_and_revision() {
         let text = concat!(
             "def pick(*, dialect):\n",
@@ -2503,7 +2660,7 @@ mod tests {
 
         let replacement = Arc::new(ProgramSource::parse(source[1].1, target).unwrap());
         let mut cache = ProgramScanCache::default();
-        for (callback, may_write) in [(&whole, false), (&view, true), (&whole, false)] {
+        for callback in [&whole, &view, &whole] {
             let policies = [premise_policy(&whole), premise_policy(callback)];
             let modules = [0, 1].map(|index| ProgramModule {
                 name: source[index].0,
@@ -2518,18 +2675,6 @@ mod tests {
             let cached = cache.discover(&modules, &[ENTRY]).unwrap();
             assert_eq!(cached, discover_program(&modules, &[ENTRY]).unwrap());
             assert_eq!(cache.evaluations, 2);
-            let [row] = cached[&ENTRY].imported_functions.as_slice() else {
-                panic!("expected one published binding");
-            };
-            assert!(
-                row.unresolved
-                    .contains(&PublicationObligation::MemberMayBeAbsentAtExit)
-            );
-            assert_eq!(
-                row.unresolved
-                    .contains(&PublicationObligation::NamespaceWrites),
-                may_write
-            );
         }
         // Same admitted sources, new catalog indices: never cache an
         // admission or a ModuleId with the unit's source-owned facts.
@@ -2550,10 +2695,6 @@ mod tests {
             let cached = cache.discover(&modules, &[entry]).unwrap();
             assert_eq!(cached, discover_program(&modules, &[entry]).unwrap());
             assert_eq!(cache.evaluations, evaluations);
-            assert_eq!(
-                cached[&entry].imported_functions[0].provider,
-                SourceAdmission::Admitted(ModuleId(0))
-            );
         }
     }
 
@@ -2780,6 +2921,69 @@ mod tests {
         }
     }
 
+    /// SQLGlot's dialect loading: a literal reaches `import_module` only
+    /// through calls dispatched by member name, a `classmethod` read through
+    /// a class, and `classmethod`s of a metaclass whose namespace facts
+    /// cannot name their members.
+    #[test]
+    fn member_dispatch_carries_a_literal_to_a_metaclass_import() {
+        let target = TargetMinor::from_minor(12).unwrap();
+        let dialect = concat!(
+            "import importlib\n",
+            "NAMES = ['spark', 'duckdb']\n",
+            "class _Dialect(type):\n",
+            "    @classmethod\n",
+            "    def _try_load(cls, key):\n",
+            "        if key in NAMES:\n",
+            "            importlib.import_module(f'plugins.{key}')\n",
+            "    @classmethod\n",
+            "    def get(cls, key):\n",
+            "        cls._try_load(key)\n",
+            "class Dialect(metaclass=_Dialect):\n",
+            "    @classmethod\n",
+            "    def get_or_raise(cls, dialect):\n",
+            "        name, *settings = dialect.split(',')\n",
+            "        return cls.get(name.strip())\n",
+            "class Expression:\n",
+            "    def sql(self, dialect=None):\n",
+            "        return Dialect.get_or_raise(dialect)\n",
+            "def build():\n",
+            "    return Expression()\n",
+        );
+        let texts = [
+            "from dialect import build\nbuild().sql(dialect='spark')\n",
+            dialect,
+            "",
+            "",
+            "",
+        ];
+        let sources = texts.map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let modules = [
+            ("app", 0),
+            ("dialect", 1),
+            ("plugins", 2),
+            ("plugins.spark", 3),
+            ("plugins.duckdb", 4),
+        ]
+        .map(|(name, index)| ProgramModule {
+            name,
+            source: &sources[index],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: name == "plugins",
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let result = ProgramScanCache::default()
+            .discover_demands(&modules, &[ModuleId(0)])
+            .unwrap();
+        assert!(result.modules.contains_key(&ModuleId(3)));
+        assert!(!result.modules.contains_key(&ModuleId(4)));
+    }
+
     #[test]
     fn relative_import_retains_runtime_package_resolution() {
         let source = "target = 'captured'\ndef activate():\n    from . import sibling\n    return target\nactivate()\n";
@@ -2790,7 +2994,12 @@ mod tests {
             &closed_callback(),
         )
         .unwrap();
-        assert_eq!(reached.keys().copied().collect::<Vec<_>>(), [ENTRY]);
+        // The lexical package's sibling enters as a witness of the run-time
+        // resolution.
+        assert_eq!(
+            reached.keys().copied().collect::<Vec<_>>(),
+            [ENTRY, ModuleId(1)]
+        );
         let activation = reached[&ENTRY].contextual_calls.values().next().unwrap();
         let [site] = activation.unit.scan().sites.as_slice() else {
             panic!("expected the relative statement site");

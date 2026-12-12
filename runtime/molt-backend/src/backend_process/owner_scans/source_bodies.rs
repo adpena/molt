@@ -15,10 +15,6 @@ use std::path::Path;
 type Key = (u32, u32, u32, u32, &'static str);
 type EncodedCapture<'a> = (Key, usize, &'a [(usize, usize)]);
 
-fn encode_key(key: &SourceKey) -> Key {
-    (key.line, key.col, key.end_line, key.end_col, key.kind)
-}
-
 #[derive(Serialize)]
 struct Body<'a> {
     owner: Key,
@@ -28,12 +24,14 @@ struct Body<'a> {
     locals: &'a [String],
     captures: Vec<EncodedCapture<'a>>,
     frame_without_optional_captures: Option<SourceFrameBody>,
+    nested: Option<&'a molt_backend::source_bodies::NestedBody>,
 }
 
 #[derive(Serialize)]
 struct Record<'a> {
     source_key: &'a str,
     target_minor: u8,
+    live_frame: bool,
     bodies: Vec<Body<'a>>,
 }
 
@@ -65,7 +63,7 @@ impl OwnerSession {
             .modules
             .iter()
             .map(|row| {
-                let module = row.module.as_str();
+                let module = row.context.module.as_str();
                 let input = &row.source;
                 if module.is_empty()
                     || !modules.insert(module)
@@ -81,15 +79,27 @@ impl OwnerSession {
                 let program = &selected.source;
                 let imports = ModuleImportPolicy {
                     fixed_rows: &fixed_rows,
-                    hook: selected.import_hook(row.import_hook),
+                    hook: selected.import_hook(row.context.import_hook),
                 };
-                let bodies = lower_callable_bodies(program, imports);
+                // A declaration issued here may sit beside symbols allocated by
+                // the ordinary module owner. Use a separate local name space
+                // that no identifier in source can occupy.
+                let prefix = format!("{}$", row.context.function_prefix);
+                let symbols = initializers::reserve(program, &prefix)
+                    .ok_or_else(|| format!("cannot reserve source symbols for {module}"))?;
+                let code_symbols = symbols
+                    .iter()
+                    .map(|(site, symbol)| (*site, symbol.as_str()))
+                    .collect();
+                let input_context =
+                    initializers::lowering_input(&row.context, &code_symbols, imports);
+                let bodies = lower_callable_bodies(program, &input_context);
                 let record =
                     store_body_record(store, &input.key, program, &bodies).map_err(|error| {
                         format!("cannot publish callable bodies for {module}: {error}")
                     })?;
                 Ok(wire::ProgramCallableResult {
-                    module: row.module.clone(),
+                    module: row.context.module.clone(),
                     source_key: input.key.clone(),
                     record,
                     refusals: body_refusals(program, &bodies.refused),
@@ -111,21 +121,28 @@ fn store_body_record(
     let record = Record {
         source_key,
         target_minor: program.target().minor(),
+        live_frame: answer.live_frame,
         bodies: answer
             .admitted
             .iter()
             .map(|body| {
                 let frame = body.frame_without_optional_captures();
                 Body {
-                    owner: encode_key(&body.owner),
+                    owner: body.owner.coordinates(),
                     parameters: &body.parameters,
-                    reads: body.reads.iter().map(encode_key).collect(),
-                    ops: frame.is_none().then_some(body.ops.as_slice()),
+                    reads: body
+                        .reads
+                        .iter()
+                        .copied()
+                        .map(SourceKey::coordinates)
+                        .collect(),
+                    ops: (frame.is_none() && body.nested.is_none()).then_some(body.ops.as_slice()),
+                    nested: body.nested.as_deref(),
                     locals: &body.locals,
                     captures: body
                         .captures
                         .iter()
-                        .map(|site| (encode_key(&site.read), site.alias, site.uses.as_slice()))
+                        .map(|site| (site.read.coordinates(), site.alias, site.uses.as_slice()))
                         .collect(),
                     frame_without_optional_captures: frame,
                 }
@@ -150,7 +167,7 @@ fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::
         .map(|row| wire::SourceBodyRefusal {
             owner: source_key(row.owner),
             cause: refusal_kind(row.cause),
-            node: row.node.map(|id| tree.node(id).into()),
+            node: row.node.map(|id| node_kind(tree.node(id))),
         })
         .collect()
 }
@@ -177,29 +194,12 @@ fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     }
 }
 
-/// Serde's snake_case transform must spell CPython's `withitem` as one word.
-macro_rules! wire_class {
-    (WithItem) => {
-        wire::SyntaxNodeKind::Withitem
-    };
-    ($class:ident) => {
-        wire::SyntaxNodeKind::$class
-    };
+/// The typed wire projection of the discovery tree's CPython class.
+fn node_kind(node: &Node) -> wire::SyntaxNodeKind {
+    macro_rules! variant {
+        ($($class:ident = $name:literal $(=> $family:ident $pattern:pat)?,)+) => {
+            match node { $($($pattern => wire::SyntaxNodeKind::$class,)?) + }
+        };
+    }
+    molt_discovery::source_classes!(variant)
 }
-
-macro_rules! wire_classes {
-    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
-        impl From<&Node> for wire::SyntaxNodeKind {
-            fn from(node: &Node) -> Self {
-                match node { $($pattern => wire_class!($class),)+ }
-            }
-        }
-
-        impl wire::SyntaxNodeKind {
-            pub(super) fn python_name(self) -> &'static str {
-                match self { $(wire_class!($class) => $name,)+ }
-            }
-        }
-    };
-}
-molt_discovery::syntax_node_classes!(wire_classes);

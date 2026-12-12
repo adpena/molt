@@ -67,6 +67,7 @@ _SCALARS = {
     "u8": ("u8", "int"),
     "u32": ("u32", "int"),
     "u64": ("u64", "int"),
+    "i64": ("i64", "int"),
     "str": ("String", "str"),
 }
 # MessagePack schemas also carry signed integers and byte strings. Python

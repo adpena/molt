@@ -62,6 +62,7 @@ pub struct ModuleEntry {
     pub name: ModuleName,
     pub file: PathBuf,
     pub is_package: bool,
+    pub package_root: Option<PathBuf>,
 }
 
 /// A file request has an execution name, even if its filename is not an
@@ -71,6 +72,7 @@ pub struct FileEntry {
     pub name: String,
     pub file: PathBuf,
     pub is_package: bool,
+    pub package_root: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -105,13 +107,23 @@ impl fmt::Display for LookupError {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RootOrder(usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchExtent {
+    Module,
+    Subtree,
+}
+
 /// Authorized ordered roots for one build. The most specific package scope
 /// applies to a name and its descendants, including missing children. An
 /// absent provider cannot escape its scope by falling back to a broader rule.
 #[derive(Clone, Debug)]
 pub struct SearchPlan {
     default: Vec<PathBuf>,
-    packages: BTreeMap<ModuleName, Vec<PathBuf>>,
+    packages: BTreeMap<ModuleName, (RootOrder, SearchExtent)>,
+    orders: Vec<Vec<PathBuf>>,
     aliases: Vec<(ModuleName, PathBuf)>,
     entry_excluded_root: Option<PathBuf>,
 }
@@ -121,6 +133,7 @@ impl SearchPlan {
         Self {
             default,
             packages: BTreeMap::new(),
+            orders: Vec::new(),
             aliases: Vec::new(),
             entry_excluded_root: None,
         }
@@ -130,10 +143,10 @@ impl SearchPlan {
         &self.default
     }
 
-    pub fn package_roots(&self) -> impl Iterator<Item = (&str, &[PathBuf])> {
-        self.packages
-            .iter()
-            .map(|(name, roots)| (name.as_str(), roots.as_slice()))
+    pub fn package_roots(&self) -> impl Iterator<Item = (&str, SearchExtent, &[PathBuf])> {
+        self.packages.iter().map(|(name, (order, extent))| {
+            (name.as_str(), *extent, self.orders[order.0].as_slice())
+        })
     }
 
     pub fn package_aliases(&self) -> impl DoubleEndedIterator<Item = (&ModuleName, &Path)> {
@@ -228,10 +241,13 @@ impl SearchPlan {
         } else {
             utf8_component(&file, file.file_stem())?.to_owned()
         };
+        let package_root = script_package_root(&file)?
+            .or_else(|| dotted_entry_package_root(&file, &name, is_package));
         Ok(FileEntry {
             name,
             file,
             is_package,
+            package_root,
         })
     }
 
@@ -252,23 +268,72 @@ impl SearchPlan {
         Ok(())
     }
 
-    pub fn restrict_package(
+    /// Admit package names once. All names with the same policy share the
+    /// ordered directories and the lazily registered resolver environment.
+    pub fn restrict_packages(
         &mut self,
-        name: String,
+        names: impl IntoIterator<Item = (ModuleName, SearchExtent)>,
         roots: Vec<PathBuf>,
     ) -> Result<(), LookupError> {
-        let scope =
-            ModuleName::new(&name).ok_or_else(|| LookupError::InvalidPackageRule(name.clone()))?;
-        match self.packages.entry(scope) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(roots);
-                Ok(())
+        let order = RootOrder(self.orders.len());
+        self.orders.push(roots);
+        for (scope, extent) in names {
+            match self.packages.entry(scope) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((order, extent));
+                }
+                std::collections::btree_map::Entry::Occupied(slot) => {
+                    return Err(LookupError::InvalidPackageRule(slot.key().as_str().into()));
+                }
             }
-            std::collections::btree_map::Entry::Occupied(_) => {
-                Err(LookupError::InvalidPackageRule(name))
+        }
+        Ok(())
+    }
+}
+
+fn dotted_entry_package_root(file: &Path, name: &str, is_package: bool) -> Option<PathBuf> {
+    let package = if is_package {
+        name
+    } else {
+        name.rsplit_once('.')?.0
+    };
+    let mut directory = file.parent()?;
+    let mut parts = package.rsplit('.').peekable();
+    while let Some(part) = parts.next() {
+        // A package alias owns its actual location when its logical stem
+        // differs from the directory name.
+        if parts.peek().is_none() || directory.file_name().is_none_or(|name| name != part) {
+            break;
+        }
+        directory = directory.parent()?;
+    }
+    Some(directory.to_owned())
+}
+
+fn script_package_root(file: &Path) -> Result<Option<PathBuf>, LookupError> {
+    let mut root = None;
+    for directory in file.ancestors().skip(1) {
+        let initializer = directory.join("__init__.py");
+        match initializer.metadata() {
+            Ok(metadata) if metadata.is_file() => root = Some(directory.to_owned()),
+            Ok(_) => break,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                break;
+            }
+            Err(error) => {
+                return Err(LookupError::EntryFile {
+                    path: initializer,
+                    error,
+                });
             }
         }
     }
+    Ok(root)
 }
 
 fn utf8_component<'a>(
@@ -282,10 +347,40 @@ fn utf8_component<'a>(
     })
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum ResolverScope {
+    Program(Vec<PathBuf>),
+    StandardLibrary(PathBuf),
+}
+
+impl ResolverScope {
+    fn roots(&self) -> &[PathBuf] {
+        match self {
+            Self::Program(roots) => roots,
+            Self::StandardLibrary(root) => std::slice::from_ref(root),
+        }
+    }
+
+    fn settings(&self) -> Result<SearchPathSettings, LookupError> {
+        match self {
+            Self::Program(roots) => Ok(SearchPathSettings::new(
+                roots
+                    .iter()
+                    .map(|path| system_path(path))
+                    .collect::<Result<_, _>>()?,
+            )),
+            Self::StandardLibrary(root) => Ok(SearchPathSettings {
+                real_stdlib_path: Some(system_path(root)?),
+                ..SearchPathSettings::empty()
+            }),
+        }
+    }
+}
+
 pub struct FilesystemResolver {
     db: ResolverDb,
     target: PythonVersion,
-    contexts: RefCell<HashMap<Vec<PathBuf>, SearchPaths>>,
+    contexts: RefCell<HashMap<ResolverScope, SearchPaths>>,
 }
 
 impl FilesystemResolver {
@@ -336,13 +431,18 @@ impl FilesystemResolver {
         // file input for the root itself.
         (self.db.files.try_system(&self.db, path).is_some()
             && system_path_to_directory(&self.db, path).is_ok())
-            || self.contexts.borrow().keys().flatten().any(|root| {
-                if root.is_absolute() {
-                    root.starts_with(path.as_std_path())
-                } else {
-                    self.cwd().join(root).starts_with(path.as_std_path())
-                }
-            })
+            || self
+                .contexts
+                .borrow()
+                .keys()
+                .flat_map(ResolverScope::roots)
+                .any(|root| {
+                    if root.is_absolute() {
+                        root.starts_with(path.as_std_path())
+                    } else {
+                        self.cwd().join(root).starts_with(path.as_std_path())
+                    }
+                })
     }
 
     pub fn cwd(&self) -> &Path {
@@ -353,28 +453,27 @@ impl FilesystemResolver {
         TargetMinor::from_minor(self.target.minor).expect("admitted resolver target")
     }
 
-    fn environment(&self, roots: &[PathBuf]) -> Result<ResolverEnvironment<'_>, LookupError> {
+    fn environment(&self, scope: ResolverScope) -> Result<ResolverEnvironment<'_>, LookupError> {
+        use std::collections::hash_map::Entry;
+
         let mut contexts = self.contexts.borrow_mut();
-        if !contexts.contains_key(roots) {
-            let search_roots = roots
-                .iter()
-                .map(|path| system_path(path))
-                .collect::<Result<Vec<_>, _>>()?;
-            let paths = SearchPathSettings::new(search_roots)
-                .to_search_paths(
-                    &self.db.system,
-                    ty_vendored::file_system(),
-                    &FallibleStrategy,
-                )
-                .map_err(LookupError::SearchPaths)?;
-            paths.try_register_static_roots(&self.db);
-            contexts.insert(roots.to_vec(), paths);
-        }
-        Ok(ResolverEnvironment::new(
-            &self.db,
-            self.target,
-            &contexts[roots],
-        ))
+        let paths: &SearchPaths = match contexts.entry(scope) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let paths = entry
+                    .key()
+                    .settings()?
+                    .to_search_paths(
+                        &self.db.system,
+                        ty_vendored::file_system(),
+                        &FallibleStrategy,
+                    )
+                    .map_err(LookupError::SearchPaths)?;
+                paths.try_register_static_roots(&self.db);
+                entry.insert(paths)
+            }
+        };
+        Ok(ResolverEnvironment::new(&self.db, self.target, paths))
     }
 
     /// All scopes borrow one revision. A scope registers its filesystem roots
@@ -383,9 +482,11 @@ impl FilesystemResolver {
         PlannedSearch {
             default: self.search(plan.default_roots()),
             packages: plan
-                .package_roots()
-                .map(|(name, roots)| (name, self.search(roots)))
+                .packages
+                .iter()
+                .map(|(name, order)| (name.as_str(), *order))
                 .collect(),
+            orders: plan.orders.iter().map(|roots| self.search(roots)).collect(),
             aliases: plan
                 .package_aliases()
                 .rev()
@@ -412,7 +513,8 @@ impl FilesystemResolver {
 
 pub struct PlannedSearch<'db> {
     default: FilesystemSearch<'db>,
-    packages: BTreeMap<&'db str, FilesystemSearch<'db>>,
+    packages: BTreeMap<&'db str, (RootOrder, SearchExtent)>,
+    orders: Vec<FilesystemSearch<'db>>,
     aliases: BTreeMap<&'db str, FilesystemSearch<'db>>,
 }
 
@@ -427,6 +529,7 @@ impl PlannedSearch<'_> {
             {
                 return Ok(Some(ModuleEntry {
                     name: candidate.clone(),
+                    package_root: dotted_entry_package_root(&file, candidate.as_str(), is_package),
                     file,
                     is_package,
                 }));
@@ -441,7 +544,12 @@ impl PlannedSearch<'_> {
             return Ok(alias);
         }
         let standard = package_prefixes(name)
-            .find_map(|scope| self.packages.get(scope))
+            .find_map(|scope| {
+                self.packages
+                    .get(scope)
+                    .filter(|(_, extent)| scope == name || *extent == SearchExtent::Subtree)
+            })
+            .map(|(order, _)| &self.orders[order.0])
             .unwrap_or(&self.default)
             .resolve(name)?;
         Ok(
@@ -486,7 +594,9 @@ impl<'db> FilesystemSearch<'db> {
         if let Some(environment) = self.environment.get() {
             return Ok(*environment);
         }
-        let environment = self.resolver.environment(&self.roots)?;
+        let environment = self
+            .resolver
+            .environment(ResolverScope::Program(self.roots.to_vec()))?;
         Ok(*self.environment.get_or_init(|| environment))
     }
 
@@ -516,8 +626,39 @@ impl<'db> FilesystemSearch<'db> {
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
         let name = ModuleName::new(name).ok_or(LookupError::InvalidName)?;
+        // Astral restricts some top-level names to its single real
+        // standard-library path. Here the provider plan already owns root
+        // order. Let each eligible root supply a concrete provider, joining
+        // namespace portions only if no root supplies a package or module.
+        // A dotted child needs Astral's complete parent search context.
+        if name.parent().is_some() {
+            return self.resolve_at(self.environment()?, &name);
+        }
+        let mut portions = Vec::new();
+        for root in self.roots.iter() {
+            let environment = self
+                .resolver
+                .environment(ResolverScope::StandardLibrary(root.clone()))?;
+            match self.resolve_at(environment, &name)? {
+                source @ FilesystemProvider::Source { .. } => return Ok(source),
+                FilesystemProvider::Namespace(paths) => portions.extend(paths),
+                FilesystemProvider::Absent => {}
+            }
+        }
+        Ok(if portions.is_empty() {
+            FilesystemProvider::Absent
+        } else {
+            FilesystemProvider::Namespace(portions)
+        })
+    }
+
+    fn resolve_at(
+        &self,
+        environment: ResolverEnvironment<'db>,
+        name: &ModuleName,
+    ) -> Result<FilesystemProvider, LookupError> {
         let db = &self.resolver.db;
-        let Some(module) = resolve_real_module_confident(db, self.environment()?, &name) else {
+        let Some(module) = resolve_real_module_confident(db, environment, name) else {
             return Ok(FilesystemProvider::Absent);
         };
         if let Some(file) = module.file(db) {
@@ -570,13 +711,23 @@ mod tests {
         plan.alias_package("a_second", package).unwrap();
         plan.alias_package("inner", deep).unwrap();
         plan.alias_package("sdk_alias", sdk.clone()).unwrap();
-        for (path, name, is_package) in [
-            ("vendor/__init__.py", "z_first", true),
-            ("vendor/sub.py", "z_first.sub", false),
-            ("other/sub.py", "z_first.sub", false),
-            ("vendor/inner/exec-file.py", "inner.exec-file", false),
-            ("stdlib/consumer.py", "consumer", false),
-            ("CPython/Lib/test/case.py", "CPython.Lib.test.case", false),
+        for (path, name, is_package, package_root) in [
+            ("vendor/__init__.py", "z_first", true, Some("vendor")),
+            ("vendor/sub.py", "z_first.sub", false, Some("vendor")),
+            ("other/sub.py", "z_first.sub", false, Some("other")),
+            (
+                "vendor/inner/exec-file.py",
+                "inner.exec-file",
+                false,
+                Some("vendor/inner"),
+            ),
+            ("stdlib/consumer.py", "consumer", false, None),
+            (
+                "CPython/Lib/test/case.py",
+                "CPython.Lib.test.case",
+                false,
+                Some("CPython"),
+            ),
         ] {
             let file = cwd.join(path);
             fs::write(&file, "pass\n").unwrap();
@@ -585,7 +736,8 @@ mod tests {
                 FileEntry {
                     name: name.into(),
                     file,
-                    is_package
+                    is_package,
+                    package_root: package_root.map(|root| cwd.join(root)),
                 },
             );
         }
@@ -725,12 +877,16 @@ mod tests {
         let app = cwd.join("app.py");
         fs::write(&app, "pass\n").unwrap();
         let mut plan = SearchPlan::new(vec![cwd.clone()]);
-        for name in ["alpha", "beta"] {
-            plan.restrict_package(name.into(), vec![private.clone()])
-                .unwrap();
-        }
-        plan.restrict_package("unused".into(), vec![unused])
-            .unwrap();
+        plan.restrict_packages(
+            ["alpha", "beta"].map(|name| (ModuleName::new(name).unwrap(), SearchExtent::Subtree)),
+            vec![private],
+        )
+        .unwrap();
+        plan.restrict_packages(
+            [(ModuleName::new("unused").unwrap(), SearchExtent::Subtree)],
+            vec![unused],
+        )
+        .unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
 
         let search = resolver.search_plan(&plan);
@@ -763,11 +919,24 @@ mod tests {
         for relative in ["test/tokenizedata/local.py", "test/tokenizedata_sibling.py"] {
             fs::write(checkout.join(relative), "pass\n").unwrap();
         }
+        fs::write(installed.join("sys.pyi"), "pass\n").unwrap();
+        fs::write(checkout.join("sys.py"), "pass\n").unwrap();
         let mut plan = SearchPlan::new(vec![checkout.clone()]);
-        plan.restrict_package("test".into(), vec![installed.clone()])
-            .unwrap();
-        plan.restrict_package(
-            "test.tokenizedata".into(),
+        plan.restrict_packages(
+            [(ModuleName::new("sys").unwrap(), SearchExtent::Subtree)],
+            vec![installed.clone(), checkout.clone()],
+        )
+        .unwrap();
+        plan.restrict_packages(
+            [(ModuleName::new("test").unwrap(), SearchExtent::Subtree)],
+            vec![installed.clone()],
+        )
+        .unwrap();
+        plan.restrict_packages(
+            [(
+                ModuleName::new("test.tokenizedata").unwrap(),
+                SearchExtent::Subtree,
+            )],
             vec![checkout.clone(), installed.clone()],
         )
         .unwrap();
@@ -792,6 +961,25 @@ mod tests {
         assert_eq!(
             resolve(&mut resolver, "test.tokenizedata_sibling"),
             FilesystemProvider::Absent
+        );
+        assert_eq!(
+            resolve(&mut resolver, "sys"),
+            FilesystemProvider::Source {
+                file: checkout.join("sys.py"),
+                is_package: false,
+            }
+        );
+        let sdk_sys = installed.join("sys.py");
+        fs::write(&sdk_sys, "pass\n").unwrap();
+        resolver
+            .synchronize(std::slice::from_ref(&sdk_sys))
+            .unwrap();
+        assert_eq!(
+            resolve(&mut resolver, "sys"),
+            FilesystemProvider::Source {
+                file: sdk_sys,
+                is_package: false,
+            }
         );
     }
 

@@ -3,17 +3,11 @@ from __future__ import annotations
 from molt.compiler_analysis import python_import_scan as _source_import_scan
 
 import ast
-from pathlib import Path
 
 import pytest
 
 from tests.namespace_summary_test_support import seeded_admission
 
-from molt.cli import (
-    module_graph_discovery,
-    module_resolution,
-    module_stdlib_policy,
-)
 
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
@@ -288,38 +282,6 @@ def test_find_spec_aliases_share_static_request_projection(source: str) -> None:
 )
 def test_import_callable_mutation_disables_static_projection(source: str) -> None:
     assert "should_not_be_static" not in _imports(source)
-
-
-def test_module_graph_consumes_relative_fromlist_request_projection(
-    tmp_path: Path,
-) -> None:
-    package = tmp_path / "pkg"
-    child = package / "child"
-    child.mkdir(parents=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (child / "__init__.py").write_text("", encoding="utf-8")
-    leaf = child / "leaf.py"
-    leaf.write_text("VALUE = 1\n", encoding="utf-8")
-    entry = package / "consumer.py"
-    entry.write_text(
-        "__import__('child', globals(), locals(), ('leaf',), 1)\n",
-        encoding="utf-8",
-    )
-    stdlib_root = module_resolution._stdlib_root_path()
-
-    discovery_result = module_graph_discovery._discover_module_graph(
-        entry,
-        [tmp_path.resolve(), stdlib_root],
-        [tmp_path.resolve()],
-        stdlib_root,
-        tmp_path,
-        module_stdlib_policy._stdlib_allowlist(),
-    )
-    graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-
-    assert graph["pkg.child.leaf"] == leaf
-    assert {"pkg.child", "pkg.child.leaf"} <= explicit_imports
 
 
 def test_helper_forwarding_keeps_eager_default_import_call_identity():

@@ -31,6 +31,7 @@ mod expressions;
 mod operations;
 mod values;
 
+use crate::SourceKind;
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
@@ -410,7 +411,7 @@ fn iteration_rows(results: &Results, iterable: ResultId, asynchronous: bool) -> 
             })
             .map(|reference| Deferred {
                 source: reference.source,
-                phase: if reference.source.kind == "Module" {
+                phase: if reference.source.kind == SourceKind::Module {
                     DemandPhase::Escape
                 } else {
                     phase
@@ -597,9 +598,16 @@ struct SolvedScope {
     /// (`_publish_source_attribute`): per site, each member name with the
     /// receivers' source origins.
     attributes: HashMap<SourceKey, std::collections::BTreeMap<Box<str>, Vec<SourceKey>>>,
+    /// The member facts of each class statement this scope (or a class body
+    /// it created) executed.
+    classes: HashMap<SourceKey, SourceClass>,
     /// The calls of source callables this scope's evaluation makes
     /// (`source_calls`), joined per site.
     calls: HashMap<SourceKey, SourceCall>,
+    /// The member name of each call this scope dispatches by name, and its
+    /// call row (`publish_member_call`).
+    member_calls: HashMap<SourceKey, Box<str>>,
+    member_call_rows: HashMap<SourceKey, SourceCall>,
     /// Each `await` or `yield from` of a source value, with that value's
     /// origins (`source_completions`).
     completions: HashMap<SourceKey, Vec<SourceKey>>,
@@ -907,7 +915,10 @@ impl<'a> Evaluator<'a> {
                 outer_futures: HashMap::new(),
                 elements: HashMap::new(),
                 attributes: HashMap::new(),
+                classes: HashMap::new(),
                 calls: HashMap::new(),
+                member_calls: HashMap::new(),
+                member_call_rows: HashMap::new(),
                 completions: HashMap::new(),
                 class_escapes: Vec::new(),
                 guarded_rows: HashMap::new(),
@@ -960,6 +971,8 @@ impl<'a> Evaluator<'a> {
             self.elements.clear();
             self.attributes.clear();
             self.calls.clear();
+            self.member_calls.clear();
+            self.member_call_rows.clear();
             self.completions.clear();
             self.deferred_rows.clear();
             self.guarded_rows.clear();
@@ -1498,6 +1511,25 @@ pub struct SourceAttribute {
     pub receivers: Vec<SourceKey>,
 }
 
+/// A class statement's member facts for program-level selection: the
+/// source origins of each base, each name the body binds at its exit with
+/// that value's source origins (`None`: a value with no source origin that
+/// may still run code), and every function or lambda the body defines
+/// outside a nested function (the members an instance may run). An open
+/// class may hold or inherit members these facts do not name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceClass {
+    pub source: SourceKey,
+    pub bases: Vec<SourceKey>,
+    pub members: Vec<(Box<str>, Option<Vec<SourceKey>>)>,
+    pub definitions: Vec<SourceKey>,
+    /// The `def` and `class` statements of the body itself, with the names
+    /// they bind, in key order: a member's may-origins when the namespace
+    /// facts cannot name its value.
+    pub defined: Vec<(Box<str>, SourceKey)>,
+    pub open: bool,
+}
+
 /// How a source call's argument reaches the callee: by position, by
 /// keyword, or after an unpacked operand (`PythonSourceArgument` name).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1540,6 +1572,14 @@ pub struct SourceCall {
     pub dispatch: CallDispatch,
     /// The `def` or `lambda` whose frame makes the call.
     pub frame: Option<SourceKey>,
+}
+
+/// A call `receiver.member(...)` whose receiver may be an instance: the
+/// member name the program dispatches on, and the call's argument row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberCall {
+    pub member: Box<str>,
+    pub call: SourceCall,
 }
 
 /// Publish a source call, joining an earlier one at the same site
@@ -1886,7 +1926,6 @@ pub struct ModuleEvaluation<'a> {
 pub(super) struct InitializerExitValue<'a> {
     pub identities: IdentityMask,
     pub origins: &'a [SourceKey],
-    pub star_clean: bool,
 }
 
 /// A resident local fixpoint, detached from the borrowed source and policy
@@ -2323,7 +2362,6 @@ impl<'a> ModuleEvaluation<'a> {
         InitializerExitValue {
             identities: resolution.identities,
             origins: self.results.keys(data.source_origins),
-            star_clean: resolution.star_clean,
         }
     }
 
@@ -2511,6 +2549,36 @@ impl<'a> ModuleEvaluation<'a> {
         rows
     }
 
+    /// The calls the evaluation of `scopes` dispatches by member name inside
+    /// `region`, or everywhere, in key order, joined across scopes.
+    pub fn source_member_calls(
+        &self,
+        region: Option<SourceKey>,
+        scopes: &std::collections::HashSet<ScopeId>,
+    ) -> Vec<MemberCall> {
+        let mut calls: HashMap<SourceKey, SourceCall> = HashMap::new();
+        let mut names: HashMap<SourceKey, Box<str>> = HashMap::new();
+        for evaluator in self.unit_evaluators(scopes) {
+            for call in evaluator.member_call_rows.values() {
+                if region.is_none_or(|region| contains(region, call.owner)) {
+                    names
+                        .entry(call.owner)
+                        .or_insert_with(|| evaluator.member_calls[&call.owner].clone());
+                    publish_call(&mut calls, call.clone());
+                }
+            }
+        }
+        let mut rows: Vec<MemberCall> = calls
+            .into_values()
+            .map(|call| MemberCall {
+                member: names[&call.owner].clone(),
+                call,
+            })
+            .collect();
+        rows.sort_by_key(|row| row.call.owner);
+        rows
+    }
+
     /// The member selections the evaluation of `scopes` published inside
     /// `region`, or everywhere, in (site, member) order, each with its
     /// receivers joined across scopes.
@@ -2541,6 +2609,24 @@ impl<'a> ModuleEvaluation<'a> {
                 receivers,
             })
             .collect()
+    }
+
+    /// The member facts of the class statements the evaluation of `scopes`
+    /// executed inside `region`, or everywhere, in key order.
+    pub fn source_classes(
+        &self,
+        region: Option<SourceKey>,
+        scopes: &std::collections::HashSet<ScopeId>,
+    ) -> Vec<SourceClass> {
+        let mut rows: std::collections::BTreeMap<SourceKey, SourceClass> = Default::default();
+        for evaluator in self.unit_evaluators(scopes) {
+            for (&source, class) in &evaluator.classes {
+                if region.is_none_or(|region| contains(region, source)) {
+                    rows.insert(source, class.clone());
+                }
+            }
+        }
+        rows.into_values().collect()
     }
 
     /// What a demand reads of an expression's value: its source origins,

@@ -632,7 +632,9 @@ impl Emitter<'_> {
             .append(&mut body.used_module_imports);
         body.ops[0].op.s_value = Some(frame.symbol.clone());
         let (ops, line_table) =
-            super::class::publish_locations(body.ops, regions, None, i64::from(plan.first_line));
+            super::class::publish_locations(body.ops, regions, |_, locations| {
+                locations.code_table(i64::from(plan.first_line))
+            });
         let params = frame.parameters;
         let mut parameter_custody = vec![ParameterCustody::Transferred; params.len()];
         if class_free {
@@ -712,6 +714,12 @@ impl Emitter<'_> {
             .insert(
                 entry,
                 ModuleCallableDeclaration {
+                    owner: match entry {
+                        ModuleCallableEntry::Body(owner) => {
+                            Some(self.tree.source_key(owner).coordinates())
+                        }
+                        ModuleCallableEntry::Annotation(_) => None,
+                    },
                     symbol: symbol.to_owned(),
                     signature,
                     vararg: vararg.map(str::to_owned),

@@ -24,6 +24,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod symbols;
+pub(super) use symbols::reserve;
+
+pub(super) fn lowering_input<'a>(
+    module: &'a wire::ProgramInitializerContext,
+    code_symbols: &'a std::collections::BTreeMap<molt_discovery::SourceKey, &'a str>,
+    imports: ModuleImportPolicy<'a>,
+) -> ModuleInitializerInput<'a> {
+    let invocation = match module.mode {
+        wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
+        mode => ModuleInvocation::Named {
+            spec_name: &module.module,
+            package_directory: module.package_directory.as_deref(),
+            entry: match mode {
+                wire::ProgramInitializerMode::Imported => NamedEntry::Imported,
+                wire::ProgramInitializerMode::Main => NamedEntry::Main,
+                wire::ProgramInitializerMode::MainUnlessSpawning => NamedEntry::MainUnlessSpawning,
+                wire::ProgramInitializerMode::Script => unreachable!(),
+            },
+        },
+    };
+
+    ModuleInitializerInput {
+        module: &module.module,
+        symbol: &module.symbol,
+        filename: &module.filename,
+        invocation,
+        code_symbols,
+        imports,
+        global_layout: &module.global_layout,
+        frame_locals_may_be_written: module.frame_locals == wire::ProgramFrameLocals::MayWrite,
+    }
+}
 
 #[derive(Serialize)]
 struct InitializerStore<'a> {
@@ -169,7 +201,7 @@ impl PendingInitializer {
                         col: key.col,
                         end_line: key.end_line,
                         end_col: key.end_col,
-                        kind: key.kind.to_owned(),
+                        kind: key.kind.as_str().to_owned(),
                     },
                     symbol: row.contract.symbol.clone(),
                     qualname: row.qualname.clone(),
@@ -400,21 +432,6 @@ impl OwnerSession {
                 });
                 continue;
             }
-            let invocation = match module.mode {
-                wire::ProgramInitializerMode::Script => ModuleInvocation::Script,
-                mode => ModuleInvocation::Named {
-                    spec_name: &module.module,
-                    package_directory: module.package_directory.as_deref(),
-                    entry: match mode {
-                        wire::ProgramInitializerMode::Imported => NamedEntry::Imported,
-                        wire::ProgramInitializerMode::Main => NamedEntry::Main,
-                        wire::ProgramInitializerMode::MainUnlessSpawning => {
-                            NamedEntry::MainUnlessSpawning
-                        }
-                        wire::ProgramInitializerMode::Script => unreachable!(),
-                    },
-                },
-            };
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             let mut initializer = if let Some((planned, supply)) = completion {
@@ -442,16 +459,7 @@ impl OwnerSession {
                     .iter()
                     .map(|(site, symbol)| (*site, symbol.as_str()))
                     .collect();
-                let lowering = ModuleInitializerInput {
-                    module: &module.module,
-                    symbol: &module.symbol,
-                    filename: &module.filename,
-                    invocation,
-                    code_symbols: &code_symbols,
-                    imports,
-                    global_layout: &module.global_layout,
-                    frame_locals_may_be_written,
-                };
+                let lowering = lowering_input(module, &code_symbols, imports);
                 if request_callables && shape == InitializerShape::Ordered {
                     let Ok(plan) = plan_module_initializer(source.clone(), lowering) else {
                         continue;
@@ -777,19 +785,14 @@ mod tests {
     fn a_rejected_initializer_batch_leaves_the_published_revision_available() {
         let mut owners = OwnerSession::default();
         let mut request = wire::ProgramRevisionRequest {
+            filesystem: None,
             callables: None,
             operation: 1,
             revision: 1,
             previous: None,
             target_minor: 15,
             target_sys_platform: None,
-            changed: Vec::new(),
-            withdrawn: Vec::new(),
-            entries: Vec::new(),
             application_entries: None,
-            lowering: None,
-            projections: None,
-            splices: None,
             initializers: Some(wire::ProgramInitializers {
                 fixed_imports: Vec::new(),
                 store: std::env::temp_dir().to_str().unwrap().to_owned(),

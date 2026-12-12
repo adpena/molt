@@ -727,7 +727,8 @@ class SerializationMixin(
             source_body = data.get("source_callable_body")
             frame = (
                 source_body.direct_frame()
-                if source_body is not None and publish_source_frames
+                if source_body is not None
+                and (publish_source_frames or source_body.nested is not None)
                 else None
             )
             if frame is not None and source_body is not None:
@@ -771,7 +772,7 @@ class SerializationMixin(
                 if "transferred" in custody:
                     func_entry["parameter_custody"] = custody
             metadata: FunctionAssemblyMetadata = {}
-            if frame is not None:
+            if source_body is not None and (publish_source_frames or frame is not None):
                 metadata["source_callable_body"] = True
             if declaration := self.callable_declarations.get(name):
                 metadata["callable_declaration"] = declaration
@@ -902,6 +903,23 @@ class SerializationMixin(
             source_frames=source_frames,
             external_declarations=external_code_declarations,
         )
+        # A selected parent already contains its nested code and class
+        # location tables. Attach those exact executables after location binding.
+        for body, _ in source_frames.values():
+            if body.nested is None:
+                continue
+            for child in body.nested.functions:
+                symbol = child["name"]
+                if (
+                    symbol in function_metadata
+                    or symbol in self.funcs_map
+                    or symbol not in self.func_code_ids
+                ):
+                    raise ValueError("nested source body has no unique code slot")
+                function_metadata[symbol] = body.nested.declarations[symbol].metadata(
+                    child
+                )
+                funcs_json.append(child)
         for function in funcs_json:
             if function["name"] in publication_anchors:
                 function_metadata[function["name"]]["source_module_publication"][

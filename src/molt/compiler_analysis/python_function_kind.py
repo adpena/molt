@@ -37,4 +37,3 @@ def normalize_function_kind(kind: object) -> FunctionKind | None:
 # passes the instance as the function's first argument.
 IMPLICIT_CLASSMETHOD_NAMES = frozenset({"__init_subclass__", "__class_getitem__"})
 IMPLICIT_STATICMETHOD_NAMES = frozenset({"__new__"})
-IMPLICIT_DESCRIPTOR_NAMES = IMPLICIT_CLASSMETHOD_NAMES | IMPLICIT_STATICMETHOD_NAMES

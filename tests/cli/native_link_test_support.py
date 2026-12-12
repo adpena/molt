@@ -5,7 +5,11 @@ from pathlib import Path
 from contextlib import contextmanager
 import sys
 import hashlib
-from typing import Sequence
+from typing import Collection, Sequence
+
+from molt.cli.models import _ExternalPackageNativeArtifactPlan
+from molt.compilation_target import Target
+from molt.target_python import TargetPythonVersion, _DEFAULT_TARGET_PYTHON_VERSION
 
 from molt.cli import native_symbol_inspection
 from molt.cli.native_symbol_inspection import (
@@ -401,3 +405,36 @@ def transport_codegen_binding(root: Path, *, target_triple: str | None = None):
         host_target=_host_target_triple(),
     )
     return native_codegen_binding(archive, identity)
+
+
+def resolve_native_artifact_plan(
+    *,
+    external_module_roots: Sequence[Path],
+    admitted_packages: Collection[str],
+    target: Target | None,
+    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
+    required_modules: Collection[str] | None = None,
+) -> tuple[_ExternalPackageNativeArtifactPlan | None, list[str]]:
+    """The build's native artifact plan for ``required_modules``: the catalog
+    validates every admitted artifact, then ``plan`` selects the reached ones.
+    Without ``required_modules`` every artifact and refusal is reached."""
+    from molt.cli.external_native import (
+        _external_package_native_artifact_catalog,
+        _native_artifact_provider_names,
+    )
+
+    catalog, errors = _external_package_native_artifact_catalog(
+        external_module_roots=external_module_roots,
+        admitted_packages=admitted_packages,
+        target=target,
+        target_python=target_python,
+    )
+    if catalog is None:
+        return None, errors
+    if required_modules is None:
+        required_modules = {
+            name
+            for artifact in catalog.providers
+            for name in _native_artifact_provider_names(artifact)
+        } | {refusal.module for refusal in catalog.refusals}
+    return catalog.plan(required_modules)

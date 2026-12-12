@@ -2,6 +2,7 @@
 //! comprehensions and formatting.
 
 use super::*;
+use crate::SourceKind;
 
 impl<'a> Evaluator<'a> {
     /// The expression statement that discards `node`'s value: its own
@@ -48,7 +49,7 @@ impl<'a> Evaluator<'a> {
             let static_provenance = results
                 .keys(data.source_origins)
                 .iter()
-                .all(|origin| origin.kind == "arg");
+                .all(|origin| origin.kind == SourceKind::Arg);
             if fact.identities == PythonIdentity::STATIC_FALSE.mask() {
                 fact.result = results.scalar(
                     crate::value::Scalar::Bool(false),
@@ -185,7 +186,7 @@ impl<'a> Evaluator<'a> {
             if !origins.is_empty() {
                 let write = ElementRead {
                     source: SourceKey {
-                        kind: "Mapping.write",
+                        kind: SourceKind::MappingWrite,
                         ..self.tree.source_key(node)
                     },
                     protocol: ElementProtocol::MappingWrite,
@@ -385,7 +386,7 @@ impl<'a> Evaluator<'a> {
                         .to_vec();
                     let write = ElementRead {
                         source: SourceKey {
-                            kind: "Mapping.write",
+                            kind: SourceKind::MappingWrite,
                             ..source
                         },
                         protocol: ElementProtocol::MappingWrite,
@@ -514,7 +515,7 @@ impl<'a> Evaluator<'a> {
                     ) {
                         refs.push(crate::facts::result::Deferred {
                             source: reference.source,
-                            phase: if reference.source.kind == "Module" {
+                            phase: if reference.source.kind == SourceKind::Module {
                                 crate::facts::result::DemandPhase::Escape
                             } else {
                                 phase
@@ -991,7 +992,7 @@ impl<'a> Evaluator<'a> {
                 })
                 .map(|reference| Deferred {
                     source: reference.source,
-                    phase: if reference.source.kind == "Module" {
+                    phase: if reference.source.kind == SourceKind::Module {
                         DemandPhase::Escape
                     } else {
                         phase

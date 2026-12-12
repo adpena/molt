@@ -1,5 +1,6 @@
 //! Deferred source scans keyed by the source revision's own CPython positions.
 
+use crate::SourceKind;
 use std::collections::HashMap;
 
 use std::sync::{Arc, OnceLock, Weak};
@@ -53,7 +54,12 @@ impl ProgramSource {
             .owner_index()
             .0
             .iter()
-            .filter(|(key, _)| matches!(key.kind, "FunctionDef" | "AsyncFunctionDef" | "Lambda"))
+            .filter(|(key, _)| {
+                matches!(
+                    key.kind,
+                    SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
+                )
+            })
             .map(|(&key, entry)| (key, entry.as_ref().map(|entry| entry.node)))
             .collect();
         entries.sort_unstable_by_key(|&(key, _)| key);
@@ -247,7 +253,10 @@ impl ProgramModule<'_, '_> {
         for query in queries {
             if !matches!(
                 query.owner.kind,
-                "FunctionDef" | "AsyncFunctionDef" | "Lambda" | "GeneratorExp"
+                SourceKind::FunctionDef
+                    | SourceKind::AsyncFunctionDef
+                    | SourceKind::Lambda
+                    | SourceKind::GeneratorExp
             ) {
                 return Err(OwnerQueryError::UnsupportedOwner(query.owner));
             }

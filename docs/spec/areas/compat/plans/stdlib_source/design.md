@@ -35,14 +35,10 @@ target policy still follow the dated correction.
    file and summary digests. A separately qualified generic object role adds
    its own member index. Each artifact record carries its applicable source
    release, provenance, target, backend, profile, ABI/header and recipe
-   identities. Keep `_stage_stdlib_source_summaries` as the publisher.
-   Pass the admitted catalog and roots to `tools/release/stdlib_source_summaries.py`
-   in place of the current fixed checkout stdlib path.
-   The summary encoder accepts a source root keyed by `TargetPythonVersion`.
-   It captures shared roots once and only computes each target's own source
-   records. A four-release `urllib` control verifies the emitted source digests
-   and rejects summary lookups for a different release's `parse.py`. The current
-   release wrapper still supplies the checkout root for each supported target.
+   identities. The compiler-source v9 payload supplies the pinned SDK
+   members. The filesystem stage admits each reached member against its
+   source digest. Discovery builds the requested facts from those bytes.
+   The release payload no longer publishes Python scanner summaries.
 2. The pre-signing consumer verifies its sealed candidate or proof manifest
    and exact archive digest before setup. The production release workflow
    runs that consumer before attestation. Publication uses
@@ -182,7 +178,7 @@ SDK. Interpreter portability and the Molt extension ABI have separate receipts.
 
 HF-820 can land source capture and selection independently of V1-07's
 generic object producer. Implement the first source-only slice in
-`tools/release/compiler_payload.py`, `tools/release/stdlib_source_summaries.py`,
+`tools/release/compiler_payload.py`,
 `src/molt/compiler_distribution.py`, the planned selector
 `src/molt/stdlib_source.py` and its build-input and import-resolution
 consumers. Extend `packaging/bootstrap.py`,
@@ -757,7 +753,7 @@ mechanism joins the slice before landing; an unreconciled consumer blocks it.
 | Memory and timeout readers | `src/molt/environment_registry.toml` and generated `_environment_registry.py`, `tools/harness_memory_guard.py`, `tools/memory_guard_core/harness_outcomes.py`, `tools/ci_resource_env.py`, `tests/conftest.py`, `tests/process_guard_common.py`, `tests/test_molt_diff_memory_guard.py`, `tests/test_cpython_regrtest_memory_guard.py`, `tests/test_harness_memory_guard.py`, `tests/tools/test_ci_resource_env.py`: reuse the existing registered limits, verify effective child environments, and retain guard receipts; no new environment selector or guard registry. |
 | Pins and capture | `config/cpython_regrtest_sources.toml`, `config/cpython_stdlib_snapshot.json`, `tools/gen_stdlib_module_union.py`, `tools/cpython_regrtest.py`, `src/molt/_python_release_generated.py`, `src/molt/target_python.py`, `src/molt/target_python_policy.py`: preserve pin/admission split; extend existing capture and typed source projections. |
 | Generated source and patches | Sealed compiler payload, generated provider catalog, `src/molt/stdlib_source.py`, `config/cpython_stdlib_patches/manifest.toml` and construct patches: source selection and reproducible subset changes. `tools/generator_manifest.toml` owns all output registration. |
-| Resolution and package closure | `src/molt/cli/module_resolution.py`, `build_inputs.py`, `models.py`, `module_graph_discovery.py`, `module_graph.py`, `module_dependencies.py`, `module_import_scanner.py`, `module_stdlib_policy.py`, `python_import_resolution.py`, `python_import_topology.py`, `frontend_pipeline.py`: pass selection instead of assuming one unversioned path; keep existing topology/lease authority. |
+| Resolution and package closure | `src/molt/cli/module_resolution.py`, `build_inputs.py`, `models.py`, `module_graph.py`, `module_dependencies.py`, `module_import_scanner.py`, `module_stdlib_policy.py`, `python_import_resolution.py`, `python_import_topology.py`, `frontend_pipeline.py`: pass selection instead of assuming one unversioned path; keep existing topology/lease authority. |
 | Source identity and artifacts | `src/molt/cli/module_source.py`, `module_graph_cache.py`, `cache_fingerprints.py`, `python_source_closure.py`, `python_source_closure.toml`, `backend_cache_setup.py`, `src/molt/logical_source_paths.py`, `src/molt/typed_cache.py`: update role tables, source captures and shared-stdlib identity consumers; no new cache. |
 | Packaging | `pyproject.toml`, `tools/release/compiler_payload.py`, `tools/release/build_bundle.py`, `packaging/bootstrap.py`: package versioned source, resources and notices; preserve snapshot omission; test installed paths without checkout borrowing. |
 | Audits and inventories | `src/molt/stdlib_intrinsic_policy.py`, `tools/check_stdlib_intrinsics.py`, `tools/check_stdlib_intrinsic_surface.py`, `tools/stdlib_full_coverage_manifest.py`, `tools/stdlib_intrinsics_ratchet.json`, `tools/gen_stdlib_stubs.py`, generated `tools/stdlib_module_union*.py`: iterate target-selected sources; refuse provenance-free Python ownership and stub regeneration over migrated modules. Intrinsic backing is not source origin. |

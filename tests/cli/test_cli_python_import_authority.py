@@ -658,25 +658,6 @@ def test_relative_import_demands_its_deferred_lexical_ancestors(
     assert selected == [{"outer", "nested"}]
 
 
-def test_python_source_snapshot_caches_its_ast_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "entry.py"
-    path.write_text("from pkg import child\n", encoding="utf-8")
-    digest = python_source_keys.python_ast_digest
-    calls = 0
-
-    def record_digest(tree: ast.AST) -> str:
-        nonlocal calls
-        calls += 1
-        return digest(tree)
-
-    monkeypatch.setattr(python_source_keys, "python_ast_digest", record_digest)
-    snapshot = LocalPythonModuleResolver((tmp_path,)).capture_source(path)
-    assert snapshot.ast_digest == snapshot.ast_digest
-    assert calls == 1
-
-
 def test_local_resolver_reuses_regular_package_prefix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

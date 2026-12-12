@@ -46,18 +46,19 @@ fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, S
 /// Activations include class and type-alias bodies as well as functions.
 /// An absent coordinate is still a negative premise answer for this source.
 fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
-    use wire::SyntaxNodeKind as Kind;
-    let kind = [
-        Kind::FunctionDef,
-        Kind::AsyncFunctionDef,
-        Kind::ClassDef,
-        Kind::TypeAlias,
-        Kind::Lambda,
-        Kind::GeneratorExp,
-    ]
-    .into_iter()
-    .map(Kind::python_name)
-    .find(|&name| name == key.kind)?;
+    use molt_discovery::SourceKind;
+    let kind = SourceKind::from_name(&key.kind)?;
+    if !matches!(
+        kind,
+        SourceKind::FunctionDef
+            | SourceKind::AsyncFunctionDef
+            | SourceKind::ClassDef
+            | SourceKind::TypeAlias
+            | SourceKind::Lambda
+            | SourceKind::GeneratorExp
+    ) {
+        return None;
+    }
     Some(SourceKey {
         line: key.line,
         col: key.col,
@@ -72,10 +73,14 @@ struct OwnerNamespace {
     refinements: HashSet<SourceKey>,
     initializer_builtin_writes: InitializerBuiltinWrites,
     builtin_writes: Box<[builtin_bindings::NamedWrite]>,
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    foreign_writes: Vec<molt_discovery::namespace_summary::WriteRow>,
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    own_namespace_line: u32,
 }
 
-impl From<&NamespaceSummary> for OwnerNamespace {
-    fn from(summary: &NamespaceSummary) -> Self {
+impl OwnerNamespace {
+    fn collect(summary: std::borrow::Cow<'_, NamespaceSummary>) -> Self {
         Self {
             own_writes: summary
                 .own_names
@@ -88,7 +93,11 @@ impl From<&NamespaceSummary> for OwnerNamespace {
                 .filter_map(|row| row.source_owner)
                 .collect(),
             initializer_builtin_writes: summary.initializer_builtin_writes,
-            builtin_writes: builtin_bindings::builtin_writes(summary),
+            builtin_writes: builtin_bindings::builtin_writes(&summary),
+            #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+            own_namespace_line: summary.own_namespace_line,
+            #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+            foreign_writes: summary.into_owned().foreign_writes,
         }
     }
 }
@@ -104,7 +113,7 @@ impl PreparedSource {
     pub(super) fn new(program: ProgramSource, summary: &NamespaceSummary) -> Self {
         Self {
             program,
-            namespace: Arc::new(summary.into()),
+            namespace: Arc::new(OwnerNamespace::collect(std::borrow::Cow::Borrowed(summary))),
         }
     }
 }
@@ -158,10 +167,8 @@ impl SourceRevision {
             self.namespaces
                 .entry(package.map(str::to_owned))
                 .or_insert_with(|| {
-                    Arc::new(OwnerNamespace::from(&namespace_summary(
-                        self.source.tree(),
-                        package,
-                        target,
+                    Arc::new(OwnerNamespace::collect(std::borrow::Cow::Owned(
+                        namespace_summary(self.source.tree(), package, target),
                     )))
                 }),
         )
@@ -290,6 +297,9 @@ impl OwnerSession {
         input: &wire::SyntaxFactsSource,
         target: TargetMinor,
     ) -> Result<LoweringSource, String> {
+        if let Some(held) = self.held_filesystem_source(module, input, target)? {
+            return Ok(held);
+        }
         let Some((revision, parsed)) = self
             .revisions
             .acquire(target, input)

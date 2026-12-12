@@ -311,7 +311,7 @@ def _module_frontend_payload(
         "rust_ops": 0,
     }
     for body in ir["functions"]:
-        owner = gen.funcs_map.get(body["name"])
+        owner = ir["function_metadata"].get(body["name"])
         if owner is not None and "source_callable_body" in owner:
             counts["rust_bodies"] += 1
             counts["rust_ops"] += (
@@ -326,11 +326,12 @@ def _module_frontend_payload(
         else:
             counts["python_bodies"] += 1
             counts["python_ops"] += len(body["ops"])
-    for decision, number in gen.source_callable_decisions.items():
-        counts[f"decision/{decision.value}"] = number
+    for decision, owners in gen.source_callable_decisions.items():
+        counts[f"decision/{decision.value}"] = len(owners)
     return {
         "source_sha256": source_sha256,
         "source_lowering_counts": counts,
+        "source_body_owners": gen.source_callable_decisions,
         "body_selection": gen.module_body_selection.payload(),
         "functions": ir["functions"],
         "function_metadata": ir["function_metadata"],

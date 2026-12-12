@@ -128,8 +128,8 @@ schema = "molt-perf-methodology-v1"
 # compares each axis from the commit that last measured it.
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
-version = 229
-content_sha256 = "9d948b9e2f938ef6f3f594d4a045f0955758bcbfd14d70894ef1bdcc9fbadfc4"
+version = 230
+content_sha256 = "c2ff2149bf930b082a923373890be13d1e173506b376a96f5e56531b2c853a28"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -574,10 +574,6 @@ role = "body materialization the namespace graph imports to admit workload depen
 [[methodology]]
 path = "src/molt/compiler_analysis/python_namespace_writes.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies"
-
-[[methodology]]
-path = "src/molt/compiler_analysis/python_source_demands.py"
-role = "source-value activation and callable reachability determine admitted workload dependencies"
 
 [[methodology]]
 path = "src/molt/compiler_analysis/python_source_keys.py"

@@ -866,6 +866,7 @@ def layout_definition_symbol(class_id: ClassId, view: ClassView) -> str | None:
 
 class SourceCallableDecision(StrEnum):
     ACCEPTED = "accepted"
+    NO_RECORD = "no_record"
     SOURCE_UNSUPPORTED = "source_unsupported"
     GENERATED = "generated"
     FRAME_LAYOUT = "frame_layout"

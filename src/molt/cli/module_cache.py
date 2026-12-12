@@ -456,12 +456,8 @@ def _module_lowering_metadata_view(
     module_graph_metadata: _ModuleGraphMetadata,
 ) -> _ModuleLoweringMetadataView:
     return _ModuleLoweringMetadataView(
-        namespace_premise=(
-            module_graph_metadata.scan_authority.by_module[
-                module_name
-            ].namespace_premise
-            if module_graph_metadata.scan_authority is not None
-            else None
+        namespace_premise=module_graph_metadata.namespace_premise_by_module.get(
+            module_name
         ),
         module_source_role=module_graph_metadata.module_source_role_by_module[
             module_name
@@ -1317,6 +1313,7 @@ def _write_persisted_module_lowering(
                 "lowering_context",
                 "ok",
                 "source_lowering_counts",
+                "source_body_owners",
             }
         },
     }

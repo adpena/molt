@@ -2,6 +2,7 @@
 //! decorators, source calls and reflective builtins.
 
 use super::*;
+use crate::SourceKind;
 
 impl<'a> Evaluator<'a> {
     /// The effects of loading `owner[index]` (`_eval_expr`'s `Subscript`
@@ -453,7 +454,7 @@ impl<'a> Evaluator<'a> {
         if results.get(owner.result).source_origins != results.empty_keys {
             refs.push(Deferred {
                 source: SourceKey {
-                    kind: "Mapping.write",
+                    kind: SourceKind::MappingWrite,
                     ..self.tree.source_key(target)
                 },
                 phase: DemandPhase::Mutate,
@@ -510,7 +511,7 @@ impl<'a> Evaluator<'a> {
         {
             refs.push(Deferred {
                 source: SourceKey {
-                    kind: "Mapping.write",
+                    kind: SourceKind::MappingWrite,
                     ..self.tree.source_key(target)
                 },
                 phase: DemandPhase::Mutate,
@@ -619,11 +620,11 @@ impl<'a> Evaluator<'a> {
                 for (identity, kind) in [
                     (
                         PythonIdentity::BUILTIN_CLASSMETHOD,
-                        "Decorator.class_method",
+                        SourceKind::DecoratorClassMethod,
                     ),
                     (
                         PythonIdentity::BUILTIN_STATICMETHOD,
-                        "Decorator.static_method",
+                        SourceKind::DecoratorStaticMethod,
                     ),
                 ] {
                     if !decorator.identities.intersects(identity.mask()) {
@@ -658,7 +659,7 @@ impl<'a> Evaluator<'a> {
             }
             callees.sort();
             let site = SourceKey {
-                kind: "Decorator.apply",
+                kind: SourceKind::DecoratorApply,
                 ..self.tree.source_key(expression)
             };
             let data = results.get(subject);
@@ -723,9 +724,50 @@ impl<'a> Evaluator<'a> {
         keywords: &[NodeId],
         arguments: &[Fact],
     ) {
+        if let Some(call) = self.source_call_row(results, node, callee, args, keywords, arguments) {
+            publish_call(&mut self.calls, call);
+        }
+    }
+
+    /// Publish `receiver.member(...)` whose receiver may be an instance:
+    /// the program dispatches it by member name to every live class that
+    /// defines the member (rapid type analysis).
+    pub(super) fn publish_member_call(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        callee: Fact,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) {
         let tree = self.tree;
         let Node::Call { func, .. } = tree.node(node) else {
             return;
+        };
+        let Node::Attribute { attr, .. } = tree.node(*func) else {
+            return;
+        };
+        if let Some(call) = self.source_call_row(results, node, callee, args, keywords, arguments) {
+            self.member_calls
+                .entry(call.owner)
+                .or_insert_with(|| attr.clone());
+            publish_call(&mut self.member_call_rows, call);
+        }
+    }
+
+    fn source_call_row(
+        &mut self,
+        results: &mut Results,
+        node: NodeId,
+        callee: Fact,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        arguments: &[Fact],
+    ) -> Option<SourceCall> {
+        let tree = self.tree;
+        let Node::Call { func, .. } = tree.node(node) else {
+            return None;
         };
         let func = *func;
         let starred = |argument: &NodeId| matches!(tree.node(*argument), Node::Starred { .. });
@@ -780,7 +822,7 @@ impl<'a> Evaluator<'a> {
             if selector.is_some() && self.exact_globals(results, *fact) {
                 // The exact globals mapping reaches a formal as a capability.
                 let source = SourceKey {
-                    kind: "Argument.reflected_globals",
+                    kind: SourceKind::ArgumentReflectedGlobals,
                     ..tree.source_key(argument)
                 };
                 let read = ElementRead {
@@ -847,7 +889,7 @@ impl<'a> Evaluator<'a> {
             dispatch,
             frame,
         };
-        publish_call(&mut self.calls, call);
+        Some(call)
     }
 
     /// `setattr(owner, "name", value)` through the exact builtin
@@ -936,7 +978,7 @@ impl<'a> Evaluator<'a> {
         }
         let site = self.tree.source_key(node);
         let mapping = SourceKey {
-            kind: "Call.attribute",
+            kind: SourceKind::CallAttribute,
             ..site
         };
         if let Some((owner, member)) = intrinsic_attribute_read(callee)
@@ -968,7 +1010,7 @@ impl<'a> Evaluator<'a> {
             .to_vec();
         publish_attribute(&mut self.attributes, mapping, "__dict__", &owners);
         let selected = SourceKey {
-            kind: "Call.mapping_value",
+            kind: SourceKind::CallMappingValue,
             ..site
         };
         let key = match results.get(arguments[name].result).value.as_ref() {
@@ -1026,7 +1068,7 @@ impl<'a> Evaluator<'a> {
         let mapping = results.make(fields);
         let shape = builtin_method_call_shape(results, mapping, method, &shaped[1..])?;
         let selected = SourceKey {
-            kind: "Call.mapping_value",
+            kind: SourceKind::CallMappingValue,
             ..self.tree.source_key(node)
         };
         let key = match results.get(arguments[1].result).value.as_ref() {
@@ -1186,7 +1228,7 @@ impl<'a> Evaluator<'a> {
                     return None;
                 }
                 let selected = SourceKey {
-                    kind: "Call.reflected_builtins",
+                    kind: SourceKind::CallReflectedBuiltins,
                     ..site
                 };
                 let read = ElementRead {
@@ -1219,7 +1261,7 @@ impl<'a> Evaluator<'a> {
             }
         };
         let selected = SourceKey {
-            kind: "Call.attribute",
+            kind: SourceKind::CallAttribute,
             ..site
         };
         publish_attribute(&mut self.attributes, selected, &member, &owners);

@@ -17,7 +17,6 @@ from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWri
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 import ast
-from collections import Counter
 from typing import TYPE_CHECKING, Any, Literal
 
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -368,7 +367,9 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.source_callable_bodies: SourceCallableBodies | None = (
             source_callable_bodies
         )
-        self.source_callable_decisions: Counter[SourceCallableDecision] = Counter()
+        self.source_callable_decisions: dict[
+            SourceCallableDecision, list[PythonSourceKey]
+        ] = {}
         self._source_callable_nodes: dict[ast.AST, SourceCallableBody] = {}
         self.state_count: int = 0
         # Other modules' sealed class models; this module's classes join as

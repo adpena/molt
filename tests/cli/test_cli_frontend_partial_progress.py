@@ -24,7 +24,7 @@ import pytest
 from molt.cli import frontend_execution as FE
 from molt.cli import frontend_worker as FW
 from molt.cli.models import _FrontendParallelLayerState, _ModuleGraphMetadata
-from molt.cli.module_source import _build_module_source_catalog
+from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from tests.source_record_test_support import source_records
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
@@ -72,7 +72,8 @@ def _run_batch(
         frontend_module_costs={n: 1.0 for n in names},
         stdlib_like_by_module={n: False for n in names},
         module_source_role_by_module={n: "user" for n in names},
-        scan_authority=None,
+        namespace_premise_by_module={},
+        demanded_callables_by_module={},
     )
     return FE._run_frontend_parallel_layer_batches(
         names,
@@ -80,7 +81,12 @@ def _run_batch(
         submit=submit,
         known_classes_snapshot_source={},
         module_graph=module_graph,
-        module_source_catalog=_build_module_source_catalog(module_graph),
+        module_source_catalog=_ModuleSourceCatalog(
+            leases={
+                name: _ModuleSourceLease.path_backed(path)
+                for name, path in module_graph.items()
+            }
+        ),
         project_root=project_root,
         type_hint_policy="ignore",
         type_facts=None,

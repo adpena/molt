@@ -5,6 +5,26 @@
 
 use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DemandProtocol {
+    Call,
+    Getattr,
+    Init,
+    Class,
+    Dict,
+}
+impl DemandProtocol {
+    pub(crate) fn from_source(name: &str) -> Option<Self> {
+        match name {
+            "__call__" => Some(Self::Call),
+            "__getattr__" => Some(Self::Getattr),
+            "__init__" => Some(Self::Init),
+            "__class__" => Some(Self::Class),
+            "__dict__" => Some(Self::Dict),
+            _ => None,
+        }
+    }
+}
 pub const FRAME_LOCALS: &str = "f_locals";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameSource {
@@ -329,6 +349,24 @@ pub fn canonical_import_identity(module: &str) -> Option<PythonIdentity> {
         _ => return None,
     })
 }
+
+/// The modules `canonical_import_identity` answers, sorted.
+pub const CANONICAL_IMPORT_MODULES: &[&str] = &[
+    "__future__",
+    "_intrinsics",
+    "builtins",
+    "dataclasses",
+    "importlib",
+    "importlib.machinery",
+    "importlib.util",
+    "inspect",
+    "molt",
+    "molt.gpu",
+    "operator",
+    "sys",
+    "typing",
+    "typing_extensions",
+];
 
 /// The canonical values a member read can select, as (owner, value,
 /// guard) rows (`CANONICAL_MEMBER_IDENTITIES`): a row applies when the
@@ -1788,6 +1826,21 @@ pub fn canonical_member_writes(
         _ => &[],
     }
 }
+
+/// The members a write of any name may change, per owner
+/// (`CANONICAL_WILDCARD_WRITES`).
+pub const CANONICAL_WILDCARD_WRITES: &[(PythonIdentity, &[PythonMember])] = &[(
+    PythonIdentity::MODULE_SPEC_CLASS,
+    &[PythonMember::MODULE_SPEC_CLASS],
+)];
+
+/// Every canonical module (`ANY_CANONICAL_MODULE_IDENTITY`).
+pub const ANY_CANONICAL_MODULE_IDENTITY: IdentityMask = Bits([
+    0x00000000550002a5,
+    0x0000000000000019,
+    0x0000000000000000,
+    0x0000000000400000,
+]);
 
 /// The callable `require_intrinsic(NAME)` returns
 /// (`INTRINSIC_CALLABLE_IDENTITIES`).

@@ -88,6 +88,15 @@ impl SettledProgram {
         })
     }
 
+    pub fn reached_providers(&self) -> impl Iterator<Item = (ModuleId, &str, SourceAdmission)> {
+        self.catalog_reads.iter().flat_map(|(&importer, reads)| {
+            reads.iter().filter_map(move |(name, read)| {
+                read.reached_by_import
+                    .then_some((importer, name.as_ref(), read.answer))
+            })
+        })
+    }
+
     fn admissible(&self, catalog: &ProgramCatalog<'_, '_, '_>) -> bool {
         catalog.holds_reads(&self.catalog_reads)
             && self.sources.iter().all(|(id, generation)| {

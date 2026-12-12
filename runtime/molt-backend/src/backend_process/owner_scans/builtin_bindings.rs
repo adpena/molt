@@ -93,7 +93,7 @@ pub(super) struct ModuleInputs<'a> {
     pub own_writes: Option<&'a [Box<str>]>,
     /// Names graph code outside the module writes into it; `None` when a
     /// written name is computed.
-    pub foreign_writes: Option<&'a [String]>,
+    pub foreign_writes: Option<&'a [Box<str>]>,
     pub code_rebinding: bool,
     pub members: MemberMask,
     pub initializer_builtin_writes: InitializerBuiltinWrites,
@@ -158,7 +158,7 @@ fn module_builtins<'a>(
     let foreign = move |name: &str| {
         module
             .foreign_writes
-            .is_some_and(|writes| writes.iter().any(|write| write == name))
+            .is_some_and(|writes| writes.iter().any(|write| write.as_ref() == name))
     };
     let whole_module = if module.code_rebinding {
         Some(BuiltinWriter::CodeRebinding)

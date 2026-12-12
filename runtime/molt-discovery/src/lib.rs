@@ -22,6 +22,7 @@ pub mod lexical;
 mod literal;
 pub mod lower;
 pub mod module_names;
+pub mod namespace_graph;
 pub mod namespace_summary;
 #[cfg(test)]
 mod namespace_summary_vectors;
@@ -35,4 +36,4 @@ pub use module_names::{ModuleNames, module_names};
 pub use molt_python_text::python_string::PythonString;
 pub use ruff_python_ast::{BoolOp, CmpOp, ConversionFlag, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
-pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};
+pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, SourceKind, Tree};

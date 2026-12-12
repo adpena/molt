@@ -10,14 +10,18 @@ def prepare_entry_analysis(source: Path) -> frontend_pipeline._PreparedFrontendA
     return frontend_pipeline._PreparedFrontendAnalysis(
         module_graph_metadata=module_graph._build_module_graph_metadata(
             graph,
-            scan_authority=None,
             stdlib_root=module_resolution._stdlib_root_path(),
             entry_module="entry",
             entry_execution_kind="script",
             namespace_portions_by_module={},
         ),
         module_deps={"entry": set()},
-        module_source_catalog=module_source._build_module_source_catalog(graph),
+        module_source_catalog=module_source._ModuleSourceCatalog(
+            leases={
+                name: module_source._ModuleSourceLease.path_backed(path)
+                for name, path in graph.items()
+            }
+        ),
         module_functions={},
         syntax_error_modules={},
         module_order=["entry"],

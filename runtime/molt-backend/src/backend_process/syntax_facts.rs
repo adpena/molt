@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::owner_scans::{OwnerSession, PreparedSource};
-use molt_discovery::closed_world::program::ProgramSyntax;
+use molt_discovery::closed_world::program::{CodegenRefusal, ProgramSyntax};
 use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
@@ -34,7 +34,39 @@ use super::protocol::schema_generated::{
     NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceImportAlias,
     SourceKey, SourceQualifiedCall, StringBound, SyntaxFactsRequest, SyntaxFactsResponse,
     SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal, SyntaxRefusalKind,
+    UnicodeEncodeErrorArgs,
 };
+
+impl From<&CodegenRefusal> for SyntaxRefusal {
+    fn from(refusal: &CodegenRefusal) -> Self {
+        let (kind, position, message, encoding_error) = match refusal {
+            CodegenRefusal::DocstringEncoding(error) => (
+                SyntaxRefusalKind::DocstringEncoding,
+                error.position,
+                "",
+                Some(UnicodeEncodeErrorArgs {
+                    encoding: error.encoding.into(),
+                    object: error.object.clone(),
+                    start: error.start,
+                    end: error.end,
+                    reason: error.reason.into(),
+                }),
+            ),
+            CodegenRefusal::Syntax { position, message } => {
+                (SyntaxRefusalKind::CodegenSyntax, *position, *message, None)
+            }
+        };
+        Self {
+            kind,
+            message: message.into(),
+            lineno: position.line,
+            col_offset: position.col,
+            end_lineno: position.end_line,
+            end_col_offset: position.end_col,
+            encoding_error,
+        }
+    }
+}
 
 /// The records one wave computed. The carrier sends the response first and
 /// persists these after, off the caller's path.
@@ -332,23 +364,16 @@ fn compute(
                 message: format!("{error:?}"),
                 lineno: 0,
                 col_offset: 0,
-                docstring_code_points: None,
+                end_lineno: 0,
+                end_col_offset: 0,
+                encoding_error: None,
             };
             return (record(None, None, None, Some(refusal)), None);
         }
     };
     let (names, refusal) = match syntax.declarations() {
-        Ok(names) => match syntax.docstring_encoding_error() {
-            Some((position, text)) => (
-                None,
-                Some(SyntaxRefusal {
-                    kind: SyntaxRefusalKind::DocstringEncoding,
-                    message: String::new(),
-                    lineno: position.line,
-                    col_offset: position.col,
-                    docstring_code_points: Some(text.code_points().collect()),
-                }),
-            ),
+        Ok(names) => match syntax.codegen_refusal() {
+            Some(refusal) => (None, Some((&refusal).into())),
             None => (Some(names), None),
         },
         Err(error) => {
@@ -363,7 +388,9 @@ fn compute(
                 message: error.message.clone(),
                 lineno: error.line,
                 col_offset,
-                docstring_code_points: None,
+                end_lineno: 0,
+                end_col_offset: 0,
+                encoding_error: None,
             };
             (None, Some(refusal))
         }

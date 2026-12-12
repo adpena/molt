@@ -381,7 +381,7 @@ fn program_source_closure_retains_imported_call_evidence_without_admitting_its_b
     let [binding] = entry.initializer.scan().bindings.as_slice() else {
         panic!("expected one import binding");
     };
-    assert_eq!(binding.member.as_deref(), Some("activate"));
+    assert_eq!(binding.member.spelling(), Some("activate"));
     assert!(
         entry
             .initializer
@@ -1337,15 +1337,20 @@ fn module_name_facts_against_recorded_bindings() {
             super::transfer::module_expression_identities(&tree, &table, &unit)
         {
             let key = tree.source_key(node);
-            let Some(row) = all_rows.get(&(key.line, key.col, key.end_line, key.end_col, key.kind))
-            else {
+            let Some(row) = all_rows.get(&(
+                key.line,
+                key.col,
+                key.end_line,
+                key.end_col,
+                key.kind.as_str(),
+            )) else {
                 continue;
             };
             let agree = mask_of::<4>(&row[1]) == identities;
-            let entry = by_kind.entry(key.kind).or_insert((0usize, 0usize));
+            let entry = by_kind.entry(key.kind.as_str()).or_insert((0usize, 0usize));
             entry.0 += usize::from(agree);
             entry.1 += 1;
-            if !agree && key.kind == "Call" {
+            if !agree && key.kind == crate::SourceKind::Call {
                 let text = source
                     .lines()
                     .nth(key.line as usize - 1)
@@ -1357,7 +1362,7 @@ fn module_name_facts_against_recorded_bindings() {
                     identities, row[1]
                 );
             }
-            if !agree && key.kind == "Name" {
+            if !agree && key.kind == crate::SourceKind::Name {
                 let text = source
                     .lines()
                     .nth(key.line as usize - 1)
@@ -1368,8 +1373,8 @@ fn module_name_facts_against_recorded_bindings() {
                     identities, row[1]
                 );
             }
-            if !agree && kind_samples.entry(key.kind).or_insert(0usize) < &mut 2 {
-                *kind_samples.get_mut(key.kind).expect("present") += 1;
+            if !agree && kind_samples.entry(key.kind.as_str()).or_insert(0usize) < &mut 2 {
+                *kind_samples.get_mut(key.kind.as_str()).expect("present") += 1;
                 let text = source
                     .lines()
                     .nth(key.line as usize - 1)
@@ -1377,7 +1382,11 @@ fn module_name_facts_against_recorded_bindings() {
                     .trim();
                 eprintln!(
                     "expr [{}] {sha:.12} {}:{} `{text}` rust {:?} / python {}",
-                    key.kind, key.line, key.col, identities, row[1]
+                    key.kind.as_str(),
+                    key.line,
+                    key.col,
+                    identities,
+                    row[1]
                 );
             }
         }
@@ -1699,8 +1708,13 @@ fn function_bindings_fixture_agrees_with_python() {
                 .into_iter()
                 .find(|&node| {
                     let key = tree.source_key(node);
-                    serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
-                        == *owner
+                    serde_json::json!([
+                        key.line,
+                        key.col,
+                        key.end_line,
+                        key.end_col,
+                        key.kind.as_str()
+                    ]) == *owner
                 })
                 .expect("the activation's function");
             let recorded: HashMap<String, molt_python_identity::IdentityMask> =
@@ -1716,9 +1730,14 @@ fn function_bindings_fixture_agrees_with_python() {
             units += 1;
             for (node, identities) in evaluation.function_identities(definition) {
                 let key = tree.source_key(node);
-                let spelled =
-                    serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
-                        .to_string();
+                let spelled = serde_json::json!([
+                    key.line,
+                    key.col,
+                    key.end_line,
+                    key.end_col,
+                    key.kind.as_str()
+                ])
+                .to_string();
                 if let Some(expected) = recorded.get(&spelled) {
                     total += 1;
                     agree += usize::from(*expected == identities);
@@ -1810,7 +1829,7 @@ fn module_bindings_fixture_agrees_with_python() {
                 key.col,
                 key.end_line,
                 key.end_col,
-                key.kind.to_owned(),
+                key.kind.as_str().to_owned(),
             )) else {
                 continue;
             };
@@ -2069,7 +2088,13 @@ fn unit_agreements(scans: &[(serde_json::Value, &str)]) -> Vec<[bool; FIELDS]> {
 
 /// A `PythonSourceKey` as the scan payload spells it.
 fn key_json(key: crate::tree::SourceKey) -> serde_json::Value {
-    serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
+    serde_json::json!([
+        key.line,
+        key.col,
+        key.end_line,
+        key.end_col,
+        key.kind.as_str()
+    ])
 }
 
 /// A payload set of source keys in one order (the payload's set order is
@@ -2258,9 +2283,15 @@ fn unit_agreement(
         .map(|binding| {
             let key = &binding.alias;
             serde_json::json!([
-                [key.line, key.col, key.end_line, key.end_col, key.kind],
+                [
+                    key.line,
+                    key.col,
+                    key.end_line,
+                    key.end_col,
+                    key.kind.as_str()
+                ],
                 binding.bases,
-                binding.member,
+                binding.member.spelling(),
                 false
             ])
             .to_string()
@@ -2639,7 +2670,7 @@ fn unit_agreement(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    // Demands are a set: their consumer (`PythonSourceDemands`) joins each
+    // Demands are a set: their consumer (`SourceDemands::collect`) joins each
     // incidence once and drains to a fixed point, so recording order carries
     // no meaning. Compare canonical (sorted) forms.
     let canonical = |rows: &[serde_json::Value]| {
@@ -3065,11 +3096,12 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
         ),
         // Before any callback the loader's `__package__` holds.
         ("from . import x\n", CallbackWritable::ALL, &["p", "p.x"]),
-        // After an import that may run code, an open premise loses it.
+        // After an import that may run code, an open premise loses it; the
+        // lexical candidates remain as witnesses.
         (
             "import other\nfrom . import x\n",
             CallbackWritable::ALL,
-            &["other"],
+            &["other", "p", "p.x"],
         ),
     ];
     for (source, callback, expected) in cases {
@@ -3421,9 +3453,11 @@ fn relative_imports_preserve_the_spec_check_and_unknown_package() {
             &[][..],
             true,
         ),
+        // An unknown package leaves resolution to the loader; the lexical
+        // package's candidates still enter the image as witnesses.
         (
             CallbackWritable::ALL,
-            &[][..],
+            &["p", "p.x"][..],
             &[ImportError::UnknownPackage][..],
             false,
         ),
@@ -3765,7 +3799,13 @@ fn function_facts_against_recorded_bindings() {
         let tree = tree_of(&source, minor);
         let Some(definition) = tree.walk(Tree::ROOT).into_iter().find(|&node| {
             let key = tree.source_key(node);
-            serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind]) == *owner
+            serde_json::json!([
+                key.line,
+                key.col,
+                key.end_line,
+                key.end_col,
+                key.kind.as_str()
+            ]) == *owner
         }) else {
             continue;
         };
@@ -3828,14 +3868,19 @@ fn function_facts_against_recorded_bindings() {
         let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
         for (node, identities) in evaluation.function_identities(definition) {
             let key = tree.source_key(node);
-            let spelled =
-                serde_json::json!([key.line, key.col, key.end_line, key.end_col, key.kind])
-                    .to_string();
+            let spelled = serde_json::json!([
+                key.line,
+                key.col,
+                key.end_line,
+                key.end_col,
+                key.kind.as_str()
+            ])
+            .to_string();
             let Some(expected) = recorded.get(&spelled) else {
                 continue;
             };
             total += 1;
-            let entry = by_kind.entry(key.kind.to_owned()).or_default();
+            let entry = by_kind.entry(key.kind.as_str().to_owned()).or_default();
             entry.1 += 1;
             if *expected == identities {
                 agree += 1;

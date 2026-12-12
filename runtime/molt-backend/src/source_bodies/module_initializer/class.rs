@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Default)]
-pub(super) struct NamespaceDeclarations {
+pub(in crate::source_bodies) struct NamespaceDeclarations {
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
     pub(super) published: ModuleCallableDeclarations,
@@ -410,15 +410,14 @@ fn frame_spans(regions: &[ClassRegion], count: usize) -> Vec<(usize, Range<usize
     spans
 }
 
-pub(super) fn publish_locations(
+pub(super) fn publish_locations<T>(
     mut rows: Vec<SourceOp>,
     mut regions: Vec<ClassRegion>,
-    enclosing_table: Option<usize>,
-    first_line: i64,
-) -> (Vec<OpIR>, Vec<u8>) {
+    publish: impl FnOnce(&mut [SourceOp], &FrameLocations) -> T,
+) -> (Vec<OpIR>, T) {
     if regions.is_empty() {
         let mut locations = FrameLocations::from_body(&rows);
-        let line_table = enclosing_locations(&mut rows, enclosing_table, &locations, first_line);
+        let line_table = publish(&mut rows, &locations);
         return (super::located_operations(rows, &mut locations), line_table);
     }
     regions.sort_unstable_by_key(|class| (class.body.start, std::cmp::Reverse(class.body.end)));
@@ -431,7 +430,7 @@ pub(super) fn publish_locations(
         .into_iter()
         .map(|spans| FrameLocations::from_rows(spans.into_iter().flat_map(|span| &rows[span])))
         .collect();
-    let line_table = enclosing_locations(&mut rows, enclosing_table, &locations[0], first_line);
+    let line_table = publish(&mut rows, &locations[0]);
     for (class, table) in regions.iter().zip(&locations[1..]) {
         rows[class.table_op].op.bytes = Some(table.code_table(class.first_line));
     }
@@ -460,21 +459,6 @@ pub(super) fn publish_locations(
         }
     }
     (ops, line_table)
-}
-
-fn enclosing_locations(
-    rows: &mut [SourceOp],
-    table_op: Option<usize>,
-    locations: &FrameLocations,
-    first_line: i64,
-) -> Vec<u8> {
-    let table = locations.code_table(first_line);
-    if let Some(op) = table_op {
-        rows[op].op.bytes = Some(table);
-        Vec::new()
-    } else {
-        table
-    }
 }
 
 #[cfg(test)]

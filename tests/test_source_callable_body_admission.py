@@ -87,7 +87,9 @@ def test_owned_def_method_and_lambda_skip_visit_and_publish_exact_locations(
     baseline.visit(ast.parse(_ECHO))
     actual = _NoBodyVisit(target_python=(3, minor), source_callable_bodies=bodies)
     actual.visit(tree)
-    assert actual.source_callable_decisions == {SourceCallableDecision.ACCEPTED: 3}
+    assert actual.source_callable_decisions == {
+        SourceCallableDecision.ACCEPTED: sorted(bodies)
+    }
     assert (
         len(
             [
@@ -131,7 +133,9 @@ def test_invalidated_frame_read_requires_a_live_home() -> None:
     )
     baseline.visit(ast.parse(source))
     actual.visit(tree)
-    assert actual.source_callable_decisions == {SourceCallableDecision.FRAME_WRITER: 1}
+    assert actual.source_callable_decisions == {
+        SourceCallableDecision.FRAME_WRITER: [python_node_source_key(node)]
+    }
     assert actual.to_json() == baseline.to_json()
 
 
@@ -151,7 +155,9 @@ def test_selected_body_owns_only_its_source_declaration() -> None:
         source_callable_bodies=bodies,
     )
     actual.visit(tree)
-    assert actual.source_callable_decisions == {SourceCallableDecision.ACCEPTED: 1}
+    assert actual.source_callable_decisions == {
+        SourceCallableDecision.ACCEPTED: [python_node_source_key(node)]
+    }
     assert actual.to_json(scope="module") == baseline.to_json(scope="module")
 
     class Generated(_NoBodyVisit):
@@ -165,7 +171,7 @@ def test_selected_body_owns_only_its_source_declaration() -> None:
     )
     generated.visit(ast.parse(_ECHO))
     assert generated.source_callable_decisions == {
-        SourceCallableDecision.SOURCE_UNSUPPORTED: 1
+        SourceCallableDecision.SOURCE_UNSUPPORTED: [python_node_source_key(node)]
     }
     assert generated.to_json(scope="module") == baseline.to_json(scope="module")
 

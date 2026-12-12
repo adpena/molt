@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 34
+version = 39
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -28,6 +28,7 @@ variants = [
   "module_scope_nonlocal",
   # The target code generator refuses the decoded docstring.
   "docstring_encoding",
+  "codegen_syntax",
 ]
 
 [[enum]]
@@ -329,6 +330,17 @@ fields = [
 ]
 
 [[struct]]
+name = "UnicodeEncodeErrorArgs"
+doc = "The target's five UnicodeEncodeError arguments."
+fields = [
+  { name = "encoding", type = "str" },
+  { name = "object", type = "[u32]", doc = "Python string code points, including surrogates." },
+  { name = "start", type = "u64", doc = "First rejected Python code point." },
+  { name = "end", type = "u64", doc = "Exclusive end of the rejected span." },
+  { name = "reason", type = "str" },
+]
+
+[[struct]]
 name = "SyntaxRefusal"
 doc = "A source refusal issued by the same target analysis that produces declarations."
 fields = [
@@ -336,7 +348,9 @@ fields = [
   { name = "message", type = "str" },
   { name = "lineno", type = "u32", doc = "One-based source line, or zero when not recorded." },
   { name = "col_offset", type = "u32", doc = "Zero-based UTF-8 byte column." },
-  { name = "docstring_code_points", type = "[u32]?", doc = "Original Python text for a docstring encoding refusal." },
+  { name = "end_lineno", type = "u32", doc = "One-based end line, or zero when not recorded." },
+  { name = "end_col_offset", type = "u32", doc = "Exclusive zero-based UTF-8 byte column." },
+  { name = "encoding_error", type = "UnicodeEncodeErrorArgs?", doc = "Present for a docstring encoding refusal." },
 ]
 
 [[struct]]
@@ -615,112 +629,6 @@ fields = [
 ]
 
 [[struct]]
-name = "ProgramSourceInput"
-doc = "One source and binding policy admitted by the current resolver."
-fields = [
-  { name = "name", type = "str" },
-  { name = "source", type = "SyntaxFactsSource" },
-  { name = "context_name", type = "str?" },
-  { name = "resolver_context", type = "str?", doc = "The admitted ordered roots and resolver policy digest for this importer." },
-  { name = "is_package", type = "bool" },
-  { name = "canonical_imports", type = "bool" },
-  { name = "native_class_preparation", type = "bool" },
-  { name = "premise", type = "OwnerScanPremise" },
-]
-
-[[struct]]
-name = "ProgramEntryRequest"
-doc = "The caller's last installed result for this entry, or null for a complete answer."
-fields = [
-  { name = "name", type = "str" },
-  { name = "since", type = "u64?" },
-]
-
-[[struct]]
-name = "ProgramSourceLayout"
-doc = "The parser's source identity and compressed line/column slots for one immutable source and target."
-fields = [
-  { name = "digest", type = "str" },
-  { name = "shape", type = "str" },
-  { name = "packed", type = "str" },
-]
-
-[[struct]]
-name = "ProgramLayoutHit"
-doc = "A retained parser layout for the corresponding admitted source."
-fields = [
-  { name = "group", type = "u32" },
-  { name = "locations", type = "ProgramSourceLayout" },
-]
-
-[[struct]]
-name = "ProgramProjectionGroup"
-doc = "Immutable import-result observations from one source and physical-to-logical location table. Empty digests request retained answers. Otherwise each digest installs the canonical source projection at the corresponding raw record key."
-fields = [
-  { name = "source", type = "str" },
-  { name = "layout", type = "str?" },
-  { name = "locations", type = "ProgramSourceLayout?" },
-  { name = "records", type = "[str]" },
-  { name = "digests", type = "[str]" },
-]
-
-[[struct]]
-name = "ProgramProjections"
-doc = "One publication's exact source record generations, qualified by the source encoder."
-fields = [
-  { name = "producer", type = "str" },
-  { name = "store", type = "str?" },
-  { name = "groups", type = "[ProgramProjectionGroup]" },
-]
-
-[[struct]]
-name = "ProgramProjectionHit"
-doc = "A retained canonical source projection for the corresponding group and row of this request."
-fields = [
-  { name = "group", type = "u32" },
-  { name = "row", type = "u32" },
-  { name = "digest", type = "str" },
-]
-
-[[struct]]
-name = "ProgramSpliceInput"
-doc = "A live path and the immutable source generations on either side of a source edit."
-fields = [
-  { name = "path", type = "str" },
-  { name = "source", type = "str" },
-  { name = "prior", type = "str" },
-  { name = "prior_size", type = "u64" },
-  { name = "prior_path", type = "str?" },
-]
-
-[[struct]]
-name = "ProgramSpliceInputs"
-doc = "All changed source generations considered by this replay operation."
-fields = [{ name = "files", type = "[ProgramSpliceInput]" }]
-
-[[struct]]
-name = "ProgramSourceCoordinates"
-doc = "A checked parser node correspondence across two authenticated source generations."
-fields = [
-  { name = "prior", type = "SourceKey" },
-  { name = "current", type = "SourceKey" },
-]
-
-[[struct]]
-name = "ProgramSplice"
-doc = "The edit starts on the same physical line in both sources. The retained suffixes can differ in offset. Only admitted inserted expressions expose release-only call sites."
-fields = [
-  { name = "source", type = "str" },
-  { name = "prior", type = "str" },
-  { name = "start", type = "u32" },
-  { name = "prior_suffix", type = "u32" },
-  { name = "current_suffix", type = "u32" },
-  { name = "owner", type = "ProgramSourceCoordinates?" },
-  { name = "subexpressions", type = "[ProgramSourceCoordinates]" },
-  { name = "release_sites", type = "[SourceKey]" },
-]
-
-[[struct]]
 name = "ProgramApplicationImport"
 doc = "A named module initializer in the source-target import dispatcher."
 fields = [
@@ -892,36 +800,378 @@ fields = [
   { name = "target_sys_platform", type = "str?" },
 ]
 
+[[enum]]
+name = "ProgramProviderKind"
+doc = "The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source."
+variants = ["runtime_only", "policy_excluded", "native_artifact", "refused_native_artifact", "namespace", "refused_source"]
+
+[[enum]]
+name = "ProgramRootKind"
+doc = "The authority that admitted a search root."
+variants = ["program", "external", "stdlib", "alias", "search"]
+
 [[struct]]
-name = "ProgramLoweringProvider"
-doc = "An admitted provider that constrains lowering dependencies and has no source job."
+name = "ProgramRoot"
+doc = "One admitted directory. Its index is its identity in this request and its result; the path is only where to read."
 fields = [
-  { name = "name", type = "str" },
-  { name = "kind", type = "ProgramLoweringProviderKind" },
+  { name = "kind", type = "ProgramRootKind" },
+  { name = "path", type = "str" },
+]
+
+[[struct]]
+name = "ProgramRootPath"
+doc = "A location as a root index and a relative path with `/` separators."
+fields = [
+  { name = "root", type = "u32" },
+  { name = "relative_path", type = "str" },
 ]
 
 [[enum]]
-name = "ProgramLoweringProviderKind"
-doc = "The authority for a provider without an admitted source body."
-variants = ["native_artifact", "namespace", "refused_source"]
+name = "ProgramEntrySelectorKind"
+doc = "An unresolved selector after command and configuration precedence has been applied."
+variants = ["file", "module"]
 
 [[struct]]
-name = "ProgramLoweringRequest"
-doc = "The units to schedule and the source revision of the caller's retained plan for this selection."
+name = "ProgramEntrySelector"
+doc = "The command-selected file path, relative to the working directory, or dotted module spelling."
 fields = [
+  { name = "kind", type = "ProgramEntrySelectorKind" },
+  { name = "value", type = "str" },
+]
+
+[[struct]]
+name = "ProgramSdkSearch"
+doc = "Source authorities from the selected SDK, target release, toolchain and regression suite. The filesystem resolver derives all package search orders."
+fields = [
+  { name = "stdlib_modules", type = "[str]" },
+  { name = "extension_modules", type = "[str]" },
+  { name = "toolchain_package", type = "str" },
+  { name = "toolchain_members", type = "[str]" },
+  { name = "regression_package", type = "str" },
+  { name = "regression_data", type = "str" },
+  { name = "use_checkout_tests", type = "bool" },
+]
+
+[[struct]]
+name = "ProgramSourceAlias"
+doc = "A package name registered at one alias root."
+fields = [
+  { name = "package", type = "str" },
+  { name = "root", type = "u32" },
+]
+
+[[struct]]
+name = "ProgramSdkMember"
+doc = "One stdlib or SDK source member by its path under the stdlib root and its raw SHA-256. The member list, not the root's path, is the stdlib's identity."
+fields = [
+  { name = "relative_path", type = "str" },
+  { name = "sha256", type = "[u8]" },
+]
+
+[[struct]]
+name = "ProgramFixedProvider"
+doc = "One provider the build's target policy selects before lookup: runtime_only, policy_excluded or native_artifact. A native artifact carries its admitted digest and the imports its manifest declares."
+fields = [
+  { name = "name", type = "str" },
+  { name = "kind", type = "ProgramProviderKind" },
+  { name = "sha256", type = "[u8]?" },
+  { name = "python_exports", type = "[str]", doc = "Artifact exports. Only a source-excluded native package admits these as providers." },
+  { name = "runtime_imports", type = "[str]" },
+]
+
+[[struct]]
+name = "ProgramNativeSupport"
+doc = "One Python support source of an admitted native artifact, pinned by its manifest digest, and the callable exports it provides."
+fields = [
+  { name = "artifact", type = "[u8]", doc = "The digest of the artifact whose manifest pins this source. Every provider row of that artifact carries the same digest." },
+  { name = "module", type = "str" },
+  { name = "path", type = "str" },
+  { name = "digest", type = "[u8]" },
+  { name = "exports", type = "[str]" },
+]
+
+[[enum]]
+name = "ProgramSyntaxErrorKind"
+doc = "The builtin class: SyntaxError, IndentationError or TabError."
+variants = ["syntax", "indentation", "tab"]
+
+[[enum]]
+name = "ProgramSyntaxAttribute"
+doc = "A SyntaxError attribute that an override can set."
+variants = ["msg", "filename", "lineno", "offset", "text", "end_lineno", "end_offset", "print_file_and_line"]
+
+[[struct]]
+name = "ProgramSyntaxOverride"
+doc = "An attribute that differs from the one the constructor derives from the arguments. Absent text and number denote None."
+fields = [
+  { name = "attribute", type = "ProgramSyntaxAttribute" },
+  { name = "text", type = "str?" },
+  { name = "number", type = "i64?" },
+]
+
+[[struct]]
+name = "ProgramSyntaxLocation"
+doc = "The location argument: four items, or six when `end` is set."
+fields = [
+  { name = "filename", type = "str?" },
+  { name = "lineno", type = "i64?" },
+  { name = "offset", type = "i64?" },
+  { name = "text", type = "str?" },
+  { name = "end", type = "bool" },
+  { name = "end_lineno", type = "i64?" },
+  { name = "end_offset", type = "i64?" },
+]
+
+[[struct]]
+name = "ProgramSyntaxDiagnostic"
+doc = "The exception class, constructor arguments and attribute overrides a guest import of the refused source raises."
+fields = [
+  { name = "kind", type = "ProgramSyntaxErrorKind" },
+  { name = "message", type = "str" },
+  { name = "location", type = "ProgramSyntaxLocation?" },
+  { name = "overrides", type = "[ProgramSyntaxOverride]" },
+]
+
+[[struct]]
+name = "ProgramSourceAssessment"
+doc = "One undiagnosed generation's answer: a diagnostic, or text decoded by a codec the compiler lacks."
+fields = [
+  { name = "path", type = "str" },
+  { name = "raw_digest", type = "str" },
+  { name = "diagnostic", type = "ProgramSyntaxDiagnostic?" },
+  { name = "decoded_text", type = "str?" },
+]
+
+[[struct]]
+name = "ProgramUndiagnosedSource"
+doc = "A verified generation the compiler rejected and the request did not assess."
+fields = [
+  { name = "path", type = "str" },
+  { name = "raw_digest", type = "str" },
+]
+
+[[struct]]
+name = "ProgramRefusedSource"
+doc = "A refused provider or entry, named by module and the physical generation the compiler held."
+fields = [
+  { name = "module", type = "str" },
+  { name = "path", type = "str" },
+  { name = "raw_digest", type = "str" },
+  { name = "diagnostic", type = "ProgramSyntaxDiagnostic?" },
+  { name = "codegen_refusal", type = "SyntaxRefusal?", doc = "One compiler-owned code generation refusal in place of a parser diagnostic." },
+]
+
+[[enum]]
+name = "ProgramSupportRole"
+doc = "Why the build admitted a root outside the entry's imports."
+variants = ["explicit", "core", "native_runtime", "spawn", "import_machinery"]
+
+[[struct]]
+name = "ProgramSupportRoots"
+doc = "The admitted source roots of one support role. Closures derive from the lowering plan's dependencies."
+fields = [
+  { name = "role", type = "ProgramSupportRole" },
   { name = "modules", type = "[str]" },
-  { name = "leaves", type = "[ProgramLoweringProvider]" },
-  { name = "with_closures", type = "bool", doc = "Project dependency closures for a consumer that uses transitive premises." },
-  { name = "since", type = "u64?" },
+]
+
+[[struct]]
+name = "ProgramFilesystemInputs"
+doc = "One immutable filesystem and provider policy for discovery and lowering. Missing change-set evidence requires fresh provider lookup. Module spellings appear only here, as admitted user and configuration text."
+fields = [
+  { name = "cwd", type = "str" },
+  { name = "selectors", type = "[ProgramEntrySelector]" },
+  { name = "roots", type = "[ProgramRoot]" },
+  { name = "search", type = "[u32]", doc = "The default ordered search roots." },
+  { name = "sdk_search", type = "ProgramSdkSearch?" },
+  { name = "aliases", type = "[ProgramSourceAlias]" },
+  { name = "external_packages", type = "[str]" },
+  { name = "stdlib_members", type = "[ProgramSdkMember]?", doc = "Present when the stdlib root is a sealed SDK; absent members are refused, not looked up." },
+  { name = "explicit_roots", type = "[str]" },
+  { name = "core_roots", type = "[str]" },
+  { name = "spawn_root", type = "str?" },
+  { name = "providers", type = "[ProgramFixedProvider]" },
+  { name = "source_premise", type = "OwnerScanPremise" },
+  { name = "canonical_imports", type = "bool" },
+  { name = "diagnostic_authority", type = "[u8]" },
+  { name = "machinery_roots", type = "[str]", doc = "The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import." },
+  { name = "machinery_implementation", type = "[str]", doc = "Modules that implement the import protocol; their own bodies do not demand the machinery." },
+  { name = "native_source_packages", type = "[str]", doc = "Packages whose native artifacts own their code. Their sources enter only as native support sources." },
+  { name = "native_support", type = "[ProgramNativeSupport]", doc = "Every admitted artifact's support sources. A reached artifact roots its sources; inside a native source package each one is sliced to the definitions its exports reach." },
+  { name = "assessments", type = "[ProgramSourceAssessment]", doc = "The diagnostic authority's answers for sources an earlier response of this operation left undiagnosed." },
+]
+
+[[enum]]
+name = "ProgramModuleKind"
+doc = "How the import system provides a module."
+variants = ["source", "package", "namespace", "extension", "builtin", "fixed"]
+
+[[struct]]
+name = "ProgramNamedWriter"
+doc = "A name and the first site that writes it."
+fields = [
+  { name = "name", type = "str" },
+  { name = "writer", type = "str" },
+]
+
+[[struct]]
+name = "ProgramNamespacePremise"
+doc = "One lowered module's namespace premise over the held graph (`PythonNamespacePremise`). Writer fields name the first site that may perform each identity-sensitive write."
+fields = [
+  { name = "foreign_writes", type = "[str]?", doc = "Names code outside the module writes into its namespace; absent when a written name is computed." },
+  { name = "member_writes", type = "[u64]" },
+  { name = "entry_member_writes", type = "[u64]" },
+  { name = "noncanonical_imports", type = "[str]" },
+  { name = "opaque_activation_sources", type = "[SourceKey]?" },
+  { name = "namespace_reflected", type = "bool" },
+  { name = "code_rebinding", type = "bool" },
+  { name = "escape_writes", type = "[ProgramNamedWriter]" },
+  { name = "instance_class_writer", type = "str?" },
+  { name = "frame_locals_writer", type = "str?" },
+  { name = "cell_writer", type = "str?" },
+  { name = "exact_receivers", type = "[ProgramExactReceiver]", doc = "Methods whose first parameter always holds an instance of exactly one class statement of the module (design 78, 3.8)." },
+  { name = "resolved_initializers", type = "[ProgramResolvedInitializer]" },
+  { name = "initializer_refusals", type = "[ProgramInitializerRefusal]" },
+]
+
+[[struct]]
+name = "ProgramExactReceiver"
+doc = "A method and the one class statement whose instances every entry binds to its first parameter."
+fields = [
+  { name = "function", type = "SourceKey" },
+  { name = "owner", type = "SourceKey" },
+]
+
+[[struct]]
+name = "ProgramResolvedInitializer"
+doc = "An initializer and the complete set of its construction sites in the defining module."
+fields = [
+  { name = "initializer", type = "SourceKey" },
+  { name = "owner", type = "SourceKey" },
+  { name = "sites", type = "[SourceKey]" },
+]
+
+[[struct]]
+name = "ProgramInitializerRefusal"
+doc = "A constructed class statement whose initializer an unresolved entry may enter, with the first such entry."
+fields = [
+  { name = "owner", type = "SourceKey" },
+  { name = "reason", type = "str" },
+]
+
+[[struct]]
+name = "ProgramImportWriter"
+doc = "One site that may change what an import yields: `module:line` and what it does."
+fields = [
+  { name = "site", type = "str" },
+  { name = "construct", type = "str" },
+]
+
+[[struct]]
+name = "ProgramKeyWriter"
+doc = "An exact `sys.modules` key and its writer."
+fields = [
+  { name = "key", type = "str" },
+  { name = "writer", type = "ProgramImportWriter" },
+]
+
+[[struct]]
+name = "ProgramBoundWriter"
+doc = "A computed `sys.modules` key's bound and its writer."
+fields = [
+  { name = "bound", type = "StringBound" },
+  { name = "writer", type = "ProgramImportWriter" },
+]
+
+[[struct]]
+name = "ProgramGuardedImport"
+doc = "An import under a swallowing handler: its exact name, its bound, or neither when unbounded, with the modules completed whenever it runs."
+fields = [
+  { name = "name", type = "str?" },
+  { name = "bound", type = "StringBound?" },
+  { name = "writer", type = "ProgramImportWriter" },
+  { name = "initialized", type = "[str]" },
+]
+
+[[struct]]
+name = "ProgramSpecWriter"
+doc = "A writer of one module's import spec, or of every module's when the module is absent."
+fields = [
+  { name = "module", type = "str?" },
+  { name = "writer", type = "ProgramImportWriter" },
+]
+
+[[struct]]
+name = "ProgramImportRedirects"
+doc = "Who can change what an import yields over the held graph (`ImportRedirects`, bedrock §13)."
+fields = [
+  { name = "global_writers", type = "[ProgramImportWriter]" },
+  { name = "key_writers", type = "[ProgramKeyWriter]" },
+  { name = "bound_writers", type = "[ProgramBoundWriter]" },
+  { name = "guarded", type = "[ProgramGuardedImport]" },
+  { name = "spec_writers", type = "[ProgramSpecWriter]" },
+  { name = "spec_member_stores", type = "[ProgramImportWriter]" },
+  { name = "escaped", type = "[str]?", doc = "Modules whose values escape; absent when some value escapes unbounded." },
+  { name = "import_hook_writers", type = "[ProgramImportWriter]" },
+]
+
+[[struct]]
+name = "ProgramFilesystemModule"
+doc = "One module of the held graph at its wire slot. A source or package has a location and raw and decoded-syntax digests; a namespace has its ordered portions; an extension has its location and raw digest."
+fields = [
+  { name = "premise", type = "ProgramNamespacePremise?", doc = "The effective writer premise for an admitted source." },
+  { name = "kind", type = "ProgramModuleKind" },
+  { name = "location", type = "ProgramRootPath?" },
+  { name = "raw_sha256", type = "[u8]?" },
+  { name = "syntax_sha256", type = "[u8]?" },
+  { name = "portions", type = "[ProgramRootPath]" },
+  { name = "provider", type = "ProgramProviderKind?", doc = "The fixed or discovered provider of a module without a source body." },
+  { name = "diagnostic", type = "ProgramSyntaxDiagnostic?" },
+  { name = "codegen_refusal", type = "SyntaxRefusal?" },
+]
+
+[[enum]]
+name = "ProgramResolutionRefusalKind"
+doc = "The contract's stated exception that refuses a program (docs/design/rust_compiler_pipeline.md, E1-E7)."
+variants = ["dynamic_import", "search_path_write", "unread_path_entry", "unadmitted_native_extension", "other_target", "unresolved_entry"]
+
+[[struct]]
+name = "ProgramResolutionRefusal"
+doc = "A refusal and the diagnostic the user sees. The message is text for the user only."
+fields = [
+  { name = "kind", type = "ProgramResolutionRefusalKind" },
+  { name = "module", type = "u32?" },
+  { name = "message", type = "str" },
+]
+
+[[struct]]
+name = "ProgramEntryResolution"
+doc = "One selector's answer, in selector order: the entry module slot and the root CPython would put first on sys.path, or the refusal."
+fields = [
+  { name = "module", type = "u32?" },
+  { name = "path_root", type = "u32?" },
+  { name = "refusal", type = "ProgramResolutionRefusal?" },
+]
+
+[[struct]]
+name = "ProgramFilesystemResult"
+doc = "The held graph for the same operation as the lowering plan. Every module reference is a slot into `module_names`, which serves reflection and messages only."
+fields = [
+  { name = "import_redirects", type = "ProgramImportRedirects" },
+  { name = "module_names", type = "[str]" },
+  { name = "modules", type = "[ProgramFilesystemModule]", doc = "One row per slot of `module_names`." },
+  { name = "entries", type = "[ProgramEntryResolution]" },
+  { name = "refusals", type = "[ProgramResolutionRefusal]" },
+  { name = "rejected_entry", type = "ProgramRefusedSource?", doc = "Set when the entry itself is refused; no graph is held." },
+  { name = "undiagnosed", type = "[ProgramUndiagnosedSource]", doc = "Nonempty when the request must be repeated with these assessments; no graph is held." },
+  { name = "support", type = "[ProgramSupportRoots]" },
 ]
 
 [[struct]]
 name = "ProgramCallableSource"
 doc = "A source revision whose ordinary declarations need executable bodies."
 fields = [
-  { name = "module", type = "str" },
   { name = "source", type = "SyntaxFactsSource" },
-  { name = "import_hook", type = "ProgramImportHook" },
+  { name = "context", type = "ProgramInitializerContext" },
 ]
 
 [[struct]]
@@ -945,45 +1195,17 @@ fields = [
 
 [[struct]]
 name = "ProgramRevisionRequest"
-doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
+doc = "Discover one filesystem revision or publish bodies against its held sources."
 fields = [
   { name = "operation", type = "u64" },
   { name = "revision", type = "u64" },
   { name = "previous", type = "u64?" },
   { name = "target_minor", type = "u8" },
   { name = "target_sys_platform", type = "str?" },
-  { name = "changed", type = "[ProgramSourceInput]" },
-  { name = "withdrawn", type = "[str]" },
-  { name = "entries", type = "[ProgramEntryRequest]" },
-  { name = "projections", type = "ProgramProjections?" },
-  { name = "splices", type = "ProgramSpliceInputs?" },
   { name = "initializers", type = "ProgramInitializers?" },
   { name = "callables", type = "ProgramCallables?" },
   { name = "application_entries", type = "ProgramApplicationEntries?" },
-  { name = "lowering", type = "ProgramLoweringRequest?" },
-]
-
-[[struct]]
-name = "ProgramModuleResult"
-doc = "The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program."
-fields = [
-  { name = "name", type = "str" },
-  { name = "source_key", type = "str" },
-  { name = "resolver_context", type = "str?" },
-  { name = "bodies", type = "[DeferredOwnerQuery]" },
-  { name = "reads", type = "[SourceKey]" },
-  { name = "requires_resolver", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
-]
-
-[[struct]]
-name = "ProgramEntryResult"
-doc = "Changed source results and removed modules for one entry relative to its prior result on this connection."
-fields = [
-  { name = "entry", type = "str" },
-  { name = "reset", type = "bool" },
-  { name = "changed", type = "[ProgramModuleResult]" },
-  { name = "withdrawn", type = "[str]" },
-  { name = "open_demands", type = "u64" },
+  { name = "filesystem", type = "ProgramFilesystemInputs?" },
 ]
 
 [[struct]]
@@ -1013,6 +1235,10 @@ fields = [
   { name = "provider_queries", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
   { name = "builtins", type = "[u64]", doc = "IdentityMask words: the builtins this module reads that no writer reaches." },
   { name = "builtin_refusals", type = "[ProgramBuiltinRefusal]", doc = "The builtin names this module reads that a writer reaches, each with its writer." },
+  { name = "support_roots", type = "[str]", doc = "The native support functions the module lowers; empty selects its complete source." },
+  { name = "own_names", type = "[str]?", doc = "Globals the module's own deferred code may rebind; absent when it reflects its own namespace." },
+  { name = "own_namespace_line", type = "u32", doc = "The first line whose code reaches the module's own namespace mapping by identity; 0 for none." },
+  { name = "demanded_callables", type = "[SourceKey]", doc = "The module's callables whose values reached code reads or whose bodies it demands." },
 ]
 
 [[struct]]
@@ -1059,14 +1285,11 @@ name = "ProgramRevisionResponse"
 doc = "The resident program holds complete source coordinates and unresolved observations for each reported entry."
 fields = [
   { name = "revision", type = "u64" },
-  { name = "entries", type = "[ProgramEntryResult]" },
-  { name = "projection_hits", type = "[ProgramProjectionHit]" },
-  { name = "layout_hits", type = "[ProgramLayoutHit]" },
-  { name = "splices", type = "[ProgramSplice]" },
   { name = "initializers", type = "[ProgramInitializerResult]" },
   { name = "callables", type = "[ProgramCallableResult]" },
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
   { name = "lowering", type = "ProgramLoweringResult?" },
+  { name = "filesystem", type = "ProgramFilesystemResult?" },
 ]
 
 [[struct]]

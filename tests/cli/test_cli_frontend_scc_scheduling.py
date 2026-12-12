@@ -27,19 +27,13 @@ import pytest
 from molt import host_capacity
 from molt.cli import frontend_execution as cli_frontend_execution
 from molt.cli import frontend_parallel as cli_frontend_parallel
-from molt.cli import frontend_pipeline as cli_frontend_pipeline
-from molt.cli import module_dependencies as cli_module_dependencies
 from molt.cli import module_graph as cli_module_graph
 from molt.cli import frontend_worker as cli_frontend_worker
 from molt.cli.models import (
     _FrontendLayerPlan,
     _FrontendParallelLayerState,
-    _ModuleGraphScanAuthority,
-    _ModuleSourceScanAuthority,
 )
-from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
-from molt.compiler_analysis.native_support_slice import ModuleBodySelection
-from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+from molt.cli.module_resolution import _stdlib_root_path
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -68,158 +62,9 @@ def _graph(names: list[str]) -> dict[str, Path]:
     return {name: Path(f"/tmp/{name}.py") for name in names}
 
 
-def _analyze_dependency_sources(
-    root: Path,
-    dependencies: dict[str, set[str]],
-) -> cli_frontend_pipeline._PreparedFrontendAnalysis:
-    graph = {name: root / f"{name}.py" for name in dependencies}
-    for name, path in graph.items():
-        path.write_text(
-            "".join(f"import {dep}\n" for dep in sorted(dependencies[name])),
-            encoding="utf-8",
-        )
-    stdlib_root = _stdlib_root_path()
-    entry = next(iter(graph))
-    analysis, error = cli_frontend_pipeline._prepare_frontend_analysis(
-        module_graph=graph,
-        scan_authority=_ModuleGraphScanAuthority(
-            tuple(
-                _ModuleSourceScanAuthority(
-                    name,
-                    path,
-                    "full",
-                    body_selection=ModuleBodySelection("complete_source"),
-                )
-                for name, path in graph.items()
-            )
-        ),
-        module_graph_metadata=cli_module_graph._build_module_graph_metadata(
-            graph,
-            entry_module=entry,
-            entry_execution_kind="script",
-            namespace_portions_by_module={},
-            stdlib_root=stdlib_root,
-            scan_authority=None,
-        ),
-        module_resolution_cache=_ModuleResolutionCache(),
-        entry_module=entry,
-        json_output=False,
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    assert error is None and analysis is not None
-    return analysis
-
-
 # ---------------------------------------------------------------------------
 # A1: SCC condensation — a cycle must not serialize the whole frontend.
 # ---------------------------------------------------------------------------
-
-
-def test_strongly_connected_components_iterative_tarjan() -> None:
-    # a<->b cycle, plus a self-referential-free chain c -> d, and isolated e.
-    module_deps = {
-        "a": {"b"},
-        "b": {"a"},
-        "c": set(),
-        "d": {"c"},
-        "e": set(),
-    }
-    sccs = cli_module_dependencies._module_strongly_connected_components(
-        set(module_deps),
-        module_deps,
-    )
-    # a and b collapse into one component; everything else is a singleton.
-    by_size = {frozenset(component) for component in sccs}
-    assert frozenset({"a", "b"}) in by_size
-    assert frozenset({"c"}) in by_size
-    assert frozenset({"d"}) in by_size
-    assert frozenset({"e"}) in by_size
-    assert len(sccs) == 4
-    # Every SCC is emitted in topological order: a dependency's SCC precedes the
-    # dependent's SCC. c must appear before d.
-    order = [component for component in sccs]
-    c_index = next(i for i, comp in enumerate(order) if comp == ("c",))
-    d_index = next(i for i, comp in enumerate(order) if comp == ("d",))
-    assert c_index < d_index
-
-
-def test_tarjan_handles_deep_chain_without_recursion_error() -> None:
-    # A chain far deeper than the default Python recursion limit proves the
-    # iterative form does not blow the stack (numpy/scipy graphs are this deep).
-    depth = 5000
-    module_deps: dict[str, set[str]] = {}
-    for i in range(depth):
-        module_deps[f"m{i}"] = {f"m{i + 1}"} if i + 1 < depth else set()
-    sccs = cli_module_dependencies._module_strongly_connected_components(
-        set(module_deps),
-        module_deps,
-    )
-    assert len(sccs) == depth
-    assert all(len(component) == 1 for component in sccs)
-
-
-@pytest.mark.usefixtures("frontend_parallel_capacity")
-def test_a1_cycle_does_not_disable_frontend_parallelism(tmp_path: Path) -> None:
-    # a<->b cycle, plus independent c, d, e, and a chain to create layers.
-    module_graph = _graph(["a", "b", "c", "d", "e", "f", "g"])
-    module_deps = {
-        "a": {"b"},
-        "b": {"a"},
-        "c": set(),
-        "d": set(),
-        "e": set(),
-        "f": {"c"},
-        "g": {"f"},
-    }
-    analysis = _analyze_dependency_sources(tmp_path, module_deps)
-    assert analysis.has_back_edges
-    assert analysis.module_deps == module_deps
-    layers = analysis.module_layers
-
-    # No module is dropped despite the cycle (the pre-fix Kahn path dropped the
-    # cyclic modules from `order`/`layers`).
-    flat = [name for layer in layers for name in layer]
-    assert sorted(flat) == sorted(module_graph)
-    assert len(flat) == len(module_graph)
-    assert set(analysis.module_order) == set(module_graph)
-
-    # a<->b is exactly one SCC unit that stays together in one layer.
-    assert ["a", "b"] in layers
-    assert analysis.scc_serial_modules == frozenset({"a", "b"})
-    assert analysis.module_dep_closures["a"] == frozenset({"a", "b"})
-    assert analysis.module_dep_closures["a"] is analysis.module_dep_closures["b"]
-
-    # The independent modules c, d, e land together in a parallel-eligible layer
-    # even though the a<->b cycle exists.
-    assert ["c", "d", "e"] in layers
-
-    # And the global parallel config is NOT disabled by the cycle. Pre-fix this
-    # returned enabled=False, reason="dependency_back_edge".
-    config = cli_frontend_parallel._resolve_frontend_parallel_config(
-        module_count=len(module_graph),
-    )
-    assert config.workers == 4
-    assert config.enabled is True
-    assert config.reason == "enabled"
-
-
-def test_a1_pure_dag_layers_are_unchanged(tmp_path: Path) -> None:
-    # A pure DAG must produce the same topological layering as before (each
-    # module in the earliest layer whose dependencies all precede it).
-    module_deps = {
-        "a": set(),
-        "b": {"a"},
-        "c": {"a"},
-        "d": {"b", "c"},
-        "e": {"b"},
-    }
-    analysis = _analyze_dependency_sources(tmp_path, module_deps)
-    assert not analysis.has_back_edges
-    assert analysis.scc_serial_modules == frozenset()
-    assert analysis.module_layers == [["a"], ["b", "c"], ["d", "e"]]
-    assert analysis.module_order == ["a", "b", "c", "d", "e"]
-    assert analysis.reverse_module_deps["a"] == {"b", "c"}
-    assert analysis.module_dep_closures["d"] == frozenset({"a", "b", "c", "d"})
 
 
 @pytest.mark.usefixtures("frontend_parallel_capacity")
@@ -434,7 +279,6 @@ def _make_execution_context(
             entry_execution_kind="direct_main",
             namespace_portions_by_module={},
             stdlib_root=_stdlib_root_path(),
-            scan_authority=None,
         ),
         module_chunking=False,
         scoped_lowering_inputs=None,

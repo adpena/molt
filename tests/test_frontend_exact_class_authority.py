@@ -1093,7 +1093,10 @@ class Captured:
 def test_fresh_method_receiver_uses_only_the_captured_exact_value(
     tmp_path: Path, writer: str
 ) -> None:
-    from molt.cli import module_graph_discovery, module_resolution, module_stdlib_policy
+    from molt.cli.module_graph import _namespace_premise
+    from molt.cli.module_resolution import _stdlib_root_path
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+    from tests.namespace_summary_test_support import discover_filesystem
     from tools.check_ir_structure import verify_frontend_tir
 
     source = (
@@ -1111,24 +1114,19 @@ obj = Subject()
     )
     entry = tmp_path / "subject.py"
     entry.write_text(source, encoding="utf-8")
-    stdlib = module_resolution._stdlib_root_path()
-    graph = module_graph_discovery._discover_module_graph(
+    graph = discover_filesystem(
+        _DEFAULT_TARGET_PYTHON_VERSION,
         entry,
-        [tmp_path, stdlib],
-        [tmp_path],
-        stdlib,
-        tmp_path,
-        module_stdlib_policy._stdlib_allowlist(),
+        [("program", tmp_path), ("stdlib", _stdlib_root_path())],
     )
-    assert graph.discovery is not None
-    (scan,) = [
-        s for s in graph.discovery.scan_sources.values() if s.source_path == entry
-    ]
-    from tests.namespace_summary_test_support import rust_own_namespace_writes
-
+    assert graph is not None
+    (selected,) = graph.entries
+    assert selected.module is not None
+    premise = graph.modules[selected.module].premise
+    assert premise is not None
     compiler = SimpleTIRGenerator(
         module_name="mod",
-        namespace_premise=scan.namespace_premise,
+        namespace_premise=_namespace_premise(premise, 0),
         namespace_own_writes=rust_own_namespace_writes(source),
     )
     compiler.visit(ast.parse(source))

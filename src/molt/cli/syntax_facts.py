@@ -49,7 +49,6 @@ from molt.backend_protocol_generated import (
     ModuleSyntaxFacts,
     SourceBodyRefusal,
     NamespaceSummaryFacts,
-    ProgramProjectionGroup,
     ProgramApplicationEntries,
     ProgramCallables,
     ProgramCallableResult,
@@ -59,18 +58,12 @@ from molt.backend_protocol_generated import (
     ProgramInitializerBody,
     ProgramInitializerResult,
     ProgramInitializers,
-    ProgramLoweringPlan,
-    ProgramLoweringProvider,
-    ProgramLoweringRequest,
-    ProgramSourceInput,
-    ProgramSourceLayout,
-    ProgramProjections,
+    ProgramFilesystemInputs,
+    ProgramSourceAssessment,
+    ProgramUndiagnosedSource,
     LinkPrepareRequest,
     LinkPrepareResponse,
     LinkReleaseRequest,
-    ProgramSplice,
-    ProgramSpliceInput,
-    ProgramSpliceInputs,
     ProgramRevisionRequest,
     ProgramRevisionResponse,
     SourceKey,
@@ -193,7 +186,12 @@ class _CompilerHost:
             raise SyntaxFactsError(
                 "the compiler omitted the requested program revision"
             )
-        self.program_head = request.operation, request.revision
+        graph = response.program_revision.filesystem
+        self.program_head = (
+            None
+            if graph is not None and (graph.undiagnosed or graph.rejected_entry is not None)
+            else (request.operation, request.revision)
+        )
         return response.program_revision, sent, received
 
     def supports_held_link(self) -> bool:
@@ -501,12 +499,10 @@ class SyntaxFactsStats:
     owner_round_trip_s: float = 0.0
     owner_response_bytes: int = 0
     program_waves: int = 0
+    assessment_rounds: int = 0
+    assessment_s: float = 0.0
     program_request_bytes: int = 0
     program_response_bytes: int = 0
-    projection_queries: int = 0
-    projection_hits: int = 0
-    projection_installs: int = 0
-    projection_layout_hits: int = 0
     owner_source_parses: int = 0
     owner_initializer_solves: int = 0
     # Callable bodies Rust lowering refused: (module path or key, refusal row).
@@ -520,12 +516,10 @@ class SyntaxFactsStats:
         return {
             "waves": self.waves,
             "program_waves": self.program_waves,
+            "assessment_rounds": self.assessment_rounds,
+            "assessment_ms": round(self.assessment_s * 1000.0, 3),
             "program_request_bytes": self.program_request_bytes,
             "program_response_bytes": self.program_response_bytes,
-            "projection_queries": self.projection_queries,
-            "projection_hits": self.projection_hits,
-            "projection_installs": self.projection_installs,
-            "projection_layout_hits": self.projection_layout_hits,
             "owner_waves": self.owner_waves,
             "owner_queries": self.owner_queries,
             "owner_transfers": self.owner_transfers,
@@ -797,19 +791,6 @@ class SyntaxFactsTable:
             names = self._names[slot] = _decode_names(names)
         return names if isinstance(names, SourceModuleNames) else None
 
-    def expect_names(
-        self,
-        text: str,
-        target_python: TargetPythonVersion,
-        path: Path,
-        *,
-        utf8_file: bool,
-    ) -> None:
-        """Queue names when no package or support view has supplied them."""
-        slot = (target_python.feature_version[1], self._key(text))
-        if slot not in self._names:
-            self.expect(text, target_python, path, utf8_file=utf8_file)
-
     def source_refusal(
         self, text: str, target_python: TargetPythonVersion
     ) -> SyntaxRefusal | None:
@@ -1022,10 +1003,7 @@ class SyntaxFactsTable:
         target: TargetPythonVersion,
         platform: str | None,
         *,
-        sources: tuple[ProgramSourceInput, ...] = (),
-        lowering: ProgramLoweringRequest | None = None,
-        projections: ProgramProjections | None = None,
-        splices: ProgramSpliceInputs | None = None,
+        filesystem: ProgramFilesystemInputs | None = None,
         initializers: ProgramInitializers | None = None,
         callables: ProgramCallables | None = None,
         application_entries: ProgramApplicationEntries | None = None,
@@ -1042,22 +1020,21 @@ class SyntaxFactsTable:
             # Tables share one child. Another table or a host restart can retire
             # its last revision between waves. Persistent segments survive both.
             head = host.program_head
-            previous = head[1] if head is not None and head[0] == operation else None
+            previous = (
+                head[1]
+                if filesystem is None and head is not None and head[0] == operation
+                else None
+            )
             request = ProgramRevisionRequest(
+                filesystem=filesystem,
                 operation=operation,
                 previous=previous,
-                revision=1 if previous is None else previous + bool(sources),
+                revision=1 if previous is None else previous,
                 target_minor=policy[0],
                 target_sys_platform=platform,
-                changed=sources,
-                withdrawn=(),
-                entries=(),
-                projections=projections,
-                splices=splices,
                 initializers=initializers,
                 callables=callables,
                 application_entries=application_entries,
-                lowering=lowering,
             )
             response, sent, received = host.program(request)
         self.stats.program_waves += 1
@@ -1065,37 +1042,44 @@ class SyntaxFactsTable:
         self.stats.program_response_bytes += received
         return response
 
-    def lowering_plan(
+    def discover_program(
         self,
         target: TargetPythonVersion,
         platform: str | None,
-        sources: tuple[ProgramSourceInput, ...],
-        leaves: tuple[ProgramLoweringProvider, ...],
-    ) -> ProgramLoweringPlan:
-        result = self._program_step(
-            target,
-            platform,
-            sources=sources,
-            lowering=ProgramLoweringRequest(
-                modules=tuple(source.name for source in sources),
-                leaves=leaves,
-                with_closures=True,
-                since=None,
-            ),
-        ).lowering
-        if result is None or result.plan is None:
-            raise SyntaxFactsError("the compiler omitted the requested lowering plan")
-        sources_by_name = {row.name: row.source.key for row in sources}
-        if {row.name: row.source_key for row in result.plan.modules} != sources_by_name:
-            raise SyntaxFactsError(
-                "the lowering plan describes different source generations"
+        inputs: ProgramFilesystemInputs,
+        assess: Callable[[ProgramUndiagnosedSource], ProgramSourceAssessment],
+    ) -> ProgramRevisionResponse:
+        """Hold the operation's filesystem revision. Each round the compiler
+        leaves a rejected source undiagnosed, ``assess`` answers it and the
+        request repeats with every answer so far."""
+        from msgspec.structs import replace
+
+        assessments: list[ProgramSourceAssessment] = []
+        started: float | None = None
+        while True:
+            response = self._program_step(
+                target,
+                platform,
+                filesystem=replace(inputs, assessments=tuple(assessments)),
             )
-        self.stats.builtin_refusals = [
-            (row.name, refusal.name, refusal.writer)
-            for row in result.plan.modules
-            for refusal in row.builtin_refusals
-        ]
-        return result.plan
+            selection = response.filesystem
+            if selection is None:
+                raise SyntaxFactsError("the compiler omitted the filesystem selection")
+            if not selection.undiagnosed:
+                if started is not None:
+                    # Assessment and every repeated request after the first.
+                    self.stats.assessment_s += time.perf_counter() - started
+                if response.lowering is not None and response.lowering.plan is not None:
+                    self.stats.builtin_refusals = [
+                        (row.name, refusal.name, refusal.writer)
+                        for row in response.lowering.plan.modules
+                        for refusal in row.builtin_refusals
+                    ]
+                return response
+            if started is None:
+                started = time.perf_counter()
+            assessments.extend(assess(row) for row in selection.undiagnosed)
+            self.stats.assessment_rounds += 1
 
     def publish_application_entries(
         self,
@@ -1127,12 +1111,13 @@ class SyntaxFactsTable:
         package: str | None,
         support_roots: tuple[str, ...] = (),
     ) -> SyntaxFactsSource:
-        """Describe captured text or the UTF-8 file that holds its generation."""
+        """Describe captured text or the UTF-8 file that holds its generation.
+        A top-level module's empty ``__package__`` travels as no package."""
         return SyntaxFactsSource(
             key=self._key(text),
             path=None if path is None else str(path),
             text=text if path is None else None,
-            package=package,
+            package=package or None,
             support_roots=support_roots,
         )
 
@@ -1189,61 +1174,6 @@ class SyntaxFactsTable:
             seen.add(module)
         return store, published
 
-    def source_splices(
-        self,
-        target: TargetPythonVersion,
-        platform: str | None,
-        files: tuple[ProgramSpliceInput, ...],
-    ) -> dict[tuple[str, str], ProgramSplice]:
-        if not files:
-            return {}
-        results = self._program_step(
-            target, platform, splices=ProgramSpliceInputs(files=files)
-        ).splices
-        return {(s.prior, s.source): s for s in results}
-
-    def source_projections(
-        self,
-        target: TargetPythonVersion,
-        platform: str | None,
-        producer: str,
-        groups: tuple[ProgramProjectionGroup, ...],
-    ) -> tuple[dict[tuple[str, str], str], dict[str, ProgramSourceLayout]]:
-        if not groups:
-            return {}, {}
-        if self._resolved is None:
-            self._resolved = self._producer()
-        store = self._resolved.store
-        response = self._program_step(
-            target,
-            platform,
-            projections=ProgramProjections(
-                producer=producer,
-                store=None if store is None else str(store),
-                groups=groups,
-            ),
-        )
-        hits: dict[tuple[str, str], str] = {}
-        for hit in response.projection_hits:
-            if not 0 <= hit.group < len(groups):
-                raise SyntaxFactsError("invalid projection group in program response")
-            group = groups[hit.group]
-            if group.digests or not 0 <= hit.row < len(group.records):
-                raise SyntaxFactsError("invalid projection row in program response")
-            hits[group.source, group.records[hit.row]] = hit.digest
-        layouts: dict[str, ProgramSourceLayout] = {}
-        for hit in response.layout_hits:
-            if not 0 <= hit.group < len(groups) or groups[hit.group].layout is not None:
-                raise SyntaxFactsError("invalid source layout in program response")
-            layouts[groups[hit.group].source] = hit.locations
-        self.stats.projection_layout_hits += len(layouts)
-        self.stats.projection_queries += sum(
-            len(g.records) for g in groups if not g.digests
-        )
-        self.stats.projection_hits += len(hits)
-        self.stats.projection_installs += sum(len(g.digests) for g in groups)
-        return hits, layouts
-
     def publish_callables(
         self,
         target: TargetPythonVersion,
@@ -1268,7 +1198,7 @@ class SyntaxFactsTable:
         for request, row in zip(modules, rows, strict=True):
             source = request.source
             if (
-                request.module != row.module
+                request.context.module != row.module
                 or source.key != row.source_key
                 or row.record is not None
                 and row.record.source_key != source.key

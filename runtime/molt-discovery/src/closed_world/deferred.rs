@@ -8,6 +8,7 @@
 //! Each operand contributes its source origins and the escape-phase
 //! deferred references it carries.
 
+use crate::SourceKind;
 use crate::effects_generated::{
     PYTHON_CAPABILITY_NO_PYTHON_CALLBACKS_FORBIDDEN_EFFECTS as NO_PYTHON_CALLBACKS,
     PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON as EXECUTES_ARBITRARY_PYTHON,
@@ -82,7 +83,7 @@ pub fn operand_dispatch(
             for &phase in phases {
                 out.push(Deferred {
                     source: reference.source,
-                    phase: if reference.source.kind == "Module" {
+                    phase: if reference.source.kind == SourceKind::Module {
                         DemandPhase::Escape
                     } else {
                         phase

@@ -123,6 +123,10 @@ impl FrameLocations {
         self.last = None;
     }
 
+    pub(super) fn positions(&self) -> Vec<Position> {
+        self.indices.keys().copied().collect()
+    }
+
     pub(super) fn code_table(&self, first_line: i64) -> Vec<u8> {
         let mut output = Vec::new();
         let mut previous = first_line;

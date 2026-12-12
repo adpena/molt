@@ -794,7 +794,7 @@ pub struct FunctionIR {
     #[serde(default)]
     pub frame_locals_exposed: bool,
     /// Only resolved call sites enter this body: the frontend proved every
-    /// entry (`PythonSourceDemands.resolved_initializers`), so no unseen
+    /// entry (`ReceiverFacts.resolved_initializers`), so no unseen
     /// caller runs it and whole-program facts need not join its generic body.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub entries_resolved: bool,

@@ -1789,25 +1789,28 @@ def _select_demanded_bodies(
 ) -> None:
     context = frontend.prepared_frontend_run_ticket.frontend_layer_execution_context
     catalog = frontend.module_source_catalog
-    scan_authority = context.module_graph_metadata.scan_authority
-    if scan_authority is None or frontend.native_artifact_plan.artifacts:
+    metadata = context.module_graph_metadata
+    scoped = context.scoped_lowering_inputs
+    if scoped is None or frontend.native_artifact_plan.artifacts:
         return
 
     redirects = frontend.integration_state.import_redirects
+    namespace_facts = frontend.integration_state.module_namespace_facts
     selections: dict[str, ModuleBodySelection] = {}
     for module, names in catalog.namespace_declarations.items():
-        lease = catalog.leases.get(module)
-        authority = scan_authority.by_module.get(module)
+        facts = namespace_facts.get(module)
+        demanded = metadata.demanded_callables_by_module.get(module)
+        inputs = scoped.for_module(module)
         if (
-            lease is None
-            or authority is None
-            or authority.source_sha256 != lease.source_sha256
-            or authority.body_selection.kind != "complete_source"
-            or authority.namespace_own_line != 0
+            facts is None
+            or demanded is None
+            or inputs is None
+            or inputs.body_selection.kind != "complete_source"
+            or facts.own_namespace_line != 0
             or module in frontend.runtime_import_dispatch_roots
         ):
             continue
-        premise = authority.namespace_premise
+        premise = facts.premise
         if (
             premise is None
             or premise.foreign_writes is None
@@ -1817,11 +1820,7 @@ def _select_demanded_bodies(
             or redirects.redirect(module)
         ):
             continue
-        read = (
-            authority.read_callables
-            | {key for key, _arguments in authority.deferred_owners}
-            | set(premise.opaque_activation_sources)
-        )
+        read = demanded | set(premise.opaque_activation_sources)
         omitted = tuple(
             key
             for key, name in names.callable_candidates
@@ -1833,12 +1832,7 @@ def _select_demanded_bodies(
             selections[module] = ModuleBodySelection(
                 "complete_source", declaration_only=omitted
             )
-    if selections:
-        if context.scoped_lowering_inputs is None:
-            raise ValueError(
-                "declaration-only body selection requires scoped lowering inputs"
-            )
-        context.scoped_lowering_inputs.body_selections.update(selections)
+    scoped.body_selections.update(selections)
 
 
 def materialize_tir_closure(

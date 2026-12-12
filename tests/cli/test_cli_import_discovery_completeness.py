@@ -14,8 +14,6 @@ import pytest
 
 from tests.namespace_summary_test_support import seeded_admission
 
-from molt.cli import module_graph_discovery
-from tests.runtime_import_owner_test_support import scan_as_runtime_owner
 from molt.cli import python_import_resolution as resolution
 from molt.cli import python_source_closure as closure
 from molt.compiler_analysis.python_imports import (
@@ -373,34 +371,6 @@ def test_partial_source_cache_retains_candidates_and_diagnostics(
         lambda *_args, **_kwargs: pytest.fail("unchanged source missed its cache"),
     )
     check()
-
-
-def test_product_graph_retains_known_and_lexical_candidates(tmp_path: Path) -> None:
-    package = tmp_path / "pkg"
-    alternate = package / "alt"
-    alternate.mkdir(parents=True)
-    seed = package / "entry.py"
-    seed.write_text(_mixed_source(), encoding="utf-8")
-    for path in (
-        package / "__init__.py",
-        package / "child.py",
-        alternate / "__init__.py",
-        alternate / "child.py",
-    ):
-        path.write_text("", encoding="utf-8")
-    discovered = module_graph_discovery._discover_module_graph_from_paths(
-        (seed,),
-        [tmp_path],
-        [tmp_path],
-        tmp_path / "stdlib",
-        None,
-        set(),
-        full_scan_roots=False,
-    )
-    assert {"pkg", "pkg.child", "pkg.alt", "pkg.alt.child"} <= set(discovered.graph)
-    assert discovered.scan_authority.by_module[
-        "pkg.entry"
-    ].requires_runtime_package_anchor
 
 
 @pytest.mark.parametrize("unknown_branch", [False, True])
@@ -877,77 +847,6 @@ def test_later_comprehension_importer_reaches_dependency_consumer(
     )
     for _ in range(2):
         assert "math" in resolution.local_import_targets(path, resolver, policy)
-
-
-@pytest.mark.parametrize(
-    "prefix",
-    [
-        "g = ((__package__ := 'other') for _ in (0,))\nlist(g)\n",
-        "exposed = globals()\ndef rebind():\n    exposed['__package__'] = 'other'\nrebind()\n",
-        "exposed = (globals(),)\nconsume(*exposed)\n",
-        "consume(*[globals()])\n",
-    ],
-)
-@pytest.mark.parametrize("mode", ["full", "module_init"])
-def test_deferred_import_mutation_requires_matching_runtime_catalog(
-    tmp_path, prefix, mode
-):
-    from molt.cli.models import _RuntimeImportScanCustody
-    from molt.compiler_analysis.python_source_keys import python_ast_digest
-
-    source = prefix + "from .child import value\n"
-    tree = ast.parse(source)
-    owner = (tmp_path / "entry.py").resolve()
-    owner.write_text(source, encoding="utf-8")
-    catalog = [("pkg.entry", owner)]
-    for package in ("pkg", "other"):
-        child = (tmp_path / (package + "_child.py")).resolve()
-        child.write_text("value = " + repr(package) + "\n", encoding="utf-8")
-        catalog.append((package + ".child", child))
-    custody = _RuntimeImportScanCustody(
-        owners=(("pkg.entry", owner),),
-        catalog=tuple(catalog),
-        owner_ast_digests=(("pkg.entry", python_ast_digest(tree)),),
-    )
-    projection = _source_import_scan._collect_imports_for_graph(
-        tree,
-        "pkg.entry",
-        import_scan_mode=mode,
-        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
-    )
-    assert projection.requires_runtime_package_anchor
-    assert "pkg.child" not in projection.imports
-    with pytest.raises(UnresolvedStaticImportError, match="runtime import custody"):
-        _source_import_scan._collect_imports(tree, "pkg.entry", import_scan_mode=mode)
-    if mode != "full":
-        with pytest.raises(ValueError, match="full-depth owner scans"):
-            _source_import_scan._collect_imports_for_graph(
-                tree,
-                "pkg.entry",
-                import_scan_mode=mode,
-                runtime_catalog_owner=True,
-                ast_digest_admission=seeded_admission(
-                    source, tree, module_name="pkg.entry"
-                ),
-            )
-    admitted = scan_as_runtime_owner(
-        tree,
-        "pkg.entry",
-        source_path=owner,
-        custody=custody,
-        ast_digest_admission=seeded_admission(source, tree, module_name="pkg.entry"),
-    )
-    assert set(custody.modules) <= set(admitted.imports)
-    resolver = resolution.LocalPythonModuleResolver((tmp_path,))
-    for eager in (False, True):
-        analysis = resolution.analyze_local_imports(
-            resolver.capture_source(owner),
-            resolution.LocalPythonModuleSource("pkg.entry", owner),
-            resolution.PythonImportPolicy(
-                eager, False, False, purpose="source_dependency"
-            ),
-        )
-        assert analysis.unresolved_dynamic_imports
 
 
 @pytest.mark.parametrize(

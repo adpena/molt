@@ -10,6 +10,8 @@ both.
 from __future__ import annotations
 
 import ast
+from pathlib import Path
+from molt.backend_protocol_generated import ProgramFilesystemResult, ProgramRootKind
 from dataclasses import replace
 from molt.cli.syntax_facts import default_syntax_facts_table
 from molt.compiler_analysis.python_binding_facts import PythonBindingIndex
@@ -164,3 +166,56 @@ def collect_imports_for_graph_from_source(
             target_python=target_python,
         ),
     )
+
+
+def discover_filesystem(
+    target: TargetPythonVersion,
+    entry: Path,
+    roots: list[tuple[ProgramRootKind, Path]],
+) -> ProgramFilesystemResult | None:
+    from molt.backend_protocol_generated import (
+        ProgramEntrySelector,
+        ProgramFilesystemInputs,
+        ProgramFixedProvider,
+        ProgramRoot,
+    )
+    from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
+    from molt.cli.module_graph import _assess_source, _diagnostic_authority
+    from molt.cli.owner_scans import wire_owner_scan_premise
+
+    request = ProgramFilesystemInputs(
+        cwd=str(entry.parent),
+        selectors=(ProgramEntrySelector(kind="file", value=str(entry)),),
+        roots=tuple(ProgramRoot(kind=kind, path=str(path)) for kind, path in roots),
+        search=tuple(range(len(roots))),
+        sdk_search=None,
+        aliases=(),
+        external_packages=(),
+        stdlib_members=None,
+        explicit_roots=(),
+        core_roots=(),
+        spawn_root=None,
+        providers=tuple(
+            ProgramFixedProvider(
+                name=name,
+                kind="runtime_only",
+                sha256=None,
+                python_exports=(),
+                runtime_imports=(),
+            )
+            for name in sorted(RUNTIME_BUILTIN_MODULES)
+        ),
+        source_premise=wire_owner_scan_premise(PythonNamespacePremise((), 0, 0, ())),
+        canonical_imports=True,
+        diagnostic_authority=_diagnostic_authority(target),
+        machinery_roots=(),
+        machinery_implementation=(),
+        native_source_packages=(),
+        native_support=(),
+        assessments=(),
+    )
+    table = default_syntax_facts_table()
+    result = table.discover_program(
+        target, None, request, lambda row: _assess_source(row, target)
+    )
+    return result.filesystem

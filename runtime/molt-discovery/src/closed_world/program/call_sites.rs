@@ -77,7 +77,7 @@ mod tests {
             col: 11,
             end_line: 9,
             end_col: 5,
-            kind: "Call",
+            kind: crate::SourceKind::Call,
         };
         assert_eq!(
             source.resolve_call_site(function, 7, Some(11), Some(5)),

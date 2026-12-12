@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 from molt.compiler_analysis.python_identity_catalog_generated import (
     MemberMask,
     NO_INVALID_MEMBERS,
-    ALL_INVALID_MEMBERS,
 )
 from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_binding_flow import (
@@ -37,8 +36,6 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
 )
 from molt.compiler_analysis.python_import_redirects import (
     NO_IMPORT_REDIRECTS,
-    UNKNOWN_IMPORT_REDIRECTS,
-    ImportRedirectIndex,
     ImportRedirects,
     ImportWriter,
     import_redirects,
@@ -116,7 +113,7 @@ class PythonNamespacePremise:
     frame_locals_writer: str | None = None
     # Pairs (method source, class statement source), sorted: every entry of
     # the method binds its first parameter to an instance that class
-    # statement built (`PythonSourceDemands.exact_receivers`), so the method
+    # statement built (`ReceiverFacts.exact_receivers`), so the method
     # compiles with an exact `self` (design 78, 3.8).
     exact_receivers: tuple[tuple[PythonSourceKey, PythonSourceKey], ...] = ()
     # Set only on a scan view: the names its source can spell. ``foreign_writes``
@@ -134,7 +131,7 @@ class PythonNamespacePremise:
     normal_none_intrinsics: int = 0
     # Rows (initializer source, class statement source, construction sites),
     # sorted: only resolved constructions enter the class's initializer
-    # (`PythonSourceDemands.resolved_initializers`, the generalization of
+    # (`ReceiverFacts.resolved_initializers`, the generalization of
     # ``exact_receivers``), so no unseen caller runs its generic body once
     # each site enters it directly.
     resolved_initializers: tuple[ResolvedInitializer, ...] = ()
@@ -389,18 +386,6 @@ def _earlier_site(known: str | None, site: str | None) -> bool:
     )
 
 
-def _earlier_sites(
-    known: Mapping[str, str], batch: Mapping[str, str]
-) -> dict[str, str]:
-    """Each store name's first writer site by (module, line), whatever order
-    discovery admits the writers in: a new name, or an earlier site."""
-    return {
-        name: site
-        for name, site in batch.items()
-        if _earlier_site(known.get(name), site)
-    }
-
-
 @dataclass(frozen=True, slots=True)
 class _EscapeWrites:
     rows: tuple[tuple[str, str], ...]
@@ -425,19 +410,6 @@ def _escape_writes(
 
 NO_GRAPH_NAMESPACE_WRITES = PythonGraphNamespaceWrites(
     MappingProxyType({}), frozenset(), NO_INVALID_MEMBERS, NO_INVALID_MEMBERS
-)
-UNKNOWN_GRAPH_NAMESPACE_WRITES = PythonGraphNamespaceWrites(
-    MappingProxyType({}),
-    None,
-    ALL_INVALID_MEMBERS,
-    ALL_INVALID_MEMBERS,
-    None,
-    True,
-    computed_member_writes=MappingProxyType(
-        dict.fromkeys(IdentityWrite, "an unknown graph")
-    ),
-    import_redirects=UNKNOWN_IMPORT_REDIRECTS,
-    frame_locals_writer="an unknown graph",
 )
 
 
@@ -473,250 +445,6 @@ def _namespace_premise(
         cell_writer=cell_writer,
         normal_none_intrinsics=normal_none_intrinsics,
     )
-
-
-def join_python_namespace_premises(
-    left: PythonNamespacePremise | None, right: PythonNamespacePremise | None
-) -> PythonNamespacePremise | None:
-    """Join scan authorities; an unverified namespace cannot grant precision."""
-    if left is None or right is None:
-        return None
-    if left.foreign_universe is not None or right.foreign_universe is not None:
-        raise ValueError("scan views do not join; join whole premises")
-    names = (
-        None
-        if left.foreign_writes is None or right.foreign_writes is None
-        else tuple(sorted(set(left.foreign_writes) | set(right.foreign_writes)))
-    )
-    return PythonNamespacePremise(
-        names,
-        left.member_writes | right.member_writes,
-        left.entry_member_writes | right.entry_member_writes,
-        tuple(sorted(set(left.noncanonical_imports) | set(right.noncanonical_imports))),
-        None
-        if left.opaque_activation_sources is None
-        or right.opaque_activation_sources is None
-        else tuple(
-            sorted(
-                set(left.opaque_activation_sources)
-                | set(right.opaque_activation_sources)
-            )
-        ),
-        left.namespace_reflected or right.namespace_reflected,
-        left.code_rebinding or right.code_rebinding,
-        tuple(
-            sorted(
-                {
-                    **dict(right.escape_writes),
-                    **dict(left.escape_writes),
-                }.items()
-            )
-        ),
-        left.instance_class_writer or right.instance_class_writer,
-        left.frame_locals_writer or right.frame_locals_writer,
-        tuple(sorted(set(left.exact_receivers) & set(right.exact_receivers))),
-        cell_writer=left.cell_writer or right.cell_writer,
-        normal_none_intrinsics=left.normal_none_intrinsics
-        & right.normal_none_intrinsics,
-        resolved_initializers=tuple(
-            sorted(set(left.resolved_initializers) & set(right.resolved_initializers))
-        ),
-        initializer_refusals=tuple(
-            sorted(
-                {
-                    **dict(right.initializer_refusals),
-                    **dict(left.initializer_refusals),
-                }.items()
-            )
-        ),
-    )
-
-
-class PythonGraphNamespaceIndex:
-    """One mutable writer index for an operation's monotone discovery queue.
-
-    Merging a source visits only that source's writes. A global delta is
-    reported separately so graph owners can wake affected scans without copying
-    or visiting every previously indexed target on each module admission.
-    """
-
-    def __init__(self, *, normal_none_intrinsics: int = 0) -> None:
-        self.normal_none_intrinsics = normal_none_intrinsics
-        self.by_source: dict[Path, set[str] | None] = {}
-        self.any_module: set[str] | None = set()
-        self.members = NO_INVALID_MEMBERS
-        self.entry_members = NO_INVALID_MEMBERS
-        self.reflected: set[Path] | None = set()
-        self.code_rebinding = False
-        self.member_stores: dict[str, str] = {}
-        self.local_definition_stores: dict[str, str] = {}
-        self.computed_member_writes: dict[str, str] = {}
-        self.frame_locals_writer: str | None = None
-        self.escaped: set[Path] | None = set()
-        self._import_redirects = ImportRedirectIndex()
-        self._escape_projections: dict[bool, _EscapeWrites] = {}
-
-    @property
-    def import_redirects(self) -> ImportRedirects:
-        return self._import_redirects.snapshot()
-
-    def has_import_redirect(self, module: str) -> bool:
-        return self._import_redirects.may_redirect(module)
-
-    def merge(self, batch: PythonGraphNamespaceWrites) -> frozenset[Path] | None:
-        changed: set[Path] = set()
-        # The graph fact is stored once here; a premise sees only its
-        # canonical projection (M7), so only that projection wakes scans.
-        canonical_change = self._import_redirects.merge(batch.import_redirects)
-        new_stores = _earlier_sites(self.member_stores, batch.member_stores)
-        self.member_stores.update(new_stores)
-        new_local_stores = _earlier_sites(
-            self.local_definition_stores, batch.local_definition_stores
-        )
-        self.local_definition_stores.update(new_local_stores)
-        if new_stores:
-            self._escape_projections.clear()
-        elif new_local_stores:
-            self._escape_projections.pop(True, None)
-        new_computed = _earlier_sites(
-            self.computed_member_writes, batch.computed_member_writes
-        )
-        self.computed_member_writes.update(new_computed)
-        escape_global = bool(new_computed) or any(
-            name in new_stores for name in IdentityWrite
-        )
-        # The frame-locals writer is one fact of every premise.
-        if batch.frame_locals_writer is not None and self.frame_locals_writer is None:
-            self.frame_locals_writer = batch.frame_locals_writer
-            escape_global = True
-        if self.escaped is not None:
-            if batch.escaped is None:
-                self.escaped = None
-                escape_global = (
-                    escape_global
-                    or bool(self.member_stores)
-                    or bool(self.local_definition_stores)
-                )
-            else:
-                added_sources = batch.escaped - self.escaped
-                self.escaped.update(added_sources)
-                if self.member_stores or self.local_definition_stores:
-                    changed.update(added_sources)
-        # A local-definition store reaches escaped modules only under a
-        # frame-locals writer, which a native extension may supply per
-        # premise; waking them is safe, as unchanged premises compare equal.
-        if new_stores or new_local_stores:
-            if self.escaped is None:
-                escape_global = True
-            else:
-                changed.update(self.escaped)
-        members = self.members | batch.members
-        entry_members = self.entry_members | batch.entry_members
-        global_change = (
-            escape_global
-            or canonical_change
-            or members != self.members
-            or entry_members != self.entry_members
-        )
-        self.members = members
-        self.entry_members = entry_members
-        if batch.code_rebinding and not self.code_rebinding:
-            self.code_rebinding = True
-            global_change = True
-        if self.reflected is not None:
-            if batch.reflected is None:
-                self.reflected = None
-                global_change = True
-            else:
-                added = batch.reflected - self.reflected
-                self.reflected.update(added)
-                changed.update(added)
-        if self.any_module is not None:
-            if batch.any_module is None:
-                self.any_module = None
-                global_change = True
-            else:
-                added = batch.any_module - self.any_module
-                if added:
-                    self.any_module.update(added)
-                    global_change = True
-        if self.any_module is None:
-            # Unknown is absorbing for every target in this operation. Named
-            # additions cannot change any premise, so retain no dead index.
-            self.by_source.clear()
-            return None if global_change else frozenset(changed)
-        for source, names in batch.by_source.items():
-            if source not in self.by_source:
-                if names is None or names:
-                    self.by_source[source] = None if names is None else set(names)
-                    changed.add(source)
-                continue
-            previous = self.by_source[source]
-            if previous is None:
-                continue
-            if names is None:
-                self.by_source[source] = None
-                changed.add(source)
-            else:
-                added = names - previous
-                if added:
-                    previous.update(added)
-                    self.by_source[source] = previous
-                    changed.add(source)
-        return None if global_change else frozenset(changed)
-
-    def _escape_projection(
-        self, source: Path, frame_locals_can_rebind: bool
-    ) -> _EscapeWrites:
-        if self.escaped is not None and source not in self.escaped:
-            return _NO_ESCAPE_WRITES
-        projection = self._escape_projections.get(frame_locals_can_rebind)
-        if projection is None:
-            projection = _escape_writes(
-                self.member_stores,
-                self.local_definition_stores,
-                frame_locals_can_rebind,
-            )
-            self._escape_projections[frame_locals_can_rebind] = projection
-        return projection
-
-    def premise(
-        self,
-        source: Path,
-        children: frozenset[str],
-        *,
-        noncanonical_imports: tuple[str, ...] = (),
-        opaque_activation_sources: tuple[PythonSourceKey, ...] | None = None,
-        native_code: bool = False,
-    ) -> PythonNamespacePremise:
-        frame_locals_writer = _frame_locals_writer(
-            self.frame_locals_writer, native_code
-        )
-        return _namespace_premise(
-            self.by_source.get(source, frozenset()),
-            self.any_module,
-            self.members,
-            self.entry_members,
-            children,
-            _redirected_canonical(
-                noncanonical_imports, self._import_redirects.canonical_redirected
-            ),
-            opaque_activation_sources,
-            self.reflected is None or source in self.reflected,
-            self.code_rebinding or native_code,
-            self._escape_projection(source, frame_locals_writer is not None),
-            _instance_class_writer(
-                self.member_stores, self.computed_member_writes, native_code
-            ),
-            frame_locals_writer,
-            _cell_writer(
-                self.member_stores,
-                self.computed_member_writes,
-                self.frame_locals_writer,
-                native_code,
-            ),
-            normal_none_intrinsics=self.normal_none_intrinsics,
-        )
 
 
 def bind_namespace_writer(

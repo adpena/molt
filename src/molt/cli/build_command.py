@@ -51,15 +51,6 @@ def _wasm_cutoff_request(request: BuildRequest) -> bool:
     return request.target is TargetKind.WASM and not request.precompile
 
 
-def _admit_import_graph_reuse(request: BuildRequest) -> bool:
-    return (
-        request.cache
-        and not request.capture_link_inputs
-        and request.fact_graph_request is None
-        and request.audit_log is None
-    )
-
-
 def _early_cutoff_request(request: BuildRequest) -> bool:
     """Whether this request's build may be recorded for reuse.
 
@@ -621,7 +612,6 @@ def build(request: BuildRequest) -> int:
                 type_facts_path=request.type_facts_path,
                 stdlib_profile=stdlib_profile,
                 include_modules=request.include_modules,
-                reuse_import_graph=_admit_import_graph_reuse(request),
             )
         )
         if prepared_frontend_pipeline_error is not None:

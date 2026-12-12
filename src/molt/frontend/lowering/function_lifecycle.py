@@ -12,7 +12,10 @@ from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
 from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.compiler_analysis.python_binding_facts import reachable_statement_prefix
 from molt.python_private_names import python_definition_name
-from molt.compiler_analysis.python_source_keys import PythonSourceKey
+from molt.compiler_analysis.python_source_keys import (
+    PythonSourceKey,
+    python_node_source_key,
+)
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
 from molt.frontend.lowering.op_kinds_generated import (
@@ -226,17 +229,29 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         generated: bool = False,
     ) -> bool:
         """Publish a complete source body only under its actual entry and read facts."""
-        if self.source_callable_bodies is not None:
+        owner = python_node_source_key(node)
+        if self.source_callable_bodies is None:
+            self.source_callable_decisions.setdefault(
+                SourceCallableDecision.NO_RECORD, []
+            ).append(owner)
+        else:
             required: set[PythonSourceKey] = set()
             decision = self._source_callable_decision(
                 node, parameters, generated=generated, required=required
             )
-            self.source_callable_decisions[decision] += 1
+            self.source_callable_decisions.setdefault(decision, []).append(owner)
             if decision == SourceCallableDecision.ACCEPTED:
                 data = self.funcs_map[self.current_func_name]
-                data["source_callable_body"] = self._source_callable_nodes[
-                    node
-                ].bind_captures(required)
+                body = self._source_callable_nodes[node].bind_captures(required)
+                if body.nested is not None:
+                    self.source_callable_decisions[decision].extend(
+                        child.owner
+                        for child in body.nested.declarations.values()
+                        if child.owner is not None
+                    )
+                    for symbol in body.nested.slots:
+                        self._register_code_symbol(symbol)
+                data["source_callable_body"] = body
                 self.current_ops.clear()
                 return True
         if isinstance(node, ast.FunctionDef) and self._body_has_exception_handlers(
@@ -290,10 +305,14 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 or not fact.binding_is_bound
             ):
                 return SourceCallableDecision.BINDING
-            # A possible writer only changes the emitted load after a callback
-            # invalidates this read. An early read still sees its entry view.
-            if fact.binding_invalidated and frame_locals_exposed(
-                self.target_python, self._frame_locals_writer()
+            # Only a body that reads from the live home can observe a
+            # parameter changed by the callback.
+            if (
+                not body.live_frame
+                and fact.binding_invalidated
+                and frame_locals_exposed(
+                    self.target_python, self._frame_locals_writer()
+                )
             ):
                 return SourceCallableDecision.FRAME_WRITER
             if fact.binding_capture_required:

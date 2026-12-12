@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Reserve a slot for each source occurrence, including multiple definitions
 /// of the same class attribute. The compiled name is independent of the
 /// visible Python binding. Stateful entries reserve their poll symbol too.
-pub(super) fn reserve(
+pub(in crate::backend_process::owner_scans) fn reserve(
     source: &ProgramSource,
     module_prefix: &str,
 ) -> Option<BTreeMap<SourceKey, String>> {

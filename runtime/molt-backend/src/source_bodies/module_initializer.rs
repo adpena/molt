@@ -25,6 +25,7 @@ mod annotations;
 mod class;
 mod constants;
 mod declaration;
+pub(super) use class::NamespaceDeclarations;
 pub(super) use constants::ConstantTuples;
 use declaration::CallableExecutable;
 pub use declaration::{CallableFrameContract, RequestedCallableBody};
@@ -68,7 +69,76 @@ pub(super) struct NamespaceEmission<'a> {
     pub(super) source: &'a ProgramSource,
     pub(super) input: &'a ModuleInitializerInput<'a>,
     pub(super) frame_locals_exposed: bool,
-    declarations: &'a mut class::NamespaceDeclarations,
+    pub(super) declarations: &'a mut class::NamespaceDeclarations,
+}
+
+/// The direct frame and the code declared by that frame form a single
+/// publication. A caller that refuses the frame must not export its children.
+pub struct NestedBody {
+    positions: Vec<[i64; 4]>,
+    ops: Vec<OpIR>,
+    functions: Vec<FunctionIR>,
+    declarations: ModuleCallableDeclarations,
+}
+
+impl NestedBody {
+    pub(super) fn finish(
+        body: &mut super::CallableBody,
+        declarations: class::NamespaceDeclarations,
+    ) {
+        if declarations.functions.is_empty() && declarations.regions.is_empty() {
+            return;
+        }
+        // Classes have their own location tables. Freeze the actual ownership
+        // transfers before computing offsets, just as for an initializer.
+        body.captures.clear();
+        let (ops, positions) = class::publish_locations(
+            std::mem::take(&mut body.ops),
+            declarations.regions,
+            |_, locations| locations.positions(),
+        );
+        body.nested = Some(Box::new(Self {
+            positions,
+            ops,
+            functions: declarations.functions,
+            declarations: declarations.published,
+        }));
+    }
+}
+
+impl Serialize for NestedBody {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (entry, tail) = self
+            .ops
+            .split_first()
+            .ok_or_else(|| serde::ser::Error::custom("missing parent entry"))?;
+        let mut facts = super::SourceOperationFacts::default();
+        for (index, op) in self.ops.iter().enumerate() {
+            facts.observe(index, op);
+        }
+        let slots: Vec<_> = self
+            .ops
+            .iter()
+            .chain(self.functions.iter().flat_map(|function| &function.ops))
+            .filter(|op| op.kind == OpKind::CodeSlotSet)
+            .filter_map(|op| op.s_value.as_deref())
+            .collect();
+        let frame = (
+            entry.value,
+            &self.positions,
+            facts.kinds,
+            facts.string_operands,
+            tail.len(),
+            tail,
+            &[] as &[OpIR],
+            &[] as &[(usize, Option<u32>)],
+        );
+        // The enclosing record uses array fields. FunctionIR and embedded
+        // signatures always use their named wire fields.
+        let bytes = rmp_serde::to_vec_named(&(frame, &self.functions, &self.declarations, slots))
+            .map_err(serde::ser::Error::custom)?;
+        serializer.serialize_bytes(&bytes)
+    }
 }
 
 pub struct ModuleInitializerInput<'a> {
@@ -234,6 +304,8 @@ impl Serialize for ModuleCallableDeclarations {
 
 #[derive(Clone, Serialize)]
 struct ModuleCallableDeclaration {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<(u32, u32, u32, u32, &'static str)>,
     #[serde(skip)]
     symbol: String,
     signature: PythonSignature,
@@ -725,7 +797,9 @@ fn lower_initializer(
     {
         return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
     }
-    let (ops, _) = class::publish_locations(ops, class_regions, Some(location_index), first_line);
+    let (ops, _) = class::publish_locations(ops, class_regions, |rows, locations| {
+        rows[location_index].op.bytes = Some(locations.code_table(first_line));
+    });
     let used_frame_locals_writer =
         frame_locals_writer.filter(|_| !declared_functions.is_empty() || !requested.is_empty());
     Ok(ModuleInitializer {
@@ -1852,7 +1926,7 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.reason, BodyRefusal::DeclarationLayout);
-        assert_eq!(error.source.kind, "ClassDef");
+        assert_eq!(error.source.kind, molt_discovery::SourceKind::ClassDef);
         assert_eq!(error.source.line, 2);
     }
 

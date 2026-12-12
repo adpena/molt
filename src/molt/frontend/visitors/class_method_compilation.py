@@ -225,7 +225,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         """The class ``item``'s first parameter exactly holds on every entry,
         or None (design 78, 3.8: exact ``self``).
 
-        The closed graph proves it (``PythonSourceDemands.exact_receivers``):
+        The closed graph proves it (``ReceiverFacts.exact_receivers``):
         every entry binds the receiver of a selection on an instance one class
         statement built, no call enters the method without a receiver, and no
         unseen code activates it. A special method is excluded, since the
@@ -255,7 +255,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         self, class_node: ast.ClassDef, item: ast.FunctionDef, symbol: str
     ) -> None:
         """Note the construction sites of a class whose initializer only
-        resolved constructions enter (``PythonSourceDemands.resolved_initializers``);
+        resolved constructions enter (``ReceiverFacts.resolved_initializers``);
         serialization marks the initializer once each site entered it directly,
         so the backend's type flow joins no unseen caller's stores. Otherwise
         name the entry that refused it in the build's binding diagnostics."""

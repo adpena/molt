@@ -24,8 +24,10 @@ from molt.compiler_analysis.python_syntax import (
     PYTHON_SYNTAX_NODE_TYPES,
     require_python_syntax_target,
 )
-from molt.compiler_analysis.static_truth import (
+from molt.compiler_analysis.python_identity_catalog_generated import (
     ContextExecutionPhase,
+)
+from molt.compiler_analysis.static_truth import (
     ExpressionResultLookup,
     static_if_live_branch,
     static_test_truthiness,

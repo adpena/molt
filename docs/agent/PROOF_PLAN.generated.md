@@ -16,9 +16,9 @@ Landing checks execute the generator and authority inputs captured from the exac
 |---|---:|---:|
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
-| Hashed executable authority inputs | 1 | 460 |
-| Local path rules | 35 | 99 |
-| Unique local commands | 73 | 91 |
+| Hashed executable authority inputs | 1 | 459 |
+| Local path rules | 35 | 100 |
+| Unique local commands | 73 | 92 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -361,14 +361,15 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `browser-loader-deployment` | 13 | 0 |
 | `frontend-python` | 1 | 3 |
 | `finding-ids-static` | 1 | 1 |
-| `python-source-dependencies` | 17 | 0 |
-| `frontend-ir-assembly` | 66 | 1 |
+| `python-source-dependencies` | 16 | 0 |
+| `frontend-ir-assembly` | 65 | 1 |
 | `build-output-identity` | 6 | 0 |
 | `backend-environment-contract` | 20 | 0 |
 | `stdlib-intrinsic-contracts` | 7 | 1 |
 | `host-capability-authority` | 10 | 0 |
-| `backend-protocol-schema-authority` | 14 | 1 |
-| `namespace-discovery-consumers` | 3 | 0 |
+| `backend-protocol-schema-authority` | 13 | 1 |
+| `namespace-discovery-consumers` | 6 | 0 |
+| `source-graph-filesystem-publication` | 4 | 1 |
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
 | `op-field-table` | 4 | 0 |
@@ -450,7 +451,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `wasm-optimizer-policy` | 6 | 1 |
 | `native-callable-abi` | 22 | 0 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 16 | 2 |
+| `runtime-regex` | 20 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 16 | 1 |

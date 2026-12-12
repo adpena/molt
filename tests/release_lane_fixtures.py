@@ -1,16 +1,7 @@
 """Finite source policy fixtures; never compiler/execution evidence."""
 
-import hashlib
-import io
-import json
-import sys
 from pathlib import Path
 import tomllib
-from zipfile import ZipFile, ZipInfo
-from molt.compiler_distribution import (
-    STDLIB_SOURCE_SUMMARIES_PATH,
-    StdlibSourceSummariesRecord,
-)
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_LANES = (
@@ -61,33 +52,3 @@ def stage_release_lane_authorities(root: Path) -> None:
         dest.mkdir(parents=True, exist_ok=True)
         # A Git snapshot retains directories through actual source members.
         (dest / "lane_fixture.py").write_bytes(b"# synthetic transport fixture\n")
-
-
-def stage_stdlib_source_summaries_fixture(
-    root: Path,
-    data: bytes | None = None,
-) -> StdlibSourceSummariesRecord:
-    if data is None:
-        buffer = io.BytesIO()
-        with ZipFile(buffer, "w") as archive:
-            archive.writestr(
-                ZipInfo("namespace-syntax.json"),
-                json.dumps(
-                    {
-                        "schema": "molt.stdlib-namespace-syntax.v3",
-                        "producer": "fixture",
-                        "parser": sys.version,
-                        "lines": [],
-                        "rows": [],
-                    }
-                ),
-            )
-        data = buffer.getvalue()
-    path = root / STDLIB_SOURCE_SUMMARIES_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return {
-        "path": STDLIB_SOURCE_SUMMARIES_PATH,
-        "size": len(data),
-        "sha256": hashlib.sha256(data).hexdigest(),
-    }

@@ -10,7 +10,7 @@ pub use module_initializer::{
     CallableFrameContract, FixedImportRow, ImportDependencies, ImportHook,
     ModuleCallableDeclarations, ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput,
     ModuleInitializerPlan, ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal,
-    NamedEntry, RequestedCallableBody, SourceCallableExecutables, TaskLocal,
+    NamedEntry, NestedBody, RequestedCallableBody, SourceCallableExecutables, TaskLocal,
     lower_module_initializer, plan_module_initializer,
 };
 use molt_ir::tir::lowering_model::Exit;
@@ -70,6 +70,7 @@ pub struct RefusedBody {
 }
 
 pub struct CallableBodies {
+    pub live_frame: bool,
     pub admitted: Vec<CallableBody>,
     pub refused: Vec<RefusedBody>,
 }
@@ -83,6 +84,7 @@ pub struct CallableBody {
     pub reads: Vec<SourceKey>,
     pub captures: Vec<CaptureSite>,
     pub ops: Vec<SourceOp>,
+    pub nested: Option<Box<NestedBody>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_module_imports: Vec<ImportDependency>,
 }
@@ -146,9 +148,17 @@ impl Serialize for SourceOp {
 
 pub fn lower_callable_bodies(
     source: &ProgramSource,
-    imports: ModuleImportPolicy<'_>,
+    input: &ModuleInitializerInput<'_>,
 ) -> CallableBodies {
+    let reserved_symbols: BTreeSet<_> = input
+        .code_symbols
+        .values()
+        .copied()
+        .chain([input.symbol])
+        .collect();
+    let live_frame = source.target().minor() >= 13 && input.frame_locals_may_be_written;
     let mut result = CallableBodies {
+        live_frame,
         admitted: Vec::new(),
         refused: Vec::new(),
     };
@@ -156,7 +166,23 @@ pub fn lower_callable_bodies(
         debug_assert!(owner.line > 0);
         let body = node
             .ok_or((BodyRefusal::AmbiguousOwner, None))
-            .and_then(|node| Emitter::lower(source, node, false, BodyContext::Ordinary(imports)));
+            .and_then(|node| {
+                let mut declarations = module_initializer::NamespaceDeclarations::default();
+                let context = module_initializer::NamespaceEmission {
+                    source,
+                    input,
+                    frame_locals_exposed: live_frame,
+                    declarations: &mut declarations,
+                };
+                let mut body = Emitter::lower(
+                    source,
+                    node,
+                    live_frame,
+                    BodyContext::Ordinary(context, &reserved_symbols),
+                )?;
+                NestedBody::finish(&mut body, declarations);
+                Ok(body)
+            });
         match body {
             Ok(body) => result.admitted.push(body),
             Err((cause, node)) => result.refused.push(RefusedBody { owner, cause, node }),
@@ -166,7 +192,10 @@ pub fn lower_callable_bodies(
 }
 
 enum BodyContext<'a> {
-    Ordinary(ModuleImportPolicy<'a>),
+    Ordinary(
+        module_initializer::NamespaceEmission<'a>,
+        &'a BTreeSet<&'a str>,
+    ),
     Declared(
         ModuleCallableContext<'a>,
         module_initializer::NamespaceEmission<'a>,
@@ -406,14 +435,16 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(i, p)| (p.clone(), i))
             .collect();
-        let (imports, context, namespace) = match context {
-            BodyContext::Ordinary(imports) => (imports, None, None),
+        let (context, namespace, reserved) = match context {
+            BodyContext::Ordinary(namespace, reserved) => (None, namespace, reserved),
             BodyContext::Declared(declaration, namespace) => {
-                (declaration.imports, Some(declaration), Some(namespace))
+                let reserved = declaration.reserved_code_symbols;
+                (Some(declaration), namespace, reserved)
             }
         };
-        let mut emitter = Self::new(source, slots, imports);
-        emitter.namespace = namespace;
+        let mut emitter = Self::new(source, slots, namespace.input.imports);
+        emitter.namespace = Some(namespace);
+        emitter.reserved_code_symbols = Some(reserved);
         emitter.callable_scope = Some((scopes, scope));
         let class_free = context.as_ref().is_some_and(|context| context.class_free);
         // Slots belong to the code object, including assignments after a
@@ -440,7 +471,6 @@ impl<'t> Emitter<'t> {
         }
         if let Some(context) = context {
             emitter.module_layout = Some((context.module, context.global_layout));
-            emitter.reserved_code_symbols = Some(context.reserved_code_symbols);
         }
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
@@ -515,6 +545,7 @@ impl<'t> Emitter<'t> {
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
             ops: emitter.ops,
+            nested: None,
             used_global_slots: emitter.used_global_slots,
             used_module_imports: emitter.used_module_imports,
         })
@@ -2295,9 +2326,18 @@ mod tests {
         let program = ProgramSource::parse(text, target).unwrap();
         lower_callable_bodies(
             &program,
-            ModuleImportPolicy {
-                fixed_rows: &BTreeMap::new(),
-                hook: ImportHook::ObserveFrame,
+            &ModuleInitializerInput {
+                module: "test",
+                symbol: "pyinit.test",
+                filename: "test.py",
+                invocation: ModuleInvocation::Script,
+                code_symbols: &BTreeMap::new(),
+                imports: ModuleImportPolicy {
+                    fixed_rows: &BTreeMap::new(),
+                    hook: ImportHook::ObserveFrame,
+                },
+                global_layout: &[],
+                frame_locals_may_be_written: false,
             },
         )
     }

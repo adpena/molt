@@ -2,6 +2,7 @@
 //! its demand rows.
 
 use super::*;
+use crate::SourceKind;
 
 impl<'a> Evaluator<'a> {
     /// `_eval_call_arguments`: evaluating a call's operands in order. A step
@@ -242,6 +243,14 @@ impl<'a> Evaluator<'a> {
             self.publish_source_call(results, node, callee, args, keywords, &published);
             fact.result = with_origin(results, fact.result, key);
         }
+        // A receiver that may be an instance dispatches by member name,
+        // whatever source callees the selection also proves.
+        if !super_modelled
+            && let Some((_, receiver)) = receiver
+            && receiver.identities.intersects(OTHER_IDENTITY)
+        {
+            self.publish_member_call(results, node, callee, args, keywords, &published);
+        }
         if callee
             .identities
             .intersects(PythonIdentity::BUILTIN_SUPER.mask())
@@ -298,7 +307,10 @@ impl<'a> Evaluator<'a> {
         .filter(|origins| {
             !origins.is_empty()
                 && origins.iter().all(|origin| {
-                    matches!(origin.kind, "FunctionDef" | "AsyncFunctionDef" | "Lambda")
+                    matches!(
+                        origin.kind,
+                        SourceKind::FunctionDef | SourceKind::AsyncFunctionDef | SourceKind::Lambda
+                    )
                 })
         });
         let truth_test = callee.identities == PythonIdentity::BUILTIN_BOOL.mask()
@@ -446,7 +458,7 @@ impl<'a> Evaluator<'a> {
                 refs.push(match method_source {
                     Some(site)
                         if bound.contains(&reference.source)
-                            && reference.source.kind != "Module" =>
+                            && reference.source.kind != SourceKind::Module =>
                     {
                         Deferred {
                             source: site,

@@ -1,211 +1,95 @@
+"""The import plan of one build: the compiler's held filesystem revision (C2).
+
+The compiler's filesystem stage selects every source, refused provider,
+namespace package and native artifact the program reaches, and plans their
+lowering. This module states the build's provider policy for that stage,
+answers the sources it leaves undiagnosed, and projects its answer for the
+Python lowering driver. It derives nothing the stage already decided.
+"""
+
 from __future__ import annotations
 
-from molt.compilation_target import Target, is_wasm_target
-from molt.compiler_analysis import python_import_scan as _source_import_scan
-
-import ast
-from molt.python_private_names import python_import_binding
 import hashlib
-import json
-import re
-from collections.abc import Collection, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, replace
+import os
+import sys
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
-from molt.cli.syntax_facts import SyntaxFactsTable, default_syntax_facts_table
-from molt.cli import module_dependencies as _module_dependency_authority
-from molt.cli import module_graph_discovery as _graph_discovery
+from typing import TYPE_CHECKING
+
+from molt._python_release_generated import CPYTHON_C_MODULES
+from molt.backend_protocol_generated import (
+    OwnerScanPremise,
+    ProgramEntrySelector,
+    ProgramFilesystemInputs,
+    ProgramFixedProvider,
+    ProgramImportRedirects,
+    ProgramImportWriter,
+    ProgramLoweringPlan,
+    ProgramNamespacePremise,
+    ProgramNativeSupport,
+    ProgramRefusedSource,
+    ProgramRoot,
+    ProgramRootPath,
+    ProgramSdkMember,
+    ProgramSdkSearch,
+    ProgramSourceAlias,
+    ProgramSourceAssessment,
+    ProgramSyntaxDiagnostic,
+    ProgramSyntaxErrorKind,
+    ProgramSyntaxLocation,
+    ProgramSyntaxOverride,
+    ProgramUndiagnosedSource,
+    SourceKey,
+    StringBound,
+)
 from molt.cli import module_import_scanner as _module_import_scanner
 from molt.cli import module_resolution as _module_resolution
 from molt.cli import module_source as _module_source
-from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE
-from molt.cli.runtime_features import runtime_normal_none_intrinsics
 from molt.cli import module_stdlib_policy as _module_stdlib_policy
+from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+from molt.cli.external_native import (
+    _external_native_artifact_error_summary,
+    _NativeArtifactCatalog,
+)
 from molt.cli.models import (
-    ModuleReason,
-    UnresolvedRoot,
-    RuntimeImportMachinery,
     ModuleExecutionKind,
+    ModuleReason,
     ModuleSourceRole,
-    _ModuleGraphScanAuthority,
-    _ModuleSourceScanAuthority,
-    _PrecomputedModuleImportScan,
-    _RuntimeImportSupportPolicy,
-    _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
-    _BinaryImageScope,
+    ModuleSyntaxErrorInfo,
+    RuntimeImportMachinery,
+    _ExternalPackageNativeArtifactPlan,
     _ImportAdmissionPolicy,
     _ImportPlan,
     _ModuleGraphMetadata,
-    _PreparedEntryModuleGraph,
-    _RuntimeImportScanCustody,
-    _SettledImportGraph,
+    _ResolvedBuildEntry,
 )
-from molt.cli.output import CliFailure as _CliFailure
-from molt.cli.output import fail as _fail
-from molt.cli.source_extension_input_custody import (
-    resolve_source_extension_manifest_input,
-)
-from molt.target_python import (
-    TargetPythonVersion,
-    _DEFAULT_TARGET_PYTHON_VERSION,
-    _parse_source_for_target,
-)
-from molt.compiler_analysis import native_support_slice as _native_support_slice
+from molt.cli.owner_scans import identity_words
+from molt.compilation_target import Target, is_wasm_target
+from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_import_redirects import (
-    NATIVE_EXTENSION_WRITER,
-    ImportWriter as _ImportWriter,
-    import_redirects as _import_redirects,
+    ImportRedirects,
+    ImportWriter,
+    import_redirects,
 )
-from molt.python_canonical_ast import canonical_module_digest
-from molt.compiler_analysis.python_imports import (
-    ImportScanMode,
-    ModuleImportContext,
-    StaticImportRequest,
-    analyze_module_import_flow,
-    plan_static_import_request,
-    require_static_import_modules,
-)
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from molt.compiler_analysis.python_source_keys import PythonSourceKey
+from molt.compiler_analysis.python_string_facts import PythonStringBound
+from molt.compiler_distribution import installed_compiler
+from molt.source_root import compiler_source_root
+from molt.target_python import TargetPythonVersion, _parse_source_for_target
 
-
-@dataclass(frozen=True)
-class _ModuleGraphAugmentation:
-    spawn_enabled: bool
-    explicit_imports: set[str]
-    runtime_import_dispatch_roots: set[str]
-    stub_parents: set[str]
-
-
-STUB_PARENT_MODULES = {"molt"}
+if TYPE_CHECKING:
+    from molt.cli.syntax_facts import SyntaxFactsTable
+    from molt.frontend.lowering.exception_lowering import SyntaxErrorName
 
 
 ENTRY_OVERRIDE_SPAWN = "multiprocessing.spawn"
 
-
-_NATIVE_SUPPORT_ARTIFACT_SOURCE_SUFFIXES = (".pyx", ".c", ".cc", ".cpp", ".cxx")
-
-
-@dataclass(frozen=True)
-class _NativeSupportSourceSlice:
-    scan: _PrecomputedModuleImportScan
-
-    @property
-    def imports(self) -> tuple[str, ...]:
-        return self.scan.scan.imports
-
-
-def _collect_namespace_parents(
-    module_graph: Mapping[str, Path],
-    roots: list[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    explicit_imports: Collection[str] | None = None,
-    *,
-    resolver_cache: _module_resolution._ModuleResolutionCache | None = None,
-) -> set[str]:
-    namespace_parents: set[str] = set()
-    resolution_cache = resolver_cache or _module_resolution._ModuleResolutionCache()
-
-    def maybe_add(name: str) -> None:
-        if name in module_graph:
-            return
-        if (
-            resolution_cache.resolve_module(name, roots, stdlib_root, stdlib_allowlist)
-            is not None
-        ):
-            return
-        if resolution_cache.has_namespace_dir(
-            name, roots, stdlib_root, stdlib_allowlist
-        ):
-            namespace_parents.add(name)
-
-    for module_name in module_graph:
-        parts = module_name.split(".")
-        for idx in range(1, len(parts)):
-            maybe_add(".".join(parts[:idx]))
-
-    if explicit_imports:
-        for name in explicit_imports:
-            for candidate in _module_dependency_authority._expand_module_chain_cached(
-                name
-            ):
-                maybe_add(candidate)
-    return namespace_parents
-
-
-def _collect_namespace_portions(
-    module_graph: Mapping[str, Path],
-    roots: list[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    explicit_imports: Collection[str],
-    *,
-    stub_parents: Collection[str],
-    resolver_cache: _module_resolution._ModuleResolutionCache,
-) -> dict[str, tuple[str, ...]]:
-    """Describe source-less packages without admitting a source body."""
-    portions: dict[str, tuple[str, ...]] = {}
-    for name in sorted(
-        _collect_namespace_parents(
-            module_graph,
-            roots,
-            stdlib_root,
-            stdlib_allowlist,
-            explicit_imports,
-            resolver_cache=resolver_cache,
-        )
-    ):
-        if name in stub_parents:
-            continue
-        paths = resolver_cache.package_locations(
-            name, roots, stdlib_root, stdlib_allowlist
-        )
-        if paths:
-            portions[name] = tuple(str(path) for path in paths)
-    return portions
-
-
-def _collect_package_parents(
-    module_graph: dict[str, Path],
-    roots: list[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    *,
-    resolver_cache: _module_resolution._ModuleResolutionCache | None = None,
-    import_admission_policy: _ImportAdmissionPolicy | None = None,
-) -> set[str]:
-    resolution_cache = resolver_cache or _module_resolution._ModuleResolutionCache()
-    import_admission_policy = import_admission_policy or _ImportAdmissionPolicy()
-    pending: set[str] = set()
-    added: set[str] = set()
-    for module_name in list(module_graph):
-        parts = module_name.split(".")
-        for idx in range(1, len(parts)):
-            pending.add(".".join(parts[:idx]))
-
-    while pending:
-        parent = pending.pop()
-        if parent in module_graph:
-            continue
-        resolved = resolution_cache.resolve_module(
-            parent, roots, stdlib_root, stdlib_allowlist
-        )
-        if resolved is None or resolved.name != "__init__.py":
-            continue
-        if not import_admission_policy.admits_package_parent(
-            parent,
-            resolved,
-            existing_modules=module_graph.keys(),
-        ):
-            continue
-        module_graph[parent] = resolved
-        added.add(parent)
-        parent_parts = parent.split(".")
-        for idx in range(1, len(parent_parts)):
-            ancestor = ".".join(parent_parts[:idx])
-            if ancestor not in module_graph:
-                pending.add(ancestor)
-    return added
+# Submodules of supported packages that target platforms Molt does not
+# support (Emscripten/Pyodide). The stage never opens them.
+PLATFORM_EXCLUDED_SUBMODULES = ("urllib3.contrib.emscripten",)
 
 
 def _build_module_lowering_metadata(
@@ -270,7 +154,6 @@ def _build_frontend_module_costs(
 def _build_module_graph_metadata(
     module_graph: Mapping[str, Path],
     *,
-    scan_authority: _ModuleGraphScanAuthority | None,
     stdlib_root: Path,
     entry_module: str,
     entry_execution_kind: ModuleExecutionKind,
@@ -278,6 +161,10 @@ def _build_module_graph_metadata(
     module_sources: Mapping[str, str] | None = None,
     module_source_catalog: _module_source._ModuleSourceCatalog | None = None,
     module_deps: Mapping[str, set[str]] | None = None,
+    namespace_premise_by_module: Mapping[str, PythonNamespacePremise] | None = None,
+    demanded_callables_by_module: (
+        Mapping[str, frozenset[PythonSourceKey]] | None
+    ) = None,
 ) -> _ModuleGraphMetadata:
     (
         logical_source_path_by_module,
@@ -313,7 +200,12 @@ def _build_module_graph_metadata(
         for name, path in module_graph.items()
     }
     return _ModuleGraphMetadata(
-        scan_authority=scan_authority,
+        namespace_premise_by_module=MappingProxyType(
+            dict(namespace_premise_by_module or {})
+        ),
+        demanded_callables_by_module=MappingProxyType(
+            dict(demanded_callables_by_module or {})
+        ),
         module_source_role_by_module=MappingProxyType(source_roles),
         logical_source_path_by_module=MappingProxyType(logical_source_path_by_module),
         namespace_portions_by_module=MappingProxyType(
@@ -336,1805 +228,724 @@ def _build_module_graph_metadata(
     )
 
 
-def _requires_spawn_entry_override(
-    module_graph: Mapping[str, Path], explicit_imports: Collection[str]
-) -> bool:
-    names: set[str] = set(module_graph)
-    names.update(explicit_imports)
-    for name in names:
-        if name == ENTRY_OVERRIDE_SPAWN or name.startswith("multiprocessing."):
-            return True
-        if name == "multiprocessing":
-            return True
-    return False
-
-
-_ENTRY_REACHABLE_REASONS = frozenset({ModuleReason.ENTRY_CLOSURE})
-_RUNTIME_SUPPORT_REASONS = frozenset(
-    {
-        ModuleReason.RUNTIME_IMPORT_ROOT,
-        ModuleReason.RUNTIME_IMPORT_CLOSURE,
-        ModuleReason.SPAWN_ROOT,
-        ModuleReason.SPAWN_CLOSURE,
-    }
-)
-_STDLIB_SUPPORT_REASONS = frozenset(
-    {ModuleReason.CORE_REQUIRED, ModuleReason.CORE_CLOSURE}
-)
-_PACKAGE_PARENT_REASONS = frozenset(
-    {ModuleReason.PACKAGE_PARENT, ModuleReason.PACKAGE_PARENT_CLOSURE}
-)
-
-
-def _modules_with_any_reason(
-    module_graph: Mapping[str, Path],
-    module_reasons: Mapping[str, Collection[ModuleReason]],
-    reasons: Collection[ModuleReason],
-) -> frozenset[str]:
-    reason_set = set(reasons)
-    return frozenset(
-        name
-        for name in module_graph
-        if not reason_set.isdisjoint(module_reasons.get(name, ()))
+def _sdk_members(stdlib_root: Path) -> tuple[ProgramSdkMember, ...] | None:
+    """An installed compiler's stdlib members, as its release manifest pins
+    them. The compiler admits each reached member against its digest, and an
+    unlisted file under the SDK root is refused. A source checkout has no
+    inventory; its stdlib is ordinary source."""
+    installed = installed_compiler(compiler_source_root())
+    if installed is None:
+        return None
+    prefix = stdlib_root.relative_to(installed.source_root.resolve()).as_posix() + "/"
+    return tuple(
+        ProgramSdkMember(
+            relative_path=entry["path"].removeprefix(prefix),
+            sha256=tuple(bytes.fromhex(entry["sha256"])),
+        )
+        for entry in installed.files
+        if entry["path"].startswith(prefix)
     )
 
 
-def _native_support_source_admission_policy(
-    native_artifact_plan,
-) -> _ImportAdmissionPolicy:
-    return _ImportAdmissionPolicy(
-        external_roots=native_artifact_plan.package_source_roots(),
-        admitted_external_packages=frozenset(),
-        native_artifact_source_packages=frozenset(
-            artifact.package for artifact in native_artifact_plan.artifacts
-        ),
-        native_artifact_plan=native_artifact_plan,
-    )
-
-
-def _extend_native_support_source_closure(
+# The pure WASM profile's runtime serves only its registry; the Python import
+# machinery's roots are admitted only where the target runs that machinery.
+def _filesystem_inputs(
     *,
-    discovery: "_graph_discovery._ModuleGraphDiscovery",
-    module_graph: MutableMapping[str, Path],
-    scan_authorities: MutableMapping[str, _ModuleSourceScanAuthority],
-    module_reasons: MutableMapping[str, set[ModuleReason]],
-    native_artifact_plan,
-    artifacts_root: Path,
-    roots: list[Path],
+    resolved_build_entry: _ResolvedBuildEntry,
+    import_admission_policy: _ImportAdmissionPolicy,
+    native_artifact_catalog: _NativeArtifactCatalog,
     stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    resolver_cache: "_module_resolution._ModuleResolutionCache",
+    target: Target,
     target_python: TargetPythonVersion,
-    slice_cache: MutableMapping[
-        tuple[Path, tuple[str, ...], ImportScanMode, str | None],
-        _NativeSupportSourceSlice | None,
-    ],
-    operation_counts: MutableMapping[str, int],
-) -> frozenset[str]:
-    previous_parse_count = resolver_cache.source_parse_count
-    callable_export_roots = _native_support_callable_export_roots_by_module(
-        native_artifact_plan
-    )
-    function_roots = _native_support_function_roots_by_module(
-        native_artifact_plan,
-        target_python=target_python,
-        resolution_cache=resolver_cache,
-        callable_export_roots=callable_export_roots,
-    )
-    operation_counts["native_support_source_parses"] += (
-        resolver_cache.source_parse_count - previous_parse_count
-    )
-    support_paths = native_artifact_plan.support_source_paths_by_module()
-    requested_roots = dict(function_roots)
-    for module in sorted(native_artifact_plan.runtime_python_import_module_names()):
-        if module in support_paths:
-            requested_roots[module] = ()
-    for module, roots_for_module in requested_roots.items():
-        previous = scan_authorities.get(module)
-        if previous is None:
-            continue
-        previous.validate(module, support_paths[module])
-        if (
-            previous.source_sha256 is not None
-            and previous.body_selection.kind == "complete_source"
-        ):
-            # Captured ordinary source keeps its actual initialization and bodies.
-            requested_roots[module] = ()
-        elif roots_for_module:
-            requested_roots[module] = tuple(
-                sorted(set(roots_for_module) | set(previous.body_selection.roots))
-            )
-    slices = _native_support_source_slices(
-        native_artifact_plan=native_artifact_plan,
-        roots_by_module=requested_roots,
-        resolution_cache=resolver_cache,
-        full_scan_modules={
-            name
-            for name in requested_roots
-            if (source := scan_authorities.get(name)) is not None
-            and source.mode == "full"
-        },
-        import_roots=roots,
-        stdlib_root=stdlib_root,
-        stdlib_allowlist=stdlib_allowlist,
-        artifacts_root=artifacts_root,
-        slice_cache=slice_cache,
-        operation_counts=operation_counts,
-        target_python=target_python,
-    )
-    explicit_imports: set[str] = set()
-    for module_name in requested_roots:
-        source_path = support_paths[module_name]
-        support_slice = slices.get(source_path)
-        if support_slice is None:
-            continue
-        record = support_slice.scan
-        closure = _graph_discovery._discover_module_graph_from_paths(
-            (source_path,),
-            roots,
-            [root for root in roots if root != stdlib_root],
-            stdlib_root,
-            project_root=None,
-            stdlib_allowlist=stdlib_allowlist,
-            full_scan_roots=record.authority.mode == "full",
-            stub_parents=STUB_PARENT_MODULES,
-            discovery=discovery,
-            resolver_cache=resolver_cache,
-            precomputed_scans_by_path={source_path.resolve(): record},
-            import_admission_policy=_native_support_source_admission_policy(
-                native_artifact_plan
-            ),
-            allow_entry_external_imports=False,
-            target_python=target_python,
-            native_callable_exports={
-                module_name: callable_export_roots.get(module_name, ())
-            },
-        )
-        _graph_discovery._merge_discovered_module_graph(
-            module_graph,
-            scan_authorities,
-            closure,
-        )
-        explicit_imports.update(closure.explicit_imports)
-        for name in closure.graph:
-            _graph_discovery._record_module_reason(
-                module_reasons,
-                name,
-                ModuleReason.NATIVE_SUPPORT_SOURCE
-                if name == module_name
-                else ModuleReason.NATIVE_SUPPORT_SOURCE_CLOSURE,
-            )
-    return frozenset(explicit_imports)
-
-
-def _extend_native_runtime_python_import_closure(
-    *,
-    discovery: "_graph_discovery._ModuleGraphDiscovery",
-    module_graph: MutableMapping[str, Path],
-    scan_authorities: MutableMapping[str, _ModuleSourceScanAuthority],
-    module_reasons: MutableMapping[str, set[ModuleReason]],
-    native_artifact_plan,
-    roots: list[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    resolver_cache: "_module_resolution._ModuleResolutionCache",
-    target_python: TargetPythonVersion,
-) -> frozenset[str]:
-    """Admit declared C import requests through the live graph worklist."""
-    declared = frozenset(native_artifact_plan.runtime_python_imports())
-    for name in declared:
-        if name in module_graph:
-            _graph_discovery._record_module_reason(
-                module_reasons, name, ModuleReason.NATIVE_RUNTIME_PYTHON_IMPORT
-            )
-    pending = sorted(declared - module_graph.keys())
-    if not pending:
-        return declared
-    closure = _graph_discovery._discover_module_graph_from_paths(
-        (),
-        roots,
-        [root for root in roots if root != stdlib_root],
-        stdlib_root,
-        full_scan_roots=False,
-        project_root=None,
-        stdlib_allowlist=stdlib_allowlist,
-        stub_parents=STUB_PARENT_MODULES,
-        resolver_cache=resolver_cache,
-        discovery=discovery,
-        entry_imports=pending,
-        import_admission_policy=_native_support_source_admission_policy(
-            native_artifact_plan
-        ),
-        allow_entry_external_imports=True,
-        target_python=target_python,
-    )
-    _graph_discovery._merge_discovered_module_graph(
-        module_graph, scan_authorities, closure
-    )
-    for module_name in closure.graph:
-        _graph_discovery._record_module_reason(
-            module_reasons,
-            module_name,
-            ModuleReason.NATIVE_RUNTIME_PYTHON_IMPORT
-            if module_name in declared
-            else ModuleReason.NATIVE_RUNTIME_PYTHON_IMPORT_CLOSURE,
-        )
-    return declared | frozenset(closure.explicit_imports)
-
-
-def _support_source_import_bindings(
-    module_name: str,
-    tree: ast.Module,
-    *,
-    is_package: bool,
-    target_python: TargetPythonVersion,
-) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
-    imported_functions: dict[str, tuple[str, str]] = {}
-    imported_modules: dict[str, str] = {}
-    base_context = ModuleImportContext(
-        module_name,
-        is_package=is_package,
-        target_python=target_python.feature_version,
-    )
-    import_flow = analyze_module_import_flow(tree, base_context)
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                bind_name = python_import_binding(alias)
-                imported_modules[bind_name] = alias.name
-        elif isinstance(stmt, ast.ImportFrom):
-            contexts = tuple(
-                base_context.with_state(state) for state in import_flow.states_for(stmt)
-            )
-            source_modules = require_static_import_modules(
-                plan_static_import_request(
-                    StaticImportRequest.statement(stmt.module or "", level=stmt.level),
-                    contexts,
-                ),
-                consumer="native support binding graph",
-            )
-            if len(source_modules) != 1:
-                continue
-            source_module = source_modules[0]
-            for alias in stmt.names:
-                if alias.name == "*":
-                    continue
-                bind_name = alias.asname or alias.name
-                if stmt.module is None:
-                    imported_modules[bind_name] = ".".join(
-                        part for part in (source_module, alias.name) if part
-                    )
-                else:
-                    imported_functions[bind_name] = (source_module, alias.name)
-    return imported_functions, imported_modules
-
-
-def _support_source_top_level_defs(
-    tree: ast.Module,
-) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
-    return _native_support_slice.top_level_support_defs(tree)
-
-
-def _native_support_callable_export_roots_by_module(
-    native_artifact_plan,
-) -> dict[str, tuple[str, ...]]:
-    """The callable entries actually published by the native artifact."""
-    support_paths_by_module = native_artifact_plan.support_source_paths_by_module()
-    roots: dict[str, set[str]] = {}
-    for artifact in native_artifact_plan.artifacts:
-        for export in artifact.callable_exports:
-            provider_module = export.provider_module
-            if (
-                provider_module is not None
-                and provider_module in support_paths_by_module
-            ):
-                roots.setdefault(provider_module, set()).add(export.name)
-    return {
-        module: _native_support_slice.canonical_native_support_roots(names)
-        for module, names in sorted(roots.items())
-    }
-
-
-def _native_support_function_roots_by_module(
-    native_artifact_plan,
-    *,
-    target_python: TargetPythonVersion,
-    resolution_cache: "_module_resolution._ModuleResolutionCache",
-    callable_export_roots: Mapping[str, Sequence[str]] | None = None,
-) -> dict[str, tuple[str, ...]]:
-    support_paths_by_module = native_artifact_plan.support_source_paths_by_module()
-    if not support_paths_by_module:
-        return {}
-    roots = {
-        module: set(names)
-        for module, names in (
-            _native_support_callable_export_roots_by_module(native_artifact_plan)
-            if callable_export_roots is None
-            else callable_export_roots
-        ).items()
-    }
-    parsed: dict[str, ast.Module] = {}
-    support_defs_by_module: dict[
-        str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]
-    ] = {}
-    imports_by_module: dict[str, tuple[dict[str, tuple[str, str]], dict[str, str]]] = {}
-
-    def module_tree(module: str) -> ast.Module | None:
-        if module in parsed:
-            return parsed[module]
-        path = support_paths_by_module.get(module)
-        if path is None:
-            return None
-        try:
-            source = resolution_cache.read_module_source(path)
-            tree = resolution_cache.parse_module_ast(
-                path,
-                source,
-                filename=str(path),
-                target_python=target_python,
-            ).tree
-        except (OSError, SyntaxError, UnicodeDecodeError):
-            return None
-        parsed[module] = tree
-        support_defs_by_module[module] = _support_source_top_level_defs(tree)
-        imports_by_module[module] = _support_source_import_bindings(
-            module,
-            tree,
-            is_package=path.name == "__init__.py",
-            target_python=target_python,
-        )
-        return tree
-
-    class _ReferenceVisitor(ast.NodeVisitor):
-        def __init__(self, module: str) -> None:
-            self.module = module
-            self.local_refs: set[str] = set()
-            self.import_refs: set[tuple[str, str]] = set()
-
-        def visit_Name(self, node: ast.Name) -> None:
-            if not isinstance(node.ctx, ast.Load):
-                return
-            local_defs = support_defs_by_module.get(self.module, {})
-            if node.id in local_defs:
-                self.local_refs.add(node.id)
-            imported_functions, _imported_modules = imports_by_module.get(
-                self.module,
-                ({}, {}),
-            )
-            target = imported_functions.get(node.id)
-            if target is not None:
-                self.import_refs.add(target)
-
-        def visit_Attribute(self, node: ast.Attribute) -> None:
-            if isinstance(node.value, ast.Name):
-                _imported_functions, imported_modules = imports_by_module.get(
-                    self.module,
-                    ({}, {}),
-                )
-                target_module = imported_modules.get(node.value.id)
-                if target_module is not None:
-                    self.import_refs.add((target_module, node.attr))
-            self.generic_visit(node)
-
-    queue: list[tuple[str, str]] = [
-        (module, root)
-        for module, module_roots in roots.items()
-        for root in module_roots
+    stdlib_profile: str,
+    stdlib_allowlist: Collection[str],
+    include_modules: Sequence[str],
+    runtime_import_machinery: RuntimeImportMachinery,
+    normal_none_intrinsics: int,
+) -> ProgramFilesystemInputs:
+    """Supply admitted inputs. Rust orders roots and resolves providers."""
+    stdlib_root = stdlib_root.resolve()
+    module_roots = list(dict.fromkeys(resolved_build_entry.module_roots))
+    roots = list(dict.fromkeys([*module_roots, stdlib_root]))
+    toolchain_sources = stdlib_root.parent.parent
+    aliases = [
+        *resolved_build_entry.module_root_aliases,
+        # ``molt.stdlib.X`` names the SDK's own ``X``.
+        ("molt.stdlib", stdlib_root),
     ]
-    seen: set[tuple[str, str]] = set()
-    while queue:
-        module, root = queue.pop()
-        if (module, root) in seen:
-            continue
-        seen.add((module, root))
-        if module_tree(module) is None:
-            continue
-        support_defs = support_defs_by_module.get(module, {})
-        support_def = support_defs.get(root)
-        if support_def is None:
-            continue
-        visitor = _ReferenceVisitor(module)
-        visitor.visit(support_def)
-        for local_ref in sorted(visitor.local_refs):
-            if local_ref not in roots.setdefault(module, set()):
-                roots[module].add(local_ref)
-                queue.append((module, local_ref))
-        for target_module, target_name in sorted(visitor.import_refs):
-            if target_module not in support_paths_by_module:
-                continue
-            target_defs = support_defs_by_module.get(target_module)
-            if target_defs is None:
-                if module_tree(target_module) is None:
-                    continue
-                target_defs = support_defs_by_module.get(target_module, {})
-            if target_name not in target_defs:
-                continue
-            if target_name not in roots.setdefault(target_module, set()):
-                roots[target_module].add(target_name)
-                queue.append((target_module, target_name))
-    # Modules the native extensions import dynamically at runtime demand
-    # attributes from C code the AST slicer cannot see (numpy's
-    # IMPORT_GLOBAL pulls ComplexWarning and friends), so they carry no
-    # function roots: frontend lowering retains their full source and discovery
-    # retains their actual module initialization.
-    runtime_import_modules = native_artifact_plan.runtime_python_import_module_names()
-    return {
-        module: tuple(sorted(module_roots))
-        for module, module_roots in sorted(roots.items())
-        if module not in runtime_import_modules
-    }
-
-
-@_source_tree_fingerprint_transaction()
-def _native_support_source_slices(
-    *,
-    native_artifact_plan,
-    roots_by_module: Mapping[str, Sequence[str]],
-    resolution_cache: "_module_resolution._ModuleResolutionCache",
-    full_scan_modules: Collection[str] = (),
-    import_roots: Sequence[Path] | None = None,
-    stdlib_root: Path | None = None,
-    stdlib_allowlist: set[str] | None = None,
-    artifacts_root: Path,
-    slice_cache: MutableMapping[
-        tuple[Path, tuple[str, ...], ImportScanMode, str | None],
-        _NativeSupportSourceSlice | None,
-    ],
-    operation_counts: MutableMapping[str, int],
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-) -> dict[Path, _NativeSupportSourceSlice]:
-    support_slices: dict[Path, _NativeSupportSourceSlice] = {}
-    support_paths_by_module = native_artifact_plan.support_source_paths_by_module()
-    # Absence is no demand; an explicit empty tuple requests ordinary source.
-    for module, requested_roots in roots_by_module.items():
-        path = support_paths_by_module[module]
-        roots = _native_support_slice.canonical_native_support_roots(requested_roots)
-        mode = _source_import_scan._module_import_scan_mode(
-            module, full_scan=bool(roots) or module in full_scan_modules
-        )
-        purpose = (
-            _source_import_scan.SourceImportPurpose.INVENTORY
-            if roots
-            else _source_import_scan.SourceImportPurpose.EXECUTION
-        )
-        cache_key = (path.resolve(), roots, mode, resolution_cache.target_sys_platform)
-        operation_counts["native_support_slice_requests"] += 1
-        operation_counts["native_support_legacy_equivalent_source_parses"] += (
-            2 if roots else 1
-        )
-        if cache_key in slice_cache:
-            operation_counts["native_support_slice_cache_hits"] += 1
-            support_slice = slice_cache[cache_key]
-            if support_slice is not None:
-                support_slices[path] = support_slice
-            continue
-        operation_counts["native_support_slice_cache_misses"] += 1
-        previous_parse_count = resolution_cache.source_parse_count
-        try:
-            loaded_scan = _graph_discovery._load_module_import_scan(
-                path,
-                module_name=module,
-                is_package=path.name == "__init__.py",
-                import_scan_mode=mode,
-                purpose=purpose,
-                resolution_cache=resolution_cache,
-                project_root=artifacts_root,
-                roots=import_roots,
-                stdlib_root=stdlib_root,
-                stdlib_allowlist=stdlib_allowlist,
-                target_python=target_python,
-                native_support_function_roots=roots,
-                retain_source=False,
-                retain_tree=False,
+    providers = (
+        tuple(
+            ProgramFixedProvider(
+                name=name,
+                kind="policy_excluded",
+                sha256=None,
+                python_exports=(),
+                runtime_imports=(),
             )
-        except (OSError, SyntaxError, UnicodeDecodeError):
-            operation_counts["native_support_persisted_import_scan_misses"] += 1
-            operation_counts["native_support_source_parses"] += (
-                resolution_cache.source_parse_count - previous_parse_count
+            for name in PLATFORM_EXCLUDED_SUBMODULES
+        )
+        + tuple(
+            ProgramFixedProvider(
+                name=artifact.module,
+                kind="native_artifact",
+                sha256=tuple(bytes.fromhex(artifact.extension_sha256)),
+                python_exports=artifact.python_exports,
+                runtime_imports=artifact.runtime_python_import_modules,
             )
-            slice_cache[cache_key] = None
-            continue
-        counter = (
-            "native_support_persisted_import_scan_hits"
-            if loaded_scan.cache_hit
-            else "native_support_persisted_import_scan_misses"
+            for artifact in native_artifact_catalog.providers
         )
-        operation_counts[counter] += 1
-        operation_counts["native_support_source_parses"] += int(
-            loaded_scan.source_parsed
+        + tuple(
+            ProgramFixedProvider(
+                name=refusal.module,
+                kind="refused_native_artifact",
+                sha256=None,
+                python_exports=(),
+                runtime_imports=(),
+            )
+            for refusal in native_artifact_catalog.refusals
         )
-        operation_counts["native_support_source_prunes"] += int(
-            loaded_scan.source_pruned
-        )
-        assert loaded_scan.snapshot is not None
-        support_slice = _NativeSupportSourceSlice(
-            scan=_graph_discovery._bind_precomputed_module_import_scan(
-                path,
-                module_name=module,
-                import_scan_mode=mode,
-                purpose=purpose,
-                is_package=path.name == "__init__.py",
-                package_paths=(path.parent,) if path.name == "__init__.py" else (),
-                scan=loaded_scan.scan,
-                snapshot=loaded_scan.snapshot,
-                target_sys_platform=resolution_cache.target_sys_platform,
-                target_python=target_python,
-                native_support_function_roots=roots,
+    )
+    support_sources = _ExternalPackageNativeArtifactPlan(
+        artifacts=native_artifact_catalog.providers
+    ).support_sources()
+    # The manifest pins each support source; the compiler roots those of
+    # reached artifacts and slices them to the exports they provide.
+    native_support = tuple(
+        ProgramNativeSupport(
+            artifact=tuple(bytes.fromhex(artifact.extension_sha256)),
+            module=module,
+            path=str(path),
+            digest=tuple(bytes.fromhex(digest)),
+            exports=tuple(
+                sorted(
+                    {
+                        export.name
+                        for export in artifact.callable_exports
+                        if export.provider_module == module
+                    }
+                )
             ),
         )
-        slice_cache[cache_key] = support_slice
-        support_slices[path] = support_slice
-    return support_slices
-
-
-def _longest_module_prefix(
-    module_name: str,
-    candidates: Collection[str],
-) -> str | None:
-    for candidate in reversed(
-        _module_dependency_authority._expand_module_chain_cached(module_name)
-    ):
-        if candidate in candidates:
-            return candidate
-    return None
-
-
-def _missing_native_support_artifact_imports(
-    *,
-    support_explicit_imports: Collection[str],
-    module_graph: Mapping[str, Path],
-    native_artifact_plan,
-    native_artifact_manifests: Mapping[Path, Mapping[str, object]],
-) -> tuple[str, ...]:
-    if not support_explicit_imports or not native_artifact_plan.artifacts:
-        return ()
-    native_packages = frozenset(
-        artifact.package for artifact in native_artifact_plan.artifacts
+        for artifact, module, path, digest in support_sources
     )
-    native_modules = native_artifact_plan.native_module_names()
-    exact_native_providers = frozenset(
-        {artifact.module for artifact in native_artifact_plan.artifacts}
-        | native_artifact_plan.support_source_module_names()
-    )
-    source_modules = frozenset(module_graph)
-    runtime_import_modules = native_artifact_plan.runtime_python_import_module_names()
-    object_closure_source_paths, object_closure_source_hashes = (
-        _native_artifact_object_closure_source_custody(
-            native_artifact_plan,
-            native_artifact_manifests=native_artifact_manifests,
+    image_scope = resolved_build_entry.image_scope
+    assert image_scope is not None
+    selector = (
+        ProgramEntrySelector(kind="file", value=str(resolved_build_entry.source_path))
+        if image_scope.entry_execution_kind == "script"
+        else ProgramEntrySelector(
+            kind="module", value=resolved_build_entry.entry_module
         )
     )
-    missing: list[str] = []
-    for import_name in sorted(set(support_explicit_imports)):
-        if import_name in source_modules or import_name in native_modules:
-            continue
-        if not any(
-            import_name == package or import_name.startswith(package + ".")
-            for package in native_packages
-        ):
-            continue
-        source_candidates = _native_support_artifact_source_candidates(
-            native_artifact_plan=native_artifact_plan,
-            module_name=import_name,
-            native_artifact_manifests=native_artifact_manifests,
-        )
-        if source_candidates:
-            if _native_support_import_has_object_closure_custody(
-                source_candidates=source_candidates,
-                object_closure_source_paths=object_closure_source_paths,
-                object_closure_source_hashes=object_closure_source_hashes,
-            ):
-                continue
-            # A genuine native submodule whose upstream native source
-            # (.pyx/.c/.cpp) is present but carries no compiled artifact or
-            # source-graph custody must fail closed as a missing artifact, even
-            # when its parent package init is a full-body runtime-import
-            # provider. The attribute exemptions below would otherwise silently
-            # treat an uncustodied native module as a re-exported attribute and
-            # drop it from the reachability check.
-            missing.append(import_name)
-            continue
-        parent = import_name.rsplit(".", 1)[0] if "." in import_name else ""
-        if parent and parent in runtime_import_modules:
-            # The parent is a runtime-import custody module compiled with
-            # its full body (exempt from support pruning), so this name is
-            # a re-exported attribute, not a missing native module.
-            continue
-        source_prefix = _longest_module_prefix(import_name, source_modules)
-        if source_prefix is not None:
-            source_path = module_graph[source_prefix]
-            if source_prefix == import_name or source_path.name != "__init__.py":
-                continue
-        native_prefix = _longest_module_prefix(import_name, native_modules)
-        if native_prefix in exact_native_providers:
-            continue
-        missing.append(import_name)
-    return tuple(missing)
-
-
-def _native_support_import_has_object_closure_custody(
-    *,
-    source_candidates: Sequence[Path],
-    object_closure_source_paths: Collection[Path],
-    object_closure_source_hashes: Collection[str],
-) -> bool:
-    if not source_candidates:
-        return False
-    closure_sources = frozenset(path.resolve() for path in object_closure_source_paths)
-    for path in source_candidates:
-        if path.resolve() in closure_sources:
-            return True
-        try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            continue
-        if digest in object_closure_source_hashes:
-            return True
-    return False
-
-
-def _native_artifact_object_closure_source_custody(
-    native_artifact_plan,
-    *,
-    native_artifact_manifests: Mapping[Path, Mapping[str, object]],
-) -> tuple[frozenset[Path], frozenset[str]]:
-    sources: set[Path] = set()
-    source_hashes: set[str] = set()
-    for artifact in native_artifact_plan.artifacts:
-        manifest = native_artifact_manifests[artifact.manifest_path.resolve()]
-        object_closure = manifest.get("object_closure")
-        objects = (
-            object_closure.get("objects")
-            if isinstance(object_closure, Mapping)
-            else None
-        )
-        if not isinstance(objects, list):
-            continue
-        for item in objects:
-            if not isinstance(item, Mapping):
-                continue
-            raw_source = item.get("source")
-            if not isinstance(raw_source, str) or not raw_source.strip():
-                continue
-            raw_sha256 = item.get("source_sha256")
-            if isinstance(raw_sha256, str) and re.fullmatch(
-                r"[0-9a-fA-F]{64}", raw_sha256.strip()
-            ):
-                source_hashes.add(raw_sha256.strip().lower())
-            source_path, errors = resolve_source_extension_manifest_input(
-                raw_source,
-                manifest_path=artifact.manifest_path,
-                expected_sha256=(
-                    raw_sha256.strip()
-                    if isinstance(raw_sha256, str) and raw_sha256.strip()
-                    else None
-                ),
-            )
-            if errors or source_path is None:
-                continue
-            sources.add(source_path.resolve())
-    return frozenset(sources), frozenset(source_hashes)
-
-
-def _native_support_artifact_source_candidates(
-    *,
-    native_artifact_plan,
-    module_name: str,
-    native_artifact_manifests: Mapping[Path, Mapping[str, object]],
-) -> tuple[Path, ...]:
-    candidates: list[Path] = []
-    seen: set[Path] = set()
-    for artifact in native_artifact_plan.artifacts:
-        package = artifact.package
-        if module_name == package:
-            continue
-        if not module_name.startswith(package + "."):
-            continue
-        module_parts = tuple(
-            part for part in module_name[len(package) + 1 :].split(".") if part
-        )
-        if not module_parts:
-            continue
-        leaf = module_parts[-1]
-        parent_parts = module_parts[:-1]
-        search_roots = (
-            artifact.package_dir.joinpath(*parent_parts),
-            artifact.package_dir.joinpath(*parent_parts, "src"),
-            artifact.package_dir / "src",
-            *_native_support_artifact_manifest_search_roots(
-                manifest=native_artifact_manifests[artifact.manifest_path.resolve()],
-                manifest_path=artifact.manifest_path,
-            ),
-        )
-        for search_root in search_roots:
-            for suffix in _NATIVE_SUPPORT_ARTIFACT_SOURCE_SUFFIXES:
-                candidate = (search_root / f"{leaf}{suffix}").resolve()
-                if candidate in seen or not candidate.is_file():
-                    continue
-                seen.add(candidate)
-                candidates.append(candidate)
-    return tuple(candidates)
-
-
-def _native_support_artifact_manifest_search_roots(
-    *,
-    manifest: Mapping[str, object],
-    manifest_path: Path,
-) -> tuple[Path, ...]:
-    roots: list[Path] = []
-    sources = manifest.get("sources", [])
-    if not isinstance(sources, list):
-        raise ValueError(f"manifest sources must be a list: {manifest_path}")
-    for raw_path in sources:
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            raise ValueError(
-                f"manifest source must be a non-empty path: {manifest_path}"
-            )
-        source = Path(raw_path).expanduser()
-        if not source.is_absolute():
-            source = manifest_path.parent / source
-        roots.append(source.resolve().parent)
-    build = manifest.get("build")
-    if isinstance(build, Mapping):
-        include_dirs = build.get("include_dirs", [])
-        if not isinstance(include_dirs, list):
-            raise ValueError(f"manifest include_dirs must be a list: {manifest_path}")
-        for raw_path in include_dirs:
-            if not isinstance(raw_path, str) or not raw_path.strip():
-                raise ValueError(
-                    f"manifest include directory must be a path: {manifest_path}"
-                )
-            # Location-neutral build tokens are provenance, not search roots.
-            if raw_path.startswith("@"):
-                continue
-            root = Path(raw_path).expanduser()
-            if not root.is_absolute():
-                root = manifest_path.parent / root
-            roots.append(root.resolve())
-    return tuple(dict.fromkeys(roots))
-
-
-def _custodied_native_artifact_manifest(artifact) -> Mapping[str, object]:
-    manifest_path = artifact.manifest_path.resolve()
-    try:
-        manifest_bytes = manifest_path.read_bytes()
-    except OSError as exc:
-        raise ValueError(
-            "external native artifact manifest cannot be read under its planned "
-            f"identity for {artifact.module}: {manifest_path}: {exc}"
-        ) from exc
-    actual_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
-    expected_sha256 = artifact.manifest_sha256.lower()
-    if actual_sha256 != expected_sha256:
-        raise ValueError(
-            "external native artifact manifest changed after plan validation for "
-            f"{artifact.module}: {manifest_path}; expected sha256 "
-            f"{expected_sha256}, got {actual_sha256}. Rebuild the native artifact "
-            "plan before module discovery."
-        )
-    try:
-        manifest = json.loads(manifest_bytes.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise ValueError(
-            "external native artifact manifest bytes named by the plan are invalid "
-            f"for {artifact.module}: {manifest_path}: {exc}"
-        ) from exc
-    if not isinstance(manifest, Mapping):
-        raise ValueError(
-            "external native artifact manifest bytes named by the plan must decode "
-            f"to an object for {artifact.module}: {manifest_path}"
-        )
-    return manifest
-
-
-def _custodied_native_artifact_manifests(
-    native_artifact_plan,
-) -> Mapping[Path, Mapping[str, object]]:
-    manifests: dict[Path, Mapping[str, object]] = {}
-    manifest_digests: dict[Path, str] = {}
-    for artifact in native_artifact_plan.artifacts:
-        manifest_path = artifact.manifest_path.resolve()
-        expected_sha256 = artifact.manifest_sha256.lower()
-        existing_sha256 = manifest_digests.get(manifest_path)
-        if existing_sha256 is not None:
-            if existing_sha256 == expected_sha256:
-                continue
-            raise ValueError(
-                "external native artifact plan assigns conflicting digests to "
-                f"shared manifest path {manifest_path}: {existing_sha256} and "
-                f"{expected_sha256}"
-            )
-        manifests[manifest_path] = _custodied_native_artifact_manifest(artifact)
-        manifest_digests[manifest_path] = expected_sha256
-    return MappingProxyType(manifests)
-
-
-def _format_missing_native_support_artifact_imports(
-    *,
-    missing_imports: Sequence[str],
-    native_artifact_plan,
-    native_artifact_manifests: Mapping[Path, Mapping[str, object]],
-) -> str:
-    details: list[str] = []
-    for module_name in missing_imports:
-        candidates = _native_support_artifact_source_candidates(
-            native_artifact_plan=native_artifact_plan,
-            module_name=module_name,
-            native_artifact_manifests=native_artifact_manifests,
-        )
-        if candidates:
-            preview = ", ".join(str(path) for path in candidates[:4])
-            suffix = "" if len(candidates) <= 4 else ", ..."
-            details.append(f"{module_name} (source candidates: {preview}{suffix})")
-        else:
-            details.append(
-                f"{module_name} (no .pyx/.c/.cpp source candidate found under the "
-                "admitted package roots)"
-            )
-    return (
-        "reachable native support source imports native package modules without "
-        "source or artifact custody: "
-        + "; ".join(details)
-        + ". Configure the upstream package for the target, publish reachable "
-        "static_link artifacts from that target-specific source plan, and admit "
-        "those modules through sidecar custody; Molt will not synthesize native "
-        "package modules from package visibility."
-    )
-
-
-def _runtime_import_parent_modules(
-    roots: Collection[str],
-    *,
-    known_modules: Collection[str],
-) -> frozenset[str]:
-    known = set(known_modules)
-    parents: set[str] = set()
-    for root in roots:
-        parts = root.split(".")
-        for idx in range(1, len(parts)):
-            parent = ".".join(parts[:idx])
-            if parent in known:
-                parents.add(parent)
-    return frozenset(parents)
-
-
-@dataclass(frozen=True)
-class _RuntimeImportClosure:
-    policy: _RuntimeImportSupportPolicy
-    custody: _RuntimeImportScanCustody | None
-    dispatch_roots: frozenset[str]
-
-
-@_source_tree_fingerprint_transaction()
-def _finalize_runtime_import_closure(
-    *,
-    discovery: "_graph_discovery._ModuleGraphDiscovery",
-    module_graph: MutableMapping[str, Path],
-    scan_authorities: MutableMapping[str, _ModuleSourceScanAuthority],
-    module_reasons: MutableMapping[str, set[ModuleReason]],
-    explicit_imports: Collection[str],
-    dispatch_roots: Collection[str],
-    module_resolution_cache: "_module_resolution._ModuleResolutionCache",
-    roots: Sequence[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    target_python: TargetPythonVersion,
-    import_admission_policy: _ImportAdmissionPolicy | None,
-    previous_custody: _RuntimeImportScanCustody | None = None,
-    project_root: Path | None = None,
-    runtime_import_machinery: RuntimeImportMachinery = RuntimeImportMachinery.PYTHON,
-) -> _RuntimeImportClosure:
-    """Seal source custody independently of the backend's dispatch representation.
-
-    Both registry rows and source-emitted dispatch consume the retained roots.
-    This proves the finite source closure, not that a target can execute its
-    operations; generated target admission owns that separate contract.
-
-    An unresolved package anchor needs custody of the compiled registry.
-    Recompute finder demand after each admission so only a reached protocol
-    call or import-state write adds the Python machinery roots. Targets with
-    a ``REGISTRY_ONLY`` runtime still seal registry custody.
-    """
-    runtime_roots = set(dispatch_roots) | set(explicit_imports)
-    prior = previous_custody
-    while True:
-        policy = _module_import_scanner._module_graph_needs_runtime_import_support(
-            module_graph=module_graph,
-            scan_authority=_ModuleGraphScanAuthority(tuple(scan_authorities.values())),
-            reached_writes=discovery.reached_namespace_writes(),
-        )
-        machinery_roots = (
-            _module_import_scanner._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
-            if policy.needs_runtime_import_support
-            and runtime_import_machinery is RuntimeImportMachinery.PYTHON
-            else ()
-        )
-        owners: dict[str, Path] = {}
-        for name in machinery_roots:
-            path = _module_resolution._resolve_module_path(
-                name,
-                [stdlib_root],
-                import_topology=module_resolution_cache.import_topology,
-            )
-            if path is None:
-                raise UnresolvedRoot(name, ModuleReason.RUNTIME_IMPORT_ROOT)
-            path = path.resolve()
-            if name in module_graph and module_graph[name].resolve() != path:
-                raise ValueError(
-                    f"Runtime import support has conflicting source authority: {name}"
-                )
-            owners[name] = path
-        for name, source in scan_authorities.items():
-            if not source.requires_runtime_package_anchor:
-                continue
-            path = module_graph.get(name)
-            if path is None:
-                raise ValueError(
-                    f"dynamic relative import owner left the module graph: {name!r}"
-                )
-            source.validate(name, path)
-            owners[name] = path.resolve()
-        if not owners:
-            return _RuntimeImportClosure(policy, None, frozenset(runtime_roots))
-        owner_sources = tuple(sorted(owners.items()))
-        owner_digests_list: list[tuple[str, str]] = []
-        for name, path in owner_sources:
-            source_authority = scan_authorities.get(name)
-            native_roots = (
-                source_authority.body_selection.roots
-                if source_authority is not None
-                else ()
-            )
-            owner_digests_list.append(
+    # Indices preserve the order of each search scope. An alias admits
+    # only its package, even if its directory is also a search root.
+    slots = {
+        directory: index
+        for index, directory in enumerate(
+            dict.fromkeys(
                 (
-                    name,
-                    module_resolution_cache.module_ast_digest(
-                        path, native_roots=native_roots, target_python=target_python
-                    ),
+                    *roots,
+                    *import_admission_policy.program_roots,
+                    *import_admission_policy.external_roots,
+                    toolchain_sources,
                 )
             )
-        owner_digests = tuple(owner_digests_list)
-        catalog_names = runtime_roots | _runtime_import_parent_modules(
-            runtime_roots,
-            known_modules=set(module_graph),
         )
-        catalog = tuple(
-            sorted(
-                {
-                    **{
-                        name: path.resolve()
-                        for name, path in module_graph.items()
-                        if name in catalog_names
-                    },
-                    **owners,
-                }.items()
-            )
+    }
+    directories = tuple(
+        ProgramRoot(
+            path=str(directory),
+            kind=(
+                "stdlib"
+                if directory == stdlib_root
+                else "program"
+                if directory in import_admission_policy.program_roots
+                else "external"
+                if directory in import_admission_policy.external_roots
+                else "search"
+            ),
         )
-        owners_have_full_scan_authority = all(
-            (source := scan_authorities.get(name)) is not None
-            and source.mode == "full"
-            and source.source_path.resolve() == path
-            for name, path in owner_sources
-        )
-        if (
-            prior is not None
-            and prior.owners == owner_sources
-            and prior.catalog == catalog
-            and prior.owner_ast_digests == owner_digests
-            and owners_have_full_scan_authority
-        ):
-            # One immutable owner survives a fixed point. Revalidate live source
-            # availability and graph membership without reconstructing its maps.
-            prior.validate_graph(module_graph)
-            return _RuntimeImportClosure(
-                policy, prior, frozenset(runtime_roots | set(prior.modules))
-            )
-        custody = _RuntimeImportScanCustody(owner_sources, catalog, owner_digests)
-        closure = _graph_discovery._extend_module_graph_with_closure(
-            module_graph,
-            scan_authorities=scan_authorities,
-            entry_paths=tuple(owners.values()),
-            full_scan_roots=True,
-            roots=roots,
-            module_roots=roots,
-            stdlib_root=stdlib_root,
-            project_root=project_root,
-            stdlib_allowlist=stdlib_allowlist,
-            discovery=discovery,
-            resolver_cache=module_resolution_cache,
-            diagnostics_enabled=True,
-            module_reasons=module_reasons,
-            root_reason=ModuleReason.RUNTIME_IMPORT_ROOT,
-            import_admission_policy=import_admission_policy,
-            target_python=target_python,
-            runtime_import_custody=custody,
-        )
-        runtime_roots.update(closure.graph)
-        runtime_roots.update(closure.explicit_imports)
-        runtime_roots.update(
-            _runtime_import_parent_modules(
-                runtime_roots, known_modules=set(module_graph)
-            )
-        )
-        custody.validate_graph(module_graph)
-        runtime_roots.update(custody.modules)
-        prior = custody
-
-
-def _require_package_parent_closure(
-    known_modules: frozenset[str], *, stub_parents: Collection[str]
-) -> None:
-    """Doc 60 slice 1, R4: importing ``a.b`` runs ``a`` first, so ``a`` is in
-    the image (a source, native or namespace module) or is a stub parent."""
-    allowed = known_modules | frozenset(stub_parents)
-    orphans = sorted(
-        f"{name} (parent {parent})"
-        for name in known_modules
-        if (parent := name.rpartition(".")[0]) and parent not in allowed
+        for directory in slots
     )
-    if orphans:
-        raise ValueError(
-            "internal error: the import plan is not closed under package parents: "
-            + ", ".join(orphans)
+    return ProgramFilesystemInputs(
+        cwd=str(Path.cwd().resolve()),
+        selectors=(selector,),
+        roots=directories
+        + tuple(ProgramRoot(path=str(path), kind="alias") for _, path in aliases),
+        search=tuple(slots[path] for path in roots),
+        sdk_search=ProgramSdkSearch(
+            stdlib_modules=tuple(sorted(stdlib_allowlist)),
+            extension_modules=tuple(sorted(CPYTHON_C_MODULES[target_python.short])),
+            toolchain_package="molt",
+            toolchain_members=tuple(
+                root.name
+                for root in _module_resolution._runtime_owned_module_roots(stdlib_root)
+            ),
+            regression_package="test",
+            regression_data="test.tokenizedata",
+            use_checkout_tests=bool(os.environ.get("MOLT_REGRTEST_CPYTHON_DIR")),
+        ),
+        aliases=tuple(
+            ProgramSourceAlias(package=name, root=index)
+            for index, (name, _) in enumerate(aliases, start=len(directories))
+        ),
+        external_packages=tuple(
+            sorted(import_admission_policy.admitted_external_packages)
+        ),
+        stdlib_members=_sdk_members(stdlib_root),
+        explicit_roots=tuple(include_modules),
+        core_roots=_module_stdlib_policy._core_stdlib_module_names_for_profile(
+            stdlib_profile
+        ),
+        spawn_root=None if is_wasm_target(target) else ENTRY_OVERRIDE_SPAWN,
+        machinery_roots=(
+            _module_import_scanner._RUNTIME_IMPORT_SUPPORT_ROOT_MODULES
+            if runtime_import_machinery is RuntimeImportMachinery.PYTHON
+            else ()
+        ),
+        machinery_implementation=tuple(
+            sorted(
+                _module_import_scanner._RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES
+            )
+        ),
+        providers=providers,
+        native_source_packages=tuple(
+            sorted(import_admission_policy.native_artifact_source_packages)
+        ),
+        native_support=native_support,
+        source_premise=OwnerScanPremise(
+            foreign_writes=(),
+            foreign_universe=None,
+            noncanonical_imports=(),
+            member_writes=(0, 0, 0),
+            entry_member_writes=(0, 0, 0),
+            normal_none_intrinsics=identity_words(normal_none_intrinsics),
+            code_rebinding=False,
+            opaque_activation_sources=(),
+        ),
+        canonical_imports=True,
+        diagnostic_authority=_diagnostic_authority(target_python),
+        assessments=(),
+    )
+
+
+_SYNTAX_KINDS: Mapping[SyntaxErrorName, ProgramSyntaxErrorKind] = {
+    "SyntaxError": "syntax",
+    "IndentationError": "indentation",
+    "TabError": "tab",
+}
+_SYNTAX_NAMES = {kind: name for name, kind in _SYNTAX_KINDS.items()}
+_TEXT_ATTRIBUTES = frozenset({"msg", "filename", "text"})
+
+
+class EntryCodegenError(ValueError):
+    """A target code-generation error in the entry source."""
+
+
+def _text(value: object) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    raise ValueError(f"unsupported SyntaxError text {value!r}")
+
+
+def _number(value: object) -> int | None:
+    if value is None or type(value) is int:
+        return value
+    raise ValueError(f"unsupported SyntaxError number {value!r}")
+
+
+def _wire_syntax_diagnostic(info: ModuleSyntaxErrorInfo) -> ProgramSyntaxDiagnostic:
+    """The parser's constructor arguments and overrides, as the stage holds them."""
+    match info.args:
+        case (str() as message,):
+            location = None
+        case (str() as message, tuple() as details) if len(details) in (4, 6):
+            end = len(details) == 6
+            location = ProgramSyntaxLocation(
+                filename=_text(details[0]),
+                lineno=_number(details[1]),
+                offset=_number(details[2]),
+                text=_text(details[3]),
+                end=end,
+                end_lineno=_number(details[4]) if end else None,
+                end_offset=_number(details[5]) if end else None,
+            )
+        case _:
+            raise ValueError(f"unsupported SyntaxError arguments: {info.args!r}")
+    return ProgramSyntaxDiagnostic(
+        kind=_SYNTAX_KINDS[info.exception_name],
+        message=message,
+        location=location,
+        overrides=tuple(
+            ProgramSyntaxOverride(
+                attribute=attribute,
+                text=_text(value) if attribute in _TEXT_ATTRIBUTES else None,
+                number=None if attribute in _TEXT_ATTRIBUTES else _number(value),
+            )
+            for attribute, value in info.attribute_overrides
+        ),
+    )
+
+
+def _syntax_error_info(diagnostic: ProgramSyntaxDiagnostic) -> ModuleSyntaxErrorInfo:
+    """The exception a guest import of a refused source raises."""
+    location = diagnostic.location
+    args: tuple[object, ...]
+    if location is None:
+        args = (diagnostic.message,)
+    else:
+        details: tuple[object, ...] = (
+            location.filename,
+            location.lineno,
+            location.offset,
+            location.text,
         )
+        if location.end:
+            details += (location.end_lineno, location.end_offset)
+        args = (diagnostic.message, details)
+    return ModuleSyntaxErrorInfo(
+        exception_name=_SYNTAX_NAMES[diagnostic.kind],
+        args=args,
+        attribute_overrides=tuple(
+            (
+                row.attribute,
+                row.text if row.attribute in _TEXT_ATTRIBUTES else row.number,
+            )
+            for row in diagnostic.overrides
+        ),
+    )
+
+
+def _refused_source_error(row: ProgramRefusedSource) -> ModuleSyntaxErrorInfo:
+    refusal = row.codegen_refusal
+    if row.diagnostic is not None and refusal is None:
+        return _syntax_error_info(row.diagnostic)
+    if refusal is None or row.diagnostic is not None:
+        raise ValueError(
+            "the compiler must provide one diagnostic for a refused source"
+        )
+    if refusal.kind == "docstring_encoding":
+        args = refusal.encoding_error
+        if args is None:
+            raise ValueError(
+                "the compiler omitted the docstring encoding error arguments"
+            )
+        return ModuleSyntaxErrorInfo(
+            "UnicodeEncodeError",
+            (
+                args.encoding,
+                "".join(map(chr, args.object)),
+                args.start,
+                args.end,
+                args.reason,
+            ),
+            (),
+        )
+    if refusal.kind != "codegen_syntax" or refusal.encoding_error is not None:
+        raise ValueError(f"unexpected code-generation refusal {refusal.kind!r}")
+    path = Path(row.path)
+    snapshot = _module_source.PythonSourceSnapshot.capture(path)
+    if snapshot.sha256 != row.raw_digest:
+        raise _module_source.PythonSourceChangedError(
+            f"source changed during diagnosis: {path}"
+        )
+    filename = _module_resolution._toolchain_package_root().logical_source_path(path)
+    lines = snapshot.text_for_filename(filename).split("\n")
+    line = lines[refusal.lineno - 1]
+    end_line = lines[refusal.end_lineno - 1]
+    offset = len(line.encode()[: refusal.col_offset].decode()) + 1
+    end_offset = len(end_line.encode()[: refusal.end_col_offset].decode()) + 1
+    return ModuleSyntaxErrorInfo(
+        "SyntaxError",
+        (
+            refusal.message,
+            (
+                filename,
+                refusal.lineno,
+                offset,
+                line + "\n",
+                refusal.end_lineno,
+                end_offset,
+            ),
+        ),
+        (),
+    )
+
+
+def _diagnostic_authority(target_python: TargetPythonVersion) -> tuple[int, ...]:
+    return tuple(
+        hashlib.sha256(f"cpython:{sys.version}:{target_python.short}".encode()).digest()
+    )
+
+
+def _assess_source(
+    row: ProgramUndiagnosedSource, target_python: TargetPythonVersion
+) -> ProgramSourceAssessment:
+    """The driver's diagnostic for a source the compiler's parser rejected, or
+    the text a codec the compiler lacks decodes (C1 debt: a Rust producer
+    retires this)."""
+    from molt.cli.frontend_pipeline import _syntax_error_info_from_exception
+
+    path = Path(row.path)
+    snapshot = _module_source.PythonSourceSnapshot.capture(path)
+    if snapshot.sha256 != row.raw_digest:
+        raise _module_source.PythonSourceChangedError(
+            f"source changed during diagnosis: {row.path}"
+        )
+    # The diagnostic names the path the module's code reports (HF-372).
+    filename = _module_resolution._toolchain_package_root().logical_source_path(path)
+    try:
+        text = snapshot.text_for_filename(filename)
+        _parse_source_for_target(text, filename=filename, target_python=target_python)
+    except SyntaxError as exc:
+        return ProgramSourceAssessment(
+            path=row.path,
+            raw_digest=row.raw_digest,
+            diagnostic=_wire_syntax_diagnostic(_syntax_error_info_from_exception(exc)),
+            decoded_text=None,
+        )
+    return ProgramSourceAssessment(
+        path=row.path, raw_digest=row.raw_digest, diagnostic=None, decoded_text=text
+    )
+
+
+def _source_key(key: SourceKey) -> PythonSourceKey:
+    return (key.line, key.col, key.end_line, key.end_col, key.kind)
+
+
+def _namespace_premise(
+    row: ProgramNamespacePremise, normal_none_intrinsics: int
+) -> PythonNamespacePremise:
+    return PythonNamespacePremise(
+        foreign_writes=None
+        if row.foreign_writes is None
+        else tuple(row.foreign_writes),
+        member_writes=sum(w << (64 * i) for i, w in enumerate(row.member_writes)),
+        entry_member_writes=sum(
+            w << (64 * i) for i, w in enumerate(row.entry_member_writes)
+        ),
+        noncanonical_imports=tuple(row.noncanonical_imports),
+        opaque_activation_sources=(
+            None
+            if row.opaque_activation_sources is None
+            else tuple(map(_source_key, row.opaque_activation_sources))
+        ),
+        namespace_reflected=row.namespace_reflected,
+        exact_receivers=tuple(
+            (_source_key(pair.function), _source_key(pair.owner))
+            for pair in row.exact_receivers
+        ),
+        resolved_initializers=tuple(
+            ResolvedInitializer(
+                _source_key(item.initializer),
+                _source_key(item.owner),
+                tuple(map(_source_key, item.sites)),
+            )
+            for item in row.resolved_initializers
+        ),
+        initializer_refusals=tuple(
+            (_source_key(row.owner), row.reason) for row in row.initializer_refusals
+        ),
+        code_rebinding=row.code_rebinding,
+        escape_writes=tuple((w.name, w.writer) for w in row.escape_writes),
+        instance_class_writer=row.instance_class_writer,
+        frame_locals_writer=row.frame_locals_writer,
+        cell_writer=row.cell_writer,
+        normal_none_intrinsics=normal_none_intrinsics,
+    )
+
+
+def _bound(bound: StringBound) -> PythonStringBound:
+    return PythonStringBound(bound.prefix, bound.suffix, bound.minimum)
+
+
+def _writer(writer: ProgramImportWriter) -> ImportWriter:
+    return ImportWriter(writer.site, writer.construct)
+
+
+def _import_redirects(row: ProgramImportRedirects) -> ImportRedirects:
+    return import_redirects(
+        global_writers=map(_writer, row.global_writers),
+        key_writers=((w.key, _writer(w.writer)) for w in row.key_writers),
+        bound_writers=((_bound(w.bound), _writer(w.writer)) for w in row.bound_writers),
+        guarded=(
+            (
+                g.name if g.bound is None else _bound(g.bound),
+                _writer(g.writer),
+                tuple(g.initialized),
+            )
+            for g in row.guarded
+        ),
+        spec_writers=((w.module, _writer(w.writer)) for w in row.spec_writers),
+        spec_member_stores=map(_writer, row.spec_member_stores),
+        escaped=None if row.escaped is None else row.escaped,
+        import_hook_writers=map(_writer, row.import_hook_writers),
+    )
+
+
+def _parents(names: Collection[str], known: Collection[str]) -> frozenset[str]:
+    """The known package parents an import of each name runs first."""
+    return frozenset(
+        parent
+        for name in names
+        for depth in range(1, name.count(".") + 1)
+        if (parent := name.rsplit(".", depth)[0]) in known
+    )
+
+
+_ROLE_REASONS = {
+    "explicit": ModuleReason.EXPLICIT_ROOT,
+    "core": ModuleReason.CORE_REQUIRED,
+    "native_runtime": ModuleReason.NATIVE_RUNTIME_PYTHON_IMPORT,
+    "spawn": ModuleReason.SPAWN_ROOT,
+    "import_machinery": ModuleReason.RUNTIME_IMPORT_ROOT,
+}
 
 
 @_source_tree_fingerprint_transaction()
-def _materialize_import_plan(
+def _prepare_import_plan(
     *,
-    prepared_module_graph: _PreparedEntryModuleGraph,
-    module_reasons: MutableMapping[str, set[ModuleReason]],
+    resolved_build_entry: _ResolvedBuildEntry,
+    import_admission_policy: _ImportAdmissionPolicy,
+    native_artifact_catalog: _NativeArtifactCatalog,
     stdlib_root: Path,
-    artifacts_root: Path,
-    entry_module: str,
-    diagnostics_enabled: bool,
+    target: Target,
+    target_python: TargetPythonVersion,
+    target_sys_platform: str | None,
+    stdlib_profile: str,
+    include_modules: Sequence[str],
+    runtime_import_machinery: RuntimeImportMachinery,
+    normal_none_intrinsics: int,
+    syntax_facts: SyntaxFactsTable,
+    module_reasons: dict[str, set[ModuleReason]],
 ) -> _ImportPlan:
-    discovery = prepared_module_graph.discovery
-    module_graph = dict(prepared_module_graph.module_graph)
-    scan_authorities = dict(prepared_module_graph.scan_authority.by_module)
-    runtime_closure = _RuntimeImportClosure(
-        prepared_module_graph.runtime_import_support_policy,
-        prepared_module_graph.runtime_import_scan_custody,
-        prepared_module_graph.runtime_import_dispatch_roots,
-    )
-    stdlib_allowlist = set(prepared_module_graph.stdlib_allowlist)
-    stub_parents = set(prepared_module_graph.stub_parents)
-    support_explicit_imports: set[str] = set()
-    module_graph_operation_counts = {
-        "native_support_iterations": 0,
-        "native_support_slice_requests": 0,
-        "native_support_slice_cache_hits": 0,
-        "native_support_slice_cache_misses": 0,
-        "native_support_persisted_import_scan_hits": 0,
-        "native_support_persisted_import_scan_misses": 0,
-        "native_support_source_parses": 0,
-        "native_support_source_prunes": 0,
-        "native_support_legacy_equivalent_source_parses": 0,
-    }
-    native_support_slice_cache: dict[
-        tuple[Path, tuple[str, ...], ImportScanMode, str | None],
-        _NativeSupportSourceSlice | None,
-    ] = {}
-    native_artifact_plan = _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
-    while True:
-        module_graph_operation_counts["native_support_iterations"] += 1
-        native_artifact_reachable_imports = (
-            set(module_graph)
-            | set(prepared_module_graph.explicit_imports)
-            | set(runtime_closure.dispatch_roots)
-            | support_explicit_imports
-        )
-        next_native_artifact_plan = (
-            prepared_module_graph.native_artifact_plan.with_reachable_imports(
-                native_artifact_reachable_imports
-            )
-        )
-        before_modules = frozenset(module_graph)
-        before_support_imports = frozenset(support_explicit_imports)
-        before_runtime = runtime_closure
-        before_authority = _ModuleGraphScanAuthority(tuple(scan_authorities.values()))
-        # Runtime-python-import closure runs FIRST: its entries carry the
-        # real package source paths for modules the extension imports
-        # dynamically, and module_graph merges are setdefault/first-wins.
-        # The support-source closure may discover the same names as
-        # external imports of other artifacts' support sources and would
-        # otherwise seed them as stubs, leaving empty module shells whose
-        # init produces no attributes at runtime.
-        support_explicit_imports.update(
-            _extend_native_runtime_python_import_closure(
-                discovery=discovery,
-                module_graph=module_graph,
-                scan_authorities=scan_authorities,
-                module_reasons=module_reasons,
-                native_artifact_plan=next_native_artifact_plan,
-                roots=list(prepared_module_graph.roots),
-                stdlib_root=stdlib_root,
-                stdlib_allowlist=stdlib_allowlist,
-                resolver_cache=prepared_module_graph.module_resolution_cache,
-                target_python=prepared_module_graph.target_python,
-            )
-        )
-        support_explicit_imports.update(
-            _extend_native_support_source_closure(
-                discovery=discovery,
-                module_graph=module_graph,
-                scan_authorities=scan_authorities,
-                module_reasons=module_reasons,
-                native_artifact_plan=next_native_artifact_plan,
-                artifacts_root=artifacts_root,
-                roots=list(prepared_module_graph.roots),
-                stdlib_root=stdlib_root,
-                stdlib_allowlist=stdlib_allowlist,
-                resolver_cache=prepared_module_graph.module_resolution_cache,
-                target_python=prepared_module_graph.target_python,
-                slice_cache=native_support_slice_cache,
-                operation_counts=module_graph_operation_counts,
-            )
-        )
-        runtime_closure = _finalize_runtime_import_closure(
-            discovery=discovery,
-            project_root=prepared_module_graph.project_root,
-            module_graph=module_graph,
-            scan_authorities=scan_authorities,
-            module_reasons=module_reasons,
-            explicit_imports=set(prepared_module_graph.explicit_imports)
-            | support_explicit_imports,
-            dispatch_roots=runtime_closure.dispatch_roots | support_explicit_imports,
-            module_resolution_cache=prepared_module_graph.module_resolution_cache,
-            roots=prepared_module_graph.roots,
-            stdlib_root=stdlib_root,
-            stdlib_allowlist=stdlib_allowlist,
-            target_python=prepared_module_graph.target_python,
-            import_admission_policy=_native_support_source_admission_policy(
-                next_native_artifact_plan
-            ),
-            previous_custody=runtime_closure.custody,
-            runtime_import_machinery=prepared_module_graph.runtime_import_machinery,
-        )
-        if (
-            next_native_artifact_plan == native_artifact_plan
-            and runtime_closure == before_runtime
-            and _ModuleGraphScanAuthority(tuple(scan_authorities.values()))
-            == before_authority
-            and frozenset(module_graph) == before_modules
-            and frozenset(support_explicit_imports) == before_support_imports
-        ):
-            break
-        native_artifact_plan = next_native_artifact_plan
-    final_scan_authority = _ModuleGraphScanAuthority(
-        tuple(scan_authorities.values())
-    ).restricted(module_graph)
-    final_scan_authority.validate_graph(module_graph)
-    settled = _SettledImportGraph(
-        import_query_closure=prepared_module_graph.module_resolution_cache.import_query_closure(
-            prepared_module_graph.import_query_closure
-        ),
-        image_scope=prepared_module_graph.image_scope,
-        declared_root_modules=prepared_module_graph.declared_root_modules,
-        roots=tuple(prepared_module_graph.roots),
-        stdlib_allowlist=frozenset(stdlib_allowlist),
-        module_graph=MappingProxyType(module_graph),
-        scan_authority=final_scan_authority,
-        explicit_imports=frozenset(prepared_module_graph.explicit_imports),
-        support_explicit_imports=frozenset(support_explicit_imports),
-        runtime_import_dispatch_roots=runtime_closure.dispatch_roots,
-        stub_parents=frozenset(stub_parents),
-        spawn_enabled=prepared_module_graph.spawn_enabled,
-        runtime_import_support_policy=runtime_closure.policy,
-        runtime_import_scan_custody=runtime_closure.custody,
-        runtime_import_machinery=prepared_module_graph.runtime_import_machinery,
-        native_artifact_plan=native_artifact_plan,
-        namespace_import_redirects=discovery.namespace_index.import_redirects,
-        module_reasons=MappingProxyType(
-            {name: frozenset(reasons) for name, reasons in module_reasons.items()}
-        ),
-        operation_counts=MappingProxyType(module_graph_operation_counts),
-        target=prepared_module_graph.target,
-        target_python=prepared_module_graph.target_python,
-    )
-    return _assemble_import_plan(
-        settled,
-        resolver=prepared_module_graph.module_resolution_cache,
+    """Hold the program's filesystem revision and project its answer.
+
+    Raises ``ValueError`` for a program the build refuses.
+    """
+    entry_module = resolved_build_entry.entry_module
+    stdlib_allowlist = _module_stdlib_policy._stdlib_allowlist(target_python)
+    inputs = _filesystem_inputs(
+        resolved_build_entry=resolved_build_entry,
+        import_admission_policy=import_admission_policy,
+        native_artifact_catalog=native_artifact_catalog,
         stdlib_root=stdlib_root,
-        entry_module=entry_module,
+        target=target,
+        target_python=target_python,
+        stdlib_profile=stdlib_profile,
+        stdlib_allowlist=stdlib_allowlist,
+        include_modules=include_modules,
+        runtime_import_machinery=runtime_import_machinery,
+        normal_none_intrinsics=normal_none_intrinsics,
     )
+    response = syntax_facts.discover_program(
+        target_python,
+        target_sys_platform,
+        inputs,
+        lambda row: _assess_source(row, target_python),
+    )
+    selection = response.filesystem
+    assert selection is not None
+    if selection.rejected_entry is not None:
+        rejected = selection.rejected_entry
+        info = _refused_source_error(rejected)
+        error = _syntax_exception(info)
+        if rejected.codegen_refusal is not None:
+            from traceback import format_exception_only
 
-
-def _assemble_import_plan(
-    prepared_module_graph: _SettledImportGraph,
-    *,
-    resolver: _module_resolution._ModuleResolutionCache,
-    stdlib_root: Path,
-    entry_module: str,
-) -> _ImportPlan:
-    """One live final assembly for freshly solved and replayed closed graphs."""
-    module_graph = dict(prepared_module_graph.module_graph)
-    final_scan_authority = prepared_module_graph.scan_authority
-    final_scan_authority.validate_graph(module_graph)
-    runtime_closure = _RuntimeImportClosure(
-        prepared_module_graph.runtime_import_support_policy,
-        prepared_module_graph.runtime_import_scan_custody,
-        prepared_module_graph.runtime_import_dispatch_roots,
-    )
-    native_artifact_plan = prepared_module_graph.native_artifact_plan
-    stdlib_allowlist = set(prepared_module_graph.stdlib_allowlist)
-    stub_parents = set(prepared_module_graph.stub_parents)
-    support_explicit_imports = set(prepared_module_graph.support_explicit_imports)
-    module_reasons = prepared_module_graph.module_reasons
-    module_graph_operation_counts = prepared_module_graph.operation_counts
-    if runtime_closure.custody is not None:
-        runtime_closure.custody.validate_graph(module_graph)
-    native_artifact_manifests = _custodied_native_artifact_manifests(
-        native_artifact_plan
-    )
-    missing_native_support_imports = _missing_native_support_artifact_imports(
-        support_explicit_imports=support_explicit_imports,
-        module_graph=module_graph,
-        native_artifact_plan=native_artifact_plan,
-        native_artifact_manifests=native_artifact_manifests,
-    )
-    if missing_native_support_imports:
-        raise ValueError(
-            _format_missing_native_support_artifact_imports(
-                missing_imports=missing_native_support_imports,
-                native_artifact_plan=native_artifact_plan,
-                native_artifact_manifests=native_artifact_manifests,
-            )
+            raise EntryCodegenError("".join(format_exception_only(error)).rstrip())
+        filename = _module_resolution._toolchain_package_root().logical_source_path(
+            Path(rejected.path)
         )
-    namespace_portions_by_module = _collect_namespace_portions(
-        module_graph,
-        list(prepared_module_graph.roots),
-        stdlib_root,
-        stdlib_allowlist,
-        set(prepared_module_graph.explicit_imports) | support_explicit_imports,
-        stub_parents=stub_parents,
-        resolver_cache=resolver,
-    )
+        raise ValueError(f"Syntax error in {filename}: {error}")
+    if response.lowering is None or response.lowering.plan is None:
+        raise ValueError("the compiler omitted the program's lowering plan")
+    plan: ProgramLoweringPlan = response.lowering.plan
     if (
-        prepared_module_graph.runtime_import_machinery
-        is RuntimeImportMachinery.REGISTRY_ONLY
-        and namespace_portions_by_module
+        len(selection.entries) != 1
+        or (entry_slot := selection.entries[0].module) is None
+        or selection.module_names[entry_slot] != entry_module
+    ):
+        raise ValueError(
+            f"the compiler did not select the requested entry {entry_module!r}"
+        )
+
+    def physical(location: ProgramRootPath) -> Path:
+        return Path(inputs.roots[location.root].path) / location.relative_path
+
+    module_graph: dict[str, Path] = {}
+    syntax_error_modules: dict[str, ModuleSyntaxErrorInfo] = {}
+    source_hashes: dict[str, str] = {}
+    source_packages: dict[str, bool] = {}
+    namespace_portions: dict[str, tuple[str, ...]] = {}
+    native: set[str] = set()
+    premises: dict[str, PythonNamespacePremise] = {}
+    for module, selected in zip(selection.module_names, selection.modules, strict=True):
+        if selected.kind == "namespace":
+            namespace_portions[module] = tuple(
+                str(physical(part)) for part in selected.portions
+            )
+        elif selected.kind == "extension":
+            native.add(module)
+        else:
+            if selected.location is None or selected.raw_sha256 is None:
+                raise ValueError(f"missing source location or digest for {module}")
+            path = physical(selected.location)
+            module_graph[module] = path
+            source_hashes[module] = bytes(selected.raw_sha256).hex()
+            if selected.provider == "refused_source":
+                syntax_error_modules[module] = _refused_source_error(
+                    ProgramRefusedSource(
+                        module=module,
+                        path=str(path),
+                        raw_digest=source_hashes[module],
+                        diagnostic=selected.diagnostic,
+                        codegen_refusal=selected.codegen_refusal,
+                    )
+                )
+            elif selected.premise is None:
+                raise ValueError(f"missing source premise for {module}")
+            else:
+                source_packages[module] = selected.kind == "package"
+                premises[module] = _namespace_premise(
+                    selected.premise, normal_none_intrinsics
+                )
+    if runtime_import_machinery is RuntimeImportMachinery.REGISTRY_ONLY and (
+        namespace_portions
     ):
         raise ValueError(
             "the pure WASM profile has no Python import machinery to build the spec "
             "of namespace package(s) "
-            + ", ".join(sorted(namespace_portions_by_module))
+            + ", ".join(sorted(namespace_portions))
             + "; give each package an __init__.py or build with --wasm-profile auto"
         )
+    reached_native = frozenset(native)
     source_modules = frozenset(module_graph)
-    native_artifact_modules = native_artifact_plan.native_module_names()
-    native_support_function_roots_by_module = {
-        source.module_name: source.body_selection.roots
-        for source in final_scan_authority.sources
-        if source.body_selection.kind == "native_support"
-    }
-    known_modules = (
-        source_modules
-        | native_artifact_modules
-        | frozenset(namespace_portions_by_module)
+    known_modules = source_modules | reached_native | frozenset(namespace_portions)
+    rows = {row.name: row for row in plan.modules}
+    roles = {row.role: frozenset(row.modules) for row in selection.support}
+    # Dispatch roots (C2): every provider an import names, each support role's
+    # roots and the native initializers, closed under known parents.
+    requests = frozenset(
+        name for row in plan.modules for name in row.dependencies
+    ).union(*roles.values())
+    # Each reached artifact, closed over capsule providers, and the custody
+    # facts that hold only for what the program reaches.
+    native_artifact_plan, native_errors = native_artifact_catalog.plan(
+        known_modules | requests
     )
-    _require_package_parent_closure(known_modules, stub_parents=stub_parents)
-    stdlib_allowlist.update(stub_parents)
-    stdlib_allowlist.add("molt.stdlib")
-    module_graph_metadata = _build_module_graph_metadata(
-        module_graph,
-        scan_authority=final_scan_authority,
-        stdlib_root=stdlib_root,
-        entry_module=entry_module,
-        entry_execution_kind=prepared_module_graph.image_scope.entry_execution_kind,
-        namespace_portions_by_module=namespace_portions_by_module,
-    )
-    # Native semantic views retain their original package execution identity.
-    package_flags = dict(module_graph_metadata.module_is_package_by_module)
-    package_flags.update(
-        {
-            name: bool(source.is_package)
-            for name, source in final_scan_authority.by_module.items()
-        }
-    )
-    module_graph_metadata = replace(
-        module_graph_metadata,
-        module_is_package_by_module=MappingProxyType(package_flags),
-    )
-    declared_root_modules = (
-        frozenset({entry_module}) | prepared_module_graph.declared_root_modules
-    )
-    entry_reachable_modules = _modules_with_any_reason(
-        module_graph, module_reasons, _ENTRY_REACHABLE_REASONS
-    ) | frozenset({entry_module})
-    runtime_support_modules = _modules_with_any_reason(
-        module_graph, module_reasons, _RUNTIME_SUPPORT_REASONS
-    )
-    stdlib_support_modules = _modules_with_any_reason(
-        module_graph, module_reasons, _STDLIB_SUPPORT_REASONS
-    )
-    package_parent_modules = _modules_with_any_reason(
-        module_graph, module_reasons, _PACKAGE_PARENT_REASONS
-    )
-    # Import requests keep unresolved names for namespace resolution, native
-    # artifact admission and import-query replay. Only admitted modules can
-    # own executable dispatch; a request for an absent child still reaches
-    # the known ancestors Python imports before it reports the miss.
-    dispatch_requests = runtime_closure.dispatch_roots | support_explicit_imports
+    if native_artifact_plan is None:
+        raise ValueError(
+            "External static package native-artifact custody errors: "
+            + _external_native_artifact_error_summary(native_errors)
+        )
     native_initializers = frozenset(
         spec.module for spec in native_artifact_plan.native_module_init_specs()
     )
     runtime_import_dispatch_roots = (
-        (known_modules & dispatch_requests)
-        | _runtime_import_parent_modules(dispatch_requests, known_modules=known_modules)
+        (known_modules & requests)
+        | _parents(requests, known_modules)
         | (source_modules & native_initializers)
-        | _runtime_import_parent_modules(
-            native_initializers, known_modules=source_modules
-        )
+        | _parents(native_initializers, source_modules)
     )
-    import_redirects = prepared_module_graph.namespace_import_redirects.join(
-        # A module whose own code reflects its namespace dynamically (an
-        # escaping ``globals()``, ``exec`` on its globals) may store its own
-        # ``__spec__`` or ``__path__``: that row keeps the protocol (D2b).
-        _import_redirects(
-            spec_writers=tuple(
-                (
-                    name,
-                    _ImportWriter(
-                        f"{name}:{source.namespace_own_line or 1}",
-                        "own namespace reflection",
-                    ),
-                )
-                for name, source in sorted(final_scan_authority.by_module.items())
-                if source.namespace_own_names is None
-            )
-        )
+    # Diagnostics: each root's reason, and the closure reason on what it
+    # reaches through the plan's dependencies.
+    reached: dict[ModuleReason, set[str]] = {}
+    for reason, roots in [
+        (ModuleReason.ENTRY_ROOT, frozenset({entry_module})),
+        *((_ROLE_REASONS[role], modules) for role, modules in roles.items()),
+    ]:
+        for name in roots:
+            module_reasons.setdefault(name, set()).add(reason)
+        seen = set(roots)
+        work = list(roots)
+        while work:
+            row = rows.get(work.pop())
+            for name in row.dependencies if row is not None else ():
+                if name not in seen:
+                    seen.add(name)
+                    work.append(name)
+                    module_reasons.setdefault(name, set()).add(reason.closure)
+        reached[reason] = seen & source_modules
+    parents = _parents(source_modules, source_modules) - frozenset().union(
+        *reached.values()
     )
-    if native_artifact_plan.artifacts:
-        # A native extension's C code can write the module dictionary and
-        # swallow any import failure (bedrock §13, B2c).
-        import_redirects = import_redirects.join(
-            _import_redirects(
-                (NATIVE_EXTENSION_WRITER,),
-                guarded=((None, NATIVE_EXTENSION_WRITER, ()),),
-                import_hook_writers=(NATIVE_EXTENSION_WRITER,),
-            )
-        )
-    import_query_closure = resolver.import_query_closure(
-        prepared_module_graph.import_query_closure
+    for name in parents:
+        module_reasons.setdefault(name, set()).add(ModuleReason.PACKAGE_PARENT)
+    image_scope = resolved_build_entry.image_scope
+    assert image_scope is not None
+    image_scope = image_scope.with_root_modules(
+        [entry_module, *(name for name in include_modules if name in module_graph)]
     )
-    import_query_closure.validate(final_scan_authority)
-    return _ImportPlan(
-        settled_graph=prepared_module_graph,
-        import_query_closure=import_query_closure,
-        import_redirects=import_redirects,
-        image_scope=prepared_module_graph.image_scope,
-        stdlib_allowlist=frozenset(stdlib_allowlist),
-        roots=tuple(prepared_module_graph.roots),
+    metadata = _build_module_graph_metadata(
+        module_graph,
         stdlib_root=stdlib_root,
-        module_resolution_cache=resolver,
-        module_graph=MappingProxyType(dict(module_graph)),
-        scan_authority=final_scan_authority,
-        module_graph_operation_counts=MappingProxyType(
-            dict(module_graph_operation_counts)
-        ),
-        explicit_imports=frozenset(
-            set(prepared_module_graph.explicit_imports) | support_explicit_imports
-        ),
+        entry_module=entry_module,
+        entry_execution_kind=image_scope.entry_execution_kind,
+        namespace_portions_by_module=namespace_portions,
+        namespace_premise_by_module=premises,
+        demanded_callables_by_module={
+            name: frozenset(map(_source_key, row.demanded_callables))
+            for name, row in rows.items()
+        },
+    )
+    package_flags = dict(metadata.module_is_package_by_module)
+    package_flags.update(source_packages)
+    metadata = replace(
+        metadata, module_is_package_by_module=MappingProxyType(package_flags)
+    )
+    return _ImportPlan(
+        image_scope=image_scope,
+        stdlib_allowlist=frozenset(stdlib_allowlist | {"molt", "molt.stdlib"}),
+        module_graph=MappingProxyType(module_graph),
+        source_sha256=MappingProxyType(source_hashes),
+        syntax_error_modules=MappingProxyType(syntax_error_modules),
+        lowering_plan=plan,
         runtime_import_dispatch_roots=runtime_import_dispatch_roots,
-        stub_parents=frozenset(stub_parents),
-        spawn_enabled=prepared_module_graph.spawn_enabled,
-        runtime_import_support_policy=runtime_closure.policy,
-        runtime_import_scan_custody=runtime_closure.custody,
-        namespace_portions_by_module=MappingProxyType(namespace_portions_by_module),
+        spawn_enabled=bool(roles.get("spawn")),
+        namespace_portions_by_module=MappingProxyType(namespace_portions),
         known_modules=known_modules,
         direct_call_modules=source_modules,
-        declared_root_modules=frozenset(
-            name for name in declared_root_modules if name in source_modules
-        ),
-        entry_reachable_modules=frozenset(
-            name for name in entry_reachable_modules if name in source_modules
-        ),
+        declared_root_modules=frozenset(image_scope.root_modules) & source_modules,
+        entry_reachable_modules=frozenset(reached[ModuleReason.ENTRY_ROOT]),
         runtime_support_modules=frozenset(
-            name for name in runtime_support_modules if name in source_modules
-        ),
-        stdlib_support_modules=frozenset(
-            name for name in stdlib_support_modules if name in source_modules
-        ),
-        package_parent_modules=frozenset(
-            name for name in package_parent_modules if name in source_modules
-        ),
-        known_modules_sorted=tuple(sorted(known_modules)),
-        stdlib_allowlist_sorted=tuple(sorted(stdlib_allowlist)),
-        module_graph_metadata=module_graph_metadata,
-        native_artifact_plan=native_artifact_plan,
-        native_support_function_roots_by_module=(
-            native_support_function_roots_by_module
-        ),
-    )
-
-
-def _augment_module_graph_for_entry_and_runtime(
-    *,
-    discovery: "_graph_discovery._ModuleGraphDiscovery",
-    source_path: Path,
-    entry_module: str,
-    module_roots: Sequence[Path],
-    stdlib_root: Path,
-    roots: Sequence[Path],
-    project_root: Path | None,
-    stdlib_allowlist: set[str],
-    entry_imports: Collection[str],
-    module_resolution_cache: "_module_resolution._ModuleResolutionCache",
-    module_graph: MutableMapping[str, Path],
-    scan_authorities: MutableMapping[str, _ModuleSourceScanAuthority],
-    module_reasons: MutableMapping[str, set[ModuleReason]],
-    diagnostics_enabled: bool,
-    json_output: bool,
-    target: Target,
-    import_admission_policy: _ImportAdmissionPolicy | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    stdlib_profile: str = DEFAULT_STDLIB_PROFILE,
-) -> tuple[_ModuleGraphAugmentation, _CliFailure | None]:
-    roots = list(roots)
-    module_roots = list(module_roots)
-    entry_imports = set(entry_imports)
-    explicit_imports = set(entry_imports)
-    stub_parents = STUB_PARENT_MODULES - entry_imports
-    core_module_names = _module_stdlib_policy._core_stdlib_module_names_for_profile(
-        stdlib_profile
-    )
-    core_paths = [
-        path
-        for name in core_module_names
-        if (path := module_graph.get(name)) is not None
-    ]
-    core_closure = _graph_discovery._extend_module_graph_with_closure(
-        module_graph,
-        scan_authorities=scan_authorities,
-        entry_paths=core_paths,
-        full_scan_roots=False,
-        roots=roots,
-        module_roots=module_roots,
-        stdlib_root=stdlib_root,
-        project_root=project_root,
-        stdlib_allowlist=stdlib_allowlist,
-        discovery=discovery,
-        resolver_cache=module_resolution_cache,
-        diagnostics_enabled=diagnostics_enabled,
-        module_reasons=module_reasons,
-        root_reason=ModuleReason.CORE_REQUIRED,
-        stub_parents=stub_parents,
-        import_admission_policy=import_admission_policy,
-        target_python=target_python,
-    )
-    # Inventory custody does not imply executable admission. Core modules and
-    # canonical builtin providers do own callable initializer lanes, without
-    # introducing an eager import; provider execution remains resolver-gated.
-    # Imports reached from builtin bootstrap sources stay support dispatch
-    # roots, even when a Python adapter gives them a literal source import.
-    dispatch_roots = (
-        explicit_imports
-        | core_closure.explicit_imports
-        | {name for name in core_module_names if name in module_graph}
-    )
-    spawn_enabled = False
-    spawn_required = not is_wasm_target(target) and _requires_spawn_entry_override(
-        module_graph, explicit_imports
-    )
-    if spawn_required:
-        spawn_path = module_resolution_cache.resolve_module(
-            ENTRY_OVERRIDE_SPAWN,
-            roots,
-            stdlib_root,
-            stdlib_allowlist,
-        )
-        if spawn_path is None:
-            return _ModuleGraphAugmentation(
-                spawn_enabled=False,
-                explicit_imports=explicit_imports,
-                runtime_import_dispatch_roots=dispatch_roots,
-                stub_parents=stub_parents,
-            ), _fail(
-                (
-                    f"Missing required stdlib module: {ENTRY_OVERRIDE_SPAWN}. "
-                    "multiprocessing spawn entry override cannot be lowered."
-                ),
-                json_output,
-                command="build",
+            name
+            for reason in (
+                ModuleReason.RUNTIME_IMPORT_ROOT,
+                ModuleReason.SPAWN_ROOT,
             )
-        spawn_enabled = True
-        spawn_closure = _graph_discovery._extend_module_graph_with_closure(
-            module_graph,
-            scan_authorities=scan_authorities,
-            entry_paths=[spawn_path],
-            full_scan_roots=True,
-            roots=roots,
-            module_roots=module_roots,
-            stdlib_root=stdlib_root,
-            project_root=project_root,
-            stdlib_allowlist=stdlib_allowlist,
-            discovery=discovery,
-            resolver_cache=module_resolution_cache,
-            diagnostics_enabled=diagnostics_enabled,
-            module_reasons=module_reasons,
-            root_reason=ModuleReason.SPAWN_ROOT,
-            stub_parents=stub_parents,
-            import_admission_policy=import_admission_policy,
-            target_python=target_python,
-        )
-        explicit_imports.update(spawn_closure.explicit_imports)
-        dispatch_roots.add(ENTRY_OVERRIDE_SPAWN)
-    return _ModuleGraphAugmentation(
-        spawn_enabled=spawn_enabled,
-        explicit_imports=explicit_imports,
-        runtime_import_dispatch_roots=dispatch_roots | explicit_imports,
-        stub_parents=stub_parents,
-    ), None
+            for name in reached.get(reason, ())
+        ),
+        stdlib_support_modules=frozenset(reached.get(ModuleReason.CORE_REQUIRED, ())),
+        package_parent_modules=parents,
+        module_graph_metadata=metadata,
+        native_artifact_plan=native_artifact_plan,
+        import_redirects=_import_redirects(selection.import_redirects),
+        native_support_function_roots_by_module=MappingProxyType(
+            {
+                name: tuple(row.support_roots)
+                for name, row in rows.items()
+                if row.support_roots
+            }
+        ),
+    )
 
 
-@_source_tree_fingerprint_transaction()
-def _prepare_entry_module_graph(
-    *,
-    source_path: Path,
-    entry_module: str,
-    module_roots: list[Path],
-    stdlib_root: Path,
-    project_root: Path | None,
-    entry_tree: ast.Module,
-    entry_snapshot: _module_source.PythonSourceSnapshot | None = None,
-    import_topology: _module_resolution.PythonImportTopology | None = None,
-    module_root_aliases: _module_resolution._ModuleRootAliases | None = None,
-    diagnostics_enabled: bool,
-    module_reasons: MutableMapping[str, set[ModuleReason]],
-    json_output: bool,
-    target_sys_platform: str | None,
-    target: Target,
-    import_admission_policy: _ImportAdmissionPolicy | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    image_scope: _BinaryImageScope | None = None,
-    stdlib_profile: str = DEFAULT_STDLIB_PROFILE,
-    runtime_import_machinery: RuntimeImportMachinery = RuntimeImportMachinery.PYTHON,
-    include_modules: tuple[str, ...] = (),
-    stdlib_allowlist: set[str] | None = None,
-    normal_none_intrinsics: int | None = None,
-    scan_diagnostics: _module_resolution._ImportScanDiagnostics | None = None,
-    syntax_facts: SyntaxFactsTable | None = None,
-) -> tuple[_PreparedEntryModuleGraph | None, _CliFailure | None]:
-    """``stdlib_profile`` is the build's resolved intent (resolve_stdlib_profile);
-    ``runtime_import_machinery`` is the target fact from
-    ``RuntimeImportMachinery.for_build``; ``include_modules`` are the build's
-    explicit roots (resolve_include_modules)."""
-    if stdlib_allowlist is None:
-        stdlib_allowlist = _module_stdlib_policy._stdlib_allowlist(target_python)
-    if normal_none_intrinsics is None:
-        normal_none_intrinsics = runtime_normal_none_intrinsics(target, stdlib_profile)
-    roots = module_roots + [stdlib_root]
-    module_resolution_cache = _module_resolution._ModuleResolutionCache(
-        target_sys_platform=target_sys_platform,
-        target_python=target_python,
-        import_topology=import_topology or _module_resolution.PythonImportTopology(),
-        import_scan_diagnostics=scan_diagnostics,
-        module_root_aliases=module_root_aliases,
-        normal_none_intrinsics=normal_none_intrinsics,
-        syntax_facts=(
-            default_syntax_facts_table() if syntax_facts is None else syntax_facts
-        ),
-    )
-    try:
-        module_resolution_cache.import_topology.validate()
-    except ValueError as exc:
-        return None, _fail(str(exc), json_output, command="build")
-    discovery = _graph_discovery._ModuleGraphDiscovery(
-        module_resolution_cache, target_python
-    )
-    if entry_snapshot is None:
-        # Bind a caller's bare tree to the syntax of the captured bytes.
-        entry_snapshot = _module_source.PythonSourceSnapshot.capture(source_path)
-        captured_tree = _parse_source_for_target(
-            entry_snapshot.text, filename=str(source_path), target_python=target_python
+def _syntax_exception(info: ModuleSyntaxErrorInfo) -> SyntaxError | UnicodeEncodeError:
+    if info.exception_name == "UnicodeEncodeError":
+        # The wire producer issued the builtin's exact constructor arguments.
+        encoding, text, start, end, reason = info.args
+        assert isinstance(encoding, str) and isinstance(text, str)
+        assert (
+            isinstance(start, int) and isinstance(end, int) and isinstance(reason, str)
         )
-        if canonical_module_digest(captured_tree) != canonical_module_digest(
-            entry_tree
-        ):
-            raise ValueError("entry tree does not match captured source")
-    if entry_snapshot.path != source_path:
-        raise ValueError("entry snapshot does not match supplied source")
-    module_resolution_cache.hold_entry_source(entry_module, entry_snapshot, entry_tree)
-    discovered = _graph_discovery._discover_module_graph(
-        source_path,
-        roots,
-        module_roots,
-        stdlib_root,
-        project_root,
-        stdlib_allowlist,
-        stub_parents=STUB_PARENT_MODULES,
-        discovery=discovery,
-        resolver_cache=module_resolution_cache,
-        import_admission_policy=import_admission_policy,
-        target_python=target_python,
-    )
-    if discovered.discovery is not None and (
-        refused := _graph_discovery.refused_external_imports(discovered.discovery)
-    ):
-        return None, _fail("; ".join(refused), json_output, command="build")
-    module_graph = discovered.graph
-    explicit_imports = discovered.explicit_imports
-    scan_authorities = dict(discovered.scan_authority.by_module)
-    _graph_discovery._record_module_reason(
-        module_reasons, entry_module, ModuleReason.ENTRY_ROOT
-    )
-    for name in module_graph:
-        _graph_discovery._record_module_reason(
-            module_reasons, name, ModuleReason.ENTRY_CLOSURE
-        )
-    include_module_errors = _graph_discovery._extend_module_graph_with_include_modules(
-        module_graph=module_graph,
-        scan_authorities=scan_authorities,
-        explicit_imports=explicit_imports,
-        module_names=include_modules,
-        roots=roots,
-        module_roots=module_roots,
-        stdlib_root=stdlib_root,
-        project_root=project_root,
-        stdlib_allowlist=stdlib_allowlist,
-        discovery=discovery,
-        resolver_cache=module_resolution_cache,
-        diagnostics_enabled=True,
-        module_reasons=module_reasons,
-        import_admission_policy=import_admission_policy,
-        target_python=target_python,
-    )
-    if include_module_errors:
-        return None, _fail(
-            "; ".join(include_module_errors),
-            json_output,
-            command="build",
-        )
-    while True:
-        package_before = set(module_graph)
-        added_package_parents = _collect_package_parents(
-            module_graph,
-            roots=roots,
-            stdlib_root=stdlib_root,
-            stdlib_allowlist=stdlib_allowlist,
-            resolver_cache=module_resolution_cache,
-            import_admission_policy=import_admission_policy,
-        )
-        _graph_discovery._record_new_module_reasons(
-            module_graph,
-            package_before,
-            module_reasons,
-            ModuleReason.PACKAGE_PARENT,
-        )
-        if not added_package_parents:
-            break
-        package_parent_paths = [
-            module_graph[name]
-            for name in sorted(added_package_parents)
-            if name in module_graph
-        ]
-        parent_closure = _graph_discovery._extend_module_graph_with_closure(
-            module_graph,
-            scan_authorities=scan_authorities,
-            entry_paths=package_parent_paths,
-            full_scan_roots=False,
-            roots=roots,
-            module_roots=module_roots,
-            stdlib_root=stdlib_root,
-            project_root=project_root,
-            stdlib_allowlist=stdlib_allowlist,
-            discovery=discovery,
-            resolver_cache=module_resolution_cache,
-            diagnostics_enabled=True,
-            module_reasons=module_reasons,
-            root_reason=ModuleReason.PACKAGE_PARENT,
-            stub_parents=STUB_PARENT_MODULES,
-            import_admission_policy=import_admission_policy,
-            allow_entry_external_imports=False,
-            target_python=target_python,
-        )
-        explicit_imports.update(parent_closure.explicit_imports)
-    try:
-        core_modules = _module_stdlib_policy._ensure_core_stdlib_modules(
-            module_graph,
-            stdlib_root,
-            stdlib_profile,
-            import_topology=module_resolution_cache.import_topology,
-        )
-    except UnresolvedRoot as exc:
-        return None, _fail(str(exc), json_output, command="build")
-    # Every core module carries its reason, whether or not the entry reached it
-    # first, so the recorded reasons do not depend on discovery order.
-    for name in core_modules:
-        _graph_discovery._record_module_reason(
-            module_reasons, name, ModuleReason.CORE_REQUIRED
-        )
-    # Runtime-feature availability is decided by REACHABILITY, not whole-file
-    # import-graph presence. The old coarse profile gate was deleted because it
-    # forced a feature the instant a module appeared anywhere in the static graph,
-    # even when no reached code path linked one of its intrinsics. The only
-    # requirement check now runs in ``backend_ir._reachability_feature_refusal``
-    # over the finalized merged SimpleIR
-    # (``required_features.required_link_features``) against the resolved
-    # profile's link-affecting ceiling.
-    augmentation, augmentation_error = _augment_module_graph_for_entry_and_runtime(
-        discovery=discovery,
-        source_path=source_path,
-        entry_module=entry_module,
-        module_roots=module_roots,
-        stdlib_root=stdlib_root,
-        roots=roots,
-        project_root=project_root,
-        stdlib_allowlist=stdlib_allowlist,
-        entry_imports=explicit_imports,
-        module_resolution_cache=module_resolution_cache,
-        module_graph=module_graph,
-        scan_authorities=scan_authorities,
-        module_reasons=module_reasons,
-        diagnostics_enabled=True,
-        json_output=json_output,
-        target=target,
-        import_admission_policy=import_admission_policy,
-        target_python=target_python,
-        stdlib_profile=stdlib_profile,
-    )
-    if augmentation_error is not None:
-        return None, augmentation_error
-    try:
-        runtime_closure = _finalize_runtime_import_closure(
-            discovery=discovery,
-            project_root=project_root,
-            module_graph=module_graph,
-            scan_authorities=scan_authorities,
-            module_reasons=module_reasons,
-            explicit_imports=augmentation.explicit_imports,
-            dispatch_roots=augmentation.runtime_import_dispatch_roots,
-            module_resolution_cache=module_resolution_cache,
-            roots=roots,
-            stdlib_root=stdlib_root,
-            stdlib_allowlist=stdlib_allowlist,
-            target_python=target_python,
-            import_admission_policy=import_admission_policy,
-            runtime_import_machinery=runtime_import_machinery,
-        )
-    except ValueError as exc:
-        return None, _fail(str(exc), json_output, command="build")
-    if image_scope is None:
-        image_scope = _BinaryImageScope.from_entry(
-            kind="entry_script",
-            selector_source="legacy:entry",
-            entry_module=entry_module,
-            source_path=source_path,
-            project_root=project_root or source_path.parent,
-            module_roots=module_roots,
-        )
-    image_scope = image_scope.with_root_modules(
-        [
-            entry_module,
-            *(name for name in include_modules if name in module_graph),
-        ]
-    )
-    return _PreparedEntryModuleGraph(
-        import_query_closure=module_resolution_cache.import_query_closure(),
-        discovery=discovery,
-        project_root=project_root,
-        image_scope=image_scope,
-        declared_root_modules=frozenset(
-            name for name in image_scope.root_modules if name in module_graph
-        ),
-        stdlib_allowlist=stdlib_allowlist,
-        roots=roots,
-        module_resolution_cache=module_resolution_cache,
-        module_graph=dict(module_graph),
-        scan_authority=_ModuleGraphScanAuthority(tuple(scan_authorities.values())),
-        target=target,
-        explicit_imports=augmentation.explicit_imports,
-        runtime_import_dispatch_roots=runtime_closure.dispatch_roots,
-        stub_parents=augmentation.stub_parents,
-        spawn_enabled=augmentation.spawn_enabled,
-        runtime_import_support_policy=runtime_closure.policy,
-        runtime_import_scan_custody=runtime_closure.custody,
-        runtime_import_machinery=runtime_import_machinery,
-        native_artifact_plan=(
-            import_admission_policy.native_artifact_plan
-            if import_admission_policy is not None
-            else _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
-        ),
-        target_python=target_python,
-    ), None
+        return UnicodeEncodeError(encoding, text, start, end, reason)
+    error_type = {
+        "SyntaxError": SyntaxError,
+        "IndentationError": IndentationError,
+        "TabError": TabError,
+    }[info.exception_name]
+    error = error_type(*info.args)
+    for attribute, value in info.attribute_overrides:
+        setattr(error, attribute, value)
+    return error

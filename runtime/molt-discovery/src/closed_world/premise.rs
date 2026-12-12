@@ -26,9 +26,6 @@ use molt_python_identity::IdentityMask;
 pub struct CallbackWritable {
     writes: CallbackWrites,
     foreign: Option<HashSet<NameId>>,
-    /// Out-of-table provider names whose explicit answer differs from the
-    /// default for an uninterned member. These reads cross source generations.
-    other_members: Option<HashSet<Box<str>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +44,6 @@ impl CallbackWritable {
     pub const ALL: Self = Self {
         writes: CallbackWrites::All,
         foreign: None,
-        other_members: None,
     };
 
     /// Build the set from a premise's parts.
@@ -71,7 +67,6 @@ impl CallbackWritable {
         Self {
             writes,
             foreign: foreign.map(|names| names.iter().copied().collect()),
-            other_members: None,
         }
     }
 
@@ -90,30 +85,11 @@ impl CallbackWritable {
                 .filter_map(|word| names.find(word.as_ref()))
                 .collect::<Vec<_>>()
         };
-        let mut result = Self::from_premise(
+        Self::from_premise(
             foreign.map(interned).as_deref(),
             universe.map(interned).as_deref(),
             own.map(interned).as_deref(),
-        );
-        if let (Some(foreign), Some(own)) = (foreign, own) {
-            let written: HashSet<_> = foreign
-                .iter()
-                .chain(own)
-                .filter(|word| names.find(word.as_ref()).is_none())
-                .collect();
-            let exceptions: HashSet<Box<str>> = match universe {
-                None => written.into_iter().cloned().collect(),
-                Some(known) => known
-                    .iter()
-                    .filter(|word| names.find(word.as_ref()).is_none() && !written.contains(word))
-                    .cloned()
-                    .collect(),
-            };
-            if !exceptions.is_empty() {
-                result.other_members = Some(exceptions);
-            }
-        }
-        result
+        )
     }
 
     #[cfg(test)]
@@ -126,21 +102,6 @@ impl CallbackWritable {
         self.answer(CallbackQuestion::Unrestricted)
     }
 
-    /// A from-import may name a member absent from the provider's interner.
-    /// A whole bounded premise accounts for it; a scan view does not.
-    pub(super) fn admits_provider_member(&self, name: Option<NameId>, spelling: &str) -> bool {
-        match name {
-            Some(name) => self.answer(CallbackQuestion::MayRebind(name)),
-            None => {
-                self.answer(CallbackQuestion::UninternedProviderMember)
-                    ^ self
-                        .other_members
-                        .as_ref()
-                        .is_some_and(|members| members.contains(spelling))
-            }
-        }
-    }
-
     fn answer(&self, question: CallbackQuestion) -> bool {
         match (&self.writes, question) {
             (_, CallbackQuestion::ForeignWrite(name)) => self
@@ -149,18 +110,8 @@ impl CallbackWritable {
                 .is_none_or(|foreign| foreign.contains(&name)),
             (_, CallbackQuestion::ForeignUnrestricted) => self.foreign.is_none(),
             (CallbackWrites::All, CallbackQuestion::ExplicitSlot(_))
-            | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted)
-            | (
-                CallbackWrites::Bounded { universe: None, .. },
-                CallbackQuestion::UninternedProviderMember,
-            ) => false,
-            (CallbackWrites::All, _)
-            | (
-                CallbackWrites::Bounded {
-                    universe: Some(_), ..
-                },
-                CallbackQuestion::UninternedProviderMember,
-            ) => true,
+            | (CallbackWrites::Bounded { .. }, CallbackQuestion::Unrestricted) => false,
+            (CallbackWrites::All, _) => true,
             (CallbackWrites::Bounded { names, .. }, CallbackQuestion::ExplicitSlot(name)) => {
                 names.contains(&name)
             }
@@ -181,7 +132,6 @@ enum CallbackQuestion {
     ExplicitSlot(NameId),
     Unrestricted,
     ForeignUnrestricted,
-    UninternedProviderMember,
 }
 
 /// Answers consumed by one local evaluation under a fixed tree/interner.
@@ -205,9 +155,7 @@ impl PolicyReads {
                 CallbackQuestion::ForeignWrite(name)
                 | CallbackQuestion::MayRebind(name)
                 | CallbackQuestion::ExplicitSlot(name) => Some(name),
-                CallbackQuestion::Unrestricted
-                | CallbackQuestion::ForeignUnrestricted
-                | CallbackQuestion::UninternedProviderMember => None,
+                CallbackQuestion::Unrestricted | CallbackQuestion::ForeignUnrestricted => None,
             })
     }
 

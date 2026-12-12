@@ -10,7 +10,7 @@ struct Module {
     own: Option<Vec<Box<str>>>,
     initial: InitializerBuiltinWrites,
     writes: Box<[NamedWrite]>,
-    foreign: Vec<String>,
+    foreign: Vec<Box<str>>,
     code_rebinding: bool,
 }
 
@@ -27,7 +27,7 @@ fn module(name: &'static str, text: &str, foreign: &[&str], code_rebinding: bool
         initial: summary.initializer_builtin_writes,
         writes: builtin_writes(&summary),
         source,
-        foreign: foreign.iter().map(|name| name.to_string()).collect(),
+        foreign: foreign.iter().copied().map(Into::into).collect(),
         code_rebinding,
     }
 }

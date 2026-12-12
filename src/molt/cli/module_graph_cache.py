@@ -9,10 +9,6 @@ from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt import compiler_process
 from molt import input_report as _input_report
 from molt.compiler_analysis.python_function_kind import FunctionKind
-from molt.compiler_analysis.python_parameter_classes import (
-    ParameterLiteralClass,
-    UNMATCHED_ARGUMENT,
-)
 from molt.compiler_analysis.python_binding_facts import (
     PythonFunctionResult,
     PythonActivationPartition,
@@ -27,7 +23,6 @@ from molt.compiler_analysis.python_binding_facts import (
 
 from contextlib import ExitStack
 import hashlib
-import os
 import sys
 from dataclasses import asdict
 from molt.compiler_analysis.python_imports import (
@@ -65,7 +60,6 @@ from molt.cli.cache_fingerprints import (
     _SOURCE_TREE_FINGERPRINT_TRANSACTION,
     _frontend_semantic_tooling_fingerprint,
     _import_scan_tooling_fingerprint,
-    _operation_resolved,
     _source_tree_fingerprint_transaction,
 )
 from molt.cli import module_source as _module_source
@@ -962,12 +956,6 @@ def stdlib_intrinsic_source_facts_inventory(
     return {name: results[name] for name in inventory.snapshots}
 
 
-def _resolved_module_cache_key(path_str: str, *parts: str) -> str:
-    return hashlib.sha256(
-        "|".join((os.fspath(_operation_resolved(path_str)), *parts)).encode("utf-8")
-    ).hexdigest()[:24]
-
-
 # Completed projections from older schemas are never admitted as source requests.
 # 54: keys and source requests preserve every Python string code point.
 # 55: bounded string spellings inform import and namespace invalidation.
@@ -1022,66 +1010,6 @@ def _import_scan_cache_key(
     )
     encoded = encode_frontend_payload(identity)
     return hashlib.sha256(encoded).hexdigest()[:24]
-
-
-def _cached_source_argument_classes(
-    snapshot: _module_source.PythonSourceSnapshot,
-    owner: PythonSourceKey,
-    *,
-    module_name: str,
-    is_package: bool,
-    namespace_premise: PythonNamespacePremise | None,
-    target_sys_platform: str | None,
-    target_python: TargetPythonVersion,
-    compute: Callable[[], tuple[ParameterLiteralClass, ...] | None],
-) -> tuple[ParameterLiteralClass, ...] | None:
-    # This is a pure fact projection, keyed by the same source, activation,
-    # target, premise and tooling admission as a generic body import scan.
-    key = _import_scan_cache_key(
-        snapshot.path,
-        module_name=module_name,
-        is_package=is_package,
-        import_scan_mode="module_init",
-        source_owner=owner,
-        snapshot=snapshot,
-        target_sys_platform=target_sys_platform,
-        target_python=target_python,
-        namespace_premise=namespace_premise,
-    )
-    records = frontend_record_files()
-    record = records.get(
-        "activation-classes", key, max_bytes=SOURCE_ANALYSIS_CACHE_MAX_BYTES
-    )
-    if record is not None:
-        try:
-            raw = decode_frontend_payload(record.payload)
-            classes = (
-                None
-                if raw is None
-                else tuple(
-                    None
-                    if item is None
-                    else frozenset(_source_cache_sorted_strings(item))
-                    for item in _source_cache_list(raw)
-                )
-            )
-            if classes is not None and any(
-                item is not None and UNMATCHED_ARGUMENT in item for item in classes
-            ):
-                raise ValueError("reserved argument-class representative")
-        except (ValueError, RecursionError):
-            pass
-        else:
-            record.refresh()
-            return classes
-    classes = compute()
-    payload = (
-        None
-        if classes is None
-        else [None if item is None else sorted(item) for item in classes]
-    )
-    records.put("activation-classes", key, encode_frontend_payload(payload))
-    return classes
 
 
 def _decode_source_record_json(payload: bytes | None) -> Mapping[str, Any] | None:
@@ -1149,55 +1077,6 @@ def _decode_source_path(payload: Any) -> str | _StaticSourcePath:
     return _StaticSourcePath(
         operation, tuple(_decode_source_path(part) for part in parts)
     )
-
-
-@_source_tree_fingerprint_transaction()
-def _write_persisted_import_scan_alias(
-    path: Path,
-    *,
-    module_name: str,
-    is_package: bool,
-    import_scan_mode: ImportScanMode,
-    source_owner: PythonSourceKey | None,
-    source_arguments: SourceStringArguments,
-    namespace_premise: PythonNamespacePremise | None,
-    same_as_premise: PythonNamespacePremise | None,
-    native_support_function_roots: tuple[str, ...],
-    snapshot: _module_source.PythonSourceSnapshot,
-    target_sys_platform: str | None,
-    target_python: TargetPythonVersion,
-    runtime_catalog_owner: bool,
-    purpose: SourceImportPurpose,
-) -> None:
-    """Publish that a scan under ``namespace_premise`` equals its scan under
-    ``same_as_premise``: an index entry naming the same immutable record.
-
-    The record still carries the source generation it was scanned from, so a
-    reader of a changed source misses (HF-926 early cutoff)."""
-    if snapshot.path != path or namespace_premise == same_as_premise:
-        raise ValueError("an import-scan alias needs its own source and a new view")
-
-    def key(premise: PythonNamespacePremise | None) -> str:
-        return _import_scan_cache_key(
-            path,
-            module_name=module_name,
-            is_package=is_package,
-            import_scan_mode=import_scan_mode,
-            source_owner=source_owner,
-            source_arguments=source_arguments,
-            namespace_premise=premise,
-            native_support_function_roots=native_support_function_roots,
-            snapshot=snapshot,
-            target_python=target_python,
-            target_sys_platform=target_sys_platform,
-            runtime_catalog_owner=runtime_catalog_owner,
-            purpose=purpose,
-        )
-
-    record_key = key(namespace_premise)
-    files = frontend_record_files()
-    if files.digest("import-scan", record_key) is None:
-        files.link("import-scan", record_key, key(same_as_premise))
 
 
 class _ImportScanAdmission(NamedTuple):

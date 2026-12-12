@@ -33,7 +33,6 @@ from molt.cli.function_records import (
 )
 from molt.cli.module_source import _ModuleSourceLease
 from molt.compiled_symbols import module_function_prefix, module_init_symbol
-from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from molt.frontend.module_publication import FunctionAssemblyMetadata
 from molt.source_callable_bodies import (
     PublishedSourceFunction,
@@ -276,46 +275,7 @@ def read_module_initializer(
             declaration = initializer.initializer.declarations.get(name)
             if declaration is None:
                 raise ValueError("module declaration lost its exact signature")
-            signature = declaration.signature
-            positional = signature["positional"]
-            keyword_only = signature["keyword_only"]
-            posonly = signature["positional_only"]
-            transport = function.get("params")
-            if declaration.execution_kind == "sync":
-                transport_params = (
-                    [_MOLT_CLOSURE_PARAM] if declaration.class_cell else []
-                )
-                transport_params.extend(positional)
-                if declaration.vararg is not None:
-                    transport_params.append(declaration.vararg)
-                transport_params.extend(keyword_only)
-                if declaration.varkw is not None:
-                    transport_params.append(declaration.varkw)
-                valid_transport = transport == transport_params
-            else:
-                valid_transport = transport == ["self"]
-            if (
-                not valid_transport
-                or bool(declaration.vararg) != signature["var_positional"]
-                or bool(declaration.varkw) != signature["var_keyword"]
-                or not 0 <= posonly <= len(positional)
-            ):
-                raise ValueError("module declaration lost its supported call shape")
-            metadata[name] = {
-                "source_callable_body": True,
-                "callable_declaration": {
-                    "execution_kind": declaration.execution_kind,
-                    "positional_only": positional[:posonly],
-                    "positional_or_keyword": positional[posonly:],
-                    "keyword_only": keyword_only,
-                    "vararg": declaration.vararg,
-                    "varkw": declaration.varkw,
-                    "positional_default_count": signature["positional_defaults"],
-                    "keyword_defaults": signature["keyword_only_defaults"],
-                    "freevars": ["__class__"] if declaration.class_cell else [],
-                    "cellvars": [],
-                },
-            }
+            metadata[name] = declaration.metadata(function)
             function_names.add(name)
             seeds.append(seed)
             record_code_slots(facts)
@@ -355,6 +315,18 @@ def read_module_initializer(
         # bodies already own the frame and exception operations.
         "function_metadata": metadata,
         "source_lowering_counts": counts,
+        "source_body_owners": {
+            "accepted": [
+                item.owner
+                for item in initializer.initializer.declarations.values()
+                if item.owner is not None and not item.python_body
+            ],
+            "issued": [
+                item.owner
+                for item in initializer.initializer.declarations.values()
+                if item.owner is not None and item.python_body
+            ],
+        },
     }
 
 
@@ -403,52 +375,49 @@ def publish_module_initializers(
             else "observe_frame"
         )
         declaration = catalog.namespace_declarations[module]
+        filename = metadata.logical_source_path_by_module[module]
+        mode: ProgramInitializerMode
+        if module != entry_module:
+            mode = "imported"
+        elif metadata.module_execution_kind_by_module[module] == "script":
+            mode = "script"
+        elif "multiprocessing.spawn" in execution.known_modules:
+            mode = "main_unless_spawning"
+        else:
+            mode = "main"
+        context = ProgramInitializerContext(
+            module=module,
+            symbol=module_init_symbol(module),
+            function_prefix=module_function_prefix(module),
+            filename=filename,
+            mode=mode,
+            package_directory=(
+                Path(filename).parent.as_posix()
+                if metadata.module_is_package_by_module[module]
+                else None
+            ),
+            global_layout=row.globals,
+            import_hook=import_hook,
+            frame_locals=(
+                "stable"
+                if premise is not None and premise.frame_locals_writer is None
+                else "may_write"
+            ),
+        )
         if declaration.has_callable_bodies:
-            sources.append(
-                ProgramCallableSource(
-                    module=module, source=source, import_hook=import_hook
-                )
-            )
-        # The selected source owns its functions. Native publication and
-        # support slicing own different module initialization effects.
+            sources.append(ProgramCallableSource(source=source, context=context))
         if source.support_roots or module in native_modules:
             continue
         shape = declaration.initializer
         if shape != "literal" and (shape != "ordered" or module == entry_module):
             continue
-        filename = metadata.logical_source_path_by_module[module]
-        mode: ProgramInitializerMode
-        if module != entry_module:
-            mode = "imported"
-        elif "multiprocessing.spawn" in execution.known_modules:
-            if metadata.module_execution_kind_by_module[module] == "script":
-                # Script metadata and a spawn-guarded alias must be kept
-                # together when this invocation form moves.
-                continue
-            mode = "main_unless_spawning"
-        elif metadata.module_execution_kind_by_module[module] == "script":
-            mode = "script"
-        else:
-            mode = "main"
+        if mode == "script" and "multiprocessing.spawn" in execution.known_modules:
+            # Script metadata and the spawn guard still belong together.
+            continue
         candidates[module] = ProgramInitializer(
             source=source,
             callable_supply=None,
-            context=ProgramInitializerContext(
-                module=module,
-                symbol=module_init_symbol(module),
-                function_prefix=module_function_prefix(module),
-                filename=filename,
-                mode=mode,
-                package_directory=(
-                    Path(filename).parent.as_posix()
-                    if metadata.module_is_package_by_module[module]
-                    else None
-                ),
-                global_layout=row.globals,
-                import_hook=import_hook,
-                # Proving a stable frame requires resolving computed getters.
-                frame_locals="may_write",
-            ),
+            context=context,
         )
     fixed_imports = tuple(
         ProgramFixedImport(
@@ -533,7 +502,7 @@ def publish_module_initializers(
     for answer_row in table.publish_callables(
         target_python,
         execution.target_sys_platform,
-        tuple(source for source in sources if source.module not in ready),
+        tuple(source for source in sources if source.context.module not in ready),
         fixed_imports,
         store,
     ):
