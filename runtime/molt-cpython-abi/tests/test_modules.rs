@@ -663,6 +663,7 @@ const TEST_HOOKS: RuntimeHooks = RuntimeHooks {
     dict_get: support::fake_runtime::dict_get,
     dict_pop: support::fake_runtime::dict_pop,
     dict_len: support::fake_runtime::dict_len,
+    dict_snapshot: support::fake_runtime::dict_snapshot,
     dict_next: support::fake_runtime::dict_next,
     str_data: support::fake_runtime::str_data,
     bytes_data: fake_bytes_data,

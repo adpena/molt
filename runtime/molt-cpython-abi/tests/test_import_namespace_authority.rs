@@ -18,7 +18,8 @@ static STRINGS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static INTERNED: LazyLock<Mutex<HashMap<Vec<u8>, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static DICTS: LazyLock<Mutex<HashMap<u64, HashMap<u64, u64>>>> =
+type Namespace = HashMap<u64, u64>;
+static DICTS: LazyLock<Mutex<HashMap<u64, Box<Namespace>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static MODULES: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 static MODULE_DICTS: LazyLock<Mutex<HashMap<u64, u64>>> =
@@ -58,7 +59,7 @@ fn retire_fixture_handle(bits: u64) {
         unsafe { dec_ref(dict) };
     }
     if let Some(entries) = entries {
-        for (key, value) in entries {
+        for (key, value) in *entries {
             unsafe {
                 dec_ref(key);
                 dec_ref(value);
@@ -128,9 +129,22 @@ unsafe extern "C" fn classify_heap(bits: u64) -> MoltTypeTag {
     }
 }
 
+unsafe extern "C" fn dict_snapshot(
+    bits: u64,
+    out: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    let dicts = DICTS.lock().unwrap();
+    let (Some(entries), Some(out)) = (dicts.get(&bits), unsafe { out.as_mut() }) else {
+        return -1;
+    };
+    out.used = entries.len() as isize;
+    out.keys = std::ptr::from_ref(entries.as_ref()).cast_mut().cast();
+    0
+}
+
 fn alloc_dict_handle() -> u64 {
     let bits = fresh_handle();
-    DICTS.lock().unwrap().insert(bits, HashMap::new());
+    DICTS.lock().unwrap().insert(bits, Box::default());
     bits
 }
 
@@ -380,6 +394,7 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
     hooks.dec_ref = dec_ref;
     hooks.ref_count = Some(ref_count);
     hooks.try_mark_abi_view = support::fake_runtime::try_mark_abi_view;
+    hooks.dict_snapshot = dict_snapshot;
     hooks.alloc_module = alloc_module;
     hooks.module_get_dict_borrowed = module_get_dict_borrowed;
     hooks.import_add_module_borrowed = import_add_module_borrowed;

@@ -425,7 +425,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
             refcount::Py_DECREF(first);
             refcount::Py_DECREF(second);
         }
-        let bytes = [0xe8u8, 0x03];
+        let bytes = support::MORTAL_LONG.to_le_bytes();
         for signed in [true, false] {
             let constructor = if signed {
                 numbers::PyLong_FromNativeBytes

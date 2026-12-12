@@ -124,7 +124,8 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     stats
 }
 
-pub(crate) fn lower_positional_runtime_calls(func: &mut TirFunction) -> bool {
+/// Lower terminal runtime operations for both production and final TIR fixtures.
+pub fn lower_positional_runtime_calls(func: &mut TirFunction) -> bool {
     let mut changed = false;
     let mut discarded = Vec::new();
     for block in func.blocks_mut() {

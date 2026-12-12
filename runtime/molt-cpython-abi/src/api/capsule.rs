@@ -102,23 +102,19 @@ pub unsafe extern "C" fn PyCapsule_New(
         return ptr::null_mut();
     }
     crate::bridge::molt_cpython_abi_init();
-    let capsule = unsafe { memory::PyMem_Malloc(std::mem::size_of::<PyCapsuleObject>()) }
+    // Even an untracked capsule owns a GC allocation until PyObject_GC_Del.
+    let capsule = unsafe { memory::_PyObject_GC_New(&raw mut crate::abi_types::PyCapsule_Type) }
         .cast::<PyCapsuleObject>();
     if capsule.is_null() {
-        return unsafe { errors::PyErr_NoMemory() };
+        return ptr::null_mut();
     }
-    // The optional callback publication enrolls the node in the existing
-    // native collector. Ordinary capsules carry no outgoing Python edges.
     unsafe {
-        capsule.write(PyCapsuleObject {
-            ob_base: PyObject::new(1, &raw mut crate::abi_types::PyCapsule_Type),
-            pointer,
-            name,
-            context: ptr::null_mut(),
-            destructor,
-            traverse_func: None,
-            clear_func: None,
-        });
+        (*capsule).pointer = pointer;
+        (*capsule).name = name;
+        (*capsule).context = ptr::null_mut();
+        (*capsule).destructor = destructor;
+        (*capsule).traverse_func = None;
+        (*capsule).clear_func = None;
     }
     capsule.cast()
 }
