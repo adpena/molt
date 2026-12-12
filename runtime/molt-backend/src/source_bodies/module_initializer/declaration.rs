@@ -13,6 +13,7 @@ use molt_discovery::closed_world::scan::FunctionKind;
 use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
+use molt_ir::frame_entry::FrameShape;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,

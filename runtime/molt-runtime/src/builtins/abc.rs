@@ -615,7 +615,7 @@ fn abc_init_impl(_py: &crate::PyToken<'_>, cls_bits: u64) -> Result<(), u64> {
             let raw = crate::to_i64(obj_from_bits(flags.bits()))
                 .and_then(|v| std::os::raw::c_long::try_from(v).ok())
                 .ok_or_else(|| {
-                    raise_exception::<_>(
+                    raise_exception::<u64>(
                         _py,
                         BuiltinExc::OverflowError,
                         "Python int too large to convert to C long",

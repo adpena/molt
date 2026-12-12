@@ -26,14 +26,12 @@ mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
 pub use constants::emit_tuple_constants;
-use declaration::CallableExecutable;
 mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
 mod task;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
-use task::TaskLayout;
 
 #[derive(Clone, Copy)]
 pub enum ModuleInvocation<'a> {
