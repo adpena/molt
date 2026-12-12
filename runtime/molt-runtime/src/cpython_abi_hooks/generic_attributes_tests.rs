@@ -2036,12 +2036,8 @@ fn getattribute_callable_retires_under_its_exact_error_before_fallback() {
                 GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(error.bits()),
             );
             assert!(!error_view.as_ptr().is_null());
-            let trace_class = obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
             let trace = refcount::OwnedPyObject::from_owned(
-                GLOBAL_BRIDGE
-                    .owned_handle_to_pyobj(crate::alloc_instance_for_class(py, trace_class)),
+                GLOBAL_BRIDGE.owned_handle_to_pyobj(super::native_test_fixture::traceback_bits(py)),
             );
             assert!(!trace.as_ptr().is_null());
             assert_eq!(

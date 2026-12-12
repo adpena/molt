@@ -3533,29 +3533,45 @@ mod tests {
                     int(1),
                     int(1)
                 ));
-                // CPython 3.12.13/3.13.11/3.14.3 allow the additional reverse
-                // row and project the negative hint through PyLong_FromSize_t.
-                assert_eq!(hash_test_next(reverse), (false, int(1)));
                 let name = MoltObject::from_ptr(alloc_string(py, b"__length_hint__")).bits();
-                let method = crate::molt_get_attr_name_attached_body(py, reverse, name);
-                let hint = crate::call_callable0(py, method);
-                assert_eq!(
-                    crate::builtins::numbers::index_bigint_integral_bits(hint),
-                    Some(num_bigint::BigInt::from(usize::MAX))
-                );
-                crate::molt_operator_length_hint_attached_body(py, reverse, int(0));
-                let error =
-                    crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
-                assert!(crate::builtins::exceptions::exception_matches_kind(
-                    py,
-                    error,
-                    crate::BuiltinExc::OverflowError
-                ));
-                crate::molt_exception_clear_attached_body(py);
-                dec_ref_bits(py, error);
-                for value in [hint, method, reverse, bits] {
-                    dec_ref_bits(py, value);
+                if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                    assert_eq!(hash_test_next(reverse), (true, MoltObject::none().bits()));
+                    assert!(!crate::exception_pending(py));
+                    let method = crate::molt_get_attr_name_attached_body(py, reverse, name);
+                    let hint = crate::call_callable0(py, method);
+                    assert_eq!(hint, int(0));
+                    assert_eq!(
+                        crate::molt_operator_length_hint_attached_body(py, reverse, int(9)),
+                        int(0)
+                    );
+                    dec_ref_bits(py, hint);
+                    dec_ref_bits(py, method);
+                } else {
+                    // CPython 3.12.13/3.13.11/3.14.3 allow the additional reverse
+                    // row and project the negative hint through PyLong_FromSize_t.
+                    assert_eq!(hash_test_next(reverse), (false, int(1)));
+                    let method = crate::molt_get_attr_name_attached_body(py, reverse, name);
+                    let hint = crate::call_callable0(py, method);
+                    assert_eq!(
+                        crate::builtins::numbers::index_bigint_integral_bits(hint),
+                        Some(num_bigint::BigInt::from(usize::MAX))
+                    );
+                    crate::molt_operator_length_hint_attached_body(py, reverse, int(0));
+                    let error =
+                        crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
+                    assert!(crate::builtins::exceptions::exception_matches_kind(
+                        py,
+                        error,
+                        crate::BuiltinExc::OverflowError
+                    ));
+                    crate::molt_exception_clear_attached_body(py);
+                    dec_ref_bits(py, error);
+                    for value in [hint, method] {
+                        dec_ref_bits(py, value);
+                    }
                 }
+                dec_ref_bits(py, reverse);
+                dec_ref_bits(py, bits);
                 let set = crate::molt_set_new_attached_body(py, 0);
                 crate::molt_set_add_attached_body(py, set, int(0));
                 let iter = molt_iter_attached_body(py, set);
