@@ -919,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn cpython_312_special_field_policies_are_explicit() {
+    fn cpython_315_special_field_policies_are_explicit() {
         let group = ExceptionLayoutKind::Group.field_policies();
         assert!(
             group
@@ -933,8 +933,13 @@ mod tests {
                 .iter()
                 .map(|policy| policy.field)
                 .collect::<std::vec::Vec<_>>(),
-            [ExceptionTypedField::GroupExceptions]
+            [
+                ExceptionTypedField::GroupExceptions,
+                ExceptionTypedField::GroupExceptionsRepr
+            ]
         );
+
+        assert!(crate::NameId::try_from(ExceptionTypedField::GroupExceptionsRepr).is_err());
 
         let name_from = ExceptionLayoutKind::Import
             .field_policy(ExceptionTypedField::ImportNameFrom)
