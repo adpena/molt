@@ -31,7 +31,7 @@ struct Input {
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 mod filesystem;
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
-pub(super) use filesystem::FilesystemState;
+pub(in crate::backend_process) use filesystem::FilesystemState;
 
 impl Input {
     fn builtin_inputs(&self) -> builtin_bindings::ModuleInputs<'_> {

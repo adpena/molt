@@ -32,6 +32,9 @@ use super::{
 /// The provider reads and byte observations that gave the settled program
 /// its imports. Keep this staged until the build-input owner admits them.
 pub(super) struct DiscoveredSources {
+    // A graph admitted by the wire owner is valid only under its complete
+    // selection policy and target. Direct discovery has no wire generation.
+    request: Option<(Box<wire::ProgramFilesystemInputs>, Option<String>)>,
     program: Arc<SettledProgram>,
     redirects: ImportRedirects,
     lowering: Option<Arc<LoweringPlan>>,
@@ -1687,10 +1690,10 @@ fn needs_spawn(program: &SettledProgram) -> bool {
     })
 }
 
-/// The last graph a connection's output writer accepted. Every revision
-/// indexes the filesystem afresh: no input names the paths that changed.
+/// Only the last accepted graph survives the connection. New clients
+/// recheck the input policy, source generations and all provider reads.
 #[derive(Default)]
-pub(in crate::backend_process::owner_scans) struct FilesystemState {
+pub(in crate::backend_process) struct FilesystemState {
     admitted: Option<Arc<DiscoveredSources>>,
 }
 
@@ -1704,6 +1707,16 @@ pub(super) struct StagedFilesystemRevision {
     operation: u64,
     base: Option<Arc<DiscoveredSources>>,
     pub(super) sources: Arc<DiscoveredSources>,
+}
+
+impl StagedFilesystemRevision {
+    fn extends(&self, state: &FilesystemState) -> bool {
+        match (&self.base, &state.admitted) {
+            (Some(base), Some(admitted)) => Arc::ptr_eq(base, admitted),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The output owner consumes this after obtaining publication custody.
@@ -1743,6 +1756,36 @@ impl OwnerSession {
         Ok(())
     }
 
+    // The shared owner never holds a lock during I/O, graph construction
+    // or response serialization. A concurrent winner keeps its revision.
+    #[cfg(molt_backend_daemon)]
+    pub(in crate::backend_process) fn observe_graph(
+        &mut self,
+        workspace: &std::sync::Mutex<FilesystemState>,
+    ) {
+        let prior = workspace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admitted
+            .clone();
+        self.filesystem.admitted = prior;
+    }
+
+    #[cfg(molt_backend_daemon)]
+    pub(in crate::backend_process) fn accept_graph(
+        &self,
+        workspace: &std::sync::Mutex<FilesystemState>,
+    ) {
+        if let Some(staged) = &self.program.staged_filesystem {
+            let mut current = workspace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if staged.extends(&current) {
+                current.admitted = Some(Arc::clone(&staged.sources));
+            }
+        }
+    }
+
     pub(super) fn stage_filesystem_input(
         &mut self,
         request: &wire::ProgramRevisionRequest,
@@ -1760,6 +1803,21 @@ impl OwnerSession {
         }
         let cwd = absolute_path(&input.cwd)?;
         let roots = RootTable::new(&input.roots)?;
+        if let Some(prior) = self.filesystem.admitted.clone()
+            && prior.target == target
+            && prior.request.as_ref().is_some_and(|(policy, platform)| {
+                policy.as_ref() == input && platform == &request.target_sys_platform
+            })
+            && prior.validate().is_ok()
+        {
+            self.begin(request.operation);
+            let held = StagedFilesystemRevision {
+                operation: request.operation,
+                base: Some(Arc::clone(&prior)),
+                sources: prior,
+            };
+            return self.hold_graph(request, input, target, &roots, held);
+        }
         let mut search = SearchPlan::new(roots.paths(&input.search)?);
         if let Some(policy) = &input.sdk_search {
             let root = roots
@@ -1946,7 +2004,7 @@ impl OwnerSession {
                 answer
             },
         );
-        let staged = match staged {
+        let mut staged = match staged {
             Ok(staged) => staged,
             Err(DiscoveryError::RejectedEntry {
                 name,
@@ -1981,11 +2039,26 @@ impl OwnerSession {
             }
             Err(DiscoveryError::Input(message)) => return Err(message),
         };
+        let sources =
+            Arc::get_mut(&mut staged.sources).ok_or("unpublished graph already shared")?;
+        sources.request = Some((Box::new(input.clone()), request.target_sys_platform.clone()));
+        sources.validate()?;
+        self.hold_graph(request, input, target, &roots, staged)
+    }
+
+    fn hold_graph(
+        &mut self,
+        request: &wire::ProgramRevisionRequest,
+        input: &wire::ProgramFilesystemInputs,
+        target: TargetMinor,
+        roots: &RootTable,
+        staged: StagedFilesystemRevision,
+    ) -> Result<wire::ProgramRevisionResponse, String> {
         let sources = &staged.sources;
         let plan = sources
             .lowering_projection()
             .ok_or("filesystem revision did not settle a lowering plan")?;
-        let selection = sources.selection(&roots, &input.selectors)?;
+        let selection = sources.selection(roots, &input.selectors)?;
         self.program.revision = Some(request.revision);
         self.program.target = Some((target, request.target_sys_platform.clone()));
         self.program.staged_filesystem = Some(staged);
@@ -2064,12 +2137,7 @@ impl OwnerSession {
             FilesystemOutputFence<'a>,
         ) -> Result<ValidatedFilesystemOutput<'a, T>, String>,
     ) -> Result<T, String> {
-        let same_base = match (&staged.base, &self.filesystem.admitted) {
-            (Some(base), Some(admitted)) => Arc::ptr_eq(base, admitted),
-            (None, None) => true,
-            _ => false,
-        };
-        if self.operation != Some(staged.operation) || !same_base {
+        if self.operation != Some(staged.operation) || !staged.extends(&self.filesystem) {
             return Err("filesystem graph has been superseded".into());
         }
         let ValidatedFilesystemOutput(product, _) =
@@ -3053,6 +3121,7 @@ pub(super) fn discover(
             }
             stage.validate_import_admission(&answer)?;
             return Ok(DiscoveredSources {
+                request: None,
                 program: answer,
                 redirects,
                 lowering,

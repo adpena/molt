@@ -4,6 +4,8 @@ mod application_entries;
 mod builtin_bindings;
 mod initializers;
 mod program;
+#[cfg(all(feature = "filesystem-discovery", molt_backend_daemon))]
+pub(super) use program::FilesystemState;
 mod source_bodies;
 mod transfer;
 

@@ -833,6 +833,8 @@ def _prepare_frontend_stage_state(
             rust_cpu=prepared_build_preamble.rust_cpu,
             cargo_timeout=prepared_build_config.cargo_timeout,
             cache_root=_default_molt_cache(),
+            json_output=json_output,
+            warnings=warnings,
             daemon_target_triple=(
                 artifact_triple(resolve_artifact_target(target))
                 if emit not in {"jit", "obj"}

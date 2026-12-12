@@ -1313,15 +1313,20 @@ def build_syntax_facts_table(
     cargo_timeout: float | None,
     cache_root: Path,
     daemon_target_triple: str | None = None,
+    json_output: bool = False,
+    warnings: list[str] | None = None,
 ) -> SyntaxFactsTable:
     """The table of one build: the exact backend compiler the build selects
     (so discovery admits no second variant) and the build's cache."""
     from molt.cli.backend_compile import (
-        _backend_daemon_enabled,
+        _prepare_compiler_process,
         _ensure_selected_backend_binary,
         _select_backend_binary,
     )
-    from molt.cli.backend_execution import resident_backend_daemon
+    from molt.cli.backend_execution import (
+        _backend_environment_with_compiler_fingerprint,
+        resident_backend_daemon,
+    )
     from molt.default_paths import syntax_facts_store_root
 
     def producer() -> SyntaxFactsProducer:
@@ -1340,19 +1345,38 @@ def build_syntax_facts_table(
         )
         if not result or result.binary is None:
             raise SyntaxFactsError(result.message)
-        daemon = (
-            resident_backend_daemon(
-                project_root=molt_root,
-                cargo_profile=selection.cargo_profile,
+        daemon = None
+        if daemon_target_triple is not None:
+            environment = _backend_environment_with_compiler_fingerprint(
+                os.environ, result.cache_compiler_fingerprint
+            )
+            environment.pop("MOLT_EMISSION_SCOPE", None)
+            dispatch, failure = _prepare_compiler_process(
+                molt_root=molt_root,
+                backend_cargo_profile=selection.cargo_profile,
+                backend_env=environment,
+                backend_bin=result.binary,
+                backend_binary_observation=result.binary_observation,
                 target_triple=daemon_target_triple,
                 backend_features=selection.features,
-                backend_bin=result.binary,
-                compiler_fingerprint=result.cache_compiler_fingerprint,
-                backend_binary_observation=result.binary_observation,
+                start_daemon=True,
+                backend_daemon_config_digest=None,
+                phase_starts=None,
+                json_output=json_output,
+                warnings=warnings if warnings is not None else [],
             )
-            if daemon_target_triple is not None and _backend_daemon_enabled()
-            else None
-        )
+            if failure is not None or dispatch is None:
+                raise SyntaxFactsError("could not acquire the source compiler")
+            if dispatch.daemon_ready:
+                assert dispatch.daemon_socket is not None
+                assert dispatch.backend_daemon_config_digest is not None
+                daemon = resident_backend_daemon(
+                    project_root=molt_root,
+                    cargo_profile=selection.cargo_profile,
+                    backend_bin=result.binary,
+                    config_digest=dispatch.backend_daemon_config_digest,
+                    socket_path=dispatch.daemon_socket,
+                )
         return SyntaxFactsProducer(
             result.binary,
             syntax_facts_store_root(cache_root),

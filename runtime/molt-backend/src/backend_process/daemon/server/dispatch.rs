@@ -119,6 +119,10 @@ fn handle_versioned_request(
         };
     }
     if let Some(batch) = &req.program_revision {
+        #[cfg(feature = "filesystem-discovery")]
+        if batch.filesystem.is_some() {
+            owners.observe_graph(&state.filesystem);
+        }
         return match owners.settle_program(batch) {
             Ok(answer) => {
                 let mut response =

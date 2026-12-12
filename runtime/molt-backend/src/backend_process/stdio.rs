@@ -450,6 +450,39 @@ mod tests {
             "vendor"
         ));
 
+        #[cfg(molt_backend_daemon)]
+        {
+            // A different connection must not inherit authority from the
+            // admitted program, or overlook a new higher-priority source.
+            let workspace = std::sync::Mutex::default();
+            let run = |request: &serde_json::Value| {
+                let mut owners = OwnerSession::default();
+                owners.observe_graph(&workspace);
+                let answer =
+                    owners.settle_program(&serde_json::from_value(request.clone()).unwrap())?;
+                owners.accept_graph(&workspace);
+                Ok::<_, String>(answer.filesystem.unwrap())
+            };
+            assert!(has(&run(&revision).unwrap(), "vendor"));
+            let mut restricted = revision.clone();
+            restricted["filesystem"]["external_packages"] = json!([]);
+            assert!(
+                run(&restricted)
+                    .unwrap_err()
+                    .contains("external static package")
+            );
+            let shadow = cwd.join("vendor.py");
+            std::fs::write(&shadow, "flag = False\n").unwrap();
+            let next = run(&revision).unwrap();
+            let slot = next
+                .module_names
+                .iter()
+                .position(|s| s == "vendor")
+                .unwrap();
+            assert_eq!(next.modules[slot].location.as_ref().unwrap().root, 0);
+            std::fs::remove_file(shadow).unwrap();
+        }
+
         let package = external.join("physical-entry");
         std::fs::create_dir(&package).unwrap();
         std::fs::write(package.join("__init__.py"), "").unwrap();
