@@ -1062,6 +1062,38 @@ This avoids rewalking a Python body or requesting a second lowering pass.
 
 ### Observed coverage
 
+At `0b7487ae03` on Linux AArch64, protocol 47 issued the same 62,275
+pinned Lib owners with no refusals. The cold SQLGlot build reproduced
+all 5,165 active selections and the same nineteen inactive definitions.
+Of the 173 modules, 71 used Rust initializers. Rust emitted 6,036 bodies
+and 790,732 operations. Python emitted 4,680 bodies and 661,221 operations.
+All 483 closure refusals and 56 execution-kind refusals were outside the
+cell-free synchronous class. Seven class programs, the import-hook case,
+the fused loop and the frame mutation case matched CPython on Cranelift,
+LLVM and linked Wasm in all 30 comparisons.
+
+The table compares consecutive runs on that host. Both used a prepared
+release compiler, CPython 3.12.16 frontend, LLVM native dev, full stdlib
+and target 3.15. Each used an empty application cache, then a ready build
+and an edit to the entry. Both matched CPython 3.15.2 on all three runs.
+
+| SQLGlot measurement | Earlier route `d172d0eaf9` | Required Rust bodies `0b7487ae03` |
+|---|---:|---:|
+| Cold wall time (s) | 302.57 | 387.76 |
+| Ready wall time (s) | 7.57 | 7.82 |
+| Edit wall time (s) | 159.79 | 203.37 |
+| Cold graph (s) | 133.38 | 167.91 |
+| Cold IR lowering (s) | 36.67 | 34.73 |
+| Cold held compilation (s) | 124.47 | 175.04 |
+| Edit graph (s) | 144.71 | 186.76 |
+| Cold peak RSS (KiB) | 2,248,116 | 2,781,872 |
+
+The cold pair added 85.19 s. Discovery and held compilation account for
+85.10 s of that difference, while IR lowering fell 1.94 s. These phases
+overlap. The earlier revision alone varied from 242.54 to 302.57 s across
+runs. This pair identifies where to investigate. Causal attribution and
+throughput qualification remain open.
+
 At `b103718dc9` the Linux x86-64 publisher issued bodies for all
 62,275 pinned Lib owners under the canonical import hook with an empty
 fixed registry. The exact set of path and source coordinates matched
@@ -1382,6 +1414,29 @@ generated text matched exactly, including remainders. Direct len took
 488 instructions per iteration there on LLVM and 580 on Cranelift.
 Held-out abs took 457 and 554. These figures exclude the runtime.
 The table above includes it.
+
+The AArch64 release comparison at `0b7487ae03` against `8d13091c13`
+also counted native instructions between loop headers, including runtime
+calls. Valgrind 3.26.0 could not decode a Cranelift vector store on this
+host. GDB 17.1 used the core registers to step each executable after
+48 visits to a loop header. Every nonsequential program counter transition
+was a branch. The symbol-bearing and stripped builds had byte-identical
+`.text` sections. The stepped and ordinary runs at 128 iterations and the
+separate runtime census runs at 20,000 and 40,000 matched CPython 3.15.2.
+The table gives the mean over two full input cycles, six iterations for
+max over map and eight for the other three programs.
+
+| Program | LLVM before | LLVM after | Cranelift before | Cranelift after | Runtime entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Alias of len | 2,727 | 298 | 2,795 | 421 | 2 → 1 |
+| max over map | 13,027.83 | 10,958.50 | 13,145.83 | 11,104.50 | 22 → 20 |
+| Direct len | 1,187 | 1,187 | 1,248 | 1,248 | 5 → 5 |
+| Held-out abs | 1,126 | 1,126 | 1,189 | 1,189 | 5 → 5 |
+
+Direct len and held-out abs matched the baseline on every measured iteration.
+LLVM whole-process Callgrind deltas across two alternating 200,000-iteration
+comparisons ranged from −0.024 to +0.051 instructions per iteration.
+The loop measurements cover these programs and inputs only.
 
 ## Porting method
 
