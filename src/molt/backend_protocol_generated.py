@@ -169,7 +169,7 @@ type ProgramProviderKind = Literal[
 type ProgramRootKind = Literal["program", "external", "stdlib", "alias", "search"]
 
 # An unresolved selector after command and configuration precedence has been applied.
-type ProgramEntrySelectorKind = Literal["file", "module"]
+type ProgramEntrySelectorKind = Literal["file", "module", "provider"]
 
 # The builtin class: SyntaxError, IndentationError or TabError.
 type ProgramSyntaxErrorKind = Literal["syntax", "indentation", "tab"]
@@ -934,7 +934,7 @@ class ProgramRootPath(
 class ProgramEntrySelector(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """The command-selected file path, relative to the working directory, or dotted module spelling."""
+    """A file or module entry, or a batch of provider names. Provider selection stops before source admission and holds no revision."""
 
     kind: ProgramEntrySelectorKind
     value: str
@@ -1235,7 +1235,7 @@ class ProgramImportRedirects(
 class ProgramFilesystemModule(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """One module of the held graph at its wire slot. A source or package has a location and raw and decoded-syntax digests; a namespace has its ordered portions; an extension has its location and raw digest."""
+    """One module at its wire slot. Provider lookup returns locations and ordered namespace portions. Source admission adds raw and decoded-syntax digests."""
 
     # The effective writer premise for an admitted source.
     premise: ProgramNamespacePremise | None

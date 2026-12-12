@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 39
+version = 40
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -829,11 +829,11 @@ fields = [
 [[enum]]
 name = "ProgramEntrySelectorKind"
 doc = "An unresolved selector after command and configuration precedence has been applied."
-variants = ["file", "module"]
+variants = ["file", "module", "provider"]
 
 [[struct]]
 name = "ProgramEntrySelector"
-doc = "The command-selected file path, relative to the working directory, or dotted module spelling."
+doc = "A file or module entry, or a batch of provider names. Provider selection stops before source admission and holds no revision."
 fields = [
   { name = "kind", type = "ProgramEntrySelectorKind" },
   { name = "value", type = "str" },
@@ -1116,7 +1116,7 @@ fields = [
 
 [[struct]]
 name = "ProgramFilesystemModule"
-doc = "One module of the held graph at its wire slot. A source or package has a location and raw and decoded-syntax digests; a namespace has its ordered portions; an extension has its location and raw digest."
+doc = "One module at its wire slot. Provider lookup returns locations and ordered namespace portions. Source admission adds raw and decoded-syntax digests."
 fields = [
   { name = "premise", type = "ProgramNamespacePremise?", doc = "The effective writer premise for an admitted source." },
   { name = "kind", type = "ProgramModuleKind" },

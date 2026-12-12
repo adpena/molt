@@ -110,74 +110,26 @@ impl DiscoveredSources {
             .lowering
             .as_deref()
             .ok_or("filesystem revision did not settle a lowering plan")?;
-        let source_row =
-            |source: &AdmittedSource| -> Result<wire::ProgramFilesystemModule, String> {
-                Ok(wire::ProgramFilesystemModule {
-                    diagnostic: None,
-                    codegen_refusal: None,
-                    kind: if source.input.package {
-                        wire::ProgramModuleKind::Package
-                    } else {
-                        wire::ProgramModuleKind::Source
-                    },
-                    location: Some(roots.locate(source.capture.path())?),
-                    raw_sha256: Some(source.capture.sha256().to_vec()),
-                    syntax_sha256: Some(hex_digest(&source.input.key)?.to_vec()),
-                    portions: Vec::new(),
-                    provider: None,
-                    premise: Some(namespace::wire_premise(
-                        &source.input.premise,
-                        self.program.demand().receivers.get(&source.input.id),
-                    )),
-                })
-            };
         let mut rows = BTreeMap::new();
         for source in self
             .sources
             .values()
             .filter(|source| plan.dependencies.contains_key(&source.input.id))
         {
-            rows.insert(source.input.name.as_str(), source_row(source)?);
+            let mut row = roots.source_location(source.capture.path(), source.input.package)?;
+            row.raw_sha256 = Some(source.capture.sha256().to_vec());
+            row.syntax_sha256 = Some(hex_digest(&source.input.key)?.to_vec());
+            row.premise = Some(namespace::wire_premise(
+                &source.input.premise,
+                self.program.demand().receivers.get(&source.input.id),
+            ));
+            rows.insert(source.input.name.as_str(), row);
         }
         for (name, (_, portions)) in &self.namespaces {
-            let portions = portions
-                .iter()
-                .map(|portion| roots.locate(portion))
-                .collect::<Result<Vec<_>, String>>()?;
-            rows.insert(
-                name.as_str(),
-                wire::ProgramFilesystemModule {
-                    diagnostic: None,
-                    codegen_refusal: None,
-                    kind: wire::ProgramModuleKind::Namespace,
-                    location: None,
-                    raw_sha256: None,
-                    syntax_sha256: None,
-                    portions,
-                    premise: None,
-                    provider: Some(wire::ProgramProviderKind::Namespace),
-                },
-            );
+            rows.insert(name.as_str(), roots.namespace_location(portions)?);
         }
         for (name, (_, digest)) in &self.native_artifacts {
-            rows.insert(
-                name.as_str(),
-                wire::ProgramFilesystemModule {
-                    diagnostic: None,
-                    codegen_refusal: None,
-                    kind: wire::ProgramModuleKind::Extension,
-                    location: None,
-                    raw_sha256: digest.map(|bytes| bytes.to_vec()),
-                    syntax_sha256: None,
-                    portions: Vec::new(),
-                    premise: None,
-                    provider: Some(if digest.is_some() {
-                        wire::ProgramProviderKind::NativeArtifact
-                    } else {
-                        wire::ProgramProviderKind::RefusedNativeArtifact
-                    }),
-                },
-            );
+            rows.insert(name.as_str(), native_location(*digest));
         }
         for (name, provider) in &self.refused {
             let (diagnostic, codegen_refusal) = match provider.diagnostic.as_ref() {
@@ -221,6 +173,9 @@ impl DiscoveredSources {
                         .and_then(|source| source.capture.path().parent())
                         .map(Path::to_path_buf),
                     wire::ProgramEntrySelectorKind::Module => self.cwd.canonicalize().ok(),
+                    wire::ProgramEntrySelectorKind::Provider => {
+                        return Err("a provider lookup cannot publish an entry".into());
+                    }
                 };
                 Ok(wire::ProgramEntryResolution {
                     module: Some(slot(name)?),
@@ -1854,22 +1809,6 @@ impl OwnerSession {
                 .alias_package(&alias.package, directory.to_path_buf())
                 .map_err(|error| error.to_string())?;
         }
-        let selectors = input
-            .selectors
-            .iter()
-            .map(|selector| match selector.kind {
-                wire::ProgramEntrySelectorKind::File if !selector.value.is_empty() => {
-                    Ok(DiscoveryEntry::File(PathBuf::from(&selector.value)))
-                }
-                wire::ProgramEntrySelectorKind::Module => {
-                    module_name(&selector.value).map(DiscoveryEntry::Module)
-                }
-                _ => Err("empty filesystem entry selector".into()),
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        if selectors.is_empty() {
-            return Err("filesystem discovery requires an entry".into());
-        }
         let explicit = module_names(&input.explicit_roots)?;
         let core = module_names(&input.core_roots)?;
         let spawn = input.spawn_root.as_deref().map(module_name).transpose()?;
@@ -1887,6 +1826,84 @@ impl OwnerSession {
             .collect();
         let native = native_support::NativeSupport::from_input(input, &runtime_imports, target)?;
         let fixed = fixed_providers(&input.providers, &native)?;
+        let unheld = |result| wire::ProgramRevisionResponse {
+            revision: request.revision,
+            initializers: Vec::new(),
+            callables: Vec::new(),
+            application_entries: None,
+            lowering: None,
+            filesystem: Some(result),
+        };
+        if input
+            .selectors
+            .first()
+            .is_some_and(|row| row.kind == wire::ProgramEntrySelectorKind::Provider)
+        {
+            if !input.assessments.is_empty()
+                || !input.explicit_roots.is_empty()
+                || !input.core_roots.is_empty()
+                || input.spawn_root.is_some()
+            {
+                return Err(
+                    "provider lookup does not admit source assessments or execution roots".into(),
+                );
+            }
+            let mut resolver =
+                FilesystemResolver::new(&cwd, target).map_err(|error| error.to_string())?;
+            let plan = resolver.search_plan(&search);
+            let mut names = Vec::new();
+            let mut modules = Vec::new();
+            for row in &input.selectors {
+                if row.kind != wire::ProgramEntrySelectorKind::Provider {
+                    return Err("cannot combine provider lookup with entry selection".into());
+                }
+                let name = module_name(&row.value)?;
+                let location = match fixed.get(name.as_str()) {
+                    Some(FixedProvider::RuntimeOnly | FixedProvider::PolicyExcluded) => continue,
+                    Some(FixedProvider::NativeArtifact { digest, .. }) => native_location(*digest),
+                    None => match plan
+                        .resolve(name.as_str())
+                        .map_err(|error| error.to_string())?
+                    {
+                        FilesystemProvider::Source { file, is_package } => {
+                            roots.source_location(&file, is_package)?
+                        }
+                        FilesystemProvider::Namespace(portions) => {
+                            roots.namespace_location(&portions)?
+                        }
+                        FilesystemProvider::Absent => continue,
+                    },
+                };
+                names.push(row.value.clone());
+                modules.push(location);
+            }
+            return Ok(unheld(wire::ProgramFilesystemResult {
+                entries: Vec::new(),
+                module_names: names,
+                modules,
+                refusals: Vec::new(),
+                import_redirects: namespace::wire_redirects(&ImportRedirects::default()),
+                rejected_entry: None,
+                undiagnosed: Vec::new(),
+                support: Vec::new(),
+            }));
+        }
+        let selectors = input
+            .selectors
+            .iter()
+            .map(|selector| match selector.kind {
+                wire::ProgramEntrySelectorKind::File if !selector.value.is_empty() => {
+                    Ok(DiscoveryEntry::File(PathBuf::from(&selector.value)))
+                }
+                wire::ProgramEntrySelectorKind::Module => {
+                    module_name(&selector.value).map(DiscoveryEntry::Module)
+                }
+                _ => Err("empty filesystem entry selector".into()),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if selectors.is_empty() {
+            return Err("filesystem discovery requires an entry".into());
+        }
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
         let admission = SourceAdmissionPolicy::from_input(&roots, input)?;
@@ -1971,14 +1988,6 @@ impl OwnerSession {
                 answer
             },
         );
-        let unheld = |result| wire::ProgramRevisionResponse {
-            revision: request.revision,
-            initializers: Vec::new(),
-            callables: Vec::new(),
-            application_entries: None,
-            lowering: None,
-            filesystem: Some(result),
-        };
         let staged = match staged {
             Ok(staged) => staged,
             Err(DiscoveryError::RejectedEntry {
@@ -2142,7 +2151,68 @@ struct RootTable {
     physical: Vec<PathBuf>,
 }
 
+fn native_location(digest: Option<[u8; 32]>) -> wire::ProgramFilesystemModule {
+    wire::ProgramFilesystemModule {
+        diagnostic: None,
+        codegen_refusal: None,
+        kind: wire::ProgramModuleKind::Extension,
+        location: None,
+        raw_sha256: digest.map(|bytes| bytes.to_vec()),
+        syntax_sha256: None,
+        portions: Vec::new(),
+        premise: None,
+        provider: Some(if digest.is_some() {
+            wire::ProgramProviderKind::NativeArtifact
+        } else {
+            wire::ProgramProviderKind::RefusedNativeArtifact
+        }),
+    }
+}
+
 impl RootTable {
+    fn source_location(
+        &self,
+        file: &Path,
+        package: bool,
+    ) -> Result<wire::ProgramFilesystemModule, String> {
+        Ok(wire::ProgramFilesystemModule {
+            kind: if package {
+                wire::ProgramModuleKind::Package
+            } else {
+                wire::ProgramModuleKind::Source
+            },
+            location: Some(self.locate(file)?),
+            diagnostic: None,
+            codegen_refusal: None,
+            raw_sha256: None,
+            syntax_sha256: None,
+            portions: Vec::new(),
+            provider: None,
+            premise: None,
+        })
+    }
+
+    fn namespace_location(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<wire::ProgramFilesystemModule, String> {
+        let portions = paths
+            .iter()
+            .map(|path| self.locate(path))
+            .collect::<Result<_, _>>()?;
+        Ok(wire::ProgramFilesystemModule {
+            diagnostic: None,
+            codegen_refusal: None,
+            kind: wire::ProgramModuleKind::Namespace,
+            location: None,
+            raw_sha256: None,
+            syntax_sha256: None,
+            portions,
+            premise: None,
+            provider: Some(wire::ProgramProviderKind::Namespace),
+        })
+    }
+
     fn new(roots: &[wire::ProgramRoot]) -> Result<Self, String> {
         let roots = roots
             .iter()

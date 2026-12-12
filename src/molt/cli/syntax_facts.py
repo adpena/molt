@@ -189,7 +189,7 @@ class _CompilerHost:
         graph = response.program_revision.filesystem
         self.program_head = (
             None
-            if graph is not None and (graph.undiagnosed or graph.rejected_entry is not None)
+            if graph is not None and response.program_revision.lowering is None
             else (request.operation, request.revision)
         )
         return response.program_revision, sent, received

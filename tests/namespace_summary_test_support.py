@@ -170,7 +170,7 @@ def collect_imports_for_graph_from_source(
 
 def discover_filesystem(
     target: TargetPythonVersion,
-    entry: Path,
+    entry: Path | tuple[str, ...],
     roots: list[tuple[ProgramRootKind, Path]],
 ) -> ProgramFilesystemResult | None:
     from molt.backend_protocol_generated import (
@@ -184,8 +184,10 @@ def discover_filesystem(
     from molt.cli.owner_scans import wire_owner_scan_premise
 
     request = ProgramFilesystemInputs(
-        cwd=str(entry.parent),
-        selectors=(ProgramEntrySelector(kind="file", value=str(entry)),),
+        cwd=str(entry.parent if isinstance(entry, Path) else Path.cwd()),
+        selectors=(ProgramEntrySelector(kind="file", value=str(entry)),)
+        if isinstance(entry, Path)
+        else tuple(ProgramEntrySelector(kind="provider", value=name) for name in entry),
         roots=tuple(ProgramRoot(kind=kind, path=str(path)) for kind, path in roots),
         search=tuple(range(len(roots))),
         sdk_search=None,

@@ -223,6 +223,7 @@ pub(crate) enum ProgramRootKind {
 pub(crate) enum ProgramEntrySelectorKind {
     File,
     Module,
+    Provider,
 }
 
 /// The builtin class: SyntaxError, IndentationError or TabError.
@@ -960,7 +961,7 @@ pub(crate) struct ProgramRootPath {
     pub(crate) relative_path: String,
 }
 
-/// The command-selected file path, relative to the working directory, or dotted module spelling.
+/// A file or module entry, or a batch of provider names. Provider selection stops before source admission and holds no revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramEntrySelector {
@@ -1236,7 +1237,7 @@ pub(crate) struct ProgramImportRedirects {
     pub(crate) import_hook_writers: Vec<ProgramImportWriter>,
 }
 
-/// One module of the held graph at its wire slot. A source or package has a location and raw and decoded-syntax digests; a namespace has its ordered portions; an extension has its location and raw digest.
+/// One module at its wire slot. Provider lookup returns locations and ordered namespace portions. Source admission adds raw and decoded-syntax digests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramFilesystemModule {

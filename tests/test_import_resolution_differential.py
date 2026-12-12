@@ -23,7 +23,6 @@ import json
 import keyword
 import os
 import subprocess
-import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -37,7 +36,6 @@ from molt.backend_protocol_generated import (
     ProgramRootPath,
 )
 from molt.cli.syntax_facts import (
-    SyntaxFactsError,
     close_producer_host,
 )
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
@@ -191,41 +189,6 @@ def _oracle(target: TargetPythonVersion, roots: list[Path]) -> dict[str, Row]:
     return rows
 
 
-# `-m` runs a package's `__main__`, so it cannot ask for a package itself. A
-# probe file asks each name the way `import` does, guarded as an optional
-# import, and the answer is the module the closure binds to that name.
-_PROBE = "molt_resolution_probe"
-
-
-class _RustCompiler:
-    """One `molt-backend --stdio` child; each request is a fresh operation."""
-
-    def __init__(self) -> None:
-        self.requests = 0
-        self.seconds = 0.0
-
-    def __enter__(self) -> _RustCompiler:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        close_producer_host()
-
-    def discover(
-        self,
-        target: TargetPythonVersion,
-        entry: Path,
-        roots: list[tuple[ProgramRootKind, Path]],
-    ) -> tuple[ProgramFilesystemResult | None, str | None]:
-        started = time.perf_counter()
-        try:
-            return discover_filesystem(target, entry, roots), None
-        except SyntaxFactsError as error:
-            return None, str(error)
-        finally:
-            self.seconds += time.perf_counter() - started
-            self.requests += 1
-
-
 def _rust_rows(
     result: ProgramFilesystemResult,
     roots: list[tuple[ProgramRootKind, Path]],
@@ -268,7 +231,6 @@ def _rust(
     target: TargetPythonVersion,
     names: list[str],
     roots: list[Path],
-    compiler: _RustCompiler,
 ) -> dict[str, Row]:
     stdlib = _stdlib_root_path()
     bases = [(root.resolve(), "root") for root in roots] + [(stdlib, "stdlib")]
@@ -280,49 +242,25 @@ def _rust(
                 return f"{label}:{real.relative_to(base)}"
         return f"other:{real}"
 
-    rows: dict[str, Row] = {}
-    errors: dict[str, str] = {}
-    with tempfile.TemporaryDirectory() as scratch:
-        probe_root = Path(scratch).resolve()
-        entry = probe_root / f"{_PROBE}.py"
-        search: list[tuple[ProgramRootKind, Path]] = [
-            ("program", probe_root),
-            *(("program", root.resolve()) for root in roots),
-            ("stdlib", stdlib),
-        ]
-
-        def ask(batch: list[str]) -> None:
-            entry.write_text(
-                "".join(
-                    f"try:\n    import {name}\nexcept ImportError:\n    pass\n"
-                    for name in batch
-                )
-            )
-            result, error = compiler.discover(target, entry, search)
-            if result is not None:
-                answered = _rust_rows(result, search, tag)
-                for name in batch:
-                    rows[name] = answered.get(name, _unlisted(name))
-            elif len(batch) == 1:
-                errors[batch[0]] = error or ""
-                rows[batch[0]] = ("error:rust", (error or "")[:200], False, ())
-            else:
-                half = len(batch) // 2
-                ask(batch[:half])
-                ask(batch[half:])
-
-        ask([n for n in names if _spellable(n)])
-    for name in names:
-        # The probe is a program; it cannot import what `import` cannot spell.
-        rows.setdefault(
-            name,
-            ("absent", None, False, ())
-            if _spellable(name)
-            else (UNSPELLABLE, None, False, ()),
-        )
-    for name, error in sorted(errors.items()):
-        print(f"  rust-error {name}: {error[:300]}")
-    return rows
+    # Provider selection and reachability are separate claims. Constructing
+    # an executable with every module as an import forces the entire Lib
+    # call graph into memory before answering a single location query.
+    search: list[tuple[ProgramRootKind, Path]] = [
+        *(("program", root.resolve()) for root in roots),
+        ("stdlib", stdlib),
+    ]
+    queries = tuple(name for name in names if _spellable(name))
+    answered: dict[str, Row] = {}
+    if queries:
+        result = discover_filesystem(target, queries, search)
+        assert result is not None
+        answered = _rust_rows(result, search, tag)
+    return {
+        name: answered.get(name, _unlisted(name))
+        if _spellable(name)
+        else (UNSPELLABLE, None, False, ())
+        for name in names
+    }
 
 
 UNAVAILABLE = "unavailable (HF-855)"
@@ -399,9 +337,14 @@ def _program_roots() -> list[Path]:
 
 def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     expected = _oracle(target, roots)
-    with _RustCompiler() as compiler:
-        actual = _rust(target, sorted(expected), roots, compiler)
-        print(f"rust subject: {compiler.requests} requests in {compiler.seconds:.2f} s")
+    started = time.perf_counter()
+    try:
+        actual = _rust(target, sorted(expected), roots)
+    finally:
+        close_producer_host()
+    print(
+        f"rust subject: {len(expected)} names in {time.perf_counter() - started:.2f} s"
+    )
     classes: Counter[str] = Counter()
     for name, row in expected.items():
         if verdict := _classify(name, row, actual[name]):
@@ -468,12 +411,11 @@ def test_program_closure_contains_cpython_imports(
         ("program", entry.parent),
         ("stdlib", _stdlib_root_path()),
     ]
-    with _RustCompiler() as compiler:
-        result, error = compiler.discover(target, entry, roots)
-        print(f"rust closure: {compiler.seconds:.2f} s, error={error}")
+    try:
+        result = discover_filesystem(target, entry, roots)
+    finally:
+        close_producer_host()
+    assert result is not None
     # Runtime-only providers hold no graph slot; the request declared them.
-    rust = (
-        set() if result is None else set(result.module_names) | RUNTIME_BUILTIN_MODULES
-    )
-    assert error is None
+    rust = set(result.module_names)
     assert cpython <= rust | set(RUNTIME_BUILTIN_MODULES)
