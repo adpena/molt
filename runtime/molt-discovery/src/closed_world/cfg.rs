@@ -1540,6 +1540,7 @@ impl Builder<'_> {
             | Node::Attribute { .. }
             | Node::Subscript { .. }
             | Node::FormattedValue { .. }
+            | Node::TemplateStr { .. }
             | Node::Interpolation { .. }
             | Node::Starred { .. } => {
                 tree.node(node)
