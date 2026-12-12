@@ -946,6 +946,40 @@ exit reads the stored traceback directly. Normal handler exit restores the
 previous exception before clearing the target. An expanded call reports the
 non-mapping type under the 3.15 contract.
 
+A frame reference alone does not make the caller's locals writable. The
+namespace summary follows a saved frame factory through local copies and
+loops. A capture, a possible proxy store, an unknown callback provider or a
+frame passed to opaque code can expose a frame. A metadata read cannot.
+Reading a suspended generator's frame does not by itself select an active
+caller. Uses of its locals or back link have their own consumers. At
+`b1b65b7e61` the read-only uses in `types` and `logging` made the graph
+discard argument bindings needed to follow computed imports. Two builds
+omitted eight Spark and Spark2 modules. At `62ef5be495` both native dev
+backends returned the changed value 99 through each of four direct and
+indirect frame access paths, including a saved factory and two helpers.
+The cold and ready products both matched all 58,114 oracle bytes.
+
+The following pair used Linux AArch64, the full SQLGlot workload, LLVM
+dev and a 3.15 target. Each revision first built a separate small program
+to prepare its compiler and runtime. Both cold application caches started
+empty. The ready measurement rebuilt the same application in its own
+cache. Times are seconds from product diagnostics.
+
+| Revision | Cold | Graph | IR lowering | Backend daemon | Ready | Cold peak RSS (KiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| `4aa745dd67` | 401.46 | 211.51 | 45.55 | 132.60 | 11.82 | 4,638,440 |
+| `62ef5be495` | 369.44 | 209.86 | 37.02 | 112.40 | 9.38 | 4,660,796 |
+
+The earlier 497 s build included artifact construction. Trunk itself
+required a compiler source build during preparation here, taking 70.56 s
+in entry resolution. With artifacts prepared, cold entry resolution was
+2.99 s on trunk and 2.54 s on the branch. Backend preparation was
+5.42 and 4.62 s. At `62ef5be495` Rust emitted 549,916 operations and
+Python emitted 966,972. Body counts and admission totals agreed with
+`d07213f706`. The branch ran first. System CPU pressure during the
+cold run totaled 6.76 s on the branch and 21.61 s on trunk. This pair
+isolates preparation costs. It cannot establish a repeatable speedup.
+
 The no-change check (`build_early_cutoff.md`) and the rest of the CLI driver are independent
 frontiers; they do not wait on this order.
 
