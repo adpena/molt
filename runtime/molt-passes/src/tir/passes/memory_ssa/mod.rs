@@ -70,6 +70,9 @@
 //! analyses use ([`CfgEdgePolicy::Full`]). A handler receives the version at
 //! each transfer operation. A phi keeps different versions distinct when
 //! transfers meet, including multiple edges from one predecessor block.
+//! Only the taken origin edge executes traceback capture. A use can look
+//! through an acyclic join when every path agrees on its region's clobber.
+//! Handler registration alone carries no memory to the handler.
 //!
 //! ## What this arc (S5-2a) delivers
 //!

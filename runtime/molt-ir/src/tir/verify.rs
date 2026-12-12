@@ -548,19 +548,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     "StringLiteralCellReady requires the source literal bytes",
                 ));
             }
-            if op.opcode == OpCode::CheckException && op.exception_edge_kind().is_none() {
-                errors.push(VerifyError::op(
-                    *bid,
-                    op_idx,
-                    "exceptional check requires a typed Origin or Unwind source",
-                ));
-            }
-            if op.exception_source_kind().is_some() && op.opcode == OpCode::CheckException {
-                errors.push(VerifyError::op(
-                    *bid,
-                    op_idx,
-                    "exception producer requires a typed source kind separate from check edge kind",
-                ));
+            for message in op.exception_edge_diagnostics().into_iter().flatten() {
+                errors.push(VerifyError::op(*bid, op_idx, message));
             }
             // Each payload variant belongs to its opcodes alone.
             let payload_admitted = match op.payload {

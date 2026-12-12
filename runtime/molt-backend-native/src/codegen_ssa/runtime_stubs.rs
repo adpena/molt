@@ -432,8 +432,20 @@ extern "C" fn heap_alloc(_: u64, _bytes: u64) -> u64 {
 extern "C" fn heap_free(_: u64, object: u64) {
     panic!("the model's object {object:#x} cannot be freed inline")
 }
-extern "C" fn module_get_attr(_: u64, a: u64, b: u64) -> u64 {
-    two(RuntimeFn::ModuleGetAttr, a, b)
+extern "C" fn module_cache_get(_: u64, name: u64) -> u64 {
+    runtime(RuntimeFn::ModuleCacheGet, &[name])
+}
+extern "C" fn module_get_attr(_: u64, module: u64, name: u64) -> u64 {
+    two(RuntimeFn::ModuleGetAttr, module, name)
+}
+extern "C" fn module_get_global(_: u64, module: u64, name: u64) -> u64 {
+    two(RuntimeFn::ModuleGetGlobal, module, name)
+}
+extern "C" fn module_get_name(_: u64, module: u64, name: u64) -> u64 {
+    two(RuntimeFn::ModuleGetName, module, name)
+}
+extern "C" fn module_import_from(_: u64, module: u64, name: u64) -> u64 {
+    two(RuntimeFn::ModuleImportFrom, module, name)
 }
 // A closure store's miss; inline words never reach it.
 extern "C" fn closure_store(_: u64, a: u64, b: u64, c: u64) -> u64 {
@@ -613,7 +625,11 @@ fn lookup_runtime(function: RuntimeFn) -> Option<*const u8> {
         RuntimeFn::Missing => missing as *const u8,
         RuntimeFn::HeapAlloc => heap_alloc as *const u8,
         RuntimeFn::HeapFree => heap_free as *const u8,
+        RuntimeFn::ModuleCacheGet => module_cache_get as *const u8,
         RuntimeFn::ModuleGetAttr => module_get_attr as *const u8,
+        RuntimeFn::ModuleGetGlobal => module_get_global as *const u8,
+        RuntimeFn::ModuleGetName => module_get_name as *const u8,
+        RuntimeFn::ModuleImportFrom => module_import_from as *const u8,
         RuntimeFn::ClosureStore => closure_store as *const u8,
         RuntimeFn::SetNew => set_new as *const u8,
         RuntimeFn::FrozensetNew => frozenset_new as *const u8,
