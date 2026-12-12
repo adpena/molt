@@ -12585,6 +12585,8 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "a"
     candidates = trunk_landing._pinned_hosts(tools / "cross_hosts.toml")
     candidates[1].gate_purposes += (FarmPurpose.POSTSUBMIT,)
+    states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))
+    assert pick(python) == "b"
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))
     assert pick(python) == "b"
     states["a"] = room

@@ -122,12 +122,20 @@ def farm_state(host: Host) -> FarmState:
     locks = trunk_loop.worker_slot_locks(host)
     script = (
         "set -- "
-        + shlex.join([host.remote_dir, str(grants), *map(str, locks)])
+        + shlex.join(
+            [
+                host.remote_dir,
+                str(grants),
+                trunk_loop.POSTSUBMIT_RUN_LOCK,
+                *map(str, locks),
+            ]
+        )
         + """
 set -eu
 stage=$1
 grants=$2
-shift 2
+postsubmit=$stage/$3
+shift 3
 df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
@@ -139,6 +147,7 @@ for f do
   fi
   i=$((i+1))
 done
+if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
 for f in "$stage"/trunk-worker.queue/*.ticket; do
   test -f "$f" || continue
   (flock -n 9 || echo queued) 9<"$f" || test ! -e "$f"
@@ -170,7 +179,7 @@ done
     )
     if any(i not in range(len(locks)) for i in busy) or len(activity) != len(
         busy
-    ) + activity.count("queued") + len(leases):
+    ) + activity.count("queued") + int("postsubmit" in activity) + len(leases):
         raise ValueError(f"{host.name}: malformed worker lock observation")
     return FarmState(
         free,
@@ -180,7 +189,8 @@ done
         available * 1024,
         busy,
         activity.count("queued"),
-        tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held),
+        tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held)
+        + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
         leases,
         used,
     )

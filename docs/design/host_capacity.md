@@ -540,7 +540,9 @@ peaks. On Lima subtract committed growth reservations
 and this run's request from the backing capacity through BuildVolume.
 A shared writer publishes its purpose under its existing slot lock.
 Skip the postsubmit host for worker proofs and measurements while a held
-slot reports postsubmit or an unknown owner. Ignore unlocked contents.
+slot reports postsubmit or an unknown owner. A target-free postsubmit
+uses a distinct shared service lock so the same probe can see it without
+consuming a numbered slot. Ignore unlocked contents.
 Choose the lexicographic minimum in this order.
 
 1. No guest or backing deficit at the requested floor.

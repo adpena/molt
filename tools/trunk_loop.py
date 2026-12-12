@@ -1385,7 +1385,9 @@ def host_status(
     work = PurePosixPath(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
     transport = transport or cross.SSHTransport(host)
     locks = [path.as_posix() for path in worker_slot_locks(host)]
-    locks.append(str(Path(host.remote_dir) / RUN_LOCK))
+    locks.extend(
+        str(Path(host.remote_dir) / name) for name in (RUN_LOCK, POSTSUBMIT_RUN_LOCK)
+    )
     output = transport.shell_command(
         "set -- "
         + shlex.join([host.remote_dir, str(work), *locks])
@@ -3976,6 +3978,7 @@ WORKER_SLOT_WAIT_S = 3 * 3600
 
 
 RUN_LOCK = "trunk-worker.run.lock"
+POSTSUBMIT_RUN_LOCK = "trunk-worker.postsubmit.lock"
 
 
 class WorkerSlot(NamedTuple):
@@ -3989,7 +3992,7 @@ def _acquire_worker_slot(
     stage_root: Path,
     locks: tuple[Path, ...],
     *,
-    rank: int,
+    purpose: cross_run.FarmPurpose,
     arrival_ns: int,
     shared_target: bool = True,
 ) -> WorkerSlot:
@@ -4010,15 +4013,22 @@ def _acquire_worker_slot(
     if not shared_target:
         # Disk maintenance probes this flock exclusively. The collector
         # serializes separately and can retire only unlocked numbered targets.
+        # A target-free postsubmit has no numbered slot to advertise its
+        # purpose. Its service owns the shared lifetime lock for that purpose.
+        name = (
+            POSTSUBMIT_RUN_LOCK
+            if purpose is authorities().FarmPurpose.POSTSUBMIT
+            else RUN_LOCK
+        )
         while (
-            handle := _try_acquire_file_lock(stage_root / RUN_LOCK, shared=True)
+            handle := _try_acquire_file_lock(stage_root / name, shared=True)
         ) is None:
             if time.monotonic() >= deadline:
                 raise FileLockTimeout("farm host stayed in maintenance")
             time.sleep(1)
         return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
-    ticket, held = _take_ticket(queue, rank, arrival_ns=arrival_ns)
+    ticket, held = _take_ticket(queue, purpose.slot_rank, arrival_ns=arrival_ns)
     try:
         while True:
             if _first_in_line(queue, ticket):
@@ -4190,7 +4200,7 @@ def worker(record_path: Path) -> int:
             stage.parent,
             worker_slot_locks(host),
             shared_target=demand.shared or not inherited_slot,
-            rank=purpose.slot_rank,
+            purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
             ),

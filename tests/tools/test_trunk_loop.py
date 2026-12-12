@@ -503,8 +503,12 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         max_workers=2,
     )
     locks = trunk_loop.worker_slot_locks(host)
-    first = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=10)
-    second = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=20)
+    first = trunk_loop._acquire_worker_slot(
+        tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=10
+    )
+    second = trunk_loop._acquire_worker_slot(
+        tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=20
+    )
 
     # Concurrent slots never share a Cargo target: one worktree's crates
     # would overwrite the other's between a build and its link.
@@ -520,7 +524,9 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert {Path(slot.lock.registry_key) for slot in (first, second)} == set(locks)
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
-        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(
+            tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=30
+        )
     except FileLockTimeout as exc:
         assert "2 trunk worker slot(s)" in str(exc)
     else:
@@ -533,11 +539,27 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert not demand.builds
     assert 0 < demand.growth(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
-        tmp_path, locks, rank=2, arrival_ns=40, shared_target=demand.shared
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=40,
+        shared_target=demand.shared,
     )
     assert light.index is None
     assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
     _release_file_lock(light.lock)
+    post = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.POSTSUBMIT,
+        arrival_ns=41,
+        shared_target=False,
+    )
+    try:
+        assert post.index is None
+        assert _try_acquire_file_lock(tmp_path / trunk_loop.POSTSUBMIT_RUN_LOCK) is None
+    finally:
+        _release_file_lock(post.lock)
     request["gates"] += gate_records([SelectedGate(("cargo", "check"), ("cargo",))])
     assert trunk_loop.FarmDemand.selected(["landing"], request).shared
     _release_file_lock(first.lock)
@@ -545,17 +567,21 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(
+            tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=30
+        )
     host_capacity._drop_ticket(older, older_handle)
     # A younger landing outranks an older exec.
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(
+            tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=30
+        )
     host_capacity._drop_ticket(landing, landing_handle)
     # After the finite priority window a new landing cannot pass postsubmit.
     late, late_handle = host_capacity._take_ticket(queue, 0, arrival_ns=61_000_000_000)
     third = trunk_loop._acquire_worker_slot(
-        tmp_path, locks, rank=cross_run.FarmPurpose.POSTSUBMIT.slot_rank, arrival_ns=30
+        tmp_path, locks, purpose=cross_run.FarmPurpose.POSTSUBMIT, arrival_ns=30
     )
     host_capacity._drop_ticket(late, late_handle)
     assert third.lock.registry_key == first.lock.registry_key
@@ -732,7 +758,10 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         lambda _: free if old.exists() else goal,
     )
     slot = trunk_loop._acquire_worker_slot(
-        tmp_path, trunk_loop.worker_slot_locks(host), rank=2, arrival_ns=10
+        tmp_path,
+        trunk_loop.worker_slot_locks(host),
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=10,
     )
     try:
 
