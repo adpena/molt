@@ -549,7 +549,13 @@ uses a distinct shared service lock so the same probe can see it without
 consuming a numbered slot. Ignore unlocked contents.
 Choose the lexicographic minimum in this order.
 
-1. No guest or backing deficit at the requested floor.
+1. No guest or backing deficit at the requested floor. Among hosts that
+   clear it, prefer one that can still clear it after using the run's scratch
+   allowance. For target-free gates the floor itself is that allowance.
+   This ranks hosts without adding a refusal threshold. Lima b95c8829
+   started at 27,826,110,464 bytes free and a nested Cargo check stopped
+   at 26,790,682,624. The queued peer had 38,231,179,264 free. Record
+   each margin so a wait for the peer can be distinguished from a refusal.
 2. A CPU and enough memory for the largest one-worker phase beside existing
    grants and the host reserve.
 3. An available target without a writer queue, then fewer queued and held

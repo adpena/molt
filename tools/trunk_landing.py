@@ -204,7 +204,14 @@ done
 
 
 def placement_score(
-    host: Host, state: FarmState, *, shared: bool, floor: int, memory: int, cpus: int
+    host: Host,
+    state: FarmState,
+    *,
+    shared: bool,
+    floor: int,
+    scratch: int,
+    memory: int,
+    cpus: int,
 ) -> tuple[int, ...]:
     """Prefer immediate admission, then less contention. Name breaks ties."""
     from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
@@ -237,6 +244,7 @@ def placement_score(
         )
     return (
         short,
+        int(state.free_bytes < floor + scratch),
         int(pressure),
         blocked,
         queued,
@@ -260,7 +268,11 @@ def place_run(
     from tools.trunk_loop import FarmDemand, WslShortfall, require_wsl_headroom
 
     demand = FarmDemand.from_gates(gates)
-    floor = minimum_headroom_bytes({}) if demand.builds else scratch_budget_bytes({})
+    scratch = scratch_budget_bytes({})
+    floor = minimum_headroom_bytes({}) if demand.builds else scratch
+    # Temporary outputs share the guest volume with Cargo. Preserve the
+    # floor for the next child. A target-free run already budgets scratch.
+    transient = scratch if demand.builds else 0
     candidates = [
         h for h in _pinned_hosts(_inventory_path(repo)) if purpose in h.gate_purposes
     ]
@@ -324,6 +336,7 @@ def place_run(
                     state,
                     shared=demand.shared,
                     floor=floor,
+                    scratch=transient,
                     memory=memory,
                     cpus=cpus,
                 )
@@ -339,8 +352,9 @@ def place_run(
                 requested_cpus=cpus,
                 growth_bytes=demand.growth(host),
                 reclaim_first=bool(score[0]),
-                wait_resources=bool(score[1]),
-                wait_target=bool(score[2]),
+                guest_margin_after_scratch=state.free_bytes - floor - transient,
+                wait_resources=bool(score[2]),
+                wait_target=bool(score[3]),
                 score=score,
             )
             scores.append((score, host.name))

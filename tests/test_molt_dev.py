@@ -12584,6 +12584,19 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
     assert pick(python) == "a"
+    # b95c8829 cleared the floor on an idle slot, then a nested Cargo
+    # check ran out of space. A queued host can absorb the same scratch.
+    from molt.disk_capacity import minimum_headroom_bytes, scratch_budget_bytes
+
+    floor = minimum_headroom_bytes({})
+    scratch = scratch_budget_bytes({})
+    states["a"] = replace(room, free_bytes=floor + scratch - 1)
+    states["b"] = replace(room, busy_slots=(0,), queued=1)
+    assert pick(cargo) == "b"
+    assert pick(python) == "a"
+    states["a"] = replace(room, free_bytes=floor + scratch)
+    assert pick(cargo) == "a"
+    states["b"] = room
     states["a"] = replace(room, free_bytes=10 << 30)
     assert pick(cargo) == "b"
     assert pick(python) == "a"
