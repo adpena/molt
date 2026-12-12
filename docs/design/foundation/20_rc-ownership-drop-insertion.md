@@ -987,6 +987,48 @@ finalizer-bearing root. Shape-valid plain loads or stores alone prove neither
 callback freedom nor ownership neutrality. Context-free field accesses remain
 GenericHeap; only this exact-site plan may refine them to physical Field regions.
 
+#### Field-read census (2026-12-10)
+
+A source census measured how much of real code this plan can reach. It read
+75,984 field reads in 2,376 files and 41,179 functions: the pinned CPython 3.15.2
+Lib, the program corpus, Django 6.1.2, SQLGlot 30.24.0, Jinja2 3.1.6 and
+tinygrad.
+
+- 1.4% of field reads (1,039) are on objects allocated in the same function.
+  This is a source estimate of the reach of `typed_slot_access`.
+- When a load may invoke a fallback, MemorySSA treats it as a Def.
+  Two consecutive `self.x` reads can therefore fail to merge.
+- 70.9% of reads sit after a join, in a loop or in a handler.
+- 28.6% of reads repeat an available read of the same receiver and field when
+  calls are ignored. The share is 11.7% when any call kills. Two thirds of these
+  need forwarding across a join.
+- 55.5% of `self.x` reads (23,441 of 42,264) name a field that `__init__`
+  always sets.
+- 83.3% of the 8,294 fields a constructor writes are never written by another
+  method of the class. 58.4% are written nowhere else in the corpus by name.
+  These cover 43.8% and 29.2% of 40,028 `self.x` reads. This count covers five
+  corpora (not the program corpus); 30 of 694 CPython Lib files use syntax the
+  3.12 parser rejects and are excluded.
+
+The census reads source with the standard `ast` module. It counts
+static sites without execution weights. Receivers are classified by name (`self`, a local
+bound to a class call, other). Classes and fields are matched by name within a
+module, and writes by attribute name across a corpus. It has no TIR counts. The
+TIR-level acceptance metric is the per-function count of field loads, loads
+proven pure and loads MemorySSA classifies as Def, before and after.
+
+Proving receiver facts would extend the reach of join refinement.
+
+1. Class layout becomes a type fact on the SSA value
+   ([78 — whole-program type flow](78_whole_program_type_flow.md)).
+2. Field presence becomes a class-level always-defined fact over every
+   allocation site of the class, with immutable-after-construction as a second
+   class-level fact.
+3. MemorySSA gets one memory location per (class, field), with write summaries
+   for calls ([02 — MemorySSA](02_S5-memssa.md)).
+4. GVN and LICM then forward and hoist field reads across joins and loops.
+5. `typed_slot_access` shrinks to definite initialization inside constructors.
+
 Native, LLVM, and WASM direct field paths consult the shared `HEADER_FLAG_HAS_PTRS`
 ABI after admitting the receiver. Dictionary publication/reset and missing-sentinel
 stores retain that sticky exclusion, including scalar-to-scalar stores and init

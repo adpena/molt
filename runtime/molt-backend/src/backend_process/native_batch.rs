@@ -10,11 +10,11 @@ pub(crate) use archive::{
     write_native_archive_bytes, write_native_archive_objects,
 };
 pub(crate) use batching::{
-    ExternalFunctionDeclarations, NativeApplicationArtifactOptions,
-    NativeApplicationArtifactResult, NativeBatchInput, NativeBatchJobSpec, NativeBatchObjectJob,
-    append_referenced_external_declarations, batch_external_function_names,
-    external_function_declarations, release_native_backend_batch_memory_to_os,
-    resolved_batch_op_budget_limit, resolved_batch_size_limit, stable_native_batches,
+    NativeApplicationArtifactOptions, NativeApplicationArtifactResult, NativeBatchInput,
+    NativeBatchJobSpec, NativeBatchObjectJob, batch_external_function_names,
+    external_function_declarations, project_batch_functions,
+    release_native_backend_batch_memory_to_os, resolved_batch_op_budget_limit,
+    resolved_batch_size_limit, stable_native_batches,
 };
 pub(crate) use temp::{create_native_batch_temp_dir, finish_native_batch_temp_dir};
 #[cfg(test)]

@@ -60,17 +60,23 @@ impl NativeApplicationBatchPlan {
         app_callable_manifest: Option<molt_backend::passes::AppCallableManifest>,
         backend: &mut SimpleBackend,
     ) -> std::io::Result<Self> {
-        let linkage = module_context.unwrap_or_else(|| {
-            SimpleBackend::prepare_module_context(
-                &backend.environment,
-                &backend.compile_threads,
-                &backend.product,
-                &mut ir.functions,
-            )
-        });
+        let (linkage, source_facts) = match module_context {
+            Some(linkage) => (linkage, source_facts),
+            None => {
+                let mut cache = molt_backend::tir::cache::CompilationCache::open_backend_namespace(
+                    &backend.environment,
+                    &backend.product,
+                );
+                let (linkage, prepared) = SimpleBackend::prepare_module_context_with_source_facts(
+                    &backend.environment,
+                    &backend.compile_threads,
+                    &mut ir.functions,
+                    cache.as_mut(),
+                );
+                (linkage, source_facts.or(prepared))
+            }
+        };
         backend.app_callable_manifest = app_callable_manifest;
-        backend.program_scope = molt_backend::NativeProgramScope::ApplicationArchive;
-        backend.skip_shared_stdlib_partition = true;
         let mut archive = backend
             .prepare_terminal_archive(ir, linkage, source_facts)
             .map_err(std::io::Error::other)?;
@@ -158,7 +164,7 @@ fn application_batches(
 mod tests {
     use super::*;
 
-    fn entry_definitions() -> Vec<TerminalObjectRow> {
+    fn entry_definitions(admit_source_facts: bool) -> Vec<TerminalObjectRow> {
         use molt_ir::{FunctionIR, FunctionReturnAbi, OpIR, OpKind};
 
         let mut ir = SimpleIR {
@@ -175,27 +181,65 @@ mod tests {
                 ..Default::default()
             })
             .into(),
-            profile: None,
+            profile: Some(molt_ir::PgoProfileIR {
+                hot_functions: vec!["small".into()],
+                ..Default::default()
+            }),
         };
         ir.resolve_function_references().unwrap();
-        let linkage = SimpleBackend::prepare_module_context(
-            &Default::default(),
-            &Default::default(),
-            &Default::default(),
-            &mut ir.functions,
-        );
+        let (linkage, source_facts) = if admit_source_facts {
+            let (linkage, facts) = SimpleBackend::prepare_module_context_with_source_facts(
+                &Default::default(),
+                &Default::default(),
+                &mut ir.functions,
+                None,
+            );
+            assert!(
+                facts.is_some(),
+                "the fixture must exercise carried entry roles"
+            );
+            (linkage, facts)
+        } else {
+            (
+                SimpleBackend::prepare_module_context(
+                    &Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    &mut ir.functions,
+                ),
+                None,
+            )
+        };
         let mut backend = SimpleBackend::new(None, Default::default());
-        backend.program_scope = molt_backend::NativeProgramScope::ApplicationArchive;
         backend
-            .prepare_terminal_archive(ir, linkage, None)
+            .prepare_terminal_archive(ir, linkage, source_facts)
             .unwrap()
             .definitions
     }
 
     #[test]
     fn wasm_archive_balances_after_assigning_local_entry_definitions() {
-        for target in [CodegenTarget::Wasm32Wasip1, CodegenTarget::Wasm32Unknown] {
-            let mut functions = entry_definitions();
+        let routes = [CodegenTarget::Wasm32Wasip1, CodegenTarget::Wasm32Unknown]
+            .into_iter()
+            .flat_map(|target| {
+                [false, true].map(|admit_source_facts| (target, admit_source_facts))
+            });
+        for (target, admit_source_facts) in routes {
+            let mut functions = entry_definitions(admit_source_facts);
+            let small = functions
+                .iter()
+                .position(|row| row.declaration.name == "small")
+                .unwrap();
+            let host = functions
+                .iter()
+                .position(|row| row.declaration.name == molt_ir::HOST_INIT_SYMBOL)
+                .unwrap();
+            assert!(small < host);
+            assert_eq!(functions[small].entry(), None);
+            assert_eq!(
+                functions[host].entry(),
+                Some(CompiledExecutionEntry::MoltHostInit)
+            );
             let affinity = functions
                 .extract_if(.., |row| {
                     matches!(row.declaration.name.as_str(), "molt_host_init" | "small")
@@ -239,7 +283,7 @@ mod tests {
 
     #[test]
     fn wasm_archive_refuses_a_missing_required_entry_before_worker_projection() {
-        let mut functions = entry_definitions();
+        let mut functions = entry_definitions(false);
         functions.retain(|row| row.declaration.name != molt_ir::PROGRAM_ENTRY_SYMBOL);
         assert!(matches!(
             application_batches(CodegenTarget::Wasm32Wasip1, functions, vec![], 1, 1_000),
@@ -384,13 +428,17 @@ mod tests {
                 &mut backend,
             )
             .unwrap();
-            let definitions: std::collections::BTreeSet<_> = plan
+            let definitions: std::collections::BTreeMap<_, _> = plan
                 .batches
                 .iter()
                 .flat_map(|batch| &batch.rows)
-                .map(|row| row.declaration.name.as_str())
+                .map(|row| (row.declaration.name.as_str(), row.entry()))
                 .collect();
-            assert!(definitions.contains("molt_main") && definitions.contains("square"));
+            assert_eq!(
+                definitions.get("molt_main"),
+                Some(&Some(CompiledExecutionEntry::MoltMain)),
+            );
+            assert_eq!(definitions.get("square"), Some(&None));
             let certificates = plan
                 .batches
                 .iter()

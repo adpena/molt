@@ -143,9 +143,9 @@ pub struct OpCold {
     /// metadata/default authority used by `molt_func_new_builtin_named`.
     pub builtin_name: Option<String>,
     /// Canonical runtime callable provenance resolved by the frontend from a
-    /// statically known module attribute/import. Target admission checks this
-    /// acquisition fact before source generation; it does not imply execution.
-    pub runtime_symbol: Option<String>,
+    /// statically known module attribute/import and decoded by its stable runtime
+    /// export. Target admission checks acquisition independently of execution.
+    pub runtime_symbol: Option<crate::runtime_fn_generated::RuntimeFn>,
     /// Program slot symbol of one class statement (HF-220). A class stamp or
     /// layout operation uses it to resolve the class's code slot. An
     /// init-dominated cell read uses it to identify the one class it loads.
@@ -1008,10 +1008,11 @@ impl<'de> Deserialize<'de> for OpIR {
                     Some(value) => value,
                     None => return Err(serde::de::Error::invalid_length(27, &self)),
                 };
-                let runtime_symbol: Option<String> = match seq.next_element::<Option<String>>()? {
-                    Some(value) => value,
-                    None => return Err(serde::de::Error::invalid_length(28, &self)),
-                };
+                let runtime_symbol: Option<crate::runtime_fn_generated::RuntimeFn> =
+                    match seq.next_element::<Option<crate::runtime_fn_generated::RuntimeFn>>()? {
+                        Some(value) => value,
+                        None => return Err(serde::de::Error::invalid_length(28, &self)),
+                    };
                 let class_definition: Option<String> = match seq.next_element::<Option<String>>()? {
                     Some(value) => value,
                     None => return Err(serde::de::Error::invalid_length(29, &self)),
@@ -1222,7 +1223,8 @@ impl<'de> Deserialize<'de> for OpIR {
                     Option<crate::native_callable_abi::NativeCallableAbi>,
                 > = None;
                 let mut builtin_name: Option<Option<String>> = None;
-                let mut runtime_symbol: Option<Option<String>> = None;
+                let mut runtime_symbol: Option<Option<crate::runtime_fn_generated::RuntimeFn>> =
+                    None;
                 let mut class_definition: Option<Option<String>> = None;
                 let mut stable_instance_class: Option<bool> = None;
                 let mut exact_field_slots: Option<Option<Vec<(String, i64)>>> = None;
@@ -1436,7 +1438,9 @@ impl<'de> Deserialize<'de> for OpIR {
                             if runtime_symbol.is_some() {
                                 return Err(serde::de::Error::duplicate_field("runtime_symbol"));
                             }
-                            runtime_symbol = Some(map.next_value::<Option<String>>()?);
+                            runtime_symbol = Some(
+                                map.next_value::<Option<crate::runtime_fn_generated::RuntimeFn>>()?,
+                            );
                         }
                         OpField::ClassDefinition => {
                             if class_definition.is_some() {

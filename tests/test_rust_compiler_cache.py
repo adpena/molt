@@ -63,9 +63,7 @@ def test_farm_caches_share_the_small_device_budget(
     tools, _ = provision_fixture_kache(monkeypatch, tmp_path)
     gib = 1024**3
 
-    def dx_env(
-        _run: RunContext, baseline: ProcessEnvironment
-    ) -> ProcessEnvironment:
+    def dx_env(_run: RunContext, baseline: ProcessEnvironment) -> ProcessEnvironment:
         return baseline.updated(
             {
                 "MOLT_EXT_ROOT": str(artifact),

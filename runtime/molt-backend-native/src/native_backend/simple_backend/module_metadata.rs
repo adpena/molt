@@ -6,6 +6,8 @@ use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::ir::ResolvedFunctionIrContract;
 #[cfg(feature = "native-backend")]
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
+#[cfg(feature = "native-backend")]
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 
 /// A specialized clone has no published object or external declaration. It
 /// can use the success-only ABI when every terminal reference calls it and
@@ -132,6 +134,7 @@ pub(in crate::native_backend::simple_backend) struct NativeFinalFunctions {
 #[cfg(feature = "native-backend")]
 struct NativeFinalRow {
     body: Option<NativeFinalBody>,
+    compiled_entry: Option<CompiledExecutionEntry>,
     local_linkage: std::sync::OnceLock<NativeFunctionLinkageAbi>,
     /// Set exclusively by the optimizer's typed specialization result.
     private_origin: Option<String>,
@@ -347,13 +350,14 @@ impl NativeFinalFunctions {
         ir: SimpleIR,
         typed: Vec<(bool, crate::tir::TirFunction)>,
     ) -> Self {
-        Self::from_final_tir_with_archive_bodies(ir, typed, BTreeMap::new())
+        Self::from_final_tir_with_archive_bodies(ir, typed, BTreeMap::new(), None)
     }
 
     pub(super) fn from_final_tir_with_archive_bodies(
         mut ir: SimpleIR,
         typed: Vec<(bool, crate::tir::TirFunction)>,
         mut archive_bodies: BTreeMap<molt_ir::FunctionId, ArchiveTerminalBody>,
+        entries: Option<&[Option<CompiledExecutionEntry>]>,
     ) -> Self {
         assert_eq!(ir.functions.len(), typed.len(), "final document row count");
         let rows = ir
@@ -378,6 +382,7 @@ impl NativeFinalFunctions {
                 if external {
                     return NativeFinalRow {
                         body: None,
+                        compiled_entry: None,
                         private_origin: None,
                         local_linkage: Default::default(),
                     };
@@ -399,6 +404,12 @@ impl NativeFinalFunctions {
                 };
                 NativeFinalRow {
                     body: Some(body),
+                    // Private clones and terminal split chunks append new
+                    // rows and have no role from the source document.
+                    compiled_entry: entries
+                        .and_then(|roles| roles.get(index))
+                        .copied()
+                        .flatten(),
                     private_origin: None,
                     local_linkage: Default::default(),
                 }
@@ -721,13 +732,24 @@ impl NativeFinalFunctions {
 
     pub(super) fn into_archive_functions(
         self,
-    ) -> impl Iterator<Item = (molt_ir::FunctionId, NativeFinalBody)> {
+    ) -> impl Iterator<
+        Item = (
+            molt_ir::FunctionId,
+            Option<CompiledExecutionEntry>,
+            NativeFinalBody,
+        ),
+    > {
         self.rows
             .into_iter()
             .enumerate()
             .filter_map(|(index, row)| {
-                row.body
-                    .map(|body| (molt_ir::FunctionId::from_index(index), body))
+                row.body.map(|body| {
+                    (
+                        molt_ir::FunctionId::from_index(index),
+                        row.compiled_entry,
+                        body,
+                    )
+                })
             })
     }
 }
@@ -748,6 +770,7 @@ pub struct NativeBackendModuleContext {
 #[derive(Clone, Default)]
 pub struct NativeSourceFunction {
     pub contract: Option<ResolvedFunctionIrContract>,
+    pub(super) compiled_entry: Option<CompiledExecutionEntry>,
     pub(super) unsplittable_at: Option<usize>,
     pub callables: Option<std::sync::Arc<molt_tir::trampolines::CallableMetadata>>,
     pub(super) addressed_body: Option<std::sync::Arc<molt_ir::addressed_program::ResolvedBody>>,
@@ -755,6 +778,11 @@ pub struct NativeSourceFunction {
 
 #[cfg(feature = "native-backend")]
 impl NativeSourceFunction {
+    pub fn with_compiled_entry(mut self, entry: Option<CompiledExecutionEntry>) -> Self {
+        self.compiled_entry = entry;
+        self
+    }
+
     pub fn with_addressed_body(mut self, body: molt_ir::addressed_program::ResolvedBody) -> Self {
         assert!(
             self.contract.is_some() && self.callables.is_some(),
@@ -1007,11 +1035,22 @@ impl NativeBackendModuleContext {
             profile: None,
         };
         let max_ops = crate::passes::max_function_ops(environment);
-        let mut preparation =
-            retain_source_facts.then(|| vec![NativeSourceFunction::default(); ir.functions.len()]);
+        let entries = retain_source_facts.then(|| {
+            ir.functions
+                .iter()
+                .map(|function| CompiledExecutionEntry::from_logical(&function.name))
+                .collect::<Vec<_>>()
+        });
+        let mut preparation = entries.as_ref().map(|roles| {
+            roles
+                .iter()
+                .map(|&entry| NativeSourceFunction::default().with_compiled_entry(entry))
+                .collect::<Vec<_>>()
+        });
         crate::passes::split_megafunctions_observing(
             &mut ir,
             max_ops,
+            entries.as_deref(),
             |_, _| true,
             |id, outcome| {
                 if outcome == crate::passes::SourceSplitOutcome::RefusedBody

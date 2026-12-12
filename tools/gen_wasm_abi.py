@@ -658,6 +658,7 @@ def render_runtime_fn_rs(data: dict) -> str:
         + "];\n"
         for key, name in sorted(signatures.items(), key=lambda item: item[1])
     ]
+    abi_start = len(lines)
     for spec in specs:
         result = RUNTIME_RETURN_CONTRACTS[spec["result"]]
         if spec["form"] == "boxed":
@@ -692,6 +693,9 @@ def render_runtime_fn_rs(data: dict) -> str:
         )
     lines.append("];\n\n")
     lines.extend(signature_lines)
+    # Hash the generated rows and parameter types before host formatting.
+    digest = hashlib.sha256("".join(lines[abi_start:]).encode()).hexdigest()
+    lines.append(f'pub const RUNTIME_FN_ABI_SHA256: &str = "{digest}";\n')
     lines.extend(
         [
             "\n/// The boxed call `symbol` with exactly `arity` operands.\n",

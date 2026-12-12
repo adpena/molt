@@ -4502,6 +4502,7 @@ may_throw = false
 allocation_failure = "none"
 side_effecting = true
 purity = "impure"
+may_access_arbitrary_heap = false
 result_arity = "zero"
 operand_ownership = "all_borrowed"
 result_absorbs_operands = false
@@ -4514,6 +4515,7 @@ may_throw = false
 allocation_failure = "none"
 side_effecting = true
 purity = "impure"
+may_access_arbitrary_heap = false
 result_arity = "zero"
 operand_ownership = "all_borrowed"
 result_absorbs_operands = false
@@ -7218,6 +7220,46 @@ llvm = "runtime"
 kind = "dict_set"
 function = "molt_dict_set"
 effects_from = "StoreIndex"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_cache_get"
+function = "molt_module_cache_get"
+tir_opcode = "ModuleCacheGet"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_get_attr"
+function = "molt_module_get_attr"
+tir_opcode = "ModuleGetAttr"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_import_from"
+function = "molt_module_import_from"
+tir_opcode = "ModuleImportFrom"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_get_global"
+function = "molt_module_get_global"
+tir_opcode = "ModuleGetGlobal"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_get_name"
+function = "molt_module_get_name"
+tir_opcode = "ModuleGetName"
 exception_protocol = "pending_exception"
 native = "runtime"
 llvm = "runtime"

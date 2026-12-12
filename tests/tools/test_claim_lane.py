@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from tools.molt_dev_common import _run_fast_captured_command
-
 from tests.integration_driver_fixture import (
     GitFixture,
     GitFixtureRole,
+    _init_repo,
+    git_stdout as _git,
     copy_git_fixture,
     isolated_checkout_artifacts as isolated_checkout_artifacts,
     publish_git_fixture,
@@ -25,15 +25,6 @@ from tests.integration_driver_fixture import (
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 CLAIM = TOOLS / "claim_lane.py"
-
-
-def _git(repo: Path, *args: str) -> str:
-    result = _run_fast_captured_command(
-        ["git", "-C", str(repo), *args],
-        cwd=repo,
-    )
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
 
 
 def _run(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -59,9 +50,7 @@ def _build_seed(root: Path) -> None:
     """Minimal committed claims history for real fetch/read/refusal checks."""
     w = root / "work"
     (w / "docs" / "agent").mkdir(parents=True)
-    _git(w, "init", "-q", "-b", "main")
-    _git(w, "config", "user.email", "t@t")
-    _git(w, "config", "user.name", "t")
+    _init_repo(w)
     (w / "docs" / "agent" / "CLAIMS.md").write_text(_claims_body(""), encoding="utf-8")
     _git(w, "add", "-A")
     _git(w, "commit", "-q", "-m", "init")

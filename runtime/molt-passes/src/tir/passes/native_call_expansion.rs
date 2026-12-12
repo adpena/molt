@@ -1,7 +1,11 @@
-//! The late lowering of a source extension's native callable (an `invoke_ffi`
-//! with `native_callable_binding = "direct_symbol"`), written once for every
-//! backend that consumes final TIR. The backend selects instructions for two
-//! primitives and calls runtime entries:
+//! Terminal lowering of generated positional runtime-call contracts and
+//! direct-symbol native callables. The original operands, results and
+//! exception edge remain in place for positional calls:
+//! `ModuleGetAttr %module, %name` becomes
+//! `CallRuntime[ModuleGetAttr] %module, %name`.
+//!
+//! For a source extension's native callable, the backend selects instructions
+//! for two primitives and calls runtime entries:
 //!
 //! ```text
 //!   %r = Call[invoke_ffi @sym, molt.object_call_v1] %a, %b
@@ -30,6 +34,7 @@
 //! `invoke_ffi` it replaces, and each result is one owned word.
 
 use molt_ir::native_callable_abi::{NativeCallableAbi, NativeCallableLowering};
+use molt_ir::runtime_calls::RuntimeCall;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_routing::{NativeCallableBinding, OpRouting};
 
@@ -49,7 +54,7 @@ fn direct_symbol(op: &TirOp) -> Option<(molt_ir::tir::names::TirNameId, NativeCa
     op.routing().native_symbol_target()
 }
 
-/// Rewrite every direct-symbol native call of `func`.
+/// Rewrite direct-symbol calls in `func`.
 pub fn run(func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "native_call_expansion",
@@ -117,6 +122,19 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         func.block_mut(block).ops = rewritten;
     }
     stats
+}
+
+pub(crate) fn lower_positional_runtime_calls(func: &mut TirFunction) -> bool {
+    let mut changed = false;
+    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
+        if let Some(call) = RuntimeCall::from_opcode(op.opcode) {
+            op.opcode = OpCode::CallRuntime;
+            op.origin = None;
+            op.runtime = Some(call.function());
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

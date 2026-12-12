@@ -3,8 +3,8 @@
 //! The shared drivers run this phase after per-function optimization. It builds
 //! the call graph and summaries needed by inlining and generator fusion, then
 //! promotes slots, re-optimizes changed bodies, and finalizes terminal drops.
-//! The result names every changed function so SimpleIR consumers back-convert
-//! only those bodies. Owned-TIR consumers lower the transformed module directly.
+//! The result identifies each changed function by document row. Owned-TIR
+//! consumers lower the transformed module directly.
 //!
 //! Analyses of the final module belong to their consumers: FactGraph requests
 //! precise call facts for its selected function, and native codegen computes its
@@ -14,6 +14,7 @@ use super::call_graph::CallGraph;
 use super::function::TirModule;
 use super::passes::ip_summary::ModuleSummaries;
 use super::target_info::TargetInfo;
+use molt_ir::FunctionId;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -133,9 +134,8 @@ fn emit_module_stage_audit(
 /// What the module phase did to its document.
 #[derive(Debug, Default)]
 pub struct ModulePhaseOutcome {
-    /// Changed function names in deterministic order. Bodies and ownership
-    /// markers can both require SimpleIR back-conversion.
-    pub changed: BTreeSet<String>,
+    /// Rows whose bodies or terminal ownership facts changed.
+    pub changed: BTreeSet<FunctionId>,
     /// Specialized clones the type flow appended to the document, in row
     /// order after its original rows (design 78, slice 3). A driver gives
     /// each clone its origin's row facts under the clone's symbol.
@@ -202,10 +202,10 @@ pub fn run_module_pipeline(
     // ordinary proven positional call for type flow, the call graph and the
     // inliner alike. A refused call keeps its keyword form and says why.
     let binding = bind_module_calls(environment, module, linkage);
-    let bound_functions: Vec<String> = binding
+    let bound_functions: Vec<FunctionId> = binding
         .changed
         .iter()
-        .map(|&index| module.table.symbol(module.ids[index]).to_string())
+        .map(|&index| module.ids[index])
         .collect();
     emit_module_stage_audit(
         environment,
@@ -336,17 +336,11 @@ pub fn run_module_pipeline(
             .chain(&elided)
             .copied()
             .chain(release.written.iter())
-            .chain(tee_written.iter())
-            .map(|id| module.table.symbol(id));
-        cache.record_preterminal_writes(
-            bound_functions
-                .iter()
-                .map(String::as_str)
-                .chain(pre_summary_writes),
-        );
+            .chain(tee_written.iter());
+        cache.record_preterminal_writes(bound_functions.iter().copied().chain(pre_summary_writes));
         let mut local_summaries = 0;
-        let summaries = ModuleSummaries::compute_with_local(module, &call_graph, |func| {
-            let summary = cache.take_local_summary(func, &module.table);
+        let summaries = ModuleSummaries::compute_with_local(module, &call_graph, |id, func| {
+            let summary = cache.take_local_summary(id, func, &module.table);
             local_summaries += usize::from(summary.is_some());
             summary
         });
@@ -456,16 +450,17 @@ pub fn run_module_pipeline(
             promo_stats.slots_promoted,
             promo_stats.ops_eliminated,
             promo_stats.functions_changed,
-            promo_changed,
+            promo_changed
+                .iter()
+                .map(|&id| module.table.symbol(id))
+                .collect::<Vec<_>>(),
         );
     }
     if !promo_changed.is_empty() {
-        let changed_set: molt_ir::deterministic_hash::HashSet<&str> =
-            promo_changed.iter().map(String::as_str).collect();
-        for func in &mut module.functions {
-            if changed_set.contains(func.name.as_str()) {
-                let _ = super::passes::reoptimize(environment, func, tti);
-            }
+        let body_indices = module.body_index();
+        for id in &promo_changed {
+            let index = body_indices[id.index()].expect("promotion has a function body");
+            let _ = super::passes::reoptimize(environment, &mut module.functions[index], tti);
         }
     }
     emit_module_stage_audit(
@@ -476,19 +471,14 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
 
-    let mut changed_functions: BTreeSet<String> = inline_stats
+    let mut changed_functions: BTreeSet<FunctionId> = inline_stats
         .changed_functions
         .iter()
         .chain(&flow.changed)
         .chain(&elided)
-        .map(|id| module.table.symbol(*id).to_string())
+        .chain(&fusion_stats.changed_functions)
+        .copied()
         .collect();
-    changed_functions.extend(
-        fusion_stats
-            .changed_functions
-            .iter()
-            .map(|id| module.table.symbol(*id).to_string()),
-    );
     changed_functions.extend(promo_changed);
     changed_functions.extend(bound_functions);
 
@@ -521,7 +511,7 @@ pub fn run_module_pipeline(
     );
     changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
     if let Some(cache) = finalization_cache.as_deref_mut() {
-        cache.record_preterminal_writes(changed_functions.iter().map(String::as_str));
+        cache.record_preterminal_writes(changed_functions.iter().copied());
     }
     let drop_changed = super::drop_phase::finalize_module_drops(
         environment,
@@ -582,43 +572,8 @@ fn report_memgvn_producer_effect(environment: &BackendEnvironment, module: &TirM
     // to the debug-artifact channel as well (the module_slot_promotion pattern).
     let mut report_lines: Vec<String> = Vec::new();
 
-    // Raw diagnostics (denominator sanity): how many typed-slot LoadAttr ops
-    // exist at all, and how many have a physical field region.
-    {
-        let mut raw_loads = 0usize;
-        let mut raw_typedfield_loads = 0usize;
-        for func in &module.functions {
-            let alias = AliasAnalysisResult::compute(func);
-            for block in func.blocks() {
-                for op in &block.ops {
-                    if op.opcode != OpCode::LoadAttr {
-                        continue;
-                    }
-                    let Some(kind) = op.origin else { continue };
-                    if !matches!(
-                        kind,
-                        molt_ir::OpKind::Load | molt_ir::OpKind::GuardedFieldGet
-                    ) {
-                        continue;
-                    }
-                    raw_loads += 1;
-                    if matches!(
-                        alias.region_of(op),
-                        crate::tir::passes::alias_analysis::MemRegion::Field { .. }
-                    ) {
-                        raw_typedfield_loads += 1;
-                    }
-                }
-            }
-        }
-        let line = format!(
-            "[S5-1.5] module '{}': raw typed-slot loads={raw_loads} (physical field regions={raw_typedfield_loads})",
-            module.name
-        );
-        eprintln!("{line}");
-        report_lines.push(line);
-    }
-
+    let mut raw_loads = 0usize;
+    let mut raw_typedfield_loads = 0usize;
     for func in &module.functions {
         let alias = AliasAnalysisResult::compute(func);
         let mem = compute_standalone(func, &alias);
@@ -631,49 +586,69 @@ fn report_memgvn_producer_effect(environment: &BackendEnvironment, module: &TirM
         // GenericHeap def and never shares a precise version.
         let mut keyed: molt_ir::deterministic_hash::HashMap<(u32, u32, i64), usize> =
             molt_ir::deterministic_hash::HashMap::default();
-        let mut typed_load_count = 0usize;
-
-        for (&(block, op_idx), access) in &mem.uses {
-            let MemAccess::Use {
-                def_ver, region, ..
-            } = access
-            else {
-                continue;
-            };
-            if !matches!(region, MemRegion::Field { .. }) {
-                continue;
+        // Every typed-slot load, by how MemorySSA classified it: a pure Use, a
+        // Def (it clobbers, so later loads cannot reuse it), and how many carry
+        // a physical Field region from `typed_slot_access`.
+        let (mut field_loads, mut pure, mut memssa_def, mut field_region) = (0, 0, 0, 0);
+        for block in func.blocks() {
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                if op.opcode != OpCode::LoadAttr
+                    || !matches!(
+                        op.origin,
+                        Some(molt_ir::OpKind::Load | molt_ir::OpKind::GuardedFieldGet)
+                    )
+                {
+                    continue;
+                }
+                field_loads += 1;
+                let site = (block.id, op_idx);
+                memssa_def += usize::from(mem.def_at(block.id, op_idx).is_some());
+                let Some(MemAccess::Use {
+                    def_ver, region, ..
+                }) = mem.uses.get(&site)
+                else {
+                    continue;
+                };
+                pure += 1;
+                // Use the exact-site region from MemorySSA. A context-free
+                // alias query loses the proof of initialized inline storage.
+                if !matches!(region, MemRegion::Field { .. }) {
+                    continue;
+                }
+                field_region += 1;
+                if let (Some(&obj), Some(offset)) = (op.operands.first(), op.field_offset()) {
+                    let root = alias.root(obj);
+                    *keyed.entry((def_ver.0, root.0, offset)).or_insert(0) += 1;
+                }
             }
-            let op = &func.block(block).ops[op_idx];
-            if op.opcode != OpCode::LoadAttr {
-                continue;
-            }
-            let Some(&obj) = op.operands.first() else {
-                continue;
-            };
-            let root = alias.root(obj);
-            let Some(offset) = op.field_offset() else {
-                continue;
-            };
-            typed_load_count += 1;
-            *keyed.entry((def_ver.0, root.0, offset)).or_insert(0) += 1;
         }
-
-        if typed_load_count >= 2 {
+        raw_loads += field_loads;
+        raw_typedfield_loads += field_region;
+        if field_loads >= 2 {
             funcs_with_two_loads += 1;
         }
         let pairs: usize = keyed.values().filter(|&&c| c >= 2).map(|&c| c - 1).sum();
         if pairs > 0 {
             funcs_with_forwardable_pair += 1;
             total_forwardable_pairs += pairs;
+        }
+        if field_loads > 0 {
             let line = format!(
-                "[S5-1.5] {}::{} — {} forwardable typed-slot load pair(s)",
-                module.name, func.name, pairs
+                "[S5-1.5] fn={} module={} field_loads={field_loads} pure={pure} \
+                 memssa_def={memssa_def} field_region={field_region} forwardable_pairs={pairs}",
+                func.name, module.name
             );
             eprintln!("{line}");
             report_lines.push(line);
         }
     }
 
+    let line = format!(
+        "[S5-1.5] module '{}': raw typed-slot loads={raw_loads} (physical field regions={raw_typedfield_loads})",
+        module.name
+    );
+    eprintln!("{line}");
+    report_lines.push(line);
     let summary = format!(
         "[S5-1.5] module '{}': {}/{} functions (with >=2 typed-slot loads) have a MemGVN-forwardable typed-slot load pair ({} pairs total)",
         module.name, funcs_with_forwardable_pair, funcs_with_two_loads, total_forwardable_pairs
@@ -761,8 +736,8 @@ mod tests {
         )
         .changed;
         // Inlining changes a; terminal ownership markers change both a and b.
-        // Each name appears once even when multiple phases change the body.
-        assert_eq!(changed, BTreeSet::from(["a".into(), "b".into()]));
+        // Each row appears once even when multiple phases change the body.
+        assert_eq!(changed, BTreeSet::from([FunctionId(0), FunctionId(1)]));
         assert_eq!(
             m.functions.len(),
             2,
@@ -872,7 +847,7 @@ mod tests {
             .find(|f| f.name == "kernel")
             .unwrap();
         assert_eq!(calls(kernel), 0, "the proven call's clone is inlined");
-        assert!(outcome.changed.contains("kernel"));
+        assert!(outcome.changed.contains(&FunctionId(1)));
         crate::tir::verify::verify_function(kernel).expect("the merged caller verifies");
     }
 
