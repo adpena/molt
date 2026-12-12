@@ -421,10 +421,13 @@ def test_method_self_is_not_an_exact_receiver_identity() -> None:
         "class Point:\n    x: int\n    def mutate(self):\n        self.x = 19\n",
         "Point_mutate",
     )
-    assert any(
-        op["kind"] == "set_attr_generic_obj" and op.get("s_value") == "x" for op in ops
+    (guard,) = [op for op in ops if op["kind"] == "guarded_field_set"]
+    assert guard["s_value"] == "x"
+    assert (
+        guard["class_definition"]
+        == ClassId("exact_class_authority", "Point").definition_symbol
     )
-    assert not any(op["kind"] == "set_attr" for op in ops)
+    assert not any(op["kind"] == "store" for op in ops)
 
 
 def test_lowered_exact_result_is_the_binding_publication_authority() -> None:
@@ -767,13 +770,13 @@ def test_retained_layout_differential_capsule_uses_the_live_receiver(
     gen = SimpleTIRGenerator(target_python=(3, target_minor))
     gen.visit(gen.prepare_source(source.read_text(encoding="utf-8")))
     functions = gen.to_json()["functions"]
-    from tests.test_frontend_builtin_call_lowering import _local_reads
+    from tests.test_frontend_builtin_call_lowering import _binding_reads, _local_reads
 
-    # The TIR exact-receiver pass owns fixed offsets. Until then an access
-    # must use the receiver, even after deleting or rebinding the class name.
+    # A method can guard the original statement. A backedge may replace
+    # the entry operand. Neither path may resolve the class binding again.
     for method, kind in (
-        ("read", "get_attr_generic_obj"),
-        ("write", "set_attr_generic_obj"),
+        ("read", "guarded_field_get"),
+        ("write", "guarded_field_set"),
         ("loop", "get_attr_generic_obj"),
     ):
         ops = next(
@@ -784,7 +787,12 @@ def test_retained_layout_differential_capsule_uses_the_live_receiver(
         (access,) = [
             op for op in ops if op["kind"] == kind and op["s_value"] == "value"
         ]
-        assert access["args"][0] in _local_reads(ops, "self")
+        if method != "loop":
+            assert (
+                access["class_definition"]
+                == ClassId(gen.module_name, "RetainedLayoutOwner").definition_symbol
+            )
+        assert access["args"][0] in _binding_reads(ops, _local_reads(ops, "self"))
         assert not any(
             op["kind"] == "dict_get" or op.get("s_value") == "RetainedLayoutOwner"
             for op in ops

@@ -160,7 +160,9 @@ def _allocation(
 
 
 def bind_declarations(
-    generator: GeneratorMixinBase, body: SourceCallableBody
+    generator: GeneratorMixinBase,
+    body: SourceCallableBody,
+    receiver_class: ClassId | None,
 ) -> SourceCallableBody:
     facts = generator.python_binding_index
     classes = generator._class_index
@@ -230,8 +232,12 @@ def bind_declarations(
             owner = results.get(field.constructor)
             exact = generator._instance_class_writer() is None
         else:
+            # An annotation on an ordinary parameter describes no entry
+            # protocol. Only a method descriptor selects the guarded layout.
+            owner = receiver_class
+            if owner is None:
+                continue
             receiver = generator.locals.get(body.parameters[0])
-            owner = generator._declared_instance_class(receiver)
             exact = (
                 not body.live_frame
                 and generator._exact_class_for_value(receiver, fields=True) == owner

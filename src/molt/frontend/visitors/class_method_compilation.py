@@ -530,14 +530,13 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
         ):
             if method_name == "__init__":
                 self._record_initializer_entries(class_node, item, method_symbol)
+            receiver_hint = (
+                self._class_method_receiver_hint(defining_class, descriptor, 0)
+                if bind_receiver and (posonly or pos_or_kw)
+                else None
+            )
             for idx, arg in enumerate(arg_nodes):
-                hint = (
-                    self._class_method_receiver_hint(
-                        self._class_id_for_definition(class_node), descriptor, idx
-                    )
-                    if bind_receiver
-                    else None
-                )
+                hint = receiver_hint if idx == 0 else None
                 if self._hints_enabled():
                     explicit = self._bind_parameter_hint(arg, item.args)
                     if explicit is not None:
@@ -563,7 +562,13 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                 self._publish_exact_local(receiver, exact_receiver)
             if (
                 self._enter_direct_callable(
-                    item, params, generated=nested_callable is not None
+                    item,
+                    params,
+                    generated=nested_callable is not None,
+                    receiver_class=defining_class
+                    if receiver_hint is not None
+                    and receiver_hint.kind is ReceiverKind.INSTANCE
+                    else None,
                 )
                 != SourceCallableDecision.ACCEPTED
             ):

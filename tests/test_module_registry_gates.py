@@ -1425,10 +1425,8 @@ def test_callable_import_observes_the_frame_hook(
     generator = SimpleTIRGenerator(
         module_name="consumer", known_modules={"pkg", "pkg.sub", "missing"}
     )
-    from tests.test_frontend_builtin_call_lowering import (
-        _shared_tuple,
-        _statement_import,
-    )
+    from tests.source_declaration_support import assert_shared_tuple
+    from tests.test_frontend_builtin_call_lowering import _statement_import
 
     source = f"def probe():\n    {statement}\n"
     generator.visit(generator.prepare_source(source))
@@ -1439,7 +1437,7 @@ def test_callable_import_observes_the_frame_hook(
     (ops,) = [fn["ops"] for fn in functions if fn["name"].endswith(".probe")]
     members = _statement_import(ops, module)[3]
     if has_members:
-        _shared_tuple(generator, source, ops, members, ("sub",))
+        assert_shared_tuple(generator, source, ops, members, ("sub",))
     else:
         assert any(op["kind"] == "const_none" and op["out"] == members for op in ops)
     assert not any(

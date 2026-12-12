@@ -315,7 +315,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> TypeHint | None: ...
 
     def _bind_source_callable(
-        self, node: ast.FunctionDef | ast.Lambda, parameters: list[str]
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+        receiver_class: ClassId | None,
     ) -> None: ...
 
     def _binding_read_needs_home(self, binding_invalidated: bool | None) -> bool: ...
@@ -1696,6 +1699,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         parameters: list[str],
         *,
         generated: bool = ...,
+        receiver_class: ClassId | None = ...,
     ) -> SourceCallableDecision: ...
 
     def _enter_exception_stack(self) -> None: ...

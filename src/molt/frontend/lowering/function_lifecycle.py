@@ -35,6 +35,7 @@ from molt.frontend._types import (
     GEN_CONTROL_SIZE,
     GEN_RESUME_RETURNED,
     FRAME_ENTRY_STATEFUL,
+    ClassId,
     CodeSlotDeclaration,
     FuncInfo,
     MoltOp,
@@ -227,6 +228,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         parameters: list[str],
         *,
         generated: bool = False,
+        receiver_class: ClassId | None = None,
     ) -> SourceCallableDecision:
         """Only a closure or a compiler-generated body needs the AST visitor."""
         owner = python_node_source_key(node)
@@ -236,7 +238,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         elif slots is not None and (slots.freevars or slots.cellvars):
             decision = SourceCallableDecision.CLOSURE
         else:
-            self._bind_source_callable(node, parameters)
+            self._bind_source_callable(node, parameters, receiver_class)
             decision = SourceCallableDecision.ACCEPTED
         self.source_callable_decisions.setdefault(decision, []).append(owner)
         if (
@@ -248,7 +250,10 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         return decision
 
     def _bind_source_callable(
-        self, node: ast.FunctionDef | ast.Lambda, parameters: list[str]
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+        receiver_class: ClassId | None,
     ) -> None:
         body = self._source_callable_nodes.get(node)
         data = self.funcs_map[self.current_func_name]
@@ -306,7 +311,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 required.add(capture.read)
         from molt.frontend.lowering.source_declarations import bind_declarations
 
-        bound = bind_declarations(self, body.bind_captures(required))
+        bound = bind_declarations(self, body.bind_captures(required), receiver_class)
         if bound.nested is not None:
             self.source_callable_decisions.setdefault(
                 SourceCallableDecision.ACCEPTED, []

@@ -815,10 +815,8 @@ def test_deferred_relative_import_preserves_call_time_globals_transaction() -> N
         known_modules={"pkg", "pkg.child", "other.pkg", "other.pkg.child"},
         module_source_role="user",
     )
-    from tests.test_frontend_builtin_call_lowering import (
-        _shared_tuple,
-        _statement_import,
-    )
+    from tests.source_declaration_support import assert_shared_tuple
+    from tests.test_frontend_builtin_call_lowering import _statement_import
 
     source = "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
     gen.visit(gen.prepare_source(source))
@@ -829,7 +827,7 @@ def test_deferred_relative_import_preserves_call_time_globals_transaction() -> N
         if str(function["name"]).endswith(".load")
     )
     args = _statement_import(load_ops, "child", relative_level=1)
-    _shared_tuple(gen, source, load_ops, args[3], ("value",))
+    assert_shared_tuple(gen, source, load_ops, args[3], ("value",))
     assert not _frontend_import_transaction_calls(load_ops)
 
 
