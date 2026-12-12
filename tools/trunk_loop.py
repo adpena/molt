@@ -1536,6 +1536,12 @@ class FarmDemand:
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
         return "cargo-target" if self.builds else "integration-receipts"
 
+    def overlap_floor(self, host: cross_run.Host, env: Mapping[str, str]) -> int | None:
+        """Numbered writers may overlap only with room for another build."""
+        from molt.disk_capacity import minimum_headroom_bytes
+
+        return minimum_headroom_bytes(env) + self.growth(host) if self.shared else None
+
     def growth(self, host: cross_run.Host) -> int:
         from molt.disk_capacity import scratch_budget_bytes
 
@@ -4005,7 +4011,7 @@ def _acquire_worker_slot(
     *,
     purpose: cross_run.FarmPurpose,
     arrival_ns: int,
-    shared_target: bool = True,
+    overlap_floor: int | None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4017,11 +4023,15 @@ def _acquire_worker_slot(
     When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
     """
-    from molt.file_locks import FileLockTimeout, _try_acquire_file_lock
+    from molt.file_locks import (
+        FileLockTimeout,
+        _release_file_lock,
+        _try_acquire_file_lock,
+    )
     from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
-    if not shared_target:
+    if overlap_floor is None:
         # Disk maintenance probes this flock exclusively. The collector
         # serializes separately and can retire only unlocked numbered targets.
         # A target-free postsubmit has no numbered slot to advertise its
@@ -4039,18 +4049,41 @@ def _acquire_worker_slot(
             time.sleep(1)
         return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
+    waiting_for_room = False
     ticket, held = _take_ticket(queue, purpose.slot_rank, arrival_ns=arrival_ns)
     try:
         while True:
             if _first_in_line(queue, ticket):
-                for index, path in enumerate(locks):
-                    handle = _try_acquire_file_lock(path)
-                    if handle is not None:
-                        return WorkerSlot(handle, index)
+                free = disk_usage(stage_root).free
+                # With little headroom only a lone writer may proceed to
+                # collection and admission. A free slot zero proves nothing
+                # about later slots. Probe all peers while holding the ticket.
+                with contextlib.ExitStack() as peers:
+                    choices = locks
+                    if free < overlap_floor:
+                        choices = locks[:1]
+                        for peer in locks[1:]:
+                            probe = _try_acquire_file_lock(peer)
+                            if probe is None:
+                                choices = ()
+                                break
+                            peers.callback(_release_file_lock, probe)
+                    for index, path in enumerate(choices):
+                        handle = _try_acquire_file_lock(path)
+                        if handle is not None:
+                            return WorkerSlot(handle, index)
+                if free < overlap_floor and not waiting_for_room:
+                    print(
+                        f"farm admission: {purpose} waits for a lone slot or "
+                        f"{overlap_floor} free bytes for overlap, observed {free}",
+                        flush=True,
+                    )
+                waiting_for_room = free < overlap_floor
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
-                    f"all {len(locks)} trunk worker slot(s) on this host stayed "
-                    f"busy for {WORKER_SLOT_WAIT_S} s"
+                    f"no admission across {len(locks)} trunk worker slot(s) "
+                    f"for {WORKER_SLOT_WAIT_S} s (overlap floor {overlap_floor}, "
+                    f"waiting for room: {waiting_for_room})"
                 )
             time.sleep(5)
     finally:
@@ -4222,10 +4255,11 @@ def worker(record_path: Path) -> int:
                     say=lambda line: print(line, flush=True),
                 )
             )
+        overlap_floor = demand.overlap_floor(host, env)
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
-            shared_target=demand.shared or not inherited_slot,
+            overlap_floor=overlap_floor if inherited_slot else (overlap_floor or 0),
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9

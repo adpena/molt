@@ -504,10 +504,18 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     )
     locks = trunk_loop.worker_slot_locks(host)
     first = trunk_loop._acquire_worker_slot(
-        tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=10
+        tmp_path,
+        locks,
+        overlap_floor=0,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=10,
     )
     second = trunk_loop._acquire_worker_slot(
-        tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=20
+        tmp_path,
+        locks,
+        overlap_floor=0,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=20,
     )
 
     # Concurrent slots never share a Cargo target: one worktree's crates
@@ -525,7 +533,11 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
         trunk_loop._acquire_worker_slot(
-            tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=30
+            tmp_path,
+            locks,
+            overlap_floor=0,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=30,
         )
     except FileLockTimeout as exc:
         assert "2 trunk worker slot(s)" in str(exc)
@@ -543,7 +555,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         locks,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=40,
-        shared_target=demand.shared,
+        overlap_floor=demand.overlap_floor(host, {}),
     )
     assert light.index is None
     assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
@@ -553,7 +565,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         locks,
         purpose=cross_run.FarmPurpose.POSTSUBMIT,
         arrival_ns=41,
-        shared_target=False,
+        overlap_floor=None,
     )
     try:
         assert post.index is None
@@ -563,31 +575,63 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     request["gates"] += gate_records([SelectedGate(("cargo", "check"), ("cargo",))])
     assert trunk_loop.FarmDemand.selected(["landing"], request).shared
     _release_file_lock(first.lock)
+    # WSL admitted placement alongside postsubmit. A free lower slot
+    # did not mean their two Cargo builds could both retain the floor.
+    available = trunk_loop.disk_usage(tmp_path).free
+    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            purpose=cross_run.FarmPurpose.LANDING,
+            arrival_ns=29,
+            overlap_floor=available + 1024**4,
+        )
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
     with pytest.raises(FileLockTimeout):
         trunk_loop._acquire_worker_slot(
-            tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=30
+            tmp_path,
+            locks,
+            overlap_floor=0,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=30,
         )
     host_capacity._drop_ticket(older, older_handle)
     # A younger landing outranks an older exec.
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
     with pytest.raises(FileLockTimeout):
         trunk_loop._acquire_worker_slot(
-            tmp_path, locks, purpose=cross_run.FarmPurpose.EXEC, arrival_ns=30
+            tmp_path,
+            locks,
+            overlap_floor=0,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=30,
         )
     host_capacity._drop_ticket(landing, landing_handle)
     # After the finite priority window a new landing cannot pass postsubmit.
     late, late_handle = host_capacity._take_ticket(queue, 0, arrival_ns=61_000_000_000)
     third = trunk_loop._acquire_worker_slot(
-        tmp_path, locks, purpose=cross_run.FarmPurpose.POSTSUBMIT, arrival_ns=30
+        tmp_path,
+        locks,
+        overlap_floor=0,
+        purpose=cross_run.FarmPurpose.POSTSUBMIT,
+        arrival_ns=30,
     )
     host_capacity._drop_ticket(late, late_handle)
     assert third.lock.registry_key == first.lock.registry_key
     assert third.index == first.index
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
+    # A lone writer must reach the collector even below the overlap floor.
+    lone = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.POSTSUBMIT,
+        arrival_ns=50,
+        overlap_floor=available + 1024**4,
+    )
+    _release_file_lock(lone.lock)
 
 
 @pytest.mark.parametrize("stalled", [False, True])
@@ -760,6 +804,7 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
     slot = trunk_loop._acquire_worker_slot(
         tmp_path,
         trunk_loop.worker_slot_locks(host),
+        overlap_floor=0,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=10,
     )

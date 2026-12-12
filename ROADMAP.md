@@ -130,7 +130,8 @@ buffer kernels, behind the gate in
   Place against live leases and bound overtaking in both queues. Share owned
   build stores and retire each builder's private state with its run.
   Extend the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
-  to heavy compiler builds and the full landing budget.
+  to heavy compiler builds and the full landing budget. Recheck disk room
+  for overlapping builds when the next numbered slot opens.
 
 - No import-system redesign lands unless the `test_importlib` cell and the
   import finding tests stay green.

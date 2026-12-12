@@ -567,6 +567,18 @@ minimum can fit while parallel phases lose most of their workers. Rank the
 limiting resource even between two otherwise idle hosts. This is a placement
 estimate. The actual grant and the original deadline remain authoritative.
 
+On 12 December 2026 placement 25d3340b and postsubmit d3988423 both
+took slots on WSL. Changed crates then had 26,509,070,336 bytes free and
+Clippy had 26,082,574,336 against a 26,843,545,600 byte minimum. For a
+numbered writer, placement marks an occupied host as waiting if another
+build's declared growth would cross that minimum. At the front of the
+existing ticket queue, remeasure the stage filesystem. Below the overlap
+threshold, take the first slot only with all peer locks proven idle.
+Release the probes before provisioning. A lone writer can still reach the
+collector, even below the build minimum. Command-free recovery and
+target-free Linux work still need no numbered slot. Older controllers can
+admit a later peer without this check until their workers are replaced.
+
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory
 leases for development work. Standalone static checks share that budget.

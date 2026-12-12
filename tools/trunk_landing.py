@@ -204,14 +204,28 @@ done
 
 
 def placement_score(
-    host: Host, state: FarmState, *, shared: bool, floor: int, memory: int, cpus: int
+    host: Host,
+    state: FarmState,
+    *,
+    overlap_floor: int | None,
+    floor: int,
+    memory: int,
+    cpus: int,
 ) -> tuple[int, ...]:
     """Prefer immediate admission, then less contention. Name breaks ties."""
     from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
 
-    occupied = len(state.busy_slots) if shared else 0
-    queued = state.queued if shared else 0
-    blocked = int(occupied >= host.max_workers or queued > 0)
+    occupied = len(state.busy_slots) if overlap_floor is not None else 0
+    queued = state.queued if overlap_floor is not None else 0
+    blocked = int(
+        occupied >= host.max_workers
+        or queued > 0
+        or (
+            occupied > 0
+            and overlap_floor is not None
+            and state.free_bytes < overlap_floor
+        )
+    )
     short = int(state.free_bytes < floor)
     reserve = reserve_bytes(state.memory_bytes)
     budget = HostBudget(
@@ -318,11 +332,12 @@ def place_run(
             work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
+            overlap_floor = demand.overlap_floor(host, {})
             try:
                 score = placement_score(
                     host,
                     state,
-                    shared=demand.shared,
+                    overlap_floor=overlap_floor,
                     floor=floor,
                     memory=memory,
                     cpus=cpus,
@@ -335,6 +350,7 @@ def place_run(
             facts[host.name] = dict(
                 asdict(state),
                 backing_margin=backing,
+                overlap_floor=overlap_floor,
                 minimum_memory=memory,
                 requested_cpus=cpus,
                 growth_bytes=demand.growth(host),
