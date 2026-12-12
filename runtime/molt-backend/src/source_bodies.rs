@@ -1,6 +1,7 @@
 //! Lower complete synchronous source bodies from their admitted, canonical tree.
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
+mod calls;
 mod comprehensions;
 mod loops;
 mod module_initializer;
@@ -457,7 +458,7 @@ impl<'t> Emitter<'t> {
         Self {
             tree: source.tree(),
             target: source.target(),
-            homes: vec![Home::Entry; slots.len()],
+            homes: vec![Home::MaybeUnbound; slots.len()],
             protected_homes: Vec::new(),
             inline_slots: Vec::new(),
             slots,
@@ -598,7 +599,7 @@ impl<'t> Emitter<'t> {
             home.args = Some(vec![name.clone()]);
             home.value = Some(slot as i64);
             let view = emitter.value(home, None);
-            emitter.operands.push(view.name);
+            emitter.bind_parameter(slot, view.name);
         }
         // Captured parameters already occupy their lexical slots. Other
         // cells and the free-variable suffix follow all fast locals,
@@ -1464,6 +1465,14 @@ impl<'t> Emitter<'t> {
     // or reserved SimpleIR operands such as the null singleton.
     fn transport_name(slot: usize) -> String {
         format!(".home{slot}")
+    }
+
+    // A poll frame has lexical slots but no entry SSA parameters. Only
+    // an actual parameter store introduces an entry view.
+    fn bind_parameter(&mut self, slot: usize, view: String) {
+        debug_assert_eq!(self.operands.len(), slot);
+        self.operands.push(view);
+        self.homes[slot] = Home::Entry;
     }
 
     fn store_fast_name(&mut self, name: &str, value: String, pos: Option<Position>) {
@@ -2334,6 +2343,27 @@ impl<'t> Emitter<'t> {
                     pos,
                 )))
             }
+            Node::Subscript {
+                value,
+                slice,
+                ctx: Ctx::Load,
+            } if matches!(self.tree.node(*slice), Node::Slice { step: None, .. }) => {
+                let Node::Slice { lower, upper, .. } = self.tree.node(*slice) else {
+                    unreachable!()
+                };
+                let receiver = self.captured_expression(*value)?;
+                let mut bound = |expr| match expr {
+                    Some(site) => self.captured_expression(site),
+                    None => Ok(self.literal(&Constant::None, pos)),
+                };
+                let start = bound(*lower)?;
+                let stop = bound(*upper)?;
+                Ok(Operand::owned(self.emit_value(
+                    OpKind::Slice,
+                    [receiver.name, start.name, stop.name],
+                    pos,
+                )))
+            }
             Node::Attribute { ctx: Ctx::Load, .. } | Node::Subscript { ctx: Ctx::Load, .. } => {
                 let place = self.place(id)?;
                 self.read_place(id, &place)
@@ -2740,6 +2770,11 @@ impl<'t> Emitter<'t> {
             return self.builder_call(BuilderTarget::Expanded(callable), args, keywords, pos);
         }
         let tree = self.tree;
+        if keywords.is_empty()
+            && let Some(result) = self.specialized_call(func, args, pos)?
+        {
+            return Ok(result);
+        }
         let Node::Attribute {
             value,
             attr,

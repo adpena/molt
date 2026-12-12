@@ -55,6 +55,54 @@ impl ContainerMethod {
         }
     }
 }
+pub fn builtin_guard_mask(identity: PythonIdentity) -> Option<i64> {
+    match identity {
+        PythonIdentity::BUILTIN_BUILD_CLASS => Some(1 << 0),
+        PythonIdentity::BUILTIN_ABS => Some(1 << 1),
+        PythonIdentity::BUILTIN_ALL => Some(1 << 2),
+        PythonIdentity::BUILTIN_ANY => Some(1 << 3),
+        PythonIdentity::BUILTIN_BOOL => Some(1 << 4),
+        PythonIdentity::BUILTIN_BYTEARRAY => Some(1 << 5),
+        PythonIdentity::BUILTIN_BYTES => Some(1 << 6),
+        PythonIdentity::BUILTIN_CALLABLE => Some(1 << 7),
+        PythonIdentity::BUILTIN_CHR => Some(1 << 8),
+        PythonIdentity::BUILTIN_DICT => Some(1 << 9),
+        PythonIdentity::BUILTIN_DIVMOD => Some(1 << 10),
+        PythonIdentity::BUILTIN_ENUMERATE => Some(1 << 11),
+        PythonIdentity::BUILTIN_FILTER => Some(1 << 12),
+        PythonIdentity::BUILTIN_FLOAT => Some(1 << 13),
+        PythonIdentity::BUILTIN_FORMAT => Some(1 << 14),
+        PythonIdentity::BUILTIN_FROZENSET => Some(1 << 15),
+        PythonIdentity::BUILTIN_HASH => Some(1 << 16),
+        PythonIdentity::BUILTIN_ID => Some(1 << 17),
+        PythonIdentity::BUILTIN_INT => Some(1 << 18),
+        PythonIdentity::BUILTIN_ISINSTANCE => Some(1 << 19),
+        PythonIdentity::BUILTIN_ISSUBCLASS => Some(1 << 20),
+        PythonIdentity::BUILTIN_ITER => Some(1 << 21),
+        PythonIdentity::BUILTIN_LEN => Some(1 << 22),
+        PythonIdentity::BUILTIN_LIST => Some(1 << 23),
+        PythonIdentity::BUILTIN_MAP => Some(1 << 24),
+        PythonIdentity::BUILTIN_MAX => Some(1 << 25),
+        PythonIdentity::BUILTIN_MIN => Some(1 << 26),
+        PythonIdentity::BUILTIN_NEXT => Some(1 << 27),
+        PythonIdentity::BUILTIN_OBJECT => Some(1 << 28),
+        PythonIdentity::BUILTIN_ORD => Some(1 << 29),
+        PythonIdentity::BUILTIN_PRINT => Some(1 << 30),
+        PythonIdentity::BUILTIN_RANGE => Some(1 << 31),
+        PythonIdentity::BUILTIN_REPR => Some(1 << 32),
+        PythonIdentity::BUILTIN_REVERSED => Some(1 << 33),
+        PythonIdentity::BUILTIN_SET => Some(1 << 34),
+        PythonIdentity::BUILTIN_SLICE => Some(1 << 35),
+        PythonIdentity::BUILTIN_SORTED => Some(1 << 36),
+        PythonIdentity::BUILTIN_STR => Some(1 << 37),
+        PythonIdentity::BUILTIN_SUM => Some(1 << 38),
+        PythonIdentity::BUILTIN_SUPER => Some(1 << 39),
+        PythonIdentity::BUILTIN_TUPLE => Some(1 << 40),
+        PythonIdentity::BUILTIN_TYPE => Some(1 << 41),
+        PythonIdentity::BUILTIN_ZIP => Some(1 << 42),
+        _ => None,
+    }
+}
 pub const FRAME_LOCALS: &str = "f_locals";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameSource {

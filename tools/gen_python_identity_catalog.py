@@ -170,6 +170,7 @@ class Schema:
     identity_bits: tuple[tuple[str, int], ...]
     member_bits: tuple[tuple[str, int], ...]
     builtins: tuple[BuiltinRow, ...]
+    guarded: tuple[str, ...]
     modules: tuple[tuple[str, str], ...]
     acquisitions: tuple[tuple[str, str, str, str], ...]
     writes: tuple[tuple[str, str, tuple[str, ...]], ...]
@@ -925,6 +926,7 @@ def load_schema(
         identities,
         members,
         tuple(builtins),
+        tuple(guarded),
         tuple(modules),
         tuple(acquisitions),
         tuple(writes),
@@ -1650,6 +1652,18 @@ def render_discovery_rust(schema: Schema) -> str:
                 "_ => None,\n} }\n}\n",
             ]
         )
+
+    # Match the bit order consumed by the runtime's active-frame guard.
+    identities = {row.name: row.identity for row in schema.builtins}
+    lines.append(
+        "pub fn builtin_guard_mask(identity: PythonIdentity) -> Option<i64> {\n"
+        "    match identity {\n"
+    )
+    for bit, name in enumerate(schema.guarded):
+        lines.append(
+            f"        PythonIdentity::{identities[name]} => Some(1 << {bit}),\n"
+        )
+    lines.append("        _ => None,\n    }\n}\n")
 
     # Use the same frame links as the runtime and the same callable identities
     # as the IR frame-introspection effect. Only the source reader sees text.

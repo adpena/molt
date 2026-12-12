@@ -970,7 +970,7 @@ impl Emitter<'_> {
             store.args = Some(vec![name.to_string()]);
             store.value = Some(0);
             let view = emit.value(store, None);
-            emit.operands.push(view.name);
+            emit.bind_parameter(0, view.name);
         }
         for (index, &name) in freevars.iter().enumerate() {
             let ordinal = emit.int(index as i64);
