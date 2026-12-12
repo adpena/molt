@@ -3245,7 +3245,9 @@ multiple-partial halfway case. It uses exact integer accumulation and the
 same tie rule as the remainder model, not the runtime summation algorithm.
 Separate traced special-value cases distinguish opposite infinities,
 NaN, signed zero, deferred infinity errors, and later iterator or conversion
-errors. This does not qualify arbitrary intermediate overflow, floating-point
+errors. The same event model admits exact ±1e308, with checked early overflow,
+nonfinite reset, and precedence over a pending mixed-infinity error.
+This does not qualify arbitrary intermediate overflow, floating-point
 status flags, finalizer order, or compiled parity.
 
 ## Pairwise products with observable effects

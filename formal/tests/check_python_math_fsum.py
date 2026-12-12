@@ -30,9 +30,9 @@ def finite_cases():
         yield from permutations(tuple(sign * v for v in (1e-16, 1.0, 1e16)))
     yield from permutations((1e30, 1e-50, -1e30, 1.0))
 
-EVENTS = ("inf", "-inf", "nan", "+zero", "-zero", "pull-error", "conversion-error")
+EVENTS = ("inf", "-inf", "nan", "+zero", "-zero", "pull-error", "conversion-error", "huge", "-huge")
 VALUES = {"inf": float("inf"), "-inf": float("-inf"), "nan": float("nan"),
-          "+zero": 0.0, "-zero": -0.0}
+          "+zero": 0.0, "-zero": -0.0, "huge": 1e308, "-huge": -1e308}
 
 def trace_case(tags):
     trace = []
@@ -65,10 +65,11 @@ def trace_case(tags):
     except Exception as exc:
         outcome = ("PullError" if exc is pull_error else "ConversionError" if exc is conversion_error
                    else "MixedInfinity" if type(exc) is ValueError and str(exc) == "-inf + inf in fsum"
+                   else "IntermediateOverflow" if type(exc) is OverflowError and str(exc) == "intermediate overflow in fsum"
                    else "unexpected:" + type(exc).__name__)
     else:
         outcome = ("nan" if isnan(value) else ("inf" if value > 0 else "-inf") if isinf(value)
-                   else "-zero" if copysign(1.0, value) < 0 else "+zero")
+                   else "finite" if value != 0 else "-zero" if copysign(1.0, value) < 0 else "+zero")
     return {"trace": trace, "outcome": outcome}
 
 def main():
@@ -86,6 +87,15 @@ def main():
         for tags in product(EVENTS, repeat=n):
             rows.append(dict(kind="events", terms=list(tags), minor=sys.version_info.minor))
             expected.append(trace_case(tags))
+    for tags in (
+        ("huge", "huge", "pull-error"),
+        ("-huge", "-huge", "conversion-error"),
+        ("inf", "-inf", "huge", "huge", "pull-error"),
+        ("huge", "inf", "huge", "pull-error"),
+        ("huge", "-huge", "-huge", "huge"),
+    ):
+        rows.append(dict(kind="events", terms=list(tags), minor=sys.version_info.minor))
+        expected.append(trace_case(tags))
     with tempfile.TemporaryDirectory(prefix="molt-fsum-") as root:
         request = Path(root) / "request.json"
         def replay(data):

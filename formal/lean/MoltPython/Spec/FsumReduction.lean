@@ -23,19 +23,22 @@ theorem negative_near_halfway_rounds_to_nearest :
     roundUnits (-(2^55 + 5)) = -(2^55 + 8) := by decide
 
 inductive Event where
-  | positiveInf | negativeInf | nan | zero | negativeZero | pullError | conversionError
+  | positiveInf | negativeInf | nan | zero | negativeZero | positiveHuge | negativeHuge
+  | pullError | conversionError
   deriving DecidableEq
 
 structure Infinities where
   positive : Bool := false
   negative : Bool := false
   nan : Bool := false
+  huge : Int := 0
 
 private def finish (seen : Infinities) : String :=
   if seen.positive && seen.negative then "MixedInfinity"
   else if seen.nan then "nan"
   else if seen.positive then "inf"
   else if seen.negative then "-inf"
+  else if seen.huge != 0 then "finite"
   else "+zero"
 
 private def atom : Event → String
@@ -44,6 +47,8 @@ private def atom : Event → String
   | .nan => "nan"
   | .zero => "+zero"
   | .negativeZero => "-zero"
+  | .positiveHuge => "huge"
+  | .negativeHuge => "-huge"
   | .pullError => "pull-error"
   | .conversionError => "conversion-error"
 
@@ -52,13 +57,21 @@ def traceRun (seen : Infinities) : List Event → List String × String
   | .pullError :: _ => (["pull:pull-error"], "PullError")
   | .conversionError :: _ => (["pull:conversion-error", "float:conversion-error"], "ConversionError")
   | x :: rest =>
-    let next := match x with
-      | .positiveInf => {seen with positive := true}
-      | .negativeInf => {seen with negative := true}
-      | .nan => {seen with nan := true}
-      | _ => seen
-    let (events, out) := traceRun next rest
-    (("pull:" ++ atom x) :: ("float:" ++ atom x) :: events, out)
+    let pullAndConvert := ["pull:" ++ atom x, "float:" ++ atom x]
+    let huge := match x with
+      | .positiveHuge => seen.huge + 1
+      | .negativeHuge => seen.huge - 1
+      | _ => seen.huge
+    if huge.natAbs > 1 then
+      (pullAndConvert, "IntermediateOverflow")
+    else
+      let next := match x with
+        | .positiveInf => {seen with positive := true, huge := 0}
+        | .negativeInf => {seen with negative := true, huge := 0}
+        | .nan => {seen with nan := true, huge := 0}
+        | _ => {seen with huge}
+      let (events, out) := traceRun next rest
+      (pullAndConvert ++ events, out)
 
 theorem mixed_infinity_does_not_hide_conversion_failure (tail : List Event) :
     traceRun {} (.positiveInf :: .negativeInf :: .conversionError :: tail) =
@@ -73,12 +86,30 @@ theorem mixed_infinity_dominates_nan_at_exhaustion :
 theorem negative_zero_terms_still_finish_positive :
     traceRun {} [.negativeZero] = (["pull:-zero", "float:-zero", "exhausted"], "+zero") := rfl
 
+/-- The only finite terms admitted in event mode besides ±0 are ±1e308.
+    A same-sign pair overflows before any further pull, whereas opposite signs cancel. -/
+theorem huge_overflow_stops_before_suffix (tail : List Event) :
+    traceRun {} (.positiveHuge :: .positiveHuge :: tail) =
+      (["pull:huge", "float:huge", "pull:huge", "float:huge"], "IntermediateOverflow") := rfl
+
+theorem overflow_precedes_deferred_mixed_infinities (tail : List Event) :
+    traceRun {} (.positiveInf :: .negativeInf :: .negativeHuge :: .negativeHuge :: tail) =
+      (["pull:inf", "float:inf", "pull:-inf", "float:-inf",
+        "pull:-huge", "float:-huge", "pull:-huge", "float:-huge"], "IntermediateOverflow") := rfl
+
+theorem nonfinite_clears_pending_finite_expansion :
+    traceRun {} [.positiveHuge, .positiveInf, .positiveHuge] =
+      (["pull:huge", "float:huge", "pull:inf", "float:inf",
+        "pull:huge", "float:huge", "exhausted"], "inf") := rfl
+
 private def event : String → Except String Event
   | "inf" => .ok .positiveInf
   | "-inf" => .ok .negativeInf
   | "nan" => .ok .nan
   | "+zero" => .ok .zero
   | "-zero" => .ok .negativeZero
+  | "huge" => .ok .positiveHuge
+  | "-huge" => .ok .negativeHuge
   | "pull-error" => .ok .pullError
   | "conversion-error" => .ok .conversionError
   | _ => .error "unknown fsum event"
