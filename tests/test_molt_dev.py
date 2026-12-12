@@ -12582,7 +12582,16 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "b"
     states["a"] = replace(room, leases=(Lease(1, 25 << 30, None),))
     assert pick(cargo) == "b"
+    assert pick(python) == "b"
+    # Both requests fit either host, but the larger one consumes a much
+    # higher share on the CPU-rich host. The light one still benefits there.
+    states["a"] = replace(room, cpus=24, memory_bytes=24 << 30)
+    states["b"] = replace(
+        room, cpus=12, memory_bytes=48 << 30, available_bytes=48 << 30
+    )
+    assert pick(cargo) == "b"
     assert pick(python) == "a"
+    states["b"] = room
     candidates = trunk_landing._pinned_hosts(tools / "cross_hosts.toml")
     candidates[1].gate_purposes += (FarmPurpose.POSTSUBMIT,)
     states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))

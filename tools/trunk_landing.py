@@ -213,17 +213,29 @@ def placement_score(
         max(0, state.available_bytes - reserve),
     )
     # The largest minimum is the phase every viable host must admit.
-    pressure = int(
-        memory > 0
-        and isinstance(admit(budget, Demand(1, memory), state.leases), Refusal)
-    )
+    grant = admit(budget, Demand(1, memory), state.leases) if memory else None
+    pressure = isinstance(grant, Refusal)
+    # Compare occupied fractions in thousandths. A large build can fit
+    # both hosts yet leave too little room for its parallel reader phases.
+    # The lease already accounts for the lesser of free and uncommitted RAM.
+    cpu_load = max(state.load_milli, 1000 * sum(lease.cpus for lease in state.leases))
+    cpu_share = (cpu_load + 1000 * cpus) // state.cpus
+    memory_share = 0
+    if grant is not None and not isinstance(grant, Refusal):
+        assert grant.limit_bytes is not None and budget.memory_bytes
+        memory_share = (
+            1000
+            * (budget.memory_bytes - grant.limit_bytes + grant.memory_bytes)
+            // budget.memory_bytes
+        )
     return (
         short,
-        pressure,
+        int(pressure),
         blocked,
         queued,
         occupied,
-        (state.load_milli + 1000 * cpus) // state.cpus,
+        max(cpu_share, memory_share),
+        cpu_share,
     )
 
 
