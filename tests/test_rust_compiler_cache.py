@@ -58,7 +58,7 @@ def test_farm_caches_share_the_small_device_budget(
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
     from tools import trunk_loop
-    from tools.cross_run import Host
+    from tools.cross_run import Host, HostOS
 
     tools, _ = provision_fixture_kache(monkeypatch, tmp_path)
     gib = 1024**3
@@ -74,16 +74,27 @@ def test_farm_caches_share_the_small_device_budget(
         )
 
     monkeypatch.setattr(RunContext, "dx_env", dx_env)
-    host = Host("fixture", "x86_64-unknown-linux-gnu", "ssh", wsl_disk_gb=200)
+    host = Host(
+        "fixture", "x86_64-unknown-linux-gnu", "ssh", wsl_disk_gb=200, os=HostOS.LINUX
+    )
     monkeypatch.setattr(trunk_loop, "record_host", lambda _record: host)
     monkeypatch.setattr(trunk_loop, "host_uv", lambda _host: "/usr/bin/uv")
-    env = trunk_loop.worker_environment(
-        {"checkout": str(tmp_path), "host": {"custody_root": str(artifact)}}, 0
+    record = {"checkout": str(tmp_path), "host": {"custody_root": str(artifact)}}
+    first, second = (
+        trunk_loop.worker_environment({**record, "stage": str(artifact / "tmp" / name)})
+        for name in ("first", "second")
     )
-    cargo, _ = normalize_cargo_environment(env, cwd=tmp_path)
+    assert first["CARGO_TARGET_DIR"] != second["CARGO_TARGET_DIR"]
+    assert first["CARGO_TARGET_DIR"] == first["MOLT_DIFF_CARGO_TARGET_DIR"]
+    assert Path(first["CARGO_TARGET_DIR"]).is_relative_to(artifact / "tmp" / "first")
+    cargo, _ = normalize_cargo_environment(first, cwd=tmp_path)
+    other, _ = normalize_cargo_environment(second, cwd=tmp_path)
+    assert (
+        cargo["KACHE_CACHE_DIR"] == other["KACHE_CACHE_DIR"] == str(artifact / ".kache")
+    )
     kache_bytes = int(cargo["KACHE_MAX_SIZE"])
     assert kache_bytes == 15_339_168_914
-    assert int(float(env["MOLT_CACHE_MAX_GB"]) * gib) + kache_bytes == 25 * gib
+    assert int(float(first["MOLT_CACHE_MAX_GB"]) * gib) + kache_bytes == 25 * gib
 
 
 def _environment(**extra: str) -> dict[str, str]:

@@ -326,12 +326,17 @@ the fast landing's checkout advances before retirement.
 
 ## Subcommand surface
 
+When a Linux farm run has an attached collector, `trunk_loop.py cancel --record
+RUN --reason TEXT` publishes a request for that collector. A successful
+request confirms publication. The run record confirms closure after the
+collector stops the owned service.
+
 | Subcommand | Purpose |
 |---|---|
 | `integrate` | controller → fetch → rebase → verify-commits → cite → markers → gates → push → confirm → cleanup. `--dry-run`, `--no-push`, `--cleanup-worktree`, `--marker`, `--extra-gate`, `--expected-upstream`, `--candidate-controller`, `--ignore` (cleanup only). |
 | `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (see [direct integration](#direct-integration-for-a-small-apparatus-fix) for small apparatus fixes): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; see the separate commit gates below; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
 | `queue run` | The runner (started by `land`) lands queued commits in batches through `integrate` and bisects candidate failures. When the farm refuses disk admission or closes the run with an infrastructure refusal, the runner records the selected requests as stopped and continues through the queue. `--candidate-controller` is for a controller repair. |
-| `queue postsubmit` | The postsubmit runner qualifies the newest published tree in its own sandbox using the diff from last green. A pass whose own gates (in either share) already failed with clean closure stops once main has moved past its commit, and publishes RED with the failures found so far and `failures_complete: false`; the health report and red-failure readers say the list is partial. Every other pass runs to its end, because only a finished pass can advance last green while main keeps moving; the runner then takes the newest pending tip. Direction: a pass reuses gate results keyed on their inputs, so a newer pass reruns only what changed. Explicit cancellation still closes the owned farm run by record, and local gates must close before the sandbox changes. A collector that loses transport leaves the farm run available for collection. A RED verdict is published before the first-parent culprit search. The command exits 1 on a red tip or inconclusive run. |
+| `queue postsubmit` | The postsubmit runner qualifies the newest published tree in its own sandbox using the diff from last green. A pass whose own gates (in either share) already failed with clean closure stops once main has moved past its commit, and publishes RED with the failures found so far and `failures_complete: false`; the health report and red-failure readers say the list is partial. Every other pass runs to its end, because only a finished pass can advance last green while main keeps moving; the runner then takes the newest pending tip. Direction: a pass reuses gate results keyed on their inputs, so a newer pass reruns only what changed. Explicit cancellation still closes the owned farm run by record, and local gates must close before the sandbox changes. A collector that loses transport leaves the farm run available for collection. A RED verdict is published before the first-parent culprit search. When closure is uncertain, `queue status` reports the custody hold and its recovery command. The hold blocks sandbox reuse until `queue postsubmit` verifies closure. The command exits 1 on a red tip, inconclusive run or custody hold. |
 | `queue status` | Pending requests, the bisection plan and recent results as JSON. `--recent N`. |
 | `queue withdraw` | Close pending requests without testing them: `queue withdraw <request-id>... --reason TEXT`. Runs from main's pinned controller (`--candidate-controller` for a controller repair). Refuses while a batch runs, withdraws nothing if any id is not pending, and starts a runner when requests remain. |
 | `secure-wip` | Commit **all** tracked modifications in one `WIP-RECOVERY` commit. `--dry-run`, `-m/--message`, `--ignore`, `--include-untracked`. |
@@ -591,18 +596,27 @@ Gates run on a Linux farm host by default. `tools/cross_hosts.toml` owns the
 hosts, their worker slots and the purposes each host takes.
 [trunk_loop.md](../design/trunk_loop.md#remote-landing-gates) owns the routing.
 
-To gate a farm toolchain-admission change, run the consumer gate on
-`molt-linux` with both compiler providers in the outer farm request. Set
+To gate a farm toolchain-admission change, declare both compiler providers
+in the outer farm request. The scheduler selects the worker. Set
 `base` to the stack's full base commit and list the changed admission paths
 after `--`. For a change in `tools/trunk_loop.py`:
 
 ```sh
 uv run --no-project python -B tools/venv_exec.py python tools/trunk_landing.py exec \
-  --repo "$PWD" --host molt-linux --toolchain uv --toolchain cargo \
+  --repo "$PWD" --toolchain uv --toolchain cargo \
   --toolchain hosted-clang --toolchain llvm-sdk -- \
   bash -c 'uv run --no-project python -B tools/venv_exec.py python tools/consumer_gate.py run --base "$1" -- tools/trunk_loop.py' \
   _ "$base"
 ```
+
+Linux farm gates use the farm's disk scratch. The worker retires its
+checkout's scratch once its guarded commands close and declared evidence is
+in the archive. The collector uses the memory guard's closure records to reclaim
+scratch leases under `/dev/shm` and `/tmp`. Linux admission samples
+`MemAvailable`, which already accounts for tmpfs allocations. A name
+beginning with `molt-` does not establish ownership. For an installed-consumer
+replay, stage candidate evidence on the farm's custody disk, collect the
+declared outputs, and remove the staging directory when the replay exits.
 
 Approved replacement (owner, 2026-12-08; not built): one lease-based queue as
 one closed typed state machine.
@@ -626,6 +640,17 @@ gate key permits reuse. The consumer receipt itself cannot prove a commit gate.
 A full landing runs missing selected gates and postsubmit runs the library
 tests again. A test deferred to another execution cell remains owed at landing
 and cannot prove a cohort containing it.
+
+Post-submit farm execution joins its selection to the collected passing landing
+receipt for the same commit, tree, host cell and controller. The controller
+reads the receipt from the retained archive after checking its digest. The farm checks
+the complete selected gate and its admitted toolchain fingerprints before it
+credits a pass. It still executes the producers required by the remaining
+gates, gates that change backend profile, and pytest gates whose JUnit evidence
+belongs to the current run. The farm receipt identifies the reused ordinals
+and binds the landing receipt through its request digest. HF-1095 tracks
+per-gate blob identity, environment and producer evidence needed for reuse
+across trees and execution environments.
 
 `land` checks that the checkout is clean, then repairs it: the lane's plan
 declares `repair` steps (encoding pins and formatting). Generators are not a

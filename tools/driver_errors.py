@@ -39,10 +39,10 @@ class CandidateFailure(DriverError):
     # no gate failed (an invalid policy). Postsubmit names each in its RED
     # record, and a landing reruns exactly that gate.
     shown: tuple[str, ...] = ()
-    # Postsubmit only: the bound command and toolchains of each gate
+    # Postsubmit only: the bound execution record of each gate
     # ``shown`` names, set by molt_dev_queue._run_postsubmit_gates, which
     # holds the selection. Plain data: this low module imports no policy.
-    failed_gates: tuple[tuple[str | tuple[str, ...], tuple[str, ...]], ...] = ()
+    failed_gates: tuple[dict[str, object], ...] = ()
     # Postsubmit only: the pass stopped after main moved past its commit, so
     # ``shown`` names the failures found so far, not every failure.
     incomplete: bool = False

@@ -181,29 +181,33 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
     vendor = root / "vendor/vendor-probe"
     (root / "Cargo.toml").write_text(
         '[workspace]\nmembers = ["runtime/*", "vendor/*"]\nresolver = "2"\n'
-        '[profile.dev-fast]\ninherits = "dev"\n'
+        '[profile.dev-fast]\ninherits = "dev"\n',
+        encoding="utf-8",
     )
     for crate in (backend, leaf, vendor):
         (crate / "src").mkdir(parents=True)
         (crate / "Cargo.toml").write_text(
-            f'[package]\nname = "{crate.name}"\nversion = "0.1.0"\nedition = "2024"\n'
+            f'[package]\nname = "{crate.name}"\nversion = "0.1.0"\nedition = "2024"\n',
+            encoding="utf-8",
         )
-    with (backend / "Cargo.toml").open("a") as out:
+    with (backend / "Cargo.toml").open("a", encoding="utf-8") as out:
         out.write(
             '[dependencies]\nleaf = {path = "../leaf"}\nvendor-probe = {path = "../../vendor/vendor-probe"}\n'
         )
-    with (leaf / "Cargo.toml").open("a") as out:
+    with (leaf / "Cargo.toml").open("a", encoding="utf-8") as out:
         out.write('[package.metadata.molt]\nbuild-inputs = ["../../value"]\n')
     (leaf / "build.rs").write_text(
         'const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_LEAF");\n'
         'fn main() { println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_LEAF");\n'
         'println!("cargo:rerun-if-changed=../../value");\n'
-        'println!("cargo:rustc-env=VALUE={}", std::fs::read_to_string("../../value").unwrap()); }\n'
+        'println!("cargo:rustc-env=VALUE={}", std::fs::read_to_string("../../value").unwrap()); }\n',
+        encoding="utf-8",
     )
     (root / "Cargo.lock").write_text(
         'version = 4\n[[package]]\nname = "leaf"\nversion = "0.1.0"\n'
         '[[package]]\nname = "molt-backend"\nversion = "0.1.0"\ndependencies = ["leaf", "vendor-probe"]\n'
-        '[[package]]\nname = "vendor-probe"\nversion = "0.1.0"\n'
+        '[[package]]\nname = "vendor-probe"\nversion = "0.1.0"\n',
+        encoding="utf-8",
     )
     coordinate = cli_backend_execution._backend_bin_path(root, "dev-fast", ())
 
@@ -215,7 +219,7 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
         return result.binary
 
     def dated(path: Path, text: str) -> None:
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         os.utime(path, (1_600_000_000, 1_600_000_000))
 
     def change_leaf(value: int) -> None:
@@ -229,7 +233,8 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
     def change_root(label: str) -> None:
         (backend / "src/main.rs").write_text(
             'const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BACKEND");\n'
-            f'fn main() {{ println!("{label} {{}} {{}} {{}}", leaf::value(), leaf::data(), vendor_probe::VALUE); }}\n'
+            f'fn main() {{ println!("{label} {{}} {{}} {{}}", leaf::value(), leaf::data(), vendor_probe::VALUE); }}\n',
+            encoding="utf-8",
         )
 
     transient = False

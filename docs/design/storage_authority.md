@@ -1186,22 +1186,90 @@ Everything else is created for a run and dies with that run.
 - *Daemons:* a process that outlives a run is a store's owner and is keyed
   by its settings (requirement 7). No other process outlives a run.
 
-**The cost to measure first.** Today a run is fast because it finds a warm
-Cargo target. A disposable run must take its warmth from the cache. Before
-any warm target is given up, measure on molt-linux, same commit, three
-times each: a consumer gate on the warm slot target; the same gate on an
-empty target restored from the kache store; the same on an empty target
-and an empty store. The second number is the price of this design. If it
-is within the landing budget, slot targets become per-run. If it is not,
-the gap names the work: what the cache fails to restore, and why.
+**Bounded retention during migration (HF-1047).** On 2026-12-11 the
+101 GB Lima slot included 183 backend units totalling 18.8 GB. A worker
+already held its own slot at admission, so the collector skipped exactly
+the target that grew. WSL also refused a postsubmit gate 439,095,296 bytes
+below the floor. Keep whole active targets protected. The worker lends its
+slot descriptor only to its gate executor. Under pressure the collector
+checks the descriptor against the recorded slot and takes the target owner,
+record and Cargo locks before considering a unit. A competing launch keeps
+its hold. The same rule applies between gates.
+
+At the reclaim watermark, use the staged controller's Cargo.lock workspace
+packages, locked profile paths and Cargo 1.100 fingerprint records. No new
+persisted manifest or output size walk is needed. A flat rustc unit must
+bind its own dep-info and hashed outputs. The package, role (including test
+versus build), target, source path, profile and compile kind group replaceable
+units. Keep the most recently used in each group, ties, the two-hour protection
+window, build-script trees and ambiguous records. Last use takes the newer
+of writes and observed reads of the fingerprint marker or outputs. Linux
+relatime can coalesce reads, so age alone cannot grant custody. Recheck each
+unit under the locks, rename to the index tombstone, delete and remeasure.
+Cargo can rebuild an evicted variant on later demand. Group marker names
+within each package before reading cold fingerprints. A lone role has no
+possible successor. Only the complete records can establish supersession.
+
+A cold lookup across partitions cost 5.022 s on slot 0. The unit collector
+now visits only the shared profiles. Sessions and compiler partitions have
+their own retirement boundaries and retain all their locks. Above the floor
+each slot gets 200 ms plus the current package. Keep a single ordering hint
+on its existing run-owner lock, the digest of the last package coordinate.
+A missing or torn hint changes only where the next admission starts. It
+cannot select a path or authorize a move. Within a package always retire
+by last use. On Lima a command-free reclaim launched below the floor
+reached 27,824,906,240 free bytes before unit lookup, then still spent
+2.665 s looking for more. Decide from measured space at the slot, including
+on explicit reclaim. At or above the floor resume bounded collection and
+preserve whole targets. Below the floor or for a backing deficit ignore
+the hint and merge the last-use order across all eligible shared packages.
+
+On Lima two collected, retired runs still charged 20 GiB each to the
+backing volume. Key each hold by commit and run ID. Before reserving,
+read only those runs on the selected host and device. An interrupted
+release is safe to finish after the matching record reaches a terminal
+state. Missing, mismatched and active records retain their charges.
+
+The existing full collector can retire idle targets below the floor.
+A command-free action uses the service lifetime lock and the collector lock
+independently of all numbered targets. WSL retries a measured shortfall once
+after collection. Lima uses the staged controller for a backing shortfall.
+`tools/trunk_landing.py reclaim --repo "$PWD"` applies the watermark to the
+eligible pool. Only a fresh observation can admit subsequent work.
+
+Scratch-only requests use the scratch budget (4 GiB by default) and a
+bounded evidence reservation on Lima. Writers retain build headroom.
+The Linux service holds its lock until the worker tree closes. Mutable
+Cargo output lives at STAGE/target/cargo. Only gates within the run may
+share it. Archive collection excludes this directory. The same verified
+stage retirement removes it after success or failure. Keep the shared
+product and kache stores under the host artifact root. Retire earlier
+resident targets only under the existing indexed collector and slot locks.
+
+**Price of a fresh target.** Lima 5256298619 on 12 December 2026, run
+439de0c3. The changed-crate consumer gate executed its declared
+molt-discovery filesystem lib cell on dev-fast, bypassing receipt reuse
+by invoking run_cell. One priming build preceded three interleaved trials
+per condition. The identical 131 tests passed in every execution.
+
+| Target and kache store | Times in seconds | Median |
+| --- | --- | --- |
+| Warm slot, shared | 7.875, 8.881, 8.114 | 8.114 |
+| Empty, shared | 12.757, 9.906, 12.371 | 12.371 |
+| Empty, empty | 24.309, 23.221, 24.771 | 24.309 |
+
+The fresh target added 4.257 s at the median, within the 600 s try-run
+budget on this cell. Cargo reported 176 compiling lines for each fresh
+target and zero for the warm target. These lines count Cargo work, not
+rustc cache misses. The other slot ran concurrently. Neither an LLVM
+build nor whole-landing latency is qualified by this sample.
 
 **Slices.**
 
 1. The run's tools come from the run's checkout; the resident checkout is
    deleted with its last caller. (Removes the stale collector.)
 2. The three-way measurement above, recorded here.
-3. Per-run targets restored from the store, if slice 2 allows; else the
-   cache gaps it named, then this.
+3. Per-run Linux targets restored from the store. Qualify larger cells separately.
 4. A host check at run start: any process or directory that no record
    names is reported and retired by the collector. A host that drifts
    from image plus stores is a failure, not a habit.

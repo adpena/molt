@@ -52,9 +52,15 @@ _PYTEST = re.compile(
 _PYTEST_PART = re.compile(r"(\d+) (\w+)")
 
 
+class LandingBackendCargoProfile(StrEnum):
+    RELEASE_FAST = "release-fast"
+    RELEASE = "release"
+
+
 class ReceiptStatus(StrEnum):
     PASSED = "passed"
     INTERRUPTED = "interrupted"
+    FAILED = "failed"
 
 
 def store_dir(common_dir: Path) -> Path:
@@ -95,7 +101,12 @@ def counts_from_output(text: str) -> dict[str, int] | None:
 
 
 def gate_record(
-    *, phase: str, command: str, seconds: float | None, log: Path | None
+    *,
+    phase: str,
+    command: str,
+    seconds: float | None,
+    log: Path | None,
+    backend_profile: LandingBackendCargoProfile | None = None,
 ) -> dict[str, object]:
     """One passed gate: what ran, how long, and the counts its log shows."""
     text = ""
@@ -107,7 +118,28 @@ def gate_record(
         "seconds": None if seconds is None else round(seconds, 1),
         "counts": counts_from_output(text) if text else None,
         "log": None if log is None else str(log),
+        **(
+            {"backend_profile": backend_profile.value}
+            if backend_profile is not None
+            else {}
+        ),
     }
+
+
+def _selection_digest(
+    gates: Sequence[Mapping[str, object]],
+    waived: Sequence[str],
+    postsubmit_only: Sequence[str],
+) -> str:
+    selection = json.dumps(
+        {
+            "gates": [(gate["command"], gate.get("backend_profile")) for gate in gates],
+            "waived": list(waived),
+            "postsubmit_only": list(postsubmit_only),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(selection.encode()).hexdigest()
 
 
 def build_receipt(
@@ -122,6 +154,7 @@ def build_receipt(
     waived: Sequence[str] = (),
     postsubmit_only: Sequence[str] = (),
     status: ReceiptStatus = ReceiptStatus.PASSED,
+    failures: Sequence[str] = (),
 ) -> dict[str, object]:
     """``postsubmit_only`` names the data readers presubmit did not run; they
     passed nothing here, and postsubmit runs them."""
@@ -129,15 +162,7 @@ def build_receipt(
         raise ValueError(f"unknown landing mode {mode!r}")
     if status is ReceiptStatus.INTERRUPTED and mode != "queue":
         raise ValueError("only a queue landing can retain an interrupted receipt")
-    selection = json.dumps(
-        {
-            "gates": [gate["command"] for gate in gates],
-            "waived": list(waived),
-            "postsubmit_only": list(postsubmit_only),
-        },
-        sort_keys=True,
-    )
-    return {
+    receipt = {
         "schema": SCHEMA,
         "status": status.value,
         "mode": mode,
@@ -148,11 +173,14 @@ def build_receipt(
         "controller": controller,
         "started_at": started_at,
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "selection_sha256": hashlib.sha256(selection.encode()).hexdigest(),
+        "selection_sha256": _selection_digest(gates, waived, postsubmit_only),
         "gates": [dict(gate) for gate in gates],
         "waived": list(waived),
         "postsubmit_only": list(postsubmit_only),
     }
+    if status is ReceiptStatus.FAILED:
+        receipt["failures"] = list(failures)
+    return receipt
 
 
 def _atomic_write(path: Path, payload: Mapping[str, object]) -> None:
@@ -191,6 +219,14 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
         raise ValueError("invalid landing receipt")
     if status == ReceiptStatus.INTERRUPTED and receipt.get("mode") != "queue":
         raise ValueError("only a queue landing can retain an interrupted receipt")
+    if status == ReceiptStatus.FAILED:
+        failures = receipt.get("failures")
+        if (
+            not isinstance(failures, list)
+            or not failures
+            or not all(isinstance(failure, str) and failure for failure in failures)
+        ):
+            raise ValueError("a failed landing receipt must name its failures")
     path = receipt_path(
         common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
     )
@@ -199,6 +235,9 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
     if status == ReceiptStatus.PASSED:
         _atomic_write(path, receipt)
         interrupted.unlink(missing_ok=True)
+    elif status == ReceiptStatus.FAILED:
+        path = path.with_suffix(".failed.json")
+        _atomic_write(path, receipt)
     elif not path.exists():
         _atomic_write(interrupted, receipt)
         if not path.exists():
@@ -213,10 +252,20 @@ def read_receipt(
     path = receipt_path(common_dir, tree=tree, base=base)
     payload = _read_receipt(path, ReceiptStatus.PASSED)
     if payload is None and allow_interrupted:
-        return _read_receipt(
+        payload = _read_receipt(
             path.with_suffix(".interrupted.json"), ReceiptStatus.INTERRUPTED
         )
-    return payload
+    # Replaying gates requires the current profile-bound selection. The
+    # candidate hook only needs the pinned writer's exact push authorization.
+    if payload is None:
+        return None
+    try:
+        digest = _selection_digest(
+            payload["gates"], payload["waived"], payload["postsubmit_only"]
+        )
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return payload if digest == payload.get("selection_sha256") else None
 
 
 def _read_receipt(path: Path, status: ReceiptStatus) -> dict | None:
@@ -361,8 +410,14 @@ def push_refusals(lines: Iterable[str], *, cwd: Path) -> list[str]:
         tree_id = tree.stdout.strip()
         if common_dir is None:
             common_dir = _common_dir(cwd)
-        receipt = read_receipt(common_dir, tree=tree_id, base=remote)
-        if receipt is None:
+        receipt = _read_receipt(
+            receipt_path(common_dir, tree=tree_id, base=remote), ReceiptStatus.PASSED
+        )
+        if (
+            receipt is None
+            or receipt.get("tree") != tree_id
+            or receipt.get("base") != remote
+        ):
             refusals.append(
                 f"refused main update to {local}: no landing receipt for tree "
                 f"{tree_id} on base {remote}"
