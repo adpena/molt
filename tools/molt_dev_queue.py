@@ -2886,6 +2886,34 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
     )
 
 
+# Ref namespaces with an owner that reads and retires them. Every other ref
+# is custody debt that `queue status` counts (target zero).
+_OWNED_REF_PREFIXES = (
+    "refs/heads/",
+    "refs/remotes/",
+    "refs/tags/",
+    "refs/stash",
+    LAST_GREEN_REF,
+)
+
+
+def custody_counts(repo: Path) -> dict[str, object]:
+    """Branches, worktrees and unowned refs: one ref read, one worktree read."""
+    git = _driver().Git(repo)
+    refs = git._run(["for-each-ref", "--format=%(refname)"]).stdout.split()
+    unowned: dict[str, int] = {}
+    for ref in refs:
+        if not ref.startswith(_OWNED_REF_PREFIXES):
+            namespace = "/".join(ref.split("/")[:2])
+            unowned[namespace] = unowned.get(namespace, 0) + 1
+    return {
+        "branches": sum(ref.startswith("refs/heads/") for ref in refs),
+        "worktrees": len(git.worktree_paths()),
+        "unowned_refs": sum(unowned.values()),
+        "unowned_refs_by_namespace": unowned,
+    }
+
+
 def cmd_queue_status(args: argparse.Namespace) -> int:
 
     if args.recent < 0:
@@ -2903,6 +2931,7 @@ def cmd_queue_status(args: argparse.Namespace) -> int:
         "recent": recorded_results(paths, limit=args.recent),
         "postsubmit": postsubmit_results(paths, limit=args.recent),
         "instructions": _latest_instruction_verdict(Path(args.repo).resolve()),
+        "custody": custody_counts(Path(args.repo).resolve()),
     }
     if hold := PostsubmitHold.read(paths):
         report["postsubmit_hold"] = hold.record()
