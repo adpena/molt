@@ -3156,6 +3156,22 @@ def test_cleanup_refuses_dirty_tracked(drv, origin_and_clone, tmp_path):
     assert wt.exists()
 
 
+def test_cleanup_refuses_an_untracked_file_it_would_destroy(
+    drv, origin_and_clone, tmp_path
+):
+    """Cleanup passed --force to `git worktree remove` whenever any untracked
+    or ignored file remained, so 111 trees retired on 2026-12-12 lost such
+    files unread. An untracked file now refuses."""
+    _origin, main = origin_and_clone
+    wt = _worktree_off(main, "wt_untracked")
+    (wt / "notes.txt").write_text("only copy\n", encoding="utf-8")
+    rc = molt_dev_retire.cleanup_worktree(
+        drv.Git(wt), wt, "origin/main", drv.DEFAULT_IGNORE_GLOBS, force_sha=None
+    )
+    assert rc == EXIT_FAIL
+    assert (wt / "notes.txt").exists()
+
+
 def test_molt_dev_default_ignore_globs_use_dirty_tree_policy_authority(drv):
     assert drv.DEFAULT_IGNORE_GLOBS is dirty_tree_policy.DEFAULT_DIRTY_TREE_IGNORE_GLOBS
 
