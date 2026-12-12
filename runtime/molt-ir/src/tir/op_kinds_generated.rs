@@ -43662,7 +43662,7 @@ impl OpCode {
                 effects: OpcodeEffects {
                     nothrow: true,
                     may_call_python: false,
-                    ..OPCODE_EFFECTS_IMPURE
+                    ..OPCODE_EFFECTS_IMPURE_LOCAL
                 },
                 side_effecting: true,
                 memory_region: AliasMemoryRegionClass::GenericHeap,
@@ -43676,7 +43676,7 @@ impl OpCode {
                 effects: OpcodeEffects {
                     nothrow: true,
                     may_call_python: false,
-                    ..OPCODE_EFFECTS_IMPURE
+                    ..OPCODE_EFFECTS_IMPURE_LOCAL
                 },
                 side_effecting: true,
                 memory_region: AliasMemoryRegionClass::GenericHeap,
@@ -50117,6 +50117,11 @@ pub mod runtime_calls {
     pub enum RuntimeCall {
         DictSet,
         Iter,
+        ModuleCacheGet,
+        ModuleGetAttr,
+        ModuleGetGlobal,
+        ModuleGetName,
+        ModuleImportFrom,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCallRealization {
@@ -50132,17 +50137,35 @@ pub mod runtime_calls {
         PendingException,
     }
     impl RuntimeCall {
-        pub const ALL: &'static [Self] = &[Self::DictSet, Self::Iter];
+        pub const ALL: &'static [Self] = &[
+            Self::DictSet,
+            Self::Iter,
+            Self::ModuleCacheGet,
+            Self::ModuleGetAttr,
+            Self::ModuleGetGlobal,
+            Self::ModuleGetName,
+            Self::ModuleImportFrom,
+        ];
         pub const fn from_op(kind: OpKind) -> Option<Self> {
             match kind {
                 OpKind::DictSet => Some(Self::DictSet),
                 OpKind::Iter | OpKind::GetIter => Some(Self::Iter),
+                OpKind::ModuleCacheGet => Some(Self::ModuleCacheGet),
+                OpKind::ModuleGetAttr => Some(Self::ModuleGetAttr),
+                OpKind::ModuleGetGlobal => Some(Self::ModuleGetGlobal),
+                OpKind::ModuleGetName => Some(Self::ModuleGetName),
+                OpKind::ModuleImportFrom => Some(Self::ModuleImportFrom),
                 _ => None,
             }
         }
         pub const fn from_opcode(opcode: crate::tir::ops::OpCode) -> Option<Self> {
             match opcode {
                 crate::tir::ops::OpCode::GetIter => Some(Self::Iter),
+                crate::tir::ops::OpCode::ModuleCacheGet => Some(Self::ModuleCacheGet),
+                crate::tir::ops::OpCode::ModuleGetAttr => Some(Self::ModuleGetAttr),
+                crate::tir::ops::OpCode::ModuleGetGlobal => Some(Self::ModuleGetGlobal),
+                crate::tir::ops::OpCode::ModuleGetName => Some(Self::ModuleGetName),
+                crate::tir::ops::OpCode::ModuleImportFrom => Some(Self::ModuleImportFrom),
                 _ => None,
             }
         }
@@ -50150,18 +50173,33 @@ pub mod runtime_calls {
             match self {
                 Self::DictSet => &[OpKind::DictSet],
                 Self::Iter => &[OpKind::Iter, OpKind::GetIter],
+                Self::ModuleCacheGet => &[OpKind::ModuleCacheGet],
+                Self::ModuleGetAttr => &[OpKind::ModuleGetAttr],
+                Self::ModuleGetGlobal => &[OpKind::ModuleGetGlobal],
+                Self::ModuleGetName => &[OpKind::ModuleGetName],
+                Self::ModuleImportFrom => &[OpKind::ModuleImportFrom],
             }
         }
         pub const fn op(self) -> OpKind {
             match self {
                 Self::DictSet => OpKind::DictSet,
                 Self::Iter => OpKind::Iter,
+                Self::ModuleCacheGet => OpKind::ModuleCacheGet,
+                Self::ModuleGetAttr => OpKind::ModuleGetAttr,
+                Self::ModuleGetGlobal => OpKind::ModuleGetGlobal,
+                Self::ModuleGetName => OpKind::ModuleGetName,
+                Self::ModuleImportFrom => OpKind::ModuleImportFrom,
             }
         }
         pub const fn function(self) -> RuntimeFn {
             match self {
                 Self::DictSet => RuntimeFn::DictSet,
                 Self::Iter => RuntimeFn::IterChecked,
+                Self::ModuleCacheGet => RuntimeFn::ModuleCacheGet,
+                Self::ModuleGetAttr => RuntimeFn::ModuleGetAttr,
+                Self::ModuleGetGlobal => RuntimeFn::ModuleGetGlobal,
+                Self::ModuleGetName => RuntimeFn::ModuleGetName,
+                Self::ModuleImportFrom => RuntimeFn::ModuleImportFrom,
             }
         }
         /// The boxed call this op lowers to; every runtime-call row names a boxed function.
@@ -50175,6 +50213,26 @@ pub mod runtime_calls {
                     function: RuntimeFn::IterChecked,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
+                Self::ModuleCacheGet => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleCacheGet,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleGetAttr => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleGetAttr,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleGetGlobal => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleGetGlobal,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleGetName => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleGetName,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleImportFrom => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleImportFrom,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
             }
         }
         /// Explicit references to the canonical effect matrix, never inert Copy.
@@ -50183,6 +50241,11 @@ pub mod runtime_calls {
             (match self {
                 Self::DictSet => OpCode::StoreIndex,
                 Self::Iter => OpCode::GetIter,
+                Self::ModuleCacheGet => OpCode::ModuleCacheGet,
+                Self::ModuleGetAttr => OpCode::ModuleGetAttr,
+                Self::ModuleGetGlobal => OpCode::ModuleGetGlobal,
+                Self::ModuleGetName => OpCode::ModuleGetName,
+                Self::ModuleImportFrom => OpCode::ModuleImportFrom,
             })
             .definition()
             .effects
@@ -50191,6 +50254,11 @@ pub mod runtime_calls {
             match self {
                 Self::DictSet => RuntimeExceptionProtocol::PendingException,
                 Self::Iter => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleCacheGet => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleGetAttr => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleGetGlobal => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleGetName => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleImportFrom => RuntimeExceptionProtocol::PendingException,
             }
         }
         /// Boxed entrypoints borrow operands; the result ABI owns its refinement.
@@ -50204,6 +50272,26 @@ pub mod runtime_calls {
                 (Self::DictSet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleCacheGet, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleCacheGet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleGetAttr, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleGetAttr, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleGetGlobal, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleGetGlobal, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleGetName, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleGetName, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleImportFrom, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleImportFrom, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
             }
         }
         /// Whether the generic entrypoint realizes every staged call on `target`.
@@ -50226,7 +50314,26 @@ pub mod runtime_calls {
     #[macro_export]
     macro_rules! runtime_call_op_kinds {
         () => {
-            $crate::OpKind::DictSet | $crate::OpKind::Iter | $crate::OpKind::GetIter
+            $crate::OpKind::DictSet
+                | $crate::OpKind::Iter
+                | $crate::OpKind::GetIter
+                | $crate::OpKind::ModuleCacheGet
+                | $crate::OpKind::ModuleGetAttr
+                | $crate::OpKind::ModuleGetGlobal
+                | $crate::OpKind::ModuleGetName
+                | $crate::OpKind::ModuleImportFrom
+        };
+    }
+    /// Typed calls that terminal TIR must replace with CallRuntime.
+    #[macro_export]
+    macro_rules! terminal_runtime_call_opcodes {
+        () => {
+            $crate::tir::ops::OpCode::GetIter
+                | $crate::tir::ops::OpCode::ModuleCacheGet
+                | $crate::tir::ops::OpCode::ModuleGetAttr
+                | $crate::tir::ops::OpCode::ModuleGetGlobal
+                | $crate::tir::ops::OpCode::ModuleGetName
+                | $crate::tir::ops::OpCode::ModuleImportFrom
         };
     }
 }

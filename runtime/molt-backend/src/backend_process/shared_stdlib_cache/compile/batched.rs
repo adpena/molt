@@ -6,9 +6,8 @@ use molt_backend::tir::pipeline_cache::CompileThreadPools;
 use molt_backend::{NativeBackendModuleContext, SimpleIR};
 
 use super::super::super::native_batch::{
-    MappedObject, NativeBatchObjectJob, NativeWorkerOrigin,
-    append_referenced_external_declarations, batch_external_function_names,
-    create_native_batch_temp_dir, finish_native_batch_temp_dir,
+    MappedObject, NativeBatchObjectJob, NativeWorkerOrigin, batch_external_function_names,
+    create_native_batch_temp_dir, finish_native_batch_temp_dir, project_batch_functions,
     release_native_backend_batch_memory_to_os, run_native_batch_worker_with_failure_artifacts,
 };
 use super::super::publish::{NativeObjectCache, StdlibArchiveProvenance};
@@ -45,15 +44,14 @@ pub(super) fn plan_batched_stdlib_cache_archive(
     let batches = pools
         .map(environment, plan.batches, |batch_funcs| {
             let functions = batch_funcs.len();
-            let ops = batch_funcs.iter().map(|f| f.ops.len()).sum::<usize>();
-            let mut ir = SimpleIR {
-                functions: batch_funcs,
+            let ops = batch_funcs.iter().map(|(_, f)| f.ops.len()).sum::<usize>();
+            let ir = SimpleIR {
+                functions: project_batch_functions(
+                    batch_funcs,
+                    &plan.external_function_declarations,
+                ),
                 profile: profile.clone(),
             };
-            append_referenced_external_declarations(
-                &mut ir.functions,
-                &plan.external_function_declarations,
-            );
             let external_function_names = batch_external_function_names(&ir.functions);
             let job = NativeBatchObjectJob {
                 ir: ir.into(),

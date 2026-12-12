@@ -45,10 +45,12 @@
 //!   overwriting store) lies on any path between them. A barrier between store
 //!   and load produces a fresh version that intercepts the load, and the query
 //!   fails. (Test: `forward_blocked_by_interposed_call`.)
-//! * **No memory phi.** A phi-merged version is a *distinct* version from the
-//!   store's, so `is_direct_def_of_use` is false at a join — forwarding across
-//!   a `MemoryPhi` is structurally impossible here. (Test:
-//!   `forward_blocked_by_memory_phi_merge`.)
+//! * **No disagreeing memory phi.** MemorySSA resolves a load's phi to a
+//!   store only when every incoming path reaches that store for the load's
+//!   region. Paths that reach different versions keep the phi, a *distinct*
+//!   version from any store's, so `is_direct_def_of_use` is false at that
+//!   join. (Tests: `forward_blocked_by_memory_phi_merge`,
+//!   `shared_unwind_join_forwards_only_the_slot_both_edges_agree_on`.)
 //! * **Must-alias slot.** Same root + same offset ⇒ the load reads exactly the
 //!   bytes the store wrote. Different offset (or different root) is never
 //!   forwarded. (Test: `forward_blocked_by_different_offset`.)
@@ -116,7 +118,7 @@ use super::ownership_lattice_min::Replacements;
 use super::value_range::ValueRange;
 use crate::tir::analysis::{AnalysisManager, ImmediateDoms, StrictReachable};
 use crate::tir::blocks::BlockId;
-use crate::tir::dominators::DominatorTree;
+use crate::tir::dominators::{DominatorTree, exception_edge_binds_handler_arguments};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
@@ -192,7 +194,8 @@ pub fn run(
     // the SAME memory version of the SAME slot copy from it. Keyed structurally
     // so two loads only collapse when they provably read the same bytes under
     // the same memory version.
-    let mut load_leader: HashMap<(u32, ValueId, i64), (BlockId, ValueId)> = HashMap::default();
+    let mut load_leader: HashMap<(u32, ValueId, i64), (BlockId, usize, ValueId)> =
+        HashMap::default();
 
     let mut forwards: Vec<Forward> = Vec::new();
 
@@ -292,7 +295,7 @@ pub fn run(
                 mem.is_direct_def_of_use(reaching, block, op_idx),
                 load_leader
                     .get(&(reaching.0, load_root, load_offset))
-                    .map(|(b, v)| (b.0, v.0)),
+                    .map(|(b, _, v)| (b.0, v.0)),
             );
         }
 
@@ -322,7 +325,7 @@ pub fn run(
                 // none exists yet.
                 load_leader
                     .entry((reaching.0, load_root, load_offset))
-                    .or_insert((block, load_result));
+                    .or_insert((block, op_idx, load_result));
                 continue;
             }
         }
@@ -332,8 +335,12 @@ pub fn run(
         // block dominates this one (and is strict-CFG-reachable), is a valid
         // source for a Copy.
         let key = (reaching.0, load_root, load_offset);
-        if let Some(&(leader_block, leader_result)) = load_leader.get(&key) {
+        if let Some(&(leader_block, leader_index, leader_result)) = load_leader.get(&key) {
             if value_reaches_use(leader_block, block, tree, strict_reachable)
+                // A block can dominate the join even though a taken edge
+                // left before the leader executed.
+                && (leader_block == block || !func.block(leader_block).ops[..leader_index]
+                    .iter().any(|op| exception_edge_binds_handler_arguments(op.opcode)))
                 && leader_result != load_result
             {
                 forwards.push(Forward {
@@ -345,9 +352,9 @@ pub fn run(
             }
             // Leader is not in scope for this use (e.g. a sibling block) — this
             // load becomes a fresh leader for its own dominated region.
-            load_leader.insert(key, (block, load_result));
+            load_leader.insert(key, (block, op_idx, load_result));
         } else {
-            load_leader.insert(key, (block, load_result));
+            load_leader.insert(key, (block, op_idx, load_result));
         }
     }
 

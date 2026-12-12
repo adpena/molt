@@ -78,7 +78,7 @@ self-commits or invents an external scheduling authority.
   opts into diagnostics. `--molt-edited-source` supplies an explicit edit pair.
 
 ### Audit / repr (the evidence engine)
-- `runtime/molt-backend/src/bin/typed_repr_report.rs` — per-function carrier
+- `runtime/molt-tir/src/bin/typed_repr_report/main.rs` — per-function carrier
   counts from the representation plan over final TIR (`tools/representation_report.py`).
 
 ### Build / run (always use these, never a raw binary)

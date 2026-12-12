@@ -534,9 +534,25 @@ def test_instruction_intrinsics_use_the_declared_oracle_without_cpython(
 
 def test_counted_and_reference_output_preserve_bytes_and_line_endings(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools.bench_evidence import admit_benchmark_workload
+    from tools.harness_memory_guard import GuardedCompletedProcess
+    from tools.safe_run import RunOutcome, observed_run_outcome
 
+    def between_samples(
+        result: GuardedCompletedProcess[bytes],
+        *,
+        captured_stderr: bytes | None,
+        require_peak_rss: bool = True,
+    ) -> RunOutcome:
+        # Keep both real children and all guard observations except the optional sample.
+        result.peak = result.peak_total = None
+        return observed_run_outcome(
+            result, captured_stderr=captured_stderr, require_peak_rss=require_peak_rss
+        )
+
+    monkeypatch.setattr(pi, "observed_run_outcome", between_samples)
     script = tmp_path / "bytes.py"
     script.write_text(
         "import os\nos.write(1, b'line\\r\\n\\xff')\nos.write(2, b'warning\\r\\n\\xfe')\n",

@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 460 |
-| Local path rules | 35 | 96 |
-| Unique local commands | 73 | 89 |
+| Local path rules | 35 | 99 |
+| Unique local commands | 73 | 91 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -379,7 +379,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `suite-honesty` | 4 | 2 |
 | `ecosystem-compat` | 2 | 1 |
 | `docs-architecture` | 4 | 1 |
-| `dev-tooling` | 28 | 0 |
+| `dev-tooling` | 20 | 0 |
 | `checkout-maintenance` | 17 | 0 |
 | `process-forwarding-custody` | 11 | 0 |
 | `cargo-source-closure` | 3 | 0 |
@@ -429,6 +429,8 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `rust-test-changed` | 6 | 1 |
 | `build-record-reader` | 2 | 1 |
 | `backend-native` | 10 | 1 |
+| `representation-report` | 3 | 1 |
+| `structural-ir-verifier` | 6 | 0 |
 | `wasm-facts-host-tool` | 7 | 2 |
 | `backend-daemon-cache` | 12 | 2 |
 | `backend-ir-framing` | 4 | 1 |
@@ -436,6 +438,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `native-object-emission` | 5 | 1 |
 | `maintained-zlib-counters` | 13 | 2 |
 | `backend-llvm` | 8 | 1 |
+| `module-slot-promotion-row-custody` | 2 | 1 |
 | `tir-midend` | 9 | 2 |
 | `wasm-host` | 9 | 2 |
 | `gpu-runtime` | 3 | 1 |

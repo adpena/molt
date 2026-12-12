@@ -1,3 +1,5 @@
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_WASM_FACTS");
+
 mod execution_manifest_generated;
 mod model;
 mod scan;

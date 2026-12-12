@@ -17,7 +17,7 @@ mod tests;
 
 pub use self::dead_functions::{
     eliminate_dead_functions, eliminate_dead_functions_with_roots, reachable_functions,
-    reachable_with_callees, reachable_with_symbols, visit_function_reference_targets,
+    reachable_with_callees, reachable_with_entries, visit_function_reference_targets,
 };
 pub(crate) use self::megafunction_split::split_megafunctions_at_limit;
 pub use self::megafunction_split::{
@@ -33,14 +33,11 @@ pub use molt_ir::addressed_program::{
     compute_app_callable_manifest_checked, visit_gpu_descriptor_body_symbols,
 };
 
-#[cfg(test)]
-use self::megafunction_split::{
-    is_drop_fact_marker_op, split_chunk_name, verify_split_function_def_use,
-};
-#[cfg(test)]
-use self::runtime_roots::is_protected_runtime_entrypoint;
-
 pub use self::link_projection::{
     LinkProjection, StdlibProjectionRoots, project_addressed_link_requirements,
     project_link_requirements,
+};
+#[cfg(test)]
+use self::megafunction_split::{
+    is_drop_fact_marker_op, split_chunk_name, verify_split_function_def_use,
 };

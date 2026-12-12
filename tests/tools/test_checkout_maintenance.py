@@ -14,7 +14,7 @@ import pytest
 from molt.checkout_state import GC_STAMP
 from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 from molt.uv_environment import pinned_python
-from tests.test_molt_dev import _git as git_process
+from tests.integration_driver_fixture import _git as git_process, git_stdout as _git
 from tools import checkout_maintenance as worker
 from tools import checkout_maintenance_launch as maintenance
 from tools import controller_source as controllers
@@ -25,10 +25,6 @@ from tools import detached_execution as detached
 # and 30 s deadlines failed under load and passed alone). The properties under
 # test are orderings, which the barriers and events assert.
 _HANG_BOUND_S = 300.0
-
-
-def _git(root, *args):
-    return git_process(root, *args).stdout.strip()
 
 
 @pytest.fixture

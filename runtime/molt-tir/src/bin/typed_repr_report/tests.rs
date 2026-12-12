@@ -1,11 +1,11 @@
 use molt_ir::deterministic_hash::HashMap;
 
-use molt_backend::tir::blocks::Terminator;
-use molt_backend::tir::function::TirFunction;
-use molt_backend::tir::ops::{OpCode, TirOp};
-use molt_backend::tir::types::TirType;
-use molt_backend::tir::values::ValueId;
 use molt_ir::repr::Repr;
+use molt_tir::tir::blocks::Terminator;
+use molt_tir::tir::function::TirFunction;
+use molt_tir::tir::ops::{OpCode, TirOp};
+use molt_tir::tir::types::TirType;
+use molt_tir::tir::values::ValueId;
 use serde_json::json;
 
 use super::json_report::aggregate_functions;
@@ -142,4 +142,20 @@ fn typed_report_schema_stays_stable() {
         aggregate["opcodes"]["ConstInt"]["result_reprs"]["raw_i64_safe"],
         1
     );
+}
+
+#[test]
+fn each_input_has_its_own_verified_report_and_an_invalid_tail_fails() {
+    let empty = r#"{"functions":[]}"#;
+    let mut bytes = Vec::new();
+    assert!(super::report(&format!("{empty}\n{empty}"), &mut bytes).unwrap());
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    for line in text.lines() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["verified"], true);
+        assert_eq!(value["functions"], json!([]));
+    }
+    assert!(super::report(" ", std::io::sink()).is_err());
+    assert!(super::report(&format!("{empty}\n{{"), std::io::sink()).is_err());
 }

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,77 +33,11 @@ from molt.disk_capacity import DiskCapacityError  # noqa: E402
 from molt.frontend.module_publication import (  # noqa: E402
     project_frontend_tir_to_executable,
 )
+from molt.ir_verification import Diagnostic, VerificationResult  # noqa: E402
 from tools.rust_ir_verifier import (  # noqa: E402
     close_process_local_verifier,
     verify_ir,
 )
-
-
-@dataclass
-class Diagnostic:
-    function: str
-    op_index: int
-    kind: str
-    message: str
-
-    def __str__(self) -> str:
-        return (
-            f"  [{self.kind}] function {self.function!r}, "
-            f"op #{self.op_index}: {self.message}"
-        )
-
-
-@dataclass
-class VerificationResult:
-    errors: list[Diagnostic] = field(default_factory=list)
-    warnings: list[Diagnostic] = field(default_factory=list)
-    functions_checked: int = 0
-    ops_checked: int = 0
-    verifier_pid: int | None = None
-    verifier_cpu_seconds: float = 0.0
-    verifier_lifetime_peak_rss_bytes: int = 0
-
-    @property
-    def ok(self) -> bool:
-        return not self.errors
-
-
-def _diagnostics(payload: object) -> list[Diagnostic]:
-    if not isinstance(payload, list):
-        raise RuntimeError("Rust IR verifier diagnostics are not a list")
-    diagnostics: list[Diagnostic] = []
-    for item in payload:
-        if not isinstance(item, dict):
-            raise RuntimeError("Rust IR verifier diagnostic is not an object")
-        diagnostics.append(
-            Diagnostic(
-                function=str(item.get("function", "<unknown>")),
-                op_index=int(item.get("op_index", -1)),
-                kind=str(item.get("kind", "invalid-diagnostic")),
-                message=str(item.get("message", "")),
-            )
-        )
-    return diagnostics
-
-
-def _verification_result(report: dict[str, Any]) -> VerificationResult:
-    process = report.get("verifier_process")
-    process_payload = process if isinstance(process, dict) else {}
-    return VerificationResult(
-        errors=_diagnostics(report.get("errors")),
-        warnings=_diagnostics(report.get("warnings")),
-        functions_checked=int(report.get("functions_checked", 0)),
-        ops_checked=int(report.get("ops_checked", 0)),
-        verifier_pid=(
-            int(process_payload["pid"])
-            if isinstance(process_payload.get("pid"), int)
-            else None
-        ),
-        verifier_cpu_seconds=float(process_payload.get("cpu_seconds", 0.0)),
-        verifier_lifetime_peak_rss_bytes=int(
-            process_payload.get("lifetime_peak_rss_bytes", 0)
-        ),
-    )
 
 
 def _invalid_format_result(message: str) -> VerificationResult:
@@ -116,7 +49,13 @@ def _invalid_format_result(message: str) -> VerificationResult:
                 kind="invalid-format",
                 message=message,
             )
-        ]
+        ],
+        warnings=[],
+        functions_checked=0,
+        ops_checked=0,
+        verifier_pid=None,
+        verifier_cpu_seconds=0.0,
+        verifier_lifetime_peak_rss_bytes=0,
     )
 
 
@@ -134,7 +73,7 @@ def verify_tir(
             "executable SimpleIR cannot contain function_metadata"
         )
     try:
-        report = verify_ir(
+        return verify_ir(
             tir,
             request_id=request_id,
             timeout_seconds=timeout_seconds,
@@ -143,7 +82,6 @@ def verify_tir(
         raise  # the verifier could not be built; the IR was never checked
     except (TypeError, ValueError) as exc:
         return _invalid_format_result(str(exc))
-    return _verification_result(report)
 
 
 def verify_frontend_tir(

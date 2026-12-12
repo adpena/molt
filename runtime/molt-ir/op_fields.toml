@@ -235,13 +235,13 @@ metadata/default authority used by `molt_func_new_builtin_named`."""
 
 [[field]]
 name = "runtime_symbol"
-type = "Option<String>"
+type = "Option<crate::runtime_fn_generated::RuntimeFn>"
 place = "cold"
 transport = "always"
 doc = """
 Canonical runtime callable provenance resolved by the frontend from a
-statically known module attribute/import. Target admission checks this
-acquisition fact before source generation; it does not imply execution."""
+statically known module attribute/import and decoded by its stable runtime
+export. Target admission checks acquisition independently of execution."""
 
 [[field]]
 name = "class_definition"

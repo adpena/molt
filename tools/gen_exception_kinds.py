@@ -126,7 +126,14 @@ def load_table(path: Path = TABLE) -> dict:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         _fail("exception_kinds.toml schema_version must be 1")
-    unknown = set(data) - {"schema_version", "payload", "layout", "builtin", "alias", "module"}
+    unknown = set(data) - {
+        "schema_version",
+        "payload",
+        "layout",
+        "builtin",
+        "alias",
+        "module",
+    }
     if unknown:
         _fail(f"unknown top-level keys: {sorted(unknown)}")
     layouts = [dict(row) for row in data.get("layout", [])]
@@ -251,7 +258,10 @@ def load_table(path: Path = TABLE) -> dict:
         not isinstance(words, list)
         or not words
         or words[-1] != "layout_kind"
-        or any(not isinstance(word, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", word) for word in words)
+        or any(
+            not isinstance(word, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", word)
+            for word in words
+        )
         or len(words) != len(set(words))
     ):
         _fail("exception payload words must be unique and end in layout_kind")
@@ -313,14 +323,19 @@ def render_payload_layout(table: dict) -> str:
     layouts = table["layout"]
     words = table["payload"]
     kinds = [layout["kind"] for layout in layouts]
-    root_kinds = {root: layout["kind"] for layout in layouts for root in layout["roots"]}
+    root_kinds = {
+        root: layout["kind"] for layout in layouts for root in layout["roots"]
+    }
     root_owners = {
         row.get("layout_root", "Base"): row["variant"]
         for row in table["builtin"]
         if "layout_root" in row or not row["bases"]
     }
     lines = [
-        *(f"pub const EXCEPTION_{word.upper()}_SLOT: usize = {slot};" for slot, word in enumerate(words)),
+        *(
+            f"pub const EXCEPTION_{word.upper()}_SLOT: usize = {slot};"
+            for slot, word in enumerate(words)
+        ),
         f"pub const EXCEPTION_FIXED_WORDS: usize = {len(words)};",
         "",
         *render_layout_tag("ExceptionLayoutKind", kinds),
@@ -328,13 +343,19 @@ def render_payload_layout(table: dict) -> str:
         "impl ExceptionLayoutRoot {",
         "    pub const fn kind(self) -> ExceptionLayoutKind {",
         "        match self {",
-        *(f"            Self::{root} => ExceptionLayoutKind::{kind}," for root, kind in root_kinds.items()),
+        *(
+            f"            Self::{root} => ExceptionLayoutKind::{kind},"
+            for root, kind in root_kinds.items()
+        ),
         "        }",
         "    }",
         "",
         "    pub const fn owner_kind(self) -> BuiltinExc {",
         "        match self {",
-        *(f"            Self::{root} => BuiltinExc::{root_owners[root]}," for root in root_kinds),
+        *(
+            f"            Self::{root} => BuiltinExc::{root_owners[root]},"
+            for root in root_kinds
+        ),
         "        }",
         "    }",
         "}",
@@ -348,7 +369,10 @@ def render_payload_layout(table: dict) -> str:
             [
                 f"    ExceptionLayoutKind::{layout['kind']} as u64,",
                 f"    {len(layout['roots'])},",
-                *(f"    ExceptionLayoutRoot::{root} as u64," for root in layout["roots"]),
+                *(
+                    f"    ExceptionLayoutRoot::{root} as u64,"
+                    for root in layout["roots"]
+                ),
                 f"    {len(layout['members'])},",
             ]
         )

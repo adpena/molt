@@ -12,6 +12,30 @@ mod cargo_test_artifacts {
     ));
 }
 
+const ISOLATED: &str = "MOLT_CACHE_ISOLATION_TEST_CHILD";
+
+#[test]
+fn hostile_environment_reaches_process_admission() {
+    use molt_ir::backend_environment::{BackendEnv, BackendEnvironment, BackendEnvironmentRefusal};
+    if std::env::var_os(ISOLATED).is_none() {
+        return;
+    }
+    for key in [
+        BackendEnv::MOLT_STDLIB_OBJ,
+        BackendEnv::MOLT_BACKEND_BATCH_SIZE,
+    ] {
+        let value = std::env::var_os(key.name()).expect("missing hostile fixture setting");
+        assert!(value.to_str().is_none(), "expected non-Unicode {key:?}");
+    }
+    // Process capture may visit the settings in either order.
+    assert!(matches!(
+        BackendEnvironment::capture(),
+        Err(BackendEnvironmentRefusal::NonUnicode(
+            BackendEnv::MOLT_STDLIB_OBJ | BackendEnv::MOLT_BACKEND_BATCH_SIZE
+        ))
+    ));
+}
+
 #[test]
 fn cache_families_do_not_consume_unrelated_process_settings() {
     // Select complete owning modules, including future cases. The owner lives
@@ -21,6 +45,7 @@ fn cache_families_do_not_consume_unrelated_process_settings() {
         #[cfg(feature = "native-backend")]
         "backend_process::shared_stdlib_cache::",
         "tests::daemon_cache::",
+        "tests::daemon_environment_isolation::hostile_environment_reaches_process_admission",
     ];
     #[cfg(unix)]
     let invalid = {
@@ -48,6 +73,7 @@ fn cache_families_do_not_consume_unrelated_process_settings() {
         command.env_remove(key.name());
     }
     command
+        .env(ISOLATED, "1")
         .env("MOLT_STDLIB_OBJ", &invalid)
         .env("MOLT_BACKEND_BATCH_SIZE", &invalid)
         .stdin(Stdio::null())

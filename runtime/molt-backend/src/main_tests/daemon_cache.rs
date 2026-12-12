@@ -1,5 +1,6 @@
 use super::*;
 use crate::backend_process::origin::DaemonCacheEntry;
+use molt_ir::backend_environment::BackendEnvironment;
 use std::sync::Arc;
 
 fn cache_fixture_job(target: DaemonJobTarget, source: &str) -> DaemonJobRequest {
@@ -18,99 +19,61 @@ fn cache_fixture_job(target: DaemonJobTarget, source: &str) -> DaemonJobRequest 
 
 /// Seed only the byte-store boundary in admission tests. The target-isolation
 /// controls below populate their entries through actual compilation instead.
-fn seed_daemon_cache(cache: &DaemonCache, kind: &str, source: &str, bytes: &[u8]) {
-    let value = serde_json::json!({
-        "id": "cache-fixture", "output": "unused", "cache_key": source,
-        "native_output_kind": kind,
-        "probe_cache_only": true, "function_digests": "",
-    });
-    let mut job = DaemonJobRequest::from_json_value(&value, "fixture").unwrap();
-    let key = job.take_artifact_cache_keys(&Default::default()).module;
+fn seed_daemon_cache(
+    cache: &DaemonCache,
+    environment: &BackendEnvironment,
+    target: &DaemonJobTarget,
+    source: &str,
+    bytes: &[u8],
+) {
+    let mut job = cache_fixture_job(target.clone(), source);
+    let key = job.take_artifact_cache_keys(environment).module;
     cache.insert(
         key.expect("nonempty fixture key"),
         DaemonCacheEntry::fixture(bytes),
     );
 }
 
-#[test]
-#[cfg(all(feature = "native-backend", any(unix, windows)))]
-fn daemon_non_unicode_stdlib_request_cannot_bypass_admission_on_any_native_transport() {
-    let _env = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
-    #[cfg(unix)]
-    let invalid = {
-        use std::os::unix::ffi::OsStringExt;
-        std::ffi::OsString::from_vec(vec![0xff])
-    };
-    #[cfg(windows)]
-    let invalid = {
-        use std::os::windows::ffi::OsStringExt;
-        std::ffi::OsString::from_wide(&[0xd800])
-    };
-    unsafe {
-        std::env::set_var("MOLT_STDLIB_OBJ", invalid);
-    }
-    let root = std::env::temp_dir().join(format!(
-        "molt-daemon-nonunicode-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).expect("create fixture");
-    for kind in ["object", "archive"] {
-        for probe in [false, true] {
-            for warm in [false, true] {
-                let cache = DaemonCache::new(None);
-                if warm {
-                    // The warm entry belongs to an earlier valid request. An
-                    // invalid process setting cannot be used to construct it.
-                    seed_daemon_cache(&cache, kind, "same", b"cached");
-                }
-                let output = root.join(format!("{kind}-{probe}-{warm}"));
-                let mut value = serde_json::json!({
-                    "id":"invalid", "native_output_kind":kind,
-                    "output":output.to_string_lossy(), "cache_key":"same", "probe_cache_only":probe
-                });
-                if probe {
-                    value["function_digests"] = "".into();
-                }
-                if !probe {
-                    value["ir_path"] = root
-                        .join("absent-ir.msgpack")
-                        .to_string_lossy()
-                        .as_ref()
-                        .into();
-                }
-                let result = compile_single_job(
-                    &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture().unwrap()),
-                    DaemonJobRequest::from_json_value(&value, "job").expect("parse job"),
-                    &cache,
-                );
-                assert!(
-                    !result.ok
-                        && !result.cached
-                        && !result.missing_functions.is_some()
-                        && !result.output_written
-                );
-                assert!(
-                    result
-                        .message
-                        .expect("encoding diagnostic")
-                        .contains("Unicode")
-                );
-                assert!(!output.exists());
-            }
-        }
-    }
-    // The native stdlib request does not reach a WASM job.
-    std::fs::remove_dir_all(root).expect("remove fixture");
+fn cache_environment(settings: serde_json::Value) -> Arc<BackendEnvironment> {
+    BackendEnvironment::default()
+        .from_request(settings.as_object().expect("fixture settings"))
+        .expect("admit cache request")
+        .into()
+}
+
+#[cfg(feature = "native-backend")]
+fn matching_stdlib(stdlib: &std::path::Path) -> Arc<BackendEnvironment> {
+    let mut object = object::write::Object::new(
+        object::BinaryFormat::Elf,
+        object::Architecture::X86_64,
+        object::Endianness::Little,
+    );
+    object.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
+    crate::backend_process::write_native_archive_bytes(
+        stdlib,
+        &object.write().expect("fixture object"),
+    )
+    .expect("fixture archive");
+    write_shared_stdlib_cache_sidecars(
+        stdlib,
+        0,
+        Some("stdlib-key"),
+        Some("manifest"),
+        "partition",
+        None,
+        None,
+    )
+    .expect("matching stdlib generation");
+    cache_environment(serde_json::json!({
+        "MOLT_STDLIB_OBJ": stdlib,
+        "MOLT_STDLIB_CACHE_KEY": "stdlib-key",
+        "MOLT_STDLIB_CACHE_MANIFEST": "manifest",
+    }))
 }
 
 #[test]
 #[cfg(feature = "native-backend")]
 fn daemon_native_object_contract_is_checked_before_cached_or_probe_admission() {
-    let _env = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let root = std::env::temp_dir().join(format!(
         "molt-daemon-output-admission-{}-{}",
         std::process::id(),
@@ -120,39 +83,10 @@ fn daemon_native_object_contract_is_checked_before_cached_or_probe_admission() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).expect("create fixture");
-    let stdlib = root.join("stdlib.a");
-    let mut object = object::write::Object::new(
-        object::BinaryFormat::Elf,
-        object::Architecture::X86_64,
-        object::Endianness::Little,
-    );
-    object.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
-    crate::backend_process::write_native_archive_bytes(
-        &stdlib,
-        &object.write().expect("fixture object"),
-    )
-    .expect("fixture archive");
-    write_shared_stdlib_cache_sidecars(
-        &stdlib,
-        0,
-        Some("stdlib-key"),
-        Some("manifest"),
-        "partition",
-        None,
-        None,
-    )
-    .expect("matching stdlib generation");
-    unsafe {
-        std::env::set_var("MOLT_STDLIB_OBJ", &stdlib);
-        std::env::set_var("MOLT_STDLIB_CACHE_KEY", "stdlib-key");
-        std::env::set_var("MOLT_STDLIB_CACHE_MANIFEST", "manifest");
-    }
+    let environment = matching_stdlib(&root.join("stdlib.a"));
     for probe in [false, true] {
         for warm in [false, true] {
             let cache = DaemonCache::new(None);
-            if warm {
-                seed_daemon_cache(&cache, "object", "same", b"cached object");
-            }
             let output = root.join(format!("object-{probe}-{warm}.o"));
             let mut value = serde_json::json!({
                 "id": "invalid-object", "native_output_kind": "object",
@@ -169,11 +103,10 @@ fn daemon_native_object_contract_is_checked_before_cached_or_probe_admission() {
                     .into();
             }
             let job = DaemonJobRequest::from_json_value(&value, "job").expect("parse job");
-            let result = compile_single_job(
-                &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture().unwrap()),
-                job,
-                &cache,
-            );
+            if warm {
+                seed_daemon_cache(&cache, &environment, &job.target, "same", b"cached object");
+            }
+            let result = compile_single_job(&environment, job, &cache);
             assert!(
                 !result.ok
                     && !result.cached
@@ -189,14 +122,12 @@ fn daemon_native_object_contract_is_checked_before_cached_or_probe_admission() {
             assert!(!output.exists(), "invalid request must not replay output");
         }
     }
-    // Native-only extraction state must not restrict a WASM cache request.
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[test]
 #[cfg(feature = "native-backend")]
 fn daemon_cache_artifact_kinds_cannot_alias_even_for_equal_caller_keys() {
-    let _env = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let cache = DaemonCache::new(None);
     let root = std::env::temp_dir().join(format!(
         "molt-daemon-artifact-kinds-{}-{}",
@@ -219,8 +150,14 @@ fn daemon_cache_artifact_kinds_cannot_alias_even_for_equal_caller_keys() {
             miss.missing_functions.is_some(),
             "other artifact kinds cannot satisfy this cache probe"
         );
-        seed_daemon_cache(&cache, kind, "same-functions", expected);
         let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse replay job");
+        seed_daemon_cache(
+            &cache,
+            &Default::default(),
+            &job.target,
+            "same-functions",
+            expected,
+        );
         let hit = compile_single_job(&Default::default(), job, &cache);
         assert!(hit.cached && hit.output_written);
         assert_eq!(std::fs::read(&output).expect("read replay"), expected);
@@ -234,7 +171,7 @@ fn assert_compiled_cache_target_isolation(
     target_fields: serde_json::Value,
     alternatives: &[(&str, serde_json::Value)],
 ) {
-    let root = molt_ir::backend_environment::BackendEnvironment::default()
+    let root = BackendEnvironment::default()
         .debug_artifacts()
         .reserve_directory("daemon-target-cache")
         .expect("unique fixture path");
@@ -308,7 +245,6 @@ fn assert_compiled_cache_target_isolation(
 #[cfg(feature = "native-backend")]
 #[test]
 fn daemon_compiled_native_cache_isolates_every_target_option_and_lookup_tier() {
-    let _env = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     assert_compiled_cache_target_isolation(
         serde_json::json!({"native_output_kind": "object"}),
         &[
@@ -324,7 +260,7 @@ fn daemon_compiled_native_cache_isolates_every_target_option_and_lookup_tier() {
 #[test]
 fn daemon_cache_hit_does_not_retag_the_original_emitter() {
     use crate::backend_process::origin::CodegenOrigin;
-    let root = molt_ir::backend_environment::BackendEnvironment::default()
+    let root = BackendEnvironment::default()
         .debug_artifacts()
         .reserve_directory("daemon-origin-hit")
         .unwrap();
@@ -502,15 +438,9 @@ fn daemon_tiny_output_charges_retained_assembly_origin_capacity() {
 
 #[test]
 fn daemon_semantic_metadata_has_fixed_charge_and_retains_no_request() {
-    use molt_ir::backend_environment::BackendEnvironment;
     let mut keys = Vec::new();
     for value in ["1".to_owned(), "1".repeat(16 * 1024)] {
-        let object = serde_json::json!({"MOLT_MAX_FUNCTION_OPS": value});
-        let environment = Arc::new(
-            BackendEnvironment::default()
-                .from_request(object.as_object().unwrap())
-                .unwrap(),
-        );
+        let environment = cache_environment(serde_json::json!({"MOLT_MAX_FUNCTION_OPS": value}));
         let weak = Arc::downgrade(&environment);
         let key = {
             cache_fixture_job(served_target(), "small")
@@ -651,7 +581,6 @@ fn served_target() -> DaemonJobTarget {
 
 #[test]
 fn daemon_probe_cache_only_returns_needs_ir_on_miss() {
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let cache = DaemonCache::new(None);
     let result = compile_single_job(
         &Default::default(),
@@ -677,7 +606,6 @@ fn daemon_probe_cache_only_returns_needs_ir_on_miss() {
 
 #[test]
 fn daemon_probes_and_full_cache_hits_do_not_open_ir() {
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let cache = DaemonCache::new(None);
     let key = cache_fixture_job(served_target(), "module")
         .take_artifact_cache_keys(&Default::default())
@@ -722,43 +650,37 @@ fn daemon_probes_and_full_cache_hits_do_not_open_ir() {
 #[test]
 #[cfg(feature = "native-backend")]
 fn daemon_cache_hit_requires_matching_shared_stdlib_artifact() {
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
-
     let cache = DaemonCache::new(None);
-    seed_daemon_cache(&cache, "archive", "module", &[1_u8, 2, 3]);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
     let root = std::env::temp_dir().join(format!("molt-backend-stdlib-cache-{nonce}"));
     let output = root.join("probe-hit.a");
-    let missing_stdlib = root.join("missing-stdlib.a");
+    let stdlib = root.join("stdlib.a");
     std::fs::create_dir_all(&root).expect("create temp dir");
-    unsafe {
-        std::env::set_var("MOLT_STDLIB_OBJ", &missing_stdlib);
-        std::env::set_var("MOLT_STDLIB_CACHE_KEY", "stdlib-key");
-        std::env::set_var("MOLT_STDLIB_CACHE_MANIFEST", "stdlib-manifest");
-    }
-
-    let result = compile_single_job(
-        &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture().unwrap()),
-        DaemonJobRequest {
-            id: "job0".to_string(),
-            target: DaemonJobTarget::Native(NativeTargetOptions {
-                target_triple: None,
-                output_kind: NativeArtifactKind::Archive,
-            }),
-            output: output.to_string_lossy().into_owned(),
-            cache_key: "module".to_string(),
-            function_cache_key: Some("function".to_string()),
-            skip_module_output_if_synced: false,
-            skip_function_output_if_synced: false,
-            ir_source: DaemonIrSource::Probe(Vec::new()),
-            config_namespace: None,
-        },
-        &cache,
+    let environment = matching_stdlib(&stdlib);
+    let target = DaemonJobTarget::Native(NativeTargetOptions {
+        target_triple: None,
+        output_kind: NativeArtifactKind::Archive,
+    });
+    seed_daemon_cache(&cache, &environment, &target, "module", b"cached archive");
+    let probe = || {
+        let mut job = cache_fixture_job(target.clone(), "module");
+        job.output = output.to_string_lossy().into_owned();
+        job.function_cache_key = Some("function".into());
+        compile_single_job(&environment, job, &cache)
+    };
+    let hit = probe();
+    assert!(
+        hit.ok && hit.cached && hit.output_written,
+        "{:?}",
+        hit.message
     );
-
+    assert_eq!(std::fs::read(&output).unwrap(), b"cached archive");
+    std::fs::remove_file(&output).unwrap();
+    std::fs::remove_file(&stdlib).expect("withdraw shared archive");
+    let result = probe();
     assert!(result.ok);
     assert!(!result.cached);
     assert!(result.missing_functions.is_some());
@@ -768,7 +690,6 @@ fn daemon_cache_hit_requires_matching_shared_stdlib_artifact() {
 
 #[test]
 fn daemon_diagnostics_bypass_warm_module_and_function_cache_entries() {
-    let _env = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let root = std::env::temp_dir().join(format!(
         "molt-daemon-diagnostic-cache-{}-{}",
         std::process::id(),
@@ -788,19 +709,17 @@ fn daemon_diagnostics_bypass_warm_module_and_function_cache_entries() {
     for &kind in served {
         for tier in ["module", "function"] {
             let cache = DaemonCache::new(None);
-            seed_daemon_cache(&cache, kind, tier, b"cached output");
-            for (case, dump, timing) in [
-                ("ordinary", None, None),
-                ("timing", None, Some("1")),
-                ("empty-dump", Some(""), None),
-                ("dump", Some("1"), None),
+            for (case, settings, expected_hit) in [
+                ("ordinary", serde_json::json!({}), true),
+                (
+                    "timing",
+                    serde_json::json!({"MOLT_BACKEND_TIMING":"1"}),
+                    true,
+                ),
+                ("empty-dump", serde_json::json!({"MOLT_DUMP_IR":""}), false),
+                ("dump", serde_json::json!({"MOLT_DUMP_IR":"1"}), false),
             ] {
-                for (key, value) in [("MOLT_DUMP_IR", dump), ("MOLT_BACKEND_TIMING", timing)] {
-                    match value {
-                        Some(value) => unsafe { std::env::set_var(key, value) },
-                        None => unsafe { std::env::remove_var(key) },
-                    }
-                }
+                let environment = cache_environment(settings);
                 let output = root.join(format!("{kind}-{tier}-{case}"));
                 let request = serde_json::json!({
                     "id": case,
@@ -809,12 +728,9 @@ fn daemon_diagnostics_bypass_warm_module_and_function_cache_entries() {
                     "probe_cache_only": true, "function_digests": "",
                     "native_output_kind": kind,
                 });
-                let result = compile_single_job(
-                    &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture().unwrap()),
-                    DaemonJobRequest::from_json_value(&request, "job").expect("parse probe"),
-                    &cache,
-                );
-                let expected_hit = dump.is_none();
+                let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse probe");
+                seed_daemon_cache(&cache, &environment, &job.target, tier, b"cached output");
+                let result = compile_single_job(&environment, job, &cache);
                 assert!(result.ok, "{kind}/{tier}/{case}: {:?}", result.message);
                 assert_eq!(result.cached, expected_hit, "{kind}/{tier}/{case}");
                 assert_eq!(
@@ -839,9 +755,6 @@ fn daemon_diagnostics_bypass_warm_module_and_function_cache_entries() {
 #[test]
 #[cfg(all(molt_backend_daemon, feature = "native-backend"))]
 fn concurrent_requests_for_one_artifact_compile_it_once() {
-    // Request scopes carry the settings; the guard serializes this test with
-    // the ones that write process settings.
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     const BUILDS: usize = 8;
     let root = std::env::temp_dir().join(format!(
         "molt-daemon-single-flight-{}-{}",
@@ -881,7 +794,7 @@ fn concurrent_requests_for_one_artifact_compile_it_once() {
         .map(|index| {
             let output = root.join(format!("app-{index}.a"));
             let parsed = DaemonRequest::from_json_bytes(
-                &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
+                &Default::default(),
                 &serde_json::to_vec(&request(&output)).expect("serialize request"),
             )
             .expect("parse request");
@@ -940,7 +853,6 @@ fn concurrent_requests_for_one_artifact_compile_it_once() {
 #[cfg(feature = "native-backend")]
 #[test]
 fn daemon_messagepack_lease_rejects_suffix_before_output_publication() {
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -976,8 +888,7 @@ fn daemon_messagepack_lease_rejects_suffix_before_output_publication() {
 #[cfg(feature = "native-backend")]
 #[test]
 fn daemon_rejects_retired_json_lease_without_replacing_output() {
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
-    let root = molt_ir::backend_environment::BackendEnvironment::default()
+    let root = BackendEnvironment::default()
         .debug_artifacts()
         .reserve_directory("daemon-retired-json")
         .expect("unique fixture path");
@@ -1048,8 +959,7 @@ fn run_content_addressed(cache: &DaemonCache, request: DaemonRequest) -> DaemonJ
 #[test]
 #[cfg(all(molt_backend_daemon, feature = "native-backend"))]
 fn the_function_store_ships_each_body_once_and_asks_again_after_eviction() {
-    let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
-    let root = molt_ir::backend_environment::BackendEnvironment::default()
+    let root = BackendEnvironment::default()
         .debug_artifacts()
         .reserve_directory("daemon-store")
         .expect("unique fixture path");

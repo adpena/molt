@@ -14,6 +14,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping, Sequence, cast
 
 from molt.exact_json import canonical_json_sha256
@@ -437,6 +438,25 @@ def backend_build_admission(
         raise CompilerIdentityError(f"Compiler build identity: {exc}") from exc
 
 
+@dataclass(frozen=True, slots=True)
+class CompilerPackageInput:
+    """One local package's source coverage and rustc dependency, if owned."""
+
+    roots: frozenset[Path]
+    variable: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class HostToolCargoInputs:
+    """Cold-build inputs derived from the selected source generation."""
+
+    product: HostToolProduct
+    executable: Path
+    packages: Mapping[Path, CompilerPackageInput]
+    variables: ProcessEnvironment
+    vendor_digest: str | None
+
+
 @dataclass(frozen=True)
 class CompilerSourceGeneration:
     """Live rebuild fence, never a portable cache key or retained receipt."""
@@ -495,3 +515,88 @@ class CompilerSourceGeneration:
             )
         for item in self.files:
             verify_stable_regular_file_identity(item, label="compiler build source")
+
+    def cargo_inputs(
+        self, root: Path, product: HostToolProduct, executable: Path, fingerprint: str
+    ) -> HostToolCargoInputs:
+        """Bind local Cargo units without invalidating unrelated dependencies.
+
+        The selected package includes the entire closure. Its build script can
+        itself read other packages (the backend's discovery producer). Every
+        dependency covers its own directory and its declared external reads.
+        """
+        import hashlib
+
+        from molt.cargo_workspace import crate_build_inputs
+        from molt.cli.cargo_source_closure import _read_cargo_document
+        from molt.file_hashing import _hash_source_tree_file
+
+        root = root.resolve()
+        selected = root / "runtime" / product.value
+        packages: dict[Path, CompilerPackageInput] = {}
+        variables: dict[str, str] = {}
+        vendor = hashlib.sha256()
+        selected_generation = hashlib.sha256(fingerprint.encode("ascii"))
+        # One index over the generation's already admitted files. Includes
+        # can belong to more than one crate, even inside another package.
+        owners: dict[Path, list[Path]] = {}
+        for path in self.roots:
+            manifest = path / "Cargo.toml"
+            if not manifest.is_file():
+                continue
+            document = _read_cargo_document(manifest)
+            package_table = document.get("package")
+            name = (
+                package_table.get("name") if isinstance(package_table, dict) else None
+            )
+            if not isinstance(name, str) or not name:
+                raise CompilerIdentityError(f"Invalid Cargo package name: {manifest}")
+            key = "MOLT_CARGO_INPUT_" + name.upper().replace("-", "_")
+            if key in variables:
+                raise CompilerIdentityError(f"Compiler packages alias {key}")
+            if path == selected:
+                variables[key] = fingerprint
+                # The whole-closure guard below Cargo checks exact membership.
+                packages[path] = CompilerPackageInput(frozenset((root,)), key)
+                continue
+            roots = frozenset((path, *crate_build_inputs(path, document, root)))
+            for entry in roots:
+                owners.setdefault(entry, []).append(path)
+            if path.is_relative_to(root / "vendor"):
+                # Third-party sources remain unchanged. Select the existing
+                # intermediate partition by their admitted content instead.
+                packages[path] = CompilerPackageInput(roots, None)
+            else:
+                variables[key] = ""
+                packages[path] = CompilerPackageInput(roots, key)
+        if selected not in packages:
+            raise CompilerIdentityError(f"Missing compiler package: {selected}")
+        hashes = {
+            key: hashlib.sha256() for key, value in variables.items() if not value
+        }
+        for item in self.files:
+            # If the source fence rejects a build that read temporary bytes
+            # (A -> B -> A), Cargo can still retain its intermediate outputs.
+            # Re-key affected units on replacement/write as well as content.
+            # This live token never enters a product key or portable receipt.
+            version = str(item.stat_token().payload()).encode("ascii")
+            selected_generation.update(version)
+            for parent in (item.path, *item.path.parents):
+                for package in owners.get(parent, ()):
+                    key = packages[package].variable
+                    digest = vendor if key is None else hashes[key]
+                    digest.update(version)
+                    _hash_source_tree_file(item.path, root, digest)
+        selected_key = packages[selected].variable
+        assert selected_key is not None
+        variables[selected_key] = selected_generation.hexdigest()
+        variables.update((key, digest.hexdigest()) for key, digest in hashes.items())
+        return HostToolCargoInputs(
+            product,
+            executable,
+            MappingProxyType(packages),
+            ProcessEnvironment(variables),
+            vendor.hexdigest()
+            if any(p.variable is None for p in packages.values())
+            else None,
+        )

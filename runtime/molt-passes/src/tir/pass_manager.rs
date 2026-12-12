@@ -721,12 +721,14 @@ pub(crate) fn run_late_lowering_with_targets(
     let identity = passes::value_identity::fold_forwarded_identity(func);
     let expanded = passes::fast_path_expansion::run(environment, func, targets).total_changes();
     let placed = passes::fast_path_expansion::mark_iter_steps(environment, func).total_changes();
+    // Iterator placement diagnostics follow GetIter back to its producer.
+    let calls = passes::native_call_expansion::lower_positional_runtime_calls(func);
     if expanded == 0 && !func.code_temperature.inline_fast_paths() {
-        return native != 0 || identity || placed != 0;
+        return native != 0 || identity || placed != 0 || calls;
     }
     let scalar_edges = passes::fast_path_expansion::prepare_scalar_edges(func);
     if expanded == 0 {
-        return native != 0 || identity || placed != 0 || scalar_edges != 0;
+        return native != 0 || identity || placed != 0 || scalar_edges != 0 || calls;
     }
     let mut cleanup: Vec<Box<dyn TirPass>> =
         vec![pass("gvn", OpsOnly, |_environment, f, am, _tti| {

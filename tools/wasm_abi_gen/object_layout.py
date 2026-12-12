@@ -131,7 +131,9 @@ def render_rust_header(data: dict) -> str:
     # These flags are read on disjoint object kinds. Every other flag needs
     # its own bit, even when its current consumers happen to be independent.
     disjoint_class_flags = {"has_instance_dict", "class_declares_finalizer"}
-    if any(len(aliases) > 1 and set(aliases) != disjoint_class_flags for aliases in flags):
+    if any(
+        len(aliases) > 1 and set(aliases) != disjoint_class_flags for aliases in flags
+    ):
         raise WasmAbiManifestError("invalid object_header flag alias")
     for bit, aliases in enumerate(flags):
         for name in aliases:
@@ -229,7 +231,9 @@ def render_rust_sequence_storage(data: dict) -> str:
         "pub const SEQUENCE_STORAGE_WORD_SHIFT: u32 = SEQUENCE_STORAGE_WORD_BYTES.ilog2();",
     ]
     for index, field in enumerate(vector):
-        lines.append(f"pub const LIST_STORAGE_{field.upper()}_OFFSET: i32 = {index * width};")
+        lines.append(
+            f"pub const LIST_STORAGE_{field.upper()}_OFFSET: i32 = {index * width};"
+        )
     for index, field in enumerate(tracked):
         offset = (index - len(tracked)) * width
         lines.append(f"pub const LIST_STORAGE_{field.upper()}_OFFSET: i32 = {offset};")
@@ -490,7 +494,8 @@ def _c_heap_header(data: dict) -> dict:
     width = layout["kind_tag_width"]
     if (
         len(fields) != 5
-        or {row["rust"] for row in fields} != {"magic", "refcnt", "kind", "type_ptr", "dealloc"}
+        or {row["rust"] for row in fields}
+        != {"magic", "refcnt", "kind", "type_ptr", "dealloc"}
         or len({row["c"] for row in fields}) != len(fields)
         or not 0 <= shift < shift + width <= 32
         or not 0 < layout["object_tag"] < 1 << width
@@ -518,7 +523,13 @@ def render_rust_c_heap_header(data: dict) -> str:
     offsets_by_pointer_size: dict[int, list[int]] = {}
     extent_by_pointer_size: dict[int, int] = {}
     for pointer in (4, 8):
-        sizes = {"u64": 8, "u32": 4, "kind": 4, "type_pointer": pointer, "destructor": pointer}
+        sizes = {
+            "u64": 8,
+            "u32": 4,
+            "kind": 4,
+            "type_pointer": pointer,
+            "destructor": pointer,
+        }
         end = 0
         offsets: dict[str, int] = {}
         for row in fields:
@@ -590,7 +601,11 @@ def render_rust_c_heap_header(data: dict) -> str:
         "    C_HEAP_KIND_TAG_MASK as u64,",
         "    C_HEAP_OBJECT_KIND_TAG as u64,",
         "    C_HEAP_TYPE_KIND_TAG as u64,",
-        *(f"    {offset}," for offsets in offsets_by_pointer_size.values() for offset in offsets),
+        *(
+            f"    {offset},"
+            for offsets in offsets_by_pointer_size.values()
+            for offset in offsets
+        ),
         *(f"    {extent}," for extent in extent_by_pointer_size.values()),
         "]);",
     ]
@@ -703,7 +718,10 @@ def render_rust_method_site_storage(data: dict) -> str:
         or type(empty) is not int
         or not 0 < empty < (1 << 64)
         or set(lookups) != set(lookup_order)
-        or any(type(value) is not int or not 0 <= value < 1 << 64 for value in lookups.values())
+        or any(
+            type(value) is not int or not 0 <= value < 1 << 64
+            for value in lookups.values()
+        )
         or len(set(lookups.values())) != len(lookups)
     ):
         raise WasmAbiManifestError("invalid method_site_storage record")
@@ -711,7 +729,10 @@ def render_rust_method_site_storage(data: dict) -> str:
         f"pub const METHOD_SITE_MAX_DEFAULTS: usize = {defaults};",
         f"pub const METHOD_SITE_EMPTY_CLASS: u64 = {empty};",
         "pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;",
-        *(f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};" for key in lookup_order),
+        *(
+            f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};"
+            for key in lookup_order
+        ),
         "",
         "#[repr(C)]",
         "struct MethodSiteRecord {",
@@ -732,7 +753,10 @@ def render_rust_method_site_storage(data: dict) -> str:
             "pub const METHOD_SITE_RECORD_BYTES: usize = ::core::mem::size_of::<MethodSiteRecord>();",
             "pub const METHOD_SITE_NAME_BYTES_OFFSET: i32 = METHOD_SITE_RECORD_BYTES as i32;",
             "pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([",
-            *(f"    METHOD_SITE_{field.upper()}_OFFSET as u64," for field in sorted(fields)),
+            *(
+                f"    METHOD_SITE_{field.upper()}_OFFSET as u64,"
+                for field in sorted(fields)
+            ),
             "    METHOD_SITE_RECORD_BYTES as u64,",
             "    METHOD_SITE_MAX_DEFAULTS as u64,",
             "    METHOD_SITE_EMPTY_CLASS,",
@@ -788,14 +812,19 @@ def render_rust_allocation_layout(data: dict) -> str:
         f"pub const SIZE_CLASS_SMALL_GRANULE: usize = {small};",
         f"pub const SIZE_CLASS_LARGE_GRANULE: usize = {large};",
         "",
-        *(f"pub const PLAN_{flag.upper()}: u64 = 1 << {bit};" for bit, flag in enumerate(flags)),
+        *(
+            f"pub const PLAN_{flag.upper()}: u64 = 1 << {bit};"
+            for bit, flag in enumerate(flags)
+        ),
         *(
             f"pub const PLAN_{field.upper()}_SHIFT: u32 = {flag_bits + slot * width};"
             for slot, field in enumerate(fields)
         ),
         f"pub const PLAN_VALUE_BITS: u32 = {width};",
         "pub const PLAN_VALUE_MASK: u64 = (1 << PLAN_VALUE_BITS) - 1;",
-        "pub const PLAN_IDENTITY_FACTS: u64 = " + " | ".join(f"PLAN_{flag.upper()}" for flag in identity) + ";",
+        "pub const PLAN_IDENTITY_FACTS: u64 = "
+        + " | ".join(f"PLAN_{flag.upper()}" for flag in identity)
+        + ";",
         "",
         "pub const ALLOCATION_LAYOUT_ABI: u64 = crate::fingerprint_words([",
         *(f"    SIZE_CLASS_TABLE[{slot}] as u64," for slot in range(len(sizes))),
@@ -843,7 +872,10 @@ def render_rust_gc_layout(data: dict) -> str:
         f"pub const GC_HEAD_GENERATION_SHIFT: u32 = {generation_shift};",
         f"pub const GC_HEAD_GENERATION_MASK: u64 = (1 << {generation_bits}) - 1;",
         f"pub const GC_HEAD_POSITION_SHIFT: u32 = {generation_shift + generation_bits};",
-        *(f"pub const GC_MEMBER_{member.upper()}_OFFSET: i32 = {index * word};" for index, member in enumerate(members)),
+        *(
+            f"pub const GC_MEMBER_{member.upper()}_OFFSET: i32 = {index * word};"
+            for index, member in enumerate(members)
+        ),
         "pub const GC_LAYOUT_ABI: u64 = crate::fingerprint_words([",
         "    GC_GENERATIONS as u64,",
         "    GC_GENERATION_LISTS as u64,",
@@ -886,7 +918,7 @@ def render_rust_gc_layout(data: dict) -> str:
     lines.extend(
         [
             "        }",
-            "        #[cfg(target_pointer_width = \"64\")]",
+            '        #[cfg(target_pointer_width = "64")]',
             "        const _: () = {",
             "            use ::core::mem::{offset_of, size_of};",
             "            assert!(size_of::<GcMember>() == $crate::GC_MEMBER_BYTES as usize);",
@@ -968,7 +1000,8 @@ def render_rust_frame_record(data: dict) -> str:
         or adopts != 1
         or any(not 0 <= tag < 1 << 63 for tag in kinds.values())
         or any(
-            bool(tag & (1 << reference_bit)) != (kind in {"plain", "cell", "private_cell"})
+            bool(tag & (1 << reference_bit))
+            != (kind in {"plain", "cell", "private_cell"})
             for kind, tag in kinds.items()
         )
     ):
@@ -998,7 +1031,10 @@ def render_rust_frame_record(data: dict) -> str:
         "        field as i32 - FRAME_RECORD_HEADER_BYTES as i32",
         "    }",
         "}",
-        *(f"pub const FRAME_RECORD_{flag.upper()}: u64 = 1 << {index};" for index, flag in enumerate(flags)),
+        *(
+            f"pub const FRAME_RECORD_{flag.upper()}: u64 = 1 << {index};"
+            for index, flag in enumerate(flags)
+        ),
         "",
         "/// A physical binding-home pair. Kind is decoded before following a reference.",
         "#[repr(C)]",
@@ -1014,13 +1050,19 @@ def render_rust_frame_record(data: dict) -> str:
             for field in home
         ),
         "pub const FRAME_HOME_BITS_WORD: usize = FRAME_HOME_BITS_OFFSET as usize / ::core::mem::size_of::<u64>();",
-        *(f"pub const FRAME_HOME_{kind.upper()}: i64 = {tag};" for kind, tag in sorted(kinds.items())),
+        *(
+            f"pub const FRAME_HOME_{kind.upper()}: i64 = {tag};"
+            for kind, tag in sorted(kinds.items())
+        ),
         f"pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1 << {reference_bit};",
         f"pub const ENTRY_CUSTODY_ADOPTS: u64 = {adopts};",
         "",
         "pub const FRAME_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([",
         "    FRAME_RECORD_HEADER_BYTES as u64,",
-        *(f"    FrameHeaderField::{variant(field)}.offset() as i64 as u64," for field in header),
+        *(
+            f"    FrameHeaderField::{variant(field)}.offset() as i64 as u64,"
+            for field in header
+        ),
         *(f"    FRAME_RECORD_{flag.upper()}," for flag in flags),
         "    FRAME_LOCATION_ABSENT,",
         "    FRAME_HOME_BYTES as u64,",
@@ -1053,7 +1095,8 @@ def render_rust_thread_record(data: dict) -> str:
         or fields[-1] != "virtual_exception_depth"
         or not types.keys() <= set(fields)
         or len(entries) != len(set(entries))
-        or not set(entries) <= set(fields) - {"exception_pending", "virtual_exception_depth"}
+        or not set(entries)
+        <= set(fields) - {"exception_pending", "virtual_exception_depth"}
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
     ):
         raise WasmAbiManifestError("invalid thread record fields or entry words")
@@ -1100,7 +1143,9 @@ def render_rust_thread_record(data: dict) -> str:
         "        pub(crate) struct ExecutionTls {",
     ]
     for name in fields:
-        storage = "active_exception_stack" if name == "virtual_exception_depth" else name
+        storage = (
+            "active_exception_stack" if name == "virtual_exception_depth" else name
+        )
         lines.append(
             f"            pub(crate) {storage}: {types.get(name, '::core::cell::Cell<u64>')},"
         )

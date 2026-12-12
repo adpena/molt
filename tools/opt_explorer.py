@@ -9,7 +9,8 @@ Commands:
            eager: build once (fresh cache, one-shot backend, LLVM) with the
            passes' own reports on, and print per function the fixed-layout
            allocations SROA saw with each refusal, the home words placement
-           kept eager with its reason, and the final TIR (design 79).
+           kept eager with its reason, the typed-slot field loads by MemorySSA
+           class (pure use or Def), and the final TIR (design 79).
   refusals Partial escape's declined allocations over the whole program, by
            allocation kind and reason (a declined tuple or dict without a
            release proof names why), with the release-observability report:
@@ -515,6 +516,10 @@ _SROA_SUMMARY = re.compile(
 _SROA_REFUSAL = re.compile(r"^\s+root (?P<value>v\d+) REJECTED: (?P<reason>.*?)\s*$")
 _HOME_REASON = re.compile(r"\[TIR-HOMES\] (?P<reason>.*?)\s*$")
 _TIR_HEADER = re.compile(r"\[LLVM\] TIR for '(?P<function>[^']+)':\s*$")
+_FIELD_LOADS = re.compile(
+    r"\[S5-1\.5\] fn=(?P<function>\S+) module=\S+ field_loads=(?P<loads>\d+) "
+    r"pure=(?P<pure>\d+) memssa_def=(?P<defs>\d+) field_region=(?P<field>\d+)"
+)
 
 
 @dataclass
@@ -525,6 +530,9 @@ class FunctionFacts:
     allocations: int = 0
     candidates: int = 0
     promoted: int = 0
+    # Typed-slot field loads: total, MemorySSA pure uses, MemorySSA Defs, and
+    # loads `typed_slot_access` refined to a physical Field region.
+    field_loads: tuple[int, int, int, int] | None = None
     refusals: list[str] = field(default_factory=list)
     eager_homes: list[str] = field(default_factory=list)
     tir: list[str] = field(default_factory=list)
@@ -535,6 +543,17 @@ class FunctionFacts:
             "allocations": self.allocations,
             "candidates": self.candidates,
             "promoted": self.promoted,
+            "field_loads": (
+                dict(
+                    zip(
+                        ("total", "pure", "memssa_def", "field_region"),
+                        self.field_loads,
+                        strict=True,
+                    )
+                )
+                if self.field_loads is not None
+                else None
+            ),
             "refusals": self.refusals,
             "eager_homes": self.eager_homes,
             "tir": "\n".join(self.tir),
@@ -575,6 +594,16 @@ def parse_facts(log: str, function: str) -> list[FunctionFacts]:
                 current.candidates = int(summary["candidates"])
                 current.promoted = int(summary["promoted"])
             continue
+        if loads := _FIELD_LOADS.search(line):
+            name = loads["function"]
+            if function in name:
+                facts.setdefault(name, FunctionFacts(name)).field_loads = (
+                    int(loads["loads"]),
+                    int(loads["pure"]),
+                    int(loads["defs"]),
+                    int(loads["field"]),
+                )
+            continue
         if (refusal := _SROA_REFUSAL.match(line)) and current is not None:
             current.refusals.append(f"{refusal['value']}: {refusal['reason']}")
             continue
@@ -595,6 +624,7 @@ def build_facts(source: Path, function: str, out_dir: Path) -> str:
         MOLT_CACHE=str(cache),
         MOLT_BACKEND_DAEMON="0",
         MOLT_SROA_REPORT="1",
+        MOLT_MEMGVN_REPORT="1",
         MOLT_TIR_TRACE_FUNC=function,
         MOLT_TIR_DUMP="1",
     )
@@ -879,6 +909,12 @@ def render_facts(facts: list[FunctionFacts], show_tir: bool) -> str:
             f"{found.function}: {found.allocations} fixed-layout allocation(s), "
             f"{found.candidates} SROA candidate(s), {found.promoted} promoted"
         )
+        if found.field_loads is not None:
+            total, pure, defs, physical = found.field_loads
+            lines.append(
+                f"  field loads: {total} typed-slot, {pure} MemorySSA pure, "
+                f"{defs} MemorySSA Def, {physical} physical field region"
+            )
         lines.extend(f"  heap: {refusal}" for refusal in found.refusals)
         lines.extend(f"  eager home: {reason}" for reason in found.eager_homes)
         if show_tir:

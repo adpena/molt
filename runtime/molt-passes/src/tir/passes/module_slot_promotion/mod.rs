@@ -65,6 +65,7 @@
 use crate::tir::dominators::{CfgEdgePolicy, build_pred_map_with, compute_dominator_tree_with};
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{ModuleSlotAccessRole, opcode_module_slot_access_role_table};
+use molt_ir::FunctionId;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 use super::alias_analysis::AliasAnalysisResult;
@@ -95,26 +96,26 @@ pub struct PromotionStats {
 pub fn run_module_slot_promotion(
     environment: &BackendEnvironment,
     module: &mut TirModule,
-) -> (PromotionStats, Vec<String>) {
+) -> (PromotionStats, Vec<FunctionId>) {
     let mut stats = PromotionStats::default();
-    let mut changed_names = Vec::new();
+    let mut changed = Vec::new();
     let mut dbg = DebugLog::from_env(environment);
 
     if module_has_concurrency_markers(module) {
         dbg.note("module-wide refusal: concurrency markers (threading/_thread import or molt_thread_* call)");
         dbg.flush(environment, &module.name);
-        return (stats, changed_names);
+        return (stats, changed);
     }
 
-    for func in &mut module.functions {
+    for (&id, func) in module.ids.iter().zip(&mut module.functions) {
         let promoted = promote_function(func, &mut stats, &mut dbg);
         if promoted {
             stats.functions_changed += 1;
-            changed_names.push(func.name.clone());
+            changed.push(id);
         }
     }
     dbg.flush(environment, &module.name);
-    (stats, changed_names)
+    (stats, changed)
 }
 
 /// `MOLT_PROMOTE_DEBUG=1` refusal-reason log, written through the debug-artifact

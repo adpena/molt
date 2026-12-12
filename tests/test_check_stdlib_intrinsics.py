@@ -1952,8 +1952,8 @@ def test_selected_source_root_keeps_named_absence_without_inventing_runtime_succ
     (root / f"{name}.py").write_text("import absent.child\n", encoding="utf-8")
     _configure_required_top_level(module, monkeypatch, root)
     assert module.main() == 0
-    classification = module._classify_stdlib_modules(
-        {name: root / f"{name}.py"}, module._DEFAULT_TARGET_PYTHON_VERSION
+    classification = module.classify_stdlib_module_statuses(
+        {name: root / f"{name}.py"}, target_python=module._DEFAULT_TARGET_PYTHON_VERSION
     )
     assert classification.import_evidence[name].proven_modules == {"absent.child"}
 

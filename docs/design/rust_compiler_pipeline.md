@@ -213,6 +213,13 @@ facts. The facts store keeps them, so a store hit still reports them. The build
 diagnostics list the rows as `source_body_refusals` and count them by cause and
 by cause and node class. That census chooses the next admitted body shape.
 
+Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
+the async forms of functions, loops and context managers and the two forms of
+`try`. The same list produces CPython class names, statement and expression
+membership, and the backend conversion to and from the protocol's existing
+node kinds. Rust checks coverage in both directions. The differential compares
+each class and both family predicates with the target interpreter.
+
 Rust publishes the final operation array when settled binding removes every
 optional read capture and the declaration needs only that array's positions.
 Python binds the declaration's symbol and publishes its location table, then
@@ -1082,12 +1089,6 @@ Retire the attr key after the last family and reject it on typed families during
 Cranelift similarly models fixed-width instruction immediates as typed values
 ([immediate operands](https://docs.rs/cranelift-codegen/0.126.1/cranelift_codegen/ir/immediates/index.html)).
 Prepared TIR cache keys include the serializer's wire-format identity even in explicit directories.
-The remaining spelling-based identity joins (HF-1086) need typed admission at the producer.
-Resolve definition references to the module or function table's IDs, runtime calls to generated
-`RuntimeFn` variants, and Python names to the existing module-owned name pool. Keep literal text
-as data. At cache replay, relocate named references through the destination pool and check
-scope and signature evidence before any direct binding. Prove this with shadowed definitions
-and cross-pool replay of a body that refers to the same spelling in distinct scopes.
 Origin, runtime entry and callee
 are typed. Named operations carry a `TirNameId` interned during SSA construction. Definition,
 allocation and runtime-candidate facts live in `OpDefinitionFacts`. Exception and frame facts
@@ -1095,6 +1096,14 @@ live in `ExceptionFrameMetadata`. `OpRouting` carries typed task, container, cla
 runtime and native-callable identities. `TirOpFlags` holds execution and ownership facts and the
 typed runtime requirements. The opcode payload will own these facts when their carriers move.
 The SimpleIR keys (`_simple_out`, `_simple_result_N`, `_var`, `_simple_var_operand`) die with SimpleIR.
+
+HF-1086 carries the document's `FunctionId` through deferred body materialization,
+optimized TIR custody, splitting and terminal archive admission. A split keeps the
+stub's row and appends each chunk with its origin row recorded. The passes report
+changed rows directly so archive admission retires the matching local summary and
+digest. Cache wire resolves linker symbols against the current document when it
+decodes a body.
+
 Rule 2 (HF-1068): the emitter builds IR only through a builder (create block, append op, add block
 argument, attach fact), never by constructing `TirOp` or `TirBlock`, so the storage can become an
 arena or a Cranelift-style data-flow graph later.
@@ -1145,6 +1154,63 @@ import provider for `Import` rows and the module slot table for global routes, b
 inputs. Ids are keyed by symbol-table block, never by a global counter; constants intern in a
 per-module merge after parallel per-function emission. One exception: `ClassNamespaceLayout` reads
 the methods' `self.<name>` stores, so it is a per-class summary, not per-function.
+
+### Function and runtime identity across stages (HF-1086)
+
+The December 7 census at `049f237222` found 25 joins on a name and 194 string-keyed
+identity sites. Of those 219, 173 consume SimpleIR and can retire with it when the Rust
+front half carries function IDs through to the backend. The counts below describe
+overlapping families in that census.
+
+| Family | Producer and typed identity | Consumers and cache replay |
+| --- | --- | --- |
+| Compiled entry roots | The generated ABI owns the `CompiledExecutionEntry` role. Addressed body admission resolves the legacy logical name once and attaches the role to the admitted row. The Rust emitter can supply that role when it creates the entry. | The addressed link projection and native shared-stdlib planner seed reachability from the role in the current row order. A resident lease retains the role with the admitted body, and a replayed lease supplies the current `FunctionId` by position. Persistent leases keep the existing body digest and wire bytes. Plain SimpleIR reachability, megafunction splitting and Wasm archive construction still admit entry roles from their source rows. |
+| Compiled definitions, about 132 sites | The frontend scope builder attaches a local `FunctionId` and the stable `FunctionKey` at definition emission. Resolution binds use sites to that row using scope evidence. | Reachability, call binding, specialization, linkage, archives and both native backends consume local IDs. Prepared/terminal TIR and object jobs already store body-local relocation slots with linker-symbol targets. For Rust-produced bodies, record `FunctionKey` for an internal target and admit it against the destination function table before publishing the `FunctionId`. Verify provider scope, signature and relevant body or effect evidence as part of cache admission. External linkage retains its linker symbol at the object boundary. |
+| Module and declaration joins, about 41 dotted-module sites and nine `ModuleCallableDeclaration` sites | The module resolver owns the module identity. Binding resolves names against that module's existing name pool and the function table. | Initializer roots, globals, published callable rows and linker projections consume the admitted identity. Persist stable module/provider identity and scoped name spelling where the pool ID is local. Replay re-interns in the destination pool and resolves the current row, including after shadowing or provider changes. Text literals stay data. |
+| Runtime callable joins, about 24 sites, and builtin recognition, 72 name-based decisions | The generated ABI owns `RuntimeFn`. Resolution supplies builtin and method identities when binding is proved. Wire decoding continues to admit legacy symbols and preserve shadowable call targets until binding settles. | Link demand, target admission and Cranelift/LLVM imports carry `RuntimeFn`. Cache replay binds runtime identity to the selected ABI authority and admits current signature and target facts. Resolve builtin/method identity in discovery before its facts reach passes. |
+
+Qualified runtime acquisition crosses the existing SimpleIR boundary as an export.
+The decoder admits it as a generated `RuntimeFn` independently of an executed call.
+Routing carries that ID through the addressed readers, SSA, rewrites and lowering.
+Prepared TIR v44 rejects unknown exports. Even in an explicit cache directory,
+the target contract includes the SHA-256 of the generated runtime ABI rows and
+machine parameter types before formatting. A signature, ownership or effects
+change invalidates reuse even if the export keeps its spelling. This conservative
+whole-table dependency can invalidate unrelated entries. No timing gain is claimed.
+
+Slice 1 replaces two addressed consumers of the entry-name join with typed entry roles.
+The cold producer and the resident body share the same admission facts. The replay oracle
+moves a host-only entry to a different function index, keeps it and its helper reachable,
+retains the helper's runtime demand, and excludes an unrelated row at the old index.
+Slice 2 removes two name lookups by carrying that role into terminal batch planning
+and split protection. The addressed producer passes roles on both materialized and
+resident rows. The legacy source route admits roles from its declarations before
+splitting. Profile ordering moves the role with its row, and new chunks and
+specialization clones have no published entry role.
+
+Native stdlib batching keeps each body's source `FunctionId` across bucket
+ordering so the existing document projection can bind extern rows directly.
+Addressed application preparation carries the destination row through
+retained linkage selection. Object-job assembly projects linker symbols at
+the linkage boundary.
+
+The first stable-definition slice uses the existing callee relocation boundary and proves
+that independently cached, same-spelling definitions in different scopes bind to their
+own provider after destination rows are reordered. A missing or changed provider rejects
+the cached binding before publication.
+
+The cache design follows three upstream mechanisms. Rustc persists `DefPathHash` and
+resolves it to the current session's `DefId` when decoding a query result (MIT or Apache-2.0).
+Cranelift caches a versioned code stencil and applies the current function's parameters when
+replaying it (Apache-2.0 with LLVM exceptions). LLVM ThinLTO includes module identity,
+imported modules, exports and symbol resolutions in the backend cache key (Apache-2.0 with
+LLVM exceptions). Molt uses its own function keys, row rebinding and provider evidence.
+[Rustc incremental compilation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html),
+[Rust license](https://github.com/rust-lang/rust#license),
+[Cranelift incremental cache](https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/codegen/src/incremental_cache.rs),
+[Wasmtime license](https://github.com/bytecodealliance/wasmtime/blob/main/LICENSE),
+[LLVM ThinLTO cache key](https://github.com/llvm/llvm-project/blob/main/llvm/lib/LTO/LTO.cpp),
+[LLVM license](https://github.com/llvm/llvm-project/blob/main/llvm/LICENSE.TXT).
 
 ## Each migration closes debt
 
@@ -1739,6 +1805,7 @@ because the Molt provider does that importer's work.
 | `_py_warnings` | `warnings` | `_warnings` and the `molt_warnings_*` Rust intrinsics behind the patched `warnings` |
 | `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
 | `_missing_stdlib_info` | `traceback` | Absent by design. CPython's build writes it to describe that build's disabled extensions; pinned `traceback.py` imports it inside `try`/`except ImportError` |
+| CPython's generated POSIX build table | `sysconfig` | [Molt derives configuration from the running binary](sysconfig_build_values.md). Only the exact stdlib source loaded by the oracle's `sysconfig` as its build variables must be absent. Program roots and other sources still require ordinary resolution. |
 
 Three more stated classes count in the differential's summary, not as
 failures. "Unavailable (HF-855)": a module, or a data directory inside a

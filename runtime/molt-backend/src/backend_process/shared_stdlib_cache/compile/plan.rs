@@ -1,26 +1,29 @@
 use super::super::super::config::{DEFAULT_BACKEND_BATCH_OP_BUDGET, DEFAULT_STDLIB_BATCH_SIZE};
 use super::super::super::native_batch::{
-    ExternalFunctionDeclarations, external_function_declarations, resolved_batch_op_budget_limit,
-    resolved_batch_size_limit,
+    external_function_declarations, resolved_batch_op_budget_limit, resolved_batch_size_limit,
 };
+use molt_backend::FunctionIR;
+use molt_ir::FunctionId;
 use molt_ir::backend_environment::BackendEnvironment;
 
 pub(super) struct StdlibBatchPlan {
-    pub(super) external_function_declarations: ExternalFunctionDeclarations,
+    pub(super) external_function_declarations: Vec<FunctionIR>,
     pub(super) module_context: molt_backend::NativeBackendModuleContext,
-    pub(super) batches: Vec<Vec<molt_backend::FunctionIR>>,
+    pub(super) batches: Vec<Vec<(FunctionId, FunctionIR)>>,
 }
 
 impl StdlibBatchPlan {
     pub(super) fn from_functions(
         environment: &BackendEnvironment,
-        stdlib_funcs: Vec<molt_backend::FunctionIR>,
+        stdlib_funcs: Vec<FunctionIR>,
         module_context: molt_backend::NativeBackendModuleContext,
     ) -> Self {
         let external_function_declarations = external_function_declarations(&stdlib_funcs);
         let body_functions = stdlib_funcs
             .into_iter()
-            .filter(|func| !func.is_extern)
+            .enumerate()
+            .filter(|(_, func)| !func.is_extern)
+            .map(|(index, func)| (FunctionId::from_index(index), func))
             .collect();
         let batches = crate::backend_process::native_batch::stable_native_batches(
             body_functions,

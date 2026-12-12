@@ -420,161 +420,77 @@ pub enum Node {
     },
 }
 
-impl Node {
-    /// The CPython class name (`type(node).__name__`).
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Module { .. } => "Module",
-            Self::FunctionDef {
-                is_async: false, ..
-            } => "FunctionDef",
-            Self::FunctionDef { is_async: true, .. } => "AsyncFunctionDef",
-            Self::ClassDef { .. } => "ClassDef",
-            Self::Return { .. } => "Return",
-            Self::Delete { .. } => "Delete",
-            Self::Assign { .. } => "Assign",
-            Self::TypeAlias { .. } => "TypeAlias",
-            Self::AugAssign { .. } => "AugAssign",
-            Self::AnnAssign { .. } => "AnnAssign",
-            Self::For {
-                is_async: false, ..
-            } => "For",
-            Self::For { is_async: true, .. } => "AsyncFor",
-            Self::While { .. } => "While",
-            Self::If { .. } => "If",
-            Self::With {
-                is_async: false, ..
-            } => "With",
-            Self::With { is_async: true, .. } => "AsyncWith",
-            Self::Match { .. } => "Match",
-            Self::Raise { .. } => "Raise",
-            Self::Try { is_star: false, .. } => "Try",
-            Self::Try { is_star: true, .. } => "TryStar",
-            Self::Assert { .. } => "Assert",
-            Self::Import { .. } => "Import",
-            Self::ImportFrom { .. } => "ImportFrom",
-            Self::Global { .. } => "Global",
-            Self::Nonlocal { .. } => "Nonlocal",
-            Self::Expr { .. } => "Expr",
-            Self::Pass => "Pass",
-            Self::Break => "Break",
-            Self::Continue => "Continue",
-            Self::BoolOp { .. } => "BoolOp",
-            Self::NamedExpr { .. } => "NamedExpr",
-            Self::BinOp { .. } => "BinOp",
-            Self::UnaryOp { .. } => "UnaryOp",
-            Self::Lambda { .. } => "Lambda",
-            Self::IfExp { .. } => "IfExp",
-            Self::Dict { .. } => "Dict",
-            Self::Set { .. } => "Set",
-            Self::ListComp { .. } => "ListComp",
-            Self::SetComp { .. } => "SetComp",
-            Self::DictComp { .. } => "DictComp",
-            Self::GeneratorExp { .. } => "GeneratorExp",
-            Self::Await { .. } => "Await",
-            Self::Yield { .. } => "Yield",
-            Self::YieldFrom { .. } => "YieldFrom",
-            Self::Compare { .. } => "Compare",
-            Self::Call { .. } => "Call",
-            Self::FormattedValue { .. } => "FormattedValue",
-            Self::Interpolation { .. } => "Interpolation",
-            Self::JoinedStr { .. } => "JoinedStr",
-            Self::TemplateStr { .. } => "TemplateStr",
-            Self::Constant { .. } => "Constant",
-            Self::Attribute { .. } => "Attribute",
-            Self::Subscript { .. } => "Subscript",
-            Self::Starred { .. } => "Starred",
-            Self::Name { .. } => "Name",
-            Self::List { .. } => "List",
-            Self::Tuple { .. } => "Tuple",
-            Self::Slice { .. } => "Slice",
-            Self::Comprehension { .. } => "comprehension",
-            Self::ExceptHandler { .. } => "ExceptHandler",
-            Self::Arguments { .. } => "arguments",
-            Self::Arg { .. } => "arg",
-            Self::Keyword { .. } => "keyword",
-            Self::Alias { .. } => "alias",
-            Self::WithItem { .. } => "withitem",
-            Self::MatchCase { .. } => "match_case",
-            Self::MatchValue { .. } => "MatchValue",
-            Self::MatchSingleton { .. } => "MatchSingleton",
-            Self::MatchSequence { .. } => "MatchSequence",
-            Self::MatchMapping { .. } => "MatchMapping",
-            Self::MatchClass { .. } => "MatchClass",
-            Self::MatchStar { .. } => "MatchStar",
-            Self::MatchAs { .. } => "MatchAs",
-            Self::MatchOr { .. } => "MatchOr",
-            Self::TypeVar { .. } => "TypeVar",
-            Self::ParamSpec { .. } => "ParamSpec",
-            Self::TypeVarTuple { .. } => "TypeVarTuple",
+/// The AST constructors grouped by their CPython base. A shared constructor
+/// names its distinguishing flag and the class selected when that flag is set.
+/// Both discovery and the protocol consume the same exhaustive patterns.
+#[macro_export]
+macro_rules! syntax_node_classes {
+    ($project:ident) => {
+        $crate::syntax_node_classes!(@expand $project;
+            Statement [
+                FunctionDef(is_async => AsyncFunctionDef), ClassDef, Return, Delete, Assign,
+                TypeAlias, AugAssign, AnnAssign, For(is_async => AsyncFor), While, If,
+                With(is_async => AsyncWith), Match, Raise, Try(is_star => TryStar),
+                Assert, Import, ImportFrom, Global, Nonlocal, Expr, Pass, Break, Continue,
+            ]
+            Expression [
+                BoolOp, NamedExpr, BinOp, UnaryOp, Lambda, IfExp, Dict, Set, ListComp,
+                SetComp, DictComp, GeneratorExp, Await, Yield, YieldFrom, Compare, Call,
+                FormattedValue, Interpolation, JoinedStr, TemplateStr, Constant, Attribute,
+                Subscript, Starred, Name, List, Tuple, Slice,
+            ]
+            Other [
+                Module, Comprehension = "comprehension", ExceptHandler, Arguments = "arguments",
+                Arg = "arg", Keyword = "keyword", Alias = "alias", WithItem = "withitem",
+                MatchCase = "match_case", MatchValue, MatchSingleton, MatchSequence,
+                MatchMapping, MatchClass, MatchStar, MatchAs, MatchOr, TypeVar, ParamSpec,
+                TypeVarTuple,
+            ]
+        );
+    };
+    (@expand $project:ident; $($family:ident [
+        $($node:ident $(($flag:ident => $alt:ident))? $(= $name:literal)?,)+
+    ])+) => {
+        $project! {
+            $($(
+                $($crate::Node::$node { $flag: true, .. } => $alt, stringify!($alt), $family;)?
+                $crate::Node::$node { .. } => $node, $crate::syntax_node_classes!(@name $node $($name)?), $family;
+            )+)+
         }
-    }
+    };
+    (@name $node:ident) => { stringify!($node) };
+    (@name $node:ident $name:literal) => { $name };
+}
 
-    /// Statement nodes (`isinstance(node, ast.stmt)`).
+enum NodeFamily {
+    Statement,
+    Expression,
+    Other,
+}
+
+macro_rules! discovery_classes {
+    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
+        impl Node {
+            /// The CPython class name (`type(node).__name__`).
+            pub fn kind(&self) -> &'static str {
+                match self { $($pattern => $name,)+ }
+            }
+
+            fn family(&self) -> NodeFamily {
+                match self { $($pattern => NodeFamily::$family,)+ }
+            }
+        }
+    };
+}
+syntax_node_classes!(discovery_classes);
+
+impl Node {
     pub fn is_stmt(&self) -> bool {
-        matches!(
-            self,
-            Self::FunctionDef { .. }
-                | Self::ClassDef { .. }
-                | Self::Return { .. }
-                | Self::Delete { .. }
-                | Self::Assign { .. }
-                | Self::TypeAlias { .. }
-                | Self::AugAssign { .. }
-                | Self::AnnAssign { .. }
-                | Self::For { .. }
-                | Self::While { .. }
-                | Self::If { .. }
-                | Self::With { .. }
-                | Self::Match { .. }
-                | Self::Raise { .. }
-                | Self::Try { .. }
-                | Self::Assert { .. }
-                | Self::Import { .. }
-                | Self::ImportFrom { .. }
-                | Self::Global { .. }
-                | Self::Nonlocal { .. }
-                | Self::Expr { .. }
-                | Self::Pass
-                | Self::Break
-                | Self::Continue
-        )
+        matches!(self.family(), NodeFamily::Statement)
     }
 
-    /// Expression nodes (`isinstance(node, ast.expr)`).
     pub fn is_expr(&self) -> bool {
-        matches!(
-            self,
-            Self::BoolOp { .. }
-                | Self::NamedExpr { .. }
-                | Self::BinOp { .. }
-                | Self::UnaryOp { .. }
-                | Self::Lambda { .. }
-                | Self::IfExp { .. }
-                | Self::Dict { .. }
-                | Self::Set { .. }
-                | Self::ListComp { .. }
-                | Self::SetComp { .. }
-                | Self::DictComp { .. }
-                | Self::GeneratorExp { .. }
-                | Self::Await { .. }
-                | Self::Yield { .. }
-                | Self::YieldFrom { .. }
-                | Self::Compare { .. }
-                | Self::Call { .. }
-                | Self::FormattedValue { .. }
-                | Self::Interpolation { .. }
-                | Self::JoinedStr { .. }
-                | Self::TemplateStr { .. }
-                | Self::Constant { .. }
-                | Self::Attribute { .. }
-                | Self::Subscript { .. }
-                | Self::Starred { .. }
-                | Self::Name { .. }
-                | Self::List { .. }
-                | Self::Tuple { .. }
-                | Self::Slice { .. }
-        )
+        matches!(self.family(), NodeFamily::Expression)
     }
 
     /// Visit the child nodes in CPython's field order (`ast.iter_child_nodes`).
@@ -989,9 +905,11 @@ impl Tree {
 
     /// `molt.compiler_analysis.python_source_keys.python_node_source_key`.
     pub fn source_key(&self, id: NodeId) -> SourceKey {
+        let node = self.node(id);
+        let kind = node.kind();
         if let Node::Comprehension {
             target, iter, ifs, ..
-        } = self.node(id)
+        } = node
         {
             let start = self.source_key(*target);
             let end = self.source_key(*ifs.last().unwrap_or(iter));
@@ -1000,10 +918,9 @@ impl Tree {
                 col: start.col,
                 end_line: end.end_line,
                 end_col: end.end_col,
-                kind: "comprehension",
+                kind,
             };
         }
-        let kind = self.node(id).kind();
         match self.position(id) {
             Some(position) => SourceKey {
                 line: position.line,

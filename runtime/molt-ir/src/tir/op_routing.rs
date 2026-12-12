@@ -129,7 +129,7 @@ pub struct OpRouting<N = TirNameId, C = ClassDefinition> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builtin_name: Option<N>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtime_symbol: Option<N>,
+    pub runtime_symbol: Option<crate::runtime_fn_generated::RuntimeFn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_definition: Option<C>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,7 +166,6 @@ impl OpRouting {
     pub(super) fn remap_names(&mut self, remap: &super::names::TirNameRemap) {
         for name in [
             &mut self.builtin_name,
-            &mut self.runtime_symbol,
             &mut self.native_callable_export,
             &mut self.native_callable_symbol,
         ]
@@ -214,10 +213,7 @@ impl OpRouting {
                 ContainerType::from_token(name).expect("SimpleIR admits container type")
             }),
             builtin_name: cold.builtin_name.as_deref().map(|name| names.intern(name)),
-            runtime_symbol: cold
-                .runtime_symbol
-                .as_deref()
-                .map(|name| names.intern(name)),
+            runtime_symbol: cold.runtime_symbol,
             class_definition: cold
                 .class_definition
                 .as_deref()
@@ -283,7 +279,7 @@ impl<N, C> OpRouting<N, C> {
             task_closure_size: self.task_closure_size,
             container_type: self.container_type,
             builtin_name: self.builtin_name.as_ref().map(&mut name),
-            runtime_symbol: self.runtime_symbol.as_ref().map(&mut name),
+            runtime_symbol: self.runtime_symbol,
             class_definition: self.class_definition.as_ref().map(class),
             native_callable_export: self.native_callable_export.as_ref().map(&mut name),
             native_callable_binding: self.native_callable_binding,

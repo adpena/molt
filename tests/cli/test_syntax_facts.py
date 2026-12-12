@@ -339,9 +339,14 @@ def test_every_table_shares_one_producer_child(tmp_path: Path) -> None:
     started a child that outlived its table (2,550 children in one xdist
     cohort). Every table now shares the process's one child, a new record
     root replaces it, and closing it leaves none."""
+    from molt.cli.product_store import ProductStore
     from molt.cli.syntax_facts import close_producer_host
+    from molt.dx import product_store_dir
+    from tests.conftest import ROOT, _HOST_ENVIRONMENT
 
     binary = syntax_facts._default_producer().binary
+    # A private worker store can share one child yet rebuild the entire compiler.
+    assert ProductStore.entry_of(binary, product_store_dir(ROOT, _HOST_ENVIRONMENT))
     for index in range(24):
         store = tmp_path / ("second" if index >= 12 else "first")
         table = SyntaxFactsTable(lambda store=store: SyntaxFactsProducer(binary, store))

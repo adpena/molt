@@ -28,7 +28,7 @@ from molt.cli import deps as cli_deps
 from molt.cli import debug_helpers as cli_debug_helpers
 from molt.cli import backend_cache as cli_backend_cache
 from molt.cli import wrapper_build as cli_wrapper_build
-from molt import process_environment, toolchain_identity
+from molt import process_environment
 from molt.cli.toolchain_validation import _MaintenanceStep, _ValidationStep
 from molt.cli.wrapper_build import _WrapperBuildContract
 
@@ -536,7 +536,8 @@ def test_cli_build_toolchain_probes_use_memory_guard(
         if executable == "git":
             stdout = "abc123\n"
         elif executable == "rustc":
-            stdout = f"{target_libdir}\n" if "--print" in cmd else "rustc 1.91.0\n"
+            assert "--print" in cmd
+            stdout = f"{target_libdir}\n"
         else:
             stdout = ""
         return subprocess.CompletedProcess(cmd, 0, stdout, "")
@@ -564,27 +565,10 @@ def test_cli_build_toolchain_probes_use_memory_guard(
         raising=True,
     )
     monkeypatch.setattr(
-        COMPILER_METADATA,
-        "_rustc_version_cache_path",
-        lambda identity_digest: tmp_path / f"rustc-{identity_digest}.json",
-        raising=True,
-    )
-    monkeypatch.setattr(
         RUNTIME_WASM_VALIDATION,
         "_run_completed_command",
         fake_run_completed_command,
         raising=True,
-    )
-    # Of the modules this test drives, only compiler_metadata looks tools up,
-    # through the executable search authority.
-    monkeypatch.setattr(
-        toolchain_identity,
-        "find_executable",
-        lambda name, **_kwargs: (
-            Path(f"/usr/bin/{name}")
-            if name in {"rustc", "wasm-tools", "nm", "llvm-ar"}
-            else None
-        ),
     )
     monkeypatch.delenv("MOLT_MACOSX_DEPLOYMENT_TARGET", raising=False)
     monkeypatch.delenv("MACOSX_DEPLOYMENT_TARGET", raising=False)
@@ -594,11 +578,9 @@ def test_cli_build_toolchain_probes_use_memory_guard(
     obj_path = tmp_path / "module.o"
     obj_path.write_bytes(b"")
 
-    COMPILER_METADATA._rustc_version.cache_clear()
     wasm_link_inputs.clear_rust_target_libdir_cache()
 
     assert COMPILER_METADATA._git_rev(ROOT) == "abc123"
-    assert COMPILER_METADATA._rustc_version() == "rustc 1.91.0"
     monkeypatch.setattr(
         RUNTIME_WASM_VALIDATION,
         "run_pinned_tool",

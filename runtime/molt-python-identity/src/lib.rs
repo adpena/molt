@@ -5,6 +5,8 @@
 //! typed identity, so a fact proved in discovery crosses into TIR as the same
 //! enum value, never as a spelling.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_PYTHON_IDENTITY");
+
 mod identity_generated;
 mod mask;
 

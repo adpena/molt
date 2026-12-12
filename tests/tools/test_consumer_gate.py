@@ -1029,7 +1029,7 @@ def _private_presubmit_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         consumer_gate,
         "presubmit_pytest_argv",
-        lambda root, tests: [
+        lambda root, tests, config: [
             consumer_gate.sys.executable,
             "-m",
             "pytest",
@@ -1075,6 +1075,14 @@ def test_a_receipt_proves_the_gates_it_ran_and_no_other(
     assert not proven(_pytest_gate("tests/test_lib.py"))
     assert not proven(_pytest_gate("--skip-slow", "tests/test_lib.py", "tests/t.py"))
     assert not proven(_pytest_gate("--skip-slow", "tests"))
+    path = consumer_gate.receipt_path(repo, tree)
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    del receipt["backend_profile"]
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    legacy = consumer_gate.proven_gates(repo, tree)
+    assert legacy is not None and not legacy(
+        _pytest_gate("--skip-slow", "tests/test_lib.py")
+    )
     # A different tree has no receipt.
     (repo / "lib.py").write_text("VALUE = 3\n", encoding="utf-8")
     assert (
@@ -1444,8 +1452,9 @@ def test_an_importer_run_asks_one_worker_per_file_at_its_declared_memory(
     assert consumer_gate._importer_demand(argv, 1, root=root).cpus == half
 
 
+@pytest.mark.parametrize("prebuild", [False, True])
 def test_the_farm_runs_the_presubmit_importer_session_at_head(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch, prebuild: bool
 ) -> None:
     """The farm runs the same presubmit command with its own interpreter, as
     one pytest gate at the checkout's HEAD; a farm failure is reported with
@@ -1469,33 +1478,32 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
         assert purpose is trunk_landing.FarmPurpose.EXEC
         sent.append((head, gates, host))
         return trunk_landing.RemoteRun(
-            [(1.0, "pytest")], logs, "pytest failed", passed=(0,)
+            [(1.0, "pytest")], logs, "pytest failed", passed=(0,) if prebuild else ()
         )
 
     monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
     monkeypatch.setattr(
         consumer_gate,
         "presubmit_pytest_argv",
-        lambda _root, tests: ["/mac/python", "-m", "pytest", "-q", *tests],
+        lambda _root, tests, config: ["/mac/python", "-m", "pytest", "-q", *tests],
     )
     from tools import molt_dev_policy
 
     monkeypatch.setattr(molt_dev_policy.GateConfig, "load", lambda _path: object())
     run, reports, command = consumer_gate._run_importers_on_farm(
-        repo, {("node", "python"): ("tests/test_x.py",)}, "farm-a"
+        repo, {("node", "python"): ("tests/test_x.py",)}, "farm-a", prebuild, None
     )
     head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
-    # The backend prebuild leads, so the session is the second gate.
-    assert run.failure and reports == [logs / "gate-002.junit.xml"]
+    assert run.failure and reports == [
+        logs / ("gate-002.junit.xml" if prebuild else "gate-001.junit.xml")
+    ]
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
     assert (sent_head, host) == (head, "farm-a")
-    assert gates[0].command == molt_dev_policy.backend_prebuild_command()
-    assert (
-        len(gates) == 2
-        and gates[1].pytest
-        and gates[1].toolchains == ("node", "python")
-    )
+    if prebuild:
+        assert gates[0].command == molt_dev_policy.backend_prebuild_command()
+    assert len(gates) == 1 + int(prebuild)
+    assert gates[-1].pytest and gates[-1].toolchains == ("node", "python")
 
 
 @pytest.mark.parametrize("deferred", [False, True])
@@ -1568,6 +1576,7 @@ def test_local_partial_run_cannot_cache_a_full_importer_pass(
                 consumer_gate.proof_child_environment(os.environ),
                 (first,),
                 (group,),
+                {},
             ),
         )
         assert consumer_gate.run(repo, paths, pytest_args=None) == 0

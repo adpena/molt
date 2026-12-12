@@ -339,43 +339,17 @@ def _host_syntax_facts_gate() -> Iterator[_SyntaxFactsGate]:
 def host_syntax_facts(
     _host_syntax_facts_gate: _SyntaxFactsGate,
 ) -> "syntax_facts.SyntaxFactsProducer":
-    """The process's default syntax facts producer is a host tool, not a subject.
+    """Admit the real compiler once, only for tests that request discovery.
 
-    It builds the backend compiler when Rust changed, so only a test that
-    runs discovery requests it, and a session that collects no such test
-    never builds. Session scope admits it before any function fixture of the
-    first requesting test, so no test's fakes decide it, and its reads are
-    inputs of the requesting tests only (tests/observed_inputs.py).
-
-    Admitted inside a test, it took the test's re-rooted build control and
-    product store (``_isolated_build_control``, ``_isolated_product_stores``)
-    and its environment. Every xdist worker then held a lock of its own over
-    the one shared Cargo output, and a worker's no-op ``cargo build``
-    re-linked the binary while another worker read it: twelve concurrent
-    builds in the slot-03 landing (2026-11-30) failed with "Cargo output
-    changed during identity read". Admission here runs with the session's
-    environment and the host's placement, both taken at session start: the
-    host's build lock admits one builder per Cargo output, the host's product
-    store serves the stored generation to every later worker and run, and no
-    test's settings decide the producer every later test uses.
+    Every worker must see the prebuild's product store, build lock and compiler
+    selection. A private lock over a shared Cargo output lets a second worker
+    relink the binary during identity verification.
     """
-    from molt.cli.runtime_paths import _build_state_root_cached
+    from tests.host_tool_fixtures import host_tool_admission
 
     gate = _host_syntax_facts_gate
-    with pytest.MonkeyPatch.context() as patch:
-        for module, name, value in gate.placement:
-            patch.setattr(module, name, value)
-        for key in os.environ.keys() - gate.environment.keys():
-            patch.delenv(key)
-        for key, value in gate.environment.items():
-            patch.setenv(key, value)
-        # The cache holds roots the test's placement resolved; it must
-        # hold none of the host's after admission either.
-        _build_state_root_cached.cache_clear()
-        try:
-            gate.producer = gate.admit()
-        finally:
-            _build_state_root_cached.cache_clear()
+    with host_tool_admission(gate):
+        gate.producer = gate.admit()
     return gate.producer
 
 
