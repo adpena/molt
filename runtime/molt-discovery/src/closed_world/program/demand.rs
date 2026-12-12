@@ -131,6 +131,7 @@ struct ClassFacts {
     bases: Vec<SourceKey>,
     members: Vec<Member>,
     definitions: Vec<SourceKey>,
+    implicit: HashSet<SourceKey>,
     /// The body's own `def` and `class` statements by the name they bind,
     /// in name order.
     defined: Vec<(Name, SourceKey)>,
@@ -203,7 +204,7 @@ pub enum OpenClass {
     /// Another live class inherits from it.
     Subclassed,
     /// The class or an instance reaches code the pass cannot follow.
-    Unfollowed,
+    Unfollowed(DemandPhase),
 }
 
 /// Why a call or read can enter a method other than as a method of its
@@ -233,8 +234,11 @@ impl std::fmt::Display for OpenClass {
         f.write_str(match self {
             OpenClass::Open => "the class may hold or inherit members its body does not name",
             OpenClass::Subclassed => "another class inherits the initializer",
-            OpenClass::Unfollowed => {
-                "the class or an instance reaches code the analysis cannot follow"
+            OpenClass::Unfollowed(phase) => {
+                return write!(
+                    f,
+                    "the class or an instance reaches untracked code through {phase:?}"
+                );
             }
         })
     }
@@ -424,16 +428,15 @@ struct SourceDemands {
     /// The live classes that define each member name. A class going live
     /// dispatches every pending call on its members: the fixed point.
     implementers: HashMap<Name, Vec<Callable>>,
-    /// Classes an instance of which may exist or escape: every member
-    /// body they define may run (rapid type analysis).
+    /// Classes available for dispatch at reached member calls.
     live: HashSet<Callable>,
     escaped_modules: HashSet<ModuleId>,
     /// Origins code the pass cannot follow may receive.
     escaped: HashSet<Callable>,
     /// Live classes some live class inherits from.
     subclassed: HashSet<Callable>,
-    /// Classes a demand other than a read, call or construction reaches.
-    unfollowed: HashSet<Callable>,
+    /// A class that escapes exposes even members without a named call.
+    unfollowed: HashMap<Callable, DemandPhase>,
     /// The call sites that invoke each class.
     constructions: HashMap<Callable, BTreeSet<usize>>,
     instance_losses: HashMap<Callable, SourceKey>,
@@ -665,6 +668,11 @@ impl SourceDemands {
             bases: class.bases.clone(),
             members,
             definitions: class.definitions.clone(),
+            implicit: class
+                .defined
+                .iter()
+                .filter_map(|(name, key)| crate::namespace_summary::is_dunder(name).then_some(*key))
+                .collect(),
             defined,
             open: class.open,
         }
@@ -817,10 +825,12 @@ impl SourceDemands {
             })
             .collect();
         if !arguments.is_empty() {
-            if arguments
-                .iter()
-                .all(|(_, s)| s.as_ref() == UNMATCHED_ARGUMENT || self.literal_inputs.contains(s))
-            {
+            if arguments.iter().all(|(_, s)| {
+                s.as_ref() == UNMATCHED_ARGUMENT || self.literal_inputs.contains(s)
+                      // A split, strip or slice can only yield a substring.
+                      // The union of all input substrings is still finite.
+                      || self.literal_inputs.iter().any(|input| input.contains(s.as_ref()))
+            }) {
                 self.scheduled.insert((
                     module,
                     DemandOwner {
@@ -952,8 +962,32 @@ impl SourceDemands {
             for (origin, usage) in effects.drain(..) {
                 match origin {
                     Origin::Callable(key) => self.apply(&members, key, usage),
+                    Origin::BoundMethod(key) => {
+                        if let Use::Invoke(site) | Use::InvokeBound(site) = usage {
+                            self.invoke(site, key, Binding::Instance, members.declarations);
+                        } else if let Use::Demand(demand) = usage
+                            && !matches!(demand.phase, DemandPhase::Read | DemandPhase::Factory)
+                        {
+                            self.apply(&members, key, usage);
+                        }
+                    }
                     Origin::Instance(key) => {
                         let site = match usage {
+                            Use::Select(select) => {
+                                let (name, target) = self.selects[select];
+                                for member in self.member_origins(key, name) {
+                                    if self.origin_kind(key.0, member) == MemberKind::Function {
+                                        self.flow
+                                            .produce(target, Origin::BoundMethod((key.0, member)));
+                                    } else {
+                                        self.flow.register(
+                                            Value::Source(key.0, member),
+                                            Use::Forward(target),
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
                             Use::InstanceLoss(site) => site,
                             Use::Demand(d)
                                 if matches!(
@@ -963,6 +997,7 @@ impl SourceDemands {
                                         | DemandPhase::OpaqueArgument
                                 ) =>
                             {
+                                self.expose_class(&members, key, d.phase);
                                 d.source
                             }
                             Use::Invoke(site) | Use::InvokeBound(site) => {
@@ -1050,11 +1085,14 @@ impl SourceDemands {
                 return;
             }
             (MemberKind::Class, Use::Demand(demand)) => {
-                if !matches!(
+                if matches!(
                     demand.phase,
-                    DemandPhase::Read | DemandPhase::Call | DemandPhase::Class
+                    DemandPhase::Escape
+                        | DemandPhase::Expose
+                        | DemandPhase::OpaqueArgument
+                        | DemandPhase::Mutate
                 ) {
-                    self.unfollowed.insert(origin);
+                    self.expose_class(members, origin, demand.phase);
                 }
                 if demand.phase != DemandPhase::Read {
                     self.make_live(members, origin);
@@ -1140,8 +1178,8 @@ impl SourceDemands {
             Some(OpenClass::Open)
         } else if self.subclassed.contains(&origin) {
             Some(OpenClass::Subclassed)
-        } else if self.escaped.contains(&origin) || self.unfollowed.contains(&origin) {
-            Some(OpenClass::Unfollowed)
+        } else if let Some(&phase) = self.unfollowed.get(&origin) {
+            Some(OpenClass::Unfollowed(phase))
         } else {
             None
         }
@@ -1474,9 +1512,31 @@ impl SourceDemands {
         }
     }
 
-    /// An instance of the class may exist: every body it defines may run,
-    /// and so may every body of its bases. Every call dispatched by the
-    /// name of one of its members may select that member.
+    /// Only an opaque consumer can select an arbitrary member. Losing
+    /// precision after an earlier construction must still wake its methods.
+    fn expose_class(&mut self, members: &Members<'_, '_>, origin: Callable, phase: DemandPhase) {
+        if let Some(old) = self.unfollowed.get_mut(&origin) {
+            *old = (*old).min(phase);
+            return;
+        }
+        self.unfollowed.insert(origin, phase);
+        if let Some(class) = self.classes.get(&origin) {
+            for &source in &class.definitions {
+                if members.declarations.contains_key(&(origin.0, source)) {
+                    self.scheduled.insert((
+                        origin.0,
+                        DemandOwner {
+                            source,
+                            arguments: Vec::new(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A live class enables protocol hooks and member calls. Merely
+    /// constructing an instance does not execute every named method.
     fn make_live(&mut self, members: &Members<'_, '_>, origin: Callable) {
         if !self.live.insert(origin) {
             return;
@@ -1491,13 +1551,15 @@ impl SourceDemands {
                     self.flow
                         .produce(Value::Source(module, receiver), Origin::Instance(origin));
                 }
-                self.scheduled.insert((
-                    module,
-                    DemandOwner {
-                        source: definition,
-                        arguments: Vec::new(),
-                    },
-                ));
+                if class.open || class.implicit.contains(&definition) {
+                    self.scheduled.insert((
+                        module,
+                        DemandOwner {
+                            source: definition,
+                            arguments: Vec::new(),
+                        },
+                    ));
+                }
             }
         }
         for &base in &class.bases {

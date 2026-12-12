@@ -14,6 +14,7 @@ pub(super) type Callable = (ModuleId, SourceKey);
 pub(super) enum Origin {
     Callable(Callable),
     Instance(Callable),
+    BoundMethod(Callable),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Value {
@@ -72,7 +73,7 @@ impl CallableFlow {
             .flat_map(Incidences::candidates)
             .filter_map(|origin| match origin {
                 Origin::Callable(key) => Some(key),
-                Origin::Instance(_) => None,
+                Origin::Instance(_) | Origin::BoundMethod(_) => None,
             })
     }
 
@@ -87,7 +88,7 @@ impl CallableFlow {
             for (origin, usage) in joined.drain(..) {
                 match usage {
                     Use::Forward(next) => self.produce(next, origin),
-                    Use::InstanceLoss(_) if matches!(origin, Origin::Callable(_)) => {}
+                    Use::InstanceLoss(_) if !matches!(origin, Origin::Instance(_)) => {}
                     _ => effects.push((origin, usage)),
                 }
             }

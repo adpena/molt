@@ -2951,7 +2951,7 @@ mod tests {
             "    return Expression()\n",
         );
         let texts = [
-            "from dialect import build\nbuild().sql(dialect='spark')\n",
+            "from dialect import build\nbuild().sql(dialect=' spark ,opts')\n",
             dialect,
             "",
             "",

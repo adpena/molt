@@ -223,7 +223,7 @@ fn literal_string(tree: &Tree, node: Option<NodeId>) -> Option<&str> {
     }
 }
 
-fn is_dunder(name: &str) -> bool {
+pub(crate) fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
