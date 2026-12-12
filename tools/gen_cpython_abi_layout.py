@@ -65,7 +65,7 @@ RUST_SCALAR_LAYOUT = (
 RUST_HOOK_LAYOUT = (
     REPO_ROOT / "runtime/molt-cpython-abi/src/runtime_hooks_layout_generated.rs"
 )
-RUST_RICH_COMPARE = REPO_ROOT / "runtime/molt-obj-model/src/rich_compare_generated.rs"
+RUST_RICH_COMPARE = REPO_ROOT / "runtime/molt-scalar/src/rich_compare_generated.rs"
 C_INSPECTION_LAYOUT_H = (
     REPO_ROOT / "include/molt/shared/_molt_cpython_inspection.generated.h"
 )

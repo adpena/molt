@@ -327,7 +327,7 @@ def boxed_abi_findings(
         "runtime/molt-cpython-abi/src/capsule_layout_generated.rs",
         "runtime/molt-cpython-abi/src/scalar_layout_generated.rs",
         "runtime/molt-cpython-abi/src/runtime_hooks_layout_generated.rs",
-        "runtime/molt-obj-model/src/rich_compare_generated.rs",
+        "runtime/molt-scalar/src/rich_compare_generated.rs",
         "runtime/molt-cpython-abi/src/type_layout_generated.rs",
         "runtime/molt-cpython-abi/src/dict_layout_generated.rs",
         "runtime/molt-cpython-abi/src/exception_layout_generated.rs",
