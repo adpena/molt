@@ -45,12 +45,18 @@ impl DictLookup {
 pub enum ContainerMethod {
     Split,
     Update,
+    Join,
+    Startswith,
+    Endswith,
 }
 impl ContainerMethod {
     pub fn from_source(name: &str) -> Option<Self> {
         match name {
             "split" => Some(Self::Split),
             "update" => Some(Self::Update),
+            "join" => Some(Self::Join),
+            "startswith" => Some(Self::Startswith),
+            "endswith" => Some(Self::Endswith),
             _ => None,
         }
     }

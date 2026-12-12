@@ -73,6 +73,7 @@ impl Emitter<'_> {
                 } else {
                     self.reaching_value(*value)
                 };
+                let method = ContainerMethod::from_source(attr);
                 let (operation, needs_default) = match tree.node(literal) {
                     Node::Dict { .. }
                         if DictLookup::from_source(attr) == Some(DictLookup::Get)
@@ -82,18 +83,35 @@ impl Emitter<'_> {
                     }
                     Node::Constant {
                         value: Constant::Str(_),
-                    } if ContainerMethod::from_source(attr) == Some(ContainerMethod::Split)
-                        && args.len() <= 2 =>
-                    {
-                        (
-                            if args.len() == 2 {
-                                OpKind::StringSplitMax
-                            } else {
-                                OpKind::StringSplit
-                            },
-                            args.is_empty(),
-                        )
-                    }
+                    } if args.len() == 1 && method != Some(ContainerMethod::Split) => (
+                        match method {
+                            Some(ContainerMethod::Join) => OpKind::StringJoin,
+                            Some(ContainerMethod::Startswith) => OpKind::StringStartswith,
+                            Some(ContainerMethod::Endswith) => OpKind::StringEndswith,
+                            _ => return Ok(None),
+                        },
+                        false,
+                    ),
+                    Node::Constant {
+                        value: Constant::Bytes(_),
+                    } if args.len() == 1 => (
+                        match method {
+                            Some(ContainerMethod::Startswith) => OpKind::BytesStartswith,
+                            Some(ContainerMethod::Endswith) => OpKind::BytesEndswith,
+                            _ => return Ok(None),
+                        },
+                        false,
+                    ),
+                    Node::Constant {
+                        value: Constant::Str(_),
+                    } if method == Some(ContainerMethod::Split) && args.len() <= 2 => (
+                        if args.len() == 2 {
+                            OpKind::StringSplitMax
+                        } else {
+                            OpKind::StringSplit
+                        },
+                        args.is_empty(),
+                    ),
                     _ => return Ok(None),
                 };
                 let mut operands = vec![self.captured_expression(*value)?.name];

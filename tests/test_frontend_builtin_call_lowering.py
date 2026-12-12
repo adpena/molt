@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.frontend.lowering.op_kinds_generated import WireOpKind
-from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-from tests.source_declaration_support import module_function
+from tests.source_declaration_support import assert_shared_tuple, module_function
 
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
@@ -777,36 +776,6 @@ def test_dynamic_callable_result_does_not_inherit_lexical_return_hint(
     assert call.args == [callee]
     assert call.kind == expected_kind
     assert not any(op.kind.startswith("CALLARGS_") for op in generator.current_ops)
-
-
-def _shared_tuple(
-    generator: SimpleTIRGenerator,
-    source: str,
-    ops: list[SimpleIROp],
-    value: str,
-    expected: tuple[str | int, ...],
-) -> None:
-    """Follow the constant operand back to the source site and its contents."""
-    receipts = generator.source_callable_bodies
-    assert receipts is not None
-    definitions = {op["out"]: op for op in ops if op.get("out")}
-    load = definitions[value]
-    assert load["kind"] == "call" and load["s_value"] == "molt_module_constant"
-    _, index = load["args"]
-    assert definitions[index]["kind"] == "const"
-    slot = definitions[index]["value"]
-    sites = []
-    for node in ast.walk(ast.parse(source)):
-        if (
-            isinstance(node, (ast.Tuple, ast.ImportFrom))
-            and receipts.tuples.get(python_node_source_key(node)) == slot
-        ):
-            sites.append(
-                tuple(alias.name for alias in node.names)
-                if isinstance(node, ast.ImportFrom)
-                else ast.literal_eval(node)
-            )
-    assert sites == [expected]
 
 
 def _statement_import(
@@ -3076,7 +3045,7 @@ def test_nested_listcomp_function_does_not_capture_comprehension_target() -> Non
     data_literal_var = next(
         op["out"] for op in outer_ops if op.get("s_value") == "molt_module_constant"
     )
-    _shared_tuple(gen, source, outer_ops, data_literal_var, ("a", "b"))
+    assert_shared_tuple(gen, source, outer_ops, data_literal_var, ("a", "b"))
     data_cell_var = next(
         op["args"][0]
         for op in outer_ops
@@ -4967,7 +4936,7 @@ def test_bootstrap_fromlist_prepares_all_children_before_any_binding(
     ]
     name, parent, fromlist = prepare["args"]
     assert definitions[name]["s_value"] == "pkg"
-    _shared_tuple(gen, source, ops, fromlist, ("child", "broken", "later"))
+    assert_shared_tuple(gen, source, ops, fromlist, ("child", "broken", "later"))
     assert _module_import_targets(ops) == {"pkg"}
     assert not _import_transaction_details(ops)
     parent_load = definitions[parent]
@@ -5027,7 +4996,7 @@ def test_nonbootstrap_fromlist_has_only_public_transaction_owner(
     )
     if in_function:
         args = _statement_import(ops, "pkg")
-        _shared_tuple(gen, source, ops, args[3], ("child", "broken"))
+        assert_shared_tuple(gen, source, ops, args[3], ("child", "broken"))
     else:
         assert _import_transaction_details(ops) == [("pkg", ("child", "broken"), 0)]
     assert not _module_import_targets(ops)
@@ -5720,7 +5689,7 @@ def test_internal_module_vararg_function_import_preserves_supplied_tuple() -> No
     call = _positional_call(
         func_ops, _module_attr_accesses(func_ops, "module_get_global", "zeros"), 1
     )
-    _shared_tuple(gen, source, func_ops, call["args"][1], (2, 3))
+    assert_shared_tuple(gen, source, func_ops, call["args"][1], (2, 3))
     assert all(
         not (
             op.get("kind") == "call" and op.get("s_value") == "py.molt.gpu.tensor.zeros"

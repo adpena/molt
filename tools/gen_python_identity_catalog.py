@@ -1639,7 +1639,7 @@ def render_discovery_rust(schema: Schema) -> str:
 
     for enum, roles in (
         ("DictLookup", ("Get", "Pop", "Setdefault")),
-        ("ContainerMethod", ("Split", "Update")),
+        ("ContainerMethod", ("Split", "Update", "Join", "Startswith", "Endswith")),
     ):
         lines.extend(
             [

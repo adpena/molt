@@ -10,6 +10,8 @@ from molt.compiled_symbols import module_function_symbol
 from molt.frontend import BuiltinClass, ClassId, SimpleTIRGenerator
 from molt.frontend._types import OBJECT_CLASS
 from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+from tests.namespace_summary_test_support import rust_own_namespace_writes
 from tests.class_model_support import class_model
 from tests.source_declaration_support import module_function
 
@@ -679,7 +681,11 @@ def test_malformed_literal_format_evaluates_arguments_before_error(
     if local:
         source = "def invoke(effect):\n    return " + source
         function_name = "py.__main__.invoke"
-    generator = SimpleTIRGenerator()
+    # Exclude missing-parameter checks from the formatter's error path.
+    generator = SimpleTIRGenerator(
+        namespace_premise=PythonNamespacePremise((), 0, 0, (), ())
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == function_name
@@ -807,7 +813,11 @@ def test_field_before_bad_format_brace_is_owned_by_actual_formatter(
     if local:
         source = "def invoke(effect):\n    return " + source
         function_name = "py.__main__.invoke"
-    generator = SimpleTIRGenerator()
+    # Exclude missing-parameter checks from the formatter's error path.
+    generator = SimpleTIRGenerator(
+        namespace_premise=PythonNamespacePremise((), 0, 0, (), ())
+    )
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
     generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == function_name

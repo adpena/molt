@@ -1218,24 +1218,28 @@ s = stdev(values[1:4])
         calls = [
             op
             for op in ops
-            if op["kind"] == ("call_bind" if local_import else "call_func")
-            and op.get("source_line") == line
+            if op["kind"] == "call_func" and op.get("source_line") == line
         ]
         assert len(calls) == 1
         callee, argument = (definitions[value] for value in calls[0]["args"])
         if local_import:
-            assert argument["kind"] == "callargs_new"
-            pushes = [
+            # Follow the active binding through its frame store. Both
+            # acquisition and use must refer to the same imported member.
+            while callee["kind"] in {"binding_alias", "copy", "identity_alias"}:
+                callee = definitions[callee["args"][0]]
+            assert callee["kind"] == "load_var"
+            (store,) = [
                 op
                 for op in ops
-                if op["kind"] == "callargs_push_pos"
-                and op["args"][0] == argument["out"]
+                if op["kind"] == "store_var" and op["var"] == callee["var"]
             ]
-            assert len(pushes) == 1
-            argument = definitions[pushes[0]["args"][1]]
-            assert callee["var"] == name
-        assert callee["kind"] == ("load_var" if local_import else "module_get_global")
-        if not local_import:
+            home = definitions[store["args"][0]]
+            assert home["kind"] == "frame_home_store"
+            imported = definitions[home["args"][0]]
+            assert imported["kind"] == "module_import_from"
+            assert definitions[imported["args"][1]]["s_value"] == name
+        else:
+            assert callee["kind"] == "module_get_global"
             assert definitions[callee["args"][1]]["s_value"] == name
         assert argument["kind"] == "slice"
         assert ops.index(callee) < ops.index(argument) < ops.index(calls[0])

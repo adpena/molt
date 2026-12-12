@@ -14,6 +14,7 @@ from molt.frontend import (
 )
 from molt.frontend._types import BUILTIN_TYPE_TAGS
 from molt.frontend.diagnostics import FrontendRejection
+from tests.source_declaration_support import assert_shared_tuple
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -157,15 +158,21 @@ def test_callable_body_uses_its_activation_builtin_namespace(
     generator.visit(
         generator.prepare_source(f"def value():\n    return {name}({arguments})\n")
     )
-    ops = generator.funcs_map["py.__main__.value"]["ops"]
-    constants = {op.result.name: op.args[0] for op in ops if op.kind == "CONST_STR"}
-    callee = next(
-        op.result
-        for op in ops
-        if op.kind == "MODULE_GET_GLOBAL" and constants.get(op.args[1].name) == name
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"] == "py.__main__.value"
     )
-    call = next(op for op in ops if op.kind == "CALL_FUNC" and op.args[0] is callee)
-    assert call.result.type_hint == "Any"
+    constants = {op["out"]: op["s_value"] for op in ops if op["kind"] == "const_str"}
+    (callee,) = [
+        op["out"]
+        for op in ops
+        if op["kind"] == "module_get_global" and constants.get(op["args"][1]) == name
+    ]
+    (call,) = [
+        op for op in ops if op["kind"] == "call_func" and op["args"][0] == callee
+    ]
+    assert call.get("type_hint", "Any") == "Any"
 
 
 @pytest.mark.parametrize(
@@ -188,13 +195,20 @@ def test_rebound_global_or_import_alias_cannot_bypass_live_dispatch(
 ) -> None:
     generator = SimpleTIRGenerator()
     generator.visit(generator.prepare_source(source))
-    ops = generator.funcs_map["py.__main__.value"]["ops"]
-    assert not any(op.kind == "FLOAT_FROM_OBJ" for op in ops)
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"] == "py.__main__.value"
+    )
+    assert not any(op["kind"] == "float_from_obj" for op in ops)
     if method is None:
-        assert any(op.kind == "CALL_FUNC" for op in ops)
+        assert any(op["kind"] == "call_func" for op in ops)
     else:
-        # An attribute callee is CPython's method-form load of the live object.
-        assert _live_method_call(ops, method).kind == "CALL_LOADED_METHOD"
+        (load,) = [
+            op for op in ops if op["kind"] == "load_method" and op["s_value"] == method
+        ]
+        (call,) = [op for op in ops if op["kind"] == "call_loaded_method"]
+        assert call["args"][:2] == [load["var"], load["out"]]
 
 
 def test_alias_acquisition_reads_live_builtin_object() -> None:
@@ -328,21 +342,17 @@ def test_known_constructor_result_survives_callbackful_invocation() -> None:
 def test_proven_list_constructor_uses_original_operand_extension(callee: str) -> None:
     prefix = "constructor = list\n" if callee == "constructor" else ""
     generator = SimpleTIRGenerator()
-    generator.visit(generator.prepare_source(prefix + f"result = {callee}((1, 2))\n"))
+    program = prefix + f"result = {callee}((1, 2))\n"
+    generator.visit(generator.prepare_source(program))
     ops = generator.funcs_map["molt_main"]["ops"]
-    constants = {
-        op.result.name: op.args[0]
-        for op in ops
-        if op.kind == "CONST" and op.result is not None
-    }
-    source = next(
-        op.result
-        for op in ops
-        if op.kind == "TUPLE_NEW"
-        and [constants.get(arg.name) for arg in op.args] == [1, 2]
-    )
     extension = next(op for op in ops if op.kind == "LIST_EXTEND")
-    assert extension.args[1] is source
+    wire = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"] == "molt_main"
+    )
+    (published,) = [op for op in wire if op["kind"] == "list_extend"]
+    assert_shared_tuple(generator, program, wire, published["args"][1], (1, 2))
     assert any(op.kind == "LIST_NEW" and op.result is extension.args[0] for op in ops)
     assert extension.args[0].type_hint == "list"
     assert generator.global_elem_hints[extension.args[0].name] == "int"
@@ -544,14 +554,14 @@ def test_proven_builtin_binding_does_not_prove_exact_protocol_result(
     generator.visit(
         generator.prepare_source(f"def convert(source):\n    return {expression}\n")
     )
-    conversions = [
-        op
-        for function in generator.funcs_map.values()
-        for op in function["ops"]
-        if op.kind == kind
-    ]
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"].endswith(".convert")
+    )
+    conversions = [op for op in ops if op["kind"] == kind.lower()]
     assert conversions
-    assert all(op.result.type_hint == "Any" for op in conversions)
+    assert all(op.get("type_hint", "Any") == "Any" for op in conversions)
 
 
 @pytest.mark.parametrize("expression", ['str("EXACT")', "str(123)", "str(True)"])
@@ -560,14 +570,14 @@ def test_proven_builtin_string_constructor_keeps_exact_result(expression: str) -
     generator.visit(
         generator.prepare_source(f"def convert():\n    return {expression}\n")
     )
-    conversions = [
-        op
-        for function in generator.funcs_map.values()
-        for op in function["ops"]
-        if op.kind == "STR_FROM_OBJ"
-    ]
+    ops = next(
+        fn["ops"]
+        for fn in generator.to_json()["functions"]
+        if fn["name"].endswith(".convert")
+    )
+    conversions = [op for op in ops if op["kind"] == "str_from_obj"]
     assert conversions
-    assert all(op.result.type_hint == "str" for op in conversions)
+    assert all(op.get("type_hint", "Any") == "str" for op in conversions)
 
 
 def test_inner_string_conversion_precedes_later_base_evaluation() -> None:
