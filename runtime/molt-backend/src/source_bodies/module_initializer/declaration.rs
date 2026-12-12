@@ -659,7 +659,11 @@ impl Emitter<'_> {
         let mut parameter_custody = vec![ParameterCustody::Transferred; params.len()];
         if class_free {
             params.insert(0, molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned());
-            parameter_custody.insert(0, ParameterCustody::Borrowed);
+            // A closure-only entry transfers no arguments. Its canonical
+            // borrowed custody vector is absent.
+            if !parameter_custody.is_empty() {
+                parameter_custody.insert(0, ParameterCustody::Borrowed);
+            }
         }
         let function_body = FunctionIR {
             name: (*symbol).to_owned(),

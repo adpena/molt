@@ -242,16 +242,7 @@ impl OwnerSession {
         id: ModuleId,
         revision: &mut SourceRevision,
     ) -> Result<Arc<Input>, SourceInputError> {
-        let namespace = revision
-            .namespaces
-            .entry(binding.package.map(str::to_owned))
-            .or_insert_with(|| {
-                Arc::new(OwnerNamespace::from(&namespace_summary(
-                    revision.source.tree(),
-                    binding.package,
-                    target,
-                )))
-            });
+        let namespace = revision.namespace(binding.package, target);
         let names = |xs: &[String]| {
             xs.iter()
                 .map(|s| Box::<str>::from(s.as_str()))
@@ -294,7 +285,7 @@ impl OwnerSession {
             normal_none_intrinsics: normal_none_intrinsics(premise)?,
             entry_members: members(&premise.entry_member_writes)?,
             members: members(&premise.member_writes)?,
-            namespace: Arc::clone(namespace),
+            namespace,
         }))
     }
 

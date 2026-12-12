@@ -59,6 +59,24 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
             false,
         ),
         module("open", "globals()[key] = fake\nlen(x)\n", &[], false),
+        module(
+            "prepared",
+            "class C:\n    def print(ns): ns['len'] = fake\n    print(globals())\nlen(())\n",
+            &[],
+            false,
+        ),
+        module(
+            "dispatch",
+            "isinstance(globals(), policy)\nlen(())\n",
+            &[],
+            false,
+        ),
+        module(
+            "forwarded",
+            "def check(ns): isinstance(ns, policy)\ncheck(globals())\nlen(())\n",
+            &[],
+            false,
+        ),
         module("rebound", "len(())\n", &[], true),
     ];
     let members = PythonMember::BUILTINS_OPEN.mask();
@@ -123,6 +141,9 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         Ok(PythonIdentity::BUILTIN_RANGE)
     );
     assert_eq!(modules["open"]["len"], Err(BuiltinWriter::ComputedOwnWrite));
+    for writer in ["prepared", "dispatch", "forwarded"] {
+        assert_eq!(modules[writer]["len"], Err(BuiltinWriter::ComputedOwnWrite));
+    }
     let (mask, refusals) = lowering_fields(&inputs[0], &inputs);
     assert_eq!(
         mask,

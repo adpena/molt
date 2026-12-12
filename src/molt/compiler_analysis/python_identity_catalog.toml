@@ -1252,7 +1252,7 @@ name = "isinstance"
 identity = "BUILTIN_ISINSTANCE"
 guard = "BUILTINS_ISINSTANCE"
 shape = false
-role = "observes_arguments"
+# __instancecheck__ receives the subject and can mutate a supplied mapping.
 
 [[builtin]]
 name = "issubclass"

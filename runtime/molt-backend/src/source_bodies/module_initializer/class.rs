@@ -169,6 +169,10 @@ impl<'t> Emitter<'t> {
             .module
             .clone()
             .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
+        // A class suite executes in its prepared mapping. In particular the
+        // enclosing function's fast homes, annotations, handler targets and
+        // loop exits are not available inside this frame.
+        let enclosing_callable = self.callable_scope.take();
         let enclosing_module = self.module.replace(module.clone());
         let class_cell = layout.class_cells.class.then(|| {
             let missing = self.value(OpIR::new(OpKind::Missing), None).name;
@@ -232,6 +236,7 @@ impl<'t> Emitter<'t> {
         }
         self.class_namespace = enclosing_class;
         self.module = enclosing_module;
+        self.callable_scope = enclosing_callable;
         let end = self.ops.len();
         self.current_line = Some(position.line);
         self.exception_label = outer_failure;

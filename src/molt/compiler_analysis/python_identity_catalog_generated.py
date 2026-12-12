@@ -1015,7 +1015,6 @@ BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES: Final[IdentityMask] = (
     int(PythonIdentity.BUILTIN_SET) |
     int(PythonIdentity.BUILTIN_STR) |
     int(PythonIdentity.BUILTIN_TUPLE) |
-    int(PythonIdentity.BUILTIN_ISINSTANCE) |
     int(PythonIdentity.BUILTIN_ENUMERATE) |
     int(PythonIdentity.BUILTIN_HASH) |
     int(PythonIdentity.BUILTIN_ID) |

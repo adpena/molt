@@ -6,7 +6,6 @@ use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, Operand, StatementExit, located_operations,
 };
 use crate::source_bodies::ModuleCallableContext;
-use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_codegen_abi::{
     GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_CONTROL_BYTES, GENERATOR_RESUME_RETURNED,
 };
@@ -234,16 +233,7 @@ impl<'t> Emitter<'t> {
         let closure = self.task_value(offset, pos).name;
         let index = self.int(index as i64);
         let cell = self.runtime_call(RuntimeFn::ClosureCell, [closure, index], pos);
-        let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
-        self.check_binding(
-            &value,
-            BuiltinExc::NameError,
-            &format!(
-                "cannot access free variable '{name}' where it is not associated with a value in enclosing scope"
-            ),
-            pos,
-        );
-        Some(value)
+        Some(self.load_free_cell(name, cell, pos))
     }
 
     pub(in crate::source_bodies) fn store_task_word(

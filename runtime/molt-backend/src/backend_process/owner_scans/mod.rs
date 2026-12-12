@@ -155,6 +155,22 @@ struct SourceRevision {
     file_execution: Option<(Vec<String>, bool)>,
 }
 
+impl SourceRevision {
+    fn namespace(&mut self, package: Option<&str>, target: TargetMinor) -> Arc<OwnerNamespace> {
+        Arc::clone(
+            self.namespaces
+                .entry(package.map(str::to_owned))
+                .or_insert_with(|| {
+                    Arc::new(OwnerNamespace::from(&namespace_summary(
+                        self.source.tree(),
+                        package,
+                        target,
+                    )))
+                }),
+        )
+    }
+}
+
 /// Each parsed generation stays with its source slot and target. Discovery
 /// and owner queries share the tree that the initializer can lower.
 #[derive(Default)]
@@ -453,17 +469,8 @@ impl OwnerSession {
         if premise.foreign_writes.is_none() || premise.code_rebinding {
             return Ok(answer);
         }
+        let namespace = revision.namespace(input.package.as_deref(), target);
         let source = &revision.source;
-        let namespace = revision
-            .namespaces
-            .entry(input.package.clone())
-            .or_insert_with(|| {
-                Arc::new(OwnerNamespace::from(&namespace_summary(
-                    source.tree(),
-                    input.package.as_deref(),
-                    target,
-                )))
-            });
         let owner =
             |key: &wire::SourceKey| activation_key(key).filter(|key| source.has_owner(*key));
         let words = |items: &[String]| {

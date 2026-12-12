@@ -623,7 +623,7 @@ impl<'t> Emitter<'t> {
         } else {
             operand
         };
-        if !self.leave_regions(Exit::Return, pos)? {
+        if !self.leave_regions(Exit::Return, Some(&value.name), pos)? {
             return Ok(());
         }
         self.restore_exception_stack(false);
@@ -678,7 +678,8 @@ impl<'t> Emitter<'t> {
                 Ok(StatementExit::Normal)
             }
             Node::Delete { targets }
-                if self.callable_scope.is_some() && self.stateful.is_none() =>
+                if (self.callable_scope.is_some() || self.class_namespace.is_some())
+                    && self.stateful.is_none() =>
             {
                 for &target in targets {
                     self.delete_target(target, pos)?;
@@ -709,7 +710,9 @@ impl<'t> Emitter<'t> {
                 }
                 Ok(StatementExit::Normal)
             }
-            Node::AugAssign { target, op, value } if self.callable_scope.is_some() => {
+            Node::AugAssign { target, op, value }
+                if self.callable_scope.is_some() || self.class_namespace.is_some() =>
+            {
                 let place = self.place(*target)?;
                 let old = self.read_place(*target, &place)?;
                 let old = self.capture(old, *target)?;
@@ -760,7 +763,7 @@ impl<'t> Emitter<'t> {
                 } else {
                     Exit::Continue
                 };
-                self.leave_regions(exit, Some(pos))?;
+                self.leave_regions(exit, None, Some(pos))?;
                 Ok(StatementExit::Return)
             }
             Node::With {
@@ -1201,6 +1204,16 @@ impl<'t> Emitter<'t> {
                 if molt_discovery::lexical::reserved_name_write(name, Ctx::Del).is_some() {
                     return Err(BodyRefusal::ReservedNameWrite);
                 }
+                if let Some(namespace) = &self.class_namespace {
+                    if namespace.globals.contains(name.as_ref()) {
+                        self.delete_global(name, pos);
+                    } else {
+                        let mapping = namespace.mapping.clone();
+                        let key = self.string(name);
+                        self.runtime_call(RuntimeFn::NamespaceDel, [mapping, key], pos);
+                    }
+                    return Ok(());
+                }
                 let (scopes, scope) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
                 match scopes.storage(scope, name) {
                     Storage::Global => {
@@ -1310,7 +1323,13 @@ impl<'t> Emitter<'t> {
 
     fn write_place(&mut self, place: Place<'_>, value: String, pos: Position) -> Lowered<()> {
         match place {
-            Place::Name(name) => return self.store_callable_name(name, value, pos),
+            Place::Name(name) => {
+                if let Some(module) = self.module.clone() {
+                    self.store_source_name(&module, name, value, Some(pos));
+                } else {
+                    return self.store_callable_name(name, value, pos);
+                }
+            }
             Place::Attribute { object, attr } => {
                 let mut store = OpIR::new(OpKind::SetAttrGenericObj);
                 store.s_value = Some(attr.to_owned());
@@ -1648,6 +1667,19 @@ impl<'t> Emitter<'t> {
         lowered
     }
 
+    fn load_free_cell(&mut self, name: &str, cell: String, pos: Option<Position>) -> Operand {
+        let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
+        self.check_binding(
+            &value,
+            BuiltinExc::NameError,
+            &format!(
+                "cannot access free variable '{name}' where it is not associated with a value in enclosing scope"
+            ),
+            pos,
+        );
+        value
+    }
+
     fn read_name(&mut self, id: NodeId, name: &str) -> Lowered<Operand> {
         let pos = self.tree.position(id);
         if let Some(module) = self.module.clone() {
@@ -1670,11 +1702,7 @@ impl<'t> Emitter<'t> {
                     .class_free_cell
                     .clone()
                     .ok_or(BodyRefusal::NonParameterRead)?;
-                return Ok(Operand::owned(self.runtime_call(
-                    RuntimeFn::CellGet,
-                    [cell],
-                    pos,
-                )));
+                return Ok(self.load_free_cell(name, cell, pos));
             }
             Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
             _ => return Err(BodyRefusal::NonParameterRead),

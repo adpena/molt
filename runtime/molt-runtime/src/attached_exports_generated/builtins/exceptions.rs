@@ -24,6 +24,16 @@ pub unsafe extern "C" fn molt_bridge_exception_class(__context: u64, kind_code: 
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_bridge_exception_class_attached_body(_py, kind_code)
 }
+#[unsafe(export_name = "molt_exception_traceback__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_exception_traceback(__context: u64, exc_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_exception_traceback,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_exception_traceback_attached_body(_py, exc_bits)
+}
 #[unsafe(export_name = "molt_exception_trace_prepend__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_exception_trace_prepend(__context: u64, exc_bits: u64) -> u64 {

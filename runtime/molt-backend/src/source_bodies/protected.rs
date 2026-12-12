@@ -1,7 +1,6 @@
 //! Synchronous protected regions. Loads precede entry and the target store
 //! is part of the protected body. The loaded exit belongs to the region.
 use super::{BodyRefusal, Emitter, Home, Lowered, RuntimeFn, StatementExit};
-use molt_codegen_abi::exception_layout::{ExceptionAttributeField, ExceptionLayoutRoot};
 use molt_codegen_abi::method_site::SpecialMethod;
 use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::tir::lowering_model::{
@@ -25,6 +24,13 @@ pub(super) enum Region<'t> {
         position: Position,
     },
     With(Manager),
+    // CPython's POP_VALUE block. An overriding transfer discards the
+    // previous result only after evaluating its own operand.
+    PendingReturn {
+        value: String,
+        handler: i64,
+        outer: i64,
+    },
     Try {
         handler: i64,
         outer: i64,
@@ -167,7 +173,12 @@ impl<'t> Emitter<'t> {
 
     // The result has already been captured. An exit failure belongs to
     // the enclosing scope, never to the manager whose exit was invoked.
-    pub(super) fn leave_regions(&mut self, exit: Exit, pos: Option<Position>) -> Lowered<bool> {
+    pub(super) fn leave_regions(
+        &mut self,
+        exit: Exit,
+        result: Option<&str>,
+        pos: Option<Position>,
+    ) -> Lowered<bool> {
         use RegionAction as A;
         let saved = self.exception_label;
         'unwind: for index in (0..self.regions.len()).rev() {
@@ -185,12 +196,25 @@ impl<'t> Emitter<'t> {
                     // only see regions outside the one it is replacing.
                     let suspended = self.regions.split_off(index);
                     self.current_line = None;
-                    let cleanup = self.branch(body, position, &mut Self::statement)?;
+                    let cleanup = if let Some(value) = result {
+                        self.finally_over_return(value, body, position, pos)?
+                    } else {
+                        self.branch(body, position, &mut Self::statement)?
+                    };
                     self.regions.extend(suspended);
                     if cleanup != StatementExit::Normal {
                         self.exception_label = saved;
                         return Ok(false);
                     }
+                }
+                Region::PendingReturn {
+                    value,
+                    handler,
+                    outer,
+                } => {
+                    self.exception_label = outer;
+                    self.emit_label(OpKind::TryEnd, handler, pos);
+                    self.emit_effect(OpKind::DecRef, [value], pos);
                 }
                 Region::Try { handler, outer } => {
                     self.exception_label = outer;
@@ -246,6 +270,47 @@ impl<'t> Emitter<'t> {
         }
         self.exception_label = saved;
         Ok(true)
+    }
+
+    fn finally_over_return(
+        &mut self,
+        value: &str,
+        body: &'t [NodeId],
+        position: Position,
+        pos: Option<Position>,
+    ) -> Lowered<StatementExit> {
+        let handler = self.label();
+        let outer = std::mem::replace(&mut self.exception_label, handler);
+        self.start_protected(handler, pos);
+        self.regions.push(Region::PendingReturn {
+            value: value.to_owned(),
+            handler,
+            outer,
+        });
+        let cleanup = self.branch(body, position, &mut Self::statement)?;
+        self.regions.pop();
+        self.exception_label = outer;
+        let resume = (cleanup == StatementExit::Normal).then(|| self.label());
+        if let Some(resume) = resume {
+            self.emit_label(OpKind::TryEnd, handler, pos);
+            self.emit_label(OpKind::Jump, resume, pos);
+        }
+        // Failure of the final suite supersedes the original completion
+        // too. Keep the raised exception pending across the release.
+        self.emit_label(OpKind::Label, handler, pos);
+        self.emit_label(OpKind::TryEnd, handler, pos);
+        self.push(OpIR::new(OpKind::ExceptionPush), pos);
+        self.push(OpIR::new(OpKind::ExceptionPop), pos);
+        let mut release = OpIR::new(OpKind::DecRef);
+        release.args = Some(vec![value.to_owned()]);
+        release.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+        self.push(release, pos);
+        self.forward_exception(outer, pos);
+        self.emit_label(OpKind::Jump, outer, pos);
+        if let Some(resume) = resume {
+            self.emit_label(OpKind::Label, resume, pos);
+        }
+        Ok(cleanup)
     }
 
     pub(super) fn try_statement(
@@ -473,7 +538,16 @@ impl<'t> Emitter<'t> {
             match action {
                 RegionAction::ClearHandlerName => {
                     match bound {
-                        Some(HandlerName::Home(slot)) => self.clear_local(slot, pos),
+                        Some(HandlerName::Home(slot)) => {
+                            // Publish None before releasing the old value.
+                            // Its finalizer can read this same frame.
+                            let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                            let mut store = OpIR::new(OpKind::FrameHomeStore);
+                            store.value = Some(slot as i64);
+                            store.args = Some(vec![none]);
+                            self.value(store, pos);
+                            self.clear_local(slot, pos);
+                        }
                         Some(HandlerName::Global(name)) => {
                             // CPython first replaces the exception, then deletes
                             // the binding even if the handler deleted it already.
@@ -521,19 +595,10 @@ impl<'t> Emitter<'t> {
                     self.emit_label(OpKind::TryStart, cleanup, pos);
                     self.emit_effect(OpKind::ExceptionContextSet, [error.clone()], pos);
                     let class = self.emit_value(OpKind::TypeOf, [error.clone()], pos);
-                    let mut trace = OpIR::new(OpKind::GetAttrGenericObj);
-                    trace.s_value = Some(
-                        ExceptionLayoutRoot::Base
-                            .attribute_declarations()
-                            .find(|field| field.field == ExceptionAttributeField::Traceback)
-                            .expect("base exception traceback")
-                            .python_name
-                            .to_owned(),
-                    );
-                    trace.args = Some(vec![error.clone()]);
-                    let traceback = self.value(trace, pos);
+                    let traceback =
+                        self.runtime_call(RuntimeFn::ExceptionTraceback, [error.clone()], pos);
                     let mut operands = Vec::from(manager.exit.clone());
-                    operands.extend([class, error.clone(), traceback.name]);
+                    operands.extend([class, error.clone(), traceback]);
                     let result = self.call_loaded(operands, None, pos);
                     callback = Some((cleanup, error, result.name));
                 }

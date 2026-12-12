@@ -338,6 +338,7 @@ impl OwnerSession {
             else {
                 return Err(format!("initializer source changed: {}", module.module));
             };
+            let namespace = revision.namespace(input.package.as_deref(), target);
             let source = revision.source.clone();
             let shape = source.initializer_shape();
             if shape == InitializerShape::Unsupported {
@@ -382,8 +383,15 @@ impl OwnerSession {
             let imports = ModuleImportPolicy {
                 fixed_rows: &fixed_rows,
                 hook: match module.import_hook {
-                    wire::ProgramImportHook::Canonical => ImportHook::Canonical,
-                    wire::ProgramImportHook::ObserveFrame => ImportHook::ObserveFrame,
+                    wire::ProgramImportHook::Canonical
+                        if matches!(
+                            namespace.initializer_builtin_writes,
+                            super::InitializerBuiltinWrites::Names(_)
+                        ) =>
+                    {
+                        ImportHook::Canonical
+                    }
+                    _ => ImportHook::ObserveFrame,
                 },
             };
             let frame_locals_may_be_written =

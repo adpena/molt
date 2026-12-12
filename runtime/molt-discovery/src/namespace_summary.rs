@@ -147,14 +147,6 @@ fn exposes_writer(kind: BuiltinContainer, method: &str) -> bool {
     )
 }
 
-/// Whether the builtin `name` only reads its arguments
-/// (`role = "observes_arguments"`). The caller proves no binding shadows it.
-fn builtin_observes_arguments(name: &str) -> bool {
-    builtin_identity(name).is_some_and(|(identity, _)| {
-        BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES.intersects(identity.mask())
-    })
-}
-
 /// The standard import-hook objects and their native container kinds.
 const IMPORT_HOOK_OBJECTS: [(&str, BuiltinContainer); 4] = [
     ("sys.modules", BuiltinContainer::Dict),
@@ -816,14 +808,26 @@ impl MappingFlow {
         let func_name = name_id(tree, func)?;
         let mut scope = self.scope(call);
         while let Some(current) = scope {
+            // LOAD_NAME consults a prepared class mapping even without a
+            // lexical declaration. It cannot prove a builtin or module reader.
+            if matches!(tree.node(current), Node::ClassDef { .. })
+                && self.scope(call) == Some(current)
+            {
+                return None;
+            }
             if self.scope_binds(current, func_name) {
                 return None;
             }
             scope = self.scope(current);
         }
-        if builtin_identity(func_name)
-            .is_some_and(|(identity, _)| self.mapping_readers.intersects(identity.mask()))
-        {
+        if builtin_identity(func_name).is_some_and(|(identity, _)| {
+            // Only a complete unary observation borrows this operand.
+            // Multiple arguments can hand it to a metaclass, while a
+            // keyword can make the result retain the mapping itself.
+            self.mapping_readers.intersects(identity.mask())
+                && (CODE_EXECUTION_CALL_IDENTITIES.intersects(identity.mask())
+                    || (args == [value] && keywords.is_empty()))
+        }) {
             return Some(Vec::new());
         }
         let callee = *self.functions.get(func_name)?;
@@ -2499,6 +2503,11 @@ impl<'t> Collector<'t> {
         match func {
             "getattr" if args.len() >= 2 => {
                 let attribute = literal_string(tree, Some(args[1]));
+                // A dynamically selected field can be a live frame mapping.
+                // The consumer still has to write it or pass it to a writer.
+                if attribute.is_none() {
+                    self.frame_locals_use(site);
+                }
                 match attribute {
                     Some(attribute) if GLOBALS_ATTRIBUTES.contains(&attribute) => {
                         self.namespace_use(site, None)
@@ -2628,12 +2637,12 @@ impl<'t> Collector<'t> {
         if mapping_observation(tree, value, parent) {
             return true;
         }
-        let Some((func, args, _)) = parent.and_then(|parent| call_parts(tree, parent)) else {
-            return false;
-        };
-        args.contains(&value)
-            && name_id(tree, func).is_some_and(builtin_observes_arguments)
-            && self.resolves_to_builtin(func)
+        // Use the same resolution and argument proof for a direct mapping
+        // as for its aliases and forwarded parameters.
+        parent.is_some_and(|call| {
+            call_parts(tree, call).is_some()
+                && !self.mapping_flow().escape_writes(tree, value, parent)
+        })
     }
 
     /// `_item_write`: (writes, literal name).

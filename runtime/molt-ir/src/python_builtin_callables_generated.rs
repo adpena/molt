@@ -254,60 +254,393 @@ pub fn python_builtin_callable(name: &str) -> Option<&'static PythonBuiltinCalla
 use crate::runtime_fn_generated::RuntimeFn;
 use molt_python_identity::PythonIdentity;
 
-pub(crate) const fn builtin_callable_entry(identity: PythonIdentity) -> Option<(RuntimeFn, bool)> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeneratedBuiltinDefaultValue {
+    Missing,
+    EmptyTuple,
+    None,
+    Bool(bool),
+    Int(i64),
+    Str(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub struct PositionalLayout {
+    pub fixed: usize,
+    pub packed: bool,
+    pub defaults: &'static [GeneratedBuiltinDefaultValue],
+}
+
+pub(crate) const fn builtin_callable_entry(
+    identity: PythonIdentity,
+) -> Option<(RuntimeFn, Option<PositionalLayout>)> {
     Some(match identity {
-        PythonIdentity::BUILTIN_BUILD_CLASS => (RuntimeFn::BuildClassBuiltin, false),
-        PythonIdentity::BUILTINS_IMPORT => (RuntimeFn::ImportlibImportTransaction, true),
-        PythonIdentity::BUILTIN_ABS => (RuntimeFn::AbsBuiltin, true),
-        PythonIdentity::BUILTIN_AITER => (RuntimeFn::Aiter, true),
-        PythonIdentity::BUILTIN_ALL => (RuntimeFn::AllBuiltin, true),
-        PythonIdentity::BUILTIN_ANEXT => (RuntimeFn::AnextBuiltin, true),
-        PythonIdentity::BUILTIN_ANY => (RuntimeFn::AnyBuiltin, true),
-        PythonIdentity::BUILTIN_ASCII => (RuntimeFn::AsciiFromObj, true),
-        PythonIdentity::BUILTIN_BIN => (RuntimeFn::BinBuiltin, true),
-        PythonIdentity::BUILTIN_CALLABLE => (RuntimeFn::CallableBuiltin, true),
-        PythonIdentity::BUILTIN_CHR => (RuntimeFn::Chr, true),
-        PythonIdentity::BUILTIN_COMPILE => (RuntimeFn::CompileBuiltin, true),
-        PythonIdentity::BUILTIN_DELATTR => (RuntimeFn::DelAttrName, true),
-        PythonIdentity::BUILTIN_DIR => (RuntimeFn::DirBuiltin, true),
-        PythonIdentity::BUILTIN_DIVMOD => (RuntimeFn::DivmodBuiltin, true),
-        PythonIdentity::BUILTIN_ENUMERATE => (RuntimeFn::EnumerateBuiltin, true),
-        PythonIdentity::BUILTIN_FILTER => (RuntimeFn::FilterBuiltin, true),
-        PythonIdentity::BUILTIN_FORMAT => (RuntimeFn::FormatBuiltin, true),
-        PythonIdentity::BUILTIN_GETATTR => (RuntimeFn::GetattrBuiltin, true),
-        PythonIdentity::BUILTIN_GLOBALS => (RuntimeFn::GlobalsBuiltin, true),
-        PythonIdentity::BUILTIN_HASATTR => (RuntimeFn::HasAttrName, true),
-        PythonIdentity::BUILTIN_HASH => (RuntimeFn::HashBuiltin, true),
-        PythonIdentity::BUILTIN_HEX => (RuntimeFn::HexBuiltin, true),
-        PythonIdentity::BUILTIN_ID => (RuntimeFn::Id, true),
-        PythonIdentity::BUILTIN_ISINSTANCE => (RuntimeFn::Isinstance, true),
-        PythonIdentity::BUILTIN_ISSUBCLASS => (RuntimeFn::Issubclass, true),
-        PythonIdentity::BUILTIN_ITER => (RuntimeFn::IterBuiltin, true),
-        PythonIdentity::BUILTIN_LEN => (RuntimeFn::Len, true),
-        PythonIdentity::BUILTIN_LOCALS => (RuntimeFn::LocalsBuiltin, true),
-        PythonIdentity::BUILTIN_MAP => (RuntimeFn::MapBuiltin, false),
-        PythonIdentity::BUILTIN_MAX => (RuntimeFn::MaxBuiltin, false),
-        PythonIdentity::BUILTIN_MIN => (RuntimeFn::MinBuiltin, false),
-        PythonIdentity::BUILTIN_NEXT => (RuntimeFn::NextBuiltin, true),
-        PythonIdentity::BUILTIN_OCT => (RuntimeFn::OctBuiltin, true),
-        PythonIdentity::BUILTIN_ORD => (RuntimeFn::Ord, true),
-        PythonIdentity::BUILTIN_PRINT => (RuntimeFn::PrintBuiltin, false),
-        PythonIdentity::BUILTIN_REPR => (RuntimeFn::ReprBuiltin, true),
-        PythonIdentity::BUILTIN_REVERSED => (RuntimeFn::ReversedBuiltin, true),
-        PythonIdentity::BUILTIN_SETATTR => (RuntimeFn::SetAttrName, true),
-        PythonIdentity::BUILTIN_SORTED => (RuntimeFn::SortedBuiltin, false),
-        PythonIdentity::BUILTIN_SUM => (RuntimeFn::SumBuiltin, true),
-        PythonIdentity::BUILTIN_VARS => (RuntimeFn::VarsBuiltin, true),
-        PythonIdentity::BUILTIN_ZIP => (RuntimeFn::ZipBuiltin, false),
+        PythonIdentity::BUILTIN_BUILD_CLASS => (RuntimeFn::BuildClassBuiltin, None),
+        PythonIdentity::BUILTINS_IMPORT => (
+            RuntimeFn::ImportlibImportTransaction,
+            Some(PositionalLayout {
+                fixed: 5,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ABS => (
+            RuntimeFn::AbsBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_AITER => (
+            RuntimeFn::Aiter,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ALL => (
+            RuntimeFn::AllBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ANEXT => (
+            RuntimeFn::AnextBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ANY => (
+            RuntimeFn::AnyBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ASCII => (
+            RuntimeFn::AsciiFromObj,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_BIN => (
+            RuntimeFn::BinBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_CALLABLE => (
+            RuntimeFn::CallableBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_CHR => (
+            RuntimeFn::Chr,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_COMPILE => (
+            RuntimeFn::CompileBuiltin,
+            Some(PositionalLayout {
+                fixed: 6,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_DELATTR => (
+            RuntimeFn::DelAttrName,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_DIR => (
+            RuntimeFn::DirBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_DIVMOD => (
+            RuntimeFn::DivmodBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ENUMERATE => (
+            RuntimeFn::EnumerateBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_FILTER => (
+            RuntimeFn::FilterBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_FORMAT => (
+            RuntimeFn::FormatBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_GETATTR => (
+            RuntimeFn::GetattrBuiltin,
+            Some(PositionalLayout {
+                fixed: 3,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_GLOBALS => (
+            RuntimeFn::GlobalsBuiltin,
+            Some(PositionalLayout {
+                fixed: 0,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_HASATTR => (
+            RuntimeFn::HasAttrName,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_HASH => (
+            RuntimeFn::HashBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_HEX => (
+            RuntimeFn::HexBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ID => (
+            RuntimeFn::Id,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ISINSTANCE => (
+            RuntimeFn::Isinstance,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ISSUBCLASS => (
+            RuntimeFn::Issubclass,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ITER => (
+            RuntimeFn::IterBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_LEN => (
+            RuntimeFn::Len,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_LOCALS => (
+            RuntimeFn::LocalsBuiltin,
+            Some(PositionalLayout {
+                fixed: 0,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_MAP => (
+            RuntimeFn::MapBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: true,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_MAX => (
+            RuntimeFn::MaxBuiltin,
+            Some(PositionalLayout {
+                fixed: 0,
+                packed: true,
+                defaults: &[
+                    GeneratedBuiltinDefaultValue::None,
+                    GeneratedBuiltinDefaultValue::Missing,
+                ],
+            }),
+        ),
+        PythonIdentity::BUILTIN_MIN => (
+            RuntimeFn::MinBuiltin,
+            Some(PositionalLayout {
+                fixed: 0,
+                packed: true,
+                defaults: &[
+                    GeneratedBuiltinDefaultValue::None,
+                    GeneratedBuiltinDefaultValue::Missing,
+                ],
+            }),
+        ),
+        PythonIdentity::BUILTIN_NEXT => (
+            RuntimeFn::NextBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_OCT => (
+            RuntimeFn::OctBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ORD => (
+            RuntimeFn::Ord,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_PRINT => (
+            RuntimeFn::PrintBuiltin,
+            Some(PositionalLayout {
+                fixed: 0,
+                packed: true,
+                defaults: &[
+                    GeneratedBuiltinDefaultValue::Str(" "),
+                    GeneratedBuiltinDefaultValue::Str("\n"),
+                    GeneratedBuiltinDefaultValue::None,
+                    GeneratedBuiltinDefaultValue::Bool(false),
+                ],
+            }),
+        ),
+        PythonIdentity::BUILTIN_REPR => (
+            RuntimeFn::ReprBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_REVERSED => (
+            RuntimeFn::ReversedBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_SETATTR => (
+            RuntimeFn::SetAttrName,
+            Some(PositionalLayout {
+                fixed: 3,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_SORTED => (
+            RuntimeFn::SortedBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[
+                    GeneratedBuiltinDefaultValue::None,
+                    GeneratedBuiltinDefaultValue::Bool(false),
+                ],
+            }),
+        ),
+        PythonIdentity::BUILTIN_SUM => (
+            RuntimeFn::SumBuiltin,
+            Some(PositionalLayout {
+                fixed: 2,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_VARS => (
+            RuntimeFn::VarsBuiltin,
+            Some(PositionalLayout {
+                fixed: 1,
+                packed: false,
+                defaults: &[],
+            }),
+        ),
+        PythonIdentity::BUILTIN_ZIP => (
+            RuntimeFn::ZipBuiltin,
+            Some(PositionalLayout {
+                fixed: 0,
+                packed: true,
+                defaults: &[GeneratedBuiltinDefaultValue::Bool(false)],
+            }),
+        ),
         _ => return None,
     })
 }
 
-/// The public builtin entry for an exact positional call.
-pub fn positional_builtin_entry(identity: PythonIdentity, arity: usize) -> Option<RuntimeFn> {
-    let (runtime, positional) = builtin_callable_entry(identity)?;
-    (positional
-        && crate::tir::call_targets::positional_runtime_candidate(runtime, arity.checked_add(1)?)
-            .is_some())
-    .then_some(runtime)
+/// The boxed physical entry for a supplied positional argument vector.
+pub fn positional_builtin_entry(
+    identity: PythonIdentity,
+    arity: usize,
+) -> Option<(RuntimeFn, PositionalLayout)> {
+    let (runtime, layout) = builtin_callable_entry(identity)?;
+    let layout = layout?;
+    if arity < layout.fixed || (!layout.packed && arity != layout.fixed) {
+        return None;
+    }
+    let slots = layout.fixed + usize::from(layout.packed) + layout.defaults.len();
+    crate::tir::call_targets::positional_runtime_candidate(runtime, slots + 1)?;
+    Some((runtime, layout))
 }
