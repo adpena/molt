@@ -896,8 +896,8 @@ grow a new string without bound.
 The cut from `09bb77b750` through `ee99741d2c` removes the Python graph
 replay, graph discovery and source demand modules. Across 46 files under
 `src/molt` it removes 16,800 lines and adds 1,805. These counts describe
-ownership. The performance comparison still needs cold, ready and edited
-builds on the same workload and host.
+ownership. The [edit comparison](#local-transfers-across-edits) below
+measures the later Rust route on the same workload and host.
 
 The source request acquires the build's selected compiler process before
 graph construction. The daemon holds one accepted filesystem revision.
@@ -1091,8 +1091,92 @@ and an edit to the entry. Both matched CPython 3.15.2 on all three runs.
 The cold pair added 85.19 s. Discovery and held compilation account for
 85.10 s of that difference, while IR lowering fell 1.94 s. These phases
 overlap. The earlier revision alone varied from 242.54 to 302.57 s across
-runs. This pair identifies where to investigate. Causal attribution and
-throughput qualification remain open.
+runs. The following comparison isolates the extra graph work. Throughput
+qualification remains open.
+
+#### Local transfers across edits
+
+An edit starts discovery from current roots and a narrow writer premise.
+Seeding the solve with old edges can keep an import cycle alive after its
+last caller disappears. Provider resolution grows the catalog in batches.
+Namespace closure then widens writer and activation premises. The old
+demand table retained just the last premise per module and dropped
+providers absent from intermediate catalogs. This discarded both the
+narrow and the wider answers on the next edit.
+
+The admitted revision now owns the local transfers reached across those
+catalogs. Each query binds the module slot, immutable source, package
+context, target, owner and finite arguments. A change to callback writes
+must preserve every positive and negative binding answer the evaluator
+read. A new opaque activation set requires a new projection when the unit
+consulted that set. Code rebinding independently binds its own set.
+Only requested answers enter the next revision. The solver still derives
+provider admission, call edges and interprocedural flow from current inputs.
+
+Rust issued 5,168 bodies and 568,200 operations at `d172d0eaf9` and
+6,036 bodies and 790,732 operations at both later revisions. The cold
+graph grew before IR lowering. Both earlier routes ran 14 demand solves.
+Moving from `d172d0eaf9` to the required Rust route increased
+fresh owner scans from 14,521 to 19,803. The solver now accounts for
+exposed classes and writes through escaped mappings. A possible write
+through the builtins mapping widened the canonical member mask from one
+member to all members in the first closure. The second namespace widening
+alone accounted for 5,184 of the 5,282 extra scans, rising from four
+to 5,188. Of those 5,188, activation visibility alone
+changed for 2,841, callback writes alone for 2,046, both for 300 and other
+policy inputs as well for one. Only 193 of the 2,841 consulted activation
+visibility. The foreign writer set grew from 587 to 607 names. Only
+`source` was new in the generator and parser name tables. Each repeated
+string-context evaluation solved the module again.
+
+At `7b8703efcf`, that widening required 1,161 fresh scans, including
+70 with finite strings instead of 1,769. Its scan and admission time fell
+from 33.02 to 1.71 s in probes whose first solve took 40.38 and 40.09 s.
+The cold build made 15,776 fresh scans. The edit still reached 100,742
+owner queries in 14 solves, but inherited 15,774 answers, including all
+4,675 string contexts. Only the edited entry ran again, once under each
+of two premises. The ready build made no scans. Edit scan and admission
+time fell from 189.14 to 0.26 s in the instrumented runs.
+
+| Linux AArch64 product measurement | Required Rust bodies | With local transfer reuse |
+|---|---:|---:|
+| SQLGlot cold / ready / edit (s) | 387.76 / 7.82 / 203.37 | 268.89 / 7.18 / 34.01 |
+| Graph cold / ready / edit (s) | 167.91 / 0.121 / 186.76 | 98.78 / 0.114 / 16.76 |
+| Edit IR lowering / held compilation (s) | 3.52 / 5.25 | 3.04 / 4.72 |
+| Cold IR lowering / held compilation (s) | 34.73 / 175.04 | 27.94 / 131.11 |
+| Edit command peak RSS (KiB) | 2,434,368 | 2,434,072 |
+
+These uninstrumented builds used the same fixture, invocation and host as
+the preceding comparison. The edit appended a print to the entry. All
+5,184 owner decisions agreed after normalizing checkout roots. Both builds
+matched CPython on each input, including the changed 58,127-byte output.
+Peak RSS for the whole farm job rose from 6.48 to 6.69 GiB. Those jobs
+also built the compiler and the latter included orders ETL. Shared host
+speed varied. The probes isolate the repeated work. The exact share of the
+original 34.53 s cold graph increase and the cause of the change in held
+compilation time remain unmeasured.
+
+An independent orders ETL edit changed the loop limit from 60 to 61.
+In instrumented runs, the same eight solves required 1,411 fresh evaluations
+before and four after. The latter belonged to the two functions in the
+edited file. Graph time fell from 0.825 to 0.214 s. The uninstrumented
+candidate took 17.10 s cold, 3.34 s ready and 4.54 s edited. All variants
+matched CPython, including the changed total of 194,614,400.
+A separate provider edit switched the import in a re-exported function.
+Both native graphs withdrew the old provider. LLVM, Cranelift and linked
+Wasm reproduced the CPython output change from 22 to 18.
+
+The instrumented edit spent 14.99 s settling the catalogs. The 467 calls to
+`SourceDemands::collect` included 5.73 s revisiting call targets as import
+sinks propagated and 3.20 s rebuilding declarations and member indexes
+and observing reached units. Only the first observation of a scan adds
+its flow facts. The next dependency to isolate is the call site whose
+target becomes a sink. Its arguments may also need refinement when a
+new literal or parameter partition enters the solve.
+The uninstrumented edit spent 16.76 s on discovery and 6.46 s on backend
+preparation. HF-908 stays open.
+
+#### Earlier coverage measurements
 
 At `b103718dc9` the Linux x86-64 publisher issued bodies for all
 62,275 pinned Lib owners under the canonical import hook with an empty
@@ -1436,7 +1520,9 @@ max over map and eight for the other three programs.
 Direct len and held-out abs matched the baseline on every measured iteration.
 LLVM whole-process Callgrind deltas across two alternating 200,000-iteration
 comparisons ranged from −0.024 to +0.051 instructions per iteration.
-The loop measurements cover these programs and inputs only.
+Repeating these probes at `7b8703efcf` matched all 60 individual
+instruction counts from `0b7487ae03` and the runtime entry deltas in
+all eight cells. The measurements cover these programs and inputs only.
 
 ## Porting method
 
