@@ -1163,6 +1163,9 @@ pub struct ResolvedInitializer {
 /// class's initializer may have an unresolved entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReceiverFacts {
+    /// A class object escaped, or a write can change member selection on
+    /// one of its instances. These are class sites, not deferred functions.
+    pub exposed_classes: BTreeSet<SourceKey>,
     /// (method, class statement), sorted.
     pub exact_receivers: Vec<(SourceKey, SourceKey)>,
     pub resolved_initializers: Vec<ResolvedInitializer>,
@@ -1612,24 +1615,84 @@ impl SourceDemands {
 }
 
 impl SourceDemands {
+    /// A field store is independent of method lookup only when no class
+    /// in the receiver's ancestry can supply that member. Inspect the
+    /// completed value flow so late imports and aliases count as bases.
+    fn may_shadow(&self, receiver: Callable, names: Option<&[Box<str>]>) -> bool {
+        let Some(names) = names else { return true };
+        let mut pending = vec![receiver];
+        let mut seen = HashSet::new();
+        while let Some(owner) = pending.pop() {
+            if !seen.insert(owner) {
+                continue;
+            }
+            let Some(class) = self.classes.get(&owner) else {
+                return true;
+            };
+            if class.open
+                || names.iter().any(|name| {
+                    self.names.find(name).is_some_and(|key| {
+                        class.member(key).is_some() || class.defined(key).next().is_some()
+                    })
+                })
+            {
+                return true;
+            }
+            for &base in &class.bases {
+                let before = pending.len();
+                pending.extend(self.flow.origins(Value::Source(owner.0, base)).copied());
+                if pending.len() == before {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// The operands whose value reaches a reached member write's receiver:
     /// the receivers, closed backward over bound formals' actuals.
-    fn member_write_operands(
+    fn member_writers(
         &self,
         graph: &BTreeMap<ModuleId, ModuleDiscovery>,
+        receivers: &mut BTreeMap<ModuleId, ReceiverFacts>,
     ) -> BTreeSet<Operand> {
-        let mut written: HashSet<(ModuleId, SourceKey)> = HashSet::new();
-        let mut pending: Vec<(ModuleId, SourceKey)> = graph
-            .iter()
-            .flat_map(|(&id, module)| {
-                module.reached_units().flat_map(move |unit| {
-                    unit.scan
-                        .attribute_writes
-                        .iter()
-                        .flat_map(move |write| write.receivers.iter().map(move |&key| (id, key)))
-                })
-            })
-            .collect();
+        let mut expose = |(module, source): Callable| {
+            receivers
+                .entry(module)
+                .or_default()
+                .exposed_classes
+                .insert(source);
+        };
+        for &origin in self.unfollowed.keys() {
+            expose(origin);
+        }
+        let mut written = HashSet::new();
+        let mut pending = Vec::new();
+        for (&id, module) in graph {
+            for unit in module.reached_units() {
+                for write in &unit.scan.attribute_writes {
+                    for &key in &write.receivers {
+                        pending.push((id, key));
+                        for receiver in self.flow.instances(Value::Source(id, key)) {
+                            if self.may_shadow(receiver, write.names.as_deref()) {
+                                expose(receiver);
+                            }
+                        }
+                    }
+                }
+                // Exposing the mapping permits writes without an attribute
+                // store, including through aliases retained by other code.
+                for attr in &unit.scan.attributes {
+                    if DemandProtocol::from_source(&attr.name) == Some(DemandProtocol::Dict) {
+                        for &key in &attr.receivers {
+                            for receiver in self.flow.instances(Value::Source(id, key)) {
+                                expose(receiver);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         while let Some(value) = pending.pop() {
             if written.insert(value)
                 && let Some(actuals) = self.actuals.get(&value)
@@ -1793,8 +1856,8 @@ impl ProgramScanCache {
                 )
             })
         });
-        let member_write_operands = demands.member_write_operands(&program.discovered);
-        let receivers = demands.receiver_facts();
+        let mut receivers = demands.receiver_facts();
+        let member_write_operands = demands.member_writers(&program.discovered, &mut receivers);
         Ok(DemandDiscovery {
             modules: program.discovered,
             read_callables: demands.read,

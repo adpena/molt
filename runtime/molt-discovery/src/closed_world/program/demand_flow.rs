@@ -65,6 +65,17 @@ impl CallableFlow {
             .is_some_and(|row| row.candidates().copied().eq([Origin::Callable(target)]))
     }
 
+    pub(super) fn instances(&self, value: Value) -> impl Iterator<Item = Callable> + '_ {
+        self.values
+            .get(&value)
+            .into_iter()
+            .flat_map(Incidences::candidates)
+            .filter_map(|origin| match origin {
+                Origin::Instance(key) => Some(*key),
+                Origin::Callable(_) | Origin::BoundMethod(_) => None,
+            })
+    }
+
     /// The callable declarations published at a value so far.
     pub(super) fn origins(&self, value: Value) -> impl Iterator<Item = &Callable> {
         self.values

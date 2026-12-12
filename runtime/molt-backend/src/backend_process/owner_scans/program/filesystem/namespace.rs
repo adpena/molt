@@ -203,6 +203,9 @@ pub(super) fn close(
     // cannot follow may run under any activation.
     let mut opaque: BTreeMap<ModuleId, BTreeSet<SourceKey>> = BTreeMap::new();
     if let Some(program) = answer {
+        for (&id, facts) in &program.demand().receivers {
+            opaque.entry(id).or_default().extend(&facts.exposed_classes);
+        }
         for demand in &program.demand().open_demands {
             if matches!(demand.phase, DemandPhase::Escape | DemandPhase::Expose)
                 && program
