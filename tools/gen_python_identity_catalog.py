@@ -20,6 +20,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+from tools.gen_runtime_names import load_names  # noqa: E402
 from tools.generator_io import generator_main, rustfmt_source  # noqa: E402
 from tools.intrinsic_manifest import parse_intrinsic_manifest  # noqa: E402
 from tools.public_objects import (  # noqa: E402
@@ -1557,6 +1558,35 @@ def render_discovery_rust(schema: Schema) -> str:
         "//! `python_identity_catalog_generated.py`.\n\n",
         "use molt_python_identity::{Bits, IdentityMask, MemberMask, PythonIdentity, PythonMember};\n\n",
     ]
+
+    # Use the same frame links as the runtime and the same callable identities
+    # as the IR frame-introspection effect. Only the source reader sees text.
+    names = load_names()
+    operations = tomllib.loads(
+        (ROOT / "runtime/molt-ir/src/tir/op_kinds.toml").read_text(encoding="utf-8")
+    )
+    qualified = {
+        row["symbol"]: row["qualified"].rsplit(".", 1)
+        for row in operations["simpleir_runtime_qualified_callable"]
+    }
+    lines.append(
+        f'pub const FRAME_LOCALS: &str = "{names["FLocals"]}";\n'
+        "#[derive(Clone, Copy, PartialEq, Eq)]\n"
+        "pub enum FrameSource { Link, Factory, Callback }\n"
+        "pub fn frame_source(module: Option<&str>, member: &str) -> Option<FrameSource> {\n"
+        "match (module, member) {\n"
+    )
+    for link in ("FBack", "TbFrame", "GiFrame", "CrFrame", "AgFrame"):
+        lines.append(f'(_, "{names[link]}") => Some(FrameSource::Link),\n')
+    for symbol, role in (
+        ("molt_getframe", "Factory"),
+        ("molt_inspect_currentframe", "Factory"),
+        ("molt_sys_settrace", "Callback"),
+        ("molt_sys_setprofile", "Callback"),
+    ):
+        module, member = qualified[symbol]
+        lines.append(f'(Some("{module}"), "{member}") => Some(FrameSource::{role}),\n')
+    lines.append("_ => None,\n}\n}\n\n")
 
     def phase_variant(phase: str) -> str:
         return "".join(part.capitalize() for part in phase.split("_"))

@@ -290,7 +290,7 @@ outputs = [
   "runtime/molt-discovery/src/catalog_generated.rs",
   "runtime/molt-python-identity/src/identity_generated.rs",
 ]
-source = "src/molt/compiler_analysis/python_identity_catalog.toml + runtime/molt-runtime/Cargo.toml + runtime/molt-runtime/src/intrinsics/public_objects.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + runtime/builtin_binding_guards.toml + runtime/exception_kinds.toml + tools/gen_exception_kinds.py + tools/intrinsic_manifest.py + tools/generator_io.py"
+source = "src/molt/compiler_analysis/python_identity_catalog.toml + runtime/molt-ir/src/tir/runtime_names.toml + tools/gen_runtime_names.py + src/molt/rust_source_scan.py + runtime/molt-ir/src/tir/op_kinds.toml + runtime/molt-runtime/Cargo.toml + runtime/molt-runtime/src/intrinsics/public_objects.toml + tools/public_objects.py + runtime/molt-runtime/src/intrinsics/manifest.pyi + runtime/builtin_binding_guards.toml + runtime/exception_kinds.toml + tools/gen_exception_kinds.py + tools/intrinsic_manifest.py + tools/generator_io.py"
 check_mode = true
 check_command = "tools/gen_python_identity_catalog.py --check"
 toolchains = []

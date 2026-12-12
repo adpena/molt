@@ -20,8 +20,8 @@ use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 use crate::TargetMinor;
 use crate::catalog_generated::{
     BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BuiltinContainer, BuiltinMethodEffect,
-    CODE_EXECUTION_CALL_IDENTITIES, IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING,
-    MappingWriteScope, builtin_method_effect,
+    CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, FrameSource, IMPORT_SPEC_ATTRIBUTES,
+    IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect, frame_source,
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
@@ -1330,7 +1330,7 @@ impl<'t> Collector<'t> {
                                 .iter()
                                 .map(|&keyword| keyword_parts(tree, keyword).1),
                         )
-                        .any(|argument| literal_string(tree, Some(argument)) == Some("f_locals"));
+                        .any(|argument| literal_string(tree, Some(argument)) == Some(FRAME_LOCALS));
                     if mentions_f_locals {
                         self.frame_locals_use(site);
                     }
@@ -1479,6 +1479,9 @@ impl<'t> Collector<'t> {
                 );
             }
             let (module_name, member) = spelling.rsplit_once('.').unwrap_or(("", &spelling));
+            if let Some(source) = frame_source(Some(module_name), member) {
+                self.frame_source_use(site, source);
+            }
             if module_name == "builtins"
                 && let Some(accessor) = namespace_accessor(member)
             {
@@ -2016,18 +2019,108 @@ impl<'t> Collector<'t> {
         !self.module_declarations().bound.contains(name)
     }
 
+    /// A frame handed to another owner can supply its proxy through any
+    /// number of helpers. Charge that escape to the frame source, not every
+    /// unrelated object whose attributes a helper forwards.
+    fn frame_source_use(&mut self, site: Site, source: FrameSource) {
+        if self.target < TargetMinor::Py313 {
+            return;
+        }
+        let tree = self.tree;
+        let value = match source {
+            FrameSource::Link => Some(site.node),
+            FrameSource::Factory => site.parent.filter(|&call| {
+                call_parts(tree, call).is_some_and(|(func, _, _)| func == site.node)
+            }),
+            FrameSource::Callback => None,
+        };
+        if let Some(value) = value
+            && let Some(parent) = tree.parent(value)
+        {
+            match tree.node(parent) {
+                // The attribute has its own use, including f_back and f_locals.
+                Node::Attribute {
+                    value: receiver, ..
+                } if *receiver == value => return,
+                Node::Expr { .. } => return,
+                Node::Call { func, args, .. }
+                    if name_id(tree, *func).and_then(namespace_accessor)
+                        == Some(PythonIdentity::BUILTIN_GETATTR)
+                        && args.first() == Some(&value)
+                        && self.resolves_to_builtin(*func) =>
+                {
+                    // The getter handles writes. A returned or forwarded
+                    // result of unknown selection can also carry the proxy.
+                    if args
+                        .get(1)
+                        .is_some_and(|&key| literal_string(tree, Some(key)).is_some())
+                        || !self.escape_writes(self.site(parent))
+                    {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.record(
+            None,
+            None,
+            WriteConstruct::FrameLocals,
+            site,
+            RecordExtra::default(),
+        );
+    }
+
+    /// An unknown attribute being returned is not evidence of a store.
+    /// Preserve item writes and bound mutators, including local aliases.
+    /// Escaping frames and escaped getter functions are handled at source.
+    fn computed_proxy_use(&mut self, site: Site) {
+        let tree = self.tree;
+        let (value, parent, _) = Self::consumer(tree, site);
+        let Some(parent) = parent else { return };
+        let mutates = match tree.node(parent) {
+            Node::Subscript {
+                value: subject,
+                ctx,
+                ..
+            } => *subject == value && !matches!(ctx, Ctx::Load),
+            Node::Attribute {
+                value: subject,
+                attr,
+                ..
+            } => *subject == value && mapping_write_scope(attr).is_some(),
+            Node::Assign { .. } => self.escape_keys(site).is_some_and(|keys| !keys.is_empty()),
+            _ => false,
+        };
+        if mutates {
+            self.frame_locals_use(site);
+        }
+    }
+
     /// Follow the selected attribute to its consumer, including imported getters.
     fn getter_use(&mut self, site: Site, args: &[NodeId]) {
         let tree = self.tree;
         if args.len() < 2 || args[..2].iter().any(|&arg| is_starred(tree, arg)) {
-            self.frame_locals_use(site);
+            if args.iter().any(|&arg| is_starred(tree, arg)) {
+                self.frame_locals_use(site);
+            }
             return;
         }
         let attribute = literal_string(tree, Some(args[1]));
-        // A dynamically selected field can be a live frame mapping.
-        // The consumer still has to write it or pass it to a writer.
-        if attribute.is_none() {
-            self.frame_locals_use(site);
+        if let Some(attr) = attribute {
+            let module = name_id(tree, args[0]).and_then(|name| self.references.get(name));
+            if let Some(source) = frame_source(module.map(AsRef::as_ref), attr) {
+                self.frame_source_use(site, source);
+            }
+        } else {
+            match string_spelling(tree, NameArg::Expr(args[1])) {
+                Spelling::Exact(name) if name.as_ref() == FRAME_LOCALS => {
+                    self.frame_locals_use(site)
+                }
+                Spelling::Exact(_) => {}
+                Spelling::Bound(bound) if !bound.admits(FRAME_LOCALS) => {}
+                _ => self.computed_proxy_use(site),
+            }
         }
         match attribute {
             Some(attribute) if GLOBALS_ATTRIBUTES.contains(&attribute) => {
@@ -2475,6 +2568,10 @@ impl<'t> Collector<'t> {
             }
             return;
         }
+        let module = name_id(tree, value).and_then(|name| self.references.get(name));
+        if let Some(source) = frame_source(module.map(AsRef::as_ref), attr) {
+            self.frame_source_use(site, source);
+        }
         if attr == "FunctionType"
             && self.reference(value).as_deref() == Some("types")
             && parent_call.is_some()
@@ -2506,7 +2603,7 @@ impl<'t> Collector<'t> {
             self.namespace_use(site, None);
         } else if CODE_ATTRIBUTES.contains(&attr) {
             self.code_use(site);
-        } else if attr == "f_locals" {
+        } else if attr == FRAME_LOCALS {
             self.frame_locals_use(site);
         } else if attr == "__setattr__" || attr == "__delattr__" {
             if let Some(call) = parent_call {
