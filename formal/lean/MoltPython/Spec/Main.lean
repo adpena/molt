@@ -207,6 +207,7 @@ private def response (args : Json) : Except String Json := do
     | "heapq.selection_unclipped" => args.getObjValAs? (List Json) "inputs" >>= HeapSelection.outputs true
     | "heapq.pushpop_custody" => args.getObjValAs? (List Json) "inputs" >>= HeapPushPopCustody.outputs
     | "heapq.replace_custody" => args.getObjValAs? (List Json) "inputs" >>= HeapReplaceCustody.outputs
+    | "heapq.replace_retirement" => args.getObjValAs? (List Json) "inputs" >>= HeapReplaceCustody.retirementOutputs
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
     | "set.update_publication" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.Update.outputs
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs

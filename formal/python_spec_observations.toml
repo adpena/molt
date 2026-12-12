@@ -2826,3 +2826,15 @@ description = "Min heap root replacement, same-size child substitution, resize, 
 model = "formal/lean/MoltPython/Spec/HeapReplaceCustody.lean"
 checker = "formal/tests/check_python_heapq_replace_custody.py"
 next = "Test actual native and Wasm guests; maximum-heap export and child-finalizer order are separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_replace_retire_before_resize.py"
+sha256 = "60f74f38cb405612ac1eea5937abdf3c9d35f835f6e31c52f25e155ed9944c2c"
+
+[[fixtures.observations]]
+id = "heapq.replace-min-release-before-length"
+reference_operation = "heapq.replace_retirement"
+description = "Successful min-heap sibling comparison releases the result and operands before reading the live heap length."
+model = "formal/lean/MoltPython/Spec/HeapReplaceCustody.lean"
+checker = "formal/tests/check_python_heapq_replace_retirement.py"
+next = "Verify actual native and Wasm guests; failing truth conversion and max-heap export are independent."

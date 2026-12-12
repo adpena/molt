@@ -116,4 +116,72 @@ def run (row : Json) : Except String Json := do
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM run
 
+universe u
+variable {α : Type u}
+
+/-- A successful rich comparison releases its result and the two pinned
+    operands before the observer reads the live heap length. These functional
+    updates stand for effects on the observable heap, not for a refcount model.
+    The separate comparator-error path is not simulated by this witness. -/
+def retireCompareOperands (initial : List α)
+    (releaseResult releaseLeft releaseRight : List α → List α) : List α :=
+  releaseRight (releaseLeft (releaseResult initial))
+
+def afterRetirement (expected : Nat) (afterTruth : List α)
+    (releaseResult releaseLeft releaseRight : List α → List α) : Exit :=
+  exit false (retireCompareOperands afterTruth releaseResult releaseLeft releaseRight).length expected
+
+theorem retirement_resize_stops (expected : Nat) (afterTruth : List α)
+    (releaseResult releaseLeft releaseRight : List α → List α)
+    (changed : (retireCompareOperands afterTruth releaseResult releaseLeft releaseRight).length ≠ expected) :
+    afterRetirement expected afterTruth releaseResult releaseLeft releaseRight = .resized :=
+  changed_shape_cannot_return_old _ _ changed
+
+theorem early_recheck_disagrees_on_late_resize (afterTruth : List α)
+    (releaseResult releaseLeft releaseRight : List α → List α)
+    (changed : (retireCompareOperands afterTruth releaseResult releaseLeft releaseRight).length ≠ afterTruth.length) :
+    exit false afterTruth.length afterTruth.length ≠
+      afterRetirement afterTruth.length afterTruth releaseResult releaseLeft releaseRight := by
+  rw [living_shape_can_return_old, retirement_resize_stops _ _ _ _ _ changed]
+  decide
+
+theorem matched_length_permits_sifting_no_matter_which_slot_changed
+    (expected : Nat) (afterTruth : List α)
+    (releaseResult releaseLeft releaseRight : List α → List α)
+    (matched : (retireCompareOperands afterTruth releaseResult releaseLeft releaseRight).length = expected) :
+    afterRetirement expected afterTruth releaseResult releaseLeft releaseRight = .returnsOld := by
+  simp [afterRetirement, exit, matched]
+
+def retirementDiagnostics : List (List Nat × Exit) :=
+  let initial := [8, 2, 3]
+  let effectSets : List ((List Nat → List Nat) × (List Nat → List Nat) × (List Nat → List Nat)) :=
+    [(id, id, id), ((· ++ [40]), id, id), (id, (· ++ [50]), id)]
+  effectSets.map fun (result, left, right) =>
+    (retireCompareOperands initial result left right, afterRetirement 3 initial result left right)
+
+/-- Exact bounded rich-result witness for the successful min comparison in
+    the retirement regression. Direct comparison failure and max heaps are
+    distinct protocols and are deliberately not admitted by this entry. -/
+def retirementWitness (kind : String) : Except String Json := do
+  let (res, lhs) : (List Nat → List Nat) × (List Nat → List Nat) ←
+    match kind with
+    | "none" => pure (id, id)
+    | "result" => pure ((· ++ [40]), id)
+    | "child" => pure (id, (· ++ [50]))
+    | _ => throw "unknown heap retirement effect"
+  let afterTruth : List Nat := [8, 2, 3]
+  let live := retireCompareOperands afterTruth res lhs id
+  let stages := toJson (["result", "left", "right"] : List String)
+  match afterRetirement 3 afterTruth res lhs id, live with
+  | .returnsOld, [incoming, left, right] =>
+    pure (toJson [toJson [toJson "return", toJson (1 : Nat)],
+                  toJson [left, incoming, right], stages])
+  | .resized, _ =>
+    pure (toJson [toJson ["RuntimeError", "list changed size during iteration"],
+                  toJson live, stages])
+  | _, _ => throw "inconsistent bounded heap retirement observation"
+
+def retirementOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun x => x.getStr? >>= retirementWitness
+
 end HeapReplaceCustody
