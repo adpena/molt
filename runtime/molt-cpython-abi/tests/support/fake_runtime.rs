@@ -25,7 +25,9 @@ enum Value {
     Method { function: u64, receiver: u64 },
     String(Vec<u8>),
     Bytes(Vec<u8>),
-    Dict(Vec<Option<(u64, u64)>>),
+    // The C view borrows an opaque key-table identity across hash map
+    // growth, vector relocation and clears.
+    Dict(Vec<Option<(u64, u64)>>, Box<u8>),
     List(Vec<u64>),
     Tuple(Vec<Option<u64>>),
     Iterator { source: u64, index: usize },
@@ -387,7 +389,7 @@ pub unsafe extern "C" fn dec_ref(bits: u64) {
         value, on_retire, ..
     } = VALUES.lock().unwrap().remove(&bits).unwrap();
     match value {
-        Value::Dict(entries) => {
+        Value::Dict(entries, _) => {
             for (key, value) in entries.into_iter().flatten() {
                 unsafe {
                     dec_ref(key);
@@ -452,7 +454,7 @@ pub unsafe extern "C" fn foreign_new(address: usize) -> u64 {
     allocate(Value::Foreign(address))
 }
 pub unsafe extern "C" fn alloc_dict() -> u64 {
-    allocate(Value::Dict(Vec::new()))
+    allocate(Value::Dict(Vec::new(), Box::new(0)))
 }
 pub unsafe extern "C" fn alloc_module(name: *const u8, len: usize) -> u64 {
     let dict = unsafe { alloc_dict() };
@@ -484,7 +486,7 @@ pub unsafe extern "C" fn dict_resolve(bits: u64, _: u8) -> BorrowedHandleResult 
         .lock()
         .unwrap()
         .get(&bits)
-        .is_some_and(|entry| matches!(entry.value, Value::Dict(_)))
+        .is_some_and(|entry| matches!(entry.value, Value::Dict(..)))
     {
         BorrowedHandleResult::ok(bits)
     } else {
@@ -522,7 +524,7 @@ fn key_equal(values: &HashMap<u64, Entry>, left: u64, right: u64) -> bool {
     }
 }
 fn dict_index(values: &HashMap<u64, Entry>, dict: u64, key: u64) -> Option<usize> {
-    let Value::Dict(entries) = &values.get(&dict)?.value else {
+    let Value::Dict(entries, _) = &values.get(&dict)?.value else {
         return None;
     };
     entries
@@ -560,7 +562,7 @@ pub unsafe extern "C" fn dict_mutate(
     let displaced = {
         let mut values = VALUES.lock().unwrap();
         let index = dict_index(&values, dict, key);
-        let Value::Dict(entries) = &mut values.get_mut(&dict).unwrap().value else {
+        let Value::Dict(entries, _) = &mut values.get_mut(&dict).unwrap().value else {
             unreachable!("dictionary admitted above");
         };
         if delete != 0 {
@@ -594,7 +596,7 @@ pub unsafe extern "C" fn dict_pop(dict: u64, key: u64) -> OwnedHandleResult {
         let mut values = VALUES.lock().unwrap();
         let index = dict_index(&values, dict, key);
         let Some(Entry {
-            value: Value::Dict(entries),
+            value: Value::Dict(entries, _),
             ..
         }) = values.get_mut(&dict)
         else {
@@ -625,7 +627,7 @@ pub unsafe extern "C" fn dict_get(
 ) -> BorrowedHandleResult {
     let values = VALUES.lock().unwrap();
     let Some(Entry {
-        value: Value::Dict(entries),
+        value: Value::Dict(entries, _),
         ..
     }) = values.get(&dict)
     else {
@@ -635,10 +637,29 @@ pub unsafe extern "C" fn dict_get(
         .map(|index| entries[index].unwrap().1)
         .map_or_else(BorrowedHandleResult::missing, BorrowedHandleResult::ok)
 }
+pub unsafe extern "C" fn dict_snapshot(
+    dict: u64,
+    output: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    let values = VALUES.lock().unwrap();
+    let Some(Entry {
+        value: Value::Dict(entries, keys),
+        ..
+    }) = values.get(&dict)
+    else {
+        return -1;
+    };
+    let Some(output) = (unsafe { output.as_mut() }) else {
+        return -1;
+    };
+    output.used = entries.iter().flatten().count() as isize;
+    output.keys = std::ptr::from_ref(keys.as_ref()).cast_mut().cast();
+    0
+}
 pub unsafe extern "C" fn dict_len(dict: u64) -> usize {
     let values = VALUES.lock().unwrap();
     let Some(Entry {
-        value: Value::Dict(entries),
+        value: Value::Dict(entries, _),
         ..
     }) = values.get(&dict)
     else {
@@ -657,7 +678,7 @@ pub unsafe extern "C" fn dict_next(
     }
     let values = VALUES.lock().unwrap();
     let Some(Entry {
-        value: Value::Dict(entries),
+        value: Value::Dict(entries, _),
         ..
     }) = values.get(&dict)
     else {
@@ -688,7 +709,7 @@ pub unsafe extern "C" fn dict_op(op: u32, dict: u64) -> u64 {
     let entries = {
         let mut values = VALUES.lock().unwrap();
         let Some(Entry {
-            value: Value::Dict(entries),
+            value: Value::Dict(entries, _),
             ..
         }) = values.get_mut(&dict)
         else {
@@ -772,7 +793,7 @@ pub unsafe extern "C" fn classify_heap(bits: u64) -> MoltTypeTag {
         Some(Value::Method { .. }) => MoltTypeTag::BoundMethod,
         Some(Value::String(_)) => MoltTypeTag::Str,
         Some(Value::Bytes(_)) => MoltTypeTag::Bytes,
-        Some(Value::Dict(_)) => MoltTypeTag::Dict,
+        Some(Value::Dict(..)) => MoltTypeTag::Dict,
         Some(Value::List(_)) => MoltTypeTag::List,
         Some(Value::Tuple(_)) => MoltTypeTag::Tuple,
         Some(Value::Module(_)) => MoltTypeTag::Module,
@@ -1050,6 +1071,7 @@ pub fn wire(hooks: &mut RuntimeHooks) {
     hooks.dict_resolve = dict_resolve;
     hooks.dict_get = dict_get;
     hooks.dict_len = dict_len;
+    hooks.dict_snapshot = dict_snapshot;
     hooks.dict_next = dict_next;
     hooks.dict_op = dict_op;
     hooks.alloc_str = Some(alloc_str);

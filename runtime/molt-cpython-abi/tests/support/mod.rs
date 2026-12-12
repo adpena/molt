@@ -1,3 +1,8 @@
+/// First positive value that can demonstrate a physical ownership change.
+#[allow(dead_code)]
+pub const MORTAL_LONG: std::ffi::c_long =
+    (molt_codegen_abi::CPYTHON_LONG_SMALL_MAX + 1) as std::ffi::c_long;
+
 use molt_cpython_abi::abi_types::{CGilState, PyObject};
 use molt_cpython_abi::hooks::RuntimeHooks;
 use std::cell::RefCell;
