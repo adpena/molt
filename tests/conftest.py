@@ -671,8 +671,16 @@ def _isolate_lima_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Non
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _native_fixture_donor(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Bind a lazy donor without loading runtime construction in unrelated tests."""
+def _native_fixture_donor(
+    tmp_path_factory: pytest.TempPathFactory,
+    test_guard_custody_roots: GuardCustodyRoots,
+) -> Iterator[None]:
+    """Freeze the build environment after the session owns nested guard writes.
+
+    The outer gate can explicitly bind its host marker directory. The lazy
+    donor copies the environment once, so it must depend on the fixture that
+    rebinds that directory under this worker's temporary lease.
+    """
     from tests.executable_test_support import bind_native_donor_factory
 
     bind_native_donor_factory(
