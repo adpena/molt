@@ -389,8 +389,12 @@ Equal bytes reuse the backend's structural proof and the same observation
 keys the link. A changed or indirect output refuses publication.
 Compiler processes write Python bytecode caches as CPython does. The
 record binds each cache the build loaded or wrote by its content (HF-1117),
-so a cache the build itself wrote is a current input. The link tool runs
-with `-B` and only reads existing caches. The WASM path also
+so a cache the build itself wrote is a current input. The Wasm link tool
+runs only on a final link miss. The child has no input observer, so it
+uses a read-only, initially empty bytecode namespace in the private
+deployment generation. Both link keys bind this import policy alongside
+the source identity. The temporary path is independent of those keys.
+The WASM path also
 reports three other inputs:
 wasm-opt's PATH search goes through `toolchain_identity.executable_candidates`;
 `tools/wasm_allowed_imports.txt`, which only wasm-ld reads, is a producer-bound
@@ -754,6 +758,13 @@ bootstrap admission and before starting the final compiler:
   a complete frame and a successful bootstrap exit. A descendant retaining a
   copy of the channel cannot extend admission or prevent an incomplete frame
   from being refused.
+  The bootstrap stays read-only. The final POSIX compiler uses an explicit
+  isolated bytecode prefix under the selected dependency environment. A
+  record hit starts no final interpreter and creates no bytecode directory.
+  The cache shares the environment's lifetime and trust boundary. Redirected
+  roots are refused. Windows keeps read-only imports because a shared
+  CPython prefix drops the drive letter. Binding hashes the cache at record
+  capture. It cannot attest to a replacement between import and capture.
   The response carries the generation, final interpreter, arguments, working
   directory, and effective environment. The same Rust record reader then
   keys the effective compiler operands and coordinates, then checks the
