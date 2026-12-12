@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import json
+import subprocess
 import os
 import shutil
 import sys
@@ -46,6 +48,7 @@ from typing import assert_never
 
 import pytest
 
+from molt.process_environment import ProcessEnvironment
 from molt.file_locks import _acquire_file_lock, _release_file_lock
 from tools.molt_dev_common import _run_fast_captured_command
 from tools.controller_source import CONTROLLER_PATHS  # noqa: E402
@@ -197,23 +200,65 @@ class GitFixtureRole(Enum):
     SUBJECT = "subject"
 
 
-def _fixture_git(repo: Path, *arguments: str) -> None:
-    result = _run_fast_captured_command(["git", "-C", str(repo), *arguments])
-    if result.returncode:
-        raise RuntimeError(f"fixture git {arguments!r}: {result.stderr}")
+def _git(
+    repo: Path, *args: str, check: bool = True, input_text: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = ProcessEnvironment(os.environ).updated({"GIT_TERMINAL_PROMPT": "0"})
+    proc = _run_fast_captured_command(
+        ["git", "-C", str(repo), *args],
+        cwd=REPO_ROOT,
+        env=env,
+        input_text=input_text,
+    )
+    if check and proc.returncode != 0:
+        raise AssertionError(
+            f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr}"
+        )
+    return proc
+
+
+def git_stdout(repo: Path, *args: str) -> str:
+    return _git(repo, *args).stdout.strip()
+
+
+def _init_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-q", "-b", "main")
+    _git(path, "config", "user.email", "dev@molt.test")
+    _git(path, "config", "user.name", "Molt Dev")
+    _git(path, "config", "commit.gpgsign", "false")
+
+
+def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
+    target = repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "--no-verify", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def kept_gate_stdout(out: str) -> list[str]:
+    """Each finished gate's stdout, read from the file its event names, in
+    event order. A passing gate's output goes only to that file."""
+    events = [
+        json.loads(line)
+        for line in out.splitlines()
+        if line.startswith("{") and '"gate_finished"' in line
+    ]
+    assert all("output_error" not in event for event in events), events
+    return [Path(event["stdout_path"]).read_text(encoding="utf-8") for event in events]
 
 
 def publish_git_fixture(fixture: GitFixture) -> None:
     """Publish committed history and prepare tracking once, before seed sharing."""
-    _fixture_git(
-        fixture.work, "clone", "--bare", "-q", str(fixture.work), str(fixture.origin)
-    )
-    _fixture_git(fixture.origin, "config", "--remove-section", "remote.origin")
+    _git(fixture.work, "clone", "--bare", "-q", str(fixture.work), str(fixture.origin))
+    _git(fixture.origin, "config", "--remove-section", "remote.origin")
     # A relative remote survives shared_session_tree's atomic staging rename.
-    _fixture_git(fixture.work, "remote", "add", "origin", fixture.relative_remote_url)
-    _fixture_git(fixture.work, "fetch", "-q", "origin")
-    _fixture_git(fixture.work, "branch", "-q", "--set-upstream-to=origin/main", "main")
-    _fixture_git(
+    _git(fixture.work, "remote", "add", "origin", fixture.relative_remote_url)
+    _git(fixture.work, "fetch", "-q", "origin")
+    _git(fixture.work, "branch", "-q", "--set-upstream-to=origin/main", "main")
+    _git(
         fixture.work,
         "symbolic-ref",
         "refs/remotes/origin/HEAD",
@@ -257,11 +302,11 @@ def copy_git_fixture(
             remote = os.fspath(destination.origin.resolve())
         case _:
             assert_never(role)
-    _fixture_git(destination.work, "remote", "set-url", "origin", remote)
+    _git(destination.work, "remote", "set-url", "origin", remote)
     # A copied index describes the donor's ctimes, not this private checkout.
     # Read-only source fences deliberately disable optional index writes, so
     # bind its stat cache once here rather than rehashing files at every fence.
-    _fixture_git(destination.work, "update-index", "--refresh")
+    _git(destination.work, "update-index", "--refresh")
 
 
 # The smallest real ledger: family A (level 0) and family B (level 1, A -> B).
@@ -320,10 +365,7 @@ def build_driver_history(root: Path, driver: Path) -> None:
     """Commit the complete driver once for every real-controller test family."""
     fixture = GitFixture(root / "origin.git", root / "work")
     copy_driver_trees(fixture.work, seed=driver)
-    _fixture_git(fixture.work, "init", "-q", "-b", "main")
-    _fixture_git(fixture.work, "config", "user.email", "dev@molt.test")
-    _fixture_git(fixture.work, "config", "user.name", "Molt Dev")
-    _fixture_git(fixture.work, "config", "commit.gpgsign", "false")
+    _init_repo(fixture.work)
     (fixture.work / "tools/proof_plan.toml").write_text(
         'always = ["echo integration-policy"]\n', encoding="utf-8"
     )
@@ -331,8 +373,8 @@ def build_driver_history(root: Path, driver: Path) -> None:
     ledger = fixture.work / "docs/agent/V1_HANDOFF_FINDINGS.md"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_text(FIXTURE_LEDGER, encoding="utf-8")
-    _fixture_git(fixture.work, "add", "-A", "--", ".")
-    _fixture_git(fixture.work, "commit", "-q", "--no-verify", "-m", "seed: main driver")
+    _git(fixture.work, "add", "-A", "--", ".")
+    _git(fixture.work, "commit", "-q", "--no-verify", "-m", "seed: main driver")
     publish_git_fixture(fixture)
 
 

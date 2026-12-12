@@ -196,14 +196,13 @@ fn app_callable_manifest_unrelated_names_and_shadowed_runtime_calls_add_no_built
 
 #[test]
 fn app_callable_manifest_retains_qualified_acquisitions_without_literal_symbol_ops() {
-    let symbol = "molt_sys_gettrace";
     let function = manifest_func(vec![
         OpIR {
             kind: molt_ir::OpKind::ModuleGetAttr,
             ..OpIR::new(molt_ir::OpKind::ModuleGetAttr)
         }
         .with_cold(|cold| {
-            cold.runtime_symbol = Some(symbol.into());
+            cold.runtime_symbol = Some(RuntimeFn::SysGettrace);
         }),
     ]);
     assert_eq!(

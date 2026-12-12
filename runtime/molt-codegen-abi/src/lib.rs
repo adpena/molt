@@ -1,5 +1,7 @@
 #![no_std]
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_CODEGEN_ABI");
+
 #[cfg(all(feature = "free-threaded", target_arch = "wasm32"))]
 compile_error!(
     "Molt free-threaded mode is not supported on wasm32 yet: declare and prove a shared-memory + atomics host capability before enabling it"

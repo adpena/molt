@@ -159,6 +159,10 @@ from tools.driver_errors import (  # noqa: E402
 )
 from tools.molt_dev_common import _run_fast_captured_command  # noqa: E402
 from tests.integration_driver_fixture import (  # noqa: E402
+    _git,
+    _init_repo,
+    _commit_file,
+    kept_gate_stdout,
     GitFixture,
     GitFixtureRole,
     copy_driver_trees,
@@ -340,21 +344,6 @@ def test_integrate_maintenance_retains_cwd_before_command_changes_it(
 # --------------------------------------------------------------------------
 
 
-def _git(repo: Path, *args: str, check: bool = True, input_text: str | None = None):
-    env = ProcessEnvironment(os.environ).updated({"GIT_TERMINAL_PROMPT": "0"})
-    proc = _run_fast_captured_command(
-        ["git", "-C", str(repo), *args],
-        cwd=REPO_ROOT,
-        env=env,
-        input_text=input_text,
-    )
-    if check and proc.returncode != 0:
-        raise AssertionError(
-            f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr}"
-        )
-    return proc
-
-
 def _record_driver_git_commands(drv, monkeypatch):
     commands = []
     original = drv.Git._run
@@ -397,24 +386,6 @@ def _record_process_deadlines(monkeypatch):
 def _assert_no_patch_diff_work(commands):
     assert not any(args[0] == "patch-id" for args in commands)
     assert not any(args[0] == "diff-tree" and "-p" in args for args in commands)
-
-
-def _init_repo(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, "init", "-q", "-b", "main")
-    _git(path, "config", "user.email", "dev@molt.test")
-    _git(path, "config", "user.name", "Molt Dev")
-    # Deterministic identity so committer epochs are stable in tests.
-    _git(path, "config", "commit.gpgsign", "false")
-
-
-def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
-    target = repo / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    _git(repo, "add", "--", rel)
-    _git(repo, "commit", "-q", "--no-verify", "-m", msg)
-    return _git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
 @pytest.mark.parametrize(
@@ -3770,18 +3741,6 @@ def _wait_for(marker: str, *, then: str) -> str:
         f"while not pathlib.Path({marker!r}).exists():\n"
         "    time.sleep(0.05)\n" + then
     )
-
-
-def kept_gate_stdout(out: str) -> list[str]:
-    """Each finished gate's stdout, read from the file its event names, in
-    event order. A passing gate's output goes only to that file."""
-    events = [
-        json.loads(line)
-        for line in out.splitlines()
-        if line.startswith("{") and '"gate_finished"' in line
-    ]
-    assert all("output_error" not in event for event in events), events
-    return [Path(event["stdout_path"]).read_text(encoding="utf-8") for event in events]
 
 
 def test_integrate_always_gates_run_together_and_report_in_declared_order(
@@ -12011,6 +11970,46 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         assert rc == 1 and "command failed on molt-gate" in output.err
     else:
         assert rc == 0 and f"logs: {tmp_path}" in output.out
+
+
+def test_farm_exec_observes_changed_external_script_at_same_path(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    borrowed_gate_python: object,
+) -> None:
+    from tools import trunk_landing
+    from tools.proof_plan import CargoTargetAccess
+
+    _, work = origin_and_clone
+    script = tmp_path / "job.py"
+    command = (
+        sys.executable,
+        "-c",
+        "import runpy, sys; runpy.run_path(sys.argv[1])",
+        str(script),
+    )
+    commit = _commit_file(work, "tools/proof_plan.toml", _CARGO_TOOL_POLICY, "policy")
+    request = trunk_landing.landing_request(
+        commit,
+        _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
+        [
+            SelectedGate(
+                command, ("cargo",), cargo_target_access=CargoTargetAccess.ISOLATED
+            )
+        ],
+        config=GateConfig.load(work / "tools/proof_plan.toml"),
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.EXEC,
+    )
+    for code in (0, 1):
+        script.write_text(f"raise SystemExit({code})", encoding="utf-8")
+        output = tmp_path / f"output-{code}"
+        output.mkdir()
+        rc = trunk_landing.execute({"landing": request, "checkout": str(work)}, output)
+        receipt = json.loads((output / "receipt.json").read_bytes())
+        assert rc == code
+        assert receipt["status"] == ("failure" if code else "success"), receipt
 
 
 def test_a_remote_landing_request_names_the_toolchains_admission_records() -> None:

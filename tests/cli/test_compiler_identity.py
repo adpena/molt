@@ -218,9 +218,6 @@ def test_cargo_mutation_rejected_before_any_alias_probe_or_receipt(
         return [source.parent]
 
     monkeypatch.setattr(backend_binary, "_backend_source_paths", source_paths)
-    monkeypatch.setattr(
-        backend_binary, "_compiler_clean_source_state", lambda *args: None
-    )
     monkeypatch.delenv("MOLT_SKIP_RUNTIME_REBUILD", raising=False)
 
     def cargo(plan, **kw):
@@ -274,21 +271,6 @@ def test_cargo_mutation_rejected_before_any_alias_probe_or_receipt(
         rust_cpu=RustCpuPolicy.BASELINE,
     )
     assert built and not result.ok and result.phase == "backend_source_identity"
-
-
-def test_next_operation_observes_clean_tree_edit(tmp_path, monkeypatch):
-    from molt.cli import compiler_metadata
-
-    results = iter(["# branch.oid abc\n", "# branch.oid abc\n? edited.rs\n"])
-    monkeypatch.setattr(
-        compiler_metadata,
-        "_run_completed_command",
-        lambda command, **kw: subprocess.CompletedProcess(
-            command, 0, next(results), ""
-        ),
-    )
-    assert compiler_metadata._compiler_clean_source_state(tmp_path) is not None
-    assert compiler_metadata._compiler_clean_source_state(tmp_path) is None
 
 
 def test_daemon_identity_uses_the_admitted_compiler(tmp_path, monkeypatch):

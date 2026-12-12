@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
 from molt.frontend import ClassId, DeclaredClass, MoltOp, MoltValue, SimpleTIRGenerator
@@ -2243,6 +2245,7 @@ def test_yield_from_send_and_throw_results_have_distinct_ssa_definitions() -> No
 @pytest.mark.parametrize(
     "source", _RESUME_IN_LOOP_SOURCES.values(), ids=_RESUME_IN_LOOP_SOURCES.keys()
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_values_read_after_a_resume_inside_a_loop_are_defined(source: str) -> None:
     # Source IR is the pre-split form: a suspension continues at its resume
     # entry, and the coroutine frame split carries what crosses it. The strict

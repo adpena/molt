@@ -282,7 +282,7 @@ fn callable_provenance_and_execution_context_survive_tir_roundtrip() {
                 ..OpIR::new(molt_ir::OpKind::ModuleGetAttr)
             }
             .with_cold(|cold| {
-                cold.runtime_symbol = Some("molt_getframe".into());
+                cold.runtime_symbol = Some(molt_ir::runtime_fn_generated::RuntimeFn::Getframe);
             }),
             OpIR {
                 kind: molt_ir::OpKind::CallInternal,
@@ -307,8 +307,8 @@ fn callable_provenance_and_execution_context_survive_tir_roundtrip() {
         .find(|op| op.kind == molt_ir::OpKind::ModuleGetAttr)
         .expect("module callable read must round-trip");
     assert_eq!(
-        callable.cold().runtime_symbol.as_deref(),
-        Some("molt_getframe")
+        callable.cold().runtime_symbol,
+        Some(molt_ir::runtime_fn_generated::RuntimeFn::Getframe)
     );
     let call = round_tripped
         .iter()
@@ -615,7 +615,7 @@ fn every_runtime_symbol_carrier_survives_tir_roundtrip() {
                 ..OpIR::new(*kind)
             }
             .with_cold(|cold| {
-                cold.runtime_symbol = Some("molt_getframe".into());
+                cold.runtime_symbol = Some(molt_ir::runtime_fn_generated::RuntimeFn::Getframe);
             })
         })
         .collect::<Vec<_>>();
@@ -641,8 +641,8 @@ fn every_runtime_symbol_carrier_survives_tir_roundtrip() {
             .find(|op| op.kind == kind)
             .unwrap_or_else(|| panic!("symbol carrier {kind} must survive TIR"));
         assert_eq!(
-            op.cold().runtime_symbol.as_deref(),
-            Some("molt_getframe"),
+            op.cold().runtime_symbol,
+            Some(molt_ir::runtime_fn_generated::RuntimeFn::Getframe),
             "{kind}"
         );
     }

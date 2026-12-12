@@ -2,7 +2,7 @@
 """Report backend representation coverage.
 
 The report compiles source to SimpleIR, delegates representation accounting to
-the `molt-backend` `typed_repr_report` binary, and fails if backend lowering or
+the native TIR diagnostic, and fails if backend lowering or
 TIR verification fails. It does not count legacy frontend
 transport hints such as `raw_int` or `type_hint` as optimization
 evidence.
@@ -83,65 +83,62 @@ def _display_path(path: Path) -> str:
         return str(path)
 
 
-def backend_report_command() -> list[str]:
-    return [
+def analyze_files(paths: list[Path], type_hints: TypeHintPolicy) -> list[FileReport]:
+    """One guarded Cargo invocation, one ordered response per input."""
+
+    def document(path: Path) -> str:
+        ir = compile_to_tir(
+            path.read_text(encoding="utf-8"), type_hint_policy=type_hints
+        )
+        return json.dumps(project_frontend_tir_to_executable(ir), separators=(",", ":"))
+
+    payload = "\n".join(map(document, paths))
+    env = _canonical_env()
+    command = [
         "cargo",
         "run",
+        "--locked",
         "--quiet",
         "--profile",
         "release-fast",
         "-p",
-        "molt-backend",
-        "--bin",
-        "typed_repr_report",
-        "--",
-        "--stdin",
-        "--json",
+        "molt-tir",
+        "--features=native-backend",
+        "--bin=typed_repr_report",
     ]
-
-
-def run_backend_report(ir: dict[str, Any]) -> dict[str, Any]:
-    payload = json.dumps(ir, sort_keys=True, separators=(",", ":"))
-    env = _canonical_env()
-    limits = harness_memory_guard.limits_from_env("MOLT_TEST_SUITE", env)
-    command = backend_report_command()
     admit_cargo_build(command, cwd=REPO_ROOT, env=env)
     completed = harness_memory_guard.guarded_completed_process(
         command,
         prefix="MOLT_TEST_SUITE",
         input=payload,
-        text=True,
-        capture_output=True,
         cwd=REPO_ROOT,
         env=env,
-        limits=limits,
+        limits=harness_memory_guard.limits_from_env("MOLT_TEST_SUITE", env),
     )
     if completed.returncode != 0:
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise BackendReportError(
             f"typed_repr_report failed with exit code {completed.returncode}: {detail}"
         )
-    try:
-        report = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
+    lines = completed.stdout.removesuffix("\n").split("\n") if completed.stdout else []
+    if len(lines) != len(paths):
         raise BackendReportError(
-            f"typed_repr_report emitted invalid JSON: {exc}"
-        ) from exc
-    if report.get("schema") != BACKEND_SCHEMA:
-        raise BackendReportError(
-            f"typed_repr_report schema mismatch: {report.get('schema')!r}"
+            f"expected {len(paths)} reports, received {len(lines)}"
         )
-    if report.get("verified") is not True:
-        raise BackendReportError("typed_repr_report returned unverified TIR")
-    return report
-
-
-def analyze_file(path: Path, type_hints: TypeHintPolicy) -> FileReport:
-    source = path.read_text(encoding="utf-8")
-    ir = project_frontend_tir_to_executable(
-        compile_to_tir(source, type_hint_policy=type_hints)
-    )
-    return FileReport(path=path, report=run_backend_report(ir))
+    results = []
+    for path, line in zip(paths, lines, strict=True):
+        try:
+            report = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise BackendReportError(f"{path}: invalid report JSON: {exc}") from exc
+        if not isinstance(report, dict) or report.get("schema") != BACKEND_SCHEMA:
+            raise BackendReportError(f"{path}: typed_repr_report schema mismatch")
+        if report.get("verified") is not True:
+            raise BackendReportError(
+                f"{path}: typed_repr_report returned unverified TIR"
+            )
+        results.append(FileReport(path, report))
+    return results
 
 
 def _counter_from_json(value: object) -> Counter[str]:
@@ -356,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     paths = args.paths or list(DEFAULT_REPORT_PATHS)
-    file_reports = [analyze_file(path, args.type_hints) for path in paths]
+    file_reports = analyze_files(paths, args.type_hints)
     payload = report_payload(file_reports, args.type_hints)
     markdown_path = DEFAULT_MARKDOWN_PATH if args.update_doc else args.markdown_out
     if markdown_path is not None:

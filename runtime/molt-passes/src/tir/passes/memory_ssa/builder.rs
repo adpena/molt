@@ -3,8 +3,8 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use crate::tir::analysis::{AnalysisManager, DomChildren, ImmediateDoms, PredMap};
 use crate::tir::blocks::BlockId;
 use crate::tir::dominators::{
-    compute_dominance_frontiers, dom_tree_preorder, exception_label_to_block,
-    exception_transfer_target, iterated_dominance_frontier,
+    compute_dominance_frontiers, dom_tree_preorder, exception_edge_binds_handler_arguments,
+    exception_label_to_block, exception_transfer_target, iterated_dominance_frontier,
 };
 use crate::tir::function::TirFunction;
 
@@ -100,6 +100,11 @@ pub(super) fn compute_with_cfg(
             continue;
         }
         for (index, op) in block.ops.iter().enumerate() {
+            // TryStart registers a handler for reachability. Only executable
+            // edges can carry a memory version to its join.
+            if !exception_edge_binds_handler_arguments(op.opcode) {
+                continue;
+            }
             if let Some(handler) = exception_transfer_target(op, &labels)
                 && reachable.contains(&handler)
             {
@@ -107,7 +112,7 @@ pub(super) fn compute_with_cfg(
                     .entry(handler)
                     .or_default()
                     .push(IncomingEdge::Exception(bid, index));
-                if last_def.is_some_and(|last| index < last) {
+                if last_def.is_some_and(|last| index < last) || op.exception_edge_may_write_heap() {
                     early_handlers.insert(handler);
                 }
             }
@@ -188,7 +193,7 @@ pub(super) fn compute_with_cfg(
                     // region does NOT may-alias this load's region. `current`
                     // and every version it flows through are the candidate
                     // chain; the first may-aliasing one is the reaching def.
-                    let reaching = self_reaching_def(&result, current, &region);
+                    let reaching = self_reaching_def(&result.defs, current, &region);
                     // A Use defines no new memory version. The reaching version
                     // it reads goes in `block_op_to_use_def`; the full Use node
                     // (region + position) goes in `uses`. Neither goes in `defs`,
@@ -226,7 +231,24 @@ pub(super) fn compute_with_cfg(
             if !exception_versions.is_empty()
                 && let Some(snapshot) = exception_versions.get_mut(&(bid, op_idx))
             {
-                *snapshot = Some(current);
+                // The check only observes pending state on the normal path.
+                // Traceback publication belongs to this one taken edge.
+                let mut taken = current;
+                if op.exception_edge_may_write_heap() {
+                    taken = MemVersion(next_version);
+                    next_version += 1;
+                    result.defs.insert(
+                        taken,
+                        MemAccess::Def {
+                            ver: taken,
+                            def_ver: current,
+                            block: bid,
+                            op_idx,
+                            region: MemRegion::GenericHeap,
+                        },
+                    );
+                }
+                *snapshot = Some(taken);
             }
         }
 
@@ -256,8 +278,54 @@ pub(super) fn compute_with_cfg(
         }
     }
 
+    // Resolve uses only after every backedge and exceptional input is known.
+    for (&site, access) in &mut result.uses {
+        let MemAccess::Use {
+            def_ver, region, ..
+        } = access
+        else {
+            unreachable!("only reads belong in the use table");
+        };
+        if matches!(result.defs.get(def_ver), Some(MemAccess::Phi { .. })) {
+            *def_ver = phi_reaching_def(&result.defs, *def_ver, region);
+            result.block_op_to_use_def.insert(site, *def_ver);
+        }
+    }
     result.next_version = next_version;
     result
+}
+
+/// Resolve only acyclic joins with a single common clobber. Use an explicit
+/// stack so deeply nested joins never consume the compiler's call stack.
+fn phi_reaching_def(
+    defs: &HashMap<MemVersion, MemAccess>,
+    phi: MemVersion,
+    region: &MemRegion,
+) -> MemVersion {
+    let mut pending = vec![(phi, false)];
+    let mut visited = HashSet::default();
+    let mut active = HashSet::default();
+    let mut agreed = None;
+    while let Some((version, leaving)) = pending.pop() {
+        if leaving {
+            active.remove(&version);
+            continue;
+        }
+        let reaching = self_reaching_def(defs, version, region);
+        if let Some(MemAccess::Phi { incoming, .. }) = defs.get(&reaching) {
+            if active.contains(&reaching) || incoming.is_empty() {
+                return phi;
+            }
+            if visited.insert(reaching) {
+                active.insert(reaching);
+                pending.push((reaching, true));
+                pending.extend(incoming.iter().map(|&(_, v)| (v, false)));
+            }
+        } else if *agreed.get_or_insert(reaching) != reaching {
+            return phi;
+        }
+    }
+    agreed.unwrap_or(phi)
 }
 
 /// Walk the def-flow chain from `current` and return the first version whose
@@ -265,12 +333,12 @@ pub(super) fn compute_with_cfg(
 /// the `LIVE_ON_ENTRY` floor always match (a phi merges possibly-aliasing
 /// versions; live-on-entry is opaque external memory) — so the walk is total.
 fn self_reaching_def(
-    result: &MemorySsaResult,
+    defs: &HashMap<MemVersion, MemAccess>,
     mut current: MemVersion,
     use_region: &MemRegion,
 ) -> MemVersion {
     loop {
-        match result.defs.get(&current) {
+        match defs.get(&current) {
             Some(MemAccess::Def {
                 def_ver, region, ..
             }) => {
@@ -283,7 +351,7 @@ fn self_reaching_def(
             }
             // A phi merges versions from multiple paths — conservatively it may
             // carry an aliasing store, so it is a valid (conservative) reaching
-            // def. The consumer inspects the phi's incomings to refine.
+            // def. Phase D refines it through `phi_reaching_def`.
             Some(MemAccess::Phi { .. }) => return current,
             // LIVE_ON_ENTRY (version 0, not in `defs`) or any unrecorded
             // version: the opaque external-memory floor, always a match.

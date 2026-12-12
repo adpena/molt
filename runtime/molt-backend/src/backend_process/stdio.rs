@@ -327,7 +327,13 @@ mod tests {
     #[test]
     fn syntax_facts_answer_inline_text_in_request_order() {
         let source = "import os\nX = 1\n";
-        let syntax = syntax_facts::inline_test_request(source);
+        let mut syntax = syntax_facts::inline_test_request(source);
+        syntax.sources.extend(
+            syntax_facts::inline_test_request(
+                "async def task(): pass\ndef read(x): return x.__dict__\n",
+            )
+            .sources,
+        );
         let response = request(json!({"syntax_facts": syntax}));
         assert_eq!(response["ok"], true, "{response}");
         let result = &response["syntax_facts"]["results"][0];
@@ -336,6 +342,15 @@ mod tests {
         assert!(result["facts"]["refusal"].is_null());
         let bindings = &result["facts"]["names"]["initializer_bindings"];
         assert_eq!(bindings, &serde_json::json!(["X", "os"]));
+
+        // Source keys use CPython names. Only a refused node uses the wire enum.
+        let rows = &response["syntax_facts"]["results"][1]["facts"]["body_refusals"];
+        assert_eq!(rows[0]["owner"]["kind"], "AsyncFunctionDef");
+        assert_eq!(rows[0]["cause"], "execution_kind");
+        assert_eq!(rows[0].get("node"), Some(&serde_json::Value::Null));
+        assert_eq!(rows[1]["owner"]["kind"], "FunctionDef");
+        assert_eq!(rows[1]["cause"], "expression");
+        assert_eq!(rows[1]["node"], "attribute");
     }
 
     #[test]

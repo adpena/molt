@@ -20,7 +20,10 @@ fn variant(name: &str) -> String {
         .collect()
 }
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_IR");
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_MOLT_IR");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest"));
     let path = manifest.join("../../src/molt/backend_environment.json");
     println!("cargo:rerun-if-changed={}", path.display());

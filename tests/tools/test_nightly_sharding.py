@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-from functools import lru_cache
 import hashlib
 import json
 import sys
@@ -27,24 +26,7 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-@lru_cache(maxsize=1)
-def _discovery_fixture_sources() -> tuple[tuple[str, str], ...]:
-    from molt.cli.python_source_closure import local_python_import_closure
-
-    root = nightly_sharding.ROOT
-    closure = local_python_import_closure(
-        root, (root / relative for relative in nightly_sharding.DISCOVERY_SOURCE_SEEDS)
-    )
-    # Storage/tool discovery can reach the CLI facade. Its declared manifest
-    # is part of the real closure too; omitting it changes import semantics
-    # and can turn unrelated corpus files into authority inputs.
-    return tuple(
-        (path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
-        for path in closure.paths
-    )
-
-
-def _repo(tmp_path: Path) -> Path:
+def _repo(tmp_path: Path, *, live_discovery: bool = False) -> Path:
     root = tmp_path / "repo"
     _write(
         root / "config/nightly_shard_profile.json",
@@ -91,8 +73,23 @@ def _repo(tmp_path: Path) -> Path:
         root / "tests/differential/basic/generated_from_proofs/__init__.py",
         "# MOLT_META: source_role=fixture\n",
     )
-    for relative, content in _discovery_fixture_sources():
-        _write(root / relative, content)
+    source = nightly_sharding.ROOT
+    seeds = nightly_sharding.DISCOVERY_SOURCE_SEEDS
+    if live_discovery:
+        from molt.cli.python_source_closure import local_python_import_closure
+
+        for path in local_python_import_closure(
+            source, (source / seed for seed in seeds)
+        ).paths:
+            _write(root / path.relative_to(source), path.read_text(encoding="utf-8"))
+    else:
+        # The custody test follows the full project. Exercise the same resolver
+        # and manifest against a small transitive graph everywhere else.
+        manifest = "src/molt/cli/python_source_closure.toml"
+        _write(root / manifest, (source / manifest).read_text(encoding="utf-8"))
+        for seed in seeds:
+            _write(root / seed, "from molt import file_publication\n")
+        _write(root / "src/molt/file_publication.py", "VALUE = 1\n")
     for relative in nightly_sharding.AUTHORITY_INPUTS:
         path = root / relative
         if not path.exists():
@@ -175,11 +172,23 @@ def test_plan_rejects_source_runtime_and_pinned_revision_drift(tmp_path: Path) -
     _write(runtime_manifest, "runtime\n")
     plan = _plan(root, runtime_manifest=runtime_manifest)
 
-    source = root / plan["programs"]["conformance"]["entries"][0]["path"]
-    source.write_text("changed\n", encoding="utf-8")
+    for program in ("conformance", "differential", "regrtest"):
+        entry = plan["programs"][program]["entries"][0]
+        source = (
+            root / (entry["sources"][0] if program == "regrtest" else entry)["path"]
+        )
+        original = source.read_bytes()
+        source.write_bytes(b"#" * len(original))
+        with pytest.raises(ValueError, match="source digest mismatch"):
+            nightly_sharding.validate_plan(plan, root)
+        source.write_bytes(original)
+
+    forged = copy.deepcopy(plan)
+    row = forged["programs"]["regrtest"]["entries"][0]["sources"][0]
+    row["size"] = float(row["size"])
+    forged["plan_sha256"] = nightly_sharding._expected_plan_digest(forged)
     with pytest.raises(ValueError, match="source digest mismatch"):
-        nightly_sharding.validate_plan(plan, root)
-    source.write_text("x = 1\n", encoding="utf-8")
+        nightly_sharding.validate_plan(forged, root)
     runtime_manifest.write_text("changed\n", encoding="utf-8")
     with pytest.raises(ValueError, match="runtime artifact manifest digest mismatch"):
         nightly_sharding.validate_plan(plan, root)
@@ -486,7 +495,8 @@ def test_nightly_uses_canonical_program_selection_and_binds_imported_fixtures(tm
     _write(generated, "print(1)\n")
     helper = root / "tests/differential/basic/pkg/helper.py"
     _write(helper, "VALUE = 1\n")
-    programs, fixtures = nightly_sharding._differential_sources(root)
+    inventory, fixtures = nightly_sharding._differential_sources(root)
+    programs = nightly_sharding.test_policy.program_files(inventory)
     assert generated in programs
     assert helper in fixtures and helper not in programs
     assert (
@@ -494,9 +504,9 @@ def test_nightly_uses_canonical_program_selection_and_binds_imported_fixtures(tm
     )
     discovered = [
         entry["path"]
-        for entry in nightly_sharding.discover_corpora(root)["differential"]
+        for entry in nightly_sharding.discover_corpora(root, inventory)["differential"]
     ]
-    assert discovered == nightly_sharding._current_corpus_paths(root, "differential")
+    assert discovered == [path.relative_to(root).as_posix() for path in programs]
     assert len(discovered) == 17
     inputs = {
         row["path"]: row["sha256"]
@@ -513,7 +523,7 @@ def test_nightly_uses_canonical_program_selection_and_binds_imported_fixtures(tm
 
 
 def test_discovery_custody_dependency_changes_invalidate_plan_authority(tmp_path):
-    root = _repo(tmp_path)
+    root = _repo(tmp_path, live_discovery=True)
     before = _plan(root)
     _write(root / "src/molt/file_publication.py", "# changed custody implementation\n")
     after = _plan(root)

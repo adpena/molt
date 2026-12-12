@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from types import ModuleType
 
@@ -15,7 +15,9 @@ from molt.stdlib_intrinsic_policy import (
     StdlibIntrinsicClassification,
     classify_stdlib_module_statuses,
     stdlib_module_import_evidence,
+    stdlib_module_namespace_summary,
     stdlib_module_static_imports,
+    stdlib_namespace_inventory,
 )
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from tests.source_record_test_support import replace_source_record, source_records
@@ -27,13 +29,31 @@ pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 def test_intrinsic_facts_reuse_the_full_scan_namespace_authority(tmp_path):
     from molt.stdlib_intrinsic_policy import stdlib_module_intrinsic_facts
 
-    owner = tmp_path / "owner.py"
-    facts = stdlib_module_intrinsic_facts(
-        "pkg.owner",
-        owner,
-        source="from . import target\ndef callback():\n    target.flag = 1\n",
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+    from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+    from molt.cli.syntax_facts import (
+        default_syntax_facts_table,
+        operation_syntax_facts_table,
     )
+
+    owner = tmp_path / "owner.py"
+    owner.write_text(
+        "from . import target\ndef callback():\n    target.flag = 1\n", encoding="utf-8"
+    )
+    with _source_tree_fingerprint_transaction(fresh=True):
+        table = operation_syntax_facts_table(default_syntax_facts_table())
+        inventory = stdlib_namespace_inventory(
+            {"pkg.owner": owner, "other.owner": owner},
+            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
+        )
+        facts = stdlib_module_intrinsic_facts(
+            "pkg.owner", owner, target_python=_DEFAULT_TARGET_PYTHON_VERSION
+        )
+        assert inventory.snapshots["pkg.owner"] is inventory.snapshots["other.owner"]
+        assert (table.stats.waves, table.stats.sources) == (1, 2)
+        assert inventory.summaries["pkg.owner"] is facts.namespace_summary
+        assert {
+            w.module for w in inventory.summaries["other.owner"].foreign_writes
+        } == {"other.target"}
     assert (
         facts.namespace_summary is facts.import_evidence.source_scan.namespace_summary
     )
@@ -1067,7 +1087,7 @@ def test_intrinsic_source_metadata_rebinds_facts_but_reuses_syntax_summary(
     # A graph premise changes binding facts, never syntax: the syntax
     # projection needs no premise. The summary is the syntax facts producer's
     # record (its store reuse is tests/cli/test_syntax_facts.py's contract).
-    summary = cache._stdlib_intrinsic_namespace_summary(
+    summary = stdlib_module_namespace_summary(
         "entry", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
     assert summary.own_names == frozenset({"value"})
@@ -1075,7 +1095,7 @@ def test_intrinsic_source_metadata_rebinds_facts_but_reuses_syntax_summary(
     path.write_text(
         "def mutate():\n    global newer\n    newer = 2\n", encoding="utf-8"
     )
-    changed = cache._stdlib_intrinsic_namespace_summary(
+    changed = stdlib_module_namespace_summary(
         "entry", path, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
     assert changed.own_names == frozenset({"newer"})
@@ -1117,11 +1137,14 @@ def test_intrinsic_warmer_transports_each_modules_namespace_premise(
             opaque_activation_sources=None,
         ),
     }
-    cache.warm_stdlib_intrinsic_source_facts(
-        paths,
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        namespace_premises=premises,
+    admitted = stdlib_namespace_inventory(
+        paths, target_python=_DEFAULT_TARGET_PYTHON_VERSION
     )
+    with pytest.raises(ValueError, match="different compiler"):
+        cache.stdlib_intrinsic_source_facts_inventory(
+            replace(admitted, producer="other"), premises
+        )
+    inventory = cache.stdlib_intrinsic_source_facts_inventory(admitted, premises)
     counts = {}
     for module, path in paths.items():
         facts = cache._stdlib_intrinsic_source_facts(
@@ -1131,6 +1154,7 @@ def test_intrinsic_warmer_transports_each_modules_namespace_premise(
             target_python=_DEFAULT_TARGET_PYTHON_VERSION,
             operation_counts=counts,
         )
+        assert inventory[module] == facts
         assert ("leaf" in facts.import_evidence.proven_modules) is (
             module == "rewritten"
         )

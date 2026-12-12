@@ -20,9 +20,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal, get_args
 
 from molt.cli.rust_cpu_policy import RustCpuPolicy
+from molt.cli.runtime_cargo_plan import RuntimeCargoPlan
 from molt.cli import backend_binary as cli_backend_binary
 from molt.cli import backend_execution as cli_backend_execution
 from molt.cli import generation_store
@@ -149,6 +150,236 @@ def test_cargo_output_is_never_a_backend_coordinate(
     result = _ensure(cargo_output, tmp_path, ("native-backend",))
     assert not result and result.phase == "backend_artifact"
     assert "Cargo's shared output" in result.message
+
+
+def test_cargo_publication_cannot_relabel_a_stale_leaf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HF-1046. A real relink can consume a stale Fresh dependency."""
+    from molt.cli.cargo_execution import (
+        CargoExecutionResult,
+        _CargoPreparation,
+        _run_resolved_cargo_plan,
+    )
+    from tests.process_guard_common import run_guarded_test_process
+
+    root = tmp_path.resolve()
+    for key in (
+        "MOLT_CARGO_BUILD_DIR_BASE",
+        "CARGO_BUILD_BUILD_DIR",
+        "MOLT_SKIP_RUNTIME_REBUILD",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(root / "target"))
+    monkeypatch.setenv("CARGO_HOME", str(root / "cargo-home"))
+    (root / "rust-toolchain.toml").write_bytes(
+        (Path(__file__).resolve().parents[2] / "rust-toolchain.toml").read_bytes()
+    )
+    backend = root / "runtime/molt-backend"
+    leaf = root / "runtime/leaf"
+    vendor = root / "vendor/vendor-probe"
+    (root / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["runtime/*", "vendor/*"]\nresolver = "2"\n'
+        '[profile.dev-fast]\ninherits = "dev"\n'
+    )
+    for crate in (backend, leaf, vendor):
+        (crate / "src").mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            f'[package]\nname = "{crate.name}"\nversion = "0.1.0"\nedition = "2024"\n'
+        )
+    with (backend / "Cargo.toml").open("a") as out:
+        out.write(
+            '[dependencies]\nleaf = {path = "../leaf"}\nvendor-probe = {path = "../../vendor/vendor-probe"}\n'
+        )
+    with (leaf / "Cargo.toml").open("a") as out:
+        out.write('[package.metadata.molt]\nbuild-inputs = ["../../value"]\n')
+    (leaf / "build.rs").write_text(
+        'const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_LEAF");\n'
+        'fn main() { println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_LEAF");\n'
+        'println!("cargo:rerun-if-changed=../../value");\n'
+        'println!("cargo:rustc-env=VALUE={}", std::fs::read_to_string("../../value").unwrap()); }\n'
+    )
+    (root / "Cargo.lock").write_text(
+        'version = 4\n[[package]]\nname = "leaf"\nversion = "0.1.0"\n'
+        '[[package]]\nname = "molt-backend"\nversion = "0.1.0"\ndependencies = ["leaf", "vendor-probe"]\n'
+        '[[package]]\nname = "vendor-probe"\nversion = "0.1.0"\n'
+    )
+    coordinate = cli_backend_execution._backend_bin_path(root, "dev-fast", ())
+
+    def publish(expected: str) -> Path:
+        result = _ensure(coordinate, root, (), cargo_timeout=90)
+        assert result and result.binary, result.message
+        execution = run_guarded_test_process([str(result.binary)], cwd=root, check=True)
+        assert execution.stdout.strip() == expected
+        return result.binary
+
+    def dated(path: Path, text: str) -> None:
+        path.write_text(text)
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+
+    def change_leaf(value: int) -> None:
+        dated(
+            leaf / "src/lib.rs",
+            'const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_LEAF");\n'
+            f"pub fn value() -> u32 {{ {value} }}\n"
+            'pub fn data() -> &\'static str { env!("VALUE") }\n',
+        )
+
+    def change_root(label: str) -> None:
+        (backend / "src/main.rs").write_text(
+            'const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BACKEND");\n'
+            f'fn main() {{ println!("{label} {{}} {{}} {{}}", leaf::value(), leaf::data(), vendor_probe::VALUE); }}\n'
+        )
+
+    transient = False
+    attempts: list[dict[str, bool]] = []
+
+    def build(
+        plan: RuntimeCargoPlan,
+        *,
+        timeout: float | None,
+        json_output: bool,
+        label: str,
+        preparation: _CargoPreparation | None,
+    ) -> CargoExecutionResult:
+        if transient:
+            change_leaf(98)
+        try:
+            result = _run_resolved_cargo_plan(
+                plan,
+                timeout=timeout,
+                json_output=json_output,
+                label=label,
+                preparation=preparation,
+            )
+        finally:
+            if transient:
+                change_leaf(29)
+        attempts.append(
+            {
+                row["target"]["name"]: row["fresh"]
+                for line in result.stdout.split("\n")
+                if line.startswith("{")
+                and (row := json.loads(line))["reason"] == "compiler-artifact"
+            }
+        )
+        return result
+
+    monkeypatch.setattr(cli_backend_binary, "_run_resolved_cargo_plan", build)
+    change_root("A")
+    change_leaf(17)
+    dated(vendor / "src/lib.rs", "pub const VALUE: u32 = 1;")
+    dated(root / "value", "first")
+    first = publish("A 17 first 1")
+    change_root("B")
+    change_leaf(29)
+    publish("B 29 first 1")
+    assert not attempts[-1]["leaf"] and attempts[-1]["vendor_probe"]
+    dated(root / "value", "other")
+    publish("B 29 other 1")
+    dated(vendor / "src/lib.rs", "pub const VALUE: u32 = 2;")
+    final = publish("B 29 other 2")
+    assert first != final
+    assert not attempts[-1]["vendor_probe"]
+    # A new store can promote the identical Cargo Fresh result with the last
+    # successful admission. The next exact hit requires no Cargo at all.
+    new_store = ProductStore(root / "replacement-store")
+    monkeypatch.setattr(cli_backend_binary, "host_tool_store", lambda _root: new_store)
+    promoted = publish("B 29 other 2")
+    assert promoted != final and promoted.read_bytes() == final.read_bytes()
+    assert len(attempts) == 5 and all(attempts[-1].values())
+    monkeypatch.setenv("MOLT_SKIP_RUNTIME_REBUILD", "1")
+    assert publish("B 29 other 2") == promoted
+    assert len(attempts) == 5
+
+    # The first attempt sees a transient leaf while a watched input forces
+    # a real rebuild. Refusing that publication must also prevent the next
+    # Cargo invocation from reusing the poisoned intermediate.
+    monkeypatch.delenv("MOLT_SKIP_RUNTIME_REBUILD")
+    dated(root / "value", "again")
+    transient = True
+    refused = _ensure(coordinate, root, (), cargo_timeout=90)
+    assert not refused and refused.phase == "backend_source_identity"
+    assert len(attempts) == 6 and not attempts[-1]["leaf"]
+    transient = False
+    publish("B 29 again 2")
+    assert len(attempts) == 7 and not attempts[-1]["leaf"]
+
+
+_PublicationDefect = Literal[
+    "fresh",
+    "unchanged",
+    "missing",
+    "malformed",
+    "duplicate",
+    "manifest",
+    "source",
+    "target",
+    "executable",
+    "stamp",
+]
+
+
+@pytest.mark.parametrize("defect", get_args(_PublicationDefect))
+def test_host_publication_requires_bound_output_and_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    defect: _PublicationDefect,
+) -> None:
+    stub_compiler_admission(monkeypatch)
+    coordinate = cli_backend_execution._backend_bin_path(tmp_path, "dev-fast", ())
+    output = coordinate.with_name(backend_executable_name(os_name=os.name))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"earlier")
+    output.chmod(0o755)
+
+    def build(
+        plan: RuntimeCargoPlan, **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if defect != "unchanged":
+            output.write_bytes(b"new")
+        environment = plan.environment
+        if defect == "stamp":
+            environment = environment.updated(
+                {"MOLT_CARGO_INPUT_MOLT_BACKEND": "0" * 64}
+            )
+        stdout = compiler_cargo_stdout(tmp_path, output, environment)
+        artifact, terminal = stdout.splitlines()
+        row = json.loads(artifact)
+        if defect == "fresh":
+            row["fresh"] = True
+        elif defect == "missing":
+            del row["fresh"]
+        elif defect == "malformed":
+            row["fresh"] = 0
+        elif defect == "manifest":
+            row["manifest_path"] = str(tmp_path / "Cargo.toml")
+        elif defect == "source":
+            row["target"]["src_path"] = str(tmp_path / "lib.rs")
+        elif defect == "target":
+            row["target"]["name"] = "other"
+        elif defect == "executable":
+            row["executable"] = str(coordinate)
+        transcript = (json.dumps(row) + "\n") * (2 if defect == "duplicate" else 1)
+        return subprocess.CompletedProcess(
+            plan.command, 0, transcript + terminal + "\n", ""
+        )
+
+    monkeypatch.setattr(cli_backend_binary, "_run_resolved_cargo_plan", build)
+    monkeypatch.setattr(
+        cli_backend_binary,
+        "publish_backend_generation",
+        lambda *_a, **_k: pytest.fail("invalid Cargo evidence reached publication"),
+    )
+    result = _ensure(coordinate, tmp_path, ())
+    assert not result and result.phase == (
+        "backend_artifact"
+        if defect in ("fresh", "unchanged")
+        else "backend_source_identity"
+    ), result.message
+    assert not _receipt(tmp_path, coordinate).exists()
+    assert not any((tmp_path / "product-store").rglob("*.fingerprint"))
 
 
 @pytest.mark.parametrize("disable_rebuild_after_publication", [False, True])
@@ -443,9 +674,6 @@ def test_backend_refresh_distinguishes_source_metadata_from_content(
         return [source]
 
     monkeypatch.setattr(cli_backend_binary, "_backend_source_paths", source_paths)
-    monkeypatch.setattr(
-        cli_backend_binary, "_compiler_clean_source_state", lambda *args: None
-    )
 
     def fingerprint(stored=None):
         return cli_backend_binary._backend_fingerprint(
@@ -1123,8 +1351,6 @@ def test_generation_replaced_during_selection_cannot_acquire_provenance(
     cargo_output = tmp_path / "target" / "dev-fast" / f"molt-backend{suffix}"
     backend_bin = cargo_output.with_name(f"molt-backend.native_backend{suffix}")
     cargo_output.parent.mkdir(parents=True)
-    cargo_output.write_bytes(b"backend-v1")
-    cargo_output.chmod(0o755)
     fingerprint = _fingerprint()
     selection_receipt = _stored(tmp_path, backend_bin).receipt
     generation = _generation(tmp_path, backend_bin, b"backend-v1")
@@ -1145,13 +1371,18 @@ def test_generation_replaced_during_selection_cannot_acquire_provenance(
     monkeypatch.setattr(
         cli_backend_binary, "_backend_fingerprint", lambda *_a, **_k: fingerprint
     )
-    monkeypatch.setattr(
-        cli_backend_binary,
-        "_run_resolved_cargo_plan",
-        lambda cmd, **_k: subprocess.CompletedProcess(
-            cmd, 0, compiler_cargo_stdout(tmp_path, cargo_output, cmd.environment), ""
-        ),
-    )
+
+    def build(cmd: RuntimeCargoPlan, **_k: object) -> subprocess.CompletedProcess[str]:
+        cargo_output.write_bytes(b"backend-v1")
+        cargo_output.chmod(0o755)
+        return subprocess.CompletedProcess(
+            cmd.command,
+            0,
+            compiler_cargo_stdout(tmp_path, cargo_output, cmd.environment),
+            "",
+        )
+
+    monkeypatch.setattr(cli_backend_binary, "_run_resolved_cargo_plan", build)
     monkeypatch.setattr(
         cli_backend_binary,
         "_run_subprocess_captured_to_tempfiles",

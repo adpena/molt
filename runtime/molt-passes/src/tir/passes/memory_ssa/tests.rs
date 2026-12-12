@@ -1022,11 +1022,9 @@ fn exception_join_phi_numbers_preserve_memory_ssa_order() {
             block.ops.push(store(ValueId(0), ValueId(1), 0));
         }
         block.ops.push(
-            op(OpCode::CheckException, vec![], vec![]).with_exception_label(if id < 2 {
-                40
-            } else {
-                50
-            }),
+            op(OpCode::CheckException, vec![], vec![])
+                .with_exception_label(if id < 2 { 40 } else { 50 })
+                .with_exception_edge_kind(ExceptionEdgeKind::Unwind),
         );
         if id < 3 {
             block.terminator = Terminator::Branch {
@@ -1149,4 +1147,171 @@ fn taken_unwind_observes_only_the_store_before_the_check() {
         panic!("normal and exceptional arrivals must merge their memory versions");
     };
     assert_eq!(*incoming, [(entry, committed), (entry, skipped)]);
+}
+
+#[test]
+fn an_origin_handler_does_not_forward_a_store_across_traceback_capture() {
+    let mut func = TirFunction::new(
+        "handler_memory".into(),
+        vec![TirType::DynBox],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let buffer = func.block(func.entry_block).args[0].id;
+    let zero = func.fresh_value();
+    let committed = func.fresh_value();
+    let normal = func.fresh_value();
+    let normal_hit = func.fresh_value();
+    let exceptional = func.fresh_value();
+    let exceptional_hit = func.fresh_value();
+    let handler = func.fresh_block();
+    let entry = func.entry_block;
+    func.label_id_map.insert(handler.0, 7);
+    func.block_mut(entry).ops = vec![
+        const_int(0, zero),
+        op(
+            OpCode::TryBuffer2dStoreI64,
+            vec![buffer, zero, zero, zero],
+            vec![committed],
+        ),
+        op(OpCode::CheckException, vec![], vec![]).with_exception_label(7),
+        op(
+            OpCode::TryBuffer2dLoadI64,
+            vec![buffer, zero, zero],
+            vec![normal, normal_hit],
+        ),
+    ];
+    func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![op(
+            OpCode::TryBuffer2dLoadI64,
+            vec![buffer, zero, zero],
+            vec![exceptional, exceptional_hit],
+        )],
+        terminator: Terminator::Return { values: vec![] },
+    });
+
+    func.block_mut(entry).ops[2].set_exception_edge_kind(ExceptionEdgeKind::Unwind);
+    let memory = run(&func);
+    let stored = memory
+        .def_at(entry, 1)
+        .expect("buffer store defines memory");
+    assert_eq!(memory.reaching_def_for_use(handler, 0), Some(stored));
+
+    func.block_mut(entry).ops[2].set_exception_edge_kind(ExceptionEdgeKind::Origin);
+    let memory = run(&func);
+    let stored = memory
+        .def_at(entry, 1)
+        .expect("buffer store defines memory");
+    assert_eq!(memory.reaching_def_for_use(entry, 3), Some(stored));
+    let caught = memory
+        .reaching_def_for_use(handler, 0)
+        .expect("the handler's load reads memory");
+    assert_ne!(caught, stored);
+    // Two edges to one handler must retain separate versions even if no
+    // ordinary store separates their checks.
+    let unwind = op(OpCode::CheckException, vec![], vec![])
+        .with_exception_label(7)
+        .with_exception_edge_kind(ExceptionEdgeKind::Unwind);
+    func.block_mut(entry).ops.push(unwind);
+    let memory = run(&func);
+    let stored = memory.def_at(entry, 1).unwrap();
+    let reaching = memory.reaching_def_for_use(handler, 0).unwrap();
+    let Some(MemAccess::Phi { incoming, .. }) = memory.access(reaching) else {
+        panic!("capture and empty unwind must disagree");
+    };
+    assert_eq!(incoming.len(), 2);
+    assert_eq!(incoming.iter().filter(|(_, v)| *v == stored).count(), 1);
+}
+
+#[test]
+fn shared_unwind_join_forwards_only_the_slot_both_edges_agree_on() {
+    for (after_offset, registration, boxed) in [
+        (8, false, true),
+        (8, false, false),
+        (0, false, false),
+        (0, true, false),
+    ] {
+        let mut function = TirFunction::new(
+            "shared_unwind_join".into(),
+            vec![],
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        let entry = function.entry_block;
+        let object = function.fresh_value();
+        let before = function.fresh_value();
+        let after = function.fresh_value();
+        let normal = function.fresh_value();
+        let joined = function.fresh_value();
+        let join = function.fresh_block();
+        function.label_id_map.insert(join.0, 7);
+        function.block_mut(entry).ops = vec![
+            allocation(object, 16),
+            if boxed {
+                const_str("owned", before)
+            } else {
+                const_int(11, before)
+            },
+            const_int(22, after),
+            store(object, before, 0),
+            TirOp::new(OpCode::CheckException, vec![], vec![])
+                .with_exception_label(7)
+                .with_exception_edge_kind(ExceptionEdgeKind::Unwind),
+            store(object, after, after_offset),
+            load(object, 0, normal),
+        ];
+        function.block_mut(entry).terminator = Terminator::Branch {
+            target: join,
+            args: vec![],
+        };
+        function.insert_block(TirBlock {
+            id: join,
+            args: vec![],
+            ops: vec![load(object, 0, joined)],
+            terminator: Terminator::Return {
+                values: vec![joined],
+            },
+        });
+
+        if registration {
+            // Registering a handler cannot observe the value before a replacement.
+            function.block_mut(entry).ops[4] =
+                op(OpCode::TryStart, vec![], vec![]).with_exception_label(7);
+        }
+        let memory = run(&function);
+        assert!(
+            registration || !memory.slot_access.dead_stores.contains(&(entry, 3)),
+            "a handler can still see the first store"
+        );
+        assert!(
+            memory.reaching_def_for_use(join, 0).is_some(),
+            "slot presence lost: offset={after_offset}, registration={registration}, boxed={boxed}, slots={:?}",
+            memory.slot_access
+        );
+        crate::tir::passes::mem_gvn::run(
+            &Default::default(),
+            &mut function,
+            &mut AnalysisManager::new(),
+        );
+        let normal_load = &function.block(entry).ops[6];
+        assert_eq!(normal_load.opcode, OpCode::Copy);
+        let shared_load = &function.block(join).ops[0];
+        if registration {
+            assert_eq!(shared_load.opcode, OpCode::Copy);
+            assert_eq!(shared_load.operands, [after]);
+        } else if after_offset == 0 {
+            assert_eq!(normal_load.operands, [after]);
+            assert_eq!(shared_load.opcode, OpCode::LoadAttr);
+        } else {
+            assert_eq!(normal_load.operands, [before]);
+            assert_eq!(shared_load.opcode, OpCode::Copy);
+            assert_eq!(shared_load.operands, [before]);
+            if boxed {
+                assert_eq!(shared_load.origin, Some(molt_ir::OpKind::BindingAlias));
+            }
+        }
+    }
 }

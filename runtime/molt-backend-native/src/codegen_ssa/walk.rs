@@ -23,7 +23,7 @@ use super::{constants, pending, returns};
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{OpCode, TirOp};
+use crate::tir::ops::{ExceptionEdgeBody, OpCode, TirOp};
 
 /// Where in the walk an op lowers: its block and the function's blocks,
 /// for the ops that end their block with an edge.
@@ -97,15 +97,9 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             }
             // Module and import operations: positional borrowed runtime calls
             // with canonical rows.
-            OpCode::ImportFrom | OpCode::ModuleGetAttr => {
-                self.module_call(b, op, RuntimeFn::ModuleGetAttr, 2)
-            }
-            OpCode::ModuleCacheGet => self.module_call(b, op, RuntimeFn::ModuleCacheGet, 1),
+            OpCode::ImportFrom => self.module_call(b, op, RuntimeFn::ModuleGetAttr, 2),
             OpCode::ModuleCacheSet => self.module_call(b, op, RuntimeFn::ModuleCacheSet, 2),
             OpCode::ModuleCacheDel => self.module_call(b, op, RuntimeFn::ModuleCacheDel, 1),
-            OpCode::ModuleImportFrom => self.module_call(b, op, RuntimeFn::ModuleImportFrom, 2),
-            OpCode::ModuleGetGlobal => self.module_call(b, op, RuntimeFn::ModuleGetGlobal, 2),
-            OpCode::ModuleGetName => self.module_call(b, op, RuntimeFn::ModuleGetName, 2),
             OpCode::ModuleSetAttr => self.module_call(b, op, RuntimeFn::ModuleSetAttr, 3),
             OpCode::ModuleDelGlobal => self.module_call(b, op, RuntimeFn::ModuleDelGlobal, 2),
             OpCode::ModuleDelGlobalIfPresent => {
@@ -137,11 +131,10 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                 };
                 self.object_alloc(b, op, Some(class));
             }
-            OpCode::GetIter => {
-                let call = molt_ir::runtime_calls::RuntimeCall::from_opcode(op.opcode)
-                    .expect("typed runtime-call contract");
-                self.contract_runtime_call(b, op, call);
-            }
+            molt_ir::terminal_runtime_call_opcodes!() => self.fatal(format!(
+                "{:?} must lower to CallRuntime before code generation",
+                op.opcode
+            )),
             // `next(iterator)`: the next value, or the exhaustion sentinel.
             OpCode::IterNext | OpCode::ForIter => {
                 let abi = RuntimeFn::IterNext
@@ -301,10 +294,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             // Raw boxed frame allocation is not implemented: a naked word of
             // stack cannot stand in for a tagged object payload.
             OpCode::StackAlloc => {
-                panic!(
-                    "{}",
-                    crate::tir::target_info::BOXED_STACK_ALLOCATION_UNSUPPORTED
-                );
+                self.fatal(crate::tir::target_info::BOXED_STACK_ALLOCATION_UNSUPPORTED);
             }
             // Stack storage is reclaimed by the epilogue: nothing to emit.
             OpCode::Free => {}
@@ -390,7 +380,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// frame's traceback entry (`molt_exception_frame_origin`), which reads
     /// the frame's homes, or none when the function has none.
     fn check_exception_op(&mut self, b: &mut B, at: &Position<'_, B>, op: &TirOp) {
-        use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
         let Some(label) = op.exception_label() else {
             self.fatal("check_exception requires an explicit exceptional successor label");
             return;
@@ -419,8 +408,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             return;
         };
         let edge = op
-            .exception_edge_kind()
-            .expect("verified exceptional edge kind");
+            .exception_edge_body()
+            .expect("verified exceptional edge body");
         let continued = b.create_block("check_exc_cont");
         let zero = b.constant(0);
         let raised = b.int_compare(IntComparison::NotEqual, pending, zero);
@@ -428,7 +417,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b.set_name(named, "check_exc_pending");
         let mut diagnostics = Vec::new();
         match edge {
-            ExceptionEdgeKind::Unwind => {
+            ExceptionEdgeBody::Unwind => {
                 let passed = self.edges(at).arguments(
                     b,
                     at.source,
@@ -439,13 +428,13 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 );
                 b.branch_if(raised, (target_block, &passed), (continued, &[]));
             }
-            ExceptionEdgeKind::Origin => {
+            ExceptionEdgeBody::Origin { location, capture } => {
                 let origin = b.create_block("check_exc_origin");
                 b.branch_if(raised, (origin, &[]), (continued, &[]));
                 b.switch_to_block(origin);
                 let homes = at.frame.record();
                 // The site's own location; the normal path stores nothing.
-                if let Some(location) = op.frame_location() {
+                if let Some(location) = location {
                     let homes = homes.expect("location publication requires a frame");
                     super::frame::store_location(b, homes, location);
                 }
@@ -453,7 +442,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                     Some(slot) => b.load_slot(slot),
                     None => b.constant(0),
                 };
-                let capture = b.runtime_callee(RuntimeFn::ExceptionFrameOrigin);
+                let capture = b.runtime_callee(capture);
                 let homes = b.word_value(homes);
                 b.call(capture, &[homes]);
                 let passed = self.edges(at).arguments(
@@ -974,7 +963,7 @@ mod tests {
     use super::*;
     use crate::codegen_ssa::scalar::tests::Value;
     use crate::native_backend::codegen_builder::machine::{
-        ThreadState, run_function, run_function_in,
+        ThreadState, linked_runtime_entries, run_function, run_function_in,
     };
     use crate::tir::blocks::TirBlock;
     use crate::tir::ops::OpPayload;
@@ -1029,25 +1018,35 @@ mod tests {
         linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
         functions: &molt_ir::FunctionTable,
     ) -> crate::codegen_ssa::differential::Run<Result<(), Vec<String>>> {
+        run_function_in(args, state, |b, params| {
+            lower_probe(func, linkage, functions, b, params)
+        })
+    }
+
+    fn lower_probe(
+        func: &TirFunction,
+        linkage: &BTreeMap<String, NativeFunctionLinkageAbi>,
+        functions: &molt_ir::FunctionTable,
+        b: &mut crate::native_backend::codegen_builder::NativeCodegen<'_, '_>,
+        params: &[cranelift_codegen::ir::Value],
+    ) -> Result<(), Vec<String>> {
         let plan = ProducerCarrierPlan::default();
         let runtime = crate::codegen_ssa::differential::every_runtime_entry();
-        run_function_in(args, state, |b, params| {
-            let physical_entry = b.words.builder.current_block().unwrap();
-            lower_function(
-                &Default::default(),
-                b,
-                FunctionInput {
-                    body: PreparedFunction::new(func).unwrap(),
-                    own_abi: &linkage[&func.name],
-                    plan: &plan,
-                    physical_entry,
-                    entry: params,
-                    linkage,
-                    functions,
-                    runtime: &runtime,
-                },
-            )
-        })
+        let physical_entry = b.words.builder.current_block().unwrap();
+        lower_function(
+            &Default::default(),
+            b,
+            FunctionInput {
+                body: PreparedFunction::new(func).unwrap(),
+                own_abi: &linkage[&func.name],
+                plan: &plan,
+                physical_entry,
+                entry: params,
+                linkage,
+                functions,
+                runtime: &runtime,
+            },
+        )
     }
 
     fn op(opcode: OpCode, operands: &[u32], results: &[u32], payload: Option<OpPayload>) -> TirOp {
@@ -1480,8 +1479,21 @@ mod tests {
         use molt_ir::runtime_fn_generated::RuntimeFn;
         use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
         let mut func = checked();
+        let linked = |func: &TirFunction| {
+            let (verdict, entries) = linked_runtime_entries(1, |b, params| {
+                lower_probe(func, &row(func), &Default::default(), b, params)
+            });
+            verdict.expect("the exception check lowers");
+            entries
+        };
+        let unwind_entries = linked(&func);
         let entry = func.block_mut(func.entry_block);
         entry.ops[0].set_exception_edge_kind(ExceptionEdgeKind::Origin);
+        let mut origin_entries = unwind_entries.clone();
+        origin_entries.push(RuntimeFn::ExceptionFrameOrigin);
+        origin_entries.sort_unstable_by_key(|entry| entry.index());
+        assert!(!unwind_entries.contains(&RuntimeFn::ExceptionFrameOrigin));
+        assert_eq!(linked(&func), origin_entries);
         // A function with no frame homes hands the capture none.
         let run = walk(&func, &[OBJECT]);
         assert_eq!(run.fact, Ok(()));
@@ -1726,6 +1738,12 @@ mod tests {
                 .push(op(OpCode::GetIter, &[0], &[iterator.0], None));
             entry.ops.push(op(advance, &[iterator.0], &[item.0], None));
             entry.terminator = Terminator::Return { values: vec![item] };
+            assert!(crate::tir::pass_manager::run_late_lowering(
+                &Default::default(),
+                &mut func,
+                &crate::tir::target_info::TargetInfo::native_release_fast(),
+                None,
+            ));
             let run = walk(&func, &[OBJECT]);
             assert_eq!(run.fact, Ok(()));
             let expected = object(
@@ -1899,32 +1917,62 @@ mod tests {
     }
 
     #[test]
-    fn a_module_attribute_read_borrows_both_operands() {
+    fn late_module_namespace_lookups_borrow_their_operands() {
         use molt_ir::runtime_fn_generated::RuntimeFn;
         const NAME: u64 = molt_codegen_abi::box_ptr_bits(0x3000) as u64;
-        let mut func = TirFunction::new(
-            "walk_module_attr".into(),
-            vec![TirType::DynBox, TirType::DynBox],
-            TirType::DynBox,
-            molt_ir::FunctionReturnAbi::Value,
-        );
-        let attr = func.fresh_value();
-        func.value_types.insert(attr, TirType::DynBox);
-        let entry = func.block_mut(func.entry_block);
-        entry
-            .ops
-            .push(op(OpCode::ModuleGetAttr, &[0, 1], &[attr.0], None));
-        entry.terminator = Terminator::Return { values: vec![attr] };
-        let run = walk(&func, &[OBJECT, NAME]);
-        assert_eq!(run.fact, Ok(()));
-        assert_eq!(
-            run.results,
-            [Value::Word(object(
+        for (opcode, runtime, args) in [
+            (
+                OpCode::ModuleCacheGet,
+                RuntimeFn::ModuleCacheGet,
+                &[NAME][..],
+            ),
+            (
+                OpCode::ModuleGetAttr,
                 RuntimeFn::ModuleGetAttr,
-                &[OBJECT, NAME]
-            ))]
-        );
-        assert!(run.refcounts.is_empty(), "both operands are borrowed");
+                &[OBJECT, NAME],
+            ),
+            (
+                OpCode::ModuleGetGlobal,
+                RuntimeFn::ModuleGetGlobal,
+                &[OBJECT, NAME],
+            ),
+            (
+                OpCode::ModuleGetName,
+                RuntimeFn::ModuleGetName,
+                &[OBJECT, NAME],
+            ),
+            (
+                OpCode::ModuleImportFrom,
+                RuntimeFn::ModuleImportFrom,
+                &[OBJECT, NAME],
+            ),
+        ] {
+            let mut func = TirFunction::new(
+                "walk_module_lookup".into(),
+                vec![TirType::DynBox; args.len()],
+                TirType::DynBox,
+                molt_ir::FunctionReturnAbi::Value,
+            );
+            let result = func.fresh_value();
+            func.value_types.insert(result, TirType::DynBox);
+            let operands: Vec<_> = (0..args.len() as u32).collect();
+            let entry = func.block_mut(func.entry_block);
+            entry.ops.push(op(opcode, &operands, &[result.0], None));
+            entry.terminator = Terminator::Return {
+                values: vec![result],
+            };
+            assert!(crate::tir::pass_manager::run_late_lowering(
+                &Default::default(),
+                &mut func,
+                &crate::tir::target_info::TargetInfo::native_release_fast(),
+                None,
+            ));
+            let run = walk(&func, args);
+            assert_eq!(run.fact, Ok(()), "{opcode:?}");
+            assert_eq!(run.runtime_calls, [runtime], "{opcode:?}");
+            assert_eq!(run.results, [Value::Word(object(runtime, args))]);
+            assert!(run.refcounts.is_empty(), "operands are borrowed");
+        }
     }
 
     #[test]

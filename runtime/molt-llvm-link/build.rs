@@ -69,7 +69,10 @@ fn selected_file(path: &Path) {
     println!("cargo:rerun-if-changed={text}");
 }
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_LLVM_LINK");
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_MOLT_LLVM_LINK");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("native_links.rs");
     if env::var_os("CARGO_FEATURE_NATIVE_LINK").is_none() {
         out_file::write_if_changed(output, "").expect("cannot publish inactive native metadata");

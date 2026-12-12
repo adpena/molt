@@ -2861,8 +2861,7 @@ toolchains = ["python", "uv", "rustc", "rustfmt"]
 # Repository tooling: the checkers, guards, release and measurement tools
 # under tools/ that no subject command runs yet. Linux owns it for now; the
 # memory-guard and custody files belong on every OS once the macOS queue
-# cell has room (HF-68). test_check_ir_structure.py builds the molt-ir
-# verifier, so it waits for a family that already builds that crate.
+# cell has room (HF-68). The standalone verifier has its own Cargo-backed rule.
 [[command]]
 id = "repository.tooling-tests"
 family = "repository_tests"
@@ -4500,7 +4499,7 @@ globs = [
   "tests/determinism/test_ir_determinism.py",
 ]
 gates = [
-  # One process reuses the same Cargo freshness check and Rust verifier image.
+  # One supervisor admits one immutable verifier for the whole selection.
   "python -m pytest -q tests/tools/test_check_ir_structure.py::test_strict_verifier_rejects_frontend_publication_envelope tests/tools/test_check_ir_structure.py::test_frontend_verifier_projects_publication_envelope_without_mutation tests/tools/test_check_ir_structure.py::test_source_runner_real_frontend_to_strict_verifier",
 ]
 pytest = [
@@ -5067,10 +5066,11 @@ gates = [
 [[rule]]
 name = "dev-tooling"
 toolchains = ["python", "uv"]
-description = "dev drivers, Rust toolchain/formatting custody, or their config/tests: run the failure-mode tests."
+description = "Development drivers, shared Git fixtures and toolchain custody run the failure-mode tests."
+# A test edit selects itself and its readers through the graph. Trigger the
+# whole group on shared inputs, never simply because a member test changed.
 globs = [
   ".github/actions/setup-project/**",
-  "tests/tools/test_setup_project_inputs.py",
   "tools/dev.py",
   "tools/check_rust_toolchain.py",
   "tools/check_rustfmt.py",
@@ -5088,15 +5088,8 @@ globs = [
   "tools/driver_errors.py",
   "tools/molt_dev_*.py",
   "src/molt/checkout_provisioning.py",
-  "tests/tools/test_rust_toolchain_contract.py",
-  "tests/tools/test_check_rustfmt.py",
-  "tests/test_cargo_workspace.py",
-  "tests/test_molt_dev.py",
   "tests/integration_driver_fixture.py",
   "tools/claim_lane.py",
-  "tests/tools/test_claim_lane.py",
-  "tests/test_molt_dev_lanes.py",
-  "tests/test_checkout_provisioning.py",
 ]
 gates = []
 pytest_select = [
@@ -6480,6 +6473,35 @@ gates = [
 ]
 
 [[rule]]
+name = "representation-report"
+toolchains = ["python", "rustc", "cargo"]
+description = "Verify native TIR representation accounting and its ordered report driver."
+globs = [
+  "runtime/molt-tir/src/bin/typed_repr_report/*.rs",
+  "runtime/molt-tir/Cargo.toml",
+  "tools/representation_report.py",
+]
+gates = [
+  "cargo test --locked --profile release-fast -p molt-tir --features native-backend --bin typed_repr_report",
+]
+pytest = ["tests/tools/test_representation_report.py"]
+
+[[rule]]
+name = "structural-ir-verifier"
+toolchains = ["python", "rustc", "cargo"]
+description = "Exercise the standalone Rust verifier, its typed replies and process custody."
+globs = [
+  "runtime/molt-ir-verify/**/*.rs",
+  "runtime/molt-ir-verify/Cargo.toml",
+  "runtime/molt-ir/src/simple_verify.rs",
+  "tools/rust_ir_verifier.py",
+  "src/molt/ir_verification.py",
+  "tests/host_tool_fixtures.py",
+]
+gates = []
+pytest = ["tests/tools/test_check_ir_structure.py"]
+
+[[rule]]
 name = "wasm-facts-host-tool"
 toolchains = ["python", "rustc", "cargo"]
 description = "Standalone host facts protocol and atomic publication, with no compiler codegen build for facts-only changes."
@@ -6628,6 +6650,21 @@ gates = [
 ]
 
 # --- TIR midend Rust ------------------------------------------------------
+[[rule]]
+name = "module-slot-promotion-row-custody"
+toolchains = ["python", "rustc", "cargo"]
+modes = ["presubmit"]
+precheck = true
+commit = true
+description = "Check function identity and mutation refusal in loop slot promotion."
+globs = [
+  "runtime/molt-passes/src/tir/passes/module_slot_promotion/**",
+  "runtime/molt-passes/tests/tir/ownership_memory/module_slot_promotion.rs",
+]
+gates = [
+  "cargo test --locked --profile dev-fast -p molt-passes --features molt-passes/test-util --test ownership_memory_contracts a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation",
+]
+
 [[rule]]
 name = "tir-midend"
 toolchains = ["python", "rustc", "cargo"]

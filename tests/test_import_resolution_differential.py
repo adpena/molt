@@ -86,8 +86,14 @@ for base in program or [lib, dynload]:
                     elif stem.isidentifier():
                         names.add(".".join((*parts, stem)))
                     break
+build_data = None
 if not program:
     names.update(sys.builtin_module_names)
+    if os.name == "posix":
+        # get_paths() loaded this exact interpreter's generated build table.
+        module = sys.modules.get(sysconfig._get_sysconfigdata_name())
+        if module and isinstance(getattr(module, "build_time_vars", None), dict):
+            build_data = tag(module.__file__)
 specs = {}
 # A namespace path recomputes from sys.modules and this process's sys.path when
 # read later; keep the portions PathFinder found, as an import would bind them.
@@ -142,6 +148,8 @@ for name in sorted(names):
         portions = [tag(p) for p in locations_of[name]]
     origin = None if k in ("absent", "namespace", "builtin") else tag(spec.origin)
     package = spec is not None and spec.submodule_search_locations is not None
+    if k == "source" and not package and origin == build_data == "stdlib:" + name + ".py":
+        k = "sysconfig-build-data"
     print(json.dumps([name, k, origin, package, portions]))
 """
 
@@ -227,6 +235,8 @@ def _classify(name: str, expected: Row, actual: Row) -> str | None:
     kind, origin, _package, portions = expected
     if kind.startswith("error:"):
         return "oracle-error"
+    if kind == "sysconfig-build-data":
+        return "E4" if actual[0] == "absent" else "host-build-data"
     if actual[0] == "absent":
         if name in _STATED_ABSENT:
             return _STATED_ABSENT[name]
@@ -271,20 +281,12 @@ def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     expected = _oracle(target, roots)
     actual = _molt(target, sorted(expected), roots)
     classes: Counter[str] = Counter()
-    examples: dict[str, list[str]] = {}
-    for name in sorted(expected):
-        verdict = _classify(name, expected[name], actual[name])
-        if verdict is None:
-            continue
-        classes[verdict] += 1
-        examples.setdefault(verdict, []).append(
-            f"{name}: CPython {expected[name]} Molt {actual[name]}"
-        )
+    for name, row in expected.items():
+        if verdict := _classify(name, row, actual[name]):
+            classes[verdict] += 1
+            print(f"  {verdict} {name}: CPython {row} Molt {actual[name]}")
     label = "stdlib" if not roots else f"{len(roots)} program roots"
     print(f"{target.short} {label}: {len(expected)} modules, {dict(classes)}")
-    for verdict, shown in sorted(examples.items()):
-        for line in shown:
-            print(f"  {verdict} {line}")
     return Counter({k: v for k, v in classes.items() if k not in _STATED})
 
 

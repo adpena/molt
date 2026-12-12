@@ -63,6 +63,13 @@ owns the current work and evidence.
   performance of the resulting programs.
   See [build early cutoff](docs/design/build_early_cutoff.md) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
+- **Make builds disposable.** Budget each physical volume before admitting
+  overlapping runs. Keep reusable outputs in bounded, content-addressed
+  stores. Release each run's workspace and test outputs after its last
+  reader closes, including recovery after interruption. Qualify restored
+  builds against warm and cold runs before retiring warm farm targets.
+  See the [storage design](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11)
+  and HF-1047 and HF-1113–1115 in the findings ledger.
 - **Exercise the real release path early.** Drive one representative standalone
   native workload and one Wasm workload through the installed compiler, runtime
   selection, link/publication, execution and authenticated evidence receiver.

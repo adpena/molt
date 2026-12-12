@@ -2881,6 +2881,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "molt-ir-verify"
+version = "0.1.0"
+dependencies = [
+ "molt-host-process",
+ "molt-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "molt-jit"
 version = "0.1.0"
 dependencies = [

@@ -198,6 +198,13 @@ def _prepare_environment(
         "--python",
         sys.executable,
     ]
+    # uv checks readiness offline. Only explicit setup may mutate the environment.
+    if not install and python.is_file():
+        check = subprocess.run(
+            [*command, "--check", "--offline", "--quiet"], env=env, check=False
+        )
+        if check.returncode == 0:
+            return python
     description = (
         f"Molt CLI source: {root / 'source'}\n"
         f"Python: {sys.executable}\n"
@@ -213,27 +220,17 @@ def _prepare_environment(
         print(description, file=sys.stderr)
         subprocess.run(command, env=env, check=True)
     else:
-        # uv owns synchronization checks as well as explicit installation. A
-        # normal invocation must not download, install, remove or repair tools.
-        ready = (
-            python.is_file()
-            and subprocess.run(
-                [*command, "--check", "--offline", "--quiet"], env=env, check=False
-            ).returncode
-            == 0
+        name = "molt.exe" if os.name == "nt" else "molt"
+        launcher = str(root / "bin" / name)
+        invocation = (
+            "& '" + launcher.replace("'", "''") + "'"
+            if os.name == "nt"
+            else shlex.quote(launcher)
         )
-        if not ready:
-            name = "molt.exe" if os.name == "nt" else "molt"
-            launcher = str(root / "bin" / name)
-            invocation = (
-                "& '" + launcher.replace("'", "''") + "'"
-                if os.name == "nt"
-                else shlex.quote(launcher)
-            )
-            raise SystemExit(
-                description + "No dependencies were changed. To authorize setup, run:\n"
-                f"  {invocation} setup --install-cli-dependencies"
-            )
+        raise SystemExit(
+            description + "No dependencies were changed. To authorize setup, run:\n"
+            f"  {invocation} setup --install-cli-dependencies"
+        )
     return python
 
 
@@ -267,9 +264,12 @@ def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
     # User project/resolver/install policy cannot alter the shipped dependency
     # closure. Keep only uv's operational cache/offline controls.
     for name in tuple(env):
-        if name in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"} or (
-            name.startswith("UV_") and name not in {"UV_CACHE_DIR", "UV_OFFLINE"}
-        ):
+        if name in {
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONPYCACHEPREFIX",
+            "VIRTUAL_ENV",
+        } or (name.startswith("UV_") and name not in {"UV_CACHE_DIR", "UV_OFFLINE"}):
             env.pop(name)
     env["MOLT_SOURCE_ROOT"] = str(root / "source")
     env["MOLT_BUNDLE_ROOT"] = str(root)
@@ -286,9 +286,8 @@ def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
             signal.signal(event, lambda _signum, _frame: None)
     try:
         install = compiler_args == ("setup", "--install-cli-dependencies")
-        python = _prepare_environment(
-            uv, root, home / "environments" / identity, env, install=install
-        )
+        environment = home / "environments" / identity
+        python = _prepare_environment(uv, root, environment, env, install=install)
     except subprocess.CalledProcessError as exc:
         raise SystemExit(exc.returncode) from exc
     except OSError as exc:
@@ -303,10 +302,19 @@ def main(admission: tuple[int, BundleEncoder] | None = None) -> None:
     env["PYTHONPATH"] = str(root / "source" / "src")
     # The bundled source is the only Molt import authority. The uv environment
     # contains dependencies only, never a second installed copy of Molt.
+    # Keep compiled imports with the admitted environment. The bootstrap and
+    # unrelated children remain read-only. CPython drops drive identity when
+    # mirroring paths under a prefix, so Windows cannot safely share one.
+    cache_args = ["-B"]
+    if os.name == "posix":
+        prefix = environment / ".bytecode"
+        if prefix.resolve() != prefix or prefix.is_relative_to(root):
+            raise SystemExit("molt: bundled compiler bytecode path is redirected")
+        cache_args = ["-X", f"pycache_prefix={prefix}"]
     args = [
         str(python),
         "-I",
-        "-B",
+        *cache_args,
         "-c",
         "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
         "runpy.run_module('molt.cli',run_name='__main__',alter_sys=True)",

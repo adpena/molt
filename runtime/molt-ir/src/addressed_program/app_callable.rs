@@ -121,14 +121,7 @@ impl FunctionCallableFacts {
             {
                 intrinsic_entries.insert(entry);
             }
-            if let Some(entry) = op
-                .cold()
-                .runtime_symbol
-                .as_deref()
-                .and_then(RuntimeFn::from_symbol)
-            {
-                intrinsic_entries.insert(entry);
-            }
+            intrinsic_entries.extend(op.cold().runtime_symbol);
             let (kind, runtime_spelling, argument) = match (op.kind, op.s_value.as_deref()) {
                 (OpKind::ModuleCacheSet, _) => (BuiltinUse::Publication, None, 0),
                 (OpKind::ModuleGetGlobal, _) => (BuiltinUse::Lookup, None, 1),

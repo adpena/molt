@@ -225,5 +225,13 @@ def render_runtime_calls(data: dict, abi: dict) -> str:
             for kind in runtime_call_wire_kinds(data, row)
         ),
         " }; }\n",
+        "/// Typed calls that terminal TIR must replace with CallRuntime.\n",
+        "#[macro_export]\nmacro_rules! terminal_runtime_call_opcodes { () => { ",
+        " | ".join(
+            f"$crate::tir::ops::OpCode::{row['tir_opcode']}"
+            for row in rows
+            if "tir_opcode" in row
+        ),
+        " }; }\n",
     ]
     return "".join(out)

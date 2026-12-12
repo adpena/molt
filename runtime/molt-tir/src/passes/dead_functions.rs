@@ -1,9 +1,11 @@
-use super::runtime_roots::is_protected_runtime_entrypoint;
 use crate::SimpleIR;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable};
 
 use std::collections::VecDeque;
+
+use super::runtime_roots::compiled_entry;
 
 /// Exact executable symbol references carried by a function: the linker
 /// symbol of each typed callee (resolved through the function's own document
@@ -105,17 +107,17 @@ pub fn reachable_with_callees(
     extra_roots: &FunctionSet,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
-    reachable_with_symbols(
+    reachable_with_entries(
         environment,
-        functions.iter().map(|function| function.name.as_str()),
+        functions.iter().map(compiled_entry),
         extra_roots,
         callees,
     )
 }
 
-pub fn reachable_with_symbols<'a>(
+pub fn reachable_with_entries(
     environment: &BackendEnvironment,
-    symbols: impl ExactSizeIterator<Item = &'a str>,
+    entries: impl ExactSizeIterator<Item = Option<CompiledExecutionEntry>>,
     extra_roots: &FunctionSet,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
@@ -123,22 +125,22 @@ pub fn reachable_with_symbols<'a>(
         .get(BackendEnv::MOLT_DISABLE_DEAD_FUNC_ELIM)
         .is_some()
     {
-        let mut reachable = FunctionSet::with_capacity(symbols.len());
-        for index in 0..symbols.len() {
+        let mut reachable = FunctionSet::with_capacity(entries.len());
+        for index in 0..entries.len() {
             reachable.insert(FunctionId::from_index(index));
         }
         return reachable;
     }
-    reachable_from_symbols(symbols, extra_roots, callees)
+    reachable_from_entries(entries, extra_roots, callees)
 }
 
-pub(super) fn reachable_from_symbols<'a>(
-    symbols: impl ExactSizeIterator<Item = &'a str>,
+pub(super) fn reachable_from_entries(
+    entries: impl ExactSizeIterator<Item = Option<CompiledExecutionEntry>>,
     extra_roots: &FunctionSet,
     mut callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
-    let mut reachable = FunctionSet::with_capacity(symbols.len());
-    if symbols.len() == 0 {
+    let mut reachable = FunctionSet::with_capacity(entries.len());
+    if entries.len() == 0 {
         return reachable;
     }
     // Roots: (1) the first function (entry), (2) protected runtime entry
@@ -152,7 +154,7 @@ pub(super) fn reachable_from_symbols<'a>(
     seed(FunctionId(0), &mut reachable, &mut queue);
     for id in extra_roots.iter() {
         assert!(
-            id.index() < symbols.len(),
+            id.index() < entries.len(),
             "root must belong to the current function table"
         );
         seed(id, &mut reachable, &mut queue);
@@ -161,8 +163,8 @@ pub(super) fn reachable_from_symbols<'a>(
     // call them, so the BFS discovers them. molt_isolate_* functions are kept
     // whole: the runtime calls them as extern "C" symbols for dynamic imports
     // and isolate startup, which no IR edge shows.
-    for (index, symbol) in symbols.enumerate() {
-        if is_protected_runtime_entrypoint(symbol) {
+    for (index, entry) in entries.enumerate() {
+        if entry.is_some() {
             seed(FunctionId::from_index(index), &mut reachable, &mut queue);
         }
     }

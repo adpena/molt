@@ -1998,27 +1998,22 @@ fn generated_runtime_call_agreement_imports_declared_llvm_function() {
     {
         let abi = call.boxed_abi();
         for bound in [false, true] {
-            for opcode in if call == RuntimeCall::Iter {
-                vec![OpCode::Copy, OpCode::GetIter]
-            } else {
-                vec![OpCode::Copy]
-            } {
+            let typed = molt_ir::tir::op_kinds_generated::ALL_OPCODES
+                .iter()
+                .copied()
+                .filter(|&opcode| RuntimeCall::from_opcode(opcode) == Some(call));
+            for opcode in std::iter::once(OpCode::Copy).chain(typed) {
                 let ctx = Context::create();
                 let mut backend = make_backend(&ctx);
                 admit_runtime_entry(&mut backend, abi.symbol());
                 let mut func =
                     runtime_call_shape_function(opcode, kind, None, abi.arity(), bound, false);
-                if opcode == OpCode::GetIter && !bound {
-                    // Typed SSA always defines its iterator; an unused result is
-                    // discarded by custody, rather than deleting the definition.
-                    let result = func.fresh_value();
-                    func.block_mut(func.entry_block)
-                        .ops
-                        .last_mut()
-                        .unwrap()
-                        .results
-                        .push(result);
+                if !bound && opcode != OpCode::Copy {
+                    let op = func.block_mut(func.entry_block).ops.pop().unwrap();
+                    let discard = discarded(&mut func, op);
+                    func.block_mut(func.entry_block).ops.extend(discard);
                 }
+                lower_positional_call(&mut func, opcode);
                 let ir = try_lower_tir_to_llvm(&func, &backend)
                     .unwrap()
                     .print_to_string()

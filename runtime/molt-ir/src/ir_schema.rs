@@ -519,7 +519,9 @@ pub(crate) fn validate_required_fields(op: &OpIR) -> Result<(), String> {
     .flatten();
     for symbol in [
         direct_symbol,
-        op.cold().runtime_symbol.as_deref(),
+        op.cold()
+            .runtime_symbol
+            .map(crate::runtime_fn_generated::RuntimeFn::symbol),
         op.cold().builtin_name.as_deref(),
         op.cold().native_callable_symbol.as_deref(),
     ]
@@ -869,11 +871,8 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     } else if op.cold().builtin_name.is_some() {
         return Err(format!("op `{}` cannot carry builtin_name", op.kind));
     }
-    if let Some(runtime_symbol) = op.cold().runtime_symbol.as_deref() {
-        validate_clean_symbol(runtime_symbol, &format!("op `{}` runtime_symbol", op.kind))?;
-        if !op.kind.may_carry_runtime_symbol() {
-            return Err(format!("op `{}` cannot carry runtime_symbol", op.kind));
-        }
+    if op.cold().runtime_symbol.is_some() && !op.kind.may_carry_runtime_symbol() {
+        return Err(format!("op `{}` cannot carry runtime_symbol", op.kind));
     }
     if op.runtime_requirement_bits != 0 {
         if !op.kind.may_carry_runtime_requirement_bits() {

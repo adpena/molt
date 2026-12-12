@@ -762,5 +762,9 @@ def test_a_tools_only_commit_keeps_every_cell_key(
     before = key()
     commit("tools/unrelated.py", "x = 1\n")
     assert key() == before
+    commit("wasm/wasm_abi_generated.json", "{}\n")
+    after_abi = key()
+    assert after_abi != before
+    before = after_abi
     commit("runtime/molt-x/src/lib.rs", "pub fn x() -> u8 { 1 }\n")
     assert key() != before

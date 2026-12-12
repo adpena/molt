@@ -1,0 +1,17 @@
+[package]
+name = "molt-ir-verify"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Standalone structural verification of Molt SimpleIR"
+
+[dependencies]
+molt-host-process = { path = "../molt-host-process" }
+molt-ir = { path = "../molt-ir" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

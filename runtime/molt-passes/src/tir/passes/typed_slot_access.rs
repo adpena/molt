@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::dominators::{
-    build_pred_map, exception_label_to_block, exception_successors, executable_reverse_postorder,
-    is_exception_transfer_edge,
+    build_pred_map, exception_edge_binds_handler_arguments, exception_label_to_block,
+    exception_transfer_target, executable_reverse_postorder,
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
@@ -141,10 +141,14 @@ impl TypedSlotAccessPlan {
 
 #[derive(Clone, Copy)]
 enum SlotContents {
-    Neutral(AccessSite),
-    HeapOrUnknown { present: bool },
+    /// A known neutral word, with its store site if it could still be dead.
+    Neutral(Option<AccessSite>),
+    HeapOrUnknown {
+        present: bool,
+    },
 }
 
+#[derive(Clone)]
 struct PristineObject {
     allocation: FixedLayoutAllocation,
     slots: HashMap<i64, SlotContents>,
@@ -154,6 +158,39 @@ struct PristineObject {
     /// Reads preserve backing/presence knowledge, but cannot reestablish
     /// pristine write history or make previously observed stores removable.
     observed: bool,
+}
+
+impl PristineObject {
+    fn present_at(&self, offset: i64) -> bool {
+        match self.slots.get(&offset) {
+            Some(SlotContents::Neutral(_)) => true,
+            Some(SlotContents::HeapOrUnknown { present }) => *present,
+            None => self.allocation.initial_value == OldSlotValue::BoxedNeutral,
+        }
+    }
+}
+
+type PristineObjects = HashMap<ValueId, PristineObject>;
+
+/// At a join, only inline backing and definite presence can authorize loads.
+/// Store removal never crosses an edge that could already observe the word.
+fn intersect_slot_presence(current: &mut PristineObjects, incoming: &PristineObjects) {
+    current.retain(|root, object| {
+        let Some(other) = incoming.get(root) else {
+            return false;
+        };
+        object.slots = object
+            .slots
+            .keys()
+            .chain(other.slots.keys())
+            .map(|&offset| {
+                let present = object.present_at(offset) && other.present_at(offset);
+                (offset, SlotContents::HeapOrUnknown { present })
+            })
+            .collect();
+        object.observed = true;
+        true
+    });
 }
 
 /// Cached-analysis entry point shared by compiler transforms and backend plans.
@@ -225,12 +262,11 @@ pub fn analyze(
     let mut plan = TypedSlotAccessPlan::default();
     let predecessors = build_pred_map(func);
     let labels = exception_label_to_block(func);
-    let mut exits: HashMap<BlockId, HashMap<ValueId, PristineObject>> = HashMap::default();
+    let mut exits: HashMap<BlockId, PristineObjects> = HashMap::default();
     for bid in executable_reverse_postorder(func) {
         let block = func.block(bid);
-        // Carry exact history only through a single, unconditional normal
-        // edge. Joins, backedges and mid-block exception transfers cannot mint
-        // facts from a predecessor's end state. No iteration or path guessing.
+        // Keep a single source block's facts along an unconditional branch.
+        // Earlier transfers to that same successor are met with its exit facts.
         let mut pristine = predecessors
             .get(&bid)
             .and_then(|preds| {
@@ -239,7 +275,6 @@ pub fn analyze(
                 };
                 let previous = func.block(*pred);
                 if matches!(previous.terminator, Terminator::Branch { target, .. } if target == bid)
-                    && exception_successors(previous, &labels).is_empty()
                 {
                     exits.remove(pred)
                 } else {
@@ -247,27 +282,25 @@ pub fn analyze(
                 }
             })
             .unwrap_or_default();
+        let mut early_arrivals = None::<PristineObjects>;
         for (index, op) in block.ops.iter().enumerate() {
             let site = (block.id, index);
-            if is_exception_transfer_edge(op.opcode) {
-                // A side exit can observe earlier writes even when the normal
-                // path executes no callback. It is not an opcode heap effect.
-                // Preserve normal-path presence but never erase those writes
-                // using an overwrite that executes only after this edge.
+            if exception_edge_binds_handler_arguments(op.opcode) {
+                // The side exit can observe earlier writes. The normal path
+                // still has the same backing and now starts new store history.
                 for object in pristine.values_mut() {
-                    object.observed = true;
+                    for slot in object.slots.values_mut() {
+                        if let SlotContents::Neutral(site) = slot {
+                            *site = None;
+                        }
+                    }
                 }
             }
             let pure_load_root = op.plain_typed_slot_load().and_then(|(target, offset)| {
                 let root = alias.root(target);
                 let object = pristine.get(&root)?;
-                (object.allocation.admits_field_offset(offset)
-                    && match object.slots.get(&offset) {
-                        Some(SlotContents::Neutral(_)) => true,
-                        Some(SlotContents::HeapOrUnknown { present }) => *present,
-                        None => object.allocation.initial_value == OldSlotValue::BoxedNeutral,
-                    })
-                .then_some(root)
+                (object.allocation.admits_field_offset(offset) && object.present_at(offset))
+                    .then_some(root)
             });
             let slot = op
                 .plain_typed_slot_store()
@@ -321,7 +354,7 @@ pub fn analyze(
                     let previous = object.slots.insert(
                         offset,
                         if facts.incoming_boxed_neutral {
-                            SlotContents::Neutral(site)
+                            SlotContents::Neutral(Some(site))
                         } else {
                             SlotContents::HeapOrUnknown {
                                 present: alias.is_known_present_value(op.operands[1]),
@@ -333,7 +366,7 @@ pub fn analyze(
                     // a new fact: its finalizer could rewrite the field.
                     if facts.incoming_boxed_neutral
                         && !object.highest_insertion.is_some_and(|last| offset < last)
-                        && let Some(SlotContents::Neutral(previous)) = previous
+                        && let Some(SlotContents::Neutral(Some(previous))) = previous
                     {
                         plan.dead_stores.insert(previous);
                     }
@@ -355,6 +388,24 @@ pub fn analyze(
                     },
                 );
             }
+            if let Terminator::Branch { target, .. } = block.terminator
+                && exception_edge_binds_handler_arguments(op.opcode)
+                && exception_transfer_target(op, &labels) == Some(target)
+                && predecessors
+                    .get(&target)
+                    .is_some_and(|preds| preds.as_slice() == [bid])
+            {
+                if op.exception_edge_may_write_heap() {
+                    early_arrivals = Some(PristineObjects::default());
+                } else if let Some(state) = &mut early_arrivals {
+                    intersect_slot_presence(state, &pristine);
+                } else {
+                    early_arrivals = Some(pristine.clone());
+                }
+            }
+        }
+        if let Some(state) = early_arrivals {
+            intersect_slot_presence(&mut pristine, &state);
         }
         exits.insert(bid, pristine);
     }
@@ -577,10 +628,12 @@ impl FreshStoreFacts<'_> {
         for (index, op) in block.ops.iter().enumerate() {
             // The handler sees the facts before the transfer, less the
             // instances it receives under another name.
-            if let Some(handler) =
-                crate::tir::dominators::exception_transfer_target(op, &self.labels)
+            if exception_edge_binds_handler_arguments(op.opcode)
+                && let Some(handler) = exception_transfer_target(op, &self.labels)
             {
-                if op.operands.is_empty() {
+                if op.exception_edge_may_write_heap() || op.is_async_work_poll() {
+                    edge(handler, &FreshObjects::default());
+                } else if op.operands.is_empty() {
                     edge(handler, fresh);
                 } else {
                     let mut handed = fresh.clone();

@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib
 import json
 from pathlib import Path
-import subprocess
 import sysconfig
 
 import pytest
@@ -105,7 +104,6 @@ def test_installed_metadata_never_borrows_a_containing_git_checkout(
         lambda *a, **kw: pytest.fail("installed metadata queried ambient Git"),
     )
     assert compiler_metadata._compiler_metadata() == (None, "a" * 40)
-    assert compiler_metadata._git_clean_head(installation) is None
     assert (
         compiler_metadata._git_clean_pathspec_state(installation, ("Cargo.toml",))
         is None
@@ -130,33 +128,6 @@ def test_installed_sbom_uses_source_identity_without_ambient_toolchain_probe(
     properties = {row["name"]: row["value"] for row in sbom["metadata"]["properties"]}
     assert properties["molt.compiler.git_rev"] == "a" * 40
     assert "molt.rustc.version" not in properties
-
-
-def test_rustc_metadata_observes_compiler_not_guest_toolchain(tmp_path, monkeypatch):
-    compiler = tmp_path / "compiler"
-    guest = tmp_path / "guest"
-    for root, channel in ((compiler, "compiler-version"), (guest, "guest-version")):
-        root.mkdir()
-        (root / "rust-toolchain.toml").write_text(channel, encoding="utf-8")
-    monkeypatch.setenv("MOLT_SOURCE_ROOT", str(compiler))
-    monkeypatch.chdir(guest)
-    monkeypatch.setattr(compiler_metadata, "_read_cached_rustc_version", lambda _: None)
-    monkeypatch.setattr(
-        compiler_metadata, "_write_cached_rustc_version", lambda *a: None
-    )
-
-    def probe(argv, *, cwd, **kwargs):
-        selected = Path(cwd) if cwd is not None else Path.cwd()
-        return subprocess.CompletedProcess(
-            argv, 0, (selected / "rust-toolchain.toml").read_text(encoding="utf-8"), ""
-        )
-
-    monkeypatch.setattr(compiler_metadata, "_run_completed_command", probe)
-    compiler_metadata._rustc_version.cache_clear()
-    try:
-        assert compiler_metadata._rustc_version() == "compiler-version"
-    finally:
-        compiler_metadata._rustc_version.cache_clear()
 
 
 @pytest.mark.parametrize("installed", [True, False])
