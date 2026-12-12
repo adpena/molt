@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -11,7 +10,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
-    from molt.cli.syntax_facts import SyntaxFactsProducer
     from tests.conftest import _SyntaxFactsGate
 
 
@@ -74,26 +72,3 @@ def host_ir_verifier(_host_syntax_facts_gate: _SyntaxFactsGate) -> Iterator[None
         yield
     finally:
         close_process_local_verifier()
-
-
-@pytest.fixture
-def host_build_syntax_facts(
-    host_syntax_facts: SyntaxFactsProducer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Use the session's real compiler with each frontend build's own cache.
-
-    Tests stopping at frontend materialization share the admitted producer.
-    Their private product stores cannot prove provenance of a sibling's
-    Cargo Fresh result, and the host store is read-only inside a test.
-    """
-    from dataclasses import replace
-
-    from molt.cli import frontend_pipeline
-    from molt.cli.syntax_facts import SyntaxFactsTable
-    from molt.default_paths import syntax_facts_store_root
-
-    def table(*, cache_root: Path, **_options: object) -> SyntaxFactsTable:
-        producer = replace(host_syntax_facts, store=syntax_facts_store_root(cache_root))
-        return SyntaxFactsTable(lambda: producer)
-
-    monkeypatch.setattr(frontend_pipeline, "build_syntax_facts_table", table)
