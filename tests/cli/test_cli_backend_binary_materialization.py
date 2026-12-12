@@ -186,7 +186,7 @@ def test_cargo_publication_cannot_relabel_a_stale_leaf(
     for crate in (backend, leaf, vendor):
         (crate / "src").mkdir(parents=True)
         (crate / "Cargo.toml").write_text(
-            f'[package]\nname = "{crate.name}"\nversion = "0.1.0"\nedition = "2021"\n'
+            f'[package]\nname = "{crate.name}"\nversion = "0.1.0"\nedition = "2024"\n'
         )
     with (backend / "Cargo.toml").open("a") as out:
         out.write(

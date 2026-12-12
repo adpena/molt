@@ -15,6 +15,12 @@ license = "Apache-2.0"
 # molt-tir, not the reverse. Editing a TIR pass recompiles molt-passes (and
 # relinks dependents) instead of the whole 230k-line backend monolith.
 
+# Developer diagnostic. Backend integration tests only need the TIR library.
+[[bin]]
+name = "typed_repr_report"
+path = "src/bin/typed_repr_report/main.rs"
+required-features = ["native-backend"]
+
 [dependencies]
 libc = "0.2"
 molt-ir = { path = "../molt-ir" }
