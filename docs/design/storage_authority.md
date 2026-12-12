@@ -821,8 +821,19 @@ ends. CI runners start empty.
 first checks that the target is a physical descendant of its root
 (`file_deletion.owned_leaf`), so a linked ancestor cannot move another
 tree into the tombstones. A crash mid-delete leaves a tombstone, never a partial tree at a
-coordinate a later run would reuse. Each collection first deletes the
-tombstones a crashed one left; nothing else names them.
+coordinate a later run would reuse. A whole-index collection clears old tombstones.
+
+**Explicit checkout retirement.** Address the removed checkout's target
+record directly on each volume. Resolve the bound root for reclamation
+even when free space is below the build floor. Only the idle window is
+waived. A malformed record blocks adoption. An exact lease match selects
+a candidate. Recheck the record and directory identity under the lock,
+test build locks across the volume set, then verify owner absence and
+directory identity again after sizing. The original target path can be in use again as soon as the
+rename completes. Recheck ownership and absence before releasing the
+corresponding build control. Unrelated targets, interrupted tombstones and
+old session controls no longer reachable by name belong to ordinary
+collection. It reads each volume's record inventory once.
 
 **Last use.** Producers touch the record at the start and end of each use.
 The collector reads last use as the newer of the record's mtime and the
@@ -936,19 +947,19 @@ Measured 2026-12-06 (DRY RUN, reclaim target 40 GiB):
 `temporary_artifacts.storage_custody_refusal`, keeps a pytest tree inside
 its guard scratch lease. A process is in the tree when it runs tests or an
 ancestor does, or when an ancestor is the guard that hosts a session. The
-kernel's copy of each ancestor's initial environment shows this
-(`KERN_PROCARGS2` on Darwin, `/proc` on Linux), so a child with a scrubbed
-environment is still in the tree. Windows and other hosts see only the
-process's own environment: a scrubbed Windows test child is not detected
-(open cell; the plan reads the parent chain from a Toolhelp32 snapshot and
-each same-user ancestor's environment block through its PEB). Such a process must not create a scratch root
+POSIX check walks the parent chain on demand. It recognizes the original
+environment and the actual pytest invocation. A session already hosted by
+a guard can start without an environment marker. Darwin can read both in
+one call per ancestor. Linux reads them from `/proc`. A scrubbed child stays
+inside the test boundary. Windows uses ancestor command lines to refuse
+deletion and can miss creation by a scrubbed child.
+Such a process must not create a scratch root
 (`checkout_state.scratch_state_root`), allocate or reclaim a guard scratch
 generation, or APPLY the collector outside the lease. A test double's
 deletion refusal therefore cannot reach a real generation's record. Callers ask only
 when they create storage or APPLY: reusing an existing scratch root, an
 admission without a shortfall and an installed compiler ask nothing. Only a
-checkout process creating outside a lease reads its ancestors' environments,
-about 1.5 ms, once per process. A no-change `molt build` reads them once
+checkout process creating outside a lease examines its ancestry once per process. A no-change `molt build` reads them once
 (measured 2026-12-07, macOS arm64): its guarded linker probe
 (`llvm_link_plan._driver_library_directories`) allocates and reclaims one
 guard scratch generation. `tests/conftest.py`

@@ -1226,12 +1226,6 @@ class _DarwinProcessAuthority:
         arguments = self.arguments(pid)
         return None if arguments is None else arguments[0]
 
-    def environ(self, pid: int) -> dict[str, str] | None:
-        """The environment ``pid`` started with; the kernel's copy, which a
-        process cannot rewrite for its descendants."""
-        arguments = self.arguments(pid)
-        return None if arguments is None else arguments[1]
-
     def arguments(self, pid: int) -> tuple[tuple[str, ...], dict[str, str]] | None:
         """``(argv, initial environment)`` of ``pid`` from KERN_PROCARGS2."""
         mib = (self.ctypes.c_int * 3)(_DARWIN_CTL_KERN, _DARWIN_KERN_PROCARGS2, pid)
@@ -1368,75 +1362,29 @@ def _darwin_process_authority() -> _DarwinProcessAuthority | None:
     return None if cached is None else cast(_DarwinProcessAuthority, cached)
 
 
-def ancestor_environments(pid: int | None = None) -> tuple[dict[str, str], ...]:
-    """The initial environment of each ancestor of ``pid``, nearest first.
-
-    ``pid`` defaults to this process. The kernel keeps the environment each
-    process started with; no descendant can drop or rewrite it, so a child
-    launched with a scrubbed environment still shows what its parents were.
-    Darwin reads ``KERN_PROCARGS2`` (same effective uid only); Linux reads
-    ``/proc/<pid>/environ``. Other hosts return no ancestors. An ancestor the
-    kernel withholds is skipped.
-    """
-    start = os.getpid() if pid is None else pid
-    parents: dict[int, int] = {}
-    read: Callable[[int], dict[str, str] | None]
-    if sys.platform == "darwin":
-        authority = _darwin_process_authority()
-        if authority is None:
-            return ()
-        try:
-            parents = {
-                row_pid: row.ppid for row_pid, row in authority.kernel_table().items()
-            }
-        except OSError:
-            return ()
-        read = authority.environ
-    elif sys.platform.startswith("linux"):
-
-        def linux_parent(child: int) -> int | None:
+def ancestor_invocations() -> Iterator[tuple[tuple[str, ...], dict[str, str]]]:
+    """Yield each visible POSIX parent's argv and initial environment on demand."""
+    darwin = _darwin_process_authority() if sys.platform == "darwin" else None
+    for pid in _posix_lineage(os.getppid()):
+        if pid <= 1:
+            break
+        if darwin is not None:
             try:
-                stat_line = Path(f"/proc/{child}/stat").read_bytes()
-            except OSError:
-                return None
-            fields = stat_line.rsplit(b")", 1)[-1].split()
-            return int(fields[1]) if len(fields) > 1 else None
-
-        def linux_environ(child: int) -> dict[str, str] | None:
+                arguments = darwin.arguments(pid)
+            except (OSError, ValueError):
+                continue
+            if arguments is not None:
+                yield arguments
+        elif sys.platform.startswith("linux"):
             try:
-                raw = Path(f"/proc/{child}/environ").read_bytes()
+                raw = Path(f"/proc/{pid}/environ").read_bytes()
             except OSError:
-                return None
-            entries = (
+                raw = b""
+            pairs = (
                 item.decode(errors="surrogateescape").partition("=")
                 for item in raw.split(b"\0")
-                if item
             )
-            return {name: value for name, sep, value in entries if sep}
-
-        current: int | None = start
-        while current is not None and current > 1 and current not in parents:
-            parent = linux_parent(current)
-            if parent is None:
-                break
-            parents[current] = parent
-            current = parent
-        read = linux_environ
-    else:
-        return ()
-    environments: list[dict[str, str]] = []
-    seen = {start}
-    current = parents.get(start)
-    while current is not None and current > 1 and current not in seen:
-        seen.add(current)
-        try:
-            environment = read(current)
-        except (OSError, ValueError):
-            environment = None
-        if environment is not None:
-            environments.append(environment)
-        current = parents.get(current)
-    return tuple(environments)
+            yield _linux_proc_argv(pid) or (), {k: v for k, sep, v in pairs if sep}
 
 
 class AncestryEvidence(StrEnum):
@@ -1725,20 +1673,22 @@ def posix_custody_lineage(pid: int) -> frozenset[int]:
     """
     if not posix_custody_reads_partial_rows():
         return frozenset()
-    lineage: set[int] = set()
-    current = pid
-    while current > 0 and current not in lineage:
-        lineage.add(current)
+    return frozenset(_posix_lineage(pid))
+
+
+def _posix_lineage(pid: int) -> Iterator[int]:
+    seen: set[int] = set()
+    while pid > 0 and pid not in seen:
+        seen.add(pid)
+        yield pid
         if sys.platform == "darwin":
-            row = _darwin_proc_kernel_row(current)
-            parent = None if row is None else row.ppid
+            row = _darwin_proc_kernel_row(pid)
+            pid = row.ppid if row is not None else 0
+        elif sys.platform.startswith("linux"):
+            stat = _linux_proc_stat_identity(pid)
+            pid = stat[0] if stat is not None else 0
         else:
-            stat = _linux_proc_stat_row(current)
-            parent = None if stat is None else stat[0][0]
-        if parent is None or parent <= 0 or parent == current:
             break
-        current = parent
-    return frozenset(lineage)
 
 
 def posix_custody_source() -> str:

@@ -258,15 +258,19 @@ def _runs_tests(environ: Mapping[str, str]) -> bool:
 
 
 @typed_cache(maxsize=None)
-def _an_ancestor_environment_runs_tests() -> bool:
-    """One read of the ancestors' environments per process: creation and
-    deletion ask the same question of the kernel."""
-    from molt.process_model import ancestor_environments
-    from molt.pytest_memory_guard_bootstrap import PYTEST_OUTER_GUARD_REEXEC_ENV
+def _posix_test_ancestor() -> bool:
+    """An outer guard may host pytest without any initial pytest markers."""
+    from molt.process_model import ancestor_invocations
+    from molt.pytest_memory_guard_bootstrap import (
+        PYTEST_OUTER_GUARD_REEXEC_ENV,
+        python_pytest_invocation_args,
+    )
 
     return any(
-        _runs_tests(env) or env.get(PYTEST_OUTER_GUARD_REEXEC_ENV)
-        for env in ancestor_environments()
+        _runs_tests(env)
+        or env.get(PYTEST_OUTER_GUARD_REEXEC_ENV)
+        or python_pytest_invocation_args(orig_argv=argv, runtime_argv=argv) is not None
+        for argv, env in ancestor_invocations()
     )
 
 
@@ -296,7 +300,7 @@ def _below_a_test_session(deleting: bool) -> bool:
 
     match ANCESTRY_EVIDENCE:
         case AncestryEvidence.KERNEL_ENVIRONMENT:
-            return _an_ancestor_environment_runs_tests()
+            return _posix_test_ancestor()
         case AncestryEvidence.COMMAND_LINES:
             # Windows spawns the hosting guard from the pytest launcher
             # (``handoff_to_outer_guard``); that guard is not in the tree.

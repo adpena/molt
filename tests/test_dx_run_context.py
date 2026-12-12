@@ -3618,13 +3618,19 @@ def test_reclaimer_resolves_a_bound_root_below_the_capacity_floor(
     reclaimer exists to restore that floor; it still requires the bound
     directory's identity, so a replaced or unmounted root is never reclaimed."""
     from molt import disk_capacity
-    from tools import disk_guard
+    from tests.tools.test_disk_guard import _checkout_state
+    from tools import disk_guard, molt_dev_retire
 
-    main, _lane, artifacts = bound_artifact_family
-    monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", lambda _: 1024**3)
-    monkeypatch.setattr(
-        disk_capacity, "_darwin_important_usage_bytes", lambda _: 1024**3
-    )
+    main, lane, artifacts = bound_artifact_family
+    states = _checkout_state(artifacts, lane)
+    monkeypatch.delenv("MOLT_EXT_ROOT", raising=False)
+    monkeypatch.setattr(molt_dev_retire, "_release_guest_caches", lambda *_: None)
+
+    def capacity(path: Path) -> int:
+        return (1 if path == artifacts else 64) * 1024**3
+
+    monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", capacity)
+    monkeypatch.setattr(disk_capacity, "_darwin_important_usage_bytes", capacity)
     with pytest.raises(dx.DxConfigError, match="unavailable or unhealthy"):
         dx.configured_artifact_root({}, relative_to=main)
     assert dx.reclaimable_artifact_root({}, relative_to=main) == artifacts
@@ -3632,6 +3638,10 @@ def test_reclaimer_resolves_a_bound_root_below_the_capacity_floor(
     assert disk_guard.resolve_root(None, env={}) == artifacts
     # An explicit root needs no binding at all.
     assert disk_guard.resolve_root(str(artifacts), env={}) == artifacts
+    finish = molt_dev_retire._prepare_checkout_state_retirement(lane)
+    _git(main, "worktree", "remove", str(lane))
+    finish()
+    assert all(not path.exists() for path in states.values())
 
     replaced = artifacts.with_name("artifacts-old")
     artifacts.rename(replaced)

@@ -98,7 +98,15 @@ def test_records_keep_their_first_lease_owner_and_never_retire_a_forgery(
         document = {"schema": ai.INDEX_SCHEMA, "kind": "cargo-target", "lease": None}
         write_exact(path, {**document, "path": relative}, exclusive=True)
         forged.append(path)
-    report = ai.collect_cargo_targets((root,), mode=ai.CollectMode.APPLY)
+    damaged = _target(root, "damaged")
+    damaged_record = _record(damaged, root, None, 1000.0)
+    forged.append(index.record_path(damaged_record.key))
+    forged[-1].write_bytes(b"{")
+    assert damaged not in ai.cargo_targets(root)
+    for mode in ai.CollectMode:
+        report = ai.collect_cargo_targets((root,), mode=mode)
+        assert all(d.record.path != damaged for d in report.decisions)
+        assert forged[-1].read_bytes() == b"{"
     assert {d.record.path.name for d in report.decisions if d.retire} == {"real"}
     assert sorted(report.invalid_records) == sorted(forged)
     assert all(p.is_file() for p in forged)
