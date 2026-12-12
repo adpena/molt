@@ -3531,8 +3531,6 @@ def collect_farm_targets(
                             f"{host.name}: slot {slot} skipped: target record differs"
                         )
                         continue
-                    # Once earlier collectors have restored admission,
-                    # explicit reclaim gets the same slice as proactive work.
                     floor = minimum_headroom_bytes(env)
                     free = measure(custody)
                     bounded = not backing_deficit and free >= floor
@@ -3545,22 +3543,34 @@ def collect_farm_targets(
                             and admitted
                             and artifact_index.read_records(index) == records
                         ):
+                            # Replaced compiler partitions have recorded last-use
+                            # keys. Exhaust those before a cold fingerprint search.
+                            if not units_only:
+                                free = reclaim_slot_toolchain_partitions(
+                                    target,
+                                    custody=custody,
+                                    free=free,
+                                    required_free_bytes=required_free_bytes,
+                                    measure=measure,
+                                    environ=env,
+                                )
+                                if free >= required_free_bytes:
+                                    continue
+                                bounded = not backing_deficit and free >= floor
+                            # Only the actual shortfall justifies a full merge
+                            # by last use. A later admission can resume toward
+                            # the higher watermark from the run-owner cursor.
+                            goal = (
+                                required_free_bytes
+                                if bounded or backing_deficit
+                                else min(floor, required_free_bytes)
+                            )
                             free = artifact_index.retire_superseded_units(
                                 records[0],
                                 _REPO_ROOT / "Cargo.lock",
                                 admission_owner=owner if bounded else None,
-                                required_free_bytes=required_free_bytes,
+                                required_free_bytes=goal,
                                 measure_free=lambda _: measure(custody),
-                            )
-                            if units_only or free >= required_free_bytes:
-                                continue
-                            free = reclaim_slot_toolchain_partitions(
-                                target,
-                                custody=custody,
-                                free=free,
-                                required_free_bytes=required_free_bytes,
-                                measure=measure,
-                                environ=env,
                             )
                     # Do not evict a whole target on an incomplete search.
                     if (

@@ -870,6 +870,18 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
             held_slot_fd=slot.lock.file.fileno(),
         )
         assert not first.exists() and not second.exists()
+        # A hard shortfall can end halfway through the same lookup.
+        # Do not keep draining the warm target toward the high watermark.
+        first = unit("5", 1)
+        second = unit("6", 2, "lib-molt_ir", "molt-ir")
+        monkeypatch.setattr(
+            disk_capacity,
+            "_default_measure_free_bytes",
+            lambda _: free if first.exists() else free + 1,
+        )
+        admit()
+        assert not first.exists() and second.is_dir()
+
         assert all(
             path.is_dir() for path in (survivor, test, uncertain, recent, latest)
         )
@@ -879,10 +891,14 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
 
 
 def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt.artifact_index import record_artifact
 
+    monkeypatch.setattr(
+        "molt.artifact_index.retire_superseded_units",
+        lambda *args, **kwargs: pytest.fail("avoidable cold unit search"),
+    )
     host = cross_run.Host(
         name="farm",
         target="aarch64-unknown-linux-gnu",

@@ -1224,6 +1224,14 @@ on explicit reclaim. At or above the floor resume bounded collection and
 preserve whole targets. Below the floor or for a backing deficit ignore
 the hint and merge the last-use order across all eligible shared packages.
 
+On 12 December Lima run 9eeb6725 started at 25,902,854,144 bytes free.
+The full lookup cost 7.188 s before the collector reached two replaced
+toolchain partitions. Try those recorded partitions first under the same
+locks. Measure again before selecting a unit search. Stop an exhaustive
+search as soon as the floor is restored. A backing deficit has its own
+measured goal. Subsequent admissions continue toward the watermark within
+the ordinary per-slot slice.
+
 On Lima two collected, retired runs still charged 20 GiB each to the
 backing volume. Key each hold by commit and run ID. Before reserving,
 read only those runs on the selected host and device. An interrupted

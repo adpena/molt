@@ -64,11 +64,12 @@ owns the current work and evidence.
   See [build early cutoff](docs/design/build_early_cutoff.md) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Make builds disposable.** Budget each physical volume before admitting
-  overlapping runs. Rank hosts by the larger projected CPU or memory
-  share. Keep reusable outputs in bounded, content-addressed
+  overlapping runs. Prefer hosts that sustain the floor through scratch
+  growth, then compare projected CPU and memory shares. Keep reusable
+  outputs in bounded, content-addressed
   stores. Release each run's workspace and test outputs after its last
-  reader closes, including recovery after interruption. Bound unit lookup
-  once earlier reclaim has restored the admission floor. Qualify restored
+  reader closes, including recovery after interruption. Use replaced compiler
+  partitions first and stop exhaustive unit lookup at the admission floor. Qualify restored
   builds against warm and cold runs before retiring warm farm targets.
   See the [storage design](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11)
   and HF-1047 and HF-1113–1115 in the findings ledger. Keep shared Cargo
