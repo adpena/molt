@@ -277,8 +277,8 @@ home_reference_bit = 0
 entry_custody_adopts = 1
 
 [generated_object_identity]
-revision = 34
-fingerprint = "c0062b119825ac1e"
+revision = 35
+fingerprint = "b95d411b1456ff40"
 
 [[import]]
 name = "type_call"

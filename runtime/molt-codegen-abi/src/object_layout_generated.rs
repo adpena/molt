@@ -1085,13 +1085,13 @@ pub const FRAME_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
     ENTRY_CUSTODY_ADOPTS,
 ]);
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xc0062b119825ac1e;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 34;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xb95d411b1456ff40;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 35;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_c0062b119825ac1e_", $mode, "_v34")
+        concat!("molt_generated_object_abi_b95d411b1456ff40_", $mode, "_v35")
     };
 }

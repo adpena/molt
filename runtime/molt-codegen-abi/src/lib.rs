@@ -693,6 +693,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 32 binds the GC record and membership layout.
 /// Revision 33 binds the compiled thread-state prefix and pending work width.
 /// Revision 34 binds frame header and binding-home layouts.
+/// Revision 35 binds async context manager lookup tags in method-site records.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",
