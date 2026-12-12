@@ -508,8 +508,10 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
 
     # Concurrent slots never share a Cargo target: one worktree's crates
     # would overwrite the other's between a build and its link.
+    assert first.index is not None and second.index is not None
     targets = {
-        trunk_loop.slot_cargo_target(tmp_path, slot.index) for slot in (first, second)
+        trunk_loop.slot_cargo_target(tmp_path, first.index),
+        trunk_loop.slot_cargo_target(tmp_path, second.index),
     }
     assert targets == {
         tmp_path / "target" / ".farm-slot-0" / "target" / "cargo",
@@ -523,6 +525,21 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         assert "2 trunk worker slot(s)" in str(exc)
     else:
         raise AssertionError("a third run took a slot two runs hold")
+    from molt.file_locks import _try_acquire_file_lock
+    from tools.trunk_landing import SelectedGate, gate_records
+
+    request = {"gates": gate_records([SelectedGate(("python", "-V"), ("python",))])}
+    demand = trunk_loop.FarmDemand.selected(["landing"], request)
+    assert not demand.builds
+    assert 0 < demand.growth(host) < 25 * 1024**3
+    light = trunk_loop._acquire_worker_slot(
+        tmp_path, locks, rank=2, arrival_ns=40, shared_target=demand.shared
+    )
+    assert light.index is None
+    assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
+    _release_file_lock(light.lock)
+    request["gates"] += gate_records([SelectedGate(("cargo", "check"), ("cargo",))])
+    assert trunk_loop.FarmDemand.selected(["landing"], request).shared
     _release_file_lock(first.lock)
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
@@ -535,7 +552,12 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     with pytest.raises(FileLockTimeout):
         trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
     host_capacity._drop_ticket(landing, landing_handle)
-    third = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+    # After the finite priority window a new landing cannot pass postsubmit.
+    late, late_handle = host_capacity._take_ticket(queue, 0, arrival_ns=61_000_000_000)
+    third = trunk_loop._acquire_worker_slot(
+        tmp_path, locks, rank=cross_run.FarmPurpose.POSTSUBMIT.slot_rank, arrival_ns=30
+    )
+    host_capacity._drop_ticket(late, late_handle)
     assert third.lock.registry_key == first.lock.registry_key
     assert third.index == first.index
     _release_file_lock(second.lock)
@@ -1625,7 +1647,9 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
         close_owned_test_process(holder)
 
 
-def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -> None:
+def test_farm_request_launch_uses_the_inventory_it_routed_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tomllib import TOMLDecodeError
 
     from tools import trunk_landing
@@ -1638,22 +1662,18 @@ def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -
         'hostname = "farm.example"\nuser = "u"\nos = "linux"\n'
         'launcher = "posix-session"\nproof_cells = ["landing"]\n'
         'checkout = "/proof/molt-src"\ncustody_root = "/proof"\n'
-        'remote_dir = "/proof/tmp"\n',
+        'remote_dir = "/proof/tmp"\ngate_purposes = ["landing"]\n',
         encoding="utf-8",
     )
-    host = trunk_landing.gate_host(
-        tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
-    )
-    assert host == "farm"
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is HostOS.LINUX
+    host = "farm"
     inventory.write_text("inventory changed during the run", encoding="utf-8")
-    assert trunk_landing.host_os(tmp_path, host) is HostOS.LINUX
     pinned = trunk_landing._pinned_hosts(inventory)
     assert trunk_loop.selected_host(
         pinned, host, ["landing"], landing=True
     ).checkout == ("/proof/molt-src")
 
-    trunk_landing._default_gate_host.cache_clear()
     with pytest.raises(TOMLDecodeError):
-        trunk_landing.gate_host(
-            tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
-        )
+        trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING)

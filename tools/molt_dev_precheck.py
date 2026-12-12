@@ -467,12 +467,12 @@ def precheck_landing(
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import gate_host
+    from tools.trunk_landing import farm_platform
 
     farm_host = (
         None
         if static_only or (keep_going and not stop_the_line)
-        else gate_host(repo, FarmPurpose.PRECHECK)
+        else farm_platform(repo, FarmPurpose.PRECHECK)
     )
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
@@ -657,9 +657,9 @@ def precheck_landing(
         # an execution platform routes each action (Bazel). Merge, receipt and
         # push stay here (docs/design/trunk_loop.md, "Opt-in remote landing
         # gates").
-        from tools.trunk_landing import host_os, run_remote, run_remote_keep_going
+        from tools.trunk_landing import run_remote, run_remote_keep_going
 
-        farm_foreign = config.foreign_cells(host_os(repo, farm_host))
+        farm_foreign = config.foreign_cells(farm_host)
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
         trial = [gate for gate in trial if gate not in remote]
         if remote:
@@ -669,7 +669,6 @@ def precheck_landing(
                 repo,
                 head,
                 remote,
-                host=farm_host,
                 config=config,
                 purpose=FarmPurpose.PRECHECK,
             )

@@ -505,6 +505,51 @@ copy of the memory reserve):
   `docs/ops/INTEGRATION.md`, queue postsubmit); a tunable kill margin over
   the share (a knob that hides a wrong declaration).
 
+## Farm placement and admission
+
+On 12 December 2026, 00:00–03:30 UTC, the Lima cohort completed 64 runs
+(18.29 per hour including failures). From launcher acknowledgement to slot
+acquisition the 52 shared-target exec arrivals with receipts averaged 85.09 s.
+Nine mixed landings averaged 113.70 s and four collectors averaged 43.23 s.
+The one target-free exec spent 56.81 s reaching a slot and 0.75 s executing.
+Those intervals include worker preflight. The records cannot separate warm
+and cold builds. The inventory has two active numbered slots per Linux host.
+Historical lock files for retired slots are collector inputs only.
+
+The controller selects the execution OS before proof selection. It places
+the resulting gates together to preserve dependencies and exact-source
+custody. Each gate's declared Cargo effect survives the wire unchanged.
+An unclassified Cargo write keeps the full build budget. A cohort takes
+the union of effects. The executor's per-gate demand sizes pytest from
+its worker request and applies the Cargo memory floor where required.
+
+For each eligible host take one concurrent SSH observation of CPU count,
+one-minute load, available memory, filesystem free bytes, numbered flocks
+and live queue tickets. On Lima subtract committed growth reservations
+and this run's request from the backing capacity through BuildVolume.
+A shared writer publishes its purpose under its existing slot lock.
+Skip the postsubmit host for worker proofs and measurements while a held
+slot reports postsubmit or an unknown owner. Ignore unlocked contents.
+Choose the lexicographic minimum in this order.
+
+1. No guest or backing deficit at the requested floor.
+2. Enough live memory for the largest one-worker phase and the host reserve.
+3. An available target without a writer queue, then fewer queued and held
+   writers. Ignore writer contention for runs independent of their targets.
+4. Lower projected load per CPU, then inventory name in lexical order.
+
+A probe is advisory. The worker holds the service lifetime lock through
+descendant closure, rechecks actual capacity and acquires live CPU and memory
+leases for development work. Standalone static checks share that budget.
+A concurrent lock winner may change who waits. Never move a run after
+launch. The run record names the candidates, refusals, resource observations,
+score and selected host. The worker log gives actual acquisition and slot.
+An unreachable pool fails with the reasons before staging. The controller
+never retries an already dispatched command on the workstation.
+
+See [queue ordering](landing_queue.md#farm-priority) and
+[storage ownership](storage_authority.md#disposable-builders).
+
 ## Storage
 
 Capacity includes where state lives. The frontend's source record store

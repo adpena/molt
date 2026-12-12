@@ -127,6 +127,25 @@ only the targets a BUILD-file edit changes for the same reason.
    refuses a main update without a landing receipt; `integrate` and
    `land --fast` (section 9) are the two paths that write one.
 
+### Farm priority
+
+The inventory declares eligible execution purposes. The planner supplies
+effects before [placement](host_capacity.md#farm-placement-and-admission).
+Landing and precheck have rank zero, postsubmit one, worker proofs two
+and measurements three. On a contested numbered target, each ticket sorts
+by recorded arrival plus one minute per rank. Thus a newer landing can pass a
+postsubmit for one minute. After that, later arrivals cannot pass it. This
+bounds overtaking given finite holders and a polling worker. It gives no
+wall-clock completion bound. The minute is a policy choice comparable to
+the measured 85 s shared-target wait. A separate integration lock preserves
+publication order. A command-free collector tries the host collector lock,
+even while every numbered slot is occupied, and skips protected targets.
+
+The small Quint model in `formal/quint/molt_farm_admission.qnt` checks
+exclusive use, below-floor admission and the late-arrival boundary in a
+one-target abstraction. Real flocks, resource probes, process closure and
+unbounded liveness remain execution obligations.
+
 ### Postsubmit mechanics
 
 Postsubmit runs apart from the landings (`queue postsubmit`): under its own

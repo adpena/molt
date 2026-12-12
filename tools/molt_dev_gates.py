@@ -1210,16 +1210,22 @@ def _run_selected_phases(
                     # A gate whose tests do not collect cannot run them.
                     failures.append(failure)
                     ordered.remove(selection)
-    light = [
-        (ordinal, gate)
-        for ordinal, gate in ordered
-        if gate_resource_class(gate) == GATE_RESOURCE_CLASS
-    ]
-    heavy = [
-        (ordinal, gate)
-        for ordinal, gate in ordered
-        if gate_resource_class(gate) != GATE_RESOURCE_CLASS
-    ]
+    # A standalone farm exec has no parent integration grant. Even a
+    # static command must take its CPU and RAM share when it can run
+    # alongside all numbered targets. Preserve the plan's static ordering
+    # for the mixed landing and postsubmit blocks.
+    standalone = (
+        not runtime.integration
+        and runtime.mode is LandingMode.PRESUBMIT
+        and runtime.try_run is None
+    )
+    light = []
+    heavy = []
+    for ordinal, gate in ordered:
+        if not standalone and gate_resource_class(gate) == GATE_RESOURCE_CLASS:
+            light.append((ordinal, gate))
+        else:
+            heavy.append((ordinal, gate))
     if len(heavy) > 1:
         history = recorded_gate_history(
             runtime.receipt_path.parent.glob("*.heavy.json")

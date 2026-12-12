@@ -1111,9 +1111,6 @@ def pytest_configure(config: pytest.Config) -> None:
     _ensure_pytest_process_scope()
     _bind_test_storage_root(config)
     _keep_hypothesis_storage_in_scratch()
-    # Tests exercise landing code on this host: a test that wants the farm
-    # names it, so the inventory's default gate host never receives test work.
-    os.environ.setdefault("MOLT_LANDING_GATE_HOST", "local")
     # A test session runs rustc directly, as CI does, so a test's Cargo
     # environment never depends on the host's kache pin or store; the
     # compiler-cache tests select kache explicitly (tests/kache_test_support.py).

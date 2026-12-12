@@ -115,6 +115,11 @@ buffer kernels, behind the gate in
 
 ### Guardrails
 
+- Farm jobs carry the planner's resource and target effects into placement.
+  Share owned build stores and retire each builder's private state with its run.
+  Require the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
+  before moving shared builds off warm targets.
+
 - No import-system redesign lands unless the `test_importlib` cell and the
   import finding tests stay green.
 - A correctness or performance claim names its exact cell: Python version,

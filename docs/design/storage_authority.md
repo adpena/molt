@@ -1172,14 +1172,18 @@ read only those runs on the selected host and device. An interrupted
 release is safe to finish after the matching record reaches a terminal
 state. Missing, mismatched and active records retain their charges.
 
-Below the build floor the existing full collector can also reclaim idle
-targets. For explicit recovery run
-`tools/trunk_landing.py reclaim --repo "$PWD" --host molt-linux` (or
-`molt-gate`) through the project launcher. This stages a command-free exec
-under the same slot with no toolchain selection. It reports collection,
-never a build pass. Lima backing pressure uses the same staged controller
-for the remaining deficit after discard. Normal work still needs its own
-admission. Disposable targets remain subject to the measurement below.
+The existing full collector can retire idle targets below the floor.
+A command-free action uses the service lifetime lock and the collector lock
+independently of all numbered targets. WSL retries a measured shortfall once
+after collection. Lima uses the staged controller for a backing shortfall.
+`tools/trunk_landing.py reclaim --repo "$PWD"` applies the watermark to the
+eligible pool. Only a fresh observation can admit subsequent work.
+
+Scratch-only requests use the scratch budget (4 GiB by default) and a
+bounded evidence reservation on Lima. Isolated writers retain the build
+floor but allocate a run-owned target, retired with the closed stage. Neither
+creates a resident slot target. Shared builds keep their numbered targets
+until the following comparison establishes the cost of moving them.
 
 **The cost to measure first.** Today a run is fast because it finds a warm
 Cargo target. A disposable run must take its warmth from the cache. Before

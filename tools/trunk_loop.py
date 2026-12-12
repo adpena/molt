@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from enum import StrEnum
 from types import FrameType, MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, NoReturn
@@ -47,6 +47,8 @@ if TYPE_CHECKING:
     from molt.disk_capacity import BuildVolume
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
+    from tools.proof_plan import CargoTargetAccess
+    from tools.molt_dev_policy import SelectedGate
 
 # v4: the record's host snapshot carries gate_purposes and lima_vm, not
 # default_gate. A controller reads only its own schema's records: another
@@ -417,7 +419,9 @@ if ((Test-Path -LiteralPath $pending) -and ([IO.File]::ReadAllText($pending) -cn
 """
 
 
-def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
+def admit_wsl_profile(
+    host, transport, *, provision_disk: bool = False, growth_bytes: int | None = None
+) -> dict:
     profile = json.loads(transport.windows_command(wsl_profile_script(host)))
     # A shrunk filesystem can still inhabit an oversized VHD. Query the root
     # block device, independently of both filesystem size and physical free space.
@@ -448,7 +452,7 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
         )
     used = int(transport.shell_command("df -Pk / | tail -1 | awk '{print $3}'")) * 1024
     budget = host.wsl_disk_gb * 1024**3
-    profile["used_bytes"] = require_wsl_headroom(host, used)
+    profile["used_bytes"] = require_wsl_headroom(host, used, growth_bytes)
     if profile["disk_bytes"] != budget or profile["pending"]:
         if not provision_disk:
             raise ValueError(
@@ -623,13 +627,25 @@ def lima_backing_deficit(
         return probe.required_bytes - probe.available_bytes
 
 
-def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
+class WslShortfall(ValueError):
+    """Only a measured headroom deficit may request a collector run."""
+
+
+def require_wsl_headroom(
+    host: cross_run.Host, used: int, growth_bytes: int | None = None
+) -> int:
     """df's used blocks include the host-owned Cargo/uv caches on this root
     filesystem. Reserve a whole proof build before shrinking, installing or
     running."""
-    if used + host.proof_build_gb * 1024**3 > host.wsl_disk_gb * 1024**3:
-        raise ValueError(
-            f"{host.name}: {used} used bytes plus {host.proof_build_gb} GiB proof headroom "
+    if host.wsl_disk_gb is None:
+        raise ValueError(f"{host.name}: missing WSL disk budget")
+    if growth_bytes == 0:
+        return used
+    if growth_bytes is None:
+        growth_bytes = host.proof_build_gb * 1024**3
+    if used + growth_bytes > host.wsl_disk_gb * 1024**3:
+        raise WslShortfall(
+            f"{host.name}: {used} used bytes plus {growth_bytes / 1024**3:g} GiB proof headroom "
             f"exceeds {host.wsl_disk_gb} GiB disk budget"
         )
     return used
@@ -658,7 +674,7 @@ def admit_wsl_host(
     host: cross_run.Host,
     transport: cross_run.SSHTransport,
     *,
-    maintenance: bool = False,
+    growth_bytes: int | None = None,
 ) -> None:
     """Admit the profile and guest once per instance and guest state; check
     disk headroom on every run.
@@ -670,15 +686,14 @@ def admit_wsl_host(
     instance, size, stamps, used, *stored = transport.shell_command(
         _wsl_admission_facts_script(host)
     ).splitlines()
-    if not maintenance:
-        require_wsl_headroom(host, int(used) * 1024)
+    require_wsl_headroom(host, int(used) * 1024, growth_bytes)
     row = json.dumps(asdict(host), sort_keys=True, default=str)
     key = hashlib.sha256(
         "\0".join((instance, size, stamps, row)).encode("utf-8")
     ).hexdigest()
     if stored == [key]:
         return
-    admit_wsl_profile(host, transport)
+    admit_wsl_profile(host, transport, growth_bytes=growth_bytes)
     admit_wsl_guest(host, transport)
     path = shlex.quote(str(PurePosixPath(host.remote_dir) / WSL_ADMISSION_FILE))
     transport.shell_command(
@@ -1366,6 +1381,7 @@ def host_status(
     work = PurePosixPath(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
     transport = transport or cross.SSHTransport(host)
     locks = [path.as_posix() for path in worker_slot_locks(host)]
+    locks.append(str(Path(host.remote_dir) / RUN_LOCK))
     output = transport.shell_command(
         "set -- "
         + shlex.join([host.remote_dir, str(work), *locks])
@@ -1465,6 +1481,65 @@ def reclaim_only(cells: list[str], landing: dict | None) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class FarmDemand:
+    """Storage and exclusion effects of the exact gate set on the wire.
+
+    CPU and memory remain per batch. A mixed run must protect every writer
+    until its last child closes, even if its first checks are read-only.
+    """
+
+    access: CargoTargetAccess
+    reclaim_bytes: int | None = None
+
+    @classmethod
+    def selected(cls, cells: list[str], landing: dict | None) -> FarmDemand:
+        from tools.proof_plan import CargoTargetAccess
+        from tools.trunk_landing import decode_gates
+
+        if reclaim_only(cells, landing):
+            assert landing is not None
+            return cls(CargoTargetAccess.NONE, landing["reclaim_bytes"])
+        if cells != ["landing"] or not landing or not landing.get("gates"):
+            return cls(CargoTargetAccess.SHARED)
+        return cls.from_gates(decode_gates(landing["gates"]))
+
+    @classmethod
+    def from_gates(cls, gates: Sequence[SelectedGate]) -> FarmDemand:
+        from tools.proof_plan import CargoTargetAccess
+
+        if not gates:
+            return cls(CargoTargetAccess.SHARED)
+        return cls(
+            CargoTargetAccess.union([gate.cargo_target_access for gate in gates])
+        )
+
+    @property
+    def builds(self) -> bool:
+        from tools.proof_plan import CargoTargetAccess
+
+        return self.access is not CargoTargetAccess.NONE
+
+    @property
+    def shared(self) -> bool:
+        from tools.proof_plan import CargoTargetAccess
+
+        return self.access is CargoTargetAccess.SHARED
+
+    @property
+    def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
+        return "cargo-target" if self.builds else "integration-receipts"
+
+    def growth(self, host: cross_run.Host) -> int:
+        from molt.disk_capacity import scratch_budget_bytes
+
+        if self.reclaim_bytes is not None:
+            return 0
+        return (
+            host.proof_build_gb * 1024**3 if self.builds else scratch_budget_bytes({})
+        )
+
+
 def start(
     args: argparse.Namespace,
     *,
@@ -1499,11 +1574,20 @@ def start(
     )
     transport = cross.SSHTransport(host)
     checkout, control = host_paths(host, transport._nonce)
-    maintenance = reclaim_only(args.cell, landing)
+    demand = FarmDemand.selected(args.cell, landing)
+    maintenance = demand.reclaim_bytes is not None
     if maintenance and host.os is not cross.HostOS.LINUX:
         raise ValueError("serialized reclaim requires a Linux worker slot")
     if host.wsl_distribution:
-        admit_wsl_host(host, transport, maintenance=maintenance)
+        try:
+            admit_wsl_host(host, transport, growth_bytes=demand.growth(host))
+        except WslShortfall:
+            from tools.trunk_landing import reclaim_remote
+
+            if maintenance:
+                raise
+            reclaim_remote(repo, host.name)
+            admit_wsl_host(host, transport, growth_bytes=demand.growth(host))
     from molt.disk_capacity import BuildVolume, require_build_capacity
     from molt.dx import artifact_root
 
@@ -1511,8 +1595,12 @@ def start(
     artifact = artifact_root(repo)
     runs = artifact / "evidence" / "trunk-loop"
     run_root = runs / subject / host.name / "runs" / run_id
-    if not maintenance:
+    if demand.builds:
         require_build_capacity((run_root,), artifact_root=artifact)
+    elif not maintenance:
+        from molt.disk_capacity import require_scratch_capacity
+
+        require_scratch_capacity((run_root,), artifact_root=artifact)
     run_root.mkdir(parents=True, exist_ok=False)
     # The starter holds this lease until the launch is recorded; the OS frees
     # it when the starter exits by any path, so the sweep can close a run
@@ -1535,6 +1623,8 @@ def start(
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
+            if placement := getattr(args, "placement", None):
+                record["placement"] = placement
         backing = (
             BuildVolume.at(host.lima_dir)
             if host.lima_vm is not None and not maintenance
@@ -1550,7 +1640,11 @@ def start(
 
                 def reserve() -> None:
                     backing.reserve_lima(
-                        subject, run_id, host.lima_dir, host.proof_build_gb * 1024**3
+                        subject,
+                        run_id,
+                        host.lima_dir,
+                        demand.growth(host),
+                        kind=demand.storage_kind,
                     )
 
                 if deficit := lima_backing_deficit(host, transport, admit=reserve):
@@ -3479,7 +3573,7 @@ def collect_farm_targets(
         _release_file_lock(collector)
 
 
-def worker_environment(record: dict, slot: int) -> dict[str, str]:
+def worker_environment(record: dict, slot: int | None) -> dict[str, str]:
     from molt.cargo_execution_policy import farm_build_cache_environment
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
@@ -3507,9 +3601,13 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8"
     )
     root = Path(record["host"]["custody_root"])
-    # One reusable Cargo workspace domain per worker slot, independent of run
-    # worktree; concurrent slots never share a target or storage index.
-    baseline["CARGO_TARGET_DIR"] = str(slot_cargo_target(root, slot))
+    # Preflight owns no shared target. An isolated writer's files retire
+    # with its guarded stage, even if the command fails.
+    baseline["CARGO_TARGET_DIR"] = str(
+        slot_cargo_target(root, slot)
+        if slot is not None
+        else Path(record["stage"]) / "target" / "cargo"
+    )
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
     # Each run builds a different commit, so incremental state is rarely
     # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
@@ -3529,8 +3627,13 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     env = dict(
         RunContext(Path(record["checkout"])).dx_env(ProcessEnvironment(baseline))
     )
-    if host.wsl_disk_gb is not None:
-        env.update(farm_build_cache_environment(host.wsl_disk_gb * 1024**3))
+    if host.os is authorities().HostOS.LINUX or host.wsl_disk_gb is not None:
+        device_bytes = (
+            disk_usage(root).total
+            if host.wsl_disk_gb is None
+            else host.wsl_disk_gb * 1024**3
+        )
+        env.update(farm_build_cache_environment(device_bytes))
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)
@@ -3614,6 +3717,7 @@ def require_worker_capacity(
     env: Mapping[str, str],
     *,
     held_slot_fd: int | None = None,
+    builds: bool = True,
 ) -> None:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
@@ -3649,6 +3753,17 @@ def require_worker_capacity(
         wsl_mount = Path("/mnt/c")
         paths.append(wsl_mount)
         measure = wsl_host_room(host.wsl_vhdx)
+    if not builds:
+        from molt.disk_capacity import require_scratch_capacity
+
+        try:
+            require_scratch_capacity(paths, env=env, measure_free_bytes=measure)
+        except DiskCapacityError:
+            collect_farm_targets(
+                host, required_free_bytes=reclaim_target_bytes(env), environ=env
+            )
+            require_scratch_capacity(paths, env=env, measure_free_bytes=measure)
+        return
     if host.os is not authorities().HostOS.LINUX:
         require_build_capacity(paths, env=env, measure_free_bytes=measure)
         return
@@ -3753,7 +3868,7 @@ def preflight_worker(
     from tools.venv_exec import venv_env, venv_python
 
     checkout = Path(record["checkout"])
-    env = worker_environment(record, 0)
+    env = worker_environment(record, None)
     instruction = "Run `molt doctor --strict` in this worker environment and `molt setup` for provisioning instructions."
     generation = selected_development_environment(checkout, env)
     if generation is None:
@@ -3854,16 +3969,24 @@ def bind_standard_streams(
 WORKER_SLOT_WAIT_S = 3 * 3600
 
 
+RUN_LOCK = "trunk-worker.run.lock"
+
+
 class WorkerSlot(NamedTuple):
-    """A held worker lock and its slot index, which selects the slot's own
+    """A service lifetime lock and optionally a numbered shared
     Cargo target (`slot_cargo_target`)."""
 
     lock: _FileLockHandle
-    index: int
+    index: int | None
 
 
 def _acquire_worker_slot(
-    stage_root: Path, locks: tuple[Path, ...], *, rank: int, arrival_ns: int
+    stage_root: Path,
+    locks: tuple[Path, ...],
+    *,
+    rank: int,
+    arrival_ns: int,
+    shared_target: bool = True,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -3879,8 +4002,21 @@ def _acquire_worker_slot(
     from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
+    if not shared_target:
+        # Disk maintenance probes this flock exclusively. The collector
+        # serializes separately and can retire only unlocked numbered targets.
+        while (
+            handle := _try_acquire_file_lock(stage_root / RUN_LOCK, shared=True)
+        ) is None:
+            if time.monotonic() >= deadline:
+                raise FileLockTimeout("farm host stayed in maintenance")
+            time.sleep(1)
+        return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
-    ticket, held = _take_ticket(queue, rank, arrival_ns=arrival_ns)
+    # A virtual arrival gives each rank a finite head start. After one
+    # minute later landings cannot pass a queued postsubmit. Keep the real
+    # arrival as the clock, independent of the order in which hosts poll.
+    ticket, held = _take_ticket(queue, 0, arrival_ns=arrival_ns + rank * 60_000_000_000)
     try:
         while True:
             if _first_in_line(queue, ticket):
@@ -4047,9 +4183,11 @@ def worker(record_path: Path) -> int:
                     say=lambda line: print(line, flush=True),
                 )
             )
+        demand = FarmDemand.selected(record["cells"], record.get("landing"))
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
+            shared_target=demand.shared or not inherited_slot,
             rank=purpose.slot_rank,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
@@ -4057,6 +4195,11 @@ def worker(record_path: Path) -> int:
         )
         lock = slot.lock
         slot_acquired_at = datetime.now(UTC)
+        print(
+            f"farm admission: purpose={purpose} rank={purpose.slot_rank} target={demand.access.value} "
+            f"slot={slot.index} admitted={slot_acquired_at.isoformat()}",
+            flush=True,
+        )
         from molt.file_locks import _release_file_lock
 
         def release_host_lock() -> None:
@@ -4067,23 +4210,31 @@ def worker(record_path: Path) -> int:
         atexit.register(release_host_lock)
         if inherited_slot:
             retain_linux_slot(stage, lock)
+            if slot.index is not None:
+                # Advisory only while flock is held. No process or artifact
+                # custody ever follows from the previous contents of a lock.
+                lock.file.truncate(0)
+                lock.file.write(purpose.value.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
         from molt.file_publication import resolve_owned_path
 
-        target = resolve_owned_path(
-            slot_cargo_target(Path(record["host"]["custody_root"]), slot.index)
-        )
-        env.update(CARGO_TARGET_DIR=str(target), MOLT_DIFF_CARGO_TARGET_DIR=str(target))
+        if slot.index is not None:
+            target = resolve_owned_path(
+                slot_cargo_target(Path(record["host"]["custody_root"]), slot.index)
+            )
+            env.update(
+                CARGO_TARGET_DIR=str(target), MOLT_DIFF_CARGO_TARGET_DIR=str(target)
+            )
         checkout = Path(record["checkout"])
         slot_fd = lock.file.fileno() if inherited_slot else None
-        if reclaim_only(record["cells"], record.get("landing")):
+        if demand.reclaim_bytes is not None:
             from molt.disk_capacity import (
                 _default_measure_free_bytes,
                 reclaim_target_bytes,
             )
 
             custody = Path(record["host"]["custody_root"])
-            deficit = record["landing"]["reclaim_bytes"]
+            deficit = demand.reclaim_bytes
             goal = (
                 _default_measure_free_bytes(custody) + deficit
                 if deficit
@@ -4093,23 +4244,29 @@ def worker(record_path: Path) -> int:
                 host,
                 required_free_bytes=goal,
                 environ=env,
-                held_slot_fd=slot_fd,
                 backing_deficit=deficit > 0,
             )
         else:
             require_worker_capacity(
-                host, checkout, stage, target, env, held_slot_fd=slot_fd
+                host,
+                checkout,
+                stage,
+                Path(env["CARGO_TARGET_DIR"]),
+                env,
+                held_slot_fd=slot_fd if target is not None else None,
+                builds=demand.builds,
             )
-        root = target.parent.parent
-        root.mkdir(parents=True, exist_ok=True)
-        if (
-            artifact_index.record_artifact(
-                target, root=root, lease=None, used_at=time.time()
-            )
-            is None
-        ):
-            raise RuntimeError(f"farm slot {target} is outside its storage index")
-        artifact_index.touch_artifact(target, root=root)
+        if target is not None:
+            root = target.parent.parent
+            root.mkdir(parents=True, exist_ok=True)
+            if (
+                artifact_index.record_artifact(
+                    target, root=root, lease=None, used_at=time.time()
+                )
+                is None
+            ):
+                raise RuntimeError(f"farm slot {target} is outside its storage index")
+            artifact_index.touch_artifact(target, root=root)
         if held_work_dir is not None:
             # The executor's own request must see this hold, or it would wait
             # for its own worker forever.
