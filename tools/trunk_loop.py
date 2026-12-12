@@ -3432,6 +3432,7 @@ def collect_farm_targets(
                             free = artifact_index.retire_superseded_units(
                                 records[0],
                                 _REPO_ROOT / "Cargo.lock",
+                                admission_owner=owner if units_only else None,
                                 required_free_bytes=required_free_bytes,
                                 measure_free=lambda _: measure(custody),
                             )

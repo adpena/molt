@@ -1100,44 +1100,55 @@ class CargoUnit:
             return None
 
 
-def _superseded_units(
-    profiles: set[Path], packages: set[str], target: Path, device: int, cutoff: int
-) -> Generator[CargoUnit]:
-    """Read fingerprints on demand, in order of the earliest possible last use."""
+def _unit_packages(
+    profiles: set[Path], packages: set[str], target: Path, device: int
+) -> Generator[Path]:
     from molt.file_deletion import owned_leaf
 
-    pending: list[tuple[int, Path]] = []
-    packages_by_path: dict[Path, list[tuple[int, Path]]] = {}
     for profile in profiles:
+        # Sessions and toolchain partitions have separate lifetime owners.
+        # Their locks still fence the target, but do not search inside them.
+        relative = profile.relative_to(target)
+        if relative.parts and relative.parts[0] in {"sessions", ".molt-toolchains"}:
+            continue
         build = profile / "build"
         try:
             owned_leaf(build, target)
             meta = build.lstat()
             if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
                 continue
+            with os.scandir(build) as entries:
+                for entry in entries:
+                    if entry.name in packages and entry.is_dir(follow_symlinks=False):
+                        if entry.stat(follow_symlinks=False).st_dev == device:
+                            yield Path(entry.path)
         except (OSError, ValueError):
             continue
-        for package in packages:
-            directory = build / package
-            try:
-                meta = directory.lstat()
-                if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
-                    continue
-                with os.scandir(directory) as entries:
-                    units = sorted(
-                        (
-                            entry.stat(follow_symlinks=False).st_mtime_ns,
-                            directory / entry.name,
-                        )
-                        for entry in entries
-                        if entry.is_dir(follow_symlinks=False)
-                        and re.fullmatch("[0-9a-f]{16}", entry.name)
+
+
+def _superseded_units(
+    directories: Iterable[Path], device: int, cutoff: int
+) -> Generator[CargoUnit]:
+    """Read fingerprints on demand, in order of the earliest possible last use."""
+    pending: list[tuple[int, Path]] = []
+    packages_by_path: dict[Path, list[tuple[int, Path]]] = {}
+    for directory in directories:
+        try:
+            with os.scandir(directory) as entries:
+                units = sorted(
+                    (
+                        entry.stat(follow_symlinks=False).st_mtime_ns,
+                        directory / entry.name,
                     )
-            except OSError:
-                continue
-            if len(units) > 1 and units[0][0] < cutoff:
-                packages_by_path[directory] = units
-                pending.extend(item for item in units if item[0] < cutoff)
+                    for entry in entries
+                    if entry.is_dir(follow_symlinks=False)
+                    and re.fullmatch("[0-9a-f]{16}", entry.name)
+                )
+        except OSError:
+            continue
+        if len(units) > 1 and units[0][0] < cutoff:
+            packages_by_path[directory] = units
+            pending.extend(item for item in units if item[0] < cutoff)
     heapq.heapify(pending)
 
     # A test-heavy crate can have hundreds of different targets but just
@@ -1194,10 +1205,55 @@ def _superseded_units(
             yield unit
 
 
+# Each guest has two slots. Give proactive work 200 ms per slot plus the
+# package already in progress. A shortfall must instead exhaust candidates.
+_ADMISSION_UNIT_SLICE_S = 0.2
+
+
+def _admission_units(
+    record: ArtifactRecord,
+    owner: _FileLockHandle,
+    directories: Iterable[Path],
+    device: int,
+    cutoff: int,
+    deadline: float,
+) -> Generator[CargoUnit]:
+    """Resume between complete packages while the host still has headroom.
+
+    Only an ordering hint lives in the existing run-owner lock. A torn write
+    or removed package changes the start point, never the deletion decision.
+    Full recovery ignores this hint and merges all last-use queues.
+    """
+    lock = record.index.run_owner_lock_path(record.key)
+    fd = owner.file.fileno()
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or not os.path.samestat(info, lock.lstat())
+    ):
+        return
+    keys = sorted(
+        (hashlib.sha256(os.fsencode(path.relative_to(record.path))).digest(), path)
+        for path in directories
+    )
+    cursor = os.pread(fd, hashlib.sha256().digest_size, 0)
+    start = next((i for i, (key, _) in enumerate(keys) if key > cursor), 0)
+    for key, directory in keys[start:] + keys[:start]:
+        yield from _superseded_units((directory,), device, cutoff)
+        if time.monotonic() >= deadline:
+            try:
+                os.pwrite(fd, key, 0)
+            except OSError as error:
+                print(f"{lock}: could not retain package position ({error})")
+            return
+
+
 def retire_superseded_units(
     record: ArtifactRecord,
     cargo_lock: Path,
     *,
+    admission_owner: _FileLockHandle | None,
     required_free_bytes: int,
     measure_free: Callable[[Path], int],
 ) -> int:
@@ -1228,7 +1284,19 @@ def retire_superseded_units(
         if not _hold_build_locks(stack, target, (root,), profiles=profiles):
             return free
         locked = time.monotonic()
-        units = _superseded_units(profiles, packages, target, device, cutoff)
+        directories = _unit_packages(profiles, packages, target, device)
+        units = (
+            _superseded_units(directories, device, cutoff)
+            if admission_owner is None
+            else _admission_units(
+                record,
+                admission_owner,
+                directories,
+                device,
+                cutoff,
+                locked + _ADMISSION_UNIT_SLICE_S,
+            )
+        )
         lookup = 0.0
         while free < required_free_bytes:
             seeking = time.monotonic()

@@ -9,6 +9,7 @@ import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 
@@ -650,8 +651,15 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
     )
     assert record is not None
 
-    def unit(tag: str, used: float, role: str = "lib-molt_backend") -> Path:
-        path = profile / "build" / "molt-backend" / (tag * 16)
+    def unit(
+        tag: str,
+        used: float,
+        role: Literal[
+            "lib-molt_backend", "test-lib-molt_backend", "lib-molt_ir"
+        ] = "lib-molt_backend",
+        package: Literal["molt-backend", "molt-ir"] = "molt-backend",
+    ) -> Path:
+        path = profile / "build" / package / (tag * 16)
         fp, out = path / "fingerprint", path / "out"
         fp.mkdir(parents=True)
         out.mkdir()
@@ -733,6 +741,24 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         admit()
         assert not old.exists() and linked.is_symlink()
         assert all(path.is_dir() for path in (newer, test, uncertain, recent, latest))
+
+        # Under the watermark but above the floor, even an exhausted slice
+        # finishes one whole package. A busy first package cannot starve the
+        # other on the next admission. Keep an ambiguous unit in both passes.
+        free = disk_capacity.minimum_headroom_bytes({}) + 1
+        other = unit("1", 2, "lib-molt_ir", "molt-ir")
+        survivor = unit("2", time.time(), "lib-molt_ir", "molt-ir")
+        monkeypatch.setattr(artifact_index, "_ADMISSION_UNIT_SLICE_S", 0.0)
+        monkeypatch.setattr(
+            disk_capacity, "_default_measure_free_bytes", lambda _: free
+        )
+        admit()
+        assert newer.exists() != other.exists()
+        admit()
+        assert not newer.exists() and not other.exists()
+        assert all(
+            path.is_dir() for path in (survivor, test, uncertain, recent, latest)
+        )
         assert _try_acquire_file_lock(trunk_loop.worker_slot_locks(host)[0]) is None
     finally:
         _release_file_lock(slot.lock)

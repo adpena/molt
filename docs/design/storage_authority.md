@@ -1156,6 +1156,16 @@ Cargo can rebuild an evicted variant on later demand. Group marker names
 within each package before reading cold fingerprints. A lone role has no
 possible successor. Only the complete records can establish supersession.
 
+A cold lookup across partitions cost 5.022 s on slot 0. The unit collector
+now visits only the shared profiles. Sessions and compiler partitions have
+their own retirement boundaries and retain all their locks. Above the floor
+each slot gets 200 ms plus the current package. Keep a single ordering hint
+on its existing run-owner lock, the digest of the last package coordinate.
+A missing or torn hint changes only where the next admission starts. It
+cannot select a path or authorize a move. Within a package always retire
+by last use. Below the floor and on explicit reclaim ignore the hint and
+merge the last-use order across all eligible shared packages.
+
 On Lima two collected, retired runs still charged 20 GiB each to the
 backing volume. Key each hold by commit and run ID. Before reserving,
 read only those runs on the selected host and device. An interrupted
