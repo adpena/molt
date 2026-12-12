@@ -12,7 +12,6 @@ struct NativeCodegenIdentity {
     shared_flags: CodegenFlags,
     #[serde(serialize_with = "serialize_triple")]
     target: target_lexicon::Triple,
-    tir_simd: [bool; 3],
 }
 
 #[cfg(feature = "llvm")]
@@ -371,7 +370,6 @@ impl SimpleBackend {
 
     pub(super) fn codegen_identity(&self) -> impl serde::Serialize + use<> {
         let isa = self.module.isa();
-        let simd = self.target_simd_caps();
         #[cfg(feature = "llvm")]
         let (cpu, features) = self.llvm_target.cpu_features(&self.environment);
         NativeCodegenIdentity {
@@ -386,7 +384,6 @@ impl SimpleBackend {
             },
             shared_flags: CodegenFlags::new(isa.flags().iter().collect()),
             target: isa.triple().clone(),
-            tir_simd: [simd.avx, simd.avx2, simd.avx512f],
         }
     }
 
