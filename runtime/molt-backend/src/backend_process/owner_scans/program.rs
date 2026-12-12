@@ -14,6 +14,8 @@ struct SourceAnalysis {
 }
 
 struct Input {
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    products: Arc<SourceProducts>,
     id: ModuleId,
     name: String,
     key: String,
@@ -197,6 +199,8 @@ impl OwnerSession {
             namespace.own_writes.as_deref(),
         );
         Arc::new(Input {
+            #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+            products: Arc::clone(&revision.products),
             id,
             name: binding.name.to_owned(),
             key: revision.digest.clone(),

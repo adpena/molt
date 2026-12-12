@@ -232,8 +232,9 @@ impl WireRetention for KeepWire {
 
 /// One admitted shipped body: its decoded value for this program, and its
 /// bytes when the receiver keeps them.
+#[derive(Clone)]
 struct ShippedBody {
-    function: FunctionIR,
+    function: Arc<FunctionIR>,
     wire: Option<AdmittedWireBody>,
     facts: Option<Arc<FunctionAdmissionFacts>>,
     origin: BodyOrigin,
@@ -280,7 +281,7 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
                 Ok(AdmittedBody(
                     digest,
                     ShippedBody {
-                        function,
+                        function: Arc::new(function),
                         wire,
                         facts,
                         origin: BodyOrigin::ShippedWire,
@@ -469,7 +470,7 @@ struct ResolvedRow {
 
 #[derive(Clone)]
 enum ProgramBodySource {
-    Admitted(FunctionIR, BodyOrigin),
+    Admitted(Arc<FunctionIR>, BodyOrigin),
     Resident(AdmittedWireBody),
 }
 
@@ -505,7 +506,9 @@ impl ResolvedBody {
 
     pub fn materialize(self) -> Result<(FunctionIR, BodyOrigin), String> {
         let (mut function, origin) = match self.source {
-            ProgramBodySource::Admitted(function, origin) => (function, origin),
+            ProgramBodySource::Admitted(function, origin) => {
+                (Arc::unwrap_or_clone(function), origin)
+            }
             ProgramBodySource::Resident(body) => (body.decode()?, BodyOrigin::ResidentWire),
         };
         for load in &self.builtin_loads {
@@ -673,7 +676,7 @@ impl AddressedProgram {
                 .insert(
                     digest,
                     ShippedBody {
-                        function,
+                        function: Arc::new(function),
                         wire: None,
                         facts: Some(facts),
                         origin: BodyOrigin::CompilerOwned,
@@ -707,7 +710,33 @@ impl AddressedProgram {
             return Err("function does not have a compiler-owned body".into());
         }
         let body = self.shipped.get(digest).ok_or("unknown compiler body")?;
-        rmp_serde::to_vec_named(&body.function).map_err(|error| error.to_string())
+        rmp_serde::to_vec_named(body.function.as_ref()).map_err(|error| error.to_string())
+    }
+
+    fn require_compiler_fragment(&self) -> Result<(), String> {
+        if !self.compiler_owned
+            || self.profile.is_some()
+            || self.module_registry.is_some()
+            || !self.code_slots.is_empty()
+        {
+            return Err("an addressed fragment requires compiler-owned symbolic bodies".into());
+        }
+        Ok(())
+    }
+
+    /// Issue a new operation its own selection of an immutable fragment.
+    /// The source keeps the symbolic rows. Final bindings live only on
+    /// the receiving program, which opens a body on demand.
+    pub fn share_compiler_fragment(&self) -> Result<Self, String> {
+        self.require_compiler_fragment()?;
+        Ok(Self {
+            digests: self.digests.clone(),
+            shipped: self.shipped.clone(),
+            profile: None,
+            module_registry: None,
+            code_slots: CodeSlotBindings::default(),
+            compiler_owned: true,
+        })
     }
 
     /// Move a requested subset of an owned source fragment into a final
@@ -717,13 +746,7 @@ impl AddressedProgram {
         &mut self,
         requested: &std::collections::BTreeSet<FunctionDigest>,
     ) -> Result<Self, String> {
-        if !self.compiler_owned
-            || self.profile.is_some()
-            || self.module_registry.is_some()
-            || !self.code_slots.is_empty()
-        {
-            return Err("an addressed fragment requires compiler-owned symbolic bodies".into());
-        }
+        self.require_compiler_fragment()?;
         if let Some(digest) = requested.iter().find(|digest| !self.ships(digest)) {
             return Err(format!("unavailable compiler body {digest}"));
         }
@@ -1017,7 +1040,7 @@ impl AddressedProgram {
         for (position, digest) in digests.iter().enumerate() {
             match shipped
                 .remove(digest)
-                .map(|body| body.function)
+                .map(|body| Arc::unwrap_or_clone(body.function))
                 .or_else(|| resident(position, digest))
             {
                 Some(function) => functions.push(function),

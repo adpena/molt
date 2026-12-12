@@ -154,7 +154,17 @@ impl SourceView {
     }
 }
 
+/// The latest publication of each kind belongs to its parsed generation.
+/// The locks only exchange immutable publications. Readers retain their
+/// own references during I/O and while binding an output.
+#[derive(Default)]
+struct SourceProducts {
+    initializer: std::sync::Mutex<Option<initializers::InitializerOutcome>>,
+    callables: std::sync::Mutex<Option<Arc<source_bodies::PublishedCallables>>>,
+}
+
 struct SourceRevision {
+    products: Arc<SourceProducts>,
     digest: String,
     source: Arc<ProgramSource>,
     namespaces: HashMap<Option<String>, Arc<OwnerNamespace>>,
@@ -202,6 +212,7 @@ impl SourceRevisions {
         self.slots.insert(
             slot,
             SourceRevision {
+                products: Arc::default(),
                 digest: source.key.clone(),
                 source: Arc::new(program),
                 file_execution: None,
@@ -255,6 +266,7 @@ impl SourceRevisions {
             ProgramSource::parse_selected(&text, view.target, &roots)?
         };
         let revision = self.slots.entry(view).insert_entry(SourceRevision {
+            products: Arc::default(),
             digest: digest.into(),
             source: Arc::new(source),
             file_execution: None,
@@ -284,6 +296,7 @@ pub(super) struct OwnerSession {
 
 /// Keep the source and its namespace analysis on the same admitted revision.
 struct LoweringSource {
+    products: Arc<SourceProducts>,
     source: Arc<ProgramSource>,
     namespace: Arc<OwnerNamespace>,
     parsed: bool,
@@ -307,6 +320,7 @@ impl OwnerSession {
             return Err(format!("lowering source changed: {module}"));
         };
         Ok(LoweringSource {
+            products: Arc::clone(&revision.products),
             namespace: revision.namespace(input.package.as_deref(), target),
             source: revision.source.clone(),
             parsed,
@@ -326,7 +340,7 @@ impl OwnerSession {
     ) -> Result<(), String> {
         let mut new_owners = HashMap::default();
         for candidate in &candidates {
-            let module = &candidate.authority.context.module;
+            let module = &candidate.publication.authority.context.module;
             for digest in candidate.program.digests() {
                 if self
                     .held_application
@@ -346,11 +360,13 @@ impl OwnerSession {
             self.forget_initializer(module);
         }
         self.initializer_owners.extend(new_owners);
-        self.held_initializers.extend(
-            candidates
-                .into_iter()
-                .map(|candidate| (candidate.authority.context.module.clone(), candidate)),
-        );
+        self.held_initializers
+            .extend(candidates.into_iter().map(|candidate| {
+                (
+                    candidate.publication.authority.context.module.clone(),
+                    candidate,
+                )
+            }));
         Ok(())
     }
 

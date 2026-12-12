@@ -10,8 +10,9 @@ use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::{Node, SourceKey};
 use serde::Serialize;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 type Key = (u32, u32, u32, u32, &'static str);
 type EncodedCall<'a> = (
@@ -55,6 +56,30 @@ fn companion_path(store: &Path, digest: &str) -> std::path::PathBuf {
         .join(format!("{digest}.msgpack"))
 }
 
+pub(super) struct PublishedCallables {
+    context: wire::ProgramInitializerContext,
+    imports: initializers::ImportInputs,
+    result: wire::ProgramCallableResult,
+}
+
+impl PublishedCallables {
+    // A publication includes refusals, which have no positive dependency
+    // proof. Require identical import inputs and verify the record at the
+    // requesting store, even if the source has not changed.
+    fn available(&self, store: &Path) -> bool {
+        let Some(record) = &self.result.record else {
+            return true;
+        };
+        let mut bytes = Vec::new();
+        std::fs::File::open(companion_path(store, &record.digest))
+            .and_then(|file| {
+                file.take(record.size.saturating_add(1))
+                    .read_to_end(&mut bytes)
+            })
+            .is_ok_and(|n| n as u64 == record.size && content_digest(&bytes) == record.digest)
+    }
+}
+
 impl OwnerSession {
     /// Called after the initializer batch. A held initializer already owns
     /// all of its declarations. Lower only the remaining source revisions.
@@ -71,6 +96,7 @@ impl OwnerSession {
             return Err("callable bodies require an absolute store".into());
         }
         let fixed_rows = initializers::fixed_imports(&request.fixed_imports)?;
+        let fixed: Arc<[_]> = request.fixed_imports.clone().into();
         let mut modules = std::collections::BTreeSet::new();
         request
             .modules
@@ -94,6 +120,20 @@ impl OwnerSession {
                     fixed_rows: &fixed_rows,
                     hook: selected.import_hook(row.context.import_hook),
                 };
+                let prior = selected
+                    .products
+                    .callables
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(prior) = prior
+                    && prior.context == row.context
+                    && prior.result.source_key == input.key
+                    && prior.imports.matches(imports.hook, &fixed)
+                    && prior.available(store)
+                {
+                    return Ok(prior.result.clone());
+                }
                 // A declaration issued here may sit beside symbols allocated by
                 // the ordinary module owner. Use a separate local name space
                 // that no identifier in source can occupy.
@@ -111,12 +151,26 @@ impl OwnerSession {
                     store_body_record(store, &input.key, program, &bodies).map_err(|error| {
                         format!("cannot publish callable bodies for {module}: {error}")
                     })?;
-                Ok(wire::ProgramCallableResult {
+                let result = wire::ProgramCallableResult {
                     module: row.context.module.clone(),
                     source_key: input.key.clone(),
                     record,
                     refusals: body_refusals(program, &bodies.refused),
-                })
+                };
+                *selected
+                    .products
+                    .callables
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Arc::new(PublishedCallables {
+                        context: row.context.clone(),
+                        imports: initializers::ImportInputs {
+                            hook: imports.hook,
+                            fixed: Arc::clone(&fixed),
+                        },
+                        result: result.clone(),
+                    }));
+                Ok(result)
             })
             .collect()
     }

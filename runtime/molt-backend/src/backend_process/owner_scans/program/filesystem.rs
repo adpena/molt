@@ -100,6 +100,7 @@ impl DiscoveredSources {
             ));
         }
         Ok(super::super::LoweringSource {
+            products: Arc::clone(&selected.input.products),
             source: selected.input.source.clone(),
             namespace: selected.input.namespace.clone(),
             parsed: false,
@@ -1122,6 +1123,7 @@ impl DiscoveryStage<'_> {
                         .slots
                         .entry(slot)
                         .or_insert_with(|| super::SourceRevision {
+                            products: Arc::clone(&prior.input.products),
                             digest: prior.input.key.clone(),
                             source: Arc::clone(&prior.input.source),
                             file_execution: None,

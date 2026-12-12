@@ -10,7 +10,7 @@ use molt_ir::{OpIR, OpKind};
 use molt_python_identity::PythonIdentity;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ImportHook {
     Canonical,
     ObserveFrame,

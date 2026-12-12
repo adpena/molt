@@ -18,6 +18,7 @@ use molt_ir::{FunctionIR, OpIR, OpKind};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 mod symbols;
 pub(super) use symbols::reserve;
@@ -129,10 +130,53 @@ fn initializer_assembly<'a>(
     Ok((facts, assembly))
 }
 
-pub(super) struct HeldInitializer {
+#[derive(Clone)]
+pub(super) struct ImportInputs {
+    pub(super) hook: ImportHook,
+    pub(super) fixed: Arc<[wire::ProgramFixedImport]>,
+}
+
+impl ImportInputs {
+    pub(super) fn matches(&self, hook: ImportHook, fixed: &[wire::ProgramFixedImport]) -> bool {
+        self.hook == hook && self.fixed.as_ref() == fixed
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum InitializerOutcome {
+    Published(Arc<PublishedInitializer>),
+    Refused(Arc<wire::ProgramInitializerReceipt>, ImportInputs),
+}
+
+pub(super) struct PublishedInitializer {
     imports: ImportDependencies,
-    pub(super) program: AddressedProgram,
+    program: AddressedProgram,
     pub(super) authority: wire::ProgramInitializerReceipt,
+    bodies: Vec<wire::ProgramInitializerBody>,
+}
+
+/// Link admission consumes the operation's digests independently of
+/// the parsed generation that issued them.
+pub(super) struct HeldInitializer {
+    pub(super) program: AddressedProgram,
+    pub(super) publication: Arc<PublishedInitializer>,
+}
+
+impl PublishedInitializer {
+    fn issue(self: &Arc<Self>) -> Result<HeldInitializer, String> {
+        Ok(HeldInitializer {
+            program: self.program.share_compiler_fragment()?,
+            publication: Arc::clone(self),
+        })
+    }
+
+    fn admits(
+        &self,
+        authority: &wire::ProgramInitializerReceipt,
+        imports: ModuleImportPolicy<'_>,
+    ) -> bool {
+        self.authority == *authority && self.imports.check(imports).is_ok()
+    }
 }
 
 pub(super) fn publish_body(
@@ -245,6 +289,7 @@ impl OwnerSession {
         let mut results = Vec::with_capacity(request.modules.len());
         let mut candidates = Vec::new();
         let fixed_rows = fixed_imports(&request.fixed_imports)?;
+        let fixed: Arc<[_]> = request.fixed_imports.clone().into();
         for row in &request.modules {
             let module = &row.context;
             let input = &row.source;
@@ -277,8 +322,7 @@ impl OwnerSession {
             }
             if let Some(digest) = materialize
                 && let Some(held) = self.held_initializers.get(&module.module)
-                && held.authority == authority
-                && held.imports.check(imports).is_ok()
+                && held.publication.admits(&authority, imports)
                 && held.program.ships(&digest)
             {
                 let bytes = held.program.encode_compiler_body(&digest)?;
@@ -293,6 +337,33 @@ impl OwnerSession {
                 });
                 continue;
             }
+            if request.hold_for_link {
+                let prior = selected
+                    .products
+                    .initializer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                match prior {
+                    Some(InitializerOutcome::Published(prior))
+                        if prior.admits(&authority, imports) =>
+                    {
+                        candidates.push(prior.issue()?);
+                        results.push(wire::ProgramInitializerResult {
+                            publication: authority,
+                            bodies: prior.bodies.clone(),
+                            source_parsed,
+                        });
+                        continue;
+                    }
+                    Some(InitializerOutcome::Refused(previous, policy))
+                        if *previous == authority && policy.matches(imports.hook, &fixed) =>
+                    {
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             let Some(symbols) = symbols::reserve(&source, &module.function_prefix) else {
@@ -304,6 +375,20 @@ impl OwnerSession {
                 .collect();
             let lowering = lowering_input(module, &code_symbols, imports);
             let Ok(mut initializer) = lower_module_initializer(&source, lowering) else {
+                if request.hold_for_link {
+                    *selected
+                        .products
+                        .initializer
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(InitializerOutcome::Refused(
+                            Arc::new(authority),
+                            ImportInputs {
+                                hook: imports.hook,
+                                fixed: Arc::clone(&fixed),
+                            },
+                        ));
+                }
                 continue;
             };
             let namespace = initializer.namespace.clone();
@@ -366,11 +451,19 @@ impl OwnerSession {
                 (None, bodies)
             };
             if let Some(program) = program {
-                candidates.push(HeldInitializer {
+                let publication = Arc::new(PublishedInitializer {
                     imports: dependencies,
                     program,
                     authority: authority.clone(),
+                    bodies: bodies.clone(),
                 });
+                candidates.push(publication.issue()?);
+                *selected
+                    .products
+                    .initializer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(InitializerOutcome::Published(publication));
             }
             results.push(wire::ProgramInitializerResult {
                 publication: authority,
@@ -461,6 +554,12 @@ mod tests {
         let (stable_digest, stable) = callable(&mut owners, &request);
         assert!(!stable.frame_locals_exposed);
         assert!(stable.ops.iter().all(|op| op.kind != OpKind::FrameHomeLoad));
+
+        // The previous link took this declaration. A second link still
+        // needs the same declaration even though its sibling remains held.
+        let _linked = owners.take_initializers([stable_digest]).unwrap();
+        assert!(!owners.holds_initializer(&stable_digest));
+        assert_eq!(callable(&mut owners, &request).0, stable_digest);
 
         // Only the closed graph's writer premise changed, not this file or
         // the function's signature. The held stable body cannot be linked.
