@@ -75,7 +75,11 @@ def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
 
 @pytest.mark.usefixtures("host_ir_verifier")
 def test_class_location_survives_synthetic_exception_checks() -> None:
-    source = "class Subject:\n    def method(self, value=(first(), second())):\n        return value\n"
+    # A list cannot be folded into the module constant pool. Unlike a
+    # class-name lookup it introduces no branch that rejoins at the same site.
+    source = (
+        "class Subject:\n    def method(self, value=[1, 2, 3]):\n        return value\n"
+    )
     _, ir = compile_source(source, (3, 15))
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
     definitions = {op["out"]: op for op in main if op.get("out")}
@@ -85,9 +89,7 @@ def test_class_location_survives_synthetic_exception_checks() -> None:
         if op.get("s_value") == "molt_class_frame_set_location"
     ]
     assert len(location_indices) >= 2
-    # The enclosing default resumes at its original position after each call.
-    # Only a repeated publication with no intervening site is redundant.
-    assert all(a != b for a, b in zip(location_indices, location_indices[1:]))
+    assert len(set(location_indices)) == len(location_indices)
     assert sum(op["kind"] == "check_exception" for op in main) > len(location_indices)
 
 

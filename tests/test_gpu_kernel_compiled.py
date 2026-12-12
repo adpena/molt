@@ -8,14 +8,14 @@ from molt.process_environment import ProcessEnvironmentBuilder
 import os
 import sys
 from typing import Literal
-from molt.frontend._types import SimpleIROp
 from molt.frontend.module_publication import FunctionAssemblyMetadata
 
 import pytest
 from pathlib import Path
 
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
-from molt.frontend._types import CodeSlotDeclaration
+from molt.frontend._types import CodeSlotDeclaration, FuncInfo, SimpleIROp
+from tests.namespace_summary_test_support import rust_own_namespace_writes
 from molt.dx import development_artifact_env
 
 from tests.native_process_guard import run_native_test_process
@@ -28,24 +28,28 @@ SRC_DIR = ROOT / "src"
 SESSION_ID = "pytest-gpu-kernel-compiled"
 
 
-@pytest.mark.parametrize("captured", [False, True])
-def test_gpu_descriptor_projects_real_frontend_query_calls(captured: bool) -> None:
-    from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
-
+def _query_kernel(captured: bool) -> FuncInfo:
     query = (
         "query = gpu.thread_id\n tid = query()" if captured else "tid = gpu.thread_id()"
+    )
+    source = (
+        "import molt.gpu as gpu\n@gpu.kernel\ndef f(a,b,c,n):\n "
+        + query
+        + "\n if tid < n:\n  c[tid] = a[tid] + b[tid]\n"
     )
     generator = SimpleTIRGenerator(
         namespace_premise=PythonNamespacePremise((), 0, 0, ())
     )
-    generator.visit(
-        generator.prepare_source(
-            "import molt.gpu as gpu\n@gpu.kernel\ndef f(a,b,c,n):\n "
-            + query
-            + "\n if tid < n:\n  c[tid] = a[tid] + b[tid]\n"
-        )
-    )
-    function = generator.funcs_map["py.__main__.f"]
+    generator.namespace_own_writes = rust_own_namespace_writes(source)
+    generator.visit(generator.prepare_source(source))
+    return generator.funcs_map["py.__main__.f"]
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_gpu_descriptor_projects_real_frontend_query_calls(captured: bool) -> None:
+    from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
+
+    function = _query_kernel(captured)
     ops = function["source_callable_body"].materialize_ops("py.__main__.f")
     result = project_kernel_ops(function["params"], ops)
     assert "unsupported" not in result
@@ -63,16 +67,7 @@ def test_gpu_descriptor_refuses_broken_frontend_method_pairs(
 ) -> None:
     from molt.frontend.lowering.gpu_kernel_descriptor import project_kernel_ops
 
-    generator = SimpleTIRGenerator(
-        namespace_premise=PythonNamespacePremise((), 0, 0, ())
-    )
-    generator.visit(
-        generator.prepare_source(
-            "import molt.gpu as gpu\n@gpu.kernel\ndef f(a,b,c,n):\n"
-            " tid = gpu.thread_id()\n if tid < n:\n  c[tid] = a[tid] + b[tid]\n"
-        )
-    )
-    function = generator.funcs_map["py.__main__.f"]
+    function = _query_kernel(False)
     ops = function["source_callable_body"].materialize_ops("py.__main__.f")
     call = next(op for op in ops if op["kind"] == "call_loaded_method")
     if mutation == "wrong_receiver":
