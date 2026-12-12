@@ -420,7 +420,11 @@ if ((Test-Path -LiteralPath $pending) -and ([IO.File]::ReadAllText($pending) -cn
 
 
 def admit_wsl_profile(
-    host, transport, *, provision_disk: bool = False, growth_bytes: int | None = None
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    *,
+    provision_disk: bool = False,
+    growth_bytes: int | None = None,
 ) -> dict:
     profile = json.loads(transport.windows_command(wsl_profile_script(host)))
     # A shrunk filesystem can still inhabit an oversized VHD. Query the root
