@@ -216,10 +216,6 @@ pub(crate) struct WeakRefEntry {
     pub(crate) target: PtrSlot,
     pub(crate) callback_bits: u64,
     pub(crate) container_cookie: Option<WeakContainerCookie>,
-    /// CPython-compatible sticky hash: once computed while the referent is
-    /// alive, the value remains available after referent death. `-1` is the
-    /// uncomputed sentinel; Python hash results normalize `-1` to `-2`.
-    pub(crate) cached_hash: i64,
 }
 
 #[derive(Clone)]

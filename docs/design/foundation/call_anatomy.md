@@ -2841,6 +2841,21 @@ the generic call path (`call_bind_with_arguments` 84.7% and 90.0% inclusive: `ty
 dispatch and the terminal release. A layout load removes little there until the call itself is
 direct, so they consume this ABI only where a profile shows layout access.
 
+**Weak reference hash (HF-944, HF-817).** The inherited native prefix of
+`ReferenceType` owns the signed hash word. It precedes subclass slots and the
+instance dictionary. Only the runtime reads it. A valid cached value needs no
+registry lookup. On a miss the registry pins the target and releases its mutex
+before calling Python. A recursive call may publish an intermediate hash. Each
+pending call publishes its own result or restores the unset sentinel on error
+while the registration is still current, then releases the pin outside the mutex.
+A death callback can therefore read the completed hash. Referent death preserves
+the hash. Detaching the registration clears it before any callback can reenter.
+
+The November experiment in `c3e7c841f0` measured three paired instruction
+reductions of 1.70–9.75% on native macOS arm64 against `6369ff366d`. It traded
+one registry field for an eight-byte payload word. These measurements motivated
+the storage choice. Current throughput and overall size remain unqualified.
+
 **Authority.** `molt-codegen-abi::builtin_layout` owns every builtin object layout that compiled
 code reads: the heap type id, the word slots of the fixed prefix, and per typed member its slot,
 storage policy and missing-read rule. The exception family moves there from

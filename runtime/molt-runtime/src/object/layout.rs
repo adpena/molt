@@ -2806,8 +2806,45 @@ impl WrapperKind {
     }
 }
 
+/// Signed, non-owning hash word in the inherited ReferenceType prefix.
+/// Python normalizes a successful hash of -1 to -2.
+#[repr(transparent)]
+pub(super) struct WeakrefHash(super::MoltAuxWord);
+
+impl WeakrefHash {
+    pub(super) const UNSET: i64 = -1;
+
+    /// The final word of every class-shaped allocation belongs to its dictionary.
+    unsafe fn storage(ptr: *mut u8) -> Option<*mut Self> {
+        (unsafe { object_type_id(ptr) } == crate::TYPE_ID_WEAKREF
+            && unsafe { super::object_payload_size(ptr) }
+                >= std::mem::size_of::<Self>() + std::mem::size_of::<u64>())
+        .then_some(ptr.cast())
+    }
+
+    /// The caller holds this initialized object alive for the returned borrow.
+    #[inline]
+    pub(super) unsafe fn get<'a>(ptr: *mut u8) -> Option<&'a Self> {
+        unsafe { Self::storage(ptr).map(|slot| &*slot) }
+    }
+
+    #[inline]
+    pub(super) fn load(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire) as i64
+    }
+
+    #[inline]
+    pub(super) fn store(&self, hash: i64) {
+        self.0
+            .store(hash as u64, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[inline(always)]
 pub(crate) const fn class_native_prefix_size_for_type_id(type_id: u32) -> usize {
+    if type_id == crate::TYPE_ID_WEAKREF {
+        return std::mem::size_of::<WeakrefHash>();
+    }
     if type_id == TYPE_ID_MODULE || type_id == TYPE_ID_LIST {
         // Native prefixes remain u64-aligned on wasm32 as well as native.
         return std::mem::size_of::<u64>();
@@ -2867,6 +2904,17 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
     py: &PyToken<'_>,
     ptr: *mut u8,
 ) -> bool {
+    if unsafe { object_type_id(ptr) } == crate::TYPE_ID_WEAKREF {
+        let Some(storage) = (unsafe { WeakrefHash::storage(ptr) }) else {
+            return false;
+        };
+        unsafe {
+            storage.write(WeakrefHash(super::MoltAuxWord::new(
+                WeakrefHash::UNSET as u64,
+            )))
+        };
+        return true;
+    }
     if unsafe { object_type_id(ptr) } == TYPE_ID_LIST {
         if unsafe { super::object_payload_size(ptr) } < 2 * std::mem::size_of::<u64>() {
             return false;
