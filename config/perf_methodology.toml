@@ -267,6 +267,10 @@ path = "tools/memory_guard.py"
 role = "records guarded child elapsed time, RSS and terminal failure facts consumed by benchmark observations"
 
 [[mechanics]]
+path = "src/molt/disk_capacity.py"
+reason = "excludes conflicting Cargo writers before child launch. A capacity refusal is infrastructure failure and supplies no benchmark sample."
+
+[[mechanics]]
 path = "tools/perf_scoreboard_build_profiles.py"
 reason = "selects build profiles, recorded per lane as selected_profiles"
 
