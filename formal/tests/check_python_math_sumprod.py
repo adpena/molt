@@ -60,9 +60,96 @@ def observe_slot(row):
     return {"trace": trace, "outcome": str(result)}
 
 
+def observe_retirement(mode):
+    trace = []
+
+    class Total:
+        def __init__(self, n):
+            self.n = n
+
+        def __del__(self):
+            trace.append(f"drop:total:{self.n}")
+
+        def __add__(self, rhs):
+            trace.append(f"add:{self.n}:{rhs.i}")
+            return NotImplemented if mode == "add-fail" else Total(rhs.i)
+
+    class Term:
+        def __init__(self, i):
+            self.i = i
+
+        def __del__(self):
+            trace.append(f"drop:term:{self.i}")
+
+        def __radd__(self, lhs):
+            trace.append(
+                f"radd:{lhs if type(lhs) is int else type(lhs).__name__}:{self.i}"
+            )
+            if mode == "owned-result-alias":
+                return self
+            return Total(self.i) if type(lhs) is int else NotImplemented
+
+        def __add__(self, rhs):
+            if mode != "owned-result-alias":
+                return NotImplemented
+            trace.append(f"reuse:term:{self.i}")
+            return self
+
+    class Operand:
+        def __init__(self, side, i):
+            self.side, self.i = side, i
+
+        def __del__(self):
+            trace.append(f"drop:{self.side}:{self.i}")
+
+        def __mul__(self, rhs):
+            trace.append(f"mul:{self.i}")
+            return (
+                NotImplemented if mode == "mul-fail" and self.i == 2 else Term(self.i)
+            )
+
+    class Stream:
+        def __init__(self, side):
+            self.side, self.i = side, 0
+
+        def __del__(self):
+            trace.append(f"drop:iter:{self.side}")
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self.i += 1
+            trace.append(f"next:{self.side}:{self.i}")
+            if self.i == (2 if (mode == "mismatch" and self.side == "q") else 3):
+                raise StopIteration
+            return Operand(self.side, self.i)
+
+    class Input:
+        def __init__(self, side):
+            self.side = side
+
+        def __iter__(self):
+            trace.append(f"iter:{self.side}")
+            return Stream(self.side)
+
+    try:
+        r = math.sumprod(Input("p"), Input("q"))
+    except (TypeError, ValueError) as exc:
+        outcome = type(exc).__name__
+        trace.append("caught:" + outcome)
+    else:
+        outcome = f"{type(r).__name__}:{getattr(r, 'n', getattr(r, 'i', r))}"
+        trace.append("return:" + outcome)
+        del r
+    return {"outcome": outcome, "trace": trace}
+
+
 def observe(row):
     if row.get("scenario") == "slot-snapshot":
         return observe_slot(row)
+    if row.get("scenario") == "generic-retirement":
+        return observe_retirement(row["mode"])
     if row.get("scenario") == "integer-admission":
         p, q = zip(*row["pairs"], (1e16, 1.), (1., 1.), (-1e16, 1.))
         return {"outcome": math.sumprod(p, q).hex()}
@@ -148,6 +235,9 @@ def main():
         abi_rows = [dict(minor=sys.version_info.minor, scenario="integer-admission",
                          long_bits=64, pairs=pairs) for pairs in prefixes]
         rows.extend(abi_rows)
+    retirements = [dict(minor=sys.version_info.minor, scenario="generic-retirement", mode=mode)
+                   for mode in ("normal", "add-fail", "mul-fail", "mismatch", "owned-result-alias")]
+    rows.extend(retirements)
     expected = list(map(observe, rows))
     with tempfile.TemporaryDirectory(prefix="molt-sumprod-") as root:
         request = Path(root) / "request.json"
@@ -165,6 +255,8 @@ def main():
             invalid += [{**abi_rows[0], key: value} for key, value in
                         (("long_bits", 32), ("pairs", [[1, 1]]),
                          ("pairs", [[0, 0]] * 13), ("pairs", [["0", 0]]))]
+        invalid += [{**retirements[0], "mode": "drop-everything"},
+                    {**retirements[0], "mode": False}]
         for case in invalid:
             bad = replay([case])
             require_equal(checker, OP, case, 2, bad.returncode, kind="protocol_error")

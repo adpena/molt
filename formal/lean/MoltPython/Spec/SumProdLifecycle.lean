@@ -147,12 +147,66 @@ private def integerAdmissionWitness (row : Json) : Except String Json := do
   let outcome := if admitted then "0x1.0000000000000p+0" else "0x0.0p+0"
   return Json.mkObj [("outcome", toJson outcome)]
 
+private inductive SecondPair
+  | replaced | multiplyFailed | additionFailed | unequal | aliased
+  deriving DecidableEq, BEq
+
+/-- Successful commit retires a replaced accumulator before operands, but
+    neither an aliased result nor a product transferred into the result drops. -/
+private def retirePair (i : Nat) (prior : Option Nat) (ownsProduct : Bool) :
+    List String :=
+  (prior.toList.map fun n => "drop:total:" ++ toString n) ++
+  ["drop:p:" ++ toString i, "drop:q:" ++ toString i] ++
+  (if ownsProduct then [] else ["drop:term:" ++ toString i])
+
+private def iteratorDrops := ["drop:iter:p", "drop:iter:q"]
+
+private def failSecond (qWasPulled termWasMade : Bool) : List String :=
+  iteratorDrops ++ ["drop:total:1", "drop:p:2"] ++
+  (if qWasPulled then ["drop:q:2"] else []) ++
+  (if termWasMade then ["drop:term:2"] else [])
+
+private theorem error_retires_iterators_first (q t : Bool) :
+    (failSecond q t).take 2 = iteratorDrops := rfl
+
+private theorem aliased_current_product_is_not_retired (n : Nat) :
+    retirePair n none true = ["drop:p:" ++ toString n, "drop:q:" ++ toString n] := rfl
+
+private def retirementWitness (mode : SecondPair) : List String × String :=
+  let alias := mode == .aliased
+  let first := ["iter:p", "iter:q", "next:p:1", "next:q:1", "mul:1", "radd:0:1"] ++
+    retirePair 1 none alias ++ ["next:p:2", "next:q:2"]
+  let exhausted := ["next:p:3", "next:q:3"] ++ iteratorDrops
+  let (tail, outcome) := match mode with
+    | .unequal => (failSecond false false ++ ["caught:ValueError"], "ValueError")
+    | .multiplyFailed => (["mul:2"] ++ failSecond true false ++ ["caught:TypeError"], "TypeError")
+    | .additionFailed => (["mul:2", "add:1:2", "radd:Total:2"] ++
+        failSecond true true ++ ["caught:TypeError"], "TypeError")
+    | .replaced => (["mul:2", "add:1:2"] ++ retirePair 2 (some 1) false ++
+        exhausted ++ ["return:Total:2", "drop:total:2"], "Total:2")
+    | .aliased => (["mul:2", "reuse:term:1"] ++ retirePair 2 none false ++
+        exhausted ++ ["return:Term:1", "drop:term:1"], "Term:1")
+  (first ++ tail, outcome)
+
+private def observeRetirement (row : Json) : Except String Json := do
+  let mode ← row.getObjValAs? String "mode"
+  let mode ← match mode with
+    | "normal" => pure SecondPair.replaced
+    | "add-fail" => pure .additionFailed
+    | "mul-fail" => pure .multiplyFailed
+    | "mismatch" => pure .unequal
+    | "owned-result-alias" => pure .aliased
+    | _ => throw "unknown sumprod retirement scenario"
+  let (trace, outcome) := retirementWitness mode
+  return Json.mkObj [("outcome", toJson outcome), ("trace", toJson trace)]
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   if minor < 12 || minor > 15 then throw "unsupported Python minor"
   match row.getObjVal? "scenario" with
   | .ok (.str "slot-snapshot") => return ← observeSlot row
   | .ok (.str "integer-admission") => return ← integerAdmissionWitness row
+  | .ok (.str "generic-retirement") => return ← observeRetirement row
   | .ok _ => throw "unknown sumprod scenario"
   | .error _ => pure ()
   let p ← row.getObjValAs? (List String) "p"

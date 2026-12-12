@@ -3281,6 +3281,15 @@ checker proves that any admitted pair preserves the exact integer sum and
 compares the observable witness with each pinned CPython version. It does not
 model general float arithmetic or assign LP64 behavior to other reference ABIs.
 
+Five generic-path traces check bounded ownership and finalizer order for
+two pairs. A replaced accumulator retires before that pair's operands; an
+aliased product retained as the result does not retire early. A failed
+multiply, failed add, or unequal length retires the iterators before the
+accumulator and live operands. Normal return transfers the owned result
+after iterator cleanup. The fixtures exercise acyclic Python objects and
+compare observable callbacks and result type; they do not model cycles,
+arbitrary user retention or the compiled runtime.
+
 ## Distance operand materialization
 
 `math.dist_custody` models materialization of each non-tuple operand before
