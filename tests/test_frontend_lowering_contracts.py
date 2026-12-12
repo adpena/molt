@@ -413,6 +413,8 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
     assert any(".lambda_" in name for name in local_functions)
     for name, data in local_functions.items():
         assert data["return_abi"] == "value", name
+        if "source_callable_body" in data:
+            continue  # Rust publishes directly to the shared wire checks below.
         ops = data["ops"]
         failure_label = data["frame_entry_failure_label"]
         assert ops[0].kind == "TRACE_ENTER_SLOT", name
@@ -446,12 +448,16 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
         if function["name"] not in local_functions:
             continue
         ops = function["ops"]
-        source_entry = gen.funcs_map[function["name"]]["ops"][0]
-        expected = {"kind": "trace_enter_slot", "s_value": function["name"]}
-        if len(source_entry.args) == 2:
-            # The frame shape travels as the wire op's `value`.
-            expected["value"] = source_entry.args[1]
-        assert ops[0] == expected
+        data = local_functions[function["name"]]
+        assert ops[0]["kind"] == "trace_enter_slot"
+        assert ops[0]["s_value"] == function["name"]
+        shape = ops[0]["value"]
+        assert isinstance(shape, int)
+        if "stateful_frame_plan" in data:
+            assert shape == FRAME_ENTRY_STATEFUL
+        else:
+            assert shape >= 0
+        assert ops[1]["value"] == data["frame_entry_failure_label"]
         assert ops[1]["kind"] == "check_exception"
         entry_cleanup = next(
             index
@@ -467,7 +473,12 @@ def test_local_frame_entry_is_typed_checked_and_serialization_is_deterministic()
 
 def test_return_abi_survives_removal_of_all_value_returns() -> None:
     gen = SimpleTIRGenerator(module_name="return_abi")
-    gen.visit(gen.prepare_source("def leaf():\n    return 1\n"))
+    # Mutate a visitor-owned body. Rust functions have no mutable MoltOps.
+    gen.visit(
+        gen.prepare_source(
+            "def outer(value):\n    def leaf():\n        return value\n    return leaf\n"
+        )
+    )
     name = next(name for name in gen.funcs_map if name.endswith("leaf"))
     function = gen.funcs_map[name]
     assert function["return_abi"] == "value"
@@ -836,12 +847,24 @@ def test_runtime_callable_unknown_parameter_receiver_is_stamped_fail_closed(
             "tuple-module-alias",
             "import sys\ndef f():\n    s, value = sys, 1\n    return s._getframe\n",
             ".f",
+            None,
+        ),
+        (
+            "async-tuple-module-alias",
+            "import sys\nasync def f():\n    s, value = sys, 1\n    return s._getframe\n",
+            ".f_poll",
             "molt_getframe",
         ),
         (
             "walrus-module-alias",
             "import sys\ndef f():\n    return (s := sys)._getframe\n",
             ".f",
+            None,
+        ),
+        (
+            "async-walrus-module-alias",
+            "import sys\nasync def f():\n    return (s := sys)._getframe\n",
+            ".f_poll",
             "molt_getframe",
         ),
         (
@@ -885,6 +908,11 @@ def test_runtime_callable_module_alias_provenance_joins_conservatively(
         if function["name"].endswith(function_suffix)
     )
     if expected_symbol is None:
+        # The import hook can supply a non-module even when tuple/walrus
+        # transport preserves the object.
+        assert not any(
+            op.get("runtime_symbol") == "molt_getframe" for op in function["ops"]
+        ), case
         assert any(
             op.get("runtime_requirement_bits")
             == SIMPLEIR_RUNTIME_REQUIREMENT_FRAME_INTROSPECTION
@@ -1349,6 +1377,17 @@ def test_live_getattr_acquisition_retains_requirements_for_safe_literal() -> Non
             "    after = s._getframe\n"
             "    return before, after\n",
             ".f",
+            0,
+        ),
+        (
+            "async-local-shadow-after-import",
+            "async def f(value):\n"
+            "    import sys as s\n"
+            "    before = s._getframe\n"
+            "    s = value\n"
+            "    after = s._getframe\n"
+            "    return before, after\n",
+            ".f_poll",
             1,
         ),
         (
@@ -1400,6 +1439,20 @@ def test_runtime_callable_provenance_stops_exactly_at_lexical_rebinding(
         and op.get("runtime_symbol") == "molt_getframe"
     ]
     assert len(frame_reads) == expected_exact_reads, (scope, frame_reads)
+    if scope == "local-shadow-after-import":
+        assert (
+            len(
+                [
+                    op
+                    for op in function["ops"]
+                    if op["kind"] == "get_attr_generic_obj"
+                    and op.get("s_value") == "_getframe"
+                    and op.get("runtime_requirement_bits", 0)
+                    & SIMPLEIR_RUNTIME_REQUIREMENT_FRAME_INTROSPECTION
+                ]
+            )
+            == 2
+        )
     if expected_exact_reads == 0:
         assert not any(
             op.get("runtime_symbol") == "molt_getframe" for op in function["ops"]
@@ -2062,10 +2115,10 @@ def test_try_finally_opens_its_level_only_on_the_exceptional_side(
     # Zero-cost: no region opens with a push; every level opens right after
     # a region end (the handler, or a guarded body's failure continuation).
     assert all(kinds[idx - 1] == "try_end" for idx in pushes)
-    # The exceptional finally copy publishes the pending exception into the
-    # try's level (and a handler publishes and restores its own); the normal
-    # copy has no level to write, one write fewer than a pushed try.
-    assert kinds.count("exception_context_set") == (3 if handlers else 1)
+    # The exceptional finally copy and each matched handler publish once.
+    # Popping the handler restores the previous context. The normal finally
+    # copy must never overwrite it.
+    assert kinds.count("exception_context_set") == (2 if handlers else 1)
 
 
 def test_rebound_same_module_class_call_keeps_runtime_lookup() -> None:
@@ -2272,7 +2325,16 @@ def test_dictionary_display_uses_strict_mapping_primitive() -> None:
         "def f(mapping):\n    return {1: 2, **mapping, 3: 4, **mapping}\n", "f"
     )
     operations = function["ops"]
-    assert sum(op["kind"] == "dict_unpack" for op in operations) == 2
+    # CPython also merges the explicit key run after **mapping as a
+    # temporary dictionary. Check both user operands independently of it.
+    temporaries = {op["out"] for op in operations if op["kind"] == "dict_new"}
+    assert (
+        sum(
+            op["kind"] == "dict_unpack" and op["args"][1] not in temporaries
+            for op in operations
+        )
+        == 2
+    )
     assert not any(op["kind"] == "dict_update" for op in operations)
     for op in operations:
         if op["kind"] == "dict_unpack":

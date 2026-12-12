@@ -319,6 +319,8 @@ impl Home {
             (Self::MaybeUnbound, _) | (_, Self::MaybeUnbound) => Self::MaybeUnbound,
             (Self::Resident, _) | (_, Self::Resident) => Self::Resident,
             (Self::Entry, Self::Entry) => Self::Entry,
+            // A branch can leave one path without a transport definition.
+            (Self::Entry, _) | (_, Self::Entry) => Self::Resident,
             _ => Self::Bound,
         }
     }
@@ -1244,9 +1246,14 @@ impl<'t> Emitter<'t> {
     }
 
     fn join_unknown_predecessor(&mut self) {
-        for home in &mut self.homes {
-            if *home == Home::Entry {
-                *home = Home::Bound;
+        for slot in 0..self.operands.len() {
+            if self.homes[slot] == Home::Entry {
+                // A backedge can replace a parameter. Seed its transport
+                // on the preheader so even a zero-trip loop has a definition.
+                if !self.writable_frame {
+                    self.transport_view(slot, self.operands[slot].clone(), None);
+                }
+                self.homes[slot] = Home::Bound;
             }
         }
         if let Some((scopes, scope)) = self.callable_scope {
@@ -1553,7 +1560,7 @@ impl<'t> Emitter<'t> {
     }
 
     fn increment_operands(&self, targets: &[NodeId], value: NodeId) -> Option<[NodeId; 3]> {
-        if self.writable_frame || self.stateful.is_some() || self.class_namespace.is_some() {
+        if self.stateful.is_some() || self.class_namespace.is_some() {
             return None;
         }
         let [target] = targets else { return None };
@@ -2169,7 +2176,7 @@ impl<'t> Emitter<'t> {
             // Every reaching store published a view. Let SSA place the
             // loop and branch joins. A writer or an exceptional predecessor
             // instead requires the live home, including its missing sentinel.
-            Home::Bound if !self.writable_frame && slot >= self.operands.len() => {
+            Home::Bound if !self.writable_frame => {
                 let mut load = OpIR::new(OpKind::LoadVar);
                 load.var = Some(Self::transport_name(slot));
                 self.value(load, pos).name

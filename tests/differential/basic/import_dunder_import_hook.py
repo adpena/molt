@@ -74,10 +74,19 @@ def replacing_import(name, *args):
     return _original(name, *args)
 
 
+def replacement_attributes():
+    import virtual_module as local
+
+    before = local.upper
+    local, other = virtual_module, "after"
+    return before(), local.lower(), (alias := virtual_module).upper(), other
+
+
 builtins.__import__ = replacing_import
 import virtual_module
 
 print(virtual_module)
+print(replacement_attributes())
 builtins.__import__ = _original
 del builtins.__import__
 try:

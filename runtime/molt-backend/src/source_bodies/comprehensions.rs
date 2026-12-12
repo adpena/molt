@@ -154,17 +154,24 @@ impl Emitter<'_> {
             self.homes[slot] = home;
             let failed = std::mem::replace(&mut self.exception_label, outer);
             let done = self.label();
-            self.restore_home(slot, prior.clone(), restore_kind, pos);
+            self.restore_home(slot, prior.clone(), restore_kind, pos, false);
             self.emit_label(OpKind::Jump, done, Some(pos));
             self.emit_label(OpKind::Label, failed, Some(pos));
-            self.restore_home(slot, prior, restore_kind, pos);
+            self.restore_home(slot, prior, restore_kind, pos, true);
             self.emit_label(OpKind::Jump, outer, Some(pos));
             self.emit_label(OpKind::Label, done, Some(pos));
         }
         Ok(result)
     }
 
-    fn restore_home(&mut self, slot: usize, value: String, kind: OpKind, pos: Position) {
+    fn restore_home(
+        &mut self,
+        slot: usize,
+        value: String,
+        kind: OpKind,
+        pos: Position,
+        unwind: bool,
+    ) {
         // The saved word already owns its reference. Restoration must
         // preserve any pending exception while releasing the shadow.
         if let Some(frame) = &self.stateful {
@@ -175,6 +182,9 @@ impl Emitter<'_> {
             return;
         }
         let mut store = OpIR::new(kind);
+        if unwind {
+            store.cold_mut().exception_source = Some(super::ExceptionEdgeKind::Unwind);
+        }
         store.value = Some(slot as i64);
         store.args = Some(vec![value]);
         let view = self.temp();
