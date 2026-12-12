@@ -674,6 +674,7 @@ impl<'t> Emitter<'t> {
             && self.module_layout.is_none()
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
+            && !self.guardable_builtin(id)
             && self.callable_storage(id)
                 == Some(molt_discovery::closed_world::scope::Storage::Global)
         {

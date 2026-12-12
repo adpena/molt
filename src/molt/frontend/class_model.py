@@ -100,6 +100,12 @@ class InlineBody:
         default=None, compare=False, hash=False
     )
 
+    # Operand indices for the declaration's direct parameter stores. Like
+    # init_assigns, this is local-only and cannot authorize inlining alone.
+    projections: tuple[tuple[str, int], ...] | None = field(
+        default=None, compare=False, hash=False
+    )
+
     @classmethod
     def of(
         cls,
@@ -117,7 +123,17 @@ class InlineBody:
                 else tuple((name, expr) for name, expr in init_assigns),
             )
         )
-        return cls(params, source, returns, init_assigns)
+        projections = None
+        if init_assigns is not None:
+            parameters = {name: index for index, name in enumerate(params)}
+            stores = tuple(
+                (field, parameters[expr.id])
+                for field, expr in init_assigns
+                if isinstance(expr, ast.Name) and expr.id in parameters
+            )
+            if len(stores) == len(init_assigns):
+                projections = stores
+        return cls(params, source, returns, init_assigns, projections)
 
 
 def ast_identity(value: object) -> str:

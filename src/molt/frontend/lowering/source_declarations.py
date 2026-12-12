@@ -7,7 +7,6 @@ have a stamp, an admissible constructor or a reserved machine entry.
 
 from __future__ import annotations
 
-import ast
 from typing import Any, cast
 
 from molt.compiler_analysis.python_source_keys import (
@@ -15,36 +14,25 @@ from molt.compiler_analysis.python_source_keys import (
     guarded_declaration_origin,
 )
 from molt.frontend._mixin_base import GeneratorMixinBase
-from molt.frontend._types import BuiltinClass, ClassId, MoltOp, MoltValue
+from molt.frontend._types import BuiltinClass, ClassId, SimpleIROp
 from molt.frontend.class_model import (
     ConstructorPlan,
     Member,
     guarded_initializer_candidate,
 )
-from molt.frontend.lowering.op_kinds_generated import FrontendKinds, WireKinds
-from molt.frontend.lowering.serialization_context import SerializationContext
+from molt.frontend.lowering.op_kinds_generated import WireKinds
+from molt.frontend.lowering.serialization_function_ops import bind_allocation_facts
 from molt.frontend.lowering.symbol_naming import callable_candidate
 from molt.frontend.visitors.call_dispatch_named import construction_entry
 from molt.frontend.visitors.call_method_dispatch import inline_stores_proven
 from molt.source_callable_bodies import (
     DeclarationCall,
+    declaration_templates,
     ReceiverField,
     SourceCallableBody,
 )
 
 type Row = dict[str, Any]
-
-
-def _serialize(generator: GeneratorMixinBase, *parts: MoltOp) -> list[Row]:
-    ctx = SerializationContext([], set(), generator.current_func_name)
-    for op in parts:
-        if not (
-            generator._serialize_basic_op(op, ctx)
-            or generator._serialize_function_op(op, ctx)
-            or generator._serialize_object_attr_op(op, ctx)
-        ):
-            raise ValueError(f"unhandled declaration relocation {op.kind}")
-    return cast(list[Row], ctx.json_ops)
 
 
 def _field(
@@ -61,29 +49,17 @@ def _field(
         or op["s_value"] != site.attribute
     ):
         raise ValueError("source field relocation does not name its attribute")
-    store = op["kind"] == WireKinds.SET_ATTR_GENERIC_OBJ
-    obj, *value = (MoltValue(arg) for arg in op["args"])
-    out = MoltValue("none" if store else op["out"])
+    direct, version, guarded = declaration_templates(site.templates)
+    view = generator.classes[owner]
+    offset = view.layout.offset(site.attribute)
+    if offset is None:
+        raise ValueError("field relocation lost its layout")
     if exact:
-        return _serialize(
-            generator,
-            MoltOp(
-                FrontendKinds.SETATTR if store else FrontendKinds.GETATTR,
-                [obj, site.attribute, *value, owner],
-                out,
-            ),
-        )
-    version = MoltValue(site.scratch, type_hint="int")
-    return _serialize(
-        generator,
-        MoltOp(FrontendKinds.CONST, [generator.classes[owner].layout_version], version),
-        MoltOp(
-            FrontendKinds.GUARDED_SETATTR if store else FrontendKinds.GUARDED_GETATTR,
-            [obj, version, site.attribute, *value, owner],
-            out,
-            {"class_definition": definition},
-        ),
-    )
+        direct["value"] = offset
+        return [direct]
+    version["value"] = view.layout_version
+    guarded.update(value=offset, class_definition=definition)
+    return [version, guarded]
 
 
 def _guard(target: str, definition: str | None, op: Row) -> list[Row]:
@@ -107,56 +83,53 @@ def _allocation(
 ) -> list[Row]:
     if op["kind"] != WireKinds.CALL_FUNC or len(op["args"]) - 1 != site.positional:
         raise ValueError("source constructor relocation lost its positional operands")
-    ref, *args = (MoltValue(arg) for arg in op["args"])
-    result = MoltValue(op["out"])
-    facts = generator._object_new_bound_metadata(
-        site.call[0], owner, generator.classes[owner]
-    )
-    parts = [MoltOp(FrontendKinds.OBJECT_NEW_BOUND, [ref], result, facts)]
+    allocation, entry, projection = declaration_templates(site.templates)
+    view = generator.classes[owner]
+    facts = generator._object_new_bound_metadata(site.call[0], owner, view)
+    parts = [allocation]
     if init is not None:
         assert init.symbol is not None
         facts["initializer"] = init.symbol
         generator.direct_constructions.add(site.call)
         inline = init.inline
-        # Only field projections already proved by the declaration can bind
-        # directly. Other initializers enter their compiled body.
         if (
             inline is not None
             and inline.init_assigns is not None
-            and all(isinstance(expr, ast.Name) for _, expr in inline.init_assigns)
+            and inline.projections is not None
             and inline_stores_proven(
                 generator,
                 owner,
                 list(inline.init_assigns),
                 list(inline.params),
-                len(args),
+                len(op["args"]) - 1,
             )
         ):
-            values = dict(zip(inline.params, [result, *args], strict=True))
-            for field, expr in inline.init_assigns:
-                assert isinstance(expr, ast.Name)
+            for field, parameter in inline.projections:
                 parts.append(
-                    MoltOp(
-                        FrontendKinds.SETATTR,
-                        [result, field, values[expr.id], owner],
-                        MoltValue("none"),
+                    dict(
+                        projection,
+                        args=[*projection["args"], entry["args"][parameter]],
+                        value=view.layout.offset(field),
                     )
                 )
         else:
-            parts.append(
-                MoltOp(
-                    FrontendKinds.CALL,
-                    [init.symbol, result, *args],
-                    MoltValue(site.scratch, type_hint="None"),
+            if (
+                init.symbol not in generator.funcs_map
+                or not generator._entry_adopts_symbol(init.symbol)
+            ):
+                raise ValueError(
+                    "source constructor lost its compiled initializer entry"
                 )
-            )
+            entry["s_value"] = init.symbol
+            parts.append(entry)
             if (writer := generator._instance_class_writer()) is not None:
                 generator.constructor_fallbacks.setdefault(
                     generator.current_func_name, []
                 ).append(
                     f"{generator.module_name}:{site.call[0]} {owner.qualname}(): result declared, not exact: __class__ may be assigned at {writer}"
                 )
-    return _serialize(generator, *parts)
+    bind_allocation_facts(generator, cast(SimpleIROp, allocation), facts)
+    return parts
 
 
 def bind_declarations(

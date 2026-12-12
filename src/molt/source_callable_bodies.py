@@ -26,20 +26,31 @@ from molt.msgpack_framing import container_header
 _OPS_DECODER = msgspec.msgpack.Decoder(list[dict[str, Any]])
 
 
+def declaration_templates(
+    record: msgspec.Raw,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    return _TEMPLATES.decode(record)
+
+
+_TEMPLATES = msgspec.msgpack.Decoder(
+    tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
+)
+
+
 class DeclarationCall(msgspec.Struct, frozen=True, array_like=True):
     row: int
     call: PythonSourceKey
     read: PythonSourceKey
     binding: str
     positional: int | None
-    scratch: str
+    templates: msgspec.Raw
 
 
 class ReceiverField(msgspec.Struct, frozen=True, array_like=True):
     row: int
     constructor: PythonSourceKey | None
     attribute: str
-    scratch: str
+    templates: msgspec.Raw
 
 
 class SourceCapture(msgspec.Struct, frozen=True, array_like=True):
@@ -356,6 +367,9 @@ class SourceCallableBody:
         if not bindings:
             return self
         elided = {site.alias for site in self._elided}
+        # The Rust templates name the original captured operands. Apply
+        # the same alias choices as on the generic row before splicing.
+        forwarded = {ops[i]["out"]: ops[i]["args"][0] for i in elided}
         bound: list[dict[str, Any]] = []
         remaining = set(bindings)
         for row, op in enumerate(ops):
@@ -373,6 +387,8 @@ class SourceCallableBody:
             ):
                 raise ValueError("source relocation lost its exception edge")
             for part in parts:
+                if forwarded and "args" in part:
+                    part["args"] = [forwarded.get(arg, arg) for arg in part["args"]]
                 for key in (
                     "source_line",
                     "source_end_line",
@@ -480,7 +496,6 @@ def decode_source_callable_record(
             and (row.captures or row.calls or row.fields or not nested.slots)
             or any(
                 site.row <= 0
-                or not site.scratch
                 or not site.binding
                 or site.positional is not None
                 and site.positional < 0
@@ -492,7 +507,6 @@ def decode_source_callable_record(
             )
             or any(
                 site.row <= 0
-                or not site.scratch
                 or not site.attribute
                 or site.constructor is not None
                 and (

@@ -17,7 +17,7 @@ pub use module_initializer::{
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
-pub use publication::{SourceFrameBody, SourceOperationFacts};
+pub use publication::{AllocationRows, FieldRows, SourceFrameBody, SourceOperationFacts};
 
 use std::collections::{BTreeMap, BTreeSet};
 

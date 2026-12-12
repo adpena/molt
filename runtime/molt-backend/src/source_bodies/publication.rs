@@ -160,6 +160,58 @@ fn write_location_varint(output: &mut Vec<u8>, mut value: u64) {
     output.push(value as u8);
 }
 
+/// Sparse instructions with module-owned constants still unbound. Serialize
+/// at the site rather than retaining a second copy of each candidate body.
+pub struct AllocationRows<'a>(pub &'a super::DeclarationCall, pub &'a SourceOp);
+pub struct FieldRows<'a>(pub &'a super::ReceiverField, pub &'a SourceOp);
+
+fn template(kind: OpKind, args: Option<Vec<String>>, out: Option<&str>) -> SourceOp {
+    let mut op = OpIR::new(kind);
+    op.args = args;
+    op.out = out.map(str::to_owned);
+    SourceOp { op, end_line: None }
+}
+
+impl Serialize for AllocationRows<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(site, source) = self;
+        let op = &source.op;
+        assert_eq!(op.kind, OpKind::CallFunc);
+        let mut args = op.args.clone().expect("positional call");
+        let instance = op.out.as_deref().expect("source call result");
+        // The lookup and argument evaluation already happened. Allocation
+        // consumes the class. Entry adopts self in its place and all remaining
+        // operands, just like the ordinary source call's stack transfer.
+        let class = std::mem::replace(&mut args[0], instance.to_owned());
+        let allocation = template(OpKind::ObjectNewBound, Some(vec![class]), Some(instance));
+        let mut entry = template(OpKind::CallInternal, Some(args), Some(&site.scratch));
+        entry.op.cold_mut().argument_custody = op.cold().argument_custody.clone();
+        // A field projection binds its second operand to an entry parameter
+        // and its offset to the corresponding class-layout field.
+        let projection = template(OpKind::Store, Some(vec![instance.to_owned()]), None);
+        (allocation, entry, projection).serialize(serializer)
+    }
+}
+
+impl Serialize for FieldRows<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(site, source) = self;
+        let op = &source.op;
+        let (direct, checked) = match op.kind {
+            OpKind::GetAttrGenericObj => (OpKind::Load, OpKind::GuardedFieldGet),
+            OpKind::SetAttrGenericObj => (OpKind::Store, OpKind::GuardedFieldSet),
+            _ => unreachable!("field relocation must name an attribute"),
+        };
+        let exact = template(direct, op.args.clone(), op.out.as_deref());
+        let version = template(OpKind::Const, None, Some(&site.scratch));
+        let mut args = op.args.clone().expect("receiver");
+        args.insert(1, site.scratch.clone());
+        let mut guarded = template(checked, Some(args), op.out.as_deref());
+        guarded.op.s_value = op.s_value.clone();
+        (exact, version, guarded).serialize(serializer)
+    }
+}
+
 impl CallableBody {
     pub fn frame_without_optional_captures(&self) -> Option<SourceFrameBody> {
         let entry = &self.ops.first()?.op;

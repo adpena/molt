@@ -3,7 +3,8 @@ use crate::backend_process::syntax_facts::{content_digest, write_record_bytes};
 use crate::backend_process::syntax_facts::{is_sha256, source_key, text_key};
 use molt_backend::source_bodies::ModuleImportPolicy;
 use molt_backend::source_bodies::{
-    BodyRefusal, CallableBodies, RefusedBody, SourceFrameBody, SourceOp, lower_callable_bodies,
+    AllocationRows, BodyRefusal, CallableBodies, FieldRows, RefusedBody, SourceFrameBody, SourceOp,
+    lower_callable_bodies,
 };
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
@@ -13,8 +14,15 @@ use std::io;
 use std::path::Path;
 
 type Key = (u32, u32, u32, u32, &'static str);
-type EncodedCall<'a> = (usize, Key, Key, &'a str, Option<usize>, &'a str);
-type EncodedField<'a> = (usize, Option<Key>, &'a str, &'a str);
+type EncodedCall<'a> = (
+    usize,
+    Key,
+    Key,
+    &'a str,
+    Option<usize>,
+    Option<AllocationRows<'a>>,
+);
+type EncodedField<'a> = (usize, Option<Key>, &'a str, FieldRows<'a>);
 type EncodedCapture<'a> = (Key, usize, &'a [(usize, usize)]);
 
 #[derive(Serialize)]
@@ -172,7 +180,8 @@ fn store_body_record(
                                 site.read.coordinates(),
                                 site.binding.as_str(),
                                 site.positional,
-                                site.scratch.as_str(),
+                                site.positional
+                                    .map(|_| AllocationRows(site, &body.ops[site.row])),
                             )
                         })
                         .collect(),
@@ -184,7 +193,7 @@ fn store_body_record(
                                 site.row,
                                 site.constructor.map(SourceKey::coordinates),
                                 site.attribute.as_str(),
-                                site.scratch.as_str(),
+                                FieldRows(site, &body.ops[site.row]),
                             )
                         })
                         .collect(),
