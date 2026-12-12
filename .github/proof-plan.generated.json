@@ -5514,6 +5514,7 @@
       "family": "python_unit",
       "id": "python.unit.binding-authority",
       "pytest": [
+        "tests/cli/test_cli_module_graph_discovery_authority.py",
         "tests/test_source_callable_body_admission.py",
         "tests/test_python_binding_flow.py",
         "tests/test_gen_python_identity_catalog.py",
@@ -5580,6 +5581,7 @@
       "family": "python_unit",
       "id": "python.unit.binding-authority.macos",
       "pytest": [
+        "tests/cli/test_cli_module_graph_discovery_authority.py",
         "tests/test_source_callable_body_admission.py",
         "tests/test_python_binding_flow.py",
         "tests/test_gen_python_identity_catalog.py",
@@ -9993,7 +9995,7 @@
       "local.managed-git-hooks.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_install_git_hooks.py tests/tools/test_landing_receipt.py tests/tools/test_check_commit_attribution.py tests/tools/test_check_public_source_boundary.py tests/tools/test_ledger_merge.py",
       "local.memory-graph.0": "python tools/check_memory_graph.py --check",
       "local.module-slot-promotion-row-custody.0": "cargo test --locked --profile dev-fast -p molt-passes --features molt-passes/test-util --test ownership_memory_contracts a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation",
-      "local.namespace-discovery-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 'tests/cli/test_cli_module_graph_discovery_authority.py::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]' tests/cli/test_cli_module_graph_discovery_authority.py::test_literal_keyword_reaches_computed_import_through_bound_methods",
+      "local.namespace-discovery-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 'tests/cli/test_cli_module_graph_discovery_authority.py::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]' tests/cli/test_cli_module_graph_discovery_authority.py::test_literal_keyword_reaches_computed_import_through_bound_methods",
       "local.native-callable-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_callable_abi.py",
       "local.native-launch-abi.0": "cargo test --locked --profile dev-fast -p molt-jit --test runner_launch",
       "local.native-launch-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_launch_abi.py",
