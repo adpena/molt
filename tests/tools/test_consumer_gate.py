@@ -353,6 +353,12 @@ def test_an_unmarked_test_past_the_refusal_limit_leaves_no_receipt(
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
     assert "0 s or more again alone; no receipt" in capsys.readouterr().err
     assert consumer_gate.check(repo, paths) == 1
+    monkeypatch.setattr(consumer_gate, "RERUN_LIMIT", 0)
+    assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
+    diagnostic = capsys.readouterr().err
+    assert "no isolated times measured" in diagnostic
+    assert "again alone" not in diagnostic
+    assert consumer_gate.check(repo, paths) == 1
 
 
 def test_a_touched_test_slow_only_under_load_keeps_the_receipt(
@@ -1470,13 +1476,12 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
         head: str,
         gates: list[SelectedGate],
         *,
-        host: str,
         config: object,
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         # Lane work, not a landing: it never takes the integration slot.
         assert purpose is trunk_landing.FarmPurpose.EXEC
-        sent.append((head, gates, host))
+        sent.append((head, gates, purpose))
         return trunk_landing.RemoteRun(
             [(1.0, "pytest")], logs, "pytest failed", passed=(0,) if prebuild else ()
         )
@@ -1499,7 +1504,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     ]
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
-    assert (sent_head, host) == (head, "farm-a")
+    assert (sent_head, host) == (head, "exec")
     if prebuild:
         assert gates[0].command == molt_dev_policy.backend_prebuild_command()
     assert len(gates) == 1 + int(prebuild)

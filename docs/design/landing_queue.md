@@ -127,6 +127,28 @@ only the targets a BUILD-file edit changes for the same reason.
    refuses a main update without a landing receipt; `integrate` and
    `land --fast` (section 9) are the two paths that write one.
 
+### Farm priority
+
+The inventory declares eligible execution purposes. The planner supplies
+effects before [placement](host_capacity.md#farm-placement-and-admission).
+Landing and precheck have rank zero, postsubmit one, worker proofs two
+and measurements three. For both a numbered build slot and a CPU and
+memory grant, each ticket sorts by arrival plus one minute per rank, then
+actual arrival. Thus a newer landing can pass a
+postsubmit for one minute. After that, later arrivals cannot pass it. This
+bounds overtaking given finite holders and a polling worker. It gives no
+wall-clock completion bound. The minute is a policy choice comparable to
+the measured 85 s shared-target wait. The numbered lock budgets concurrent
+builds. Each Linux run owns its mutable target through stage retirement.
+A separate integration lock preserves
+publication order. A command-free collector tries the host collector lock,
+even while every numbered slot is occupied, and skips protected targets.
+
+The small Quint model in `formal/quint/molt_farm_admission.qnt` checks
+exclusive use, below-floor admission and the late-arrival boundary in a
+one-target abstraction. Real flocks, resource probes, process closure and
+unbounded liveness remain execution obligations.
+
 ### Postsubmit mechanics
 
 Postsubmit runs apart from the landings (`queue postsubmit`): under its own
@@ -277,6 +299,14 @@ imported a module from the worktree it had just removed. Five mechanisms
 remove this loop.
 
 ### 1. A pinned controller
+
+The publishing controller writes the landing request. The candidate decodes
+it on the farm. The optional backend profile overrides the run mode. An
+absent override uses that mode, including when trunk predates the override.
+All other gate fields remain required. Admission hashes the exact request.
+A rejected gate record produces an infrastructure receipt with no passes.
+If the executor exits before publishing, the worker preserves the child
+log and reports infrastructure failure without asserting cell completion.
 
 The code that decides whether a change lands is never the change.
 
@@ -1067,10 +1097,12 @@ the push check.
   the `land --fast` command, which re-tests.
 - **Schema** `molt.landing-receipt.v1`: `{schema, status: "passed", mode:
   "fast"|"queue", base, tree, tested_commit, commits, controller,
-  started_at, finished_at, selection_sha256, gates: [{phase, command, seconds,
+  started_at, finished_at, selection_sha256, gates: [{phase, command, backend_profile?, seconds,
   counts, log}], waived: [command], unverified: [text], narrowed: [text]}`.
-  `selection_sha256` hashes the selected gate commands, so a hand-written
-  receipt that matches no selection is detectable. `counts` is `{passed, failed,
+  The pinned trunk writer and candidate hook share the push envelope. The hook
+  requires a passed receipt naming the exact tree, base and commit. Reuse also
+  requires a matching `selection_sha256` over command and backend Cargo profile
+  pairs, waivers and postsubmit files. A command-only digest cannot carry gates. `counts` is `{passed, failed,
   ignored}` or null.
 - **Counts** come from each gate's `gate-NNN.stdout.log`: libtest `test
   result:` lines summed, or the pytest terminal summary (`N passed, M skipped

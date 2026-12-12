@@ -10243,7 +10243,27 @@ def test_spawn_failure_preserves_single_started_fd_close_authority(
     assert sum(call.count(started_fd) for call in close_calls) == 1
 
 
-def test_main_writes_summary_json(tmp_path, monkeypatch) -> None:
+def test_main_writes_summary_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A child can exit between samples, and its Linux wait4 peak can belong
+    # to the guard before exec. Let the child see its own real observation
+    # before exiting, then check it against the terminal summary.
+    samples_path = tmp_path / "samples.jsonl"
+    child = (
+        "import json, os, pathlib, sys, time\n"
+        "samples = pathlib.Path(sys.argv[1])\n"
+        "deadline = time.monotonic() + 30\n"
+        "while time.monotonic() < deadline:\n"
+        "    if samples.exists():\n"
+        "        for line in samples.read_bytes().splitlines(keepends=True):\n"
+        "            if line.endswith(b'\\n'):\n"
+        "                row = json.loads(line)\n"
+        "                if row['root_pid'] == os.getpid() and row['peak'] and row['peak']['rss_kb'] > 0:\n"
+        "                    sys.exit(0)\n"
+        "    time.sleep(0.01)\n"
+        "sys.exit('no RSS observation of this child')\n"
+    )
     summary_path = tmp_path / "summary.json"
     summary_path.write_text('{"prior":true}', encoding="utf-8")
     published = []
@@ -10282,10 +10302,13 @@ def test_main_writes_summary_json(tmp_path, monkeypatch) -> None:
             "0",
             "--summary-json",
             str(summary_path),
+            "--samples-jsonl",
+            str(samples_path),
             "--",
             sys.executable,
             "-c",
-            "print('ok')",
+            child,
+            str(samples_path),
         ]
     )
 
@@ -10296,7 +10319,10 @@ def test_main_writes_summary_json(tmp_path, monkeypatch) -> None:
     # A null peak names its branch (PeakUnknown); a failure here prints it.
     assert payload["peak"] is not None, payload["peak_unknown"]
     assert payload["peak_unknown"] is None
-    assert payload["peak"]["rss_kb"] > 0
+    samples = [json.loads(line) for line in samples_path.read_bytes().splitlines()]
+    assert samples and all(row["root_pid"] > 0 and "total" in row for row in samples)
+    sampled = max(row["peak"]["rss_kb"] for row in samples if row["peak"])
+    assert payload["peak"]["rss_kb"] >= sampled > 0
     expected_peak_scopes = {"process", "process_rusage"}
     expected_total_scopes = {"process_tree", "process_tree_rusage"}
     if os.name == "nt":
@@ -10736,34 +10762,6 @@ def test_incident_cleanup_preserves_exact_windows_job_authority(
     )
     if timed_out:
         assert ("cleanup incomplete" in str(incident["cleanup"])) is (not job_completed)
-
-
-def test_main_writes_samples_jsonl(tmp_path) -> None:
-    samples_path = tmp_path / "samples.jsonl"
-    rc = memory_guard.main(
-        [
-            "--max-rss-gb",
-            "1",
-            "--poll-interval",
-            "0.01",
-            "--child-rlimit-gb",
-            "0",
-            "--samples-jsonl",
-            str(samples_path),
-            "--",
-            sys.executable,
-            "-c",
-            "print('ok')",
-        ]
-    )
-
-    assert rc == 0
-    lines = samples_path.read_text(encoding="utf-8").splitlines()
-    assert lines
-    payload = json.loads(lines[-1])
-    assert payload["root_pid"] > 0
-    assert "peak" in payload
-    assert "total" in payload
 
 
 def test_sample_jsonl_rotation_bounds_artifacts(tmp_path) -> None:
