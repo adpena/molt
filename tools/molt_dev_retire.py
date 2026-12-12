@@ -22,6 +22,10 @@ from collections.abc import Callable, Mapping, Generator
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tools.molt_dev import Git
 
 from tools.dirty_tree_policy import (
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
@@ -94,7 +98,7 @@ def _regenerable_checkout_roots() -> tuple[str, ...]:
     return tuple(roots)
 
 
-def untracked_survivors(git) -> list[str]:
+def untracked_survivors(git: Git) -> list[str]:
     """Untracked and ignored paths a removal would destroy that no tool rebuilds.
 
     One `git status` reads both; Git collapses an ignored or untracked
@@ -300,7 +304,7 @@ def cleanup_worktree(
         return EXIT_OK
 
 
-def _checked_out_branches(git) -> dict[str, Path]:
+def _checked_out_branches(git: Git) -> dict[str, Path]:
     """Each branch ref a registered worktree has checked out, and its path."""
     out = git._run(["worktree", "list", "--porcelain", "-z"]).stdout
     held: dict[str, Path] = {}
@@ -314,7 +318,7 @@ def _checked_out_branches(git) -> dict[str, Path]:
 
 
 def retire_landed_branches(
-    git,
+    git: Git,
     upstream_ref: str,
     ignore_globs: tuple[str, ...],
     *,

@@ -3155,8 +3155,8 @@ def test_cleanup_refuses_dirty_tracked(drv, origin_and_clone, tmp_path):
 
 
 def test_cleanup_refuses_an_untracked_file_it_would_destroy(
-    drv, origin_and_clone, tmp_path
-):
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
     """Cleanup passed --force to `git worktree remove` whenever any untracked
     or ignored file remained, so 111 trees retired on 2026-12-12 lost such
     files unread. An untracked file now refuses."""
