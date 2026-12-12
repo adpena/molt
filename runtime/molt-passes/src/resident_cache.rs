@@ -73,7 +73,14 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
     where
         K: Borrow<Q>,
     {
-        self.entries.to_back(key).map(|entry| &entry.value)
+        self.get_mut(key).map(|value| &*value)
+    }
+
+    pub fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+    {
+        self.entries.to_back(key).map(|entry| &mut entry.value)
     }
 
     /// Keep this charge resident until the owner releases its lease. Multiple
