@@ -654,6 +654,17 @@ def test_a_try_run_queues_ahead_of_earlier_development_work(tmp_path: Path) -> N
     try:
         assert host_capacity._first_in_line(queue, try_run)
         assert not host_capacity._first_in_line(queue, earlier)
+        # An unending stream of new try runs cannot pass a waiting postsubmit.
+        postsubmit, post_handle = host_capacity._take_ticket(
+            queue,
+            host_capacity.HostWorkClass.POSTSUBMIT.queue_rank,
+            arrival_ns=time.time_ns() - 61_000_000_000,
+        )
+        try:
+            assert host_capacity._first_in_line(queue, postsubmit)
+            assert not host_capacity._first_in_line(queue, try_run)
+        finally:
+            host_capacity._drop_ticket(postsubmit, post_handle)
     finally:
         host_capacity._drop_ticket(try_run, try_handle)
         host_capacity._drop_ticket(earlier, earlier_handle)

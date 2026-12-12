@@ -12575,6 +12575,14 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "a"
     states["a"] = replace(room, available_bytes=1 << 30)
     assert pick(python) == "b"
+    # Live leases have committed the capacity even before their peak.
+    from molt.host_capacity import Lease
+
+    states["a"] = replace(room, leases=(Lease(room.cpus, 1 << 30, None),))
+    assert pick(python) == "b"
+    states["a"] = replace(room, leases=(Lease(1, 25 << 30, None),))
+    assert pick(cargo) == "b"
+    assert pick(python) == "a"
     candidates = trunk_landing._pinned_hosts(tools / "cross_hosts.toml")
     candidates[1].gate_purposes += (FarmPurpose.POSTSUBMIT,)
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))

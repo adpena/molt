@@ -41,6 +41,7 @@ from tools.molt_dev_policy import (  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
+    from molt.host_capacity import Lease
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
@@ -97,21 +98,37 @@ class FarmState:
     busy_slots: tuple[int, ...]
     queued: int
     holders: tuple[FarmPurpose | None, ...] = ()
+    leases: tuple[Lease, ...] = ()
+    used_bytes: int = 0
+
+    def protects_postsubmit(self, host: Host) -> bool:
+        return FarmPurpose.POSTSUBMIT in host.gate_purposes and (
+            FarmPurpose.POSTSUBMIT in self.holders or None in self.holders
+        )
 
 
 def farm_state(host: Host) -> FarmState:
     """One bounded round trip. Probe only the inventory locks and live tickets."""
     from tools import cross_run, trunk_loop
 
+    from molt.custody_layout import SCRATCH_DIRNAME
+    from molt.host_capacity import HOST_WORK_DIRNAME, Lease, development_grants
+
+    if not host.custody_root:
+        raise ValueError(f"{host.name}: no farm custody root")
+    grants = development_grants(
+        Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
+    )
     locks = trunk_loop.worker_slot_locks(host)
     script = (
         "set -- "
-        + shlex.join([host.remote_dir, *map(str, locks)])
+        + shlex.join([host.remote_dir, str(grants), *map(str, locks)])
         + """
 set -eu
 stage=$1
-shift
-df -B1 --output=avail "$stage" | tail -1
+grants=$2
+shift 2
+df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
 awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {free=$2} END {print total, free}' /proc/meminfo
@@ -126,23 +143,37 @@ for f in "$stage"/trunk-worker.queue/*.ticket; do
   test -f "$f" || continue
   (flock -n 9 || echo queued) 9<"$f" || test ! -e "$f"
 done
+for f in "$grants"/*.grant; do
+  test -f "$f" || continue
+  (
+    flock -n 9 && exit 0
+    row=$(cat "${f%.grant}.json") || exit 1
+    echo "lease $row"
+  ) 9<"$f" || test ! -e "$f"
+done
 """
     )
     out = cross_run.SSHTransport(host).shell_command(
         script, timeout=REACHABILITY_TIMEOUT_S
     )
-    free, cpus, load, memory, *activity = out.splitlines()
+    disk, cpus, load, memory, *activity = out.splitlines()
+    free, used = map(int, disk.split())
     total, available = map(int, memory.split())
-    if int(cpus) < 1 or total < 1 or available < 0 or int(free) < 0:
+    if int(cpus) < 1 or total < 1 or available < 0 or min(free, used) < 0:
         raise ValueError(f"{host.name}: invalid farm resource observation")
     held = [row.split() for row in activity if row.startswith("busy ")]
     busy = tuple(int(row[1]) for row in held)
+    leases = tuple(
+        Lease.from_grant(json.loads(row[6:]))
+        for row in activity
+        if row.startswith("lease ")
+    )
     if any(i not in range(len(locks)) for i in busy) or len(activity) != len(
         busy
-    ) + activity.count("queued"):
+    ) + activity.count("queued") + len(leases):
         raise ValueError(f"{host.name}: malformed worker lock observation")
     return FarmState(
-        int(free),
+        free,
         int(cpus),
         int(load),
         total * 1024,
@@ -150,6 +181,8 @@ done
         busy,
         activity.count("queued"),
         tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held),
+        leases,
+        used,
     )
 
 
@@ -157,13 +190,23 @@ def placement_score(
     host: Host, state: FarmState, *, shared: bool, floor: int, memory: int, cpus: int
 ) -> tuple[int, ...]:
     """Prefer immediate admission, then less contention. Name breaks ties."""
-    from molt.host_capacity import reserve_bytes
+    from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
 
     occupied = len(state.busy_slots) if shared else 0
     queued = state.queued if shared else 0
     blocked = int(occupied >= host.max_workers or queued > 0)
     short = int(state.free_bytes < floor)
-    pressure = int(state.available_bytes < memory + reserve_bytes(state.memory_bytes))
+    reserve = reserve_bytes(state.memory_bytes)
+    budget = HostBudget(
+        state.cpus,
+        max(0, state.memory_bytes - reserve),
+        max(0, state.available_bytes - reserve),
+    )
+    # The largest minimum is the phase every viable host must admit.
+    pressure = int(
+        memory > 0
+        and isinstance(admit(budget, Demand(1, memory), state.leases), Refusal)
+    )
     return (
         short,
         pressure,
@@ -185,7 +228,7 @@ def place_run(
         scratch_budget_bytes,
     )
     from tools.molt_dev_gates import _gate_work_demand
-    from tools.trunk_loop import FarmDemand
+    from tools.trunk_loop import FarmDemand, WslShortfall, require_wsl_headroom
 
     demand = FarmDemand.from_gates(gates)
     floor = minimum_headroom_bytes({}) if demand.builds else scratch_budget_bytes({})
@@ -207,11 +250,10 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
-            if (
-                purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT)
-                and FarmPurpose.POSTSUBMIT in host.gate_purposes
-                and (FarmPurpose.POSTSUBMIT in state.holders or None in state.holders)
-            ):
+            if purpose in (
+                FarmPurpose.EXEC,
+                FarmPurpose.MEASUREMENT,
+            ) and state.protects_postsubmit(host):
                 facts[host.name] = dict(
                     asdict(state), refused="postsubmit active or holder unknown"
                 )
@@ -232,14 +274,33 @@ def place_run(
                     facts[host.name] = {"refused": str(probe.error)}
                     continue
                 backing = probe.available_bytes - probe.required_bytes
+            if host.wsl_distribution:
+                try:
+                    require_wsl_headroom(host, state.used_bytes, demand.growth(host))
+                except WslShortfall:
+                    assert host.wsl_disk_gb is not None
+                    backing = (
+                        host.wsl_disk_gb * 1024**3
+                        - state.used_bytes
+                        - demand.growth(host)
+                    )
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
             work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
-            score = placement_score(
-                host, state, shared=demand.shared, floor=floor, memory=memory, cpus=cpus
-            )
+            try:
+                score = placement_score(
+                    host,
+                    state,
+                    shared=demand.shared,
+                    floor=floor,
+                    memory=memory,
+                    cpus=cpus,
+                )
+            except ValueError as exc:
+                facts[host.name] = dict(asdict(state), refused=str(exc))
+                continue
             if backing is not None and backing < 0:
                 score = (1, *score[1:])
             facts[host.name] = dict(
@@ -249,7 +310,7 @@ def place_run(
                 requested_cpus=cpus,
                 growth_bytes=demand.growth(host),
                 reclaim_first=bool(score[0]),
-                wait_memory=bool(score[1]),
+                wait_resources=bool(score[1]),
                 wait_target=bool(score[2]),
                 score=score,
             )
@@ -685,7 +746,7 @@ def terminal_exception(log: Path) -> str | None:
     )
 
 
-def reclaim_remote(repo: Path, host: str, *, deficit: int = 0) -> None:
+def reclaim_remote(repo: Path, host: str, *, reason: str, deficit: int = 0) -> None:
     """Use the staged controller without preparing a build on the full volume."""
     from tools import trunk_loop
 
@@ -699,6 +760,9 @@ def reclaim_remote(repo: Path, host: str, *, deficit: int = 0) -> None:
         purpose=FarmPurpose.EXEC,
         keep_going=False,
         reclaim_bytes=deficit,
+        placement=dict(
+            selected=host, reason=reason, reclaim_bytes=deficit, growth_bytes=0
+        ),
     )
     print(f"farm: collection completed on {host}, logs: {run.logs}")
 
@@ -1024,6 +1088,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 not in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT)
                 and not (request["keep_going"] and purpose.integration),
                 integration=purpose.integration,
+                work_class=purpose.work_class,
             )
             reused = _landing_passes(record, runnable, config=config, runtime=runtime)
             if reused:
@@ -1166,11 +1231,32 @@ def main() -> int:
             parser.error("no eligible farm inventory on this controller")
         from molt.disk_capacity import reclaim_target_bytes
 
+        failures = []
         for host in _pinned_hosts(_inventory_path(repo)):
-            if FarmPurpose.EXEC in host.gate_purposes:
+            if FarmPurpose.EXEC not in host.gate_purposes:
+                continue
+            try:
                 state = farm_state(host)
-                if state.free_bytes < reclaim_target_bytes({}):
-                    reclaim_remote(repo, host.name)
+                target = reclaim_target_bytes({})
+                if state.protects_postsubmit(host):
+                    print(f"{host.name}: postsubmit active or holder unknown")
+                elif state.free_bytes < target:
+                    reclaim_remote(
+                        repo,
+                        host.name,
+                        reason=f"{state.free_bytes} free bytes below {target}",
+                    )
+                else:
+                    print(f"{host.name}: {state.free_bytes} free bytes meet {target}")
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as exc:
+                failures.append(f"{host.name}: {exc}")
+        if failures:
+            parser.error(", ".join(failures))
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, required=True)

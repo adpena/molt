@@ -132,8 +132,9 @@ only the targets a BUILD-file edit changes for the same reason.
 The inventory declares eligible execution purposes. The planner supplies
 effects before [placement](host_capacity.md#farm-placement-and-admission).
 Landing and precheck have rank zero, postsubmit one, worker proofs two
-and measurements three. On a contested numbered target, each ticket sorts
-by recorded arrival plus one minute per rank. Thus a newer landing can pass a
+and measurements three. For both a numbered build slot and a CPU and
+memory grant, each ticket sorts by arrival plus one minute per rank, then
+actual arrival. Thus a newer landing can pass a
 postsubmit for one minute. After that, later arrivals cannot pass it. This
 bounds overtaking given finite holders and a polling worker. It gives no
 wall-clock completion bound. The minute is a policy choice comparable to

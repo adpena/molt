@@ -1581,12 +1581,12 @@ def start(
     if host.wsl_distribution:
         try:
             admit_wsl_host(host, transport, growth_bytes=demand.growth(host))
-        except WslShortfall:
+        except WslShortfall as exc:
             from tools.trunk_landing import reclaim_remote
 
             if maintenance:
                 raise
-            reclaim_remote(repo, host.name)
+            reclaim_remote(repo, host.name, reason=str(exc))
             admit_wsl_host(host, transport, growth_bytes=demand.growth(host))
     from molt.disk_capacity import BuildVolume, require_build_capacity
     from molt.dx import artifact_root
@@ -1652,7 +1652,12 @@ def start(
                     # resident checkout may predate the current collector.
                     from tools.trunk_landing import reclaim_remote
 
-                    reclaim_remote(repo, host.name, deficit=deficit)
+                    reclaim_remote(
+                        repo,
+                        host.name,
+                        reason="Lima backing shortfall",
+                        deficit=deficit,
+                    )
                     reserve()
             script = _prepare_launch(
                 args,
@@ -4009,10 +4014,7 @@ def _acquire_worker_slot(
             time.sleep(1)
         return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
-    # A virtual arrival gives each rank a finite head start. After one
-    # minute later landings cannot pass a queued postsubmit. Keep the real
-    # arrival as the clock, independent of the order in which hosts poll.
-    ticket, held = _take_ticket(queue, 0, arrival_ns=arrival_ns + rank * 60_000_000_000)
+    ticket, held = _take_ticket(queue, rank, arrival_ns=arrival_ns)
     try:
         while True:
             if _first_in_line(queue, ticket):

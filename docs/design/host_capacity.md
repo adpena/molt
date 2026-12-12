@@ -245,10 +245,11 @@ live while it holds its ticket's lock, which the operating system drops when
 it dies, so an abandoned ticket never blocks the queue; the first waiter to
 find one unlocked removes it. A polling lock alone admitted whoever polled
 first: on 2026-11-14 a try run that had waited 21 minutes longer lost the
-slot to a newer one. A try run queues ahead of other development work
-(`HostWorkClass.TRY_RUN`): a ticket's name starts with its class rank, so
-the queue admits by rank, then arrival, and postsubmit and consumer gates
-yield to a waiting landing between their batches, never mid-gate. On
+slot to a newer one. A try run gets a finite head start over other work
+(`HostWorkClass.TRY_RUN`): the same adjusted arrival orders each
+[resource and build queue](landing_queue.md). Postsubmit and consumer
+gates can yield between batches, never mid-gate. A later try run cannot
+pass postsubmit after one minute. On
 2026-12-07 a landing's try run waited 568 s for postsubmit and two consumer
 gates, and one 27-file gate took 562.7 s beside them against 72.5 s in
 postsubmit. The operating system releases every lock when its holder dies.
@@ -532,7 +533,10 @@ its worker request and applies the Cargo memory floor where required.
 
 For each eligible host take one concurrent SSH observation of CPU count,
 one-minute load, available memory, filesystem free bytes, numbered flocks
-and live queue tickets. On Lima subtract committed growth reservations
+and live queue tickets. Read the existing locked grants in that same
+round trip. Apply the host budget's admission rule to the largest minimum
+request beside those leases, even if the holders have yet to reach their
+peaks. On Lima subtract committed growth reservations
 and this run's request from the backing capacity through BuildVolume.
 A shared writer publishes its purpose under its existing slot lock.
 Skip the postsubmit host for worker proofs and measurements while a held
@@ -540,7 +544,8 @@ slot reports postsubmit or an unknown owner. Ignore unlocked contents.
 Choose the lexicographic minimum in this order.
 
 1. No guest or backing deficit at the requested floor.
-2. Enough live memory for the largest one-worker phase and the host reserve.
+2. A CPU and enough memory for the largest one-worker phase beside existing
+   grants and the host reserve.
 3. An available target without a writer queue, then fewer queued and held
    writers. Ignore writer contention for runs independent of their targets.
 4. Lower projected load per CPU, then inventory name in lexical order.

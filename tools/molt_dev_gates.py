@@ -60,7 +60,7 @@ if TYPE_CHECKING:
         CapacityShortfall,
         DiskCapacityProbe,
     )
-    from molt.host_capacity import Demand, HostBudget, Lease
+    from molt.host_capacity import Demand, HostBudget, HostWorkClass, Lease
     from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ToolchainPolicy
 
@@ -412,6 +412,7 @@ class GateRuntime:
     cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
+    work_class: HostWorkClass | None = None
     measured_memory: Mapping[SelectedGate, GateMemoryObservation] = field(
         default_factory=dict
     )
@@ -1390,7 +1391,12 @@ def _run_heavy_batches(
                 if demand is None
                 else host_capacity.HostWorkClass.TRY_RUN
                 if try_run
-                else host_capacity.HostWorkClass.DEVELOPMENT
+                else runtime.work_class
+                or (
+                    host_capacity.HostWorkClass.POSTSUBMIT
+                    if postsubmit
+                    else host_capacity.HostWorkClass.DEVELOPMENT
+                )
             ),
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,

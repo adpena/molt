@@ -93,7 +93,10 @@ from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from collections.abc import Callable, Iterator
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from molt.host_capacity import HostWorkClass
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -369,16 +372,20 @@ class FarmPurpose(StrEnum):
     MEASUREMENT = "measurement"
 
     @property
-    def slot_rank(self) -> int:
-        """The worker-slot queue order: landing and precheck, then
-        post-submit, then exec."""
+    def work_class(self) -> HostWorkClass:
+        from molt.host_capacity import HostWorkClass
+
         return {
-            FarmPurpose.LANDING: 0,
-            FarmPurpose.PRECHECK: 0,
-            FarmPurpose.POSTSUBMIT: 1,
-            FarmPurpose.EXEC: 2,
-            FarmPurpose.MEASUREMENT: 3,
+            FarmPurpose.LANDING: HostWorkClass.INTEGRATION,
+            FarmPurpose.PRECHECK: HostWorkClass.INTEGRATION,
+            FarmPurpose.POSTSUBMIT: HostWorkClass.POSTSUBMIT,
+            FarmPurpose.EXEC: HostWorkClass.DEVELOPMENT,
+            FarmPurpose.MEASUREMENT: HostWorkClass.MEASUREMENT,
         }[self]
+
+    @property
+    def slot_rank(self) -> int:
+        return self.work_class.queue_rank
 
     @property
     def integration(self) -> bool:
