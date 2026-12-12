@@ -2508,7 +2508,11 @@ mod tests {
             .filter(|op| op.kind == OpKind::ModuleSlot)
             .map(|op| op.s_value.as_deref().unwrap())
             .collect();
-        assert_eq!(slots, ["package.leaf", "package", "other", "package"]);
+        // The fromlist is a literal in the importing compilation unit.
+        assert_eq!(
+            slots,
+            ["package.leaf", "package", "other", "package", "__main__"]
+        );
         let prepare = rows
             .iter()
             .position(|op| {
