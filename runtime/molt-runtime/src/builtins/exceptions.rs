@@ -5826,7 +5826,7 @@ mod tests {
         );
         assert_eq!(
             molt_obj_model::ExceptionLayoutKind::Syntax.payload_bytes(),
-            17 * std::mem::size_of::<u64>()
+            18 * std::mem::size_of::<u64>()
         );
     }
 
@@ -6129,7 +6129,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_exception_syntax_reinit_stages_state_like_cpython_312() {
+    fn typed_exception_syntax_reinit_preserves_locations_on_bad_arity() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
             let old_msg_ptr = crate::alloc_string(_py, b"old");
@@ -6219,23 +6219,30 @@ mod tests {
                 raw(molt_obj_model::ExceptionTypedField::SyntaxFilename),
                 old_file
             );
-            // CPython 3.12.13 SyntaxError_init clears these C fields to NULL
-            // before parsing location arity; the public members expose None.
-            for field in [
-                molt_obj_model::ExceptionTypedField::SyntaxEndLineNumber,
-                molt_obj_model::ExceptionTypedField::SyntaxEndOffset,
-            ] {
-                assert!(super::exception_field_is_missing(raw(field)));
-            }
+            // CPython 3.15 commits msg and args before parsing, and keeps
+            // the old location when the new tuple cannot be unpacked.
             clear_exception(_py);
-            for name in [b"end_lineno".as_slice(), b"end_offset".as_slice()] {
+            for (field, name, expected) in [
+                (
+                    molt_obj_model::ExceptionTypedField::SyntaxEndLineNumber,
+                    b"end_lineno".as_slice(),
+                    3,
+                ),
+                (
+                    molt_obj_model::ExceptionTypedField::SyntaxEndOffset,
+                    b"end_offset".as_slice(),
+                    4,
+                ),
+            ] {
+                let expected = MoltObject::from_int(expected).bits();
+                assert_eq!(raw(field), expected);
                 let name = crate::dynamic_attr_name_bits(_py, name).unwrap();
                 let value = crate::molt_get_attr_name_attached_body(
                     _py,
                     MoltObject::from_ptr(exc_ptr).bits(),
                     name,
                 );
-                assert_eq!(value, MoltObject::none().bits());
+                assert_eq!(value, expected);
                 assert!(!exception_pending(_py));
                 dec_ref_bits(_py, value);
                 dec_ref_bits(_py, name);

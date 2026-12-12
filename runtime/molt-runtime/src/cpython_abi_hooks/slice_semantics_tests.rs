@@ -291,10 +291,10 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
         // ingress later adds a stable runtime hold and one C-header bias; the
         // slice additionally owns a runtime edge and one private C mirror.
         let start_owner = refcount::OwnedPyObject::from_owned(
-            molt_cpython_abi::api::numbers::PyLong_FromLong(1002),
+            molt_cpython_abi::api::numbers::PyLong_FromLong(1102),
         );
         let stop_owner = refcount::OwnedPyObject::from_owned(
-            molt_cpython_abi::api::numbers::PyLong_FromLong(1005),
+            molt_cpython_abi::api::numbers::PyLong_FromLong(1105),
         );
         let start = start_owner.as_ptr();
         let stop = stop_owner.as_ptr();
@@ -310,7 +310,7 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
         let fields = [start, stop]
             .map(|pointer| GLOBAL_BRIDGE.molt_handle_for_pyobj(pointer).unwrap().bits());
         let check = |slice_count: usize| {
-            for (pointer, bits, expected) in [(start, fields[0], 1002), (stop, fields[1], 1005)] {
+            for (pointer, bits, expected) in [(start, fields[0], 1102), (stop, fields[1], 1105)] {
                 assert_eq!(
                     molt_cpython_abi::api::numbers::PyLong_AsLongLong(pointer),
                     expected

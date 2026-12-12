@@ -2070,12 +2070,8 @@ fn abi_operation_custody_preserves_pending_channels_without_embedding_cleanup() 
             let bits = crate::MoltObject::from_ptr(prior).bits();
             let prior =
                 refcount::OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(bits));
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
             let trace = refcount::OwnedPyObject::from_owned(
-                GLOBAL_BRIDGE
-                    .owned_handle_to_pyobj(crate::alloc_instance_for_class(py, trace_class)),
+                GLOBAL_BRIDGE.owned_handle_to_pyobj(super::native_test_fixture::traceback_bits(py)),
             );
             assert!(!prior.as_ptr().is_null() && !trace.as_ptr().is_null());
             assert_eq!(
@@ -2221,7 +2217,7 @@ fn capi_numeric_origins_survive_method_container_and_attribute_owners() {
                 if floating {
                     numeric::PyFloat_FromDouble(1.25)
                 } else {
-                    numeric::PyLong_FromLong(1000)
+                    numeric::PyLong_FromLong(1100)
                 }
             };
             let first = new();

@@ -4984,7 +4984,14 @@ mod tests {
                         0
                     );
                     assert_eq!(c_length, length as isize);
-                    assert_eq!(data.cast::<u8>().cast_const(), crate::bytes_data(ptr));
+                    assert_eq!(
+                        data.cast::<u8>(),
+                        molt_cpython_abi::abi_types::PyBytesObject::data(view.cast())
+                    );
+                    assert_eq!(
+                        std::slice::from_raw_parts(data.cast::<u8>(), length),
+                        std::slice::from_raw_parts(crate::bytes_data(ptr), length)
+                    );
                     assert_eq!(strings::PyBytes_AsString(view), data);
                     assert_eq!(strings::PyBytes_AS_STRING(view), data);
                     assert_eq!(*data.add(length), 0);

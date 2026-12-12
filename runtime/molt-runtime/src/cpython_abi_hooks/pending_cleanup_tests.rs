@@ -1194,10 +1194,7 @@ fn static_native_owner_and_buffer_policies_preserve_their_actual_error_boundary(
             crate::PtrDropGuard::preserving(py, crate::obj_from_bits(failure).as_ptr().unwrap());
         let failure_view = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(failure) };
         assert!(!failure_view.is_null());
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = unsafe { crate::alloc_instance_for_class(py, trace_class) };
+        let trace_bits = unsafe { super::native_test_fixture::traceback_bits(py) };
         let traceback = unsafe {
             refcount::ProtectedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits))
         };
@@ -1708,11 +1705,7 @@ fn semantic_raise_replaces_either_prior_channel_before_native_retirement() {
                     let view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(selected.bits());
                     assert!(!view.is_null());
                     if publication == 2 {
-                        let trace_class =
-                            crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                                .as_ptr()
-                                .unwrap();
-                        let trace = crate::alloc_instance_for_class(py, trace_class);
+                        let trace = super::native_test_fixture::traceback_bits(py);
                         let trace = refcount::OwnedPyObject::from_owned(
                             GLOBAL_BRIDGE.owned_handle_to_pyobj(trace),
                         );
@@ -1796,7 +1789,7 @@ fn numeric_allocation_failure_uses_the_declared_result_and_keeps_origins_unpubli
             for prior in 0..3 {
                 for kind in 0..4 {
                     let source = refcount::OwnedPyObject::from_owned(match kind {
-                        0 => numbers::PyLong_FromLong(1000),
+                        0 => numbers::PyLong_FromLong(1100),
                         1 => numbers::PyLong_FromUnsignedLongLong(u64::MAX),
                         2 => numbers::PyFloat_FromDouble(0.0),
                         _ => numbers::PyComplex_FromDoubles(1.25, -2.5),
@@ -1833,7 +1826,7 @@ fn numeric_allocation_failure_uses_the_declared_result_and_keeps_origins_unpubli
                     errors::PyErr_Clear();
                     drop(denied);
                     match kind {
-                        0 => assert_eq!(numbers::PyLong_AsLong(source.as_ptr()), 1000),
+                        0 => assert_eq!(numbers::PyLong_AsLong(source.as_ptr()), 1100),
                         1 => assert_eq!(
                             numbers::PyLong_AsUnsignedLongLong(source.as_ptr()),
                             u64::MAX

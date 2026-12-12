@@ -1773,18 +1773,11 @@ mod tests {
                     ],
                 );
                 dec_ref_bits(py, slots);
-                // Exercise the dictless native-receiver lookup contract, not
-                // generic subclass construction (which uses class-shaped
-                // object storage rather than a list's native backing).
-                let instance_ptr = alloc_list(py, &[]);
-                assert!(!instance_ptr.is_null());
-                assert!(crate::object::object_replace_class_edge(
-                    py,
-                    instance_ptr,
-                    class,
-                    crate::object::ClassEdgeOwnership::Owned,
-                ));
-                let instance = MoltObject::from_ptr(instance_ptr).bits();
+                let instance =
+                    crate::call::bind::call_bind_borrowed(py, class, None, &[], &[], &[]);
+                let instance_ptr = obj_from_bits(instance)
+                    .as_ptr()
+                    .expect("list subclass instance");
                 assert!(!exception_pending(py));
                 assert_eq!(
                     object_type_id(obj_from_bits(instance).as_ptr().unwrap()),
