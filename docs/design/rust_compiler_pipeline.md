@@ -980,6 +980,32 @@ Python emitted 966,972. Body counts and admission totals agreed with
 cold run totaled 6.76 s on the branch and 21.61 s on trunk. This pair
 isolates preparation costs. It cannot establish a repeatable speedup.
 
+At `ac4d201b17` the syntax response records whether the source owns
+callable bodies. After initializer selection, one publication uses the
+admitted import hook and registry facts to return bodies and refusals
+together. A held initializer already owns its declarations. The call ABI
+puts variadic positionals before keyword-only arguments. The frame keeps
+CPython's order, with keyword-only names before the variadic name. The
+mixed signature in `args_kwargs.py` checks both the result and
+`co_varnames`. It and five other fixtures covering argument evaluation,
+builtin replacement, module attribute hooks and import semantics matched
+CPython 3.15.2 on both native dev backends and linked Wasm.
+
+A Linux AArch64 census paired CPython 3.15.2 code objects with source
+definitions and lambdas in pinned Lib (`5e58eaad7c`). It used the first
+decorator line and name, then instruction positions for 35 collisions.
+Of 2,060 files, 11 failed CPython compilation. There were 62,275 optimized
+synchronous source owners without cells or free variables. The separate
+1,037 compiler-generated code objects include 955 annotation evaluators.
+The Rust publisher classified every source owner with the canonical
+import hook and an empty fixed registry. It issued 56,448 bodies.
+First refusals were 2,408 class statements, 1,775 nested functions, 564
+lambdas, 521 generator expressions, 292 matches, 129 async definitions,
+62 exception group handlers, 34 generic functions, 22 template strings,
+18 type aliases and two layout disagreements at assignments preceding
+generic classes. These are offers. An application must also bind each
+offer to its actual frame and demonstrate execution.
+
 The no-change check (`build_early_cutoff.md`) and the rest of the CLI driver are independent
 frontiers; they do not wait on this order.
 

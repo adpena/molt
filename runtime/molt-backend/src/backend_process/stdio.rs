@@ -325,10 +325,8 @@ mod tests {
         let source = "import os\nX = 1\n";
         let mut syntax = syntax_facts::inline_test_request(source);
         syntax.sources.extend(
-            syntax_facts::inline_test_request(
-                "async def task(): pass\ndef read(x): return x.__dict__\n",
-            )
-            .sources,
+            syntax_facts::inline_test_request("async def task(): pass\ndef stream(): yield 1\n")
+                .sources,
         );
         let response = request(json!({"syntax_facts": syntax}));
         assert_eq!(response["ok"], true, "{response}");
@@ -339,14 +337,38 @@ mod tests {
         let bindings = &result["facts"]["names"]["initializer_bindings"];
         assert_eq!(bindings, &serde_json::json!(["X", "os"]));
 
-        // Source keys use CPython names. Only a refused node uses the wire enum.
-        let rows = &response["syntax_facts"]["results"][1]["facts"]["body_refusals"];
-        assert_eq!(rows[0]["owner"]["kind"], "AsyncFunctionDef");
+        let second = &response["syntax_facts"]["results"][1]["facts"];
+        assert_eq!(second["key"], syntax.sources[1].key.as_str());
+        assert_eq!(second["names"]["has_callable_bodies"], true);
+
+        // Only the settled callable response owns body refusals. Source
+        // keys use CPython names and refused nodes use the wire enum.
+        let store = tempfile::tempdir().unwrap();
+        let publication = request(json!({
+            "program_revision": {
+                "operation": 1, "revision": 1, "target_minor": 15,
+                "changed": [], "withdrawn": [], "entries": [],
+                "callables": {
+                    "store": store.path(),
+                    "fixed_imports": [],
+                    "modules": [{
+                        "source": syntax.sources[1],
+                        "module": "sample", "import_hook": "canonical"
+                    }]
+                }
+            }
+        }));
+        assert_eq!(publication["ok"], true, "{publication}");
+        let rows = &publication["program_revision"]["callables"][0]["refusals"];
+        assert_eq!(
+            rows[0]["owner"]["kind"], "AsyncFunctionDef",
+            "{publication}"
+        );
         assert_eq!(rows[0]["cause"], "execution_kind");
         assert_eq!(rows[0].get("node"), Some(&serde_json::Value::Null));
         assert_eq!(rows[1]["owner"]["kind"], "FunctionDef");
-        assert_eq!(rows[1]["cause"], "expression");
-        assert_eq!(rows[1]["node"], "attribute");
+        assert_eq!(rows[1]["cause"], "expression", "{publication}");
+        assert_eq!(rows[1]["node"], "yield");
     }
 
     #[test]
