@@ -1838,12 +1838,26 @@ mod tests {
         assert!(call(RuntimeFn::ClassBodyBuiltins) < prepare);
         assert!(prepare < enter && enter < locate && locate < probe);
         assert!(enter < class_cell && class_cell < probe);
-        assert!(probe < namespace_cell && namespace_cell < exit && exit < finish);
+        // The body can close over __classdict__. Only publication of the
+        // cell into the prepared mapping waits until the suite has run.
+        assert!(enter < namespace_cell && namespace_cell < probe);
+        assert!(probe < exit && exit < finish);
         let constants: BTreeMap<_, _> = ops
             .iter()
             .filter(|op| op.kind == OpKind::ConstStr)
             .filter_map(|op| Some((op.out.as_deref()?, op.s_value.as_deref()?)))
             .collect();
+        let publication = ops[probe..exit]
+            .iter()
+            .find(|op| {
+                op.kind == OpKind::StoreIndex
+                    && constants[op.args.as_ref().unwrap()[1].as_str()] == "__classdictcell__"
+            })
+            .expect("class suite did not publish its namespace cell");
+        assert_eq!(
+            publication.args.as_ref().unwrap().get(2),
+            ops[namespace_cell].out.as_ref()
+        );
         let class_names: Vec<_> = ops[enter..exit]
             .iter()
             .filter(|op| op.kind == OpKind::StoreIndex)
