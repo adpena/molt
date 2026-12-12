@@ -1866,7 +1866,7 @@ mod tests {
 
     #[test]
     fn a_proven_tee_reader_steps_without_a_runtime_next_call() {
-        use molt_codegen_abi::tee_step::{TeeBlock, TeeCursor};
+        use molt_codegen_abi::{TeeBlock, TeeCursor};
         use molt_ir::tir::op_flags::TirOpFlag;
 
         if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {
