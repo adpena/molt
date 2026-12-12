@@ -44,7 +44,7 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal, NewType
@@ -150,16 +150,23 @@ class ArtifactRecord:
 class Decision:
     record: ArtifactRecord
     last_use: float
-    size_bytes: int
-    retire: RetireReason | None
-    keep: KeepReason | None
     adopted: bool
+    reason: RetireReason | KeepReason
+    size_bytes: int = 0
     error: str | None = None
+
+    @property
+    def retire(self) -> RetireReason | None:
+        return self.reason if isinstance(self.reason, RetireReason) else None
+
+    @property
+    def keep(self) -> KeepReason | None:
+        return self.reason if isinstance(self.reason, KeepReason) else None
 
     def row(self) -> dict[str, object]:
         return {
             "action": "retire" if self.retire is not None else "keep",
-            "reason": (self.retire or self.keep or KeepReason.NOT_NEEDED).value,
+            "reason": self.reason.value,
             "bytes": self.size_bytes,
             "last_use": self.last_use,
             "lease": None if self.record.lease is None else str(self.record.lease),
@@ -783,8 +790,11 @@ def _is_cargo_target(path: Path) -> bool:
     )
 
 
-def _unrecorded_targets(root: Path, index: ArtifactIndex) -> list[Path]:
-    known = {record.path for record in read_records(index)}
+def _unrecorded_targets(
+    index: ArtifactIndex, records: Iterable[ArtifactRecord]
+) -> list[Path]:
+    root = index.anchor
+    known = {record.path for record in records}
     found: list[Path] = []
     for container in (root / "target" / "checkouts", root / "target"):
         try:
@@ -797,6 +807,12 @@ def _unrecorded_targets(root: Path, index: ArtifactIndex) -> list[Path]:
             if child not in known
             and indexed_target(child) == (child, root)
             and _is_cargo_target(child)
+            # A rejected or newly published record still owns its coordinate.
+            and not os.path.lexists(
+                index.record_path(
+                    artifact_key("cargo-target", PurePosixPath(child.relative_to(root)))
+                )
+            )
         )
     return found
 
@@ -808,8 +824,9 @@ def cargo_targets(root: Path) -> tuple[Path, ...]:
     index = index_for(root)
     if index is None:
         return ()
-    recorded = [record.path for record in read_records(index) if record.path.is_dir()]
-    return tuple(dict.fromkeys((*recorded, *_unrecorded_targets(root, index))))
+    records = read_records(index)
+    recorded = (record.path for record in records if record.path.is_dir())
+    return (*recorded, *_unrecorded_targets(index, records))
 
 
 def is_cargo_target(path: Path, root: Path) -> bool:
@@ -1074,15 +1091,6 @@ def allocated_bytes(root: Path) -> int:
     return total
 
 
-@dataclass(slots=True)
-class _Candidate:
-    record: ArtifactRecord
-    root: Path
-    last_use: float
-    adopted: bool
-    reason: RetireReason
-
-
 def _owner_gone(lease: Path, root: Path) -> bool:
     from molt.checkout_state import CheckoutOwner, owner_is_absent
 
@@ -1128,6 +1136,10 @@ def collect_cargo_targets(
     """Retire ghosts and orphans, then the least recently used unleased
     targets until ``required_free_bytes`` is free on each index's volume.
 
+    Explicit retirement addresses just the checkout's own key on each volume.
+    It waives the age check only. Global maintenance owns adoption of unrelated
+    targets, tombstone recovery and pruning of retained test files.
+
     ``refusal_bytes`` is a refused admission's floor. Below it, an unleased
     target in its recent-use window is a candidate too, oldest first; it is
     retired only while free space stays under that floor. Locks, run owners
@@ -1169,111 +1181,120 @@ def collect_cargo_targets(
     pending_tombstones = False
     for index in indexes.values():
         root = index.anchor
-        if mode is CollectMode.APPLY:
-            _sweep_tombstones(index, root, delete or _default_delete)
-        elif mode is CollectMode.ELIGIBILITY and not pending_tombstones:
-            pending_tombstones = _has_pending_tombstones(index)
-        records: list[tuple[ArtifactRecord, Path, float, bool]] = []
-        for target in _unrecorded_targets(root, index):
+        # The same adoption and custody rules apply to a direct lookup and
+        # to a whole-index pass. Only the latter walks the volume.
+        if retired_lease is None:
+            if mode is CollectMode.APPLY:
+                _sweep_tombstones(index, root, delete or _default_delete)
+            elif mode is CollectMode.ELIGIBILITY and not pending_tombstones:
+                pending_tombstones = _has_pending_tombstones(index)
+            valid, rejected = _scan_records(index)
+            invalid.extend(rejected)
+            targets = _unrecorded_targets(index, valid)
+        else:
+            from molt.checkout_state import CHECKOUT_STATE_CONTAINERS
+            from molt.dx import checkout_component
+
+            relative = PurePosixPath(
+                *CHECKOUT_STATE_CONTAINERS["cargo-target"],
+                checkout_component(retired_lease),
+            )
+            expected = ArtifactRecord(index, "cargo-target", relative, retired_lease)
+            path = index.record_path(expected.key)
+            current = _read_record(index, path)
+            valid = (expected,) if current == expected else ()
+            targets = []
+            if current is None:
+                if os.path.lexists(path):
+                    invalid.append(path)
+                elif _is_cargo_target(expected.path) and indexed_target(
+                    expected.path
+                ) == (expected.path, root):
+                    targets.append(expected.path)
+        records: list[tuple[ArtifactRecord, float, bool]] = []
+        for target in targets:
             relative = _relative(index, target)
-            if relative is None:
+            lease = _adopted_lease(target)
+            if relative is None or (
+                retired_lease is not None and lease != retired_lease
+            ):
                 continue
-            lease, used = _adopted_lease(target), _observed_activity(target)
-            record = (
+            used = _observed_activity(target)
+            adopted = (
                 record_artifact(target, root=root, lease=lease, used_at=used)
                 if mode is CollectMode.APPLY
                 else ArtifactRecord(index, "cargo-target", relative, lease)
             )
-            if record is not None:
-                records.append((record, root, used, True))
-        adopted_keys = {record.key for record, *_ in records}
-        valid, rejected = _scan_records(index)
-        invalid.extend(rejected)
-        for record in valid:
-            if record.key not in adopted_keys:
-                # Producers touch the record; a raw cargo, rust-analyzer or an
-                # agent's own launch touches only the target. Both count.
-                records.append((record, root, _last_activity(record), False))
+            if adopted is not None and adopted.lease == lease:
+                records.append((adopted, used, True))
+        records.extend((entry, _last_activity(entry), False) for entry in valid)
         try:
             index_device = index.directory.stat().st_dev
         except OSError:
             index_device = index.anchor.stat().st_dev
         free = measure(index.anchor)
         free_before += free
-        if mode is CollectMode.APPLY and sum(
-            _retire_dead_test_artifacts(record.path, delete or _default_delete)
-            for record, *_ in records
+        if (
+            retired_lease is None
+            and mode is CollectMode.APPLY
+            and sum(
+                _retire_dead_test_artifacts(record.path, delete or _default_delete)
+                for record, *_ in records
+            )
         ):
             free = measure(index.anchor)
-        orphans: list[_Candidate] = []
-        lru: list[_Candidate] = []
-        for record, root, used, adopted in records:
-            target = record.path
+        orphans: list[tuple[Decision, os.stat_result | None]] = []
+        lru: list[tuple[Decision, os.stat_result | None]] = []
+        for record, used, adopted_here in records:
+            reason: RetireReason | KeepReason
+            observed = None
             try:
-                device = target.lstat().st_dev
+                observed = record.path.lstat()
             except FileNotFoundError:
-                orphans.append(
-                    _Candidate(record, root, used, adopted, RetireReason.GHOST)
-                )
-                continue
+                reason = RetireReason.GHOST
             except OSError:
-                device = -1
-            if device != index_device:
-                decisions.append(
-                    Decision(record, used, 0, None, KeepReason.OTHER_DEVICE, adopted)
-                )
-                continue
-            idle = moment - used
-            lease = record.lease
-            if lease is not None and (
-                lease == retired_lease
-                or (idle >= PROTECTION_WINDOW_S and _owner_gone(lease, root))
-            ):
-                orphans.append(
-                    _Candidate(record, root, used, adopted, RetireReason.OWNER_GONE)
-                )
-            elif idle < PROTECTION_WINDOW_S and (
-                lease is not None or refusal_bytes is None
-            ):
-                decisions.append(
-                    Decision(record, used, 0, None, KeepReason.RECENT_USE, adopted)
-                )
-            elif idle < PROTECTION_WINDOW_S:
-                lru.append(
-                    _Candidate(
-                        record, root, used, adopted, RetireReason.REFUSAL_SHORTFALL
-                    )
-                )
-            elif lease is not None:
-                # A live lease is never retired; only its owner's removal is.
-                decisions.append(
-                    Decision(record, used, 0, None, KeepReason.LIVE_LEASE, adopted)
-                )
+                reason = KeepReason.OTHER_DEVICE
             else:
-                lru.append(
-                    _Candidate(record, root, used, adopted, RetireReason.LRU_SHORTFALL)
-                )
-        for candidate in orphans:
-            decision, free = _retire(candidate, mode, measure, free, protected, delete)
+                recent_use = moment - used < PROTECTION_WINDOW_S
+                if observed.st_dev != index_device:
+                    reason = KeepReason.OTHER_DEVICE
+                elif record.lease is not None:
+                    if recent_use and record.lease != retired_lease:
+                        reason = KeepReason.RECENT_USE
+                    elif _owner_gone(record.lease, root):
+                        reason = RetireReason.OWNER_GONE
+                    else:
+                        reason = KeepReason.LIVE_LEASE
+                elif not recent_use:
+                    reason = RetireReason.LRU_SHORTFALL
+                elif refusal_bytes is not None:
+                    reason = RetireReason.REFUSAL_SHORTFALL
+                else:
+                    reason = KeepReason.RECENT_USE
+            proposal = Decision(record, used, adopted_here, reason)
+            if isinstance(reason, KeepReason):
+                decisions.append(proposal)
+            elif reason in (RetireReason.GHOST, RetireReason.OWNER_GONE):
+                orphans.append((proposal, observed))
+            else:
+                lru.append((proposal, observed))
+        for candidate, observed in orphans:
+            decision, free = _retire(
+                candidate, observed, mode, measure, free, protected, delete, roots
+            )
             decisions.append(decision)
-        lru.sort(key=lambda c: c.last_use)
-        for candidate in lru:
+        lru.sort(key=lambda row: row[0].last_use)
+        for candidate, observed in lru:
             recent = candidate.reason is RetireReason.REFUSAL_SHORTFALL
             needed = refusal_bytes if recent else required_free_bytes
             if stall is not None or needed is None or free >= needed:
-                decisions.append(
-                    Decision(
-                        candidate.record,
-                        candidate.last_use,
-                        0,
-                        None,
-                        KeepReason.RECENT_USE if recent else KeepReason.NOT_NEEDED,
-                        candidate.adopted,
-                    )
-                )
+                reason = KeepReason.RECENT_USE if recent else KeepReason.NOT_NEEDED
+                decisions.append(replace(candidate, reason=reason))
                 continue
             before = free
-            decision, free = _retire(candidate, mode, measure, free, protected, delete)
+            decision, free = _retire(
+                candidate, observed, mode, measure, free, protected, delete, roots
+            )
             decisions.append(decision)
             if decision.retire is None and blocking is None:
                 blocking = decision
@@ -1315,12 +1336,14 @@ def collect_cargo_targets(
 
 
 def _retire(
-    candidate: _Candidate,
+    candidate: Decision,
+    observed: os.stat_result | None,
     mode: CollectMode,
     measure: Callable[[Path], int],
     free: int,
     protected: Callable[[Path, Path | None], bool] | None,
     delete: Deleter | None,
+    roots: tuple[Path, ...],
 ) -> tuple[Decision, int]:
     """Decide and (in APPLY) retire one candidate under its exclusive lock."""
     delete = _default_delete if delete is None else delete
@@ -1329,27 +1352,38 @@ def _retire(
     def keep(
         reason: KeepReason, size: int = 0, error: str | None = None
     ) -> tuple[Decision, int]:
+        return replace(candidate, reason=reason, size_bytes=size, error=error), free
+
+    def unchanged() -> bool:
+        from molt.file_publication import metadata_is_link_like
+
+        try:
+            current = target.lstat()
+        except FileNotFoundError:
+            return observed is None
+        except OSError:
+            return False
         return (
-            Decision(
-                record,
-                candidate.last_use,
-                size,
-                None,
-                reason,
-                candidate.adopted,
-                error,
-            ),
-            free,
+            observed is not None
+            and stat.S_ISDIR(current.st_mode)
+            and not metadata_is_link_like(current)
+            and os.path.samestat(current, observed)
         )
 
+    exists = observed is not None
     if mode is not CollectMode.APPLY:
         # Read-only queries create no lock file and take no lock.
         if _lock_file_held(record.index.run_owner_lock_path(record.key)):
             return keep(KeepReason.RUN_OWNED)
         if _lock_file_held(record.index.lock_path(record.key)):
             return keep(KeepReason.RECORD_HELD)
-        exists = os.path.lexists(target)
-        if exists and target_lock_held(target, (candidate.root,)):
+        if not unchanged():
+            return keep(KeepReason.PROTECTED)
+        if record.lease is not None and not _owner_gone(
+            record.lease, record.index.anchor
+        ):
+            return keep(KeepReason.LIVE_LEASE)
+        if exists and target_lock_held(target, roots):
             return keep(KeepReason.BUILD_LOCK_HELD)
         if exists and protected is not None and protected(target, record.lease):
             return keep(KeepReason.PROTECTED)
@@ -1359,23 +1393,13 @@ def _retire(
             from molt.file_deletion import owned_leaf
 
             try:
-                owned_leaf(target, candidate.root)
+                owned_leaf(target, record.index.anchor)
             except (OSError, ValueError) as error:
                 return keep(KeepReason.DELETE_FAILED, error=str(error))
             size = 0
         else:
             size = allocated_bytes(target) if exists else 0
-        return (
-            Decision(
-                record,
-                candidate.last_use,
-                size,
-                candidate.reason,
-                None,
-                candidate.adopted,
-            ),
-            free + size,
-        )
+        return replace(candidate, size_bytes=size), free + size
     with (
         _run_owner_lock(record.index, record.key) as owner,
         _record_lock(record.index, record.key, shared=False, wait=False) as handle,
@@ -1384,18 +1408,26 @@ def _retire(
             return keep(KeepReason.RUN_OWNED)
         if handle is None:
             return keep(KeepReason.RECORD_HELD)
+        if _read_record(record.index, record.index.record_path(record.key)) != record:
+            return keep(KeepReason.PROTECTED)
         if _last_activity(record) > candidate.last_use:
             return keep(KeepReason.RECENT_USE)
-        exists = os.path.lexists(target)
+        if not unchanged():
+            return keep(KeepReason.RECENT_USE)
         with ExitStack() as build_locks:
             # Hold every build lock the target and its build control carry
             # through the rename: a canonical launch waits on the record
             # lock, and a raw cargo that starts now waits on its own lock.
-            if exists and not _hold_build_locks(build_locks, target, (candidate.root,)):
+            if exists and not _hold_build_locks(build_locks, target, roots):
                 return keep(KeepReason.BUILD_LOCK_HELD)
             if exists and protected is not None and protected(target, record.lease):
                 return keep(KeepReason.PROTECTED)
             size = allocated_bytes(target) if exists else 0
+            # The pathname can be leased again during discovery or sizing.
+            if record.lease is not None and not _owner_gone(
+                record.lease, record.index.anchor
+            ):
+                return keep(KeepReason.LIVE_LEASE)
             if exists:
                 # Rename first: a crash mid-delete leaves a tombstone, never a
                 # partial tree at the coordinate a later run would reuse. Check
@@ -1407,11 +1439,13 @@ def _retire(
                 from molt.file_deletion import owned_leaf
 
                 try:
-                    owned_leaf(target, candidate.root)
+                    owned_leaf(target, record.index.anchor)
                 except (OSError, ValueError) as error:
                     return keep(KeepReason.DELETE_FAILED, size, str(error))
                 try:
                     tombstone.parent.mkdir(parents=True, exist_ok=True)
+                    if not unchanged():
+                        return keep(KeepReason.PROTECTED, size)
                     os.rename(target, tombstone)
                 except OSError as error:
                     return keep(KeepReason.DELETE_FAILED, size, str(error))
@@ -1422,17 +1456,7 @@ def _retire(
         # Delete outside the locks: a waiting ``hold_run`` gets the coordinate
         # at once, not after the tree. A tombstone this cannot delete stays
         # for the next collection's sweep; nothing names it.
-        ok, error = delete(tombstone, candidate.root, target)
+        ok, error = delete(tombstone, record.index.anchor, target)
         if not ok:
             return keep(KeepReason.DELETE_FAILED, size, error or "delete failed")
-    return (
-        Decision(
-            record,
-            candidate.last_use,
-            size,
-            candidate.reason,
-            None,
-            candidate.adopted,
-        ),
-        measure(record.index.anchor),
-    )
+    return replace(candidate, size_bytes=size), measure(record.index.anchor)

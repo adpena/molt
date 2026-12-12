@@ -420,180 +420,77 @@ pub enum Node {
     },
 }
 
-/// Project the CPython class of a node. Both the typed protocol and
-/// source locations use this exhaustive dispatch. A second argument gives
-/// the CPython spelling when it differs from the variant identifier.
+/// The AST constructors grouped by their CPython base. A shared constructor
+/// names its distinguishing flag and the class selected when that flag is set.
+/// Both discovery and the protocol consume the same exhaustive patterns.
 #[macro_export]
-macro_rules! syntax_node_class {
-    ($node:expr, $project:ident) => {{
-        use $crate::Node as SyntaxNode;
-        match $node {
-            SyntaxNode::Module { .. } => $project!(Module),
-            SyntaxNode::FunctionDef {
-                is_async: false, ..
-            } => $project!(FunctionDef),
-            SyntaxNode::FunctionDef { is_async: true, .. } => $project!(AsyncFunctionDef),
-            SyntaxNode::ClassDef { .. } => $project!(ClassDef),
-            SyntaxNode::Return { .. } => $project!(Return),
-            SyntaxNode::Delete { .. } => $project!(Delete),
-            SyntaxNode::Assign { .. } => $project!(Assign),
-            SyntaxNode::TypeAlias { .. } => $project!(TypeAlias),
-            SyntaxNode::AugAssign { .. } => $project!(AugAssign),
-            SyntaxNode::AnnAssign { .. } => $project!(AnnAssign),
-            SyntaxNode::For {
-                is_async: false, ..
-            } => $project!(For),
-            SyntaxNode::For { is_async: true, .. } => $project!(AsyncFor),
-            SyntaxNode::While { .. } => $project!(While),
-            SyntaxNode::If { .. } => $project!(If),
-            SyntaxNode::With {
-                is_async: false, ..
-            } => $project!(With),
-            SyntaxNode::With { is_async: true, .. } => $project!(AsyncWith),
-            SyntaxNode::Match { .. } => $project!(Match),
-            SyntaxNode::Raise { .. } => $project!(Raise),
-            SyntaxNode::Try { is_star: false, .. } => $project!(Try),
-            SyntaxNode::Try { is_star: true, .. } => $project!(TryStar),
-            SyntaxNode::Assert { .. } => $project!(Assert),
-            SyntaxNode::Import { .. } => $project!(Import),
-            SyntaxNode::ImportFrom { .. } => $project!(ImportFrom),
-            SyntaxNode::Global { .. } => $project!(Global),
-            SyntaxNode::Nonlocal { .. } => $project!(Nonlocal),
-            SyntaxNode::Expr { .. } => $project!(Expr),
-            SyntaxNode::Pass => $project!(Pass),
-            SyntaxNode::Break => $project!(Break),
-            SyntaxNode::Continue => $project!(Continue),
-            SyntaxNode::BoolOp { .. } => $project!(BoolOp),
-            SyntaxNode::NamedExpr { .. } => $project!(NamedExpr),
-            SyntaxNode::BinOp { .. } => $project!(BinOp),
-            SyntaxNode::UnaryOp { .. } => $project!(UnaryOp),
-            SyntaxNode::Lambda { .. } => $project!(Lambda),
-            SyntaxNode::IfExp { .. } => $project!(IfExp),
-            SyntaxNode::Dict { .. } => $project!(Dict),
-            SyntaxNode::Set { .. } => $project!(Set),
-            SyntaxNode::ListComp { .. } => $project!(ListComp),
-            SyntaxNode::SetComp { .. } => $project!(SetComp),
-            SyntaxNode::DictComp { .. } => $project!(DictComp),
-            SyntaxNode::GeneratorExp { .. } => $project!(GeneratorExp),
-            SyntaxNode::Await { .. } => $project!(Await),
-            SyntaxNode::Yield { .. } => $project!(Yield),
-            SyntaxNode::YieldFrom { .. } => $project!(YieldFrom),
-            SyntaxNode::Compare { .. } => $project!(Compare),
-            SyntaxNode::Call { .. } => $project!(Call),
-            SyntaxNode::FormattedValue { .. } => $project!(FormattedValue),
-            SyntaxNode::Interpolation { .. } => $project!(Interpolation),
-            SyntaxNode::JoinedStr { .. } => $project!(JoinedStr),
-            SyntaxNode::TemplateStr { .. } => $project!(TemplateStr),
-            SyntaxNode::Constant { .. } => $project!(Constant),
-            SyntaxNode::Attribute { .. } => $project!(Attribute),
-            SyntaxNode::Subscript { .. } => $project!(Subscript),
-            SyntaxNode::Starred { .. } => $project!(Starred),
-            SyntaxNode::Name { .. } => $project!(Name),
-            SyntaxNode::List { .. } => $project!(List),
-            SyntaxNode::Tuple { .. } => $project!(Tuple),
-            SyntaxNode::Slice { .. } => $project!(Slice),
-            SyntaxNode::Comprehension { .. } => $project!(Comprehension, "comprehension"),
-            SyntaxNode::ExceptHandler { .. } => $project!(ExceptHandler),
-            SyntaxNode::Arguments { .. } => $project!(Arguments, "arguments"),
-            SyntaxNode::Arg { .. } => $project!(Arg, "arg"),
-            SyntaxNode::Keyword { .. } => $project!(Keyword, "keyword"),
-            SyntaxNode::Alias { .. } => $project!(Alias, "alias"),
-            SyntaxNode::WithItem { .. } => $project!(Withitem, "withitem"),
-            SyntaxNode::MatchCase { .. } => $project!(MatchCase, "match_case"),
-            SyntaxNode::MatchValue { .. } => $project!(MatchValue),
-            SyntaxNode::MatchSingleton { .. } => $project!(MatchSingleton),
-            SyntaxNode::MatchSequence { .. } => $project!(MatchSequence),
-            SyntaxNode::MatchMapping { .. } => $project!(MatchMapping),
-            SyntaxNode::MatchClass { .. } => $project!(MatchClass),
-            SyntaxNode::MatchStar { .. } => $project!(MatchStar),
-            SyntaxNode::MatchAs { .. } => $project!(MatchAs),
-            SyntaxNode::MatchOr { .. } => $project!(MatchOr),
-            SyntaxNode::TypeVar { .. } => $project!(TypeVar),
-            SyntaxNode::ParamSpec { .. } => $project!(ParamSpec),
-            SyntaxNode::TypeVarTuple { .. } => $project!(TypeVarTuple),
+macro_rules! syntax_node_classes {
+    ($project:ident) => {
+        $crate::syntax_node_classes!(@expand $project;
+            Statement [
+                FunctionDef(is_async => AsyncFunctionDef), ClassDef, Return, Delete, Assign,
+                TypeAlias, AugAssign, AnnAssign, For(is_async => AsyncFor), While, If,
+                With(is_async => AsyncWith), Match, Raise, Try(is_star => TryStar),
+                Assert, Import, ImportFrom, Global, Nonlocal, Expr, Pass, Break, Continue,
+            ]
+            Expression [
+                BoolOp, NamedExpr, BinOp, UnaryOp, Lambda, IfExp, Dict, Set, ListComp,
+                SetComp, DictComp, GeneratorExp, Await, Yield, YieldFrom, Compare, Call,
+                FormattedValue, Interpolation, JoinedStr, TemplateStr, Constant, Attribute,
+                Subscript, Starred, Name, List, Tuple, Slice,
+            ]
+            Other [
+                Module, Comprehension = "comprehension", ExceptHandler, Arguments = "arguments",
+                Arg = "arg", Keyword = "keyword", Alias = "alias", WithItem = "withitem",
+                MatchCase = "match_case", MatchValue, MatchSingleton, MatchSequence,
+                MatchMapping, MatchClass, MatchStar, MatchAs, MatchOr, TypeVar, ParamSpec,
+                TypeVarTuple,
+            ]
+        );
+    };
+    (@expand $project:ident; $($family:ident [
+        $($node:ident $(($flag:ident => $alt:ident))? $(= $name:literal)?,)+
+    ])+) => {
+        $project! {
+            $($(
+                $($crate::Node::$node { $flag: true, .. } => $alt, stringify!($alt), $family;)?
+                $crate::Node::$node { .. } => $node, $crate::syntax_node_classes!(@name $node $($name)?), $family;
+            )+)+
         }
-    }};
+    };
+    (@name $node:ident) => { stringify!($node) };
+    (@name $node:ident $name:literal) => { $name };
 }
 
-impl Node {
-    /// The CPython class name (`type(node).__name__`).
-    pub fn kind(&self) -> &'static str {
-        macro_rules! spelling {
-            ($class:ident) => {
-                stringify!($class)
-            };
-            ($class:ident, $name:literal) => {
-                $name
-            };
+enum NodeFamily {
+    Statement,
+    Expression,
+    Other,
+}
+
+macro_rules! discovery_classes {
+    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
+        impl Node {
+            /// The CPython class name (`type(node).__name__`).
+            pub fn kind(&self) -> &'static str {
+                match self { $($pattern => $name,)+ }
+            }
+
+            fn family(&self) -> NodeFamily {
+                match self { $($pattern => NodeFamily::$family,)+ }
+            }
         }
-        crate::syntax_node_class!(self, spelling)
-    }
+    };
+}
+syntax_node_classes!(discovery_classes);
 
-    /// Statement nodes (`isinstance(node, ast.stmt)`).
+impl Node {
     pub fn is_stmt(&self) -> bool {
-        matches!(
-            self,
-            Self::FunctionDef { .. }
-                | Self::ClassDef { .. }
-                | Self::Return { .. }
-                | Self::Delete { .. }
-                | Self::Assign { .. }
-                | Self::TypeAlias { .. }
-                | Self::AugAssign { .. }
-                | Self::AnnAssign { .. }
-                | Self::For { .. }
-                | Self::While { .. }
-                | Self::If { .. }
-                | Self::With { .. }
-                | Self::Match { .. }
-                | Self::Raise { .. }
-                | Self::Try { .. }
-                | Self::Assert { .. }
-                | Self::Import { .. }
-                | Self::ImportFrom { .. }
-                | Self::Global { .. }
-                | Self::Nonlocal { .. }
-                | Self::Expr { .. }
-                | Self::Pass
-                | Self::Break
-                | Self::Continue
-        )
+        matches!(self.family(), NodeFamily::Statement)
     }
 
-    /// Expression nodes (`isinstance(node, ast.expr)`).
     pub fn is_expr(&self) -> bool {
-        matches!(
-            self,
-            Self::BoolOp { .. }
-                | Self::NamedExpr { .. }
-                | Self::BinOp { .. }
-                | Self::UnaryOp { .. }
-                | Self::Lambda { .. }
-                | Self::IfExp { .. }
-                | Self::Dict { .. }
-                | Self::Set { .. }
-                | Self::ListComp { .. }
-                | Self::SetComp { .. }
-                | Self::DictComp { .. }
-                | Self::GeneratorExp { .. }
-                | Self::Await { .. }
-                | Self::Yield { .. }
-                | Self::YieldFrom { .. }
-                | Self::Compare { .. }
-                | Self::Call { .. }
-                | Self::FormattedValue { .. }
-                | Self::Interpolation { .. }
-                | Self::JoinedStr { .. }
-                | Self::TemplateStr { .. }
-                | Self::Constant { .. }
-                | Self::Attribute { .. }
-                | Self::Subscript { .. }
-                | Self::Starred { .. }
-                | Self::Name { .. }
-                | Self::List { .. }
-                | Self::Tuple { .. }
-                | Self::Slice { .. }
-        )
+        matches!(self.family(), NodeFamily::Expression)
     }
 
     /// Visit the child nodes in CPython's field order (`ast.iter_child_nodes`).
@@ -1008,9 +905,11 @@ impl Tree {
 
     /// `molt.compiler_analysis.python_source_keys.python_node_source_key`.
     pub fn source_key(&self, id: NodeId) -> SourceKey {
+        let node = self.node(id);
+        let kind = node.kind();
         if let Node::Comprehension {
             target, iter, ifs, ..
-        } = self.node(id)
+        } = node
         {
             let start = self.source_key(*target);
             let end = self.source_key(*ifs.last().unwrap_or(iter));
@@ -1019,10 +918,9 @@ impl Tree {
                 col: start.col,
                 end_line: end.end_line,
                 end_col: end.end_col,
-                kind: "comprehension",
+                kind,
             };
         }
-        let kind = self.node(id).kind();
         match self.position(id) {
             Some(position) => SourceKey {
                 line: position.line,

@@ -22,6 +22,7 @@ import json
 import errno
 import os
 import sys
+import time
 import tokenize
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -34,7 +35,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import tools.disk_guard as dg  # noqa: E402
-from molt import dx  # noqa: E402
+from molt import checkout_state, dx  # noqa: E402
 
 _GB = 1024**3
 
@@ -193,8 +194,6 @@ def _registered_worktree_scope(
 def test_capacity_admission_keeps_the_workspace_it_is_acquiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import time
-
     from molt import artifact_index, disk_capacity
 
     root = tmp_path.resolve()
@@ -849,7 +848,7 @@ def test_guard_coordinate_is_rechecked_under_retirement_lock(
         retire_target = artifact_index._retire
 
         def launch_then_retire_target(
-            candidate: artifact_index._Candidate, *args: object, **kwargs: object
+            candidate: artifact_index.Decision, *args: object, **kwargs: object
         ) -> tuple[artifact_index.Decision, int]:
             if candidate.record.path == kept:
                 start_marker()
@@ -1307,8 +1306,6 @@ HOUR, DAY = 3600.0, 86400.0
 
 def _checkout_state(ext: Path, checkout: Path) -> dict[str, Path]:
     """Materialize each state root through the producer that places it."""
-    from molt import checkout_state
-
     env = {"MOLT_EXT_ROOT": str(ext)}
     roots = {
         "cargo-target": dx.cargo_target_dir_for_artifact_root(
@@ -1346,8 +1343,6 @@ def _checkout_family(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
 
 def _last_used(roots, seconds_ago: float, now: float) -> None:
     """Age ordinary fixture-owned roots and their direct activity entries."""
-    from molt import checkout_state
-
     from molt import artifact_index
 
     stamp = now - seconds_ago
@@ -1377,7 +1372,7 @@ def _resolved(roots) -> set[str]:
 
 
 def test_producers_place_checkout_state_where_the_guard_looks(tmp_path):
-    from molt import artifact_index, checkout_state
+    from molt import artifact_index
 
     ext, projects, env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
@@ -1398,10 +1393,6 @@ def test_producers_place_checkout_state_where_the_guard_looks(tmp_path):
 
 
 def test_a_removed_checkouts_state_retires_after_the_protection_window(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone, recent, live = projects / "gone", projects / "recent", projects / "live"
     for checkout in (gone, recent, live):
@@ -1441,9 +1432,6 @@ def test_a_checkout_removed_with_its_parent_retires_after_the_protection_window(
     # 1,029 of the artifact volume's 1,066 owner records named such checkouts
     # and none retired before the max age, because each parent went too.
     import shutil
-    import time
-
-    from molt import checkout_state
 
     ext, _projects, env = _checkout_family(tmp_path)
     basetemp = ext / "pytest-basetemp"
@@ -1461,10 +1449,6 @@ def test_a_checkout_removed_with_its_parent_retires_after_the_protection_window(
 
 
 def test_any_checkout_state_retires_once_unused_past_the_max_age(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     old, young = projects / "old", projects / "young"
     old.mkdir()
@@ -1512,8 +1496,6 @@ def test_an_invalid_idle_limit_fails_the_collection(tmp_path, name, raw):
 
 
 def test_an_idle_limit_may_equal_the_protection_window():
-    from molt import checkout_state
-
     limits = checkout_state.retention_limits(
         {checkout_state.SESSION_IDLE_ENV: "2", checkout_state.MAX_AGE_ENV: "1"}
     )
@@ -1526,10 +1508,6 @@ def test_an_idle_limit_may_equal_the_protection_window():
 
 
 def test_last_use_counts_a_write_that_left_the_stamp_old(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
     checkout.mkdir()
@@ -1548,8 +1526,6 @@ def test_last_use_counts_a_write_that_left_the_stamp_old(tmp_path):
 
 
 def test_a_use_rewrites_the_stamp_at_most_once_per_resolution(tmp_path):
-    from molt import checkout_state
-
     root = tmp_path / "artifacts" / "target" / "checkouts" / "alpha-0123456789ab"
     checkout_state.record_checkout_state_use(root, now=1_000.0)
     assert not root.exists(), "recording a use never creates a root"
@@ -1596,10 +1572,6 @@ def _forge(record: Path, **changes) -> None:
     ],
 )
 def test_a_root_without_exact_owner_proof_waits_for_the_max_age(tmp_path, case):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
     gone.mkdir()
@@ -1647,10 +1619,6 @@ def test_a_root_without_exact_owner_proof_waits_for_the_max_age(tmp_path, case):
 
 
 def test_foreign_and_symlinked_entries_are_never_checkout_state(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
     gone.mkdir()
@@ -1683,9 +1651,6 @@ def test_quarantined_incremental_state_of_every_cargo_target_retires(tmp_path):
     built. Checkout targets live below target/checkouts, and the guard looked
     only in target/ and its children: on 2026-11-07 the integrator host held
     129.7 GB of quarantines that no collection could see."""
-    import time
-
-    from molt import checkout_state
     from tools.memory_guard_core.cargo_quarantine import cargo_quarantine_parent
 
     ext, projects, env = _checkout_family(tmp_path)
@@ -1724,10 +1689,6 @@ def test_quarantined_incremental_state_of_every_cargo_target_retires(tmp_path):
 def test_stale_toolchain_partitions_retire_and_the_newest_stays(tmp_path: Path) -> None:
     """HF-942: a toolchain or resource change starts a new partition in the
     target, and nothing retired the old ones (slot-07: 9, 22.9 GiB)."""
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
     checkout.mkdir()
@@ -1796,10 +1757,6 @@ def test_a_measured_shortfall_retires_old_partitions_under_a_live_build(
     """HF-1047: the shortfall path (ensure_free) saw no toolchain partition,
     so a refused gate kept 24 GB of partitions idle 11 hours in its target.
     A live build's guard keeps only the partition its coordinate lies in."""
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
     checkout.mkdir()
@@ -1844,8 +1801,6 @@ def test_a_measured_shortfall_retires_old_partitions_under_a_live_build(
 
 
 def test_a_lone_old_partition_is_its_targets_newest_and_stays(tmp_path: Path) -> None:
-    import time
-
     target = tmp_path / "target"
     lone = target / ".molt-toolchains" / ("d" * 64)
     lone.mkdir(parents=True)
@@ -1857,8 +1812,6 @@ def test_a_lone_old_partition_is_its_targets_newest_and_stays(tmp_path: Path) ->
 def test_daily_pressure_uses_hot_free_space_and_keeps_cross_volume_custody(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import time
-
     from molt import default_paths
     from molt.memory_guard_paths import active_guard_marker_dirs_of
 
@@ -1917,10 +1870,6 @@ def test_daily_pressure_uses_hot_free_space_and_keeps_cross_volume_custody(
 
 
 def test_live_use_keeps_checkout_state_from_every_reclaim(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
     gone.mkdir()
@@ -1958,10 +1907,6 @@ def test_live_use_keeps_checkout_state_from_every_reclaim(tmp_path):
 
 
 def test_pressure_evicts_checkout_state_by_last_use_outside_the_window(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     ages = {"oldest": 20 * DAY, "older": 10 * DAY, "recent": 1 * HOUR}
     roots = {}
@@ -1997,7 +1942,7 @@ def test_pressure_evicts_checkout_state_by_last_use_outside_the_window(tmp_path)
 
 
 def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypatch):
-    from molt import build_state_layout, checkout_state
+    from molt import artifact_index, build_state_layout
     from molt.memory_guard_paths import active_guard_marker_dirs_of
 
     ext, projects, env = _checkout_family(tmp_path)
@@ -2008,6 +1953,7 @@ def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypa
     earlier_roots = _checkout_state(ext, earlier)
     checkout_state.stamp_checkout_state(retired, env)
     checkout_state.stamp_checkout_state(earlier, env)
+    _last_used(earlier_roots.values(), 3 * HOUR, time.time())
     # A matching owner is only a selection hint: a copied record under the
     # wrong target hash must not grant deletion authority.
     control = retired_roots["build-control"]
@@ -2032,6 +1978,29 @@ def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypa
     )
     retired.rmdir()
     earlier.rmdir()
+    index = artifact_index.index_for(ext)
+    assert index is not None
+    interrupted = index.tombstones / "interrupted"
+    interrupted.mkdir(parents=True)
+    (interrupted / "payload").write_bytes(b"preserved")
+    ghost = artifact_index.record_artifact(
+        ext / "target" / "ghost", root=ext, lease=None, used_at=1.0
+    )
+    assert ghost is not None
+    env["MOLT_SESSION_ID"] = "unrelated"
+
+    def unrelated(*args: object, **kwargs: object) -> None:
+        pytest.fail("explicit retirement entered global discovery or maintenance")
+
+    for name in (
+        "_scan_records",
+        "_unrecorded_targets",
+        "_sweep_tombstones",
+        "_retire_dead_test_artifacts",
+    ):
+        monkeypatch.setattr(artifact_index, name, unrelated)
+    monkeypatch.setattr(dg, "_checkout_state_dirs", unrelated)
+    monkeypatch.setattr(dg, "session_target_dirs", unrelated)
     # A guard elsewhere in the artifact root says nothing about these roots.
     markers = active_guard_marker_dirs_of(ext)[0]
     markers.mkdir(parents=True)
@@ -2044,18 +2013,124 @@ def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypa
     result = dg.reclaim_checkout_state(retired, root=ext, env=env)
     assert _reclaimed(result) == _resolved(retired_roots.values())
     assert not any(path.exists() for path in retired_roots.values())
-    # Fresh state of another removed checkout waits for the protection window.
+    # Only a separate maintenance pass may touch these, even after the window.
+    assert (interrupted / "payload").read_bytes() == b"preserved"
+    assert index.record_path(ghost.key).is_file()
     assert all(path.is_dir() for path in earlier_roots.values())
     assert forged.is_dir(), "selection must not replace target-address binding"
     assert retired_roots["cargo-target"] in resolved_owners
 
 
+@pytest.mark.parametrize("boundary", ["before", "sizing", "target-during-sizing", "after-rename"])
+def test_retirement_keeps_reused_checkout_or_cargo_coordinate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    from molt import artifact_index
+
+    ext, projects, env = _checkout_family(tmp_path)
+    checkout = projects / "reused"
+    checkout.mkdir()
+    roots = _checkout_state(ext, checkout)
+    checkout_state.stamp_checkout_state(checkout, env)
+    target = roots["cargo-target"]
+    control = roots["build-control"]
+    checkout.rmdir()
+    size, remove = artifact_index.allocated_bytes, dg.delete_path
+
+    def reuse_source(path: Path) -> int:
+        count = size(path)
+        if path == target:
+            if boundary == "sizing":
+                checkout.mkdir()
+            else:
+                target.rename(target.with_name("previous"))
+                target.mkdir()
+                (target / "next").write_bytes(b"next")
+        return count
+
+    def reuse_target(path: Path, *, owning_root: Path | None = None) -> tuple[bool, str]:
+        if path.parent.name == "tombstones":
+            # A new writer can claim the target while the old tree is removed.
+            target.mkdir()
+            (target / "CACHEDIR.TAG").touch()
+            checkout_state.record_checkout_target_use(target, checkout=checkout)
+            (control / "next").write_bytes(b"next")
+        return remove(path, owning_root=owning_root)
+
+    if boundary == "before":
+        checkout.mkdir()
+    elif boundary in ("sizing", "target-during-sizing"):
+        monkeypatch.setattr(artifact_index, "allocated_bytes", reuse_source)
+    else:
+        monkeypatch.setattr(dg, "delete_path", reuse_target)
+    result = dg.reclaim_checkout_state(checkout, root=ext, env=env)
+    assert not result.errors
+    assert artifact_index.recorded_lease(target, ext) == checkout
+    assert str(control) not in _reclaimed(result)
+    if boundary == "target-during-sizing":
+        assert str(target) not in _reclaimed(result)
+        assert (target / "next").read_bytes() == b"next"
+    elif boundary == "after-rename":
+        assert str(target) in _reclaimed(result)
+        assert (control / "next").read_bytes() == b"next"
+    else:
+        assert checkout.is_dir() and not result.reclaimed
+        assert all(root.is_dir() for root in roots.values())
+
+
+def test_retirement_rechecks_index_identity_and_split_build_locks(tmp_path: Path) -> None:
+    from molt import artifact_index
+    from molt.build_state_layout import build_state_address
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    ext, projects, env = _checkout_family(tmp_path)
+    checkout, live = projects / "retired", projects / "live"
+    checkout.mkdir()
+    live.mkdir()
+    target = _checkout_state(ext, checkout)["cargo-target"]
+    checkout_state.stamp_checkout_state(checkout, env)
+    checkout.rmdir()
+    other = tmp_path / "other"
+    control = other.joinpath(
+        *checkout_state.CHECKOUT_STATE_CONTAINERS["build-control"],
+        build_state_address(target),
+    )
+    control.mkdir(parents=True)
+    lock = _try_acquire_file_lock(control / "diff_run.lock")
+    assert lock is not None
+    try:
+        report = artifact_index.collect_cargo_targets(
+            (ext, other), mode=artifact_index.CollectMode.APPLY, retired_lease=checkout
+        )
+        assert [row.keep for row in report.decisions] == [
+            artifact_index.KeepReason.BUILD_LOCK_HELD
+        ]
+    finally:
+        _release_file_lock(lock)
+    index = artifact_index.index_for(ext)
+    assert index is not None
+    (record,) = artifact_index.read_records(index)
+
+    def replace_before_lock(_root: Path) -> int:
+        if artifact_index.recorded_lease(target, ext) == checkout:
+            index.record_path(record.key).unlink()
+            artifact_index.record_artifact(target, root=ext, lease=live, used_at=1.0)
+        return 0
+
+    report = artifact_index.collect_cargo_targets(
+        (ext,),
+        mode=artifact_index.CollectMode.APPLY,
+        retired_lease=checkout,
+        measure_free=replace_before_lock,
+    )
+    assert len(report.decisions) == 1 and report.decisions[0].retire is None
+    assert artifact_index.recorded_lease(target, ext) == live
+    assert (target / "payload.bin").is_file()
+
+
 def test_dx_completion_dispatches_idle_state_without_collecting_its_environment(
     tmp_path,
 ):
-    import time
-
-    from molt import checkout_state
     from tests.process_guard_common import run_guarded_test_process
 
     ext, projects, env = _checkout_family(tmp_path)
@@ -2135,8 +2210,6 @@ def test_dx_completion_dispatches_idle_state_without_collecting_its_environment(
 def test_automatic_collection_requires_an_eligible_outer_completion(
     tmp_path, monkeypatch, extra
 ):
-    from molt import checkout_state
-
     ext, _projects, env = _checkout_family(tmp_path)
 
     def forbidden():
@@ -2152,9 +2225,7 @@ def test_completion_wakes_only_due_raw_volume_pressure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, volume: str
 ) -> None:
     """HF-1047: either Molt-owned volume below its floor wakes one reclaim."""
-    import time
-
-    from molt import checkout_state, default_paths, disk_capacity
+    from molt import default_paths, disk_capacity
     from tools import checkout_maintenance, controller_source, detached_execution
 
     artifact, _projects, env = _checkout_family(tmp_path)
@@ -2273,8 +2344,6 @@ def test_completion_wakes_only_due_raw_volume_pressure(
 
 
 def test_installed_completion_does_not_claim_source_collection(tmp_path, monkeypatch):
-    from molt import checkout_state
-
     ext, _projects, env = _checkout_family(tmp_path)
     monkeypatch.setattr(dx, "_source_checkout_maintenance", lambda: None)
     dx.collect_checkout_state_after_result(env, cwd=tmp_path)
@@ -2308,9 +2377,6 @@ def test_maintenance_selection_failure_is_reported_without_replacing_result(
 def test_due_collection_returns_real_reclaim_errors_and_throttles_failure(
     tmp_path, monkeypatch
 ):
-    import time
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
     gone.mkdir()
@@ -2346,7 +2412,6 @@ def test_due_collection_returns_real_reclaim_errors_and_throttles_failure(
 
 def test_daily_collection_admission_is_nonblocking_across_processes(tmp_path):
     import subprocess
-    from molt import checkout_state
     from tests.process_guard_common import start_owned_test_process
 
     ext = tmp_path / "artifacts"
@@ -2397,8 +2462,6 @@ def test_outer_completion_publishes_payload_before_maintenance_dispatch(
     tmp_path, monkeypatch, owner
 ):
     import argparse
-    import time
-    from molt import checkout_state
     from tools import memory_guard
     from molt.cli import dx_cli
     from tests.process_guard_common import ModuleView
@@ -2511,8 +2574,6 @@ def test_outer_completion_publishes_payload_before_maintenance_dispatch(
 def test_published_nonzero_result_dispatches_selected_root_alongside_live_use(
     tmp_path, monkeypatch, capsys, owner
 ):
-    import time
-    from molt import checkout_state
     from molt.cli import build_command, build_output_layout
     from molt.cli.build_request import BuildRequest
     from molt.process_environment import ProcessEnvironment
@@ -2639,7 +2700,6 @@ def test_terminal_output_reaches_real_pipe_before_blocked_maintenance(tmp_path, 
     import queue
     import subprocess
     import threading
-    import time
     from tests.process_guard_common import (
         close_owned_test_process,
         start_owned_test_process,
@@ -2771,9 +2831,6 @@ raise SystemExit(rc)
 
 
 def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch):
-    import time
-
-    from molt import checkout_state
     from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV, DISK_GUARD_TARGET_ENV
 
     ext, projects, env = _checkout_family(tmp_path)
@@ -2855,9 +2912,6 @@ def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch)
 )
 def test_a_held_lock_below_a_root_keeps_it(tmp_path, kind, lock):
     import fcntl
-    import time
-
-    from molt import checkout_state
 
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
@@ -2885,10 +2939,6 @@ def test_a_held_lock_below_a_root_keeps_it(tmp_path, kind, lock):
 
 
 def test_build_control_binds_only_to_the_target_that_names_it(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone, other = projects / "gone", projects / "other"
     gone.mkdir()
@@ -2936,8 +2986,6 @@ def _session(ext: Path, checkout: Path, session_id: str) -> tuple[Path, Path]:
         root.mkdir(parents=True)
         (root / "payload.bin").write_bytes(b"\0" * 64)
     (target / "CACHEDIR.TAG").touch()
-    from molt import checkout_state
-
     checkout_state.record_checkout_target_use(target, checkout=checkout)
     checkout_state.record_build_control_use(control, cargo_target=target)
     return target, control
@@ -2955,8 +3003,6 @@ def _pressed(env: dict[str, str]) -> dict[str, str]:
 
 
 def test_producers_place_session_targets_where_the_guard_looks(tmp_path):
-    from molt import checkout_state
-
     ext, projects, _env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
     checkout.mkdir()
@@ -2995,10 +3041,6 @@ def test_producers_place_session_targets_where_the_guard_looks(tmp_path):
 
 
 def test_an_idle_session_target_retires_and_a_recent_one_stays(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     live = projects / "live"
     live.mkdir()
@@ -3029,9 +3071,6 @@ def test_an_idle_session_target_retires_and_a_recent_one_stays(tmp_path):
 
 @pytest.mark.usefixtures("developer_host_context")
 def test_a_session_use_keeps_its_target_from_retiring(tmp_path, monkeypatch):
-    import time
-
-    from molt import checkout_state
     from molt.cli import runtime_paths
 
     ext, projects, env = _checkout_family(tmp_path)
@@ -3089,9 +3128,6 @@ def test_a_session_use_keeps_its_target_from_retiring(tmp_path, monkeypatch):
 def test_pressure_evicts_session_targets_by_last_use_outside_the_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import time
-
-    from molt import checkout_state
     from molt.memory_guard_paths import active_guard_marker_dirs_of
 
     ext, projects, env = _checkout_family(tmp_path)
@@ -3167,9 +3203,6 @@ def test_pressure_evicts_session_targets_by_last_use_outside_the_window(
 )
 def test_a_held_lock_keeps_a_session_target(tmp_path, where, lock):
     import fcntl
-    import time
-
-    from molt import checkout_state
 
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
@@ -3208,10 +3241,6 @@ def test_a_held_lock_keeps_a_session_target(tmp_path, where, lock):
 
 
 def test_a_checkout_targets_retirement_takes_its_sessions_along(tmp_path):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     retired, orphan = projects / "retired", projects / "orphan"
     retired.mkdir()
@@ -3245,10 +3274,6 @@ def test_a_checkout_targets_retirement_takes_its_sessions_along(tmp_path):
 def test_a_running_builds_session_target_is_never_reclaimed(
     tmp_path, operation, marker
 ):
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone = projects / "gone"
     gone.mkdir()
@@ -3285,9 +3310,6 @@ def test_a_running_builds_session_target_is_never_reclaimed(
 
 
 def test_checkout_session_use_does_not_refresh_idle_siblings_or_controls(tmp_path):
-    import time
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     source = projects / "source"
     source.mkdir()
@@ -3333,9 +3355,6 @@ def test_nested_checkout_candidates_count_bytes_once_and_continue_pressure_plan(
 
 
 def test_checkout_session_foreign_record_and_name_do_not_grant_orphan_custody(tmp_path):
-    import time
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     gone, other = projects / "gone", projects / "other"
     gone.mkdir()
@@ -3362,9 +3381,6 @@ def test_checkout_session_foreign_record_and_name_do_not_grant_orphan_custody(tm
 def test_managed_shared_use_retains_idle_root_through_actual_operation(
     tmp_path, operation, selected
 ):
-    import time
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     source = projects / "gone"
     source.mkdir()
@@ -3409,8 +3425,6 @@ def test_managed_shared_use_retains_idle_root_through_actual_operation(
 def test_checkout_completion_preserves_primary_error_and_releases_use(
     tmp_path, monkeypatch, primary
 ):
-    from molt import checkout_state
-
     selected = tmp_path / "target" / "lane-publication"
     selected.mkdir(parents=True)
     original = checkout_state._record_checkout_state_use
@@ -3439,8 +3453,7 @@ def test_checkout_completion_preserves_primary_error_and_releases_use(
 
 @pytest.mark.parametrize("new_use", ["stamp", "held-lock"])
 def test_gc_revalidates_live_use_after_policy_selection(tmp_path, monkeypatch, new_use):
-    import time
-    from molt import checkout_state, file_locks
+    from molt import file_locks
 
     ext, projects, env = _checkout_family(tmp_path)
     source = projects / "source"
@@ -3484,9 +3497,6 @@ def test_gc_revalidates_live_use_after_policy_selection(tmp_path, monkeypatch, n
 
 
 def test_retirement_finishes_before_later_user_recreates_root(tmp_path):
-    import time
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     source = projects / "source"
     source.mkdir()
@@ -3553,8 +3563,6 @@ def test_managed_case_alias_use_contends_before_root_materialization(tmp_path):
 def test_structural_use_scope_never_adopts_an_owner_or_deletion_permission(
     tmp_path, relative, retained
 ):
-    from molt import checkout_state
-
     selected = tmp_path / relative
     if sys.platform == "darwin" and relative == "target/DEBUG":
         # Default APFS may resolve this alias to an existing protected root.
@@ -3977,10 +3985,6 @@ def _superseded_fixture(tmp_path: Path):
     Returns the artifact root, its environment, the entries the GC must
     retire and the entries it must keep.
     """
-    import time
-
-    from molt import checkout_state
-
     ext, projects, env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
     checkout.mkdir()
@@ -4053,8 +4057,6 @@ def test_the_gc_retires_the_replaced_per_target_layout_inside_live_roots(tmp_pat
     nothing else: Cargo's outputs, the WASM pair, identity memos, and a
     replaced entry used within the protection window stay.
     """
-    import time
-
     ext, env, target, retire, keep = _superseded_fixture(tmp_path)
     now = time.time()
     dry = dg.gc(
@@ -4081,10 +4083,6 @@ def test_a_build_using_the_root_keeps_its_replaced_layout(tmp_path):
     A managed build holds its target's use for its whole run, and raw Cargo
     holds a profile lock; either keeps every entry of that root.
     """
-    import time
-
-    from molt import checkout_state
-
     ext, env, target, retire, _keep = _superseded_fixture(tmp_path)
     now = time.time()
     with checkout_state.checkout_state_use(((target, None),)):
@@ -4125,8 +4123,6 @@ def test_a_miscomputed_layout_entry_never_deletes_outside_its_root(
     tmp_path, monkeypatch
 ):
     """The layout choke point holds even if the entry list were wrong."""
-    import time
-
     ext, env, target, _retire, _keep = _superseded_fixture(tmp_path)
     stranger = target.parent / "not-a-layout-entry"
     stranger.write_bytes(b"live data beside the target")
@@ -4269,8 +4265,6 @@ def test_pressure_result_attributes_independent_phase_and_delete_time(
 def test_all_retirement_consumers_measure_actual_deletions(
     tmp_path, monkeypatch, operation
 ):
-    import time
-    from molt import checkout_state
     from tests.process_guard_common import ModuleView
 
     checkout = None
@@ -4321,7 +4315,6 @@ def test_all_retirement_consumers_measure_actual_deletions(
 def test_daily_completion_stamp_failure_preserves_collection_error(
     tmp_path, monkeypatch, primary_failure
 ):
-    from molt import checkout_state
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
     from tests.process_guard_common import ModuleView
 
@@ -4352,8 +4345,6 @@ def test_daily_completion_stamp_failure_preserves_collection_error(
 def test_due_collection_owns_real_admission_until_result_or_exception(
     tmp_path, monkeypatch, failure
 ):
-    from molt import checkout_state
-
     root = tmp_path / "artifacts"
     root.mkdir()
     expected = [
@@ -4884,8 +4875,6 @@ def test_backlog_rechecks_payload_identity_under_exclusive_custody(
 
 
 def test_backlog_cli_requires_apply_and_reports_real_capacity(tmp_path, capsys):
-    import time
-
     now = time.time()
     root = tmp_path / "target/sessions/retired"
     _make_dir(root, size_bytes=4096, age_s=100_000, now=now)
@@ -4912,7 +4901,6 @@ def test_backlog_cli_requires_apply_and_reports_real_capacity(tmp_path, capsys):
 
 
 def test_regenerable_provider_reclamation_removes_only_finished_use_metadata(tmp_path):
-    import time
     from molt.checkout_state import (
         materialize_provider_cache,
         _state_metadata_root,
@@ -5773,7 +5761,7 @@ def test_scratch_rules_have_independent_mutation_oracles(tmp_path, monkeypatch, 
     elif rule == "guard":
         patch(dg, "_guard_protection", lambda *_: dg._GuardProtection())
     elif rule == "protected-path":
-        patch(dg, "_protected_paths", lambda *_: [])
+        patch(dg, "_protected_paths", lambda *_, checkout=None: [])
 
     # The same positive tests run normally above, so fixture failures cannot
     # masquerade as a killed mutant. They inspect actual records and payloads.
@@ -5863,8 +5851,6 @@ def test_hot_budget_counts_targets_and_frees_the_excess(
     """HF-942: the hot root's budget covers its checkout targets, not only the
     compile cache; over budget the daily pass frees idle targets even while the
     hot volume has plenty of raw free space."""
-    import time
-
     from molt import default_paths
 
     monkeypatch.setattr(default_paths, "_HOT_STATES", {})

@@ -22835,6 +22835,7 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         assert by_role["wasm-link-source-closure"] == {
             "role": "wasm-link-source-closure",
             "content_digest": closure_digests[wasm_link],
+            "imports": "isolated-source",
         }
         assert (
             by_role["wasm-deployment"]["source_digest"]
@@ -23010,9 +23011,13 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         <= first_phase_starts["wasm_publish"]
     )
     first_cmd = link_calls[0]
-    assert first_cmd[:5] == [
+    linked_output_arg = Path(first_cmd[first_cmd.index("--output") + 1])
+    assert first_cmd[:8] == [
         sys.executable,
+        "-I",
         "-B",
+        "-X",
+        f"pycache_prefix={linked_output_arg.parent / 'bytecode'}",
         str(wasm_link),
         "--runtime",
         str(runtime_reloc_wasm),
@@ -23038,7 +23043,6 @@ def test_prepare_non_native_build_result_skips_unchanged_linked_wasm_relink(
         runtime_state.runtime_wasm_pair.receipt_identity.sha256
     )
     assert first_cmd[first_cmd.index("--input") + 1] == str(output_wasm)
-    linked_output_arg = Path(first_cmd[first_cmd.index("--output") + 1])
     assert linked_output_arg != linked_wasm
     assert linked_output_arg.name == linked_wasm.name
     assert not linked_output_arg.exists()

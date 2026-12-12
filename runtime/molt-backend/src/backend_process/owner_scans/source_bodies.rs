@@ -115,7 +115,7 @@ pub(in crate::backend_process) fn body_refusals(
         .map(|row| wire::SourceBodyRefusal {
             owner: source_key(row.owner),
             cause: refusal_kind(row.cause),
-            node: row.node.map(|id| node_kind(tree.node(id))),
+            node: row.node.map(|id| tree.node(id).into()),
         })
         .collect()
 }
@@ -142,12 +142,29 @@ fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     }
 }
 
-/// The typed wire projection of the discovery tree's CPython class.
-fn node_kind(node: &Node) -> wire::SyntaxNodeKind {
-    macro_rules! variant {
-        ($class:ident $(, $name:literal)?) => {
-            wire::SyntaxNodeKind::$class
-        };
-    }
-    molt_discovery::syntax_node_class!(node, variant)
+/// Serde's snake_case transform must spell CPython's `withitem` as one word.
+macro_rules! wire_class {
+    (WithItem) => {
+        wire::SyntaxNodeKind::Withitem
+    };
+    ($class:ident) => {
+        wire::SyntaxNodeKind::$class
+    };
 }
+
+macro_rules! wire_classes {
+    ($($pattern:pat => $class:ident, $name:expr, $family:ident;)+) => {
+        impl From<&Node> for wire::SyntaxNodeKind {
+            fn from(node: &Node) -> Self {
+                match node { $($pattern => wire_class!($class),)+ }
+            }
+        }
+
+        impl wire::SyntaxNodeKind {
+            pub(super) fn python_name(self) -> &'static str {
+                match self { $(wire_class!($class) => $name,)+ }
+            }
+        }
+    };
+}
+molt_discovery::syntax_node_classes!(wire_classes);

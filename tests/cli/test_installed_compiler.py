@@ -25,8 +25,6 @@ from molt.cli.rust_cpu_policy import RustCpuPolicy
 from tests.release_lane_fixtures import stage_stdlib_source_summaries_fixture
 from tests.process_guard_common import ModuleView
 
-pytestmark = pytest.mark.usefixtures("host_syntax_facts")
-
 # The bootstrap's own derivation selects the source modules a test bundle
 # ships. Isolated execution, not this projection, proves the closure complete.
 _REPOSITORY = Path(__file__).resolve().parents[2]
@@ -45,7 +43,8 @@ def test_bootstrap_snapshots_execution_and_record_operands_once(
         str(Path(__file__).resolve().parents[2] / "packaging/bootstrap.py")
     )["main"]
     assert isinstance(main, FunctionType)
-    root = tmp_path.resolve()
+    root = tmp_path.resolve() / "bundle"
+    root.mkdir()
     compiler_args = ("build", "original.py", "--emit", "native")
     argv = ["molt", str(root), *compiler_args]
 
@@ -56,7 +55,7 @@ def test_bootstrap_snapshots_execution_and_record_operands_once(
         assert actual_root == root
         if mutation_stage == "release":
             mutate()
-        return root / "home", "release-identity"
+        return root.parent / "home", "release-identity"
 
     def prepare_environment(
         uv: str,
@@ -416,6 +415,7 @@ def test_fresh_stdlib_summary_reuses_its_consumed_admission(
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_installed_stdlib_summary_binds_source_package_and_target(
     installation: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -718,6 +718,19 @@ def test_release_consumer_selects_native_launcher(tmp_path):
     assert verify_consumer._launcher(tmp_path) == [str(tmp_path / "bin" / expected)]
 
 
+def _stage_unrequested_distribution(site_packages: Path) -> Path:
+    extra = site_packages / "unrequested-1.0.dist-info"
+    extra.mkdir()
+    (extra / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: unrequested\nVersion: 1.0\n", encoding="utf-8"
+    )
+    (extra / "RECORD").write_text(
+        "unrequested-1.0.dist-info/METADATA,,\nunrequested-1.0.dist-info/RECORD,,\n",
+        encoding="utf-8",
+    )
+    return extra
+
+
 @pytest.mark.parametrize("explicit_home", [False, True])
 def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_home):
     from tools.command_execution import CommandExecutor
@@ -753,7 +766,8 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
         "'no_user_site':sys.flags.no_user_site, 'safe_path':sys.flags.safe_path, "
         "'handoff':os.environ.get('MOLT_BUILD_RECORD_HANDOFF'), 'cwd':os.getcwd(), "
         "'hash_randomization':sys.flags.hash_randomization, 'cli':__file__, 'child_source':child, "
-        "'home':os.environ.get('MOLT_HOME'), "
+        "'cache':__spec__.cached, 'cache_root':sys.pycache_prefix, "
+        "'readonly':sys.dont_write_bytecode, 'home':os.environ.get('MOLT_HOME'), "
         "'runtime_store':os.environ.get('MOLT_INSTALLED_RUNTIME_STORE'), "
         "'project':os.environ.get('MOLT_PROJECT_ROOT')}))\n"
         "sys.exit(23)\n",
@@ -798,6 +812,8 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
     env = os.environ.copy()
     env.update(
         MOLT_CACHE=str(tmp_path / "cache"),
+        PYTHONPYCACHEPREFIX=str(tmp_path / "ambient-cache"),
+        PYTHONDONTWRITEBYTECODE="1",
         UV_OFFLINE="1",
         UV_NO_VERIFY_HASHES="1",
         UV_PROJECT_ENVIRONMENT=str(tmp_path / "poison"),
@@ -821,48 +837,35 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
         "literal [argument]",
     ]
 
-    def launch():
-        result = commands.run(
-            command,
+    def invoke(
+        argv: list[str] = command, environ: Mapping[str, str] = env
+    ) -> subprocess.CompletedProcess[str]:
+        return commands.run(
+            argv,
             cwd=project,
-            env=env,
+            env=environ,
             capture_output=True,
             text=True,
             timeout=60,
             check=False,
             encoding="utf-8",
         )
-        assert result.returncode == 23, result.stderr
-        return result
 
-    def setup():
-        result = commands.run(
-            [*command[:-1], "setup", "--install-cli-dependencies"],
-            cwd=project,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-            encoding="utf-8",
-        )
+    def launch() -> str:
+        result = invoke()
+        assert result.returncode == 23, result.stderr
+        return result.stdout
+
+    def setup() -> None:
+        result = invoke([*command[:-1], "setup", "--install-cli-dependencies"])
         assert result.returncode == 0, result.stderr
         assert "does not install Python or toolchains" in result.stderr
 
-    result = commands.run(
-        command,
-        cwd=project,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-        encoding="utf-8",
-    )
+    result = invoke()
     assert result.returncode != 0 and "No dependencies were changed" in result.stderr
     assert not (expected_home / "environments").exists()
     setup()
-    first = json.loads(launch().stdout)
+    first = json.loads(launch())
     assert first["isolated"] == 1 and first["args"] == ["literal [argument]"]
     assert first["ignore_environment"] == first["no_user_site"] == 1
     assert first["safe_path"] is True
@@ -874,6 +877,28 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
     assert first["runtime_store"] == str(tmp_path / "work/state/installed-runtime")
     assert not (tmp_path / "work").exists()  # Bootstrap owns only its frontend.
     environment = Path(first["prefix"])
+    if os.name == "posix":
+        prefix = Path(first["cache_root"])
+        cache = Path(first["cache"])
+        assert not first["readonly"] and prefix.is_relative_to(environment)
+        assert cache.is_relative_to(prefix)
+        original_cache = cache.stat()
+        assert json.loads(launch()) == first
+        assert cache.stat().st_mtime_ns == original_cache.st_mtime_ns
+        assert cache.stat().st_ino == original_cache.st_ino
+        # Mutable state must never redirect writes back to the release.
+        saved = prefix.rename(environment / "saved-cache")
+        prefix.symlink_to(source, target_is_directory=True)
+        try:
+            redirected = invoke()
+            assert redirected.returncode != 0 and "bytecode" in redirected.stderr
+        finally:
+            prefix.unlink()
+            saved.rename(prefix)
+    else:
+        assert first["readonly"] and first["cache_root"] is None
+    assert not (tmp_path / "ambient-cache").exists()
+    assert not list(source.rglob("*.pyc"))
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     installed_identity = python.stat()
     site_packages = environment / (
@@ -883,29 +908,11 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
     )
     # An extraneous installed distribution must be removed by exact sync, not
     # preserved as a second import authority by --inexact.
-    extra = site_packages / "unrequested-1.0.dist-info"
-    extra.mkdir()
-    (extra / "METADATA").write_text(
-        "Metadata-Version: 2.4\nName: unrequested\nVersion: 1.0\n", encoding="utf-8"
-    )
-    (extra / "RECORD").write_text(
-        "unrequested-1.0.dist-info/METADATA,,\nunrequested-1.0.dist-info/RECORD,,\n",
-        encoding="utf-8",
-    )
-    result = commands.run(
-        command,
-        cwd=project,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-        encoding="utf-8",
-    )
+    extra = _stage_unrequested_distribution(site_packages)
+    result = invoke()
     assert result.returncode != 0 and extra.exists()  # no unsolicited repair
     setup()
-    second = json.loads(launch().stdout)
-    assert first == second
+    assert first == json.loads(launch())
     assert python.stat().st_mtime_ns == installed_identity.st_mtime_ns
     assert python.stat().st_ino == installed_identity.st_ino
     assert not extra.exists() and not (site_packages / "molt").exists()
@@ -917,16 +924,7 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
     # A nested home must not evade read-only bundle admission.
     nested = bundle / "mutable-state"
     nested_env = dict(env, MOLT_HOME=str(nested))
-    rejected = commands.run(
-        command,
-        cwd=project,
-        env=nested_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-        encoding="utf-8",
-    )
+    rejected = invoke(environ=nested_env)
     assert (
         rejected.returncode != 0 and "outside the immutable bundle" in rejected.stderr
     )
@@ -941,16 +939,7 @@ def test_bootstrap_uses_locked_uv_environment_and_reuses_it(tmp_path, explicit_h
         original = path.read_bytes()
         path.write_bytes(original + b"corruption")
         try:
-            result = commands.run(
-                command,
-                cwd=project,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-                encoding="utf-8",
-            )
+            result = invoke()
             assert result.returncode != 0 and result.stdout == ""
             assert "differs from the release manifest" in result.stderr
         finally:
@@ -970,7 +959,8 @@ def _assert_bundle_record_requires_admission(
 
     import msgspec
 
-    from molt import build_record_schema_generated as schema
+    from molt import build_record, build_record_schema_generated as schema
+    from molt.build_output_selection import BuildOutputSelection
     from tests.build_record_launcher import stage_cli_launcher
     from tools.command_execution import CommandExecutor
 
@@ -1026,48 +1016,34 @@ def _assert_bundle_record_requires_admission(
     handoff = msgspec.msgpack.decode(bytes.fromhex(cli["handoff"]), type=schema.Handoff)
     assert handoff.miss is schema.MissKind.NO_RECORD
 
-    # Seed a record without bundle input rows. Only live bootstrap admission
-    # can detect the changes below. The synthetic artifact avoids a build.
+    # Bind the actual compiler cache with the production writer. Leave the
+    # manifest and uv out so only live admission can reject their changes.
     product = project / "already built"
     product.write_bytes(b"compiled")
-    st = product.stat()
-    record_path = Path(os.fsdecode(handoff.record_path))
-    paths = tuple(
-        schema.PathNode(parent=index - 1 if index else schema.NO_PATH, name=name)
-        for index, name in enumerate(os.fsencode(product).split(b"/"))
+    cache = Path(cli["cache"])
+    assert cache.is_relative_to(cli["prefix"]) and cache.is_file()
+    ledger = build_record.InputLedger(time.time_ns())
+    ledger.bytecode_pending(cache)
+    output = BuildOutputSelection.capture(
+        str(product), product, out_dir=None, project_root=project
     )
-    record = schema.BuildRecord(
-        schema_digest=schema.SCHEMA_DIGEST,
-        key=handoff.key,
-        paths=paths,
-        output=len(paths) - 1,
-        output_token=schema.StatToken(
-            inode_hi=0,
-            inode_lo=st.st_ino,
-            mode=st.st_mode,
-            size=st.st_size,
-            mtime_ns=st.st_mtime_ns,
-            ctime_ns=st.st_ctime_ns,
-        ),
-        consumer=len(paths) - 1,
-        quiet=False,
-        result_json=None,
-        products=(),
-        files=(),
-        directories=(),
-        probes=(),
-        listings=(),
-        use_stamp=None,
-        maintained_at_ns=time.time_ns(),
-    )
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_bytes(msgspec.msgpack.encode(record))
+    record = Path(os.fsdecode(handoff.record_path))
+    assert build_record.write_record(record, handoff.key, ledger, output=output) is None
 
     def assert_hit() -> None:
         result = invoke(arguments)
         assert result.returncode == 0 and result.stdout == "", result
         assert "(inputs unchanged)" in result.stderr
 
+    assert_hit()
+    # A damaged magic number forces recompilation on a real miss. Preserve
+    # size and mtime to exercise the record's bytecode evidence.
+    st, original = cache.stat(), cache.read_bytes()
+    cache.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    os.utime(cache, ns=(st.st_atime_ns, st.st_mtime_ns))
+    changed = invoke(arguments)
+    assert changed.returncode == 23, changed.stderr
+    assert cache.read_bytes() == original
     assert_hit()
     cwd_file.write_text(
         str(effective_project) + "\nchanged source.py", encoding="utf-8"
@@ -1106,18 +1082,10 @@ def _assert_bundle_record_requires_admission(
         finally:
             path.write_bytes(original)
 
-    extra = (
-        Path(cli["prefix"]) / python_library / "site-packages/unrequested-1.0.dist-info"
+    extra = _stage_unrequested_distribution(
+        Path(cli["prefix"]) / python_library / "site-packages"
     )
-    extra.mkdir()
     try:
-        (extra / "METADATA").write_text(
-            "Metadata-Version: 2.4\nName: unrequested\nVersion: 1.0\n", encoding="utf-8"
-        )
-        (extra / "RECORD").write_text(
-            "unrequested-1.0.dist-info/METADATA,,\nunrequested-1.0.dist-info/RECORD,,\n",
-            encoding="utf-8",
-        )
         result = invoke(arguments)
         assert result.returncode != 0 and result.stdout == "", result
         assert "No dependencies were changed" in result.stderr and extra.exists()

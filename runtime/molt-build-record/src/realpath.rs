@@ -14,12 +14,14 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 
+use super::schema_generated::{NO_PATH, PathNode};
+
 /// What one strict lookup found (`ProbeKind` with its detail).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProbeOutcome {
+pub enum ProbeOutcome<'a> {
     Absent,
     Failed(i32),
-    Resolved { path: Vec<u8>, file_type: u32 },
+    Resolved { path: &'a [u8], file_type: u32 },
 }
 
 const S_IFMT: u32 = 0o170000;
@@ -27,7 +29,7 @@ const S_IFLNK: u32 = 0o120000;
 
 /// One check's `lstat` results by path: the mode, or the error number.
 #[derive(Default)]
-pub struct LstatMemo {
+struct LstatMemo {
     modes: HashMap<Vec<u8>, Result<u32, i32>>,
 }
 
@@ -77,15 +79,16 @@ fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 fn join_realpath(
-    mut path: Vec<u8>,
+    path: &mut Vec<u8>,
     rest: &[u8],
     seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     memo: &mut LstatMemo,
-) -> Result<Vec<u8>, i32> {
+) -> Result<(), i32> {
     let mut rest = rest;
     if rest.first() == Some(&b'/') {
         rest = &rest[1..];
-        path = b"/".to_vec();
+        path.clear();
+        path.push(b'/');
     }
     while !rest.is_empty() {
         let (name, remainder) = match rest.iter().position(|&byte| byte == b'/') {
@@ -98,14 +101,14 @@ fn join_realpath(
         }
         if name == b".." {
             if path.is_empty() {
-                path = b"..".to_vec();
+                path.extend_from_slice(b"..");
             } else {
-                let (head, tail) = split(&path);
-                path = if tail == b".." {
-                    join(&join(head, b".."), b"..")
+                let (head, tail) = split(path);
+                if tail == b".." {
+                    path.extend_from_slice(b"/..");
                 } else {
-                    head.to_vec()
-                };
+                    path.truncate(head.len());
+                }
             }
             continue;
         }
@@ -114,13 +117,13 @@ fn join_realpath(
             path.push(b'/');
         }
         path.extend_from_slice(name);
-        let mode = memo.lstat_mode(&path)?;
+        let mode = memo.lstat_mode(path)?;
         if mode & S_IFMT != S_IFLNK {
             continue;
         }
-        match seen.get(&path) {
+        match seen.get(path.as_slice()) {
             Some(Some(resolved)) => {
-                path = resolved.clone();
+                path.clone_from(resolved);
                 continue;
             }
             // A link met again before it resolved: CPython's os.stat raises.
@@ -137,10 +140,10 @@ fn join_realpath(
             .into_os_string()
             .into_vec();
         path.truncate(parent_len);
-        path = join_realpath(path, &target, seen, memo)?;
+        join_realpath(path, &target, seen, memo)?;
         seen.insert(newpath, Some(path.clone()));
     }
-    Ok(path)
+    Ok(())
 }
 
 /// `posixpath.normpath` for an absolute byte path.
@@ -174,19 +177,55 @@ fn normpath(path: &[u8]) -> Vec<u8> {
     normal
 }
 
-/// `os.path.realpath(path, strict=True)`; the error number on failure.
-pub fn realpath_strict(path: &[u8], cwd: &[u8], memo: &mut LstatMemo) -> Result<Vec<u8>, i32> {
-    let resolved = join_realpath(Vec::new(), path, &mut HashMap::new(), memo)?;
-    // posixpath.abspath
-    Ok(if resolved.first() == Some(&b'/') {
-        resolved
-    } else {
-        normpath(&join(cwd, &resolved))
-    })
+/// A worker can continue from a sibling's literal parent if every component
+/// was already observed without following links or normalizing the spelling.
+/// A link always gets a new loop check and readlink, even across siblings.
+#[derive(Default)]
+pub struct ProbeMemo {
+    modes: LstatMemo,
+    resolved: Vec<u8>,
+    direct_parent: Option<(u32, usize)>,
+}
+
+impl ProbeMemo {
+    fn realpath_strict(&mut self, node: &PathNode, path: &[u8], cwd: &[u8]) -> Result<&[u8], i32> {
+        let rest = match self.direct_parent.take() {
+            Some((parent, len)) if parent == node.parent => {
+                self.resolved.truncate(len);
+                node.name.as_slice()
+            }
+            _ => {
+                self.resolved.clear();
+                path
+            }
+        };
+        let mut seen = HashMap::new();
+        let result = join_realpath(&mut self.resolved, rest, &mut seen, &mut self.modes);
+        // A failed leaf still had a successful parent traversal. Refuse to
+        // reuse a partial walk, a relative path or a path containing a link.
+        if node.parent != NO_PATH
+            && path.starts_with(b"/")
+            && seen.is_empty()
+            && self.resolved == path
+        {
+            let parent_len = path.len() - node.name.len() - 1;
+            self.direct_parent = Some((node.parent, parent_len.max(1)));
+        }
+        result?;
+        if !self.resolved.starts_with(b"/") {
+            self.resolved = normpath(&join(cwd, &self.resolved));
+        }
+        Ok(&self.resolved)
+    }
 }
 
 /// `molt.input_report.resolved_probe`: strict realpath, then `stat`'s type.
-pub fn resolved_probe(path: &[u8], cwd: &[u8], memo: &mut LstatMemo) -> ProbeOutcome {
+pub fn resolved_probe<'a>(
+    node: &PathNode,
+    path: &[u8],
+    cwd: &[u8],
+    memo: &'a mut ProbeMemo,
+) -> ProbeOutcome<'a> {
     let failure = |code: i32| {
         if code == libc::ENOENT || code == libc::ENOTDIR {
             ProbeOutcome::Absent
@@ -194,11 +233,11 @@ pub fn resolved_probe(path: &[u8], cwd: &[u8], memo: &mut LstatMemo) -> ProbeOut
             ProbeOutcome::Failed(code)
         }
     };
-    let resolved = match realpath_strict(path, cwd, memo) {
+    let resolved = match memo.realpath_strict(node, path, cwd) {
         Ok(resolved) => resolved,
         Err(code) => return failure(code),
     };
-    match fs::metadata(OsStr::from_bytes(&resolved)) {
+    match fs::metadata(OsStr::from_bytes(resolved)) {
         Ok(metadata) => ProbeOutcome::Resolved {
             path: resolved,
             file_type: metadata.mode() & S_IFMT,

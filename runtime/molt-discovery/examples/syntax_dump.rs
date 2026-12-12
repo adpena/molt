@@ -2,7 +2,7 @@
 //!
 //! Input lines: `<minor>\t<path>`. For each, a header `#\t<path>` and then
 //! either `REFUSED` or one line per node in pre-order (CPython field order):
-//! `<kind>|<position>|<scalar fields>`. The CPython differential
+//! `<kind>|<stmt>,<expr>|<position>|<scalar fields>`. The CPython differential
 //! (tests/test_molt_discovery_syntax.py) prints the same from `ast`.
 
 use std::fmt::Write as _;
@@ -152,7 +152,15 @@ fn dump(tree: &Tree, id: NodeId, out: &mut String) {
         Some(p) => format!("{},{},{},{}", p.line, p.col, p.end_line, p.end_col),
         None => "-".into(),
     };
-    let _ = writeln!(out, "{}|{}|{}", node.kind(), position, attrs(node));
+    let _ = writeln!(
+        out,
+        "{}|{},{}|{}|{}",
+        node.kind(),
+        u8::from(node.is_stmt()),
+        u8::from(node.is_expr()),
+        position,
+        attrs(node)
+    );
     for child in tree.children(id) {
         dump(tree, child, out);
     }
