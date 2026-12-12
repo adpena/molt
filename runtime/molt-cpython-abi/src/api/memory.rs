@@ -1176,7 +1176,7 @@ pub(crate) unsafe extern "C" fn memoryview_richcompare(
     right: *mut PyObject,
     op: c_int,
 ) -> *mut PyObject {
-    use molt_lang_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     if !RichCompareOp::from_i32(op).is_some_and(RichCompareOp::is_equality)
         || unsafe { PyMemoryView_Check(left) } == 0
     {

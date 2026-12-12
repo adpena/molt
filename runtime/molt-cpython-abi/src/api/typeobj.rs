@@ -5,7 +5,7 @@ use crate::abi_types::{
     PyObject, PyType_Spec, PyTypeObject,
 };
 use crate::bridge::GLOBAL_BRIDGE;
-use molt_lang_obj_model::sequence_compare::RichCompareOp;
+use molt_scalar::comparison::RichCompareOp;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};

@@ -2,7 +2,8 @@ use super::{ConstVal, MAX_COMPOUND_ELEMENTS};
 use crate::repr::ScalarKind;
 use crate::tir::numeric_facts::{py_i64_floordiv, py_i64_mod, python_range_is_non_empty};
 use crate::tir::op_kinds_generated::{
-    SccpConstantEvalRule, opcode_accepts_shape, opcode_sccp_constant_eval_rule_table,
+    SccpConstantEvalRule, opcode_accepts_shape, opcode_canonical_kind_table,
+    opcode_sccp_constant_eval_rule_table,
 };
 use crate::tir::ops::OpCode;
 
@@ -102,18 +103,18 @@ pub(in crate::tir) fn evaluate_op(
         SccpConstantEvalRule::Mod => eval_binary_mod(operands),
         SccpConstantEvalRule::Pow => eval_binary_pow(operands),
 
-        // Comparisons
-        SccpConstantEvalRule::Eq => eval_cmp(operands, |a, b| a == b, |a, b| a == b, |a, b| a == b)
-            .or_else(|| evaluate_constants_by_class(opcode, operands)),
-        SccpConstantEvalRule::Ne => eval_cmp(operands, |a, b| a != b, |a, b| a != b, |a, b| a != b)
-            .or_else(|| evaluate_constants_by_class(opcode, operands)),
         SccpConstantEvalRule::Is | SccpConstantEvalRule::IsNot => {
             evaluate_constants_by_class(opcode, operands)
         }
-        SccpConstantEvalRule::Lt => eval_cmp(operands, |a, b| a < b, |a, b| a < b, |a, b| !a & b),
-        SccpConstantEvalRule::Le => eval_cmp(operands, |a, b| a <= b, |a, b| a <= b, |a, b| a <= b),
-        SccpConstantEvalRule::Gt => eval_cmp(operands, |a, b| a > b, |a, b| a > b, |a, b| a & !b),
-        SccpConstantEvalRule::Ge => eval_cmp(operands, |a, b| a >= b, |a, b| a >= b, |a, b| a >= b),
+        SccpConstantEvalRule::Eq
+        | SccpConstantEvalRule::Ne
+        | SccpConstantEvalRule::Lt
+        | SccpConstantEvalRule::Le
+        | SccpConstantEvalRule::Gt
+        | SccpConstantEvalRule::Ge => {
+            let comparison = opcode_canonical_kind_table(opcode)?.rich_comparison()?;
+            eval_cmp(operands, comparison).or_else(|| evaluate_constants_by_class(opcode, operands))
+        }
 
         // Unary
         SccpConstantEvalRule::Neg => {
@@ -351,16 +352,16 @@ fn eval_binary_pow(operands: &[Option<&ConstVal>]) -> Option<ConstVal> {
 /// Evaluate a comparison op.
 fn eval_cmp(
     operands: &[Option<&ConstVal>],
-    int_cmp: impl Fn(i64, i64) -> bool,
-    float_cmp: impl Fn(f64, f64) -> bool,
-    bool_cmp: impl Fn(bool, bool) -> bool,
+    comparison: crate::tir::op_semantics::RichCompareOp,
 ) -> Option<ConstVal> {
-    let a = operands.first().copied().flatten()?;
-    let b = operands.get(1).copied().flatten()?;
-    match (a, b) {
-        (ConstVal::Int(x), ConstVal::Int(y)) => Some(ConstVal::Bool(int_cmp(*x, *y))),
-        (ConstVal::Float(x), ConstVal::Float(y)) => Some(ConstVal::Bool(float_cmp(*x, *y))),
-        (ConstVal::Bool(x), ConstVal::Bool(y)) => Some(ConstVal::Bool(bool_cmp(*x, *y))),
-        _ => None,
-    }
+    let [Some(left), Some(right)] = operands else {
+        return None;
+    };
+    let order = match (left, right) {
+        (ConstVal::Int(x), ConstVal::Int(y)) => x.partial_cmp(y),
+        (ConstVal::Float(x), ConstVal::Float(y)) => x.partial_cmp(y),
+        (ConstVal::Bool(x), ConstVal::Bool(y)) => x.partial_cmp(y),
+        _ => return None,
+    };
+    Some(ConstVal::Bool(comparison.test_partial(order)))
 }

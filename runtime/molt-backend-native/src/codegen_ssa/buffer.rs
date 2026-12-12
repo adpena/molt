@@ -11,7 +11,7 @@ use molt_codegen_abi::{
     MOLT_REFCOUNT_ATOMIC, THREAD_RECORD_EXCEPTION_PENDING_OFFSET, TYPE_ID_BUFFER2D,
 };
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::tir::op_semantics::Arithmetic;
+use molt_ir::tir::op_semantics::{Arithmetic, Bitwise};
 
 use super::builder::{CodegenBuilder, IntBinary, MachineKind};
 use super::custody::Operands;
@@ -48,7 +48,7 @@ fn exact_i64<B: CodegenBuilder>(
 /// both ends, including i64::MIN, because the extent is at most i64::MAX.
 fn normalize<B: CodegenBuilder>(b: &mut B, index: B::Word, extent: B::Word) -> B::Word {
     let sign = b.shift_right_arithmetic(index, 63);
-    let correction = b.int_binary(IntBinary::And, sign, extent, false);
+    let correction = b.int_binary(IntBinary::Bitwise(Bitwise::And), sign, extent, false);
     b.int_binary(
         IntBinary::Arithmetic(Arithmetic::Add),
         index,

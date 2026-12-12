@@ -8,7 +8,7 @@ use molt_ir::runtime_fn_generated::{
     RuntimeBoxedAbi, RuntimeBoxedReturn, RuntimeCallForm, RuntimeFn, RuntimeReturnContract,
 };
 
-use super::builder::{CodegenBuilder, IntComparison, MachineKind, SiteBody};
+use super::builder::{CodegenBuilder, MachineKind, RichCompareOp, SiteBody};
 use super::control;
 use super::custody::{CallTarget, Custody, RuntimeArg, release_call_inputs, spill_words};
 use super::function::{FunctionCx, ResultCustody};
@@ -679,7 +679,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let address = b.word_to_address(slot);
         let bindings = b.load_word(address, 0);
         let zero = b.constant(0);
-        let observed = b.int_compare(IntComparison::NotEqual, bindings, zero);
+        let observed = b.int_compare(RichCompareOp::Ne, bindings, zero);
         let release = b.create_block("spliced_frame_finish");
         let next = b.create_block("spliced_frame_finished");
         b.branch_if(observed, (release, &[]), (next, &[]));
@@ -724,7 +724,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let object = b.word_to_address(address);
         let code = b.load_word(object, 0);
         let expected = b.function_address(callee);
-        let same = b.int_compare(IntComparison::Equal, code, expected);
+        let same = b.int_compare(RichCompareOp::Eq, code, expected);
         let same = b.bit_value(same);
         b.set_name(same, "code_is");
         self.bind(op.results[0], same, HeldCarrier::RawBool);

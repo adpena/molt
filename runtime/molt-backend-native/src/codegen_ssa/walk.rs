@@ -13,7 +13,7 @@ use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 use molt_ir::runtime_callable_symbols::RuntimeFnSet;
 
 use super::builder::CodegenBuilder;
-use super::builder::{IntComparison, MachineKind, RecursionCharge, SiteBody};
+use super::builder::{MachineKind, RecursionCharge, RichCompareOp, SiteBody};
 use super::control::{self, Edges};
 use super::custody::{CallTarget, RuntimeArg};
 use super::frame::RecordPlacement;
@@ -62,7 +62,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                 let address = b.word_to_address(address);
                 let bindings = b.load_word(address, 0);
                 let zero = b.constant(0);
-                let observed = b.int_compare(IntComparison::NotEqual, bindings, zero);
+                let observed = b.int_compare(RichCompareOp::Ne, bindings, zero);
                 self.bind(op.results[0], b.bit_value(observed), HeldCarrier::RawBool);
             }
             OpCode::AsyncWorkPending => {
@@ -363,7 +363,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b.set_name(named, "exc_pending_word");
         if let Some(&result) = op.results.first() {
             let zero = b.constant(0);
-            let pending = b.int_compare(IntComparison::NotEqual, word, zero);
+            let pending = b.int_compare(RichCompareOp::Ne, word, zero);
             let pending = b.bit_value(pending);
             b.set_name(pending, "exc_pending_bool");
             self.bind(result, pending, HeldCarrier::RawBool);
@@ -412,7 +412,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .expect("verified exceptional edge body");
         let continued = b.create_block("check_exc_cont");
         let zero = b.constant(0);
-        let raised = b.int_compare(IntComparison::NotEqual, pending, zero);
+        let raised = b.int_compare(RichCompareOp::Ne, pending, zero);
         let named = b.bit_value(raised);
         b.set_name(named, "check_exc_pending");
         let mut diagnostics = Vec::new();
@@ -514,7 +514,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         if payload {
             let capture = b.create_block("async_poll_capture_exception");
             let zero = b.constant(0);
-            let raised = b.int_compare(IntComparison::NotEqual, byte, zero);
+            let raised = b.int_compare(RichCompareOp::Ne, byte, zero);
             let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             b.branch_if(raised, (capture, &[]), (done, &[b.word_value(none)]));
             b.switch_to_block(capture);

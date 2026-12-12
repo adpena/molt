@@ -8,7 +8,7 @@ use crate::abi_types::{PyList_Type, PyTuple_Type};
 use crate::bridge::{GLOBAL_BRIDGE, RuntimeValue};
 use crate::hooks::hooks_or_stubs;
 use molt_lang_obj_model::MoltObject;
-use molt_lang_obj_model::sequence_compare::{
+use molt_scalar::comparison::{
     RichCompareOp, SequenceCompareContext, SequenceKind, compare_sequences,
 };
 use std::os::raw::c_int;

@@ -818,11 +818,39 @@ two clients of one faulty definition is weak evidence about Python.
   builders take that value all the way to instruction selection in Cranelift
   and LLVM (including wasm32). The interpreting builder consumes it too.
   A new variant forces exhaustive Rust matches at those boundaries.
+- `NumericDomain` carries integral and floating operands through promotion,
+  result inference, late arm selection and execution. The runtime uses the
+  same arithmetic operation for borrowed and owned big integers. Its common
+  path checks the two heap integers before projecting signed words and
+  trying mixed floating-point conversion. Failure of that conversion
+  preserves the pending exception. In-place dispatch can enter the shared
+  scalar path only after checking both operands. Subclass, set, repetition
+  and sequence callbacks retain their original order.
+- `Bitwise` gives And, Or and Xor one operation for primitive and
+  arbitrary-precision values. Two Boolean operands retain the Boolean
+  result class. The high bits of each signed word repeat its sign bit.
+  Applying a bitwise operation to those repeated bits repeats the sign
+  bit of the machine result. Thus the signed result already fits i64,
+  including when it exceeds the inline range. Box the result once. The
+  former code promoted both operands and repeated the operation.
+- `RichCompareOp` is the existing CPython ordinal and sequence comparison
+  operation. Its layout-independent kernel moved from the object model
+  into the scalar leaf. This preserves pin and callback ownership in the
+  host. The C API, runtime, constant evaluator, reference and interpreting
+  builder use its six predicates. The two machine predicate enums are gone.
+  Integer builders compare signed words. Floating builders select ordered
+  predicates except for Ne, which also accepts an unordered pair. A declined
+  slot still proceeds to reflection. Only the runtime needs a diagnostic
+  spelling, now obtained through its existing `NameId` conversion.
 - A dependency-free leaf lets the IR use the operation without reading
   target layout or importing the runtime. Putting it beside `WordBuilder`
   would make layout changes invalidate the IR. The measured maximum
-  downstream cone stayed at 30 with the leaf. This is a dependency result,
-  with no measured improvement in compiler wall time or binary size.
+  downstream cone stayed at 30. Sharing comparison with the C API raises
+  the leaf's own count from 9 to 16. A change in scalar arithmetic can thus
+  invalidate more consumers. A separate comparison crate would isolate
+  arithmetic edits but add another build unit. Keep the common leaf until
+  matched edit receipts show the added invalidations dominate. No measured
+  improvement in compiler wall time or binary size follows from these counts.
 - The existing expansion still owns control flow. First-match lazy tests
   preserve the trial's cost bound. A memoized decision tree needs the
   HF-1122 census first. The runtime owns bigint precedence, subclass and
@@ -855,15 +883,20 @@ entry. See the signed-zero function in `semantics/reference.rs` for a
 complete text pass test and an injected wrong answer.
 
 A verified borrow admits the graph and exception regions once per phase.
-Mutation ends the borrow. Parallel edge arguments are read before any are
-rebound. Fuel charges blocks and instructions. Exact observations distinguish
+Mutation ends the borrow. An execution frame reuses its sparse register
+map and operand vector across inputs. Each invocation clears all bindings.
+Allocation follows visited definitions, independent of the largest id in
+an edited file. Parallel edge arguments are read before any are rebound. Fuel charges blocks and instructions. Exact observations distinguish
 types and float bits, including negative zero. Return, branch, conditional
 branch and integer switch execute. Unsupported instructions, state dispatch,
 unwind, unreachable, missing values and budget exhaustion fail validation.
 Two refusals cannot establish equivalence.
 
 The generated domain covers +, −, ×, true and floor division, remainder,
-six comparisons, three bitwise operations and two shifts. It exercises real
+six comparisons, three bitwise operations, two shifts and three augmented
+assignments. A rebinding function returns the old truth, the new value, its
+truth and the negation of that truth. This detects a stale predicate across
+a join even when the arithmetic result is correct. It exercises real
 late expansion, including boxed tag tests, unboxing, conversions, checked
 results and actual numeric runtime callees recovered from typed generated
 entries. Other partial rules include immutable tuples, strings, truth,
@@ -906,7 +939,9 @@ The inline overflow decision uses interval transfer on generated payload
 bounds. The checked instruction type is shared with machine selection.
 
 The generator excludes invalid operand types and bounds shifts and
-products so successful results fit the execution domain. For each operator
+products so successful results fit the execution domain. Comparisons also
+take NaN and signed infinities. Only a Boolean result crosses the oracle
+boundary on these inputs. For each operator
 it orders all admissible pairs by total Python source length. A first
 divergence at a phase is minimal in operand spelling for that operator
 and this finite domain. Unhandled division by zero and negative shifts
@@ -933,6 +968,50 @@ oracle=$(uv python find --managed-python 3.15.2)
 test -s "$scratch/python.out"
 ```
 
+#### Beyond immutable observations
+
+The remaining test host needs the real isolate. Linking it into the normal
+pass library would join the compiler and runtime dependency graphs. Keep
+the host in a test target that can already own an attached runtime. The
+stepper must borrow an isolate for the lifetime of its handles. Bind
+`RuntimeFn` through the ABI generator's typed callable and context facts,
+with arguments in the entry's physical order. An address without that
+signature cannot be called. Do not infer the callee from the expected
+expansion or turn arbitrary runtime addresses into Rust function pointers.
+
+Each comparison needs two fresh executions constructed from one input
+graph. Preserve shared references inside a graph, including the case
+where two different parameters point to the same list. Compare identity
+by a correspondence on objects reachable from arguments, result and
+observable events. A pointer in one isolate cannot name an object in
+the other. Capture the order of callbacks, writes, output, finalization
+and exception transitions. Observe frame state at a callback. A result
+comparison alone would accept the reviewed return through finally even
+if it released the old result early. Testing the operation on immutable
+copies would miss the mutation through the globals dictionary.
+
+The unhandled numeric exit today is a terminal observation. To execute
+handlers, move the pending error, traceback and saved continuation
+together at the modeled exception edge. A callback can re-enter before
+the next instruction. Suspend and resume must carry the same state and
+the current ownership obligations. A bounded run that cannot resolve a
+callback or resume has no answer. The existing Quint control-flow and
+exception models are suitable for exploring that protocol once these
+edges are executable. The scalar interval claim belongs in Lean.
+
+Keep the existing cache artifact as the unit of reduction. For larger
+failures, begin with the first failing transformation and its input.
+Remove unused blocks and definitions with their dependent uses, reduce
+operand graphs and branch arguments together, and simplify literals.
+Admit each proposal through the verifier and require the same phase and
+observable discrepancy on replay. A refusal, different exception site
+or unrelated mismatch cannot replace the original failure. Where the
+compiler input is Python, preserve the module boundary and binding
+environment during reduction. One mismatch appeared only in the smaller isolated
+experiment. The mixed batch had a different input as well. These steps
+describe the remaining general reducer. Only finite
+operand minimization is automatic today.
+
 #### Evidence and donor decisions, 2026-12-11
 
 On molt-linux aarch64 with the development profile, the scalar libtest
@@ -956,6 +1035,20 @@ build took 207.987 s. The Node shim reproduced the same 3,345 lines
 in 449 ms. The interpreter reached 27 of 158 opcode kinds on the late
 paths, counting calls by their executed opcode. Dynamic coverage leaves
 completeness of the operation definitions open.
+
+After adding rebinding, the 4,026 generated cases took 144.4 ms. Each
+of the three executable targets agreed with all 4,076 CPython output
+lines including 50 from a separate 25-pair arithmetic check with heap
+integers. The Boolean bitwise and nonfinite comparison inputs bring the
+total to 4,776 cases in 218.2 ms and 486 late instructions. The additional
+executed operations were Bool, Not, IsBoolWord, UnboxBoolWord and
+BuildTuple, reaching 32 kinds. CPython took 37 ms with 75 additional
+output lines from arithmetic and bitwise checks on larger inputs. The
+three executable targets each matched all 4,851 lines. Cranelift took
+141.720 s to build and 215 ms to run. LLVM took 84.951 s and 155 ms.
+Linked Wasm took 52.705 s and 504 ms. These are single runs on different
+batches. They establish feasibility and
+coverage, with no matched speed ratio.
 
 Running the pinned CPython batch continuously is a separate obligation
 from running the Rust test. A warmed compiler

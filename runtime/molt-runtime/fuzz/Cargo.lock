@@ -784,6 +784,7 @@ dependencies = [
  "molt-codegen-abi",
  "molt-lang-obj-model",
  "molt-runtime-platform",
+ "molt-scalar",
  "once_cell",
  "parking_lot",
 ]

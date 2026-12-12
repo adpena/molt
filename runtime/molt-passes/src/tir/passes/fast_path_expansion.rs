@@ -107,6 +107,7 @@
 //! carry a raw-bits result through type refinement.
 
 use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::op_semantics::{Arithmetic, NumericDomain};
 use std::cell::OnceCell;
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -792,19 +793,12 @@ const SHL_COUNT_MAX: i64 = 45;
 /// The largest count a machine shift of an i64 takes.
 const SHR_COUNT_MAX: i64 = 63;
 
-/// The payload one operand holds in a fast arm.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Payload {
-    Int,
-    Float,
-}
-
 /// One fast arm: the payload each operand must hold, the type it computes in
 /// (`I64` for two ints; `F64` otherwise, an int payload converted exactly by
 /// `IntToFloat`), the op it computes with, and the raw type that op yields.
 #[derive(Clone, Debug)]
 struct NumericArm {
-    payloads: [Payload; 2],
+    payloads: [NumericDomain; 2],
     compute: TirType,
     fast: OpCode,
     raw: TirType,
@@ -821,7 +815,7 @@ fn guarding_int_divisor(expansion: Option<Expansion>) -> Option<Expansion> {
     let mut expansion = expansion?;
     if let Expansion::Numeric { arms, .. } = &mut expansion {
         for arm in arms {
-            arm.zero_guard = arm.payloads == [Payload::Int, Payload::Int];
+            arm.zero_guard = arm.payloads == [NumericDomain::Int, NumericDomain::Int];
         }
     }
     Some(expansion)
@@ -1028,37 +1022,32 @@ fn expansion_of(
         // The payloads an operand may hold: a raw value is its own kind, and a
         // boxed operand proven an exact int (or float) takes no arm that reads
         // it as the other kind.
-        let admits = |i: usize, payload: Payload| match operands[i] {
+        let admits = |i: usize, payload: NumericDomain| match operands[i] {
             NumOperand::InlineInt | NumOperand::RawInt | NumOperand::RawBool => {
-                payload == Payload::Int
+                payload == NumericDomain::Int
             }
-            NumOperand::RawFloat => payload == Payload::Float,
+            NumOperand::RawFloat => payload == NumericDomain::Float,
             NumOperand::Boxed => match exact.get(&op.operands[i]).map(TirType::semantic_type) {
-                Some(TirType::F64) => payload == Payload::Float,
-                Some(TirType::I64 | TirType::BigInt | TirType::Bool) => payload == Payload::Int,
-                // An exact str, bytes or None word is never a number: no arm
-                // tests it (`"%d" % n` and `s + t` call the runtime at once).
+                // Non-number words leave for the runtime immediately.
                 Some(TirType::Str | TirType::Bytes | TirType::None) => false,
-                _ => true,
+                ty => ty
+                    .and_then(NumericDomain::of)
+                    .is_none_or(|domain| domain == payload),
             },
         };
         let mut arms = Vec::new();
-        for payloads in [
-            [Payload::Int, Payload::Int],
-            [Payload::Float, Payload::Float],
-            [Payload::Float, Payload::Int],
-            [Payload::Int, Payload::Float],
-        ] {
+        for payloads in NumericDomain::PAIRS {
             if !(admits(0, payloads[0]) && admits(1, payloads[1])) {
                 continue;
             }
             // A float arm would convert the raw bool's bit as an i64 word;
             // the slow arm owns bool with float.
-            if operands.contains(&NumOperand::RawBool) && payloads.contains(&Payload::Float) {
+            let domain = NumericDomain::promote(payloads);
+            if operands.contains(&NumOperand::RawBool) && domain == NumericDomain::Float {
                 continue;
             }
-            let (fast, raw, compute, shape) = match (&int, &float, payloads) {
-                (Some((fast, raw, shape)), _, [Payload::Int, Payload::Int]) => {
+            let (fast, raw, compute, shape) = match (&int, &float, domain) {
+                (Some((fast, raw, shape)), _, NumericDomain::Int) => {
                     (*fast, raw.clone(), TirType::I64, *shape)
                 }
                 // A full-range int converts to float inexactly: int arms only.
@@ -1103,7 +1092,6 @@ fn expansion_of(
         FastPathExpansionRule::NumericAdd
         | FastPathExpansionRule::NumericSub
         | FastPathExpansionRule::NumericMul => {
-            use crate::tir::op_semantics::Arithmetic;
             let arithmetic = op.opcode.arithmetic()?;
             let plain = OpCode::from(arithmetic);
             let full = match arithmetic {
@@ -1961,9 +1949,9 @@ fn expand_numeric(
     for (index, arm) in arms.iter().enumerate() {
         let on_failure = arm_entries.get(index + 1).copied().unwrap_or(slow);
         let fast_block = func.fresh_block();
-        let payload_ops = |payload: Payload| match payload {
-            Payload::Int => (OpCode::IsInlineInt, OpCode::UnboxInlineInt, TirType::I64),
-            Payload::Float => (OpCode::IsFloatWord, OpCode::UnboxFloatWord, TirType::F64),
+        let payload_ops = |payload: NumericDomain| match payload {
+            NumericDomain::Int => (OpCode::IsInlineInt, OpCode::UnboxInlineInt, TirType::I64),
+            NumericDomain::Float => (OpCode::IsFloatWord, OpCode::UnboxFloatWord, TirType::F64),
         };
         let checks: Vec<BlockId> = std::iter::once(arm_entries[index])
             .chain((1..boxed.len()).map(|_| func.fresh_block()))
@@ -2053,7 +2041,7 @@ fn expand_numeric(
         }
         for i in 0..2 {
             // A float arm reads an int payload as its exact f64.
-            if arm.compute == TirType::F64 && arm.payloads[i] == Payload::Int {
+            if arm.compute == TirType::F64 && arm.payloads[i] == NumericDomain::Int {
                 let converted = fresh_typed(func, TirType::F64);
                 code.ops.push(new_op(
                     OpCode::IntToFloat,

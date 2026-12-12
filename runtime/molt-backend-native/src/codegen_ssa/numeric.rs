@@ -10,9 +10,9 @@
 
 use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::OpKind;
-use molt_ir::tir::op_semantics::Arithmetic;
+use molt_ir::tir::op_semantics::{Arithmetic, Bitwise};
 
-use super::builder::{CodegenBuilder, FloatBinary, FloatComparison, IntBinary, IntComparison};
+use super::builder::{CodegenBuilder, FloatBinary, IntBinary, RichCompareOp};
 use super::value_table::HeldCarrier;
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::ops::{OpCode, TirOp};
@@ -124,33 +124,12 @@ pub(crate) fn comparison<B: CodegenBuilder>(
     lhs: Operand<B::Value>,
     rhs: Operand<B::Value>,
 ) -> RawResult<B::Value> {
-    let (int_cmp, float_cmp) = match name {
-        OpKind::Eq => (IntComparison::Equal, FloatComparison::OrderedEqual),
-        // Python: `nan != nan` is True, so `!=` is unordered-or-unequal.
-        OpKind::Ne => (
-            IntComparison::NotEqual,
-            FloatComparison::UnorderedOrNotEqual,
-        ),
-        OpKind::Lt => (IntComparison::SignedLess, FloatComparison::OrderedLess),
-        OpKind::Le => (
-            IntComparison::SignedLessOrEqual,
-            FloatComparison::OrderedLessOrEqual,
-        ),
-        OpKind::Gt => (
-            IntComparison::SignedGreater,
-            FloatComparison::OrderedGreater,
-        ),
-        OpKind::Ge => (
-            IntComparison::SignedGreaterOrEqual,
-            FloatComparison::OrderedGreaterOrEqual,
-        ),
-        other => unreachable!("{other} is not a comparison"),
-    };
+    let comparison = name.rich_comparison().expect("rich comparison");
     let bit = if let Some((left, right)) = raw_int_valued(b, lhs, rhs) {
-        b.int_compare(int_cmp, left, right)
+        b.int_compare(comparison, left, right)
     } else {
         let (left, right) = raw_floats(lhs, rhs)?;
-        b.float_compare(float_cmp, left, right)
+        b.float_compare(comparison, left, right)
     };
     Some((b.bit_value(bit), HeldCarrier::RawBool))
 }
@@ -169,12 +148,12 @@ pub(crate) fn bitwise<B: CodegenBuilder>(
     rhs: Operand<B::Value>,
 ) -> RawResult<B::Value> {
     let (int_op, needs_range_proof) = match name {
-        OpKind::BitAnd => (IntBinary::And, false),
-        OpKind::BitOr => (IntBinary::Or, false),
-        OpKind::BitXor => (IntBinary::Xor, false),
         OpKind::Lshift => (IntBinary::ShiftLeft, true),
         OpKind::Rshift => (IntBinary::ShiftRightArithmetic, true),
-        other => unreachable!("{other} is not a bitwise op"),
+        other => (
+            IntBinary::Bitwise(other.bitwise().expect("bitwise operation")),
+            false,
+        ),
     };
     if needs_range_proof && !plan.is_inline_safe_int(op.results[0]) {
         return None;
@@ -216,7 +195,7 @@ pub(crate) fn unary<B: CodegenBuilder>(
         (HeldCarrier::RawI64, OpKind::Not) => {
             let word = b.expect_word(operand.value);
             let zero = b.constant(0);
-            let bit = b.int_compare(IntComparison::Equal, word, zero);
+            let bit = b.int_compare(RichCompareOp::Eq, word, zero);
             Some((b.bit_value(bit), HeldCarrier::RawBool))
         }
         (HeldCarrier::RawI64, OpKind::Invert) => {
@@ -287,13 +266,13 @@ pub(crate) fn divide<B: CodegenBuilder>(
             return None;
         }
         let zero = b.constant(0);
-        let nonzero = b.int_compare(IntComparison::NotEqual, right, zero);
+        let nonzero = b.int_compare(RichCompareOp::Ne, right, zero);
         let word = b.choose(
             nonzero,
             |b| {
                 let right = if name == OpKind::Mod && !dividend_safe {
                     let minus_one = b.constant(u64::MAX);
-                    let is_minus_one = b.int_compare(IntComparison::Equal, right, minus_one);
+                    let is_minus_one = b.int_compare(RichCompareOp::Eq, right, minus_one);
                     let one = b.constant(1);
                     let (one, right) = (b.word_value(one), b.word_value(right));
                     let divisor = b.select(is_minus_one, one, right);
@@ -321,7 +300,7 @@ pub(crate) fn divide<B: CodegenBuilder>(
         return None;
     }
     let zero = b.float_constant(0.0);
-    let nonzero = b.float_compare(FloatComparison::UnorderedOrNotEqual, right, zero);
+    let nonzero = b.float_compare(RichCompareOp::Ne, right, zero);
     let word = b.choose(
         nonzero,
         |b| {
@@ -371,9 +350,9 @@ fn integer_quotient<B: CodegenBuilder>(
             // q -= 1 when the division is inexact and the signs differ.
             let quotient = b.int_binary(IntBinary::SignedQuotient, left, right, false);
             let remainder = b.int_binary(IntBinary::SignedRemainder, left, right, false);
-            let inexact = b.int_compare(IntComparison::NotEqual, remainder, zero);
-            let signs = b.int_binary(IntBinary::Xor, left, right, false);
-            let differ = b.int_compare(IntComparison::SignedLess, signs, zero);
+            let inexact = b.int_compare(RichCompareOp::Ne, remainder, zero);
+            let signs = b.int_binary(IntBinary::Bitwise(Bitwise::Xor), left, right, false);
+            let differ = b.int_compare(RichCompareOp::Lt, signs, zero);
             let adjust = b.both(inexact, differ);
             let lower = b.add_immediate(quotient, -1);
             let (lower, quotient) = (b.word_value(lower), b.word_value(quotient));
@@ -383,9 +362,9 @@ fn integer_quotient<B: CodegenBuilder>(
         OpKind::Mod => {
             // r += divisor when r is nonzero and its sign is not the divisor's.
             let remainder = b.int_binary(IntBinary::SignedRemainder, left, right, false);
-            let inexact = b.int_compare(IntComparison::NotEqual, remainder, zero);
-            let signs = b.int_binary(IntBinary::Xor, remainder, right, false);
-            let differ = b.int_compare(IntComparison::SignedLess, signs, zero);
+            let inexact = b.int_compare(RichCompareOp::Ne, remainder, zero);
+            let signs = b.int_binary(IntBinary::Bitwise(Bitwise::Xor), remainder, right, false);
+            let differ = b.int_compare(RichCompareOp::Lt, signs, zero);
             let adjust = b.both(inexact, differ);
             let adjusted = b.int_binary(
                 IntBinary::Arithmetic(Arithmetic::Add),
@@ -414,9 +393,9 @@ fn float_quotient<B: CodegenBuilder>(
         OpKind::Mod => {
             let zero = b.float_constant(0.0);
             let remainder = b.float_binary(FloatBinary::Remainder, left, right);
-            let nonzero = b.float_compare(FloatComparison::UnorderedOrNotEqual, remainder, zero);
-            let negative = b.float_compare(FloatComparison::OrderedLess, remainder, zero);
-            let divisor_negative = b.float_compare(FloatComparison::OrderedLess, right, zero);
+            let nonzero = b.float_compare(RichCompareOp::Ne, remainder, zero);
+            let negative = b.float_compare(RichCompareOp::Lt, remainder, zero);
+            let divisor_negative = b.float_compare(RichCompareOp::Lt, right, zero);
             let differ = b.bit_xor(negative, divisor_negative);
             let adjusted =
                 b.float_binary(FloatBinary::Arithmetic(Arithmetic::Add), remainder, right);

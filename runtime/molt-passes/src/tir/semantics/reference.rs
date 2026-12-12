@@ -45,27 +45,39 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<Outcome> {
 
 /// Only verified bodies may enter the stepper. The borrow freezes the body
 /// for every case in this execution batch, and expires at the next mutation.
-struct Verified<'a>(&'a TirFunction);
+struct Verified<'a> {
+    body: &'a TirFunction,
+    values: HashMap<ValueId, Value>,
+    arguments: Vec<Value>,
+}
 
 impl<'a> Verified<'a> {
     fn new(body: &'a TirFunction) -> Result<Self, String> {
         crate::tir::verify::verify_function(body).map_err(|e| format!("{e:?}"))?;
         crate::tir::verify_exception_regions(body).map_err(|e| format!("{e:?}"))?;
-        Ok(Self(body))
+        Ok(Self {
+            body,
+            values: HashMap::default(),
+            arguments: Vec::new(),
+        })
     }
 
-    fn run(&self, inputs: &[Value], fuel: usize) -> Result<Outcome, String> {
+    fn run(&mut self, inputs: &[Value], fuel: usize) -> Result<Outcome, String> {
         self.run_observed(inputs, fuel, |_| {})
     }
 
     fn run_observed(
-        &self,
+        &mut self,
         inputs: &[Value],
         mut fuel: usize,
         mut observe: impl FnMut(OpCode),
     ) -> Result<Outcome, String> {
-        let body = self.0;
-        let mut values = HashMap::default();
+        // Keep capacity across invocations of the same graph. Never use
+        // a serialized id or allocation counter to size a dense array.
+        let body = self.body;
+        let values = &mut self.values;
+        values.clear();
+        let args = &mut self.arguments;
         let mut next = body.entry_block;
         let mut incoming = inputs.to_vec();
         loop {
@@ -80,7 +92,10 @@ impl<'a> Verified<'a> {
                 values.insert(arg.id, value);
             }
             for (index, op) in block.ops.iter().enumerate() {
-                let args = read(&values, &op.operands)?;
+                args.clear();
+                for id in &op.operands {
+                    args.push(lookup(values, id)?);
+                }
                 let code = if op.opcode == OpCode::CallRuntime {
                     op.runtime.and_then(numeric_entry).ok_or_else(|| {
                         format!("unsupported runtime {:?} at {next:?}/{index}", op.runtime)
@@ -88,7 +103,7 @@ impl<'a> Verified<'a> {
                 } else {
                     op.opcode
                 };
-                if let Some(fault) = numeric_fault(code, &args) {
+                if let Some(fault) = numeric_fault(code, args) {
                     if body.has_exception_handling || body.has_exception_handlers() {
                         return Err(format!(
                             "unsupported exception continuation at {next:?}/{index}"
@@ -97,21 +112,27 @@ impl<'a> Verified<'a> {
                     observe(op.opcode);
                     return Ok(fault);
                 }
-                let results = step(body, op, code, &args).ok_or_else(|| {
+                let results = step(body, op, code, args).ok_or_else(|| {
                     format!(
                         "unsupported {:?} {:?} at {next:?}/{index} {:?}, operands {args:?}",
                         op.opcode, op.runtime, op.source_span
                     )
                 })?;
                 observe(op.opcode);
-                if results.len() != op.results.len() {
-                    return Err(format!("invalid result count at {next:?}/{index}"));
+                match (&op.results[..], results) {
+                    ([id], (result, None)) => {
+                        values.insert(*id, result);
+                    }
+                    ([id, flag], (result, Some(overflow))) => {
+                        values.insert(*id, result);
+                        values.insert(*flag, overflow);
+                    }
+                    _ => return Err(format!("invalid result count at {next:?}/{index}")),
                 }
-                values.extend(op.results.iter().copied().zip(results));
             }
             let (target, args) = match &block.terminator {
                 Terminator::Return { values: ids } => {
-                    return read(&values, ids).map(Outcome::Return);
+                    return read(values, ids).map(Outcome::Return);
                 }
                 Terminator::Branch { target, args } => (*target, args),
                 Terminator::CondBranch {
@@ -153,21 +174,21 @@ impl<'a> Verified<'a> {
                 }
             };
             // Read the whole tuple before rebinding any loop argument.
-            incoming = read(&values, args)?;
+            incoming = read(values, args)?;
             next = target;
         }
     }
 }
 
+fn lookup(values: &HashMap<ValueId, Value>, id: &ValueId) -> Result<Value, String> {
+    values
+        .get(id)
+        .cloned()
+        .ok_or_else(|| format!("unbound {id}"))
+}
+
 fn read(values: &HashMap<ValueId, Value>, ids: &[ValueId]) -> Result<Vec<Value>, String> {
-    ids.iter()
-        .map(|id| {
-            values
-                .get(id)
-                .cloned()
-                .ok_or_else(|| format!("unbound {id}"))
-        })
-        .collect()
+    ids.iter().map(|id| lookup(values, id)).collect()
 }
 
 fn inline(value: &Value) -> bool {
@@ -197,17 +218,22 @@ fn numeric_entry(runtime: RuntimeFn) -> Option<OpCode> {
         .copied()
 }
 
-fn step(body: &TirFunction, op: &TirOp, code: OpCode, args: &[Value]) -> Option<Vec<Value>> {
+fn step(
+    body: &TirFunction,
+    op: &TirOp,
+    code: OpCode,
+    args: &[Value],
+) -> Option<(Value, Option<Value>)> {
     use OpCode::*;
     use Value::{Bool as Bit, Float, Int};
     let seed = opcode_sccp_constant_seed_rule_table(op.opcode);
     if seed != SccpConstantSeedRule::None {
-        return literal(op, seed).map(|value| vec![value]);
+        return literal(op, seed).map(|value| (value, None));
     }
     if let Some(checked) = op.opcode.checked_binary() {
         let [Int(a), Int(b)] = args else { return None };
         let (low, overflow) = crate::tir::op_semantics::Arithmetic::from(checked).checked(*a, *b);
-        return Some(vec![Int(low), Bit(overflow)]);
+        return Some((Int(low), Some(Bit(overflow))));
     }
 
     let result = match (code, args) {
@@ -231,9 +257,22 @@ fn step(body: &TirFunction, op: &TirOp, code: OpCode, args: &[Value]) -> Option<
         (FloatSqrt, [Float(n)]) if *n >= 0.0 => Float(n.sqrt()),
         (Pos, [v @ (Int(_) | Float(_))]) => v.clone(),
         (BitNot, [Int(n)]) => Int(!n),
-        (BitAnd, [Int(a), Int(b)]) => Int(a & b),
-        (BitOr, [Int(a), Int(b)]) => Int(a | b),
-        (BitXor, [Int(a), Int(b)]) => Int(a ^ b),
+        (BitAnd | BitOr | BitXor, [a, b]) => {
+            use crate::tir::op_semantics::Bitwise;
+            let integral = |x: &Value| match x {
+                Int(n) => Some(*n),
+                Bit(b) => Some(i64::from(*b)),
+                _ => None,
+            };
+            let value = opcode_canonical_kind_table(code)?
+                .bitwise()?
+                .apply(integral(a)?, integral(b)?);
+            if Bitwise::preserves_bool(matches!(a, Bit(_)), matches!(b, Bit(_))) {
+                Bit(value != 0)
+            } else {
+                Int(value)
+            }
+        }
         (Shr, [Int(n), Int(count)]) if *count >= 0 => Int(n >> (*count).min(63)),
         (Shl, [Int(n), Int(count)]) if (0..64).contains(count) => {
             Int(i64::try_from(i128::from(*n) << count).ok()?)
@@ -243,7 +282,7 @@ fn step(body: &TirFunction, op: &TirOp, code: OpCode, args: &[Value]) -> Option<
         }
         _ => scalar(code, args)?,
     };
-    Some(vec![result])
+    Some((result, None))
 }
 
 fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
@@ -266,21 +305,33 @@ fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
                 | OpCode::Ge
         );
     if numeric && let [left, right] = args {
-        let promote = |v: &Value| match v {
-            Bool(b) => Int(i64::from(*b)),
-            _ => v.clone(),
+        use crate::tir::op_semantics::NumericDomain;
+        let domain = |value: &Value| match value {
+            Bool(_) | Int(_) => Some(NumericDomain::Int),
+            Float(_) => Some(NumericDomain::Float),
+            _ => None,
         };
-        let mut pair = [promote(left), promote(right)];
-        if pair.iter().any(|v| matches!(v, Float(_))) {
-            for v in &mut pair {
-                if let Int(n) = v {
-                    if code.arithmetic().is_none() && !super::ops::exactly_representable_i64(*n) {
-                        return None;
-                    }
-                    *v = Float(*n as f64);
+        let (Some(a), Some(b)) = (domain(left), domain(right)) else {
+            return evaluate_op(code, &[Some(left), Some(right)]);
+        };
+        let promoted = NumericDomain::promote([a, b]);
+        let convert = |v: &Value| {
+            let n = match v {
+                Bool(b) => i64::from(*b),
+                Int(n) => *n,
+                _ => return Some(v.clone()),
+            };
+            match promoted {
+                NumericDomain::Int => Some(Int(n)),
+                NumericDomain::Float
+                    if code.arithmetic().is_some() || super::ops::exactly_representable_i64(n) =>
+                {
+                    Some(Float(n as f64))
                 }
+                NumericDomain::Float => None,
             }
-        }
+        };
+        let pair = [convert(left)?, convert(right)?];
         // SCCP intentionally declines host float divmod. For concrete
         // observations run the runtime's correction including signed zero.
         if matches!(code, OpCode::Mod | OpCode::FloorDiv)
@@ -333,7 +384,8 @@ impl<'a> Observations<'a> {
         expression: &'a str,
     ) -> Self {
         assert!(!inputs.is_empty());
-        let verified = Verified::new(body).unwrap_or_else(|e| panic!("input {expression}: {e}"));
+        let mut verified =
+            Verified::new(body).unwrap_or_else(|e| panic!("input {expression}: {e}"));
         let expected = inputs
             .iter()
             .map(|args| {
@@ -351,7 +403,7 @@ impl<'a> Observations<'a> {
 
     pub(in crate::tir) fn check(&self, phase: &str, body: &TirFunction) {
         let expr = self.expression;
-        let verified = Verified::new(body).unwrap_or_else(|e| panic!("{phase} {expr}: {e}"));
+        let mut verified = Verified::new(body).unwrap_or_else(|e| panic!("{phase} {expr}: {e}"));
         for (args, expected) in self.inputs.iter().zip(&self.expected) {
             let observed = verified
                 .run(args, 4096)
@@ -440,13 +492,58 @@ fn python_literal(value: &Value) -> String {
     match value {
         Value::Int(x) => x.to_string(),
         Value::Float(x) if x.is_finite() => format!("{x:?}"),
+        Value::Float(x) if x.is_nan() => "float('nan')".into(),
+        Value::Float(x) if x.is_sign_negative() => "-float('inf')".into(),
+        Value::Float(_) => "float('inf')".into(),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
+        Value::Tuple(values) => {
+            format!(
+                "({},)",
+                values
+                    .iter()
+                    .map(python_literal)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
         _ => panic!("generator left its scalar domain: {value:?}"),
     }
 }
 
-/// Each generated function is one expression. Exhaust the finite grammar
+/// Augmented assignment rebinds the left operand. Observe truth before
+/// and after so that a wrong value number or tag test after the join
+/// cannot disappear behind a correct final arithmetic result.
+fn observe_rebinding(body: &mut TirFunction, result: ValueId) {
+    let old = body.fresh_value();
+    let new = body.fresh_value();
+    let negated = body.fresh_value();
+    let tuple = body.fresh_value();
+    for id in [old, new, negated] {
+        body.value_types.insert(id, TirType::Bool);
+    }
+    body.value_types.insert(tuple, TirType::DynBox);
+    let block = body.block_mut(body.entry_block);
+    block
+        .ops
+        .insert(0, TirOp::new(OpCode::Bool, vec![ValueId(0)], vec![old]));
+    block
+        .ops
+        .push(TirOp::new(OpCode::Bool, vec![result], vec![new]));
+    block
+        .ops
+        .push(TirOp::new(OpCode::Not, vec![new], vec![negated]));
+    block.ops.push(TirOp::new(
+        OpCode::BuildTuple,
+        vec![old, result, new, negated],
+        vec![tuple],
+    ));
+    block.terminator = Terminator::Return {
+        values: vec![tuple],
+    };
+}
+
+/// Exhaust the finite grammar
 /// in increasing source size. At a given pass and operator the first wrong
 /// answer has no shorter operand pair in this domain.
 #[test]
@@ -483,19 +580,49 @@ fn generated_scalar_translation() {
         (BitXor, "^"),
         (Shl, "<<"),
         (Shr, ">>"),
+        (InplaceAdd, "+="),
+        (InplaceSub, "-="),
+        (InplaceMul, "*="),
     ]
     .into_iter()
     .enumerate()
     {
         let mut domain = small.to_vec();
-        if !matches!(code, Mul | Shl) {
+        if !matches!(code, Mul | InplaceMul | Shl) {
             domain.extend_from_slice(&full);
         }
         if matches!(
             code,
-            Add | Sub | Mul | Div | FloorDiv | Mod | Eq | Ne | Lt | Le | Gt | Ge
+            Add | Sub
+                | Mul
+                | InplaceAdd
+                | InplaceSub
+                | InplaceMul
+                | Div
+                | FloorDiv
+                | Mod
+                | Eq
+                | Ne
+                | Lt
+                | Le
+                | Gt
+                | Ge
         ) {
             domain.extend_from_slice(&floats);
+        }
+        // NaN is an unordered value. Keep the Python comparison
+        // independently observable even if an optimizer folds the inputs.
+        if opcode_canonical_kind_table(code)
+            .and_then(molt_ir::OpKind::rich_comparison)
+            .is_some()
+        {
+            domain.extend([
+                Float(f64::NAN),
+                Float(f64::INFINITY),
+                Float(f64::NEG_INFINITY),
+            ]);
+        }
+        if !matches!(code, Shl | Shr) {
             domain.extend([Value::Bool(false), Value::Bool(true)]);
         }
         let mut inputs = Vec::new();
@@ -507,7 +634,11 @@ fn generated_scalar_translation() {
         inputs.sort_by_cached_key(|pair| {
             python_literal(&pair[0]).len() + python_literal(&pair[1]).len()
         });
-        let (mut original, _) = binary(code, [TirType::DynBox, TirType::DynBox]);
+        let (mut original, result) = binary(code, [TirType::DynBox, TirType::DynBox]);
+        let rebind = matches!(code, InplaceAdd | InplaceSub | InplaceMul);
+        if rebind {
+            observe_rebinding(&mut original, result);
+        }
         let text = print_function_text(&original, &table).unwrap();
         let mut body = parse_function_text(&text, &|_| None).unwrap();
         assert_eq!(print_function_text(&body, &table).unwrap(), text);
@@ -533,7 +664,7 @@ fn generated_scalar_translation() {
             execution_context: original.execution_context,
         };
         let lifted = crate::tir::lower_from_simple::lower_to_tir(&env, &simple);
-        let transport = Verified::new(&lifted).unwrap();
+        let mut transport = Verified::new(&lifted).unwrap();
         let expected = validate(
             &mut body,
             &inputs,
@@ -555,11 +686,19 @@ fn generated_scalar_translation() {
         let text = print_function_text(&body, &table).unwrap();
         let replay = parse_function_text(&text, &|_| None).unwrap();
         assert_eq!(print_function_text(&replay, &table).unwrap(), text);
-        let verified = Verified::new(&replay).unwrap();
+        let mut verified = Verified::new(&replay).unwrap();
         late += body.blocks().map(|block| block.ops.len()).sum::<usize>();
         // Execute the same parameterized Python function in CPython and the
         // product. Printing keeps erasure of the assertion observable.
-        println!("PY> def binary_{index}(x, y): return x {symbol} y");
+        if rebind {
+            println!("PY> def binary_{index}(x, y):");
+            println!("PY>     old = bool(x)");
+            println!("PY>     x {symbol} y");
+            println!("PY>     new = bool(x)");
+            println!("PY>     return old, x, new, not new");
+        } else {
+            println!("PY> def binary_{index}(x, y): return x {symbol} y");
+        }
         println!("PY> for x, y, want in (");
         for (args, answer) in inputs.iter().zip(expected) {
             assert_eq!(

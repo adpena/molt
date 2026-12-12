@@ -1144,8 +1144,10 @@ reads the same body, and backend builders choose the instruction for the primiti
 
 [Executable TIR](foundation/25_op_kind_registry.md#executing-the-definition-hf-1069-hf-1075-hf-1080)
 connects editable functions, execution and validation in one dependency
-chain. The shared exact scalar operation now reaches test execution
-across the SimpleIR round trip and the two target plans. Batching many
+chain. Arithmetic, integral bitwise operations and rich comparisons now
+reach test execution across the SimpleIR round trip and the two target
+plans. The C API and the compiler share the comparison identity through
+the layout-independent leaf. Batching many
 observations in one program amortizes the measured compiler rebuild for
 each backend. The next cost to remove is that rebuild on unaffected edits.
 Keep the compiled-function comparison independent of the operation body

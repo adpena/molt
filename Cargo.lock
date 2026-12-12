@@ -2907,6 +2907,7 @@ dependencies = [
  "molt-cpython-abi-test-support",
  "molt-lang-obj-model",
  "molt-runtime-platform",
+ "molt-scalar",
  "once_cell",
  "parking_lot 0.13.0",
  "serde_json",
