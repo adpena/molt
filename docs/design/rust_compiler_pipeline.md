@@ -1039,6 +1039,27 @@ from the same class stamp. A writer through the frame invalidates
 forwarding. Rebinding the name of a class cannot invalidate the identity
 of the original statement or redirect a lookup on an existing instance.
 
+The body issuer runs before the module owner seals its class models.
+Rust records the global read and call coordinates and the operation
+index. It captures a field receiver with the object operand, before
+an augmented assignment can replace the local. A reaching constructor
+must survive the home join. An ordinary parameter annotation supplies
+no receiver identity. The method descriptor supplies the declared
+receiver and the namespace premise can prove exactness. A backedge,
+a write through the frame or a possible class reassignment invalidates
+the corresponding proof.
+
+Protocol 47 carries the allocation, direct initializer entry, parameter
+store and field instructions with the frame. Binding fills the existing
+class statement stamp, version, offsets and callable symbols. It uses the
+same constructor, field projection and release proofs as module statements.
+The captured callable remains operand zero on guarded calls. A direct
+initializer instead adopts the allocated instance in that position. An
+unproved call keeps the original runtime protocol and exception edge.
+Binding resolves optional aliases before locations are sealed. Frames
+without a selected relocation retain the original encoded operations.
+This avoids rewalking a Python body or requesting a second lowering pass.
+
 ### Observed coverage
 
 At `b103718dc9` the Linux x86-64 publisher issued bodies for all
