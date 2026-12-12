@@ -151,8 +151,9 @@ def test_lowering_a_dependent_module_leaves_known_class_info_frozen() -> None:
         "    pass\n",
         known=known,
     )
-    # The consumer derived exception-subclass facts in its own side table.
-    assert consumer._exception_subclass_memo
+    # Force the dependent lookup even when Rust already lowered the reads.
+    assert consumer._class_is_exception_subclass(ClassId("pkg.base", "Error"))
+    assert not consumer._class_is_exception_subclass(ClassId("pkg.base", "Point"))
     assert _snapshot(known) == before, "a dependent module mutated a shared ClassModel"
     assert _digest(known) == digest_before
 

@@ -413,9 +413,15 @@ def test_nested_callables_read_only_their_own_exported_facts(
         generator.prepare_source(
             "def read(x): return x\n"
             "def molt_main(x): return x\n"
-            "def outer():\n"
+            "def direct():\n"
             "    def read(x): return x\n"
             "    async def other(x): return x\n"
+            "    return read, other\n"
+            # The closure owns a Python hint consumer. The direct body
+            # publishes both children without re-entering that consumer.
+            "def outer(y):\n"
+            "    def read(x): return y, x\n"
+            "    async def other(x): return y, x\n"
             "    return read, other\n"
         )
     )
