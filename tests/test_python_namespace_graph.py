@@ -725,6 +725,8 @@ def test_frame_locals_writer_joins_and_binds_the_policy() -> None:
         ("import sys\ndef f():\n    return read(sys._getframe(1), key)\n", 1),
         ("from inspect import currentframe as here\nsink(here())\n", 1),
         ("def f(tb):\n    sink(tb.tb_frame)\n", 1),
+        ("def f(provider, callback):\n    provider.settrace(callback)\n", 1),
+        ("import sys\ndef f(callback):\n    sys.settrace(callback)\n", 1),
         ("read = getattr\n", 1),
         ("def f(frame, key):\n    return getattr(frame, key)['x']\n", 0),
         ("def f(frame):\n    return getattr(frame, 'f_locals')\n", 1),
