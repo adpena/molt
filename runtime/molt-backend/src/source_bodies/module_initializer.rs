@@ -617,7 +617,16 @@ impl<'t> Emitter<'t> {
     ) -> Lowered<Operand> {
         let key = self.string(name);
         let mut op = OpIR::new(OpKind::ModuleGetGlobal);
-        op.runtime_requirement_bits = simpleir_runtime_attribute_requirements(name).bits();
+        // A live read can select a replacement or fall through to builtins.
+        // Keep requirements from every possible alias, never exact identity.
+        let mut requirements = simpleir_runtime_attribute_requirements(name);
+        for &alias in self.source.module_imports().members(name) {
+            let Node::Alias { name: member, .. } = self.tree.node(alias) else {
+                unreachable!("import binding without an alias")
+            };
+            requirements = requirements.union(simpleir_runtime_attribute_requirements(member));
+        }
+        op.runtime_requirement_bits = requirements.bits();
         op.args = Some(vec![module, key]);
         if let Some(slot) = self.global_slot(name) {
             op.cold_mut().global_slot = Some(slot);

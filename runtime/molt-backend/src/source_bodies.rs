@@ -129,6 +129,7 @@ impl Serialize for SourceOp {
         if op.runtime_requirement_bits != 0 {
             map.serialize_entry("runtime_requirement_bits", &op.runtime_requirement_bits)?;
         }
+        optional!("runtime_symbol", &op.cold().runtime_symbol);
         optional!("s_value", &op.s_value);
         optional!("source_end_line", &self.end_line);
         optional!("source_line", &op.source_line);
@@ -386,7 +387,6 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
-    import_bindings: &'t BTreeSet<Box<str>>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
@@ -462,7 +462,6 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
-            import_bindings: source.module_import_names(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
@@ -2648,7 +2647,7 @@ impl<'t> Emitter<'t> {
             func,
             args,
             keywords,
-            self.import_bindings,
+            self.source.module_imports(),
         ) {
             let callable = self.captured_expression(func)?.name;
             return self.builder_call(BuilderTarget::Expanded(callable), args, keywords, pos);

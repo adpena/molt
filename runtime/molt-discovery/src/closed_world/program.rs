@@ -701,8 +701,7 @@ impl ProgramSource {
         self.scopes()
     }
 
-    /// Module DEF_IMPORT names used by CPython's stack-call selection.
-    pub fn module_import_names(&self) -> &BTreeSet<Box<str>> {
+    pub fn module_imports(&self) -> &symtable::ModuleImports {
         &self.code_metadata.module_imports
     }
 
@@ -1542,14 +1541,10 @@ mod tests {
             TargetMinor::Py315,
         )
         .unwrap();
-        assert_eq!(
-            source
-                .module_import_names()
-                .iter()
-                .map(Box::as_ref)
-                .collect::<Vec<_>>(),
-            ["global_alias"],
-        );
+        let imports = source.module_imports();
+        assert!(imports.defined_at_module_level("global_alias"));
+        assert!(!imports.defined_at_module_level("local_alias"));
+        assert!(!imports.defined_at_module_level("class_alias"));
         assert!(source.table.get().is_none());
     }
 

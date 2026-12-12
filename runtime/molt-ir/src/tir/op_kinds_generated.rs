@@ -16814,19 +16814,28 @@ pub fn simpleir_runtime_attribute_requirements(name: &str) -> SimpleIrRuntimeReq
 
 /// Canonical runtime symbol for a statically resolved Python module callable.
 #[inline]
-pub fn simpleir_qualified_callable_runtime_symbol(qualified: &str) -> Option<&'static str> {
-    match qualified {
-        "builtins.__import__" => Some("molt_importlib_import_transaction"),
-        "importlib.import_module" => Some("molt_importlib_import_module"),
-        "importlib.reload" => Some("molt_importlib_reload"),
-        "inspect.currentframe" => Some("molt_inspect_currentframe"),
-        "runpy.run_module" => Some("molt_runpy_run_module"),
-        "runpy.run_path" => Some("molt_runpy_run_path"),
-        "sys._getframe" => Some("molt_getframe"),
-        "sys.getprofile" => Some("molt_sys_getprofile"),
-        "sys.gettrace" => Some("molt_sys_gettrace"),
-        "sys.setprofile" => Some("molt_sys_setprofile"),
-        "sys.settrace" => Some("molt_sys_settrace"),
+pub fn simpleir_qualified_callable_runtime_symbol(
+    module: &str,
+    member: &str,
+) -> Option<crate::runtime_fn_generated::RuntimeFn> {
+    match (module, member) {
+        ("builtins", "__import__") => {
+            Some(crate::runtime_fn_generated::RuntimeFn::ImportlibImportTransaction)
+        }
+        ("importlib", "import_module") => {
+            Some(crate::runtime_fn_generated::RuntimeFn::ImportlibImportModule)
+        }
+        ("importlib", "reload") => Some(crate::runtime_fn_generated::RuntimeFn::ImportlibReload),
+        ("inspect", "currentframe") => {
+            Some(crate::runtime_fn_generated::RuntimeFn::InspectCurrentframe)
+        }
+        ("runpy", "run_module") => Some(crate::runtime_fn_generated::RuntimeFn::RunpyRunModule),
+        ("runpy", "run_path") => Some(crate::runtime_fn_generated::RuntimeFn::RunpyRunPath),
+        ("sys", "_getframe") => Some(crate::runtime_fn_generated::RuntimeFn::Getframe),
+        ("sys", "getprofile") => Some(crate::runtime_fn_generated::RuntimeFn::SysGetprofile),
+        ("sys", "gettrace") => Some(crate::runtime_fn_generated::RuntimeFn::SysGettrace),
+        ("sys", "setprofile") => Some(crate::runtime_fn_generated::RuntimeFn::SysSetprofile),
+        ("sys", "settrace") => Some(crate::runtime_fn_generated::RuntimeFn::SysSettrace),
         _ => None,
     }
 }

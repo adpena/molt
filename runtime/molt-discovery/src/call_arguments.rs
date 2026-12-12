@@ -1,8 +1,8 @@
 //! The call instruction and operand order are properties of the source site.
 //! Discovery observes the same interleaved effects that emission executes.
 
+use crate::symtable::ModuleImports;
 use crate::{Node, NodeId, Tree};
-use std::collections::BTreeSet;
 
 pub const STACK_USE_GUIDELINE: usize = 30;
 
@@ -24,7 +24,7 @@ pub fn expanded(
     func: NodeId,
     args: &[NodeId],
     keywords: &[NodeId],
-    imports: &BTreeSet<Box<str>>,
+    imports: &ModuleImports,
 ) -> bool {
     if args
         .iter()
@@ -41,7 +41,7 @@ pub fn expanded(
     if let Node::Attribute { value, .. } = tree.node(func)
         && args.len() + keywords.len() + usize::from(!keywords.is_empty()) < STACK_USE_GUIDELINE
     {
-        return matches!(tree.node(*value), Node::Name {id, ..} if imports.contains(id));
+        return matches!(tree.node(*value), Node::Name {id, ..} if imports.defined_at_module_level(id));
     }
     true
 }

@@ -15,7 +15,7 @@
 //! Proof: the CPython differential compares both facts with each minor's
 //! own `symtable` over its standard library, SQLGlot and Ruff's corpus.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::TargetMinor;
@@ -226,6 +226,30 @@ pub const TYPE_FORMAT: &str = ".format";
 pub const CLASS_ANNOTATE: &str = "__annotate_func__";
 pub const CLASS_MAPPING_CELL: &str = "__classdict__";
 
+/// A module symbol can be written by a nested explicit global import.
+/// Only module-level imports count for CPython stack-call selection, but
+/// every possible imported member contributes to acquisition requirements.
+#[derive(Default)]
+struct ImportBinding {
+    module_level: bool,
+    members: Vec<NodeId>,
+}
+
+#[derive(Default)]
+pub struct ModuleImports(BTreeMap<Box<str>, ImportBinding>);
+
+impl ModuleImports {
+    pub(crate) fn defined_at_module_level(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|binding| binding.module_level)
+    }
+
+    pub fn members(&self, name: &str) -> &[NodeId] {
+        self.0
+            .get(name)
+            .map_or(&[], |binding| binding.members.as_slice())
+    }
+}
+
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
@@ -235,11 +259,12 @@ pub(crate) struct CodeMetadata {
     pub freevars: HashMap<NodeId, Vec<Box<str>>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
     pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
-    pub module_imports: BTreeSet<Box<str>>,
+    pub module_imports: ModuleImports,
     pub static_attributes: HashMap<NodeId, Vec<Box<str>>>,
 }
 
 pub struct SymbolTable {
+    imports: ModuleImports,
     entries: Vec<Entry>,
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
@@ -273,12 +298,7 @@ impl SymbolTable {
 
     pub(crate) fn into_code_metadata(mut self) -> CodeMetadata {
         let mut metadata = CodeMetadata::default();
-        let module = self.entry(Self::TOP);
-        metadata.module_imports = module
-            .names()
-            .filter(|name| module.flags(name) & DEF_IMPORT != 0)
-            .map(Box::from)
-            .collect();
+        metadata.module_imports = self.imports;
         metadata.suspended_methods = self.suspended_methods;
         let mut functions = HashMap::new();
         let owners = self
@@ -396,6 +416,7 @@ impl SymbolTable {
 /// `Lib/symtable.py`'s `symtable(source)` for an admitted module tree.
 pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
     let mut builder = Builder {
+        imports: ModuleImports::default(),
         tree,
         minor: target.minor(),
         entries: Vec::new(),
@@ -446,6 +467,7 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         error
     })?;
     Ok(SymbolTable {
+        imports: builder.imports,
         entries,
         classes: builder.classes,
         functions: builder.functions,
@@ -455,6 +477,7 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
 }
 
 struct Builder<'a> {
+    imports: ModuleImports,
     tree: &'a Tree,
     minor: u8,
     entries: Vec<Entry>,
@@ -1094,7 +1117,7 @@ impl<'a> Builder<'a> {
                 if *is_lazy {
                     self.lazy_import_context("import", line)?;
                 }
-                self.aliases(names)?;
+                self.aliases(names, false)?;
             }
             Node::ImportFrom {
                 module,
@@ -1110,7 +1133,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                self.aliases(names)?;
+                self.aliases(names, true)?;
                 if self.minor >= 14 && *level == 0 && module.as_deref() == Some("__future__") {
                     let position = self.tree.position(id).expect("statements have positions");
                     let (fut_line, fut_end_line, fut_end_col) =
@@ -1199,7 +1222,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn aliases(&mut self, names: &[NodeId]) -> Result<()> {
+    fn aliases(&mut self, names: &[NodeId], from: bool) -> Result<()> {
         for &alias in names {
             let Node::Alias { name, asname } = self.node(alias) else {
                 unreachable!("aliases")
@@ -1214,6 +1237,15 @@ impl<'a> Builder<'a> {
             }
             let store = bound.split('.').next().unwrap_or(bound);
             self.add_def(store, DEF_IMPORT, line)?;
+            let module_level = self.cur() == SymbolTable::TOP;
+            if module_level || (from && self.lookup(store) & DEF_GLOBAL != 0) {
+                let bound = self.maybe_mangle(store);
+                let binding = self.imports.0.entry(bound).or_default();
+                binding.module_level |= module_level;
+                if from && asname.is_some() {
+                    binding.members.push(alias);
+                }
+            }
         }
         Ok(())
     }

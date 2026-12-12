@@ -5,6 +5,7 @@ use molt_discovery::catalog_generated::compiler_intrinsic_callable;
 use molt_discovery::closed_world::scan::is_compiler_intrinsics_module;
 use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_kinds_generated::simpleir_qualified_callable_runtime_symbol;
 use molt_ir::{OpIR, OpKind};
 use molt_python_identity::PythonIdentity;
 use std::collections::BTreeMap;
@@ -96,7 +97,7 @@ impl Emitter<'_> {
                     let mut value = self.import_value(alias, name, &[], 0, pos)?;
                     if asname.is_some() {
                         for attr in name.split('.').skip(1) {
-                            value = self.import_member(value, attr, pos);
+                            value = self.import_member(value, None, attr, pos);
                         }
                     }
                     self.store_import_name(tree.import_binding(alias), value, position)?;
@@ -161,7 +162,12 @@ impl Emitter<'_> {
                         let module = self.module.clone().expect("admitted module star import");
                         self.emit_effect(OpKind::ModuleImportStar, [value.clone(), module], pos);
                     } else {
-                        let member = self.import_member(value.clone(), member, pos);
+                        let provider = if *level == 0 {
+                            imported.as_deref()
+                        } else {
+                            None
+                        };
+                        let member = self.import_member(value.clone(), provider, member, pos);
                         self.store_import_name(tree.import_binding(alias), member, position)?;
                     }
                 }
@@ -196,8 +202,19 @@ impl Emitter<'_> {
         self.store_callable_name(name, value, pos)
     }
 
-    fn import_member(&mut self, module: String, name: &str, pos: Option<Position>) -> String {
+    fn import_member(
+        &mut self,
+        module: String,
+        provider: Option<&str>,
+        name: &str,
+        pos: Option<Position>,
+    ) -> String {
         let mut op = OpIR::new(OpKind::ModuleImportFrom);
+        if let Some(entry) =
+            provider.and_then(|module| simpleir_qualified_callable_runtime_symbol(module, name))
+        {
+            op.cold_mut().runtime_symbol = Some(entry);
+        }
         op.runtime_requirement_bits = super::simpleir_runtime_attribute_requirements(name).bits();
         op.args = Some(vec![module, self.string(name)]);
         self.value(op, pos).name

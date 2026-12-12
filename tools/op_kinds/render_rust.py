@@ -1365,15 +1365,19 @@ def _render_simpleir_runtime_semantics(data: dict) -> str:
             "}\n\n",
             "/// Canonical runtime symbol for a statically resolved Python module callable.\n",
             "#[inline]\n",
-            "pub fn simpleir_qualified_callable_runtime_symbol(qualified: &str) -> Option<&'static str> {\n",
-            "    match qualified {\n",
+            "pub fn simpleir_qualified_callable_runtime_symbol(module: &str, member: &str) -> Option<crate::runtime_fn_generated::RuntimeFn> {\n",
+            "    match (module, member) {\n",
         ]
     )
     for row in sorted(
         data.get("simpleir_runtime_qualified_callable", []),
         key=lambda item: item["qualified"],
     ):
-        lines.append(f'        "{row["qualified"]}" => Some("{row["symbol"]}"),\n')
+        module, member = row["qualified"].rsplit(".", 1)
+        variant = _wire.variant(row["symbol"].removeprefix("molt_"))
+        lines.append(
+            f'        ("{module}", "{member}") => Some(crate::runtime_fn_generated::RuntimeFn::{variant}),\n'
+        )
     lines.extend(
         [
             "        _ => None,\n",
