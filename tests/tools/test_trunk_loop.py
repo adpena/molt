@@ -803,10 +803,28 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         monkeypatch.setattr(
             disk_capacity, "_default_measure_free_bytes", lambda _: free
         )
-        admit()
+        # Explicit recovery after earlier collectors restored the floor
+        # must not scan every package or evict a complete warm target.
+        trunk_loop.collect_farm_targets(
+            host,
+            required_free_bytes=goal,
+            environ={},
+            held_slot_fd=slot.lock.file.fileno(),
+        )
         assert newer.exists() != other.exists()
         admit()
         assert not newer.exists() and not other.exists()
+        # The same zero slice must never hide a recoverable disk shortage.
+        first = unit("3", 1)
+        second = unit("4", 2, "lib-molt_ir", "molt-ir")
+        free = disk_capacity.minimum_headroom_bytes({}) - 1
+        trunk_loop.collect_farm_targets(
+            host,
+            required_free_bytes=goal,
+            environ={},
+            held_slot_fd=slot.lock.file.fileno(),
+        )
+        assert not first.exists() and not second.exists()
         assert all(
             path.is_dir() for path in (survivor, test, uncertain, recent, latest)
         )

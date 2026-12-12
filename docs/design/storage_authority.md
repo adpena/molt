@@ -1217,8 +1217,12 @@ each slot gets 200 ms plus the current package. Keep a single ordering hint
 on its existing run-owner lock, the digest of the last package coordinate.
 A missing or torn hint changes only where the next admission starts. It
 cannot select a path or authorize a move. Within a package always retire
-by last use. Below the floor and on explicit reclaim ignore the hint and
-merge the last-use order across all eligible shared packages.
+by last use. On Lima a command-free reclaim launched below the floor
+reached 27,824,906,240 free bytes before unit lookup, then still spent
+2.665 s looking for more. Decide from measured space at the slot, including
+on explicit reclaim. At or above the floor resume bounded collection and
+preserve whole targets. Below the floor or for a backing deficit ignore
+the hint and merge the last-use order across all eligible shared packages.
 
 On Lima two collected, retired runs still charged 20 GiB each to the
 backing volume. Key each hold by commit and run ID. Before reserving,

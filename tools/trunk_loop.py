@@ -3390,7 +3390,7 @@ def collect_farm_targets(
     from molt.cache_eviction import reclaim_shared_stdlib
     from molt.checkout_state import LAST_USE_STAMP
     from molt.default_paths import _default_molt_cache
-    from molt.disk_capacity import _default_measure_free_bytes
+    from molt.disk_capacity import _default_measure_free_bytes, minimum_headroom_bytes
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
     from molt.file_publication import resolve_owned_path
 
@@ -3525,6 +3525,11 @@ def collect_farm_targets(
                             f"{host.name}: slot {slot} skipped: target record differs"
                         )
                         continue
+                    # Once earlier collectors have restored admission,
+                    # explicit reclaim gets the same slice as proactive work.
+                    floor = minimum_headroom_bytes(env)
+                    free = measure(custody)
+                    bounded = not backing_deficit and free >= floor
                     with (
                         artifact_index._run_owner_lock(index, records[0].key) as owner,
                         artifact_index.exclusive_artifact_use(target) as admitted,
@@ -3537,7 +3542,7 @@ def collect_farm_targets(
                             free = artifact_index.retire_superseded_units(
                                 records[0],
                                 _REPO_ROOT / "Cargo.lock",
-                                admission_owner=owner if units_only else None,
+                                admission_owner=owner if bounded else None,
                                 required_free_bytes=required_free_bytes,
                                 measure_free=lambda _: measure(custody),
                             )
@@ -3551,7 +3556,13 @@ def collect_farm_targets(
                                 measure=measure,
                                 environ=env,
                             )
-                    if own or units_only:
+                    # Do not evict a whole target on an incomplete search.
+                    if (
+                        own
+                        or units_only
+                        or bounded
+                        or (not backing_deficit and free >= floor)
+                    ):
                         continue
                     if free >= required_free_bytes:
                         break
