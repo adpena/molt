@@ -221,18 +221,18 @@ pinned controller launches the worker directly. It preserves the controller's
 original process acknowledgement. This lets a landing test a candidate's
 worker under main's controller.
 Before running commands the worker stores its held slot flock in that service
-and durably publishes its slot number. The manager keeps the flock through
+and publishes the build slot number or null for independent work. The manager keeps the flock through
 service stop, including while stopping descendants that closed their inherited
-descriptor. WSL keeps its client waiting for the service. Reusing the slot,
-reclaiming its Cargo target, and retiring a run's stage and worktrees use that
-flock. Retirement refuses a launched run with a missing slot record.
+descriptor. WSL keeps its client waiting for the service. The service
+state decides retirement of its own stage and worktrees.
 The service publishes the terminal receipt after its worker tree stops.
 Collection accepts it after the service stops. Cancellation
 uses the nonce-owned service's stop operation. Native Windows and macOS
 retain their runs if a cancellation would need to signal a process.
 
-Each slot's Cargo target has its own storage index under the host custody
-root. Windows and macOS lack this farm lock handoff. Their slot targets and
+Linux runs retire their Cargo target with the stage. Previously indexed slot
+targets remain under the farm collector. Windows and macOS lack this farm
+lock handoff. Their slot targets and
 launched run allocations stay outside automatic farm reclamation.
 
 The inventory declares eligible purposes. `tools/trunk_landing.farm_platform`
@@ -280,8 +280,10 @@ Mac share finishes. Measured motivation (2026-11-29): one postsubmit of 3952c10d
 spent 23,156 gate-seconds (about 4 hours wall) on the CPU-saturated Mac while
 molt-gate's 24 cores were idle.
 
-A shared writer takes a numbered slot and its own Cargo target,
-`<custody_root>/target/.farm-slot-<N>/target/cargo`, across run worktrees.
+A Linux shared writer takes a numbered grant. Its Cargo target lives
+under its nonce-owned stage. Kache and the content-addressed product
+store remain shared under the artifact root. A build never opens an
+earlier worker's mutable target. See the [restore trials](storage_authority.md#disposable-builders).
 On a measured shortfall the collector tries one host-wide flock and exits
 successfully if it is held. It first retires idle shared-stdlib generations
 on the short volume, in last-use order. The canonical generation directories

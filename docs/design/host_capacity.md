@@ -512,7 +512,14 @@ On 12 December 2026, 00:00–03:30 UTC, the Lima cohort completed 64 runs
 acquisition the 52 shared-target exec arrivals with receipts averaged 85.09 s.
 Nine mixed landings averaged 113.70 s and four collectors averaged 43.23 s.
 The one target-free exec spent 56.81 s reaching a slot and 0.75 s executing.
-Those intervals include worker preflight. The records cannot separate warm
+Those intervals include worker preflight. During a five-minute placement
+trial on 7b602401d2 (03:58–04:03 UTC) three additional target-free runs
+completed with both numbered locks held at admission, 36 per hour in that
+short window. Two exec jobs averaged 6.35 s to admission, a pytest
+measurement took 4.54 s. The first two finished before either numbered
+slot opened. The old policy would have waited at least 195 and 89 s for a
+slot on that timeline. The cohorts have different mixes and observation
+windows. Do not extrapolate a whole-farm speedup. The records cannot separate warm
 and cold builds. The inventory has two active numbered slots per Linux host.
 Historical lock files for retired slots are collector inputs only.
 

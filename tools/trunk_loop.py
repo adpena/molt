@@ -3077,7 +3077,7 @@ def start_retirement(record_path: Path, *, inventory_path: Path) -> None:
 
 
 def slot_cargo_target(custody_root: Path, slot: int) -> Path:
-    """The Cargo target of one worker slot on a farm host.
+    """The recorded resident target for collection or non-Linux workers.
 
     Cargo names a path package's artifacts by its path relative to the
     workspace root, so two run worktrees at different commits produce the same
@@ -3573,7 +3573,7 @@ def collect_farm_targets(
         _release_file_lock(collector)
 
 
-def worker_environment(record: dict, slot: int | None) -> dict[str, str]:
+def worker_environment(record: dict) -> dict[str, str]:
     from molt.cargo_execution_policy import farm_build_cache_environment
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
@@ -3601,13 +3601,10 @@ def worker_environment(record: dict, slot: int | None) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8"
     )
     root = Path(record["host"]["custody_root"])
-    # Preflight owns no shared target. An isolated writer's files retire
-    # with its guarded stage, even if the command fails.
-    baseline["CARGO_TARGET_DIR"] = str(
-        slot_cargo_target(root, slot)
-        if slot is not None
-        else Path(record["stage"]) / "target" / "cargo"
-    )
+    # Linux builds share products and kache through the artifact root.
+    # Mutable outputs belong to the run, including failures and cancellation.
+    # Other platforms retain their existing slot and retirement contract.
+    baseline["CARGO_TARGET_DIR"] = str(Path(record["stage"]) / "target" / "cargo")
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
     # Each run builds a different commit, so incremental state is rarely
     # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
@@ -3868,7 +3865,7 @@ def preflight_worker(
     from tools.venv_exec import venv_env, venv_python
 
     checkout = Path(record["checkout"])
-    env = worker_environment(record, None)
+    env = worker_environment(record)
     instruction = "Run `molt doctor --strict` in this worker environment and `molt setup` for provisioning instructions."
     generation = selected_development_environment(checkout, env)
     if generation is None:
@@ -3973,8 +3970,7 @@ RUN_LOCK = "trunk-worker.run.lock"
 
 
 class WorkerSlot(NamedTuple):
-    """A service lifetime lock and optionally a numbered shared
-    Cargo target (`slot_cargo_target`)."""
+    """A service lifetime lock and optionally a numbered build grant."""
 
     lock: _FileLockHandle
     index: int | None
@@ -3994,8 +3990,8 @@ def _acquire_worker_slot(
     count bounds the host's concurrent memory (``max_workers`` in
     tools/cross_hosts.toml). A busy host queues the run, as a remote
     execution scheduler queues actions, instead of refusing it. Waiters take
-    slots by ``rank`` (``FarmPurpose.slot_rank``), then ``arrival_ns``, the
-    run's recorded creation time: when the first poller won, a run waited
+    slots by creation time adjusted for the purpose's finite head start.
+    When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
     """
     from molt.file_locks import FileLockTimeout, _try_acquire_file_lock
@@ -4218,7 +4214,7 @@ def worker(record_path: Path) -> int:
             write_json(stage / "worker-slot.json", slot.index)
         from molt.file_publication import resolve_owned_path
 
-        if slot.index is not None:
+        if slot.index is not None and not inherited_slot:
             target = resolve_owned_path(
                 slot_cargo_target(Path(record["host"]["custody_root"]), slot.index)
             )
@@ -4253,7 +4249,7 @@ def worker(record_path: Path) -> int:
                 stage,
                 Path(env["CARGO_TARGET_DIR"]),
                 env,
-                held_slot_fd=slot_fd if target is not None else None,
+                held_slot_fd=slot_fd if slot.index is not None else None,
                 builds=demand.builds,
             )
         if target is not None:

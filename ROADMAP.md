@@ -117,8 +117,8 @@ buffer kernels, behind the gate in
 
 - Farm jobs carry the planner's resource and target effects into placement.
   Share owned build stores and retire each builder's private state with its run.
-  Require the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
-  before moving shared builds off warm targets.
+  Extend the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
+  to heavy compiler builds and the full landing budget.
 
 - No import-system redesign lands unless the `test_importlib` cell and the
   import finding tests stay green.

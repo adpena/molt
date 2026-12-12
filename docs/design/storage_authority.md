@@ -1180,27 +1180,38 @@ after collection. Lima uses the staged controller for a backing shortfall.
 eligible pool. Only a fresh observation can admit subsequent work.
 
 Scratch-only requests use the scratch budget (4 GiB by default) and a
-bounded evidence reservation on Lima. Isolated writers retain the build
-floor but allocate a run-owned target, retired with the closed stage. Neither
-creates a resident slot target. Shared builds keep their numbered targets
-until the following comparison establishes the cost of moving them.
+bounded evidence reservation on Lima. Writers retain build headroom.
+The Linux service holds its lock until the worker tree closes. Mutable
+Cargo output lives at STAGE/target/cargo. Only gates within the run may
+share it. Archive collection excludes this directory. The same verified
+stage retirement removes it after success or failure. Keep the shared
+product and kache stores under the host artifact root. Retire earlier
+resident targets only under the existing indexed collector and slot locks.
 
-**The cost to measure first.** Today a run is fast because it finds a warm
-Cargo target. A disposable run must take its warmth from the cache. Before
-any warm target is given up, measure on molt-linux, same commit, three
-times each: a consumer gate on the warm slot target; the same gate on an
-empty target restored from the kache store; the same on an empty target
-and an empty store. The second number is the price of this design. If it
-is within the landing budget, slot targets become per-run. If it is not,
-the gap names the work: what the cache fails to restore, and why.
+**Price of a fresh target.** Lima 5256298619 on 12 December 2026, run
+439de0c3. The changed-crate consumer gate executed its declared
+molt-discovery filesystem lib cell on dev-fast, bypassing receipt reuse
+by invoking run_cell. One priming build preceded three interleaved trials
+per condition. The identical 131 tests passed in every execution.
+
+| Target and kache store | Times in seconds | Median |
+| --- | --- | --- |
+| Warm slot, shared | 7.875, 8.881, 8.114 | 8.114 |
+| Empty, shared | 12.757, 9.906, 12.371 | 12.371 |
+| Empty, empty | 24.309, 23.221, 24.771 | 24.309 |
+
+The fresh target added 4.257 s at the median, within the 600 s try-run
+budget on this cell. Cargo reported 176 compiling lines for each fresh
+target and zero for the warm target. These lines count Cargo work, not
+rustc cache misses. The other slot ran concurrently. Neither an LLVM
+build nor whole-landing latency is qualified by this sample.
 
 **Slices.**
 
 1. The run's tools come from the run's checkout; the resident checkout is
    deleted with its last caller. (Removes the stale collector.)
 2. The three-way measurement above, recorded here.
-3. Per-run targets restored from the store, if slice 2 allows; else the
-   cache gaps it named, then this.
+3. Per-run Linux targets restored from the store. Qualify larger cells separately.
 4. A host check at run start: any process or directory that no record
    names is reported and retired by the collector. A host that drifts
    from image plus stores is a failure, not a habit.
