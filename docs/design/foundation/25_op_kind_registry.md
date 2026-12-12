@@ -886,7 +886,8 @@ A verified borrow admits the graph and exception regions once per phase.
 Mutation ends the borrow. An execution frame reuses its sparse register
 map and operand vector across inputs. Each invocation clears all bindings.
 Allocation follows visited definitions, independent of the largest id in
-an edited file. Parallel edge arguments are read before any are rebound. Fuel charges blocks and instructions. Exact observations distinguish
+an edited file. Parallel edge arguments are read before any
+are rebound. Fuel charges blocks and instructions. Exact observations distinguish
 types and float bits, including negative zero. Return, branch, conditional
 branch and integer switch execute. Unsupported instructions, state dispatch,
 unwind, unreachable, missing values and budget exhaustion fail validation.
@@ -896,8 +897,10 @@ The generated domain covers +, −, ×, true and floor division, remainder,
 six comparisons, three bitwise operations, two shifts and three augmented
 assignments. A rebinding function returns the old truth, the new value, its
 truth and the negation of that truth. This detects a stale predicate across
-a join even when the arithmetic result is correct. It exercises real
-late expansion, including boxed tag tests, unboxing, conversions, checked
+a join even when the arithmetic result is correct. Another function
+branches on the comparison and passes the two source values to the
+join in opposite orders. The predicate and both values escape in a tuple.
+These functions exercise real late expansion, including boxed tag tests, unboxing, conversions, checked
 results and actual numeric runtime callees recovered from typed generated
 entries. Other partial rules include immutable tuples, strings, truth,
 identity where class suffices, unary operations and exact builtin folds.
@@ -915,10 +918,32 @@ apply its transformation and call `before.check(phase, &body)`. The TIR
 test module owns this API. It retains only the baseline answers. The branch
 test now returns different values on its two edges. The boxed-add test
 uses the same function fixture as the generator. The observer visits
-mutations even if a pass forgets to report a change.
+mutations even if a pass forgets to report a change. The typed observation
+point identifies the SimpleIR round trip, pass position within a specific
+pipeline, optional snapshot restoration, late stage, cleanup or exit.
+Repeated passes can share a name. The name is only a diagnostic.
+
+On a wrong answer, replay the earliest discrepancy for that input. Try
+deleting each instruction in stable block order. Also try replacing all
+uses of its sole result with a same-typed operand, including uses on
+edges. Every accepted change removes an instruction. Recheck the proposed
+graph and replay the same target plan. Require the original input and
+answer, first failing point and observed wrong answer. A verifier rejection,
+a refusal or a panic cannot justify a reduction. The report includes
+the reduced function in the editable cache format. The signed-zero case
+injects a sign loss and checks that replay after a text round trip keeps
+that error, refuses a different pass position and discards a redundant
+positive sign. This is a local minimum over the tried edits.
 
 The wire round trip projects the input through the actual SimpleIR producer
-and consumer before late expansion. Operand-only scalar and checked
+and consumer before late expansion. A branch with arguments exercises
+the transport's slot stores and loads. After lifting, an immutable
+result follows the SSA operand identified by `copy_value_source`. The
+registry's explicit no-heap move classification replaces a repeated
+list of five operation kinds in that query. A different Copy can still
+denote an arbitrary runtime operation. Forwarding a value grants no
+permission to erase a store. The copy propagation pass separately
+checks provenance, custody and observable metadata. Operand-only scalar and checked
 operations obtain wire identity from the registry. The transport's Lshift
 and Rshift remain distinct from Shl and Shr, as required by its readers.
 The text and binary readers reject counters that would let a subsequent
@@ -999,18 +1024,14 @@ callback or resume has no answer. The existing Quint control-flow and
 exception models are suitable for exploring that protocol once these
 edges are executable. The scalar interval claim belongs in Lean.
 
-Keep the existing cache artifact as the unit of reduction. For larger
-failures, begin with the first failing transformation and its input.
-Remove unused blocks and definitions with their dependent uses, reduce
-operand graphs and branch arguments together, and simplify literals.
-Admit each proposal through the verifier and require the same phase and
-observable discrepancy on replay. A refusal, different exception site
-or unrelated mismatch cannot replace the original failure. Where the
-compiler input is Python, preserve the module boundary and binding
-environment during reduction. One mismatch appeared only in the smaller isolated
-experiment. The mixed batch had a different input as well. These steps
-describe the remaining general reducer. Only finite
-operand minimization is automatic today.
+Further reduction can remove whole blocks and dependent definitions,
+simplify literals and shrink branch arguments together. The existing
+`tools/fuzz_compiler_shrink.py` removes top-level Python statements and
+preserves a broad failure category. It cannot identify an SSA use or
+reproduce a particular transformation. Python reduction needs to
+preserve the module boundary and binding environment. One discrepancy
+surfaced in an isolated experiment whose input differed from the mixed
+batch. Keep that distinction observable during reduction.
 
 #### Evidence and donor decisions, 2026-12-11
 
@@ -1047,8 +1068,14 @@ output lines from arithmetic and bitwise checks on larger inputs. The
 three executable targets each matched all 4,851 lines. Cranelift took
 141.720 s to build and 215 ms to run. LLVM took 84.951 s and 155 ms.
 Linked Wasm took 52.705 s and 504 ms. These are single runs on different
-batches. They establish feasibility and
-coverage, with no matched speed ratio.
+batches. They establish feasibility and coverage, with no matched speed
+ratio.
+
+The six diamonds added 2,166 input observations, taking the total to
+6,942 and the late instruction count to 696. They exercise new paths
+within the same 32 kinds. On the pass test build the translation check
+took 367.5 ms, including source emission. The isolated CPython check took
+88 ms. Its stdout had one line per case.
 
 Running the pinned CPython batch continuously is a separate obligation
 from running the Rust test. A warmed compiler

@@ -29,18 +29,7 @@ pub fn copy_value_source(op: &TirOp) -> Option<ValueId> {
     if op.opcode != OpCode::Copy || op.results.len() != 1 || op.operands.is_empty() {
         return None;
     }
-    let kind_ok = match op.origin {
-        None => true,
-        Some(k) => matches!(
-            k,
-            molt_ir::OpKind::Copy
-                | molt_ir::OpKind::CopyVar
-                | molt_ir::OpKind::StoreVar
-                | molt_ir::OpKind::LoadVar
-                | molt_ir::OpKind::IdentityAlias
-        ),
-    };
-    if !kind_ok {
+    if !super::alias_analysis::copy_kind_is_explicit_no_heap_move(op.origin) {
         return None;
     }
     let src = op.operands[0];

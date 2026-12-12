@@ -7,7 +7,9 @@ use crate::tir::op_kinds_generated::{
     ALL_OPCODES, SccpConstantSeedRule, opcode_canonical_kind_table,
     opcode_sccp_constant_seed_rule_table,
 };
-use crate::tir::pass_manager::{build_default_pipeline, lower_observed};
+use crate::tir::pass_manager::{
+    LoweringBoundary, PassBoundary, build_default_pipeline, lower_observed,
+};
 use crate::tir::passes::fast_path_expansion::guarded_targets;
 use crate::tir::serialize::{parse_function_text, print_function_text};
 use crate::tir::{IntRange, OpCode, TargetInfo, Terminator, TirFunction, TirOp, TirType, ValueId};
@@ -114,8 +116,8 @@ impl<'a> Verified<'a> {
                 }
                 let results = step(body, op, code, args).ok_or_else(|| {
                     format!(
-                        "unsupported {:?} {:?} at {next:?}/{index} {:?}, operands {args:?}",
-                        op.opcode, op.runtime, op.source_span
+                        "unsupported {:?} {:?} {:?} at {next:?}/{index} {:?}, operands {args:?}, results {:?}",
+                        op.opcode, op.origin, op.runtime, op.source_span, op.results
                     )
                 })?;
                 observe(op.opcode);
@@ -246,7 +248,11 @@ fn step(
             )?;
             Int(i64::try_from(if code == FloorDiv { q } else { r }).ok()?)
         }
-        (Copy, [value]) if op.is_plain_value_copy() => value.clone(),
+        (Copy, [value, ..])
+            if crate::tir::passes::value_identity::copy_value_source(op).is_some() =>
+        {
+            value.clone()
+        }
         (BoxVal, [value]) => value.clone(),
         (IsInlineInt, [v]) => Bit(inline(v)),
         (IsBoolWord, [v]) => Bit(matches!(v, Bit(_))),
@@ -401,18 +407,169 @@ impl<'a> Observations<'a> {
         }
     }
 
-    pub(in crate::tir) fn check(&self, phase: &str, body: &TirFunction) {
+    fn mismatch(&self, phase: &str, body: &TirFunction) -> Option<(usize, Outcome)> {
         let expr = self.expression;
         let mut verified = Verified::new(body).unwrap_or_else(|e| panic!("{phase} {expr}: {e}"));
-        for (args, expected) in self.inputs.iter().zip(&self.expected) {
+        for (index, (args, expected)) in self.inputs.iter().zip(&self.expected).enumerate() {
             let observed = verified
                 .run(args, 4096)
                 .unwrap_or_else(|e| panic!("{phase} {expr} {args:?}: {e}"));
-            assert_eq!(
-                *expected, observed,
-                "{phase} {expr} {args:?} in {}",
-                body.name
+            if *expected != observed {
+                return Some((index, observed));
+            }
+        }
+        None
+    }
+
+    pub(in crate::tir) fn check(&self, phase: &str, body: &TirFunction) {
+        if let Some((index, observed)) = self.mismatch(phase, body) {
+            panic!(
+                "{phase} {} {:?} in {}: expected {:?}, observed {observed:?}",
+                self.expression, self.inputs[index], body.name, self.expected[index]
             );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Point {
+    Transport,
+    Optimization(PassBoundary),
+    Lowering(LoweringBoundary),
+    Exit,
+}
+
+type Observer<'a> = dyn FnMut(Point, &'static str, &TirFunction) + 'a;
+
+fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer<'_>) {
+    // Project and lift before late expansion. The transport has its own
+    // vocabulary (including shift aliases). Compare its actual operands,
+    // result order and call identity by execution, never by printed names.
+    let env = Default::default();
+    let simple = crate::FunctionIR {
+        module: None,
+        return_abi: body.return_abi,
+        name: body.name.clone(),
+        params: body.param_names.clone(),
+        ops: crate::tir::lower_to_simple::lower_to_simple_ir(&env, body),
+        param_types: None,
+        source_file: None,
+        is_extern: false,
+        codegen_partition: false,
+        frame_locals_exposed: false,
+        entries_resolved: false,
+        code_temperature: body.code_temperature,
+        execution_kind: body.execution_kind,
+        parameter_custody: Vec::new(),
+        execution_context: body.execution_context,
+    };
+    let lifted = crate::tir::lower_from_simple::lower_to_tir(&env, &simple);
+    observe(Point::Transport, "SimpleIR", &lifted);
+    build_default_pipeline(target.clone()).run_inner_with_options(
+        &env,
+        body,
+        false,
+        false,
+        |point, label, f| observe(Point::Optimization(point), label, f),
+    );
+    let targets = guarded_targets(body, None, &Default::default());
+    lower_observed(&env, body, target, &targets, |point, label, f| {
+        observe(Point::Lowering(point), label, f)
+    });
+    observe(Point::Exit, "late exit", body);
+}
+
+struct Disagreement<'a> {
+    point: Point,
+    inputs: &'a [Value],
+    expected: &'a Outcome,
+    observed: &'a Outcome,
+}
+
+impl Disagreement<'_> {
+    /// A refusal or an earlier, different discrepancy cannot reproduce a
+    /// failure. A pass name is diagnostic only. Repeated passes and optional
+    /// snapshot restores have distinct typed positions.
+    fn reproduces(
+        &self,
+        candidate: &TirFunction,
+        replay: &impl Fn(&mut TirFunction, &mut Observer<'_>),
+    ) -> bool {
+        let execute = |body: &TirFunction| Verified::new(body)?.run(self.inputs, 4096);
+        if !execute(candidate).is_ok_and(|answer| answer == *self.expected) {
+            return false;
+        }
+        let mut verdict = None;
+        replay(&mut candidate.clone(), &mut |point, _, body| {
+            if verdict.is_none() {
+                match execute(body) {
+                    Ok(result) if result == *self.expected => {}
+                    Ok(result) => verdict = Some(point == self.point && result == *self.observed),
+                    Err(_) => verdict = Some(false),
+                }
+            }
+        });
+        verdict == Some(true)
+    }
+
+    /// Greedy instruction deletion and same-type substitution. Every
+    /// accepted change strictly decreases the number of instructions.
+    /// Stable block order makes the witness independent of table order.
+    fn reduce(
+        &self,
+        original: &TirFunction,
+        replay: impl Fn(&mut TirFunction, &mut Observer<'_>),
+    ) -> TirFunction {
+        let mut best = original.clone();
+        let mut order = best.block_ids().collect::<Vec<_>>();
+        order.sort_unstable();
+        'smaller: loop {
+            for &block in &order {
+                for index in (0..best.block(block).ops.len()).rev() {
+                    let op = &best.block(block).ops[index];
+                    let replacement = op.operands.iter().filter_map(|input| {
+                        let [out] = op.results[..] else { return None };
+                        let ty = best.value_types.get(input)?;
+                        (Some(ty) == best.value_types.get(&out)).then_some((out, *input))
+                    });
+                    let mut improved = None;
+                    for substitution in std::iter::once(None).chain(replacement.map(Some)) {
+                        let mut candidate = best.clone();
+                        let removed = candidate.block_mut(block).ops.remove(index);
+                        for result in removed.results {
+                            candidate.value_types.remove(&result);
+                        }
+                        if let Some((from, to)) = substitution {
+                            let replace = |id: &mut ValueId| {
+                                if *id == from {
+                                    *id = to;
+                                }
+                            };
+                            for bb in candidate.blocks_mut() {
+                                for instruction in &mut bb.ops {
+                                    instruction.operands.iter_mut().for_each(replace);
+                                }
+                                bb.terminator.for_each_value_mut(replace);
+                            }
+                        }
+                        // An optimizer panic on a smaller input is a different defect.
+                        // Preserve the already-observed discrepancy.
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            self.reproduces(&candidate, &replay)
+                        }))
+                        .is_ok_and(|same| same)
+                        {
+                            improved = Some(candidate);
+                            break;
+                        }
+                    }
+                    if let Some(candidate) = improved {
+                        best = candidate;
+                        continue 'smaller;
+                    }
+                }
+            }
+            return best;
         }
     }
 }
@@ -426,12 +583,25 @@ fn validate(
     expression: &str,
 ) -> Vec<Outcome> {
     let baseline = Observations::new(body, inputs, expression);
-    let check = |phase: &'static str, func: &TirFunction| baseline.check(phase, func);
-    let env = Default::default();
-    build_default_pipeline(target.clone()).run_inner_with_options(&env, body, false, false, check);
-    let targets = guarded_targets(body, None, &Default::default());
-    lower_observed(&env, body, &target, &targets, check);
-    check("late exit", body);
+    let original = body.clone();
+    transform(body, &target, &mut |point, phase, func| {
+        if let Some((index, observed)) = baseline.mismatch(phase, func) {
+            let inputs = &inputs[index];
+            let expected = &baseline.expected[index];
+            let failed = Disagreement {
+                point,
+                inputs,
+                expected,
+                observed: &observed,
+            };
+            let reduced = failed.reduce(&original, |f, check| transform(f, &target, check));
+            let text = print_function_text(&reduced, &Default::default())
+                .unwrap_or_else(|reason| format!("cannot relocate reduced function: {reason:?}"));
+            panic!(
+                "{point:?} {phase} {expression} {inputs:?}: expected {expected:?}, observed {observed:?}\n{target:?}\n{text}"
+            );
+        }
+    });
     baseline.expected
 }
 
@@ -461,18 +631,41 @@ fn text_sccp_preserves_negative_zero() {
             .flat_map(|b| &b.ops)
             .any(|op| op.opcode == OpCode::Neg)
     );
+    // The reducer must keep the sign-producing instruction even if
+    // another pass with the same printed label produces the same error.
+    let result = body.fresh_value();
+    body.value_types.insert(result, TirType::F64);
     let block = body.block_mut(body.entry_block);
-    let Terminator::Return { values } = &block.terminator else {
+    let Terminator::Return { values } = &mut block.terminator else {
         panic!("lost return")
     };
-    let producer = block
+    block
         .ops
-        .iter_mut()
-        .find(|op| op.results.contains(&values[0]))
-        .unwrap();
-    producer.payload = crate::tir::ops::OpPayload::float(0.0);
-    let bad = Verified::new(&body).unwrap().run(&[], 100).unwrap();
-    assert_ne!(bad, before[0], "wrong sign survived the oracle");
+        .push(TirOp::new(OpCode::Pos, vec![values[0]], vec![result]));
+    values[0] = result;
+    let corrupt = |f: &mut TirFunction, check: &mut Observer<'_>| {
+        for op in &mut f.block_mut(f.entry_block).ops {
+            if op.opcode == OpCode::ConstFloat {
+                op.payload = crate::tir::ops::OpPayload::float(0.0);
+            }
+        }
+        check(Point::Optimization(PassBoundary::Applied(1)), "fold", f);
+    };
+    let wrong = Outcome::Return(vec![Value::Float(0.0)]);
+    let mut mismatch = Disagreement {
+        point: Point::Optimization(PassBoundary::Applied(0)),
+        inputs: &[],
+        expected: &before[0],
+        observed: &wrong,
+    };
+    assert!(!mismatch.reproduces(&body, &corrupt));
+    mismatch.point = Point::Optimization(PassBoundary::Applied(1));
+    assert!(mismatch.reproduces(&body, &corrupt));
+    let reduced = mismatch.reduce(&body, corrupt);
+    assert_eq!(reduced.block(reduced.entry_block).ops.len(), 1);
+    let serialized = print_function_text(&reduced, &Default::default()).unwrap();
+    let parsed = parse_function_text(&serialized, &|_| None).unwrap();
+    assert!(mismatch.reproduces(&parsed, &corrupt));
     assert!(
         parse_function_text(
             &text.replace("[0],\"results\":[1]", "[2],\"results\":[1]"),
@@ -543,6 +736,63 @@ fn observe_rebinding(body: &mut TirFunction, result: ValueId) {
     };
 }
 
+/// Carry the two source values through a diamond in opposite orders.
+/// Checking both results and the predicate distinguishes an inverted
+/// branch from a lost parallel assignment at the join.
+fn observe_selection(body: &mut TirFunction, result: ValueId) {
+    use crate::tir::{TirBlock, TirValue};
+    let yes = body.fresh_block();
+    let no = body.fresh_block();
+    let join = body.fresh_block();
+    let condition = body.fresh_value();
+    let first = body.fresh_value();
+    let second = body.fresh_value();
+    let tuple = body.fresh_value();
+    body.value_types.insert(condition, TirType::Bool);
+    for id in [first, second, tuple] {
+        body.value_types.insert(id, TirType::DynBox);
+    }
+    let entry = body.block_mut(body.entry_block);
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Bool, vec![result], vec![condition]));
+    entry.terminator = Terminator::CondBranch {
+        cond: condition,
+        then_block: yes,
+        then_args: vec![],
+        else_block: no,
+        else_args: vec![],
+    };
+    for (id, order) in [(yes, [0, 1]), (no, [1, 0])] {
+        body.insert_block(TirBlock {
+            id,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: join,
+                args: order.map(ValueId).to_vec(),
+            },
+        });
+    }
+    body.insert_block(TirBlock {
+        id: join,
+        args: [first, second]
+            .map(|id| TirValue {
+                id,
+                ty: TirType::DynBox,
+            })
+            .to_vec(),
+        ops: vec![TirOp::new(
+            OpCode::BuildTuple,
+            vec![result, first, second],
+            vec![tuple],
+        )],
+        terminator: Terminator::Return {
+            values: vec![tuple],
+        },
+    });
+}
+
 /// Exhaust the finite grammar
 /// in increasing source size. At a given pass and operator the first wrong
 /// answer has no shorter operand pair in this domain.
@@ -562,7 +812,7 @@ fn generated_scalar_translation() {
     let mut late = 0;
     let mut reached = molt_ir::deterministic_hash::HashSet::default();
     let table = molt_ir::FunctionTable::default();
-    for (index, (code, symbol)) in [
+    for (index, (code, symbol, select)) in [
         (Add, "+"),
         (Sub, "-"),
         (Mul, "*"),
@@ -585,6 +835,12 @@ fn generated_scalar_translation() {
         (InplaceMul, "*="),
     ]
     .into_iter()
+    .flat_map(|(code, symbol)| {
+        let comparison = opcode_canonical_kind_table(code)
+            .and_then(molt_ir::OpKind::rich_comparison)
+            .is_some();
+        std::iter::once((code, symbol, false)).chain(comparison.then_some((code, symbol, true)))
+    })
     .enumerate()
     {
         let mut domain = small.to_vec();
@@ -638,33 +894,13 @@ fn generated_scalar_translation() {
         let rebind = matches!(code, InplaceAdd | InplaceSub | InplaceMul);
         if rebind {
             observe_rebinding(&mut original, result);
+        } else if select {
+            observe_selection(&mut original, result);
         }
+        let initial_blocks = original.block_count();
         let text = print_function_text(&original, &table).unwrap();
         let mut body = parse_function_text(&text, &|_| None).unwrap();
         assert_eq!(print_function_text(&body, &table).unwrap(), text);
-        // Project and lift before late expansion. The transport has its own
-        // vocabulary (including shift aliases). Compare its actual operands,
-        // result order and call identity by execution, never by printed names.
-        let env = Default::default();
-        let simple = crate::FunctionIR {
-            module: None,
-            return_abi: original.return_abi,
-            name: original.name.clone(),
-            params: original.param_names.clone(),
-            ops: crate::tir::lower_to_simple::lower_to_simple_ir(&env, &original),
-            param_types: None,
-            source_file: None,
-            is_extern: false,
-            codegen_partition: false,
-            frame_locals_exposed: false,
-            entries_resolved: false,
-            code_temperature: original.code_temperature,
-            execution_kind: original.execution_kind,
-            parameter_custody: Vec::new(),
-            execution_context: original.execution_context,
-        };
-        let lifted = crate::tir::lower_from_simple::lower_to_tir(&env, &simple);
-        let mut transport = Verified::new(&lifted).unwrap();
         let expected = validate(
             &mut body,
             &inputs,
@@ -679,10 +915,13 @@ fn generated_scalar_translation() {
         );
         assert_eq!(llvm, expected);
         assert!(
-            original.block_count() > 1,
+            original.block_count() > initial_blocks,
             "{code:?} did not expand on LLVM"
         );
-        assert!(body.block_count() > 1, "{code:?} did not expand");
+        assert!(
+            body.block_count() > initial_blocks,
+            "{code:?} did not expand"
+        );
         let text = print_function_text(&body, &table).unwrap();
         let replay = parse_function_text(&text, &|_| None).unwrap();
         assert_eq!(print_function_text(&replay, &table).unwrap(), text);
@@ -696,6 +935,14 @@ fn generated_scalar_translation() {
             println!("PY>     x {symbol} y");
             println!("PY>     new = bool(x)");
             println!("PY>     return old, x, new, not new");
+        } else if select {
+            println!("PY> def binary_{index}(x, y):");
+            println!("PY>     truth = x {symbol} y");
+            println!("PY>     if truth:");
+            println!("PY>         first, second = x, y");
+            println!("PY>     else:");
+            println!("PY>         first, second = y, x");
+            println!("PY>     return truth, first, second");
         } else {
             println!("PY> def binary_{index}(x, y): return x {symbol} y");
         }
@@ -708,11 +955,6 @@ fn generated_scalar_translation() {
                     })
                     .unwrap(),
                 answer
-            );
-            assert_eq!(
-                transport.run(args, 4096).unwrap(),
-                answer,
-                "SimpleIR transport {code:?} {args:?}"
             );
             let left = python_literal(&args[0]);
             let right = python_literal(&args[1]);

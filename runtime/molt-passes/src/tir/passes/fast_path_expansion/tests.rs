@@ -413,6 +413,23 @@ fn payloads_are_inline_safe_and_their_sum_is_exact_full_range() {
     let (_, sum) = &ops(&func, OpCode::Add)[0];
     assert_eq!(repr[&sum.results[0]], Repr::RawI64FullDeopt);
     assert!(!repr[&result].is_raw_i64_carrier());
+
+    // Repeated regions in a run-once module contain the same arms.
+    // Flooring the intermediate word loses the proof and calls Python
+    // addition immediately after checking and unboxing the operands.
+    let raw = sum.results[0];
+    func.code_temperature = molt_ir::ir::CodeTemperature::Cold;
+    assert_eq!(plan(&func)[&raw], Repr::RawI64FullDeopt);
+
+    // Repeated materialization could give the same result two identities.
+    let block = ops(&func, OpCode::Add)[0].0;
+    let other = func.fresh_value();
+    func.value_types.insert(other, TirType::DynBox);
+    func.block_mut(block)
+        .ops
+        .push(TirOp::new(OpCode::BoxVal, vec![raw], vec![other]));
+    assert_valid(&func);
+    assert!(!plan(&func)[&raw].is_raw_i64_carrier());
 }
 
 #[test]

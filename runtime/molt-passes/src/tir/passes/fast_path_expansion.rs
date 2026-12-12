@@ -118,8 +118,8 @@ use super::spliced_frame::OperationBracket;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    FastPathExpansionRule, opcode_fast_path_expansion_rule_table,
-    opcode_requires_i64_shift_count_guard_table,
+    FastPathExpansionRule, ReprRawI64FullDeoptSeedRule, opcode_fast_path_expansion_rule_table,
+    opcode_repr_raw_i64_full_deopt_seed_rule_table, opcode_requires_i64_shift_count_guard_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -904,6 +904,9 @@ fn expand_float_sqrt(
 enum ArmShape {
     /// The op computes the result.
     Plain,
+    /// The inline pair fits the arithmetic in one signed machine word.
+    /// Boxing the result may still require a heap integer.
+    ExactInteger,
     /// The op (`CheckedAdd`, `CheckedMul`) yields the result and an overflow
     /// flag; the arm leaves for the runtime on overflow.
     Checked,
@@ -1101,7 +1104,15 @@ fn expansion_of(
             };
             let (int, shape) =
                 if molt_ir::tir::numeric_facts::IntRange::INLINE.pair_fits_i64(arithmetic) {
-                    (plain, ArmShape::Plain)
+                    (
+                        plain,
+                        match opcode_repr_raw_i64_full_deopt_seed_rule_table(plain) {
+                            ReprRawI64FullDeoptSeedRule::ExactSumOfInlinePayloads => {
+                                ArmShape::ExactInteger
+                            }
+                            _ => ArmShape::Plain,
+                        },
+                    )
                 } else {
                     let FullRange::Checked(checked) = full else {
                         return None;
@@ -2024,19 +2035,18 @@ fn expand_numeric(
                 code.ops.push(shift);
                 payloads[1] = power;
             }
-            ArmShape::Plain | ArmShape::Checked => {}
+            ArmShape::Plain | ArmShape::ExactInteger | ArmShape::Checked => {}
         }
         // `0 - payload` is exact in i64 for an inline payload.
         if arm.negate_rhs {
             let zero = fresh_typed(func, TirType::I64);
             let negated = fresh_typed(func, TirType::I64);
             code.ops.push(const_int(zero, 0, span));
-            code.ops.push(new_op(
-                OpCode::Sub,
-                vec![zero, payloads[1]],
-                vec![negated],
-                span,
-            ));
+            let mut negate = new_op(OpCode::Sub, vec![zero, payloads[1]], vec![negated], span);
+            // Minus the smallest inline integer leaves the inline window
+            // but remains a valid operand of the checked machine addition.
+            negate.mark_proof(ProofKind::I64Exact);
+            code.ops.push(negate);
             payloads[1] = negated;
         }
         for i in 0..2 {
@@ -2080,9 +2090,16 @@ fn expand_numeric(
                 shift.mark_proof(ProofKind::Nothrow);
                 code.ops.push(shift);
             }
-            ArmShape::Plain => code
-                .ops
-                .push(new_op(arm.fast, payloads.to_vec(), vec![raw], span)),
+            ArmShape::Plain | ArmShape::ExactInteger => {
+                let mut compute = new_op(arm.fast, payloads.to_vec(), vec![raw], span);
+                if arm.shape == ArmShape::ExactInteger {
+                    // Record the fact while the guards still dominate these
+                    // payloads. Cleanup can replace the unbox by an edge
+                    // argument and lose the evidence of where it came from.
+                    compute.mark_proof(ProofKind::I64Exact);
+                }
+                code.ops.push(compute);
+            }
         }
         let fast_result = if raw_result {
             raw

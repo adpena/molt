@@ -63,12 +63,6 @@ fn raw_int_valued<B: CodegenBuilder>(
     Some((left, word(b, rhs)))
 }
 
-/// A raw bool operand lies in the inline-int window, whatever the plan
-/// records for its producer.
-fn inline_safe_operand<V>(plan: &ProducerCarrierPlan, operand: &Operand<V>) -> bool {
-    operand.carrier == HeldCarrier::RawBool || plan.is_inline_safe_int(operand.id)
-}
-
 fn raw_floats<V: Copy>(lhs: Operand<V>, rhs: Operand<V>) -> Option<(V, V)> {
     (lhs.carrier == HeldCarrier::RawF64 && rhs.carrier == HeldCarrier::RawF64)
         .then_some((lhs.value, rhs.value))
@@ -88,16 +82,9 @@ pub(crate) fn binary_arith<B: CodegenBuilder>(
     if let Some((left, right)) = raw_int_valued(b, lhs, rhs) {
         // The result fits the inline window, so the instruction cannot wrap.
         let inline_safe = plan.is_inline_safe_int(result);
-        // The exact result lies in i64, so the plan carries it as the
-        // full-range raw tier and it boxes through the full-range path: the
-        // sum or difference of two inline-safe operands (HF-821), or an op
-        // whose operand ranges checked integer loop versioning proved (a
-        // bounded accumulator in its fast loop).
-        let exact = plan.is_full_deopt_int(result)
-            && (op.has_proof(ProofKind::I64Exact)
-                || (molt_ir::tir::numeric_facts::IntRange::INLINE.pair_fits_i64(arithmetic)
-                    && inline_safe_operand(plan, &lhs)
-                    && inline_safe_operand(plan, &rhs)));
+        // A checked loop or guarded payload arm proved the arithmetic
+        // exact before edge rewriting. The carrier decides how to box it.
+        let exact = plan.is_full_deopt_int(result) && op.has_proof(ProofKind::I64Exact);
         if !(inline_safe || exact) {
             return None;
         }
@@ -455,6 +442,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Lane {
         Arith(OpCode),
+        Exact(OpCode),
         Compare(OpKind),
         Bitwise(OpKind),
         Unary(OpKind),
@@ -479,6 +467,11 @@ mod tests {
                 };
                 let result = match *lane {
                     Lane::Arith(name) => binary_arith(b, plan, &op().with_opcode(name), operand(0), operand(1)),
+                    Lane::Exact(name) => {
+                        let mut compute = op().with_opcode(name);
+                        compute.mark_proof(ProofKind::I64Exact);
+                        binary_arith(b, plan, &compute, operand(0), operand(1))
+                    }
                     Lane::Compare(name) => comparison(b, name, operand(0), operand(1)),
                     Lane::Bitwise(name) => bitwise(b, plan, &op(), name, operand(0), operand(1)),
                     Lane::Unary(name) => unary(b, plan, &op(), name, operand(0)),
@@ -536,7 +529,8 @@ mod tests {
             (RESULT, Repr::RawI64FullDeopt),
         ]);
         let big = molt_codegen_abi::INT_MAX_INLINE;
-        let sum = lane(&exact, Lane::Arith(OpCode::Add), &[int(big), int(big)]);
+        assert!(lane(&exact, Lane::Arith(OpCode::Add), &[int(big), int(big)]).is_none());
+        let sum = lane(&exact, Lane::Exact(OpCode::Add), &[int(big), int(big)]);
         assert_eq!(
             raw_int(sum),
             Some(2 * big),
@@ -547,7 +541,7 @@ mod tests {
             product.is_none(),
             "a product of inline operands can exceed 64 bits"
         );
-        // One full-range operand voids the exactness proof.
+        // A full-range operand alone carries no arithmetic proof.
         let one_wide = plan(&[(LHS, Repr::RawI64Safe), (RESULT, Repr::RawI64FullDeopt)]);
         assert!(lane(&one_wide, Lane::Arith(OpCode::Add), &[int(1), int(1)]).is_none());
         // Division and modulo raise on zero: never a bare machine instruction.

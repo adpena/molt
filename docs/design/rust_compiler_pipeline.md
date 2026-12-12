@@ -1147,7 +1147,9 @@ connects editable functions, execution and validation in one dependency
 chain. Arithmetic, integral bitwise operations and rich comparisons now
 reach test execution across the SimpleIR round trip and the two target
 plans. The C API and the compiler share the comparison identity through
-the layout-independent leaf. Batching many
+the layout-independent leaf. The oracle now uses the operation registry's
+value identity when replaying SSA moves. A reduced witness must reproduce
+the first wrong result at the same typed pipeline position. Batching many
 observations in one program amortizes the measured compiler rebuild for
 each backend. The next cost to remove is that rebuild on unaffected edits.
 Keep the compiled-function comparison independent of the operation body
