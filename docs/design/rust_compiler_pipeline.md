@@ -1170,11 +1170,102 @@ The instrumented edit spent 14.99 s settling the catalogs. The 467 calls to
 `SourceDemands::collect` included 5.73 s revisiting call targets as import
 sinks propagated and 3.20 s rebuilding declarations and member indexes
 and observing reached units. Only the first observation of a scan adds
-its flow facts. The next dependency to isolate is the call site whose
-target becomes a sink. Its arguments may also need refinement when a
-new literal or parameter partition enters the solve.
-The uninstrumented edit spent 16.76 s on discovery and 6.46 s on backend
-preparation. HF-908 stays open.
+its flow facts. The uninstrumented edit spent 16.76 s on
+discovery and 6.46 s on backend preparation.
+
+#### Provider questions and symbolic bodies across edits
+
+The print added to the SQLGlot entry contributed no source or member
+binding to discovery. Yet the resolver reconstructed 14 cross-module
+fixed points. Six initial provider rounds left 437, 48, 78, 10, 2 and 0
+pending questions respectively. A wider namespace policy required five
+more (95, 85, 22, 1 and 0). A further policy change,
+additional machinery roots and the resulting policy accounted for the
+last three. Two more catalog extensions for dormant lowering sources
+already avoided a solve.
+
+* The filesystem resolver still admits current paths and answers current
+  provider questions from the roots. The discovery owner retains the
+  reads that produced each set of questions, including negative lookups.
+  A round number selects a candidate. Equal roots, admissions, policies,
+  local scans and reached owner transfers prove the answer. The scan
+  records a reached call site only if a source or member call consumes
+  that fact. Changed sources must preserve the name slots and tree
+  coordinates used by these facts. A pending round drops its intermediate
+  flow graph.
+  A changed answer reopens settlement from the current catalog. The
+  next round must qualify independently, including after a withdrawal.
+* Within a solve, a newly reached target registers its incoming argument
+  edges once. Becoming an import sink wakes those callers. A new parameter
+  partition wakes that target's callers, and growth of the finite literal
+  domain retries previously unbounded arguments. This removes repeated
+  collection over every call to propagate one new sink.
+* The 7.18 s ready command spent 3.182 s in IR lowering. The frontend
+  accounted for 2.028 s of that, including 1.035 s in the Rust
+  initializer publication stage. Backend IR preparation took 1.069 s.
+  There were 102 module hits, yet the driver still requested 77 program
+  exchanges (19,585,473 response bytes) and opened 1,969 source bodies. The
+  remaining phases included 1.357 s for entry and compiler admission,
+  0.114 s for discovery, 0.034 s for analysis, 1.403 s for backend
+  preparation (including 0.867 s for runtime symbols), 0.123 s for
+  runtime setup, 0.396 s for linking and 0.109 s for sealing. The
+  measured phases cover 6.72 s of wall time.
+* Each parsed generation now retains its latest immutable symbolic
+  publication. Each link consumes its own selection of digests. The
+  initializer owner checks the exact source and invocation receipt and
+  the import decisions the body consumed. Refused initializers and
+  callable batches require the full fixed-import input and effective
+  hook because refusals lack a positive dependency proof. The callable
+  record must match the length and digest at the requested store. Final
+  bindings remain local to the receiving program. Retaining symbolic bodies
+  costs memory and opening a shared function for mutation requires a copy.
+
+The clean Linux AArch64 product runs used the same SQLGlot fixture,
+TPC-H input, LLVM native dev profile, full stdlib, filesystem read
+capability, Python 3.12.16 frontend and CPython 3.15.2 oracle. The
+counter runs instrumented separate builds of those sources.
+
+| Product measurement | `7b8703efcf` | `e09580afe8` |
+|---|---:|---:|
+| SQLGlot cold / ready / edit (s) | 268.89 / 7.18 / 34.01 | 256.95 / 6.33 / 16.83 |
+| Graph cold / ready / edit (s) | 98.78 / 0.114 / 16.76 | 89.47 / 0.108 / 1.105 |
+| IR lowering cold / ready / edit (s) | 27.94 / 3.182 / 3.04 | 27.85 / 2.232 / 2.164 |
+| Held compilation cold / edit (s) | 131.11 / 4.72 | 131.09 / 3.98 |
+| Edit command peak RSS (KiB) | 2,434,072 | 2,439,120 |
+| Orders ETL cold / ready / edit (s) | 17.10 / 3.34 / 4.54 | 16.29 / 3.26 / 4.32 |
+
+Cold SQLGlot still reached 100,742 owner queries and evaluated 15,776
+fresh rows. Calls to `SourceDemands::collect` fell from 467 to 131.
+On the edit, all 16 provider steps qualified, two entry evaluations ran
+and no cross-module solve ran. Orders ETL qualified all ten steps, with
+four evaluations in the changed file and zero solves. An independent
+provider edit changed a re-exported function's import. LLVM, Cranelift
+and linked Wasm produced 22 then 18, matching CPython. Both native graphs
+withdrew the original provider.
+
+With discovery alone at `7c05a69d62`, SQLGlot still attempted 132 Rust
+initializer lowerings and 102 callable batches on each of cold, ready
+and edit. At `e09580afe8` cold did the same work. Ready ran neither
+and edit lowered just the entry's callable batch. Orders showed the
+same change from a baseline of 11 initializer attempts and 27 callable
+batches. The 71 published SQLGlot initializers count results, including
+reissues. Ready publication fell from 1,035 to 81 ms.
+
+All six outputs matched CPython. All 5,184 owner decisions agreed
+after changing only the checkout and fixture roots. Whole-job peak
+RSS was 6.69 and 6.21 GiB including compiler preparation. These are
+single pairs on a shared host. The counters establish which work ceased.
+
+HF-908 stays open. This diagnostic Python driver command requests a
+different output on each build and fresh diagnostics. It exercises
+[the full driver path](build_early_cutoff.md#design). It does not
+measure an identical-command launcher replay. Ready still opened
+1,969 bodies (232,287 operations), spent 1.332 s on entry and compiler
+admission, 1.089 s preparing backend IR and 1.417 s preparing the
+backend. Backend preparation led the edit at 6.249 s, including
+4.743 s in binary image analysis requested only when diagnostics are
+enabled. A changed discovery transfer can still require a fresh solve
+of the affected catalog.
 
 #### Earlier coverage measurements
 
@@ -1522,7 +1613,9 @@ LLVM whole-process Callgrind deltas across two alternating 200,000-iteration
 comparisons ranged from −0.024 to +0.051 instructions per iteration.
 Repeating these probes at `7b8703efcf` matched all 60 individual
 instruction counts from `0b7487ae03` and the runtime entry deltas in
-all eight cells. The measurements cover these programs and inputs only.
+all eight cells. The run at `e09580afe8` again matched all 60 counts and
+all eight runtime deltas against `7b8703efcf`. The measurements cover
+these programs and inputs only.
 
 ## Porting method
 
