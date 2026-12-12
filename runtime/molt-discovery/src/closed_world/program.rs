@@ -2269,6 +2269,11 @@ mod tests {
         let effect = parse("");
         let callback = closed_callback();
         let narrow = premise_policy(&callback);
+        // A write to a global with the parameter's spelling cannot rebind
+        // the argument. An unrestricted writer can change import lookup.
+        let parameter = provider.table().names.find("name").unwrap();
+        let unrelated = CallbackWritable::from_premise(Some(&[parameter]), None, Some(&[]));
+        let bounded = premise_policy(&unrelated);
         let wide = premise_policy(&CallbackWritable::ALL);
         let mut prior = DemandTransfers::default();
         for (text, reuse, reached) in [
@@ -2286,14 +2291,15 @@ mod tests {
             for (count, policy, effect_reached) in [
                 (1, &narrow, None),
                 (3, &narrow, Some(reached)),
+                (3, &bounded, Some(reached)),
                 (3, &wide, None),
             ] {
                 let modules = [
-                    ("entry", &entry),
-                    ("provider", &provider),
-                    ("first", &effect),
+                    ("entry", &entry, &narrow),
+                    ("provider", &provider, policy),
+                    ("first", &effect, &narrow),
                 ]
-                .map(|(name, source)| ProgramModule {
+                .map(|(name, source, policy)| ProgramModule {
                     name,
                     source,
                     context: ModuleContext {
@@ -2303,6 +2309,7 @@ mod tests {
                     policy,
                     opaque_activation_sources: Some(&[]),
                 });
+                let before = cache.demands.evaluations;
                 let catalog = ProgramCatalog::new(&modules[..count]).unwrap();
                 let answer = cache
                     .settle_resident(&catalog, &[ENTRY], &mut evaluation, Some(&prior))
@@ -2311,6 +2318,9 @@ mod tests {
                     .discover_catalog_demands(&catalog, &[ENTRY])
                     .unwrap();
                 assert_eq!(answer.demand(), &fresh);
+                if std::ptr::eq(policy, &bounded) {
+                    assert_eq!(cache.demands.evaluations, before);
+                }
                 if let Some(reached) = effect_reached {
                     assert_eq!(fresh.modules.contains_key(&ModuleId(2)), reached);
                 }

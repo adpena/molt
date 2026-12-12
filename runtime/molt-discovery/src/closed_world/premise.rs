@@ -16,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS;
 use crate::closed_world::cfg::{NameId, Names};
@@ -135,9 +136,10 @@ enum CallbackQuestion {
 }
 
 /// Answers consumed by one local evaluation under a fixed tree/interner.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct PolicyReads {
-    namespace: HashMap<CallbackQuestion, bool>,
+    // A settled answer and the evaluator it resumes share immutable reads.
+    namespace: Arc<[(CallbackQuestion, bool)]>,
     normal_results: IdentityMask,
 }
 
@@ -150,8 +152,8 @@ impl PolicyReads {
     /// a change to one spelled foreign name can affect.
     pub(super) fn named_slots(&self) -> impl Iterator<Item = NameId> + '_ {
         self.namespace
-            .keys()
-            .filter_map(|question| match *question {
+            .iter()
+            .filter_map(|&(question, _)| match question {
                 CallbackQuestion::ForeignWrite(name)
                 | CallbackQuestion::MayRebind(name)
                 | CallbackQuestion::ExplicitSlot(name) => Some(name),
@@ -162,22 +164,32 @@ impl PolicyReads {
     pub(super) fn holds_under(&self, premise: &CallbackWritable) -> bool {
         self.namespace
             .iter()
-            .all(|(&question, &answer)| premise.answer(question) == answer)
+            .all(|&(question, answer)| premise.answer(question) == answer)
     }
 }
 
 #[derive(Default)]
-pub(super) struct PolicyReadLog(RefCell<PolicyReads>);
+struct PendingReads {
+    namespace: HashMap<CallbackQuestion, bool>,
+    normal_results: IdentityMask,
+}
+
+#[derive(Default)]
+pub(super) struct PolicyReadLog(RefCell<PendingReads>);
 
 impl PolicyReadLog {
     pub(super) fn extend(&self, reads: PolicyReads) {
         let mut retained = self.0.borrow_mut();
-        retained.namespace.extend(reads.namespace);
+        retained.namespace.extend(reads.namespace.iter().copied());
         retained.normal_results |= reads.normal_results;
     }
 
     pub(super) fn finish(self) -> PolicyReads {
-        self.0.into_inner()
+        let pending = self.0.into_inner();
+        PolicyReads {
+            namespace: pending.namespace.into_iter().collect(),
+            normal_results: pending.normal_results,
+        }
     }
 }
 

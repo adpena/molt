@@ -218,6 +218,33 @@ impl ProgramModule<'_, '_> {
         queries: &[OwnerQuery<'_>],
         cache: &mut OwnerEvaluationCache,
     ) -> Result<Vec<UnitScan>, OwnerQueryError> {
+        let (result, reads) = self.scan_owners_observed(queries, cache)?;
+        if queries.is_empty() {
+            cache.foreign_slots.clear();
+            cache.normal_result_reads = Default::default();
+            return Ok(result);
+        }
+        cache.normal_result_reads = reads.normal_results();
+        cache.foreign_slots = reads
+            .named_slots()
+            .map(|id| self.source.table().names.get(id).clone())
+            .collect();
+        // UnitPolicy reads this spelling before constructing the evaluator.
+        cache
+            .foreign_slots
+            .push(crate::module_names::MODULE_BUILTINS.into());
+        cache.foreign_slots.sort_unstable();
+        cache.foreign_slots.dedup();
+        Ok(result)
+    }
+
+    /// Native demand keeps the binding observations in source coordinates.
+    /// Only an external scan request needs the spelling projection above.
+    pub(super) fn scan_owners_observed(
+        &self,
+        queries: &[OwnerQuery<'_>],
+        cache: &mut OwnerEvaluationCache,
+    ) -> Result<(Vec<UnitScan>, PolicyReads), OwnerQueryError> {
         let source = self.source;
         if source.target.minor() != self.policy.target_minor {
             return Err(OwnerQueryError::TargetMismatch {
@@ -229,12 +256,17 @@ impl ProgramModule<'_, '_> {
             return Err(OwnerQueryError::ContextualBasePolicy);
         }
         if queries.is_empty() {
-            cache.foreign_slots.clear();
-            cache.normal_result_reads = Default::default();
-            return Ok(Vec::new());
+            return Ok((Vec::new(), PolicyReads::default()));
         }
         let log = PolicyReadLog::default();
-        let mut shared = cache.retained.take().and_then(|prior| {
+        // A contextual solve does not consume the previous ordinary
+        // evaluator. Its dependencies must not include that unrelated work.
+        let prior = if queries.iter().any(|query| query.arguments.is_empty()) {
+            cache.retained.take()
+        } else {
+            None
+        };
+        let mut shared = prior.and_then(|prior| {
             (std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(source))
                 && prior.inputs.holds_under(self.policy, &prior.reads)
                 && prior.reads.holds_under(self.policy.callback))
@@ -322,25 +354,14 @@ impl ProgramModule<'_, '_> {
         }
         let retained = shared.map(ModuleEvaluation::retain);
         let reads = log.finish();
-        cache.normal_result_reads = reads.normal_results();
-        cache.foreign_slots = reads
-            .named_slots()
-            .map(|id| source.table().names.get(id).clone())
-            .collect();
-        // UnitPolicy reads this spelling before constructing the evaluator.
-        cache
-            .foreign_slots
-            .push(crate::module_names::MODULE_BUILTINS.into());
-        cache.foreign_slots.sort_unstable();
-        cache.foreign_slots.dedup();
         if let Some(solved) = retained {
             cache.retained = Some(ResidentEvaluation {
                 source: Arc::downgrade(source),
                 inputs: UnitPolicyInputs::observed(self.policy, &reads),
-                reads,
+                reads: reads.clone(),
                 solved,
             });
         }
-        Ok(result)
+        Ok((result, reads))
     }
 }

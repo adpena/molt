@@ -17,7 +17,7 @@ use crate::SourceKey;
 use crate::catalog_generated::DemandProtocol;
 use crate::catalog_generated::{DemandPhase, ElementProtocol};
 use crate::closed_world::partitions::{ParameterClass, UNMATCHED_ARGUMENT};
-use crate::closed_world::premise::CallbackWritable;
+use crate::closed_world::premise::{CallbackWritable, PolicyReads};
 use crate::closed_world::scan::{Declaration, FunctionKind, ImportedMember, UnitScan};
 use crate::closed_world::transfer::{Selector, SourceCall, SourceClass, UnitPolicyInputs};
 use crate::facts::intern::{Id, Interner};
@@ -1820,14 +1820,19 @@ struct CachedDemandRows {
     inputs: UnitPolicyInputs,
     callback: CallbackWritable,
     opaque: Option<Vec<SourceKey>>,
-    rows: BTreeMap<DemandOwner, Arc<UnitScan>>,
+    rows: BTreeMap<DemandOwner, DemandTransfer>,
+}
+
+#[derive(Clone)]
+struct DemandTransfer {
+    scan: Arc<UnitScan>,
+    reads: PolicyReads,
 }
 
 impl CachedDemandRows {
     fn matches(&self, module: &ProgramModule<'_, '_>, inputs: &UnitPolicyInputs) -> bool {
         std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(module.source))
             && &self.inputs == inputs
-            && &self.callback == module.policy.callback
             && self.context.as_deref() == module.context.module_name
             && self.is_package == module.context.is_package
     }
@@ -1837,11 +1842,14 @@ impl CachedDemandRows {
         module: &ProgramModule<'_, '_>,
         inputs: &UnitPolicyInputs,
         owner: &DemandOwner,
-    ) -> Option<Arc<UnitScan>> {
+    ) -> Option<DemandTransfer> {
         let row = self.rows.get(owner)?;
         (self.matches(module, inputs)
-            && (!row.read_opaque || self.opaque.as_deref() == module.opaque_activation_sources))
-            .then(|| Arc::clone(row))
+            && (!row.scan.read_opaque
+                || self.opaque.as_deref() == module.opaque_activation_sources)
+            && (&self.callback == module.policy.callback
+                || row.reads.holds_under(module.policy.callback)))
+        .then(|| row.clone())
     }
 }
 
@@ -1866,8 +1874,8 @@ impl DemandTransfers {
         let inputs = UnitPolicyInputs::from(module.policy);
         let views = self.sources.entry(id).or_default();
         let lookup = |view: &CachedDemandRows| view.lookup(module, &inputs, owner);
-        if let Some(row) = views.iter().find_map(lookup) {
-            return Ok(row);
+        if let Some(row) = views.iter().rev().find_map(lookup) {
+            return Ok(row.scan);
         }
         let inherited = prior
             .and_then(|p| p.sources.get(&id))
@@ -1884,15 +1892,15 @@ impl DemandTransfers {
             {
                 self.evaluations += 1;
             }
-            Arc::new(
-                module
-                    .scan_owners_resident(&[query], evaluation)?
-                    .pop()
-                    .expect("one scheduled body"),
-            )
+            let (mut scans, reads) = module.scan_owners_observed(&[query], evaluation)?;
+            DemandTransfer {
+                scan: Arc::new(scans.pop().expect("one scheduled body")),
+                reads,
+            }
         };
         let same_view = |view: &CachedDemandRows| {
             view.matches(module, &inputs)
+                && &view.callback == module.policy.callback
                 && view.opaque.as_deref() == module.opaque_activation_sources
         };
         let index = views.iter().position(same_view).unwrap_or_else(|| {
@@ -1911,8 +1919,9 @@ impl DemandTransfers {
             });
             views.len() - 1
         });
-        views[index].rows.insert(owner.clone(), Arc::clone(&row));
-        Ok(row)
+        let scan = Arc::clone(&row.scan);
+        views[index].rows.insert(owner.clone(), row);
+        Ok(scan)
     }
 }
 
