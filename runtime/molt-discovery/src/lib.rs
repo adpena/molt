@@ -7,6 +7,8 @@
 //! Each step reproduces the recorded behavior of the Python implementation
 //! before that implementation is deleted.
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_DISCOVERY");
+
 pub mod admission;
 pub mod canonical;
 pub mod catalog_generated;

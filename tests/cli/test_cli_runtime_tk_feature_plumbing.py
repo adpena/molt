@@ -9,12 +9,6 @@ from molt.toolchain_identity import StableRegularFileObservation
 
 from molt.cli.cache_keys import FunctionDigests
 
-from tests.compiler_identity_helper import (
-    compiler_build_admission,
-    stub_compiler_admission,
-    write_compiler_lock,
-)
-
 from molt.backend_environment import CodegenSelection
 from molt.cli.native_link_manifest import read_native_link_flags
 
@@ -66,13 +60,11 @@ from molt.cli import models as cli_models
 from molt.cli import runtime_paths as cli_runtime_paths
 from molt.cli.external_native import _ExternalPackageNativeArtifact
 
-COMPILER_METADATA = importlib.import_module("molt.cli.compiler_metadata")
 RUNTIME_FEATURES = importlib.import_module("molt.cli.runtime_features")
 RUNTIME_BUILD = importlib.import_module("molt.cli.runtime_native_build")
 RUNTIME_FINGERPRINTS = importlib.import_module("molt.cli.runtime_fingerprints")
 RUNTIME_SOURCE_CLOSURE = importlib.import_module("molt.cli.runtime_source_closure")
 CARGO_EXECUTION = importlib.import_module("molt.cli.cargo_execution")
-FILE_HASHING = importlib.import_module("molt.file_hashing")
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -622,36 +614,6 @@ def test_runtime_artifact_match_reads_content_even_with_preserved_metadata(
     assert calls == [artifact]
 
 
-def test_runtime_fingerprint_metadata_refresh_preserves_artifact_content_identity(
-    tmp_path: Path,
-) -> None:
-    artifact = tmp_path / "libmolt_runtime.a"
-    artifact.write_bytes(static_archive_bytes(b"runtime"))
-    fingerprint_path = tmp_path / "runtime.fingerprint.json"
-    fingerprint = _source_fingerprint("current")
-    RUNTIME_FINGERPRINTS._write_runtime_fingerprint(
-        fingerprint_path,
-        fingerprint,
-        artifact=artifact,
-        cargo_environment=compiler_environment_inputs(),
-    )
-    before = RUNTIME_FINGERPRINTS._read_runtime_fingerprint(fingerprint_path)
-    assert before is not None
-    refreshed = {
-        **fingerprint,
-        "cargo_environment": before["cargo_environment"],
-        "source_state": {"kind": "diagnostic-only"},
-    }
-    RUNTIME_FINGERPRINTS._refresh_runtime_fingerprint_metadata(
-        fingerprint_path, refreshed
-    )
-    after = RUNTIME_FINGERPRINTS._read_runtime_fingerprint(fingerprint_path)
-    assert after is not None
-    assert after["source_state"] == refreshed["source_state"]
-    assert after["cargo_environment"] == before["cargo_environment"]
-    assert after["artifact_content_identity"] == before["artifact_content_identity"]
-
-
 def test_prepare_native_link_preserves_codegen_runtime_for_stdlib_profile(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1109,220 +1071,6 @@ def test_internal_batch_build_stdlib_profile_is_explicit_and_validated() -> None
             build_request_from_payload(
                 {"file_path": None, "stdlib_profile": invalid_profile}
             )
-
-
-def test_backend_fingerprint_reuses_stored_hash_when_inputs_unchanged(
-    tmp_path: Path, monkeypatch
-) -> None:
-    stub_compiler_admission(monkeypatch)
-    write_compiler_lock(tmp_path)
-    source = tmp_path / "backend_source.rs"
-    source.write_text("pub fn marker() {}\n", encoding="utf-8")
-    monkeypatch.setattr(
-        cli_backend_binary,
-        "_backend_source_paths",
-        lambda _project_root, _features=(), *, product: [source],
-        raising=True,
-    )
-
-    baseline = cli_backend_binary._backend_fingerprint(
-        tmp_path,
-        cargo_profile="dev-fast",
-        build_admission=compiler_build_admission(environment={"RUSTFLAGS": ""}),
-        backend_features=(),
-    )
-    assert baseline is not None
-
-    calls = 0
-    original = FILE_HASHING._hash_source_tree_file
-
-    def wrapped(path: Path, root: Path, hasher: object) -> None:
-        nonlocal calls
-        calls += 1
-        original(path, root, hasher)
-
-    monkeypatch.setattr(FILE_HASHING, "_hash_source_tree_file", wrapped, raising=True)
-    reused = cli_backend_binary._backend_fingerprint(
-        tmp_path,
-        cargo_profile="dev-fast",
-        build_admission=compiler_build_admission(environment={"RUSTFLAGS": ""}),
-        backend_features=(),
-        stored_fingerprint=baseline,
-    )
-    assert reused == baseline
-    assert calls == 0
-
-
-def test_backend_fingerprint_reuses_clean_source_state_without_metadata_scan(
-    tmp_path: Path, monkeypatch
-) -> None:
-    stub_compiler_admission(monkeypatch)
-    write_compiler_lock(tmp_path)
-    source = tmp_path / "backend_source.rs"
-    source.write_text("pub fn marker() {}\n", encoding="utf-8")
-    source_state = {
-        "schema_version": 1,
-        "kind": "git-clean-head",
-        "head": "abc123",
-    }
-    monkeypatch.setattr(
-        cli_backend_binary,
-        "_backend_source_paths",
-        lambda _project_root, _features=(), *, product: [source],
-        raising=True,
-    )
-    monkeypatch.setattr(
-        cli_backend_binary,
-        "_compiler_clean_source_state",
-        lambda _project_root: dict(source_state),
-        raising=True,
-    )
-
-    baseline = cli_backend_binary._backend_fingerprint(
-        tmp_path,
-        cargo_profile="dev-fast",
-        build_admission=compiler_build_admission(environment={"RUSTFLAGS": ""}),
-        backend_features=(),
-    )
-    assert baseline is not None
-    assert baseline["source_state"] == source_state
-
-    def fail_metadata_scan(*_args, **_kwargs):
-        raise AssertionError("clean source state should skip metadata scan")
-
-    monkeypatch.setattr(
-        cli_backend_binary,
-        "_hash_source_tree_metadata",
-        fail_metadata_scan,
-        raising=True,
-    )
-    monkeypatch.setattr(
-        cli_backend_binary, "admitted_source_files", fail_metadata_scan, raising=True
-    )
-    reused = cli_backend_binary._backend_fingerprint(
-        tmp_path,
-        cargo_profile="dev-fast",
-        build_admission=compiler_build_admission(environment={"RUSTFLAGS": ""}),
-        backend_features=(),
-        stored_fingerprint=baseline,
-    )
-    assert reused == baseline
-
-
-def test_clean_source_state_rechecks_unguarded_git_status(
-    tmp_path: Path, monkeypatch
-) -> None:
-    calls: list[dict[str, object]] = []
-
-    def fake_run(
-        cmd: list[str],
-        **kwargs: object,
-    ) -> subprocess.CompletedProcess[str]:
-        calls.append({"cmd": cmd, **kwargs})
-        return subprocess.CompletedProcess(
-            cmd,
-            0,
-            "\n".join(
-                [
-                    "# branch.oid abc123",
-                    "# branch.head main",
-                    "# branch.upstream origin/main",
-                    "# branch.ab +0 -0",
-                ]
-            ),
-            "",
-        )
-
-    monkeypatch.setattr(
-        COMPILER_METADATA, "_run_completed_command", fake_run, raising=True
-    )
-
-    state = COMPILER_METADATA._compiler_clean_source_state(tmp_path)
-    again = COMPILER_METADATA._compiler_clean_source_state(tmp_path)
-    assert state == {
-        "schema_version": 1,
-        "kind": "git-clean-head",
-        "head": "abc123",
-    }
-    assert again == state
-    assert len(calls) == 2
-    assert calls[0]["cmd"] == [
-        "git",
-        "-C",
-        str(tmp_path.resolve()),
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--untracked-files=all",
-    ]
-    assert calls[0]["memory_guard_prefix"] is None
-    assert calls[0]["timeout"] == 5.0
-
-
-def test_clean_source_state_fails_closed_when_status_reports_changes(
-    tmp_path: Path, monkeypatch
-) -> None:
-
-    def fake_run(
-        cmd: list[str],
-        **kwargs: object,
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        return subprocess.CompletedProcess(
-            cmd,
-            0,
-            "\n".join(
-                [
-                    "# branch.oid abc123",
-                    "# branch.head main",
-                    "? untracked.py",
-                ]
-            ),
-            "",
-        )
-
-    monkeypatch.setattr(
-        COMPILER_METADATA, "_run_completed_command", fake_run, raising=True
-    )
-
-    state = COMPILER_METADATA._compiler_clean_source_state(tmp_path)
-    assert state is None
-
-
-def test_rustc_version_is_cached(tmp_path: Path, monkeypatch) -> None:
-    COMPILER_METADATA._rustc_version.cache_clear()
-    monkeypatch.setattr(
-        COMPILER_METADATA,
-        "_rustc_version_cache_path",
-        lambda identity_digest: tmp_path / f"rustc-{identity_digest}.json",
-        raising=True,
-    )
-    calls = 0
-
-    def fake_run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-        nonlocal calls
-        del args, kwargs
-        calls += 1
-        return subprocess.CompletedProcess(
-            ["rustc", "-Vv"],
-            0,
-            "release: 1.0.0\n",
-            "",
-        )
-
-    monkeypatch.setattr(
-        COMPILER_METADATA, "_run_completed_command", fake_run, raising=True
-    )
-    first = COMPILER_METADATA._rustc_version()
-    second = COMPILER_METADATA._rustc_version()
-    assert first == "release: 1.0.0"
-    assert second == first
-    assert calls == 1
-    COMPILER_METADATA._rustc_version.cache_clear()
-    third = COMPILER_METADATA._rustc_version()
-    assert third == first
-    assert calls == 1
-    COMPILER_METADATA._rustc_version.cache_clear()
 
 
 def test_runtime_fingerprint_read_observes_same_size_preserved_mtime_rewrite(

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
 from molt.frontend.class_model import (
@@ -1087,6 +1089,7 @@ class Captured:
     ],
     ids=["closed", "instance-shadow", "instance-dict", "descriptor", "lookup-hook"],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_fresh_method_receiver_uses_only_the_captured_exact_value(
     tmp_path: Path, writer: str
 ) -> None:

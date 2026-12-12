@@ -1,10 +1,10 @@
 # Cargo input authority
 
-Status: Git-admitted source identities and file coverage guard (HF-590;
-native runtime, backend compiler and JIT runner
-publication), crate-declared build inputs and observed Cargo environment inputs
-implemented (HF-300, HF-302, HF-371). Replacing guessed file roots with the
-complete content record remains open. Owner: build speed and artifact identity.
+Git-admitted source identities and file coverage (HF-590), crate-declared
+inputs and observed environment dependencies (HF-300, HF-302, HF-371) are
+implemented. Host-tool publication also binds local Cargo units to their
+admitted source generation (HF-1046). The complete consumed-file record
+remains open.
 
 ## Problem
 
@@ -365,8 +365,72 @@ perform no observation or verification work. This is a correctness and cost
 contract, not a measured Molt build speedup. Platform execution and release
 qualification remain explicit in the V1 findings ledger.
 
-### Complete file input record (remaining work)
+### Host-tool publication (HF-1046)
 
+The backend, JIT runner, WASM facts tool and IR verifier share
+`_admit_backend_binary`. Cargo's [compiler-artifact
+message](https://doc.rust-lang.org/cargo/reference/external-tools.html#compiler-artifact)
+can report a recompiled binary even when a dependency reused stale objects.
+A preserved-mtime edit of the dependency plus an ordinary edit of the binary
+reproduced this with Cargo 1.100. The executable printed the new label and
+the old value. A content hash of that executable alone would faithfully
+identify the wrong bytes.
+
+The same `AdmittedSourceFiles` supplies the compiler input report, metadata
+digest and content hash. A manifest can explicitly name a Git-ignored input.
+A clean checkout therefore cannot authorize a host compiler hit. The test
+`test_clean_git_cannot_mask_an_explicit_compiler_input` edits such a file
+without changing its size, mtime or Git status. It requires a new source
+identity and checks that unchanged files avoid a second content hash.
+Cargo admission already captures the selected rustc. The CLI's independent
+version probe and persistent version cache have been removed.
+
+On a store miss, `CompilerSourceGeneration.cargo_inputs` derives
+`HostToolCargoInputs` from the existing live source fence. Each
+`CompilerPackageInput` binds a package directory and its declared external
+reads to a `MOLT_CARGO_INPUT_<PACKAGE>` variable. The selected package covers
+the whole closure because the backend build script derives the discovery
+producer identity across crates. Each owned Rust unit reads its package
+variable with `option_env!`. Build scripts also declare the variable in their
+captured rerun instructions. [Cargo tracks both forms of environment
+input](https://doc.rust-lang.org/cargo/reference/build-scripts.html#rerun-if-env-changed).
+For vendored path dependencies the existing [intermediate build
+directory](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+selects their combined generation, preserving the pinned upstream sources.
+
+The local invalidation digest includes the admitted bytes and the live file
+versions. This prevents the next attempt from reusing intermediate objects
+compiled during an observed A → B → A write that failed the first build's
+source fence. A vendor replacement can therefore cost an entire intermediate
+graph even across checkouts of identical content. These version tokens and
+derived variables stay out of the portable product identity and ambient
+environment receipt. The immutable product hit skips this work altogether.
+
+Before publication, `cargo_build_reads` checks each reported local unit's
+manifest, target source, bound dep-info and boolean freshness, including
+generated-script evidence. It verifies the package variable or vendor
+partition and the corresponding source coverage. A unit with directly
+named dep-info needs no sibling enumeration. Exactly one binary must match
+the requested package, target and output. Its `executable_fresh` controls
+admission under the opened executable's identity.
+
+* A recompiled binary must have a new output generation.
+* A Fresh binary requires a prior successful admission for the same semantic
+  source and toolchain, observed environment, and executable bytes. The
+  checkout's existing identity memo carries this evidence for recovery after
+  loss of the immutable product. A missing or mismatched prior refuses
+  publication. The memo cannot select an executable.
+
+`test_cargo_publication_cannot_relabel_a_stale_leaf` runs the real offline
+Cargo path through publication and executes the result. On macOS arm64 the
+old path returned 17 after the leaf changed to 29. The corrected path returned
+29, observed changes in a build script's external input and a vendor source,
+promoted an all-Fresh build with matching evidence, skipped Cargo on the next
+hit, and recovered after a transient write and refusal. This fixture does
+not establish Windows same-ChangeTime behavior, authenticate mutable unpacked
+registry or git sources, or capture arbitrary undeclared build-script reads.
+
+### Complete file input record (remaining work)
 
 The record replaces the guessed roots. It holds, for one build of one
 artifact:
@@ -390,8 +454,8 @@ The migration must establish these prerequisites before replacing tree identitie
 
 - **Per-unit provenance.** Preserve the bound dep-info path, package/target/output
   identity, Cargo's `fresh` fact and build-script directory declarations before
-  flattening paths. The current reader discards these facts. Require a bound
-  record for each actual unit and the selected root target. The manifest graph
+  flattening paths. Host-tool publication checks these facts live. A durable
+  record for each actual unit and selected root remains open. The manifest graph
   supplies a conservative local-package lower bound; declared optional, dev and
   target dependencies are not proof that Cargo compiled those units.
 - **Consumed bytes, including bootstrap.** Hashing current sources after Cargo
@@ -400,10 +464,10 @@ The migration must establish these prerequisites before replacing tree identitie
   bootstrap reuse refuses or needs proven rebuilding. A change-time predating
   the build does not close that gap. Cargo's mtime freshness is not a content
   proof.
-  `MOLT_CARGO_INPUT_*` currently forces the proof supervisor and artifact publisher,
-  not every runtime, backend and transitive unit. It cannot be assumed to force
-  arbitrary Fresh units. Nightly checksum freshness is not a stable toolchain
-  contract.
+  `MOLT_CARGO_INPUT_*` covers the proof supervisor, artifact publisher and
+  owned host-tool path packages. Other runtime and external units still need
+  their own evidence. Nightly checksum freshness remains outside the stable
+  toolchain contract.
 - **Complete source custody.** Bind actual registry/git source bytes or establish
   authenticated immutable source custody; Cargo.lock alone does not attest a
   modified unpacked cache. Preserve watched empty directories and recursive
@@ -564,7 +628,7 @@ An explicit ignored file reported by rustc or a build script remains a read
 and is refused. Watched roots still require declared root coverage.
 
 Runtime member and family schemas are v6; artifact source fingerprints are
-version 5, backend source metadata carries schema 5 and cache source trees are
+version 5, backend source metadata carries schema 6 and cache source trees are
 v4. Older schemas cannot authorize reuse. Complete consumed-byte attestation
 and previously Fresh Cargo unit provenance remain the separate open contract
 above; source admission alone does not establish them.

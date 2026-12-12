@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from molt.cli import backend_binary, cache_fingerprints, compiler_identity
-from molt.cli import compiler_metadata, wasm_facts_tool
+from molt.cli import wasm_facts_tool
 from molt.cli.rust_cpu_policy import RustCpuPolicy
 from molt.host_tool_products import HostToolProduct
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
@@ -47,12 +47,6 @@ def source_tool(tmp_path, monkeypatch):
     """Keep closure, hashes, dep-info, receipts and immutable publication real."""
     _workspace(tmp_path)
     stub_compiler_admission(monkeypatch)
-    monkeypatch.setattr(
-        backend_binary, "_compiler_clean_source_state", lambda root: None
-    )
-    monkeypatch.setattr(
-        compiler_metadata, "_compiler_clean_source_state", lambda root: None
-    )
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
     monkeypatch.delenv("MOLT_SKIP_RUNTIME_REBUILD", raising=False)
     state = SimpleNamespace(

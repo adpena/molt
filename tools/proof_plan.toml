@@ -2861,8 +2861,7 @@ toolchains = ["python", "uv", "rustc", "rustfmt"]
 # Repository tooling: the checkers, guards, release and measurement tools
 # under tools/ that no subject command runs yet. Linux owns it for now; the
 # memory-guard and custody files belong on every OS once the macOS queue
-# cell has room (HF-68). test_check_ir_structure.py builds the molt-ir
-# verifier, so it waits for a family that already builds that crate.
+# cell has room (HF-68). The standalone verifier has its own Cargo-backed rule.
 [[command]]
 id = "repository.tooling-tests"
 family = "repository_tests"
@@ -4500,7 +4499,7 @@ globs = [
   "tests/determinism/test_ir_determinism.py",
 ]
 gates = [
-  # One process reuses the same Cargo freshness check and Rust verifier image.
+  # One supervisor admits one immutable verifier for the whole selection.
   "python -m pytest -q tests/tools/test_check_ir_structure.py::test_strict_verifier_rejects_frontend_publication_envelope tests/tools/test_check_ir_structure.py::test_frontend_verifier_projects_publication_envelope_without_mutation tests/tools/test_check_ir_structure.py::test_source_runner_real_frontend_to_strict_verifier",
 ]
 pytest = [
@@ -6472,6 +6471,35 @@ globs = [
 gates = [
   "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
 ]
+
+[[rule]]
+name = "representation-report"
+toolchains = ["python", "rustc", "cargo"]
+description = "Verify native TIR representation accounting and its ordered report driver."
+globs = [
+  "runtime/molt-tir/src/bin/typed_repr_report/*.rs",
+  "runtime/molt-tir/Cargo.toml",
+  "tools/representation_report.py",
+]
+gates = [
+  "cargo test --locked --profile release-fast -p molt-tir --features native-backend --bin typed_repr_report",
+]
+pytest = ["tests/tools/test_representation_report.py"]
+
+[[rule]]
+name = "structural-ir-verifier"
+toolchains = ["python", "rustc", "cargo"]
+description = "Exercise the standalone Rust verifier, its typed replies and process custody."
+globs = [
+  "runtime/molt-ir-verify/**/*.rs",
+  "runtime/molt-ir-verify/Cargo.toml",
+  "runtime/molt-ir/src/simple_verify.rs",
+  "tools/rust_ir_verifier.py",
+  "src/molt/ir_verification.py",
+  "tests/host_tool_fixtures.py",
+]
+gates = []
+pytest = ["tests/tools/test_check_ir_structure.py"]
 
 [[rule]]
 name = "wasm-facts-host-tool"

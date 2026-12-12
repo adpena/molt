@@ -34,6 +34,7 @@ from pathlib import Path, PurePath
 import re
 import stat
 import tomllib
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -47,6 +48,9 @@ from molt.toolchain_identity import (
     open_stable_regular_file,
     stable_regular_file_handle_identity,
 )
+
+if TYPE_CHECKING:
+    from molt.cli.compiler_identity import CompilerPackageInput, HostToolCargoInputs
 
 # Bound metadata reads separately from the streamed artifact comparisons.
 _MAX_BYTES = 16 * 1024 * 1024
@@ -87,6 +91,8 @@ class CargoBuildReads:
     # their whole listing, not only the files present now.
     directories: tuple[Path, ...]
     environment: CargoEnvironmentInputs
+    # Only the selected host binary has a publication freshness obligation.
+    executable_fresh: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +389,7 @@ def cargo_build_reads(
     product_roots: Sequence[Path],
     toolchain_roots: Sequence[Path],
     environment: ProcessEnvironment,
+    host_tool: HostToolCargoInputs | None = None,
 ) -> CargoBuildReads:
     """Collect what the Cargo build that printed ``cargo_stdout`` read.
 
@@ -404,6 +411,8 @@ def cargo_build_reads(
     files: set[Path] = set()
     directories: set[Path] = set()
     ambient_names: set[str] = set()
+    executable_fresh: bool | None = None
+    owner: CompilerPackageInput | None = None
 
     def admit(path: Path, *, whole_package: bool = False) -> None:
         resolved = Path(os.path.realpath(path))
@@ -412,6 +421,11 @@ def cargo_build_reads(
         if not resolved.is_relative_to(root):
             raise CargoBuildReadsError(
                 f"the Cargo build read a file outside {root}: {resolved}"
+            )
+        if owner is not None and not _covered_by_roots(resolved, owner.roots):
+            raise CargoBuildReadsError(
+                f"{package} read {resolved} outside its Cargo package inputs "
+                "(declare it in the reading crate's package.metadata.molt.build-inputs)"
             )
         try:
             metadata = resolved.stat()
@@ -445,6 +459,7 @@ def cargo_build_reads(
         if (unit := _unit_directory(Path(filename))) is not None
     }
     scripts = _build_script_inputs(messages, environment)
+    script_units: set[str] = set()
     package_values: dict[Path, dict[str, str]] = {}
     units = 0
     for message in messages:
@@ -455,6 +470,11 @@ def cargo_build_reads(
         if not isinstance(package_id, str):
             raise CargoBuildReadsError("a Cargo unit message has no package_id")
         package = _local_package_root(package_id)
+        owner = None
+        if host_tool is not None and package is not None:
+            owner = host_tool.packages.get(package)
+            if owner is None:
+                raise CargoBuildReadsError(f"unplanned compiler package: {package}")
         if reason == "compiler-artifact":
             script_inputs = scripts.get(package_id, ())
             out_dirs = {script.out_dir for script in script_inputs}
@@ -468,6 +488,61 @@ def cargo_build_reads(
                 raise CargoBuildReadsError(
                     f"Cargo reported no dep-info for {message.get('package_id')}"
                 )
+            if host_tool is not None and owner is not None:
+                target = message.get("target")
+                fresh = message.get("fresh")
+                manifest = message.get("manifest_path")
+                if type(fresh) is not bool or not isinstance(target, Mapping):
+                    raise CargoBuildReadsError(
+                        f"missing Cargo freshness or target: {package_id}"
+                    )
+                source = target.get("src_path")
+                if (
+                    package is None
+                    or not isinstance(manifest, str)
+                    or Path(manifest) != package / "Cargo.toml"
+                    or not isinstance(source, str)
+                    or not any(base / path == Path(source) for path in dep_info.files)
+                ):
+                    raise CargoBuildReadsError(
+                        f"unbound Cargo manifest or source: {package_id}"
+                    )
+                key = owner.variable
+                if key is None:
+                    # The pinned vendor sources select the build directory.
+                    # A unit from another partition cannot attest their bytes.
+                    directory = environment.get("CARGO_BUILD_BUILD_DIR")
+                    if not directory or not dep_info.path.resolve().is_relative_to(
+                        Path(directory).resolve()
+                    ):
+                        raise CargoBuildReadsError(
+                            f"wrong vendor build directory: {dep_info.path}"
+                        )
+                elif dep_info.environment.get(key) != host_tool.variables[key]:
+                    raise CargoBuildReadsError(
+                        f"missing or stale compiler source input {key} in {dep_info.path}"
+                    )
+                kinds = target.get("kind")
+                if kinds == ["custom-build"]:
+                    script_units.add(package_id)
+                if kinds == ["bin"] or message.get("executable") is not None:
+                    expected = host_tool.executable
+                    executable = message.get("executable")
+                    if (
+                        executable_fresh is not None
+                        or package != root / "runtime" / host_tool.product.value
+                        or _package_name(package_id) != host_tool.product.value
+                        or kinds != ["bin"]
+                        or target.get("name") != host_tool.product.value
+                        or Path(source) != package / "src/main.rs"
+                        or not isinstance(executable, str)
+                        or Path(executable) != expected
+                        or expected not in map(Path, _strings(message.get("filenames")))
+                    ):
+                        raise CargoBuildReadsError(
+                            f"unexpected Cargo executable for {expected}: {package_id}"
+                        )
+                    executable_fresh = fresh
             ambient_names.update(
                 _ambient_unit_inputs(
                     message,
@@ -490,6 +565,14 @@ def cargo_build_reads(
                 row for row in scripts[package_id] if row.out_dir == message["out_dir"]
             )
             changed, variables = script.paths, script.variables
+            if (
+                owner is not None
+                and owner.variable is not None
+                and owner.variable not in variables
+            ):
+                raise CargoBuildReadsError(
+                    f"build script for {package_id} does not track {owner.variable}"
+                )
             ambient_names.update(variables)
             if package is None:
                 continue
@@ -500,12 +583,24 @@ def cargo_build_reads(
                 admit(package, whole_package=True)
     if units == 0:
         raise CargoBuildReadsError("the Cargo build reported no local unit")
+    if host_tool is not None:
+        if executable_fresh is None:
+            raise CargoBuildReadsError(
+                f"no Cargo compiler artifact for {host_tool.executable}"
+            )
+        if script_units != {
+            key for key in scripts if _local_package_root(key) is not None
+        }:
+            raise CargoBuildReadsError("incomplete compiler build-script evidence")
+        # These are derived from the source identity, never ambient selectors.
+        ambient_names.difference_update(host_tool.variables)
     return CargoBuildReads(
         tuple(sorted(files)),
         tuple(sorted(directories)),
         CargoEnvironmentInputs.capture(
             environment, ambient_names, local_unit_count=units
         ),
+        executable_fresh,
     )
 
 
@@ -629,19 +724,17 @@ def _package_name(package_id: str) -> str | None:
 
 def _package_unit_directories(
     build_roots: Iterable[Path], package_id: str
-) -> tuple[Path, ...]:
-    """The ``out/`` of every unit of one package under this build's roots."""
+) -> Iterator[Path]:
+    """Enumerate siblings only when Cargo did not name the unit directly."""
     name = _package_name(package_id)
     if name is None:
-        return ()
-    return tuple(
-        sorted(
-            unit / "out"
-            for root in build_roots
-            if (root / name).is_dir()
-            for unit in (root / name).iterdir()
-            if (unit / "out").is_dir()
-        )
+        return
+    yield from (
+        unit / "out"
+        for root in build_roots
+        if (root / name).is_dir()
+        for unit in (root / name).iterdir()
+        if (unit / "out").is_dir()
     )
 
 

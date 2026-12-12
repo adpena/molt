@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Cursor, Read};
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use molt_source_capture::{SourceCapture, open_regular_source};
@@ -21,11 +21,11 @@ use sha2::{Digest, Sha256};
 
 use super::native_run::{NativeRunHit, NativeRunPlan, PublishedBuildCertificate};
 use super::publication::publication_residue;
-use super::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
+use super::realpath::{ProbeMemo, ProbeOutcome, resolved_probe};
 use super::schema_generated::{
     BuildRecord, EntryKind, FileValidation, ListingEntry, MAINTENANCE_INTERVAL_NS,
-    MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, ProbeKind, ProbeRow, RECORD_REFRESH_INTERVAL_NS,
-    SCHEMA_DIGEST, StatToken,
+    MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, PathNode, ProbeKind, ProbeRow,
+    RECORD_REFRESH_INTERVAL_NS, SCHEMA_DIGEST, StatToken,
 };
 
 /// A current record: what the success line names, and the environment stamp
@@ -71,6 +71,12 @@ pub fn stat_token(path: &Path) -> Option<StatToken> {
     metadata_token(&fs::metadata(path).ok()?)
 }
 
+// The wire stores signed nanoseconds. Negative seconds may need a
+// positive fractional part to bring the result back into range.
+fn stat_ns(seconds: i64, nanos: i64) -> Option<i64> {
+    i64::try_from(i128::from(seconds) * 1_000_000_000 + i128::from(nanos)).ok()
+}
+
 fn metadata_token(metadata: &Metadata) -> Option<StatToken> {
     if metadata.ino() == 0 {
         return None;
@@ -80,13 +86,13 @@ fn metadata_token(metadata: &Metadata) -> Option<StatToken> {
         inode_lo: metadata.ino(),
         mode: metadata.mode(),
         size: metadata.size(),
-        mtime_ns: metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
-        ctime_ns: metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec(),
+        mtime_ns: stat_ns(metadata.mtime(), metadata.mtime_nsec())?,
+        ctime_ns: stat_ns(metadata.ctime(), metadata.ctime_nsec())?,
     })
 }
 
 /// The SHA-256 of a regular file whose open handle and pathname held still.
-fn stable_sha256(path: &Path, current: &StatToken) -> Option<[u8; 32]> {
+fn stable_sha256(path: &Path, current: &StatToken, buffer: &mut Vec<u8>) -> Option<[u8; 32]> {
     let mut file = open_regular_source(path).ok()?;
     let initial = file.metadata().ok()?;
     if metadata_token(&initial).as_ref() != Some(current) {
@@ -94,10 +100,10 @@ fn stable_sha256(path: &Path, current: &StatToken) -> Option<[u8; 32]> {
     }
     let size = current.size;
     let mut digest = Sha256::new();
-    let mut buffer = vec![0u8; 1 << 16];
+    buffer.resize(1 << 16, 0);
     let mut read = 0u64;
     loop {
-        let count = file.read(&mut buffer).ok()?;
+        let count = file.read(buffer).ok()?;
         if count == 0 {
             break;
         }
@@ -114,37 +120,26 @@ fn stable_sha256(path: &Path, current: &StatToken) -> Option<[u8; 32]> {
         .then(|| digest.finalize().into())
 }
 
-fn decoded_paths(record: &BuildRecord) -> Option<Vec<PathBuf>> {
-    let mut paths: Vec<Vec<u8>> = Vec::with_capacity(record.paths.len());
-    let mut bytes_total = 0;
-    for (index, node) in record.paths.iter().enumerate() {
-        if node.name.contains(&0) || node.name.contains(&b'/') {
+/// Validate the entire parent-before-child table and its expansion limits
+/// before consulting the filesystem. Only a demanded path needs its bytes.
+fn path_lengths(nodes: &[PathNode]) -> Option<Vec<u16>> {
+    let mut lengths = Vec::with_capacity(nodes.len());
+    let mut total = 0;
+    for node in nodes {
+        if node.name.iter().any(|&byte| byte == 0 || byte == b'/') {
             return None;
         }
-        let path = if node.parent == NO_PATH {
-            node.name.to_vec()
-        } else if (node.parent as usize) < index {
-            let mut path = paths[node.parent as usize].clone();
-            path.push(b'/');
-            path.extend_from_slice(&node.name);
-            path
-        } else {
-            return None;
-        };
-        bytes_total += path.len();
-        if path.len() >= libc::PATH_MAX as usize
-            || bytes_total > MAX_BUILD_RECORD_BYTES as usize * 4
-        {
+        let mut len = node.name.len();
+        if node.parent != NO_PATH {
+            len += usize::from(*lengths.get(node.parent as usize)?) + 1;
+        }
+        total += len;
+        if len >= libc::PATH_MAX as usize || total > MAX_BUILD_RECORD_BYTES as usize * 4 {
             return None;
         }
-        paths.push(path);
+        lengths.push(u16::try_from(len).ok()?);
     }
-    Some(
-        paths
-            .into_iter()
-            .map(|bytes| PathBuf::from(<std::ffi::OsString as OsStringExt>::from_vec(bytes)))
-            .collect(),
-    )
+    Some(lengths)
 }
 
 fn listing(directory: &Path) -> Option<Vec<ListingEntry>> {
@@ -168,28 +163,27 @@ fn listing(directory: &Path) -> Option<Vec<ListingEntry>> {
                 EntryKind::Other
             };
             Some(ListingEntry {
-                name: serde_bytes::ByteBuf::from(entry.file_name().as_bytes().to_vec()),
+                name: serde_bytes::ByteBuf::from(entry.file_name().into_vec()),
                 kind,
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     Some(entries)
 }
 
-fn probe_outcome(row: &ProbeRow, paths: &[PathBuf]) -> Option<ProbeOutcome> {
-    Some(match row.kind {
-        ProbeKind::Absent => ProbeOutcome::Absent,
-        ProbeKind::Failed => ProbeOutcome::Failed(row.errno),
-        ProbeKind::Resolved => ProbeOutcome::Resolved {
-            path: paths
-                .get(row.target as usize)?
-                .as_os_str()
-                .as_bytes()
-                .to_vec(),
-            file_type: row.file_type,
-        },
-    })
+#[derive(Default)]
+struct PathScratch {
+    bytes: Vec<u8>,
+    parent: Option<u32>,
+}
+
+#[derive(Default)]
+struct RowScratch {
+    path: PathScratch,
+    target: PathScratch,
+    digest_buffer: Vec<u8>,
+    memo: ProbeMemo,
 }
 
 /// One row of the record, in row-index order.
@@ -213,12 +207,12 @@ impl Row<'_> {
     /// The miss this row reports, or None while it holds.
     fn changed(
         &self,
-        paths: &[PathBuf],
+        certificate: &BuildInputCertificate,
         cwd: &Path,
-        memo: &mut LstatMemo,
-        captures: &BTreeMap<&Path, &SourceCapture>,
+        scratch: &mut RowScratch,
+        capture: Option<&SourceCapture>,
     ) -> Option<MissKind> {
-        let Some(path) = paths.get(self.path() as usize) else {
+        let Some(path) = certificate.expand(self.path(), &mut scratch.path) else {
             return Some(MissKind::Unreadable);
         };
         let anchored;
@@ -230,7 +224,7 @@ impl Row<'_> {
         };
         match self {
             Row::File(row) => {
-                if let Some(capture) = captures.get(path.as_path()) {
+                if let Some(capture) = capture {
                     let holds = capture.size() == row.token.size
                         && row
                             .sha256
@@ -240,11 +234,12 @@ impl Row<'_> {
                     return (!holds).then_some(MissKind::FileChanged);
                 }
                 let current = stat_token(path);
-                let digest_holds = || {
+                let mut digest_holds = || {
                     row.sha256.as_ref().is_some_and(|expected| {
                         current.as_ref().is_some_and(|token| {
                             token.size == row.token.size
-                                && stable_sha256(path, token).as_ref() == Some(&**expected)
+                                && stable_sha256(path, token, &mut scratch.digest_buffer).as_ref()
+                                    == Some(&**expected)
                         })
                     })
                 };
@@ -259,13 +254,28 @@ impl Row<'_> {
             Row::Directory(row) => (stat_token(path).as_ref() != Some(&row.token))
                 .then_some(MissKind::DirectoryChanged),
             Row::Probe(row) => {
-                let expected = probe_outcome(row, paths);
                 let current = resolved_probe(
+                    &certificate.record.paths[row.path as usize],
                     path.as_os_str().as_bytes(),
                     cwd.as_os_str().as_bytes(),
-                    memo,
+                    &mut scratch.memo,
                 );
-                (expected.as_ref() != Some(&current)).then_some(MissKind::LookupChanged)
+                let holds = match (row.kind, current) {
+                    (ProbeKind::Absent, ProbeOutcome::Absent) => true,
+                    (ProbeKind::Failed, ProbeOutcome::Failed(errno)) => row.errno == errno,
+                    (ProbeKind::Resolved, ProbeOutcome::Resolved { path, file_type }) => {
+                        row.file_type == file_type
+                            && if row.target == row.path {
+                                scratch.path.bytes == path
+                            } else {
+                                certificate
+                                    .expand(row.target, &mut scratch.target)
+                                    .is_some_and(|expected| expected.as_os_str().as_bytes() == path)
+                            }
+                    }
+                    _ => false,
+                };
+                (!holds).then_some(MissKind::LookupChanged)
             }
             Row::Listing(row) => {
                 (listing(path).as_ref() != Some(&row.entries)).then_some(MissKind::ListingChanged)
@@ -275,53 +285,6 @@ impl Row<'_> {
 }
 
 const WORKERS: usize = 8;
-
-/// Check every row over scoped threads; the lowest changed index and its kind.
-fn first_changed_row(
-    rows: &[Row<'_>],
-    paths: &[PathBuf],
-    cwd: &Path,
-    captures: &BTreeMap<&Path, &SourceCapture>,
-) -> Option<(usize, MissKind)> {
-    let lowest = AtomicU32::new(u32::MAX);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .clamp(1, WORKERS)
-        .min(rows.len().max(1));
-    let chunk = rows.len().div_ceil(workers).max(1);
-    let found: Vec<Option<(usize, MissKind)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = rows
-            .chunks(chunk)
-            .enumerate()
-            .map(|(part, slice)| {
-                let lowest = &lowest;
-                std::thread::Builder::new().spawn_scoped(scope, move || {
-                    let mut memo = LstatMemo::default();
-                    for (offset, row) in slice.iter().enumerate() {
-                        let index = part * chunk + offset;
-                        if index as u32 > lowest.load(Ordering::Relaxed) {
-                            return None;
-                        }
-                        if let Some(kind) = row.changed(paths, cwd, &mut memo, captures) {
-                            lowest.fetch_min(index as u32, Ordering::Relaxed);
-                            return Some((index, kind));
-                        }
-                    }
-                    None
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle.map_or(Some((0, MissKind::Unreadable)), |thread| {
-                    thread.join().unwrap_or(Some((0, MissKind::Unreadable)))
-                })
-            })
-            .collect()
-    });
-    found.into_iter().flatten().min_by_key(|(index, _)| *index)
-}
 
 fn now_ns() -> i64 {
     SystemTime::now()
@@ -343,7 +306,7 @@ pub fn check_with_publication(record_path: &Path, key: &[u8; 32], cwd: &Path) ->
 /// has been removed or replaced.
 pub struct BuildInputCertificate {
     record: BuildRecord,
-    paths: Vec<PathBuf>,
+    path_lengths: Vec<u16>,
     publication_sha256: Option<[u8; 32]>,
 }
 
@@ -359,32 +322,126 @@ impl BuildInputCertificate {
     }
 
     pub fn validate(&self, cwd: &Path) -> Result<(), Miss> {
-        self.validate_observations(cwd, &BTreeMap::new())
+        self.validate_observations(cwd, &[])
+    }
+
+    /// Fill a worker's byte buffer backwards. Siblings have identical parent
+    /// bytes and separator, so only the leaf changes. Preserve empty names,
+    /// repeated separators and dot entries verbatim.
+    fn expand<'a>(&self, mut index: u32, scratch: &'a mut PathScratch) -> Option<&'a Path> {
+        let mut end = usize::from(*self.path_lengths.get(index as usize)?);
+        let bytes = &mut scratch.bytes;
+        bytes.resize(end, 0);
+        let parent = self.record.paths[index as usize].parent;
+        let sibling = scratch.parent.replace(parent) == Some(parent);
+        loop {
+            let node = &self.record.paths[index as usize];
+            let start = end - node.name.len();
+            bytes[start..end].copy_from_slice(&node.name);
+            if sibling || node.parent == NO_PATH {
+                break;
+            }
+            end = start - 1;
+            bytes[end] = b'/';
+            index = node.parent;
+        }
+        Some(Path::new(std::ffi::OsStr::from_bytes(bytes)))
+    }
+
+    fn owned_path(&self, index: u32) -> Option<PathBuf> {
+        let mut path = PathScratch::default();
+        self.expand(index, &mut path)?;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(path.bytes)))
+    }
+
+    fn row(&self, mut index: usize) -> Row<'_> {
+        let r = &self.record;
+        if let Some(file) = r.files.get(index) {
+            return Row::File(file);
+        }
+        index -= r.files.len();
+        if let Some(directory) = r.directories.get(index) {
+            return Row::Directory(directory);
+        }
+        index -= r.directories.len();
+        if let Some(probe) = r.probes.get(index) {
+            return Row::Probe(probe);
+        }
+        Row::Listing(&r.listings[index - r.probes.len()])
     }
 
     fn validate_observations(
         &self,
         cwd: &Path,
-        captures: &BTreeMap<&Path, &SourceCapture>,
+        captures: &[Option<&SourceCapture>],
     ) -> Result<(), Miss> {
-        let record = &self.record;
-        let rows: Vec<Row<'_>> = record
-            .files
-            .iter()
-            .map(Row::File)
-            .chain(record.directories.iter().map(Row::Directory))
-            .chain(record.probes.iter().map(Row::Probe))
-            .chain(record.listings.iter().map(Row::Listing))
-            .collect();
-        if let Some((index, kind)) = first_changed_row(&rows, &self.paths, cwd, captures) {
-            return Err(Miss::at(
-                kind,
-                self.paths
-                    .get(rows[index].path() as usize)
-                    .map(PathBuf::as_path),
-            ));
+        let r = &self.record;
+        let count = r.files.len() + r.directories.len() + r.probes.len() + r.listings.len();
+        if count == 0 {
+            return Ok(());
         }
-        Ok(())
+        let reason = |index, kind| Miss {
+            kind,
+            path: self.owned_path(self.row(index).path()),
+        };
+        let changed = |index, scratch: &mut RowScratch| {
+            self.row(index)
+                .changed(self, cwd, scratch, captures.get(index).copied().flatten())
+        };
+        // Resolve the first possible miss before starting any workers.
+        let mut scratch = RowScratch::default();
+        if let Some(kind) = changed(0, &mut scratch) {
+            return Err(reason(0, kind));
+        }
+        if count == 1 {
+            return Ok(());
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(WORKERS)
+            .min(count - 1);
+        let chunk = (count - 1).div_ceil(workers);
+        let lowest = AtomicUsize::new(count);
+        let run = |start: usize, mut scratch: RowScratch| {
+            for index in start..(start + chunk).min(count) {
+                if index >= lowest.load(Ordering::Relaxed) {
+                    return None;
+                }
+                if let Some(kind) = changed(index, &mut scratch) {
+                    lowest.fetch_min(index, Ordering::Relaxed);
+                    return Some((index, kind));
+                }
+            }
+            None
+        };
+        // The caller takes the first contiguous chunk. Every earlier chunk
+        // finishes through the lowest reported index, regardless of timing.
+        let first_miss = std::thread::scope(|scope| {
+            let handles: Vec<_> = (1 + chunk..count)
+                .step_by(chunk)
+                .map(|start| {
+                    let run = &run;
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || run(start, RowScratch::default()))
+                })
+                .collect();
+            let first = run(1, scratch);
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .ok()
+                        .and_then(|thread| thread.join().ok())
+                        .unwrap_or(Some((0, MissKind::Unreadable)))
+                })
+                .chain([first])
+                .flatten()
+                .min_by_key(|(index, _)| *index)
+        });
+        match first_miss {
+            Some((index, kind)) => Err(reason(index, kind)),
+            None => Ok(()),
+        }
     }
 
     /// Check the published input ledger selected by the nested build and
@@ -405,10 +462,7 @@ impl BuildInputCertificate {
                 .find(|row| row.path == record.consumer)
                 .map(|row| &row.token)
         };
-        if self
-            .paths
-            .get(record.consumer as usize)
-            .is_none_or(|path| path != consumer)
+        if self.owned_path(record.consumer).as_deref() != Some(consumer)
             || token != Some(generation)
         {
             return Err(Miss::at(MissKind::ProductChanged, Some(consumer)));
@@ -426,29 +480,33 @@ impl BuildInputCertificate {
     ) -> Result<(), Miss> {
         let mut pending = BTreeMap::new();
         for capture in captures {
-            if let Some(previous) = pending.insert(capture.path(), capture)
-                && previous != capture
+            if let Some(previous) = pending.insert(capture.path(), (capture, false))
+                && previous.0 != capture
             {
                 return Err(Miss::at(MissKind::FileChanged, Some(capture.path())));
             }
         }
-        let mut matched = BTreeMap::new();
+        // Bind once by file row, retaining aliases and duplicate observations.
+        // Missing leases and malformed paths still precede filesystem changes.
+        let mut matched = Vec::with_capacity(self.record.files.len());
+        let mut bytes = PathScratch::default();
         for row in &self.record.files {
-            let Some(path) = self.paths.get(row.path as usize) else {
+            let Some(path) = self.expand(row.path, &mut bytes) else {
                 return Err(Miss::at(MissKind::Unreadable, None));
             };
             let anchored;
             let path = if path.is_absolute() {
-                path.as_path()
+                path
             } else {
                 anchored = cwd.join(path);
                 &anchored
             };
-            if let Some(capture) = pending.remove(path) {
-                matched.insert(capture.path(), capture);
-            }
+            matched.push(pending.get_mut(path).map(|(capture, seen)| {
+                *seen = true;
+                *capture
+            }));
         }
-        if let Some((&path, _)) = pending.first_key_value() {
+        if let Some((&path, _)) = pending.iter().find(|(_, (_, seen))| !*seen) {
             return Err(Miss::at(MissKind::FileChanged, Some(path)));
         }
         self.validate_observations(cwd, &matched)
@@ -476,6 +534,7 @@ fn open_record(
     if metadata.len() > limit {
         return Err(unreadable());
     }
+    let initial = metadata_token(&metadata).ok_or_else(unreadable)?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     if (&record_file)
         .take(limit + 1)
@@ -486,7 +545,7 @@ fn open_record(
         return Err(unreadable());
     }
     let unchanged = |current: Metadata| {
-        current.dev() == metadata.dev() && metadata_token(&current) == metadata_token(&metadata)
+        current.dev() == metadata.dev() && metadata_token(&current).as_ref() == Some(&initial)
     };
     if !record_file.metadata().is_ok_and(&unchanged)
         || !fs::metadata(record_path).is_ok_and(unchanged)
@@ -498,9 +557,9 @@ fn open_record(
     if publication_sha256.is_some_and(|expected| digest.as_ref() != Some(expected)) {
         return Err(unreadable());
     }
-    let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes));
+    let mut decoder = rmp_serde::Deserializer::new(bytes.as_slice());
     let record = match BuildRecord::deserialize(&mut decoder) {
-        Ok(record) if decoder.position() == bytes.len() as u64 => record,
+        Ok(record) if decoder.get_ref().is_empty() => record,
         _ => return Err(unreadable()),
     };
     if *record.schema_digest != SCHEMA_DIGEST {
@@ -509,13 +568,13 @@ fn open_record(
     if &*record.key != key {
         return Err(Miss::at(MissKind::KeyMismatch, None));
     }
-    let Some(paths) = decoded_paths(&record) else {
+    let Some(path_lengths) = path_lengths(&record.paths) else {
         return Err(unreadable());
     };
     Ok((
         BuildInputCertificate {
             record,
-            paths,
+            path_lengths,
             publication_sha256: digest,
         },
         record_file,
@@ -535,16 +594,16 @@ fn check_before_close(
             Ok(opened) => opened,
             Err(reason) => return Verdict::Miss(reason),
         };
-    let BuildInputCertificate {
-        record,
-        paths,
-        publication_sha256,
-    } = &certificate;
-    let path = |index: u32| paths.get(index as usize).filter(|path| path.is_absolute());
+    let record = &certificate.record;
+    let path = |index| {
+        certificate
+            .owned_path(index)
+            .filter(|path| path.is_absolute())
+    };
     let (Some(output), Some(consumer)) = (path(record.output), path(record.consumer)) else {
         return miss(MissKind::Unreadable, Some(record_path));
     };
-    if stat_token(output).as_ref() != Some(&record.output_token) {
+    if stat_token(&output).as_ref() != Some(&record.output_token) {
         return miss(MissKind::OutputChanged, Some(output.as_path()));
     }
     if record.consumer != record.output
@@ -555,14 +614,24 @@ fn check_before_close(
     {
         return miss(MissKind::Unreadable, Some(record_path));
     }
+    // Keep one owned path per product ID. A repeated reference must not
+    // multiply the path table's admitted expansion budget.
+    let mut products = BTreeMap::new();
+    for row in &record.products {
+        if let std::collections::btree_map::Entry::Vacant(entry) = products.entry(row.path) {
+            let Some(product) = path(row.path) else {
+                return miss(MissKind::Unreadable, Some(record_path));
+            };
+            entry.insert(product);
+        }
+        let product = &products[&row.path];
+        if stat_token(product).as_ref() != Some(&row.token) {
+            return miss(MissKind::ProductChanged, Some(product));
+        }
+    }
     let mut parents: Vec<&Path> = output.parent().into_iter().collect();
     for row in &record.products {
-        let Some(product) = path(row.path) else {
-            return miss(MissKind::Unreadable, Some(record_path));
-        };
-        if stat_token(product).as_ref() != Some(&row.token) {
-            return miss(MissKind::ProductChanged, Some(product.as_path()));
-        }
+        let product = &products[&row.path];
         if let Some(parent) = product.parent()
             && !parents.contains(&parent)
         {
@@ -591,7 +660,7 @@ fn check_before_close(
     let (result_json, native_plan) = match record.result_json.as_deref() {
         Some(text) => {
             let Some((rendered, native_plan)) =
-                render_build_result(text, output, consumer, record, paths)
+                render_build_result(text, &output, &consumer, &products)
             else {
                 return miss(MissKind::Unreadable, Some(record_path));
             };
@@ -625,7 +694,7 @@ fn check_before_close(
             &reference.key,
             &reference.sha256,
         )
-        .and_then(|certificate| certificate.validate_native_product(&plan.cwd, consumer, token));
+        .and_then(|certificate| certificate.validate_native_product(&plan.cwd, &consumer, token));
         if let Err(reason) = admitted {
             return Verdict::Miss(reason);
         }
@@ -633,13 +702,11 @@ fn check_before_close(
     before_close();
     // A different build can publish a journal-free atomic replacement while
     // input validation runs. Fence every published generation at the decision.
-    if stat_token(output).as_ref() != Some(&record.output_token) {
-        return miss(MissKind::OutputChanged, Some(output));
+    if stat_token(&output).as_ref() != Some(&record.output_token) {
+        return miss(MissKind::OutputChanged, Some(&output));
     }
     for row in &record.products {
-        let Some(product) = path(row.path) else {
-            return miss(MissKind::Unreadable, Some(record_path));
-        };
+        let product = &products[&row.path];
         if stat_token(product).as_ref() != Some(&row.token) {
             return miss(MissKind::ProductChanged, Some(product));
         }
@@ -655,15 +722,20 @@ fn check_before_close(
         let _ = record_file.set_modified(SystemTime::now());
     }
     let native_run = native_plan.map(|plan| {
-        let mut products = vec![(output.clone(), record.output_token.clone())];
-        products.extend(record.products.iter().filter_map(|row| {
-            let product = path(row.path)?;
-            (product != output).then(|| (product.clone(), row.token.clone()))
+        let mut admitted = vec![(output.clone(), record.output_token.clone())];
+        // Both fences checked every role. Transfer each distinct path ID
+        // only once, even if many roles share the same published file.
+        admitted.extend(record.products.iter().filter_map(|row| {
+            let product = products.remove(&row.path)?;
+            (product != output).then(|| (product, row.token.clone()))
         }));
-        Box::new(NativeRunHit { plan, products })
+        Box::new(NativeRunHit {
+            plan,
+            products: admitted,
+        })
     });
     Verdict::Hit(Hit {
-        consumer: consumer.clone(),
+        consumer,
         quiet: record.quiet,
         result_json,
         use_stamp: record
@@ -671,7 +743,7 @@ fn check_before_close(
             .as_ref()
             .map(|stamp| PathBuf::from(std::ffi::OsStr::from_bytes(stamp))),
         native_run,
-        publication: publication_sha256.map(|sha256| {
+        publication: certificate.publication_sha256.map(|sha256| {
             Box::new(PublishedBuildCertificate {
                 record_path: record_path.to_path_buf(),
                 key: *key,
@@ -750,19 +822,11 @@ fn render_build_result(
     text: &str,
     output: &Path,
     consumer: &Path,
-    record: &BuildRecord,
-    paths: &[PathBuf],
+    products: &BTreeMap<u32, PathBuf>,
 ) -> Option<(String, Option<NativeRunPlan>)> {
     let mut result: RecordedCommand = serde_json::from_str(text).ok()?;
     let RecordedCommand::Build(BuildReport::Ok { data, .. }) = &mut result;
-    let published = |path: &Path| {
-        path == output
-            || record.products.iter().any(|row| {
-                paths
-                    .get(row.path as usize)
-                    .is_some_and(|entry| entry == path)
-            })
-    };
+    let published = |path: &Path| path == output || products.values().any(|entry| entry == path);
     if !published(&data.output)
         || data.consumer_output != consumer
         || !data.artifacts.values().all(|path| published(path))
@@ -800,7 +864,7 @@ fn render_build_result(
 
 #[cfg(test)]
 mod tests {
-    use super::super::schema_generated::{DirectoryRow, FileRow, PathNode, ProductRow};
+    use super::super::schema_generated::{DirectoryRow, FileRow, ProductRow};
     use super::*;
     use serde_bytes::{ByteArray, ByteBuf};
 
@@ -865,8 +929,12 @@ mod tests {
                 token: stat_token(source).expect("source token"),
                 validation: FileValidation::Checksum,
                 sha256: Some(ByteArray::new(
-                    stable_sha256(source, &stat_token(source).expect("source token"))
-                        .expect("digest"),
+                    stable_sha256(
+                        source,
+                        &stat_token(source).expect("source token"),
+                        &mut Vec::new(),
+                    )
+                    .expect("digest"),
                 )),
             }],
             directories: vec![DirectoryRow {
@@ -1014,7 +1082,7 @@ mod tests {
         let (captured, bytes) = SourceCapture::read(&source).expect("capture source");
         assert_eq!(bytes, b"value = 17\n");
         assert_eq!(
-            certificate.validate_source_captures(&scratch.path, [&captured]),
+            certificate.validate_source_captures(&scratch.path, [&captured, &captured]),
             Ok(())
         );
         let unrelated = scratch.path.join("unrelated.py");
@@ -1137,6 +1205,66 @@ mod tests {
     }
 
     #[test]
+    fn sibling_probes_keep_exact_parents_and_recheck_links() {
+        use std::os::unix::fs::symlink;
+        let scratch = Scratch::new("sibling-probes");
+        let root = scratch.path.canonicalize().unwrap();
+        let left = root.join("left");
+        let right = root.join("right");
+        let alias = root.join("alias");
+        fs::create_dir(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        fs::write(left.join("longer-name"), b"").unwrap();
+        fs::write(left.join("x"), b"").unwrap();
+        fs::write(right.join("next"), b"").unwrap();
+        symlink(&left, &alias).unwrap();
+        symlink("../right/next", left.join("link")).unwrap();
+
+        // Drive one memo in a fixed order independent of worker count.
+        let mut memo = ProbeMemo::default();
+        let mut check = |parent, directory: &Path, leaf: &str, expected: Option<PathBuf>| {
+            let node = PathNode {
+                parent,
+                name: ByteBuf::from(leaf.as_bytes().to_vec()),
+            };
+            let probe = resolved_probe(
+                &node,
+                directory.join(leaf).as_os_str().as_bytes(),
+                root.as_os_str().as_bytes(),
+                &mut memo,
+            );
+            match (probe, expected) {
+                (ProbeOutcome::Absent, None) => {}
+                (ProbeOutcome::Resolved { path, .. }, Some(target)) => {
+                    assert_eq!(path, target.as_os_str().as_bytes());
+                }
+                other => panic!("unexpected sibling probe for {leaf}: {other:?}"),
+            }
+        };
+        check(0, &left, "longer-name", Some(left.join("longer-name")));
+        check(0, &left, "x", Some(left.join("x")));
+        check(0, &left, "missing", None);
+        check(0, &left, "link", Some(right.join("next")));
+        check(0, &left, "x", Some(left.join("x")));
+        let missing_parent = left.join("absent");
+        check(1, &missing_parent, "x", None);
+        check(1, &missing_parent, "longer-name", None);
+        check(2, &alias, "x", Some(left.join("x")));
+        fs::remove_file(&alias).unwrap();
+        symlink(&right, &alias).unwrap();
+        check(2, &alias, "next", Some(right.join("next")));
+    }
+
+    #[test]
+    fn stat_times_preserve_wire_boundaries_without_wrapping() {
+        assert_eq!(stat_ns(-9_223_372_037, 145_224_191), None);
+        assert_eq!(stat_ns(-9_223_372_037, 145_224_192), Some(i64::MIN));
+        assert_eq!(stat_ns(9_223_372_036, 854_775_807), Some(i64::MAX));
+        assert_eq!(stat_ns(9_223_372_036, 854_775_808), None);
+        assert_eq!(stat_ns(i64::MAX, 0), None);
+    }
+
+    #[test]
     fn malformed_rows_and_expired_maintenance_refuse_replay() {
         let scratch = Scratch::new("malformed");
         let source = scratch.path.join("app.py");
@@ -1157,6 +1285,32 @@ mod tests {
         };
         assert_eq!(reason(&record), MissKind::MaintenanceDue);
         record.maintained_at_ns = now_ns();
+        let mut trailing = rmp_serde::to_vec(&record).unwrap();
+        trailing.push(0xc1);
+        fs::write(&record_path, trailing).unwrap();
+        assert_eq!(
+            check(&record_path, &key, &scratch.path),
+            miss(MissKind::Unreadable, Some(&record_path))
+        );
+
+        // An unrelated invalid component must still reject the frame before
+        // an otherwise actionable output miss, even if no row names it.
+        record.output_token.size += 1;
+        assert_eq!(reason(&record), MissKind::OutputChanged);
+        for (parent, name) in [
+            (record.paths.len() as u32, b"self".to_vec()),
+            (NO_PATH, b"a/b".to_vec()),
+            (NO_PATH, b"a\0b".to_vec()),
+            (NO_PATH, vec![b'x'; libc::PATH_MAX as usize]),
+        ] {
+            record.paths.push(PathNode {
+                parent,
+                name: ByteBuf::from(name),
+            });
+            assert_eq!(reason(&record), MissKind::Unreadable);
+            record.paths.pop();
+        }
+        record.output_token.size -= 1;
         record.files[0].path = NO_PATH;
         assert_eq!(reason(&record), MissKind::Unreadable);
     }

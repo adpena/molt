@@ -565,20 +565,28 @@ def test_artifact_receipt_cannot_omit_or_forge_cargo_observation(
         fingerprints._admitted_runtime_fingerprint(plan, link_projection)
 
 
+@pytest.mark.parametrize("filename", ["runtime.bin", "libmolt_runtime.a"])
 def test_fingerprint_metadata_refresh_retains_admitted_observation_and_bytes(
     tmp_path: Path,
+    filename: str,
 ) -> None:
+    from tests.cli.native_link_test_support import static_archive_bytes
+
     environment = ProcessEnvironment({"HF302_SCRIPT_INPUT": "old-result"})
     observation = CargoEnvironmentInputs.capture(
         environment, ("HF302_SCRIPT_INPUT",), local_unit_count=1
     )
-    artifact = tmp_path / "runtime.bin"
-    artifact.write_bytes(b"runtime-result")
+    artifact = tmp_path / filename
+    payload = (
+        static_archive_bytes(b"runtime")
+        if artifact.suffix == ".a"
+        else b"runtime-result"
+    )
+    artifact.write_bytes(payload)
     receipt = tmp_path / "runtime.json"
     plan = {
         "hash": "a" * 64,
         "inputs_digest": "b" * 64,
-        "source_state": {"head": "old"},
     }
     fingerprints._write_runtime_fingerprint(
         receipt, plan, artifact=artifact, cargo_environment=observation
@@ -594,15 +602,14 @@ def test_fingerprint_metadata_refresh_retains_admitted_observation_and_bytes(
         {**plan, "cargo_environment": request_observation.to_dict()}, stored
     )
     assert admitted["cargo_environment"] == stored["cargo_environment"]
-    refreshed = {**admitted, "inputs_digest": "c" * 64, "source_state": {"head": "new"}}
+    refreshed = {**admitted, "inputs_digest": "c" * 64}
     fingerprints._refresh_runtime_fingerprint_metadata(receipt, refreshed)
     result = fingerprints._read_runtime_fingerprint(receipt)
     assert result is not None
     assert result["inputs_digest"] == "c" * 64
-    assert result["source_state"] == {"head": "new"}
     assert result["cargo_environment"] == stored["cargo_environment"]
     assert result["artifact_content_identity"] == stored["artifact_content_identity"]
-    assert artifact.read_bytes() == b"runtime-result"
+    assert artifact.read_bytes() == payload
 
 
 @pytest.mark.parametrize("replacement", ["different", "missing", "malformed"])

@@ -10,6 +10,8 @@
 #![allow(clippy::type_complexity)] // complex return types in TIR CFG helpers
 #![allow(clippy::should_implement_trait)] // generated op_kind enum parsers are deliberate tables
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_IR");
+
 pub mod addressed_program;
 pub mod backend_environment;
 pub mod backend_product;

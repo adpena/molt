@@ -1254,7 +1254,6 @@ def _prepare_non_native_build_result_in_generation(
             runtime_admission_args = RuntimeWasmTrust.of(runtime_generation).arguments(
                 runtime_generation.manifest
             )
-            link_command_prefix = [sys.executable, "-B", str(tool)]
             link_args = [
                 "--runtime",
                 str(runtime_reloc_wasm),
@@ -1458,6 +1457,11 @@ def _prepare_non_native_build_result_in_generation(
                 link_source_identity, deployment_source_identity = (
                     _wasm_tool_source_identities(molt_root, tool)
                 )
+                link_source_fact = {
+                    "role": "wasm-link-source-closure",
+                    "content_digest": link_source_identity,
+                    "imports": "isolated-source",
+                }
                 if input_report.active():
                     input_report.report_probe(linker.path)
                     # Warm final-link reuse can skip the reads these authorities
@@ -1505,10 +1509,7 @@ def _prepare_non_native_build_result_in_generation(
                         else ()
                     ),
                     *((selection_policy,) if selection_policy is not None else ()),
-                    {
-                        "role": "wasm-link-source-closure",
-                        "content_digest": link_source_identity,
-                    },
+                    link_source_fact,
                     {
                         "role": "wasm-native-link-plan",
                         "content_digest": hashlib.sha256(
@@ -1599,12 +1600,6 @@ def _prepare_non_native_build_result_in_generation(
                 except (OSError, ValueError):
                     link_skipped = False
             if link_skipped:
-                link_process = subprocess.CompletedProcess(
-                    [*link_command_prefix, *link_args, *runtime_admission_args],
-                    0,
-                    "",
-                    "",
-                )
                 artifacts.update(deployment_plan.artifacts())
                 if _split_runtime:
                     bundle_root = deployment_plan.root
@@ -1673,10 +1668,7 @@ def _prepare_non_native_build_result_in_generation(
                             cwd=molt_root,
                             observed_inputs=observed_link_inputs,
                             tool_facts=(
-                                {
-                                    "role": "wasm-link-source-closure",
-                                    "content_digest": link_source_identity,
-                                },
+                                link_source_fact,
                                 *(
                                     (optimizer_cache_fact,)
                                     if optimizer_cache_fact is not None
@@ -1690,20 +1682,16 @@ def _prepare_non_native_build_result_in_generation(
                             ),
                         )
                     )
-                    link_run_cmd = [
-                        *link_command_prefix,
-                        *link_run_args,
-                        *runtime_admission_args,
-                    ]
-                    link_process = subprocess.CompletedProcess(link_run_cmd, 0, "", "")
 
-                    def admit_link_result() -> None:
+                    def admit_link_result(
+                        link_process: subprocess.CompletedProcess[str] | None = None,
+                    ) -> None:
                         nonlocal optimizer_attestation
                         for identity in (*admitted_link_inputs, *runtime_custody):
                             verify_stable_regular_file_identity(
                                 identity, label="WASM link input"
                             )
-                        if link_process.returncode != 0:
+                        if link_process is not None and link_process.returncode != 0:
                             err = (
                                 link_process.stderr.strip()
                                 or link_process.stdout.strip()
@@ -1736,15 +1724,25 @@ def _prepare_non_native_build_result_in_generation(
                             )
 
                     def produce_link_result() -> None:
-                        nonlocal link_process
-                        link_process = _run_completed_command(
-                            link_run_cmd,
+                        from molt.python_interpreter import readonly_bytecode_arguments
+
+                        # The child has no input observer. Its fresh generation
+                        # excludes even timestamp-valid stale caches.
+                        process = _run_completed_command(
+                            [
+                                sys.executable,
+                                "-I",
+                                *readonly_bytecode_arguments(deployment.root),
+                                str(tool),
+                                *link_run_args,
+                                *runtime_admission_args,
+                            ],
                             cwd=molt_root,
                             env=None,
                             capture_output=True,
                             memory_guard_prefix="MOLT_WASM_LINK",
                         )
-                        admit_link_result()
+                        admit_link_result(process)
 
                     if stage_timings_ms is not None:
                         stage_timings_ms["wasm_link_result_cache_hits"] = 0.0

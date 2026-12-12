@@ -1,7 +1,10 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_HOST_PROCESS");
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_MOLT_HOST_PROCESS");
     println!("cargo:rerun-if-changed=src/process_table/darwin.c");
     println!("cargo:rerun-if-changed=../../src/molt/host_process_policy.json");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

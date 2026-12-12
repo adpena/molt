@@ -259,7 +259,9 @@ def test_coverage_retains_windows_drive_case_and_unc_boundaries(path, root, cove
     )
 
 
-def test_each_local_unit_contributes_what_rustc_read(workspace) -> None:
+def test_each_local_unit_contributes_what_rustc_read(
+    workspace: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, crate, target = workspace
     deps = target / "debug" / "build"
     generated = _write(
@@ -299,6 +301,11 @@ def test_each_local_unit_contributes_what_rustc_read(workspace) -> None:
     ]
 
     environment = ProcessEnvironment({"UNSAFE_OBJC2_ALLOW_CLASS_OVERRIDE": "1"})
+    # Cargo gave each artifact's unit directly. No sibling directory lookup
+    # is required, even for multiple local and registry dependencies.
+    monkeypatch.setattr(
+        Path, "iterdir", lambda path: pytest.fail(f"unnecessary unit scan: {path}")
+    )
     result = _read(workspace, *messages, environment=environment)
 
     assert _relative(root, result.files) == [

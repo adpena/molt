@@ -4,6 +4,8 @@ import ast
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from tests.compiled_declaration_support import compiled_declaration
 
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
@@ -150,6 +152,7 @@ def test_frontend_admission_uses_the_canonical_catalog(monkeypatch) -> None:
             SimpleTIRGenerator(target_python=target)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_python_314_class_annotations_have_one_lazy_execution_authority() -> None:
     ir = _compile_for_python_314(
         """
@@ -282,6 +285,7 @@ def test_python_314_module_annotation_execution_state_is_globally_resolvable() -
     assert any(op.get("kind") == "module_get_global" for op in annotate["ops"])
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_python_314_type_parameter_annotations_capture_parent_frame_values() -> None:
     ir = _compile_for_python_314(
         """

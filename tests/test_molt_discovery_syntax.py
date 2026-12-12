@@ -5,7 +5,7 @@ and ports ``Python/symtable.c`` per target minor. The differentials compare
 it with each target minor's own interpreter over that minor's standard
 library and the pinned Ruff parser corpus:
 
-- the tree: every node's kind, location and scalar fields, in field order;
+- the tree: every node's kind, AST base, location and scalar fields, in field order;
 - the module names discovery reads (``SourceModuleNames``): the namespace
   universe, initializer bindings, isolate spawn line and flat callables.
 - the nested symbol tables: lexical block kind, nesting and each symbol's
@@ -94,7 +94,7 @@ def attrs(n):
 def dump(n, out):
     pos = (f"{n.lineno},{n.col_offset},{n.end_lineno},{n.end_col_offset}"
            if "lineno" in n._attributes else "-")
-    out.append(f"{type(n).__name__}|{pos}|{attrs(n)}")
+    out.append(f"{type(n).__name__}|{int(isinstance(n, ast.stmt))},{int(isinstance(n, ast.expr))}|{pos}|{attrs(n)}")
     for c in ast.iter_child_nodes(n):
         if not isinstance(c, OPS):
             dump(c, out)
