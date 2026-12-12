@@ -236,6 +236,15 @@ def test_receipts_are_keyed_by_tree_and_base_and_written_atomically(
         lr.receipt_path(tmp_path, tree="short", base=base)
     with pytest.raises(ValueError):
         lr.write_receipt(tmp_path, {**receipt, "status": "failed"})
+    bad_tree = "f" * 40
+    failed = lr.write_receipt(
+        tmp_path, {**receipt, "tree": bad_tree, "status": "failed", "failures": ["x"]}
+    )
+    assert failed.name == f"{bad_tree}.{base}.failed.json"
+    assert (
+        lr.read_receipt(tmp_path, tree=bad_tree, base=base, allow_interrupted=True)
+        is None
+    )
 
 
 def test_old_receipts_retire(tmp_path: Path) -> None:

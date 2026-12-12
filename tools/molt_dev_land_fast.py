@@ -27,7 +27,7 @@ from pathlib import Path
 from types import ModuleType
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, assert_never
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from tools import landing_receipt
 from tools.cross_run import HostOS
@@ -271,19 +271,23 @@ def _receipt_for(
     head: str,
     controller: str | None,
     started_at: str,
+    failures: Sequence[str] = (),
 ) -> dict:
     from tools.molt_dev_gates import display
 
     seconds = dict(precheck.seconds)
+    passed = set(precheck.passed)
     gates = [
         landing_receipt.gate_record(
             phase=run.phase,
             command=display(gate.command),
             seconds=seconds.get(display(gate.command)),
             log=run.log(gate),
+            backend_profile=gate.backend_profile,
         )
         for run in precheck.runs
         for gate in run.gates
+        if gate in passed
     ]
     gates.extend(precheck.carried)
     return landing_receipt.build_receipt(
@@ -296,6 +300,12 @@ def _receipt_for(
         gates=gates,
         waived=[display(gate.command) for gate in precheck.waived],
         postsubmit_only=precheck.postsubmit_only,
+        status=(
+            landing_receipt.ReceiptStatus.FAILED
+            if failures
+            else landing_receipt.ReceiptStatus.PASSED
+        ),
+        failures=failures,
     )
 
 
@@ -423,19 +433,22 @@ def split_carried(
 
     A gate is carried only when the prior receipt passed the same gate (its
     command less its ``--base``) outside the static phase and ``rerun`` says
-    main's move cannot change its verdict; every other gate runs.
+    main's move cannot change its verdict. A gate using a backend product
+    also requires the same recorded Cargo profile.
     """
     from tools.molt_dev_gates import display
 
     passed = {
-        _gate_identity(str(record["command"])): record
+        (_gate_identity(str(record["command"])), record.get("backend_profile")): record
         for record in prior["gates"]
         if record["phase"] != "static"
     }
     run: list[SelectedGate] = []
     carried: list[dict] = []
     for gate in gates:
-        record = passed.get(_gate_identity(display(gate.command)))
+        record = passed.get(
+            (_gate_identity(display(gate.command)), gate.backend_profile)
+        )
         if record is None or gate.static or rerun(gate):
             run.append(gate)
         else:
@@ -574,7 +587,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
-    from tools.molt_dev_policy import red_failure_gates, red_failures_left
+    from tools.landing_receipt import LandingBackendCargoProfile
+    from tools.molt_dev_policy import (
+        red_failure_gates,
+        red_failures_left,
+    )
     from tools.molt_dev_queue import (
         follow_main,
         main_health_report,
@@ -588,17 +605,19 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
     if not args.dry_run:
         # The host that executes the try run decides: precheck_landing sends
-        # it to the PRECHECK host, and gate_host caches that choice for this
-        # process, so both read one answer. Gates that stay here under a farm
+        # it to the PRECHECK platform. The scheduler chooses a host only
+        # after the gates are known. Gates that stay here under a farm
         # host (this host's cells, farm deferrals) probe before they start
         # (molt_dev_precheck); static gates launch no new executable.
         from tools.cross_run import FarmPurpose
-        from tools.trunk_landing import gate_host, host_os
+        from tools.trunk_landing import farm_platform
 
-        farm_host = None if args.keep_going else gate_host(repo, FarmPurpose.PRECHECK)
+        farm_host = (
+            None if args.keep_going else farm_platform(repo, FarmPurpose.PRECHECK)
+        )
         progress.stage = FastStage.PROBE
         refuse_first_launch_stall(
-            host_first_launch_check(farm_host and host_os(repo, farm_host)),
+            host_first_launch_check(farm_host),
             Path(sys.executable).resolve(),
         )
     # The last complete receipt of this run: a later attempt reruns only the
@@ -629,7 +648,18 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
-        if receipt is not None and head in receipt["commits"] and not args.keep_going:
+        red_run = main_health_report(queue_paths(repo)) is not None
+        keep_going = args.keep_going or red_run
+        if (
+            receipt is not None
+            and head in receipt["commits"]
+            and not keep_going
+            and not main_red_failures(queue_paths(repo))
+            and all(
+                gate.get("backend_profile") != LandingBackendCargoProfile.RELEASE
+                for gate in receipt["gates"]
+            )
+        ):
             _ok(
                 f"receipt for tree {tree[:12]} on base {base[:12]} lists {git.short(head)}; not testing it again"
             )
@@ -712,8 +742,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
 
             progress.stage = FastStage.PRECHECK
             precheck = gates_on_base(
-                carry_prior=carry_proven,
-                keep_going=args.keep_going,
+                carry_prior=None if keep_going else carry_proven,
+                keep_going=keep_going,
                 stop_the_line=not args.keep_going,
             )
             if precheck is None:
@@ -738,14 +768,17 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             # a verdict that turned red during the gates adds failures, and only
             # those run now, on the same tree.
             red = main_red_failures(queue_paths(repo))
-            if missing := red_failures_left(git, head, red, precheck.passed):
+            missing = red_failures_left(git, head, red, precheck.passed)
+            if missing and not precheck.failed:
                 late = red_failure_gates(missing)
                 progress.stage = FastStage.CATCH_UP
                 _step(
                     f"main's post-submit turned red during the gates; running its "
                     f"{len(missing)} new failure(s) on {git.short(head)}"
                 )
-                caught_up = gates_on_base(run_only=tuple(late))
+                caught_up = gates_on_base(
+                    run_only=tuple(late), keep_going=True, stop_the_line=True
+                )
                 if caught_up is None:
                     head = git.head_sha()
                     continue
@@ -756,6 +789,22 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                         StopReason.INCOMPLETE,
                         f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                     )
+            if (red_run or red) and precheck.failed:
+                table, _ = keep_going_report(precheck)
+                drv._assert_integration_source(git, head)
+                failed_receipt = _receipt_for(
+                    precheck,
+                    base=base,
+                    tree=tree,
+                    head=head,
+                    controller=controller,
+                    started_at=started_at,
+                    failures=(table,),
+                )
+                _say(table)
+                path = landing_receipt.write_receipt(common_dir, failed_receipt)
+                _ok(f"receipt {path}")
+                return EXIT_FAIL
             if missing:
                 shown = ", ".join(failure.name for failure in missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""

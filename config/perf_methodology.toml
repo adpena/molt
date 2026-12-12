@@ -129,7 +129,7 @@ schema = "molt-perf-methodology-v1"
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
 version = 225
-content_sha256 = "d99b57d49d383fefcf94b1bc508af17f2716e54e237ad313d45676ca13688364"
+content_sha256 = "1e26b49d8e43ca4fb5b18d0b2ddba49c3e7dd1af405046cf6c44387beb0cec41"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -265,6 +265,10 @@ role = "publishes measured suite incidents and actual termination claim time bef
 [[methodology]]
 path = "tools/memory_guard.py"
 role = "records guarded child elapsed time, RSS and terminal failure facts consumed by benchmark observations"
+
+[[mechanics]]
+path = "src/molt/disk_capacity.py"
+reason = "excludes conflicting Cargo writers before child launch. A capacity refusal is infrastructure failure and supplies no benchmark sample."
 
 [[mechanics]]
 path = "tools/perf_scoreboard_build_profiles.py"
