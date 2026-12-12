@@ -224,7 +224,7 @@ receiver behavior.
    including finalization, even when it has no static name.
 
    **A reflection is a read.** A reached dictionary read still requires publication
-   of the module's names. The Python graph uses this fact for static-cell selection,
+   of the module's names. The build uses this fact for static-cell selection,
    import observability and callable retention. The Rust callback and builtin
    analyses consume the actual writers. A store through an alias, a retained bound
    mutator, a computed key and a writable frame require separate evidence.
@@ -370,7 +370,8 @@ receiver behavior.
    loader metadata fields that a callback can rebind. The import flow keeps the other fields and
    uses the source-point storage proof for each one. A stable `__package__` can identify a relative
    import even when `__spec__` may change. The runtime still owns observable loader checks and warnings.
-4. **One graph projection.** `compiler_analysis/python_namespace_graph.py` owns
+4. **Tooling and program discovery.** For local tooling closures,
+   `compiler_analysis/python_namespace_graph.py` owns
    `PythonNamespacePremise`, `PythonGraphNamespaceWrites` and `graph_python_namespace_writes`.
    It aggregates the existing summaries through the caller's module resolver; source capture, package
    children and graph discovery stay with the caller. `local_python_import_closure` walks the graph
@@ -378,9 +379,16 @@ receiver behavior.
    walks again until the premise it assumed is the one it found. Writes only add names, so the premise
    grows monotonically. A package's premise always includes its child module names from the
    filesystem, so it never depends on which children the graph reaches.
-   User-program discovery uses the same summaries and aggregation through
-   `PythonGraphNamespaceIndex`. Each admitted module publishes one writer summary, with foreign
-   writes attached to their source execution owner. Module initialization joins immediate writes;
+   The Rust filesystem owner accumulates the user program's writers in
+   `molt_discovery::namespace_graph::GraphWrites`. Its `ReachedWrites` records
+   which source rows have run or escaped, along with writes found by following
+   a namespace mapping through actual arguments. A mapping carries its owner
+   and acquisition site. An indirect writer records where that value reached
+   a mutation or an operation that could expose it. Both sites appear in the
+   builtin refusal when this route supplies the witness. An unknown key can
+   affect every builtin in that mapping. A syntax summary alone cannot
+   establish a builtin identity across those calls.
+   Module initialization joins immediate writes and
    reached deferred bodies join their own writes once, independently of argument contexts. Full
    inventories retain all owners. Headers and class bodies keep their enclosing execution owner;
    lazy annotations without a schedulable body remain conservative under that owner. An unused
@@ -621,12 +629,13 @@ The bounded matched production-projection measurements and remaining graph
 work are recorded under HF-285 in the findings ledger; they do not establish
 whole-build or emitted-program performance.
 
-## Remaining consumers
+## Premise consumers
 
-- **Package topology**: package-child topology changes must be fenced before frontend
-  premise adoption; root identity is not a directory-generation proof.
-- **Frontend codegen**: pass the build graph's premise to the per-module lowering analysis, so codegen
-  facts and `_module_stable_funcs` share one premise.
+The [filesystem revision](rust_compiler_pipeline.md#filesystem-and-namespace-publication)
+checks package topology and provider observations before reusing a graph.
+The per-module lowering context and the Rust body publisher consume the
+settled premise. A source edit can therefore invalidate an unchanged caller
+by changing the set of writers.
 
 Source scan authority retains the raw SHA from its existing byte snapshot;
 precomputed scans reference that same field. Ordinary joins reject conflicting

@@ -192,9 +192,10 @@ Across 181 retained SQLGlot module contexts based on `d0438310a630`, all
 1,490 class bodies used the compact initializer. Published operations fell
 from 1,549,488 to 1,520,523. The reduced initializer sizes removed 12 synthetic
 module chunks. Every source code-owner symbol remained present, including
-all 6,311 callable declarations. Python still visits the class suites and
-computes their name tables. Class free-variable and cell-variable declarations
-still carry empty lists, as in the preceding constructor. On CPython 3.15 a
+all 6,311 callable declarations. In that run Python visited the class suites and
+computed their name tables. Classes inside Rust bodies now use the lexical
+layout for both free variables and cells. The remaining Python class
+constructor still records empty lists. On CPython 3.15 a
 class that reads an enclosing `x` and defines a method referencing `__class__`
 can publish `('x',)` in `co_freevars` and `('__class__', '__classdict__')` in
 `co_cellvars`. The source lexical owner and class frame must agree on these
@@ -202,16 +203,17 @@ names before this part of class introspection can qualify.
 
 The Rust source-body producer reads synchronous callable bodies from the same
 canonical tree as resident discovery. It emits complete SimpleIR for admitted
-returns, branches, local assignments, comparisons and method calls. A source
+synchronous cell-free functions and their nested declarations. A source
 and target keyed receipt carries the lexical reads, frame layout and
 operations that capture a read across callbacks. The
-build's binding facts select the required captures. Python still selects
-declarations, lowers other bodies, and publishes declaration location tables.
+build's binding facts select the required captures. Python assembles
+declarations in the remaining Python scopes and lowers their closures,
+suspended functions and generated helpers.
 Each refused body carries its owner, its first refusal and the innermost
 statement or expression that met it. The callable publisher issues these
 typed facts with the selected program revision after import settlement. The build
 diagnostics list the rows as `source_body_refusals` and count them by cause and
-by cause and node class. That census chooses the next admitted body shape.
+by cause and node class. Missing direct bodies are compiler errors.
 
 Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
 the async forms of functions, loops and context managers and the two forms of
@@ -292,10 +294,8 @@ program analysis that selects import dispatch for legacy bodies. Rust lowers
 eager import statements in module, class, direct callable and suspended
 callable frames using that premise. The lexical binding decides whether the
 returned value goes to a local home, class namespace or live globals. A change
-to hook admission invalidates the receipt for the prior dispatch. A callable
-with an observable nonempty from-list still requires one constant pool for
-the compilation unit. CPython shares these tuple objects across sibling code
-objects and preserves their identities across calls.
+to hook admission invalidates the receipt for the prior dispatch. One constant pool per source compilation unit gives observable
+import lists the same identity across calls and sibling code objects.
 
 The initializer receipt can carry a proof that frame locals are stable.
 With that proof, a parameter reaches type flow through its SSA binding, and
@@ -826,15 +826,15 @@ the entire change removes from real builds.
 4. **Replace the consumers together.** The normal build must consume the same
    resolved graph and premise through stdio and the held session. Retire the
    superseded Python graph production, premise replay and transport at that switch.
-   Retire the synchronous cell-free visitor and its selection code once every
-   source owner in the two corpora reaches Rust. Keep generated code, suspension
-   and closure counts separate. For each remaining owner explain where it left
+   Bind every synchronous cell-free declaration to its published Rust body.
+   Keep generated code, suspension and closure counts separate. For each remaining owner explain where it left
    the product path. Compare native and linked Wasm results with CPython, and
    compare retired instructions and runtime calls on the receipt programs and
    a held-out client. Measure cold, ready and edit work end to end.
 
 The schema for all four steps lives in `runtime/backend_protocol.toml` (version
-41 at `ee99741d2c`). Change the shape there and generate both language bindings
+45 for source bodies and their tuple sites). Change the shape there and
+generate both language bindings
 and the daemon version together. The filesystem and namespace branches assigned
 overlapping version numbers to different shapes. Importing a generated file from
 either branch would silently split the contract.
@@ -916,7 +916,161 @@ unresolved base or computed store and access to the instance dictionary
 also prevent a closed lookup proof. Publish the affected class definition
 in the namespace premise, including classes with no methods of their own.
 
+### Synchronous source bodies
+
+The compiler selects a function by its source coordinates and lexical
+scope in the admitted tree. The Rust scope table supplies frame slots,
+capture order and execution kind. A synchronous definition or lambda
+with no cell or free-variable slots requires a published body. If the
+record is absent or disagrees with the frame, stop at the declaration
+with the file, coordinates and symbol. The visitor can still emit
+closures, suspension bodies and compiler-generated code. Those cases
+have distinct counts. In-memory callers supply the original source
+through `prepare_source` so the same producer can issue their bodies.
+
+A cell-free function can *create* a class, closure or suspended task.
+Its declaration stream includes the child code, code-slot relocations
+and the evaluation of decorators, defaults, type parameters and
+annotations in their Python scopes. Class variables and task cells
+use the child scope's layout. A yield or await suspends the active
+protected region. On resume, restore its handled exception before
+executing a handler, cleanup or delegated send. A pattern failure
+branches to the next case. Exceptions from user protocols still
+unwind. The target minor selects the context manager lookup order.
+
+A method load yields a callable and an optional receiver. The null
+receiver marker cannot occupy a coroutine slot. The symbol-table walk
+records the last suspension in each lexical entry. A change while
+visiting the operands, after visiting the callee, identifies a method
+whose receiver must enter the argument builder before those operands.
+Defaults and the first iterable of a generator expression run in the
+current entry. The deferred child body has its own entry. An inline
+async comprehension propagates suspension to its parent. Ordinary
+calls keep the pair until the call. Context exits that cross suspension
+use the same receiver capture.
+
+A suspended handler target lives at a task offset. Its cleanup performs
+checked stores, as do cells, global names and namespace entries. Park
+the incoming exception and clear pending before such a store. A failure
+in cleanup owns its own exception edge. On success restore the caught
+state and propagate the original exception. Observing the pending
+exception, acquiring an independent reference and clearing pending
+all belong to one source position.
+
+A template expression constructs an object even when all of its text
+is literal. The CFG records this operation after its operands. Both
+the inventory of providers needed by emitted bodies and the scan of
+reached operations use the same implicit provider rules for templates,
+type parameters and type aliases. The latter admits the module when
+construction executes. An inventory entry alone cannot activate a body.
+
+The task layout also owns generator-expression allocation. Through
+Python 3.14 the iterator occupies the implicit parameter slot. For 3.15
+the visible `.0` is the iterable. A hidden word holds the already prepared
+iterator. Constructor, registration and poll share that layout, including
+the closure prefix and the extent of the suspended frame. Updating `.0`
+after creation must leave iteration on the original iterator.
+
+The namespace solver identifies a mapping separately from a callable.
+Forwarding a mapping preserves its owner and source position. A refusal
+for an indirect write can then identify both the acquisition site and the
+operation that exposed it. A possible writer still excludes a fold.
+
+The GPU decorator consumes the ordinary CPU body's operations before
+frame-location publication. A hardware projection can reject a nested
+declaration independently of CPU execution. Only a generated declaration
+such as a dataclass initializer factory gets a generated identity.
+Compiler-provided intrinsic imports in a function bind the typed resolver
+callable directly. There is no import hook or filesystem provider for
+these synthetic members.
+
+A literal import list can survive the import hook. CPython 3.15.2 can
+give two functions, a constant default and a literal the same tuple
+object within a compilation unit. Rebuilding on each call loses this
+identity. Interning interpreter objects across sources would merge
+unrelated owners. Rust numbers distinct constant tuples in dependency
+order with the existing typed literal equality and publishes the
+source-site indices with the bodies. The application bootstrap installs
+the objects into interpreter-owned module slots. Nested functions read
+the defining source's slot, including after the initializer returns.
+The mixed Python and Rust emitters consume the same indices.
+
+A tuple used just once as the immediate value of a module assignment
+or expression can stay at the use. A second equal site promotes both
+to one slot. A parent constant needs its child in a slot even if the
+parent itself is evaluated once. Defaults, imports, loop bodies and
+calls can all need the same identity. The slot order follows first
+demand in the reverse syntax walk and never depends on hash iteration.
+A CPython 3.15.2 syntax census found 117 unique immediate values among
+126 such literal sites in 2,055 parseable Lib files, 777 among 798 in
+3,545 differential files and none in 76 benchmark sources.
+
+The existing integer dictionary increment operation needs a stable
+receiver and key across the lookup and store. The source emitter
+requires proved local reads and preserves the general statement
+otherwise. The shape census found six updates across 2,055 parseable
+pinned Lib files, 164 across 3,545 differential files (153 generated
+siblings) and one across 76 benchmark sources. The benchmark's
+attribute key does not satisfy the local proof.
+
+Inline comprehensions follow CPython's `codegen_push_inlined_comprehension_locals`
+in `Python/codegen.c` and `inline_comprehension` in `Python/symtable.c`
+(PSF license). The outer iterable runs in the enclosing scope. A class
+namespace stops there. A captured target gets one fresh cell per evaluation.
+For a local, save and restore the old cell on both exits. When a captured
+target shadows a free variable, CPython saves the fast slot but makes the
+new cell in the free slot. Each activation can therefore see a different
+cell after the comprehension without modifying the function's closure.
+An annotation evaluator may share its source node with the comprehension.
+Use the lexical scope to determine the host frame.
+
+A source method reads the receiver at the point of use. The TIR
+`exact_receiver_fields` pass handles generic lookups and guarded fields
+from the same class stamp. A writer through the frame invalidates
+forwarding. Rebinding the name of a class cannot invalidate the identity
+of the original statement or redirect a lookup on an existing instance.
+
 ### Observed coverage
+
+At `b103718dc9` the Linux x86-64 publisher issued bodies for all
+62,275 pinned Lib owners under the canonical import hook with an empty
+fixed registry. The exact set of path and source coordinates matched
+CPython 3.15.2 across 2,049 compiled files, including 60,894 function
+definitions and 1,381 lambdas. Every owner occurred once. There were
+no unresolved or refused eligible rows. This checks body issuance.
+The application checks below also exercise selection and generated code.
+
+At `a88fad386d`, the Linux x86-64 release compiler built the full SQLGlot
+pipeline for Python 3.15, LLVM native dev. The cold build lowered all 173
+modules without a cached body. Of 5,184 source owners paired by CPython
+3.15.2, Rust emitted 653 within initializers and 4,512 through callable
+publication. All 5,165 active owners had one decision each. The nineteen
+inactive definitions are the Windows branch at `_locale.py` line 10 and
+the typing-only declarations at `os.py` lines 356–365 and `time.py` lines
+73–112. CPython also generated 4,204 annotation evaluators. The additional
+source owner since the earlier count is the lambda that defines `typing.Unpack`.
+
+The emitted totals include other execution kinds, generated functions and
+module work. Rust emitted 6,036 bodies with 796,599 operations, including
+71 initializers. Python emitted 4,680 with 661,175 operations. The refusal
+census reported 483 closures and 56 other execution kinds. Cold and ready
+executions matched the oracle's 58,114 bytes. An entry edit also matched
+the edited oracle. Wall times were 1,643.12 s, 37.78 s and 741.08 s, with
+peak RSS of 2,671,372, 992,492 and 2,414,960 KiB. Cold graph
+construction took 670.10 s, IR lowering 123.70 s and held compilation
+726.66 s. The ready graph took 1.55 s. The edit rebuilt the graph in
+680.30 s and spent 9.79 s on IR. The shared host and architecture
+differ from the earlier run, so these times cannot establish a speedup.
+
+The cutover differentials exercised templates, observable import
+arguments, lambdas, generator expressions, closed receivers, exception
+groups, delegation, type parameters, three pattern families, async
+unwinding, class arguments, comprehension capture, attribute protocols
+and two forms of method argument suspension. All 17 matched CPython
+3.15.2 stdout on both native dev backends across the repairs and on
+linked Wasm at `ab395c9653`. The asyncio unwind case matched all 1,365
+bytes. These witnesses exercise execution paths. The Lib count above
+measures issuance only.
 
 On Linux AArch64 at `d172d0eaf9`, an LLVM dev full SQLGlot build against
 target 3.15 compiled 173 modules with no cached bodies. The guest matched
@@ -963,9 +1117,8 @@ by CPython against the actual worker paths, using opcode positions for same-line
 definitions. Of 5,385 paired functions and lambdas, Rust offered 4,651. All
 734 refusals had a cause, led by starred expressions (172), call binding (97),
 name acquisition (90), list comprehensions (76) and imports (76). All 4,350
-unpaired code objects were generated annotation helpers. An offer does not
-establish which implementation ran. Completion needs the selected body for
-each paired owner, including owners in accepted Rust initializers.
+unpaired code objects were generated annotation helpers. Count adoption separately for each
+paired owner, including owners in accepted Rust initializers.
 
 For pinned CPython 3.15.2 Lib, including tests, pair optimized synchronous code
 objects without cells or free variables with their function or lambda by name
@@ -1088,7 +1241,7 @@ mixed signature in `args_kwargs.py` checks both the result and
 builtin replacement, module attribute hooks and import semantics matched
 CPython 3.15.2 on both native dev backends and linked Wasm.
 
-A Linux AArch64 census paired CPython 3.15.2 code objects with source
+The earlier Linux AArch64 census at `ac4d201b17` paired CPython 3.15.2 code objects with source
 definitions and lambdas in pinned Lib (`5e58eaad7c`). It used the first
 decorator line and name, then instruction positions for 35 collisions.
 Of 2,060 files, 11 failed CPython compilation. There were 62,275 optimized
@@ -1174,6 +1327,31 @@ lookup remains for the argument object. Alternating old and new binaries
 twice at 50,000 and 250,000 iterations gave differences below 0.08
 instructions per iteration in either direction for direct len and held-out
 abs. These process totals include startup and shutdown.
+
+The Linux x86-64 release comparison at `ab395c9653` used the same
+baseline, programs, iteration counts and CPython 3.15.2 oracle. Each
+instrumented and ordinary executable matched. These are Callgrind
+instruction references per iteration and separate runtime entry counts.
+
+| Program | LLVM before | LLVM after | Cranelift before | Cranelift after | Runtime entries before → after |
+|---|---:|---:|---:|---:|---:|
+| Alias of len | 3,025.24 | 357.43 | 3,083.16 | 443.04 | 2 → 1 |
+| max over map | 14,018.98 | 11,697.24 | 14,123.26 | 11,837.95 | 22 → 20 |
+| Direct len | 1,395.12 | 1,394.70 | 1,487.02 | 1,486.86 | 5 → 5 |
+| Held-out abs | 1,339.22 | 1,338.89 | 1,436.07 | 1,435.81 | 5 → 5 |
+
+At `b7bd2c51bb` the direct len loop cost six extra instructions on
+Cranelift. The module acquired a unique tuple from the constant pool.
+The hot generated text contained five more moves and one more jump.
+Leaving the tuple at its single evaluation restored the original
+module operation sequence. Two alternating comparisons at 50,000 and
+250,000 iterations put the whole-process differences for direct len
+and held-out abs between −0.040 and +0.054 instructions per iteration.
+At 131,072 iterations the dynamic counts at hot addresses in the
+generated text matched exactly, including remainders. Direct len took
+488 instructions per iteration there on LLVM and 580 on Cranelift.
+Held-out abs took 457 and 554. These figures exclude the runtime.
+The table above includes it.
 
 ## Porting method
 
