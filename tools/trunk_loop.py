@@ -4015,6 +4015,24 @@ class WorkerSlot(NamedTuple):
     index: int | None
 
 
+def _slot_growth_path(lock: Path) -> Path:
+    return lock.with_name(lock.name + ".growth")
+
+
+def _declared_slot_growth(lock: Path) -> int | None:
+    """The growth a held slot's holder declared at admission, if readable.
+
+    The record is valid only while its slot lock is held, so it needs no
+    expiry: a free slot is never charged. A holder that wrote no record
+    (an older controller, or the collector probing the slot) is unknown.
+    """
+    try:
+        value = int(_slot_growth_path(lock).read_text(encoding="ascii"))
+    except (FileNotFoundError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 def _acquire_worker_slot(
     stage_root: Path,
     locks: tuple[Path, ...],
@@ -4022,6 +4040,7 @@ def _acquire_worker_slot(
     purpose: cross_run.FarmPurpose,
     arrival_ns: int,
     overlap_floor: int | None,
+    growth_bytes: int,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4038,6 +4057,7 @@ def _acquire_worker_slot(
         _release_file_lock,
         _try_acquire_file_lock,
     )
+    from molt.file_publication import atomic_write_bytes
     from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
@@ -4065,30 +4085,45 @@ def _acquire_worker_slot(
         while True:
             if _first_in_line(queue, ticket):
                 free = disk_usage(stage_root).free
-                # With little headroom only a lone writer may proceed to
-                # collection and admission. A free slot zero proves nothing
-                # about later slots. Probe all peers while holding the ticket.
-                with contextlib.ExitStack() as peers:
-                    choices = locks
-                    if free < overlap_floor:
-                        choices = locks[:1]
-                        for peer in locks[1:]:
-                            probe = _try_acquire_file_lock(peer)
-                            if probe is None:
-                                choices = ()
-                                break
-                            peers.callback(_release_file_lock, probe)
-                    for index, path in enumerate(choices):
-                        handle = _try_acquire_file_lock(path)
-                        if handle is not None:
-                            return WorkerSlot(handle, index)
-                if free < overlap_floor and not waiting_for_room:
+                # Probe every slot while holding the ticket. A held slot's
+                # declared growth stays charged until that holder's lock dies
+                # with its run, whether or not Cargo has written it yet.
+                idle: list[tuple[int, _FileLockHandle]] = []
+                committed: int | None = 0
+                try:
+                    for index, path in enumerate(locks):
+                        probe = _try_acquire_file_lock(path)
+                        if probe is not None:
+                            idle.append((index, probe))
+                        elif committed is not None:
+                            peer = _declared_slot_growth(path)
+                            committed = None if peer is None else committed + peer
+                    lone = len(idle) == len(locks)
+                    room = None if committed is None else free - committed
+                    # A lone writer may reach collection even below the floor.
+                    if idle and (lone or (room is not None and room >= overlap_floor)):
+                        index, handle = idle.pop(0)
+                        try:
+                            atomic_write_bytes(
+                                _slot_growth_path(locks[index]),
+                                str(growth_bytes).encode("ascii"),
+                            )
+                        except BaseException:
+                            _release_file_lock(handle)
+                            raise
+                        return WorkerSlot(handle, index)
+                finally:
+                    for _, probe in idle:
+                        _release_file_lock(probe)
+                short = room is None or room < overlap_floor
+                if short and not waiting_for_room:
                     print(
                         f"farm admission: {purpose} waits for a lone slot or "
-                        f"{overlap_floor} free bytes for overlap, observed {free}",
+                        f"{overlap_floor} bytes beyond the busy slots' declared "
+                        f"growth, observed {free} free and room {room}",
                         flush=True,
                     )
-                waiting_for_room = free < overlap_floor
+                waiting_for_room = short
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
                     f"no admission across {len(locks)} trunk worker slot(s) "
@@ -4270,6 +4305,7 @@ def worker(record_path: Path) -> int:
             stage.parent,
             worker_slot_locks(host),
             overlap_floor=overlap_floor if inherited_slot else (overlap_floor or 0),
+            growth_bytes=demand.growth(host),
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9

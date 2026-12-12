@@ -578,12 +578,36 @@ took slots on WSL. Changed crates then had 26,509,070,336 bytes free and
 Clippy had 26,082,574,336 against a 26,843,545,600 byte minimum. For a
 numbered writer, placement marks an occupied host as waiting if another
 build's declared growth would cross that minimum. At the front of the
-existing ticket queue, remeasure the stage filesystem. Below the overlap
-threshold, take the first slot only with all peer locks proven idle.
-Release the probes before provisioning. A lone writer can still reach the
-collector, even below the build minimum. Command-free recovery and
-target-free Linux work still need no numbered slot. Older controllers can
-admit a later peer without this check until their workers are replaced.
+existing ticket queue, remeasure the stage filesystem and probe every
+numbered slot. Each holder publishes its declared growth beside its slot
+lock when admitted. Charge that growth for every held slot, written or
+not: Cargo writes after admission, so free space alone let two builds
+both pass and then cross the floor together. A record counts only while
+its slot lock is held, so it dies with the run and needs no expiry. A
+held slot without a readable record charges an unknown amount and
+permits no overlap. Overlap needs the floor plus the newcomer's growth
+beyond the charged total. Otherwise take a slot only with all slots
+idle. Release the probes before provisioning. A lone writer can still
+reach the collector, even below the build minimum. Command-free recovery
+and target-free Linux work still need no numbered slot, and their
+scratch is not charged here. `formal/quint/molt_farm_admission.qnt`
+models two writers with delayed growth and checks that overlapping
+writers keep the floor once declared growth is written.
+
+This guest accounting is separate from the Lima backing reservation
+(`BuildVolume.reserve_lima`). That one charges the Mac's APFS container,
+measured on the controller and released by the terminal run record. The
+slot record charges the guest filesystem the worker measures, on WSL and
+in the Lima guest alike.
+
+Rollout. Older controllers write no slot record and still admit a later
+peer by free space alone. A newer worker treats their held slots as
+unknown and waits. An older worker ignores the records. Ticket names changed with the bounded head start: a new name
+begins with the 20-digit priority, an old one with its rank. An old
+rank-0 ticket sorts before every new ticket. An old rank-1 ticket sorts
+after them, so an old postsubmit waiter can wait out its full timeout
+while newer arrivals pass. Replace every farm host's worker before
+relying on either ordering or the overlap check.
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory

@@ -145,9 +145,10 @@ publication order. A command-free collector tries the host collector lock,
 even while every numbered slot is occupied, and skips protected targets.
 
 The small Quint model in `formal/quint/molt_farm_admission.qnt` checks
-exclusive use, below-floor admission and the late-arrival boundary in a
-one-target abstraction. Real flocks, resource probes, process closure and
-unbounded liveness remain execution obligations.
+that two overlapping numbered writers keep the floor once their declared
+growth is written, the lone-writer exemption and the late-arrival
+boundary. Real flocks, resource probes, process closure, growth beyond
+the declared bound and unbounded liveness remain execution obligations.
 
 ### Postsubmit mechanics
 

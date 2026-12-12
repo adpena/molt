@@ -507,6 +507,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         tmp_path,
         locks,
         overlap_floor=0,
+        growth_bytes=0,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=10,
     )
@@ -514,6 +515,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         tmp_path,
         locks,
         overlap_floor=0,
+        growth_bytes=0,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=20,
     )
@@ -536,6 +538,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             tmp_path,
             locks,
             overlap_floor=0,
+            growth_bytes=0,
             purpose=cross_run.FarmPurpose.EXEC,
             arrival_ns=30,
         )
@@ -556,6 +559,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=40,
         overlap_floor=demand.overlap_floor(host, {}),
+        growth_bytes=0,
     )
     assert light.index is None
     assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
@@ -566,6 +570,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         purpose=cross_run.FarmPurpose.POSTSUBMIT,
         arrival_ns=41,
         overlap_floor=None,
+        growth_bytes=0,
     )
     try:
         assert post.index is None
@@ -585,6 +590,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             purpose=cross_run.FarmPurpose.LANDING,
             arrival_ns=29,
             overlap_floor=available + 1024**4,
+            growth_bytes=0,
         )
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
@@ -594,6 +600,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             tmp_path,
             locks,
             overlap_floor=0,
+            growth_bytes=0,
             purpose=cross_run.FarmPurpose.EXEC,
             arrival_ns=30,
         )
@@ -605,6 +612,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             tmp_path,
             locks,
             overlap_floor=0,
+            growth_bytes=0,
             purpose=cross_run.FarmPurpose.EXEC,
             arrival_ns=30,
         )
@@ -615,6 +623,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         tmp_path,
         locks,
         overlap_floor=0,
+        growth_bytes=0,
         purpose=cross_run.FarmPurpose.POSTSUBMIT,
         arrival_ns=30,
     )
@@ -630,7 +639,19 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         purpose=cross_run.FarmPurpose.POSTSUBMIT,
         arrival_ns=50,
         overlap_floor=available + 1024**4,
+        growth_bytes=available + 1024**4,
     )
+    # Its declared growth is charged before Cargo writes any of it, so a
+    # second build cannot overlap on free space the first will consume.
+    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            purpose=cross_run.FarmPurpose.LANDING,
+            arrival_ns=51,
+            overlap_floor=1,
+            growth_bytes=0,
+        )
     _release_file_lock(lone.lock)
 
 
@@ -805,6 +826,7 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         tmp_path,
         trunk_loop.worker_slot_locks(host),
         overlap_floor=0,
+        growth_bytes=0,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=10,
     )
