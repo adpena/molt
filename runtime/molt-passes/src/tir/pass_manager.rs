@@ -221,7 +221,7 @@ impl PassManager {
         environment: &BackendEnvironment,
         func: &mut TirFunction,
     ) -> Vec<PassStats> {
-        self.run_inner_with_options(environment, func, false, true)
+        self.run_inner_with_options(environment, func, false, true, |_, _| {})
     }
 
     /// Pipeline body with the per-pass analysis self-check explicitly
@@ -233,15 +233,18 @@ impl PassManager {
         func: &mut TirFunction,
         verify_analysis: bool,
     ) -> Vec<PassStats> {
-        self.run_inner_with_options(environment, func, verify_analysis, false)
+        self.run_inner_with_options(environment, func, verify_analysis, false, |_, _| {})
     }
 
-    fn run_inner_with_options(
+    // A zero-sized observer in product builds. Tests observe the actual
+    // pipeline, including mutations whose PassStats do not report a change.
+    pub(super) fn run_inner_with_options(
         &self,
         environment: &BackendEnvironment,
         func: &mut TirFunction,
         verify_analysis: bool,
         force_translation_validation: bool,
+        mut observe: impl FnMut(&'static str, &TirFunction),
     ) -> Vec<PassStats> {
         // Snapshot BEFORE any mutation so unchanged pipelines lower the
         // original IR structurally without pass-induced metadata drift.
@@ -290,6 +293,7 @@ impl PassManager {
             let mut stat = p.run(environment, func, &mut am, &self.target_info);
             stat.elapsed = started.elapsed();
             stat.name = p.name();
+            observe(p.name(), func);
             if trace_this {
                 eprintln!(
                     "[TIR-PASS] {} after {}: blocks={} ops={} changed={} removed={} added={} facts={} elapsed={:.2?}",
@@ -384,6 +388,7 @@ impl PassManager {
         let total_changes: usize = stats.iter().map(PassStats::total_changes).sum();
         if total_changes == 0 {
             *func = snapshot;
+            observe("restore", func);
         }
 
         if has_loop_role && dump_tir {
@@ -712,21 +717,37 @@ pub(crate) fn run_late_lowering_with_targets(
     target_info: &TargetInfo,
     targets: &passes::fast_path_expansion::GuardedTargets,
 ) -> bool {
+    lower_observed(environment, func, target_info, targets, |_, _| {})
+}
+
+pub(super) fn lower_observed(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    target_info: &TargetInfo,
+    targets: &passes::fast_path_expansion::GuardedTargets,
+    mut observe: impl FnMut(&'static str, &TirFunction),
+) -> bool {
     use Mutates::*;
     // The stage reads the linkage rows of this function's guarded targets, so
     // it runs directly: a registered pass is a plain function pointer.
     // A native callable becomes its primitives first; it never splits a
     // block and needs no cleanup of its own.
     let native = passes::native_call_expansion::run(func).total_changes();
+    observe("native", func);
     let identity = passes::value_identity::fold_forwarded_identity(func);
+    observe("identity", func);
     let expanded = passes::fast_path_expansion::run(environment, func, targets).total_changes();
+    observe("expanded", func);
     let placed = passes::fast_path_expansion::mark_iter_steps(environment, func).total_changes();
+    observe("placed", func);
     // Iterator placement diagnostics follow GetIter back to its producer.
     let calls = passes::native_call_expansion::lower_positional_runtime_calls(func);
+    observe("calls", func);
     if expanded == 0 && !func.code_temperature.inline_fast_paths() {
         return native != 0 || identity || placed != 0 || calls;
     }
     let scalar_edges = passes::fast_path_expansion::prepare_scalar_edges(func);
+    observe("scalar_edges", func);
     if expanded == 0 {
         return native != 0 || identity || placed != 0 || scalar_edges != 0 || calls;
     }
@@ -744,7 +765,13 @@ pub(crate) fn run_late_lowering_with_targets(
     cleanup.push(pass("dce", Cfg, |_environment, f, _am, _tti| {
         passes::dce::run(f)
     }));
-    PassManager::new(cleanup, target_info.clone()).run(environment, func);
+    PassManager::new(cleanup, target_info.clone()).run_inner_with_options(
+        environment,
+        func,
+        environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS),
+        false,
+        observe,
+    );
     true
 }
 

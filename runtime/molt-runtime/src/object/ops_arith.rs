@@ -10,6 +10,7 @@ use molt_runtime_core::numeric_error_policy_generated::{
     NumericErrorContext, python_float_divmod, python_integer_divmod,
 };
 use molt_runtime_core::numeric_ratio::{RatioFloatError, ratio_to_f64, u64_is_exact_binary64};
+use molt_scalar::Arithmetic;
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -205,14 +206,14 @@ fn add_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
         index_i64_integral_bits(lhs.bits()),
         index_i64_integral_bits(rhs.bits()),
     ) {
-        let res = li as i128 + ri as i128;
+        let res = Arithmetic::Add.integer(li, ri);
         return int_bits_from_i128(_py, res);
     }
     // Float fast path — second most common after int, moved before
     // as_ptr / bigint checks to avoid unnecessary pointer dereferences.
     match float_pair_from_obj(_py, lhs, rhs) {
         Ok(Some((lf, rf))) => {
-            return float_result_bits(_py, lf + rf);
+            return float_result_bits(_py, Arithmetic::Add.apply(lf, rf));
         }
         Err(()) => return MoltObject::none().bits(),
         Ok(None) => {}
@@ -541,13 +542,13 @@ fn sub_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
         index_i64_integral_bits(lhs.bits()),
         index_i64_integral_bits(rhs.bits()),
     ) {
-        let res = li as i128 - ri as i128;
+        let res = Arithmetic::Sub.integer(li, ri);
         return int_bits_from_i128(_py, res);
     }
     // Float fast path — moved before bigint/as_ptr checks.
     match float_pair_from_obj(_py, lhs, rhs) {
         Ok(Some((lf, rf))) => {
-            return float_result_bits(_py, lf - rf);
+            return float_result_bits(_py, Arithmetic::Sub.apply(lf, rf));
         }
         Err(()) => return MoltObject::none().bits(),
         Ok(None) => {}
@@ -604,12 +605,12 @@ pub(crate) fn molt_inplace_sub_attached_body(_py: &crate::PyToken<'_>, a: u64, b
                 index_i64_integral_bits(rhs.bits()),
             )
         {
-            return int_bits_from_i128(_py, li as i128 - ri as i128);
+            return int_bits_from_i128(_py, Arithmetic::Sub.integer(li, ri));
         }
         if builtin_operand(_py, lhs) && builtin_operand(_py, rhs) {
             match float_pair_from_obj(_py, lhs, rhs) {
                 Ok(Some((lf, rf))) => {
-                    return float_result_bits(_py, lf - rf);
+                    return float_result_bits(_py, Arithmetic::Sub.apply(lf, rf));
                 }
                 Err(()) => return MoltObject::none().bits(),
                 Ok(None) => {}
@@ -1120,12 +1121,12 @@ pub(crate) fn molt_inplace_mul_attached_body(_py: &crate::PyToken<'_>, a: u64, b
                 index_i64_integral_bits(rhs.bits()),
             )
         {
-            return int_bits_from_i128(_py, li as i128 * ri as i128);
+            return int_bits_from_i128(_py, Arithmetic::Mul.integer(li, ri));
         }
         if builtin_operand(_py, lhs) && builtin_operand(_py, rhs) {
             match float_pair_from_obj(_py, lhs, rhs) {
                 Ok(Some((lf, rf))) => {
-                    return float_result_bits(_py, lf * rf);
+                    return float_result_bits(_py, Arithmetic::Mul.apply(lf, rf));
                 }
                 Err(()) => return MoltObject::none().bits(),
                 Ok(None) => {}
@@ -1195,13 +1196,13 @@ fn mul_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
         index_i64_integral_bits(lhs.bits()),
         index_i64_integral_bits(rhs.bits()),
     ) {
-        let res = li as i128 * ri as i128;
+        let res = Arithmetic::Mul.integer(li, ri);
         return int_bits_from_i128(_py, res);
     }
     // Float fast path — moved before repeat_sequence/bigint checks.
     match float_pair_from_obj(_py, lhs, rhs) {
         Ok(Some((lf, rf))) => {
-            return float_result_bits(_py, lf * rf);
+            return float_result_bits(_py, Arithmetic::Mul.apply(lf, rf));
         }
         Err(()) => return MoltObject::none().bits(),
         Ok(None) => {}

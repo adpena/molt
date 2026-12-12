@@ -1098,7 +1098,7 @@ fn lattice_immutable_tuple_identity_is_recursive_not_allocation_based() {
     let (ConstVal::Tuple(left_storage), ConstVal::Tuple(same_storage)) = (&left, &same) else {
         unreachable!();
     };
-    assert!(!Arc::ptr_eq(left_storage, same_storage));
+    assert!(!std::sync::Arc::ptr_eq(left_storage, same_storage));
     assert_eq!(left, same);
     assert_eq!(left, left.clone());
     assert_ne!(left, nested(-0.0, 0x7ff8_0000_0000_0001));

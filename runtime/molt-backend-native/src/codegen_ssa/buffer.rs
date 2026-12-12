@@ -11,6 +11,7 @@ use molt_codegen_abi::{
     MOLT_REFCOUNT_ATOMIC, THREAD_RECORD_EXCEPTION_PENDING_OFFSET, TYPE_ID_BUFFER2D,
 };
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_semantics::Arithmetic;
 
 use super::builder::{CodegenBuilder, IntBinary, MachineKind};
 use super::custody::Operands;
@@ -48,7 +49,12 @@ fn exact_i64<B: CodegenBuilder>(
 fn normalize<B: CodegenBuilder>(b: &mut B, index: B::Word, extent: B::Word) -> B::Word {
     let sign = b.shift_right_arithmetic(index, 63);
     let correction = b.int_binary(IntBinary::And, sign, extent, false);
-    b.int_binary(IntBinary::Add, index, correction, false)
+    b.int_binary(
+        IntBinary::Arithmetic(Arithmetic::Add),
+        index,
+        correction,
+        false,
+    )
 }
 
 fn can_access<B: CodegenBuilder>(operands: &Operands<'_, B>, op: &TirOp) -> bool {
@@ -139,10 +145,10 @@ fn packed_slot<B: CodegenBuilder>(
 ) -> B::Value {
     // The constructor checks rows * cols and allocates that many i64s.
     // Together the two bounds establish that this address is in storage.
-    let row_base = b.int_binary(IntBinary::Mul, row, cols, false);
-    let index = b.int_binary(IntBinary::Add, row_base, col, false);
+    let row_base = b.int_binary(IntBinary::Arithmetic(Arithmetic::Mul), row, cols, false);
+    let index = b.int_binary(IntBinary::Arithmetic(Arithmetic::Add), row_base, col, false);
     let offset = b.shift_left(index, 3);
-    let address = b.int_binary(IntBinary::Add, data, offset, false);
+    let address = b.int_binary(IntBinary::Arithmetic(Arithmetic::Add), data, offset, false);
     b.word_to_address(address)
 }
 

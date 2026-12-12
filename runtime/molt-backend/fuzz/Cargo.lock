@@ -976,6 +976,7 @@ dependencies = [
  "libc",
  "molt-python-identity",
  "molt-python-text",
+ "molt-scalar",
  "rmp-serde",
  "rustc-hash",
  "serde",
@@ -1020,6 +1021,10 @@ version = "0.1.0"
 
 [[package]]
 name = "molt-python-text"
+version = "0.1.0"
+
+[[package]]
+name = "molt-scalar"
 version = "0.1.0"
 
 [[package]]

@@ -1,4 +1,4 @@
-use super::super::{ConstVal, MAX_COMPOUND_ELEMENTS};
+use super::{ConstVal, MAX_COMPOUND_ELEMENTS};
 use crate::repr::ScalarKind;
 use crate::tir::numeric_facts::{py_i64_floordiv, py_i64_mod, python_range_is_non_empty};
 use crate::tir::op_kinds_generated::{
@@ -76,7 +76,7 @@ fn evaluate_constants_by_class(opcode: OpCode, operands: &[Option<&ConstVal>]) -
 }
 
 /// Try to evaluate a binary/unary op on constant operands.
-pub(in crate::tir::passes::sccp) fn evaluate_op(
+pub(in crate::tir) fn evaluate_op(
     opcode: OpCode,
     operands: &[Option<&ConstVal>],
 ) -> Option<ConstVal> {
@@ -84,23 +84,18 @@ pub(in crate::tir::passes::sccp) fn evaluate_op(
         return None;
     }
     match opcode_sccp_constant_eval_rule_table(opcode) {
-        // Binary arithmetic
-        // Use checked arithmetic to avoid panic on overflow in debug / silent wrap in release.
-        // On overflow, return None → value stays as Bottom (unfoldable), matching Python's BigInt.
-        SccpConstantEvalRule::Add => {
-            // Try string concatenation first, then numeric addition.
-            eval_str_concat(operands)
-                .or_else(|| eval_tuple_concat(operands))
-                .or_else(|| eval_binary(operands, |a, b| a.checked_add(b), |a, b| Some(a + b)))
-        }
-        SccpConstantEvalRule::Sub => {
-            eval_binary(operands, |a, b| a.checked_sub(b), |a, b| Some(a - b))
-        }
-        SccpConstantEvalRule::Mul => {
-            // Try immutable sequence repeat first, then numeric multiplication.
-            eval_str_repeat(operands)
-                .or_else(|| eval_tuple_repeat(operands))
-                .or_else(|| eval_binary(operands, |a, b| a.checked_mul(b), |a, b| Some(a * b)))
+        SccpConstantEvalRule::Add | SccpConstantEvalRule::Sub | SccpConstantEvalRule::Mul => {
+            let arithmetic = opcode.arithmetic()?;
+            match arithmetic {
+                crate::tir::op_semantics::Arithmetic::Add => {
+                    eval_str_concat(operands).or_else(|| eval_tuple_concat(operands))
+                }
+                crate::tir::op_semantics::Arithmetic::Mul => {
+                    eval_str_repeat(operands).or_else(|| eval_tuple_repeat(operands))
+                }
+                crate::tir::op_semantics::Arithmetic::Sub => None,
+            }
+            .or_else(|| eval_binary(operands, arithmetic))
         }
         SccpConstantEvalRule::Div => eval_binary_div(operands),
         SccpConstantEvalRule::FloorDiv => eval_binary_floordiv(operands),
@@ -131,10 +126,10 @@ pub(in crate::tir::passes::sccp) fn evaluate_op(
         }
         SccpConstantEvalRule::Not => {
             let a = operands.first().copied().flatten()?;
-            constant_truth_value(a).map(|value| ConstVal::Bool(!value))
+            truth(a).map(|value| ConstVal::Bool(!value))
         }
         SccpConstantEvalRule::Bool => {
-            constant_truth_value(operands.first().copied().flatten()?).map(ConstVal::Bool)
+            truth(operands.first().copied().flatten()?).map(ConstVal::Bool)
         }
 
         // Only recursively immutable containers belong to the value lattice.
@@ -146,7 +141,7 @@ pub(in crate::tir::passes::sccp) fn evaluate_op(
 
 /// Truthiness of exact immutable values. This belongs to Bool/Not operations,
 /// not a generic callable whose lookup name happens to be "bool".
-fn constant_truth_value(value: &ConstVal) -> Option<bool> {
+pub(in crate::tir) fn truth(value: &ConstVal) -> Option<bool> {
     Some(match value {
         ConstVal::Int(value) => *value != 0,
         ConstVal::Float(value) => *value != 0.0,
@@ -263,15 +258,16 @@ fn eval_build_tuple(operands: &[Option<&ConstVal>]) -> Option<ConstVal> {
 /// (matching Python's BigInt promotion behavior: we can't fold it, so leave it unfoldable).
 fn eval_binary(
     operands: &[Option<&ConstVal>],
-    int_op: impl Fn(i64, i64) -> Option<i64>,
-    float_op: impl Fn(f64, f64) -> Option<f64>,
+    arithmetic: crate::tir::op_semantics::Arithmetic,
 ) -> Option<ConstVal> {
     let a = operands.first().copied().flatten()?;
     let b = operands.get(1).copied().flatten()?;
     match (a, b) {
-        (ConstVal::Int(x), ConstVal::Int(y)) => int_op(*x, *y).map(ConstVal::Int),
+        (ConstVal::Int(x), ConstVal::Int(y)) => i64::try_from(arithmetic.integer(*x, *y))
+            .ok()
+            .map(ConstVal::Int),
         (ConstVal::Float(x), ConstVal::Float(y)) => {
-            float_op(*x, *y).and_then(float_arithmetic_result)
+            float_arithmetic_result(arithmetic.apply(*x, *y))
         }
         _ => None,
     }

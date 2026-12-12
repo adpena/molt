@@ -17,8 +17,8 @@
 # or couples two SIBLINGS becomes a detectable back-edge.
 #
 # This makes the 21b/21f layering an enforced FACT, not a design aspiration:
-#   * `molt-ir` is the vocabulary fixpoint (layer 0). Its only workspace
-#     dependency is the lossless Python text primitive shared with discovery.
+#   * `molt-ir` shares leaf vocabulary for Python identity, lossless text
+#     and exact scalars. It does not depend on a backend or runtime layout.
 #   * `molt-codegen-abi` is the NaN-box/type-id ABI fixpoint (layer 0).
 #   * `molt-passes` (layer 1) depends on vocabulary and host process budgets.
 #   * `molt-tir` (layer 2) is today's lowering+plan crate (the future
@@ -105,6 +105,12 @@ name = "molt-python-text"
 runtime_layer = "outside"
 layer = 0
 role = "dependency-free Python string storage and validation shared by source analysis, IR, and standalone Rust output"
+
+[[crate]]
+name = "molt-scalar"
+runtime_layer = "core"
+layer = 0
+role = "dependency-free exact scalar semantics for TIR, folding, lowering and standalone arithmetic"
 
 [[crate]]
 name = "molt-ir"
@@ -513,6 +519,11 @@ role = "native extension discovery harness over CPython ABI and molt-runtime"
 from = "molt-build-record"
 to = "molt-source-capture"
 reason = "The launcher and compiler validate the same physical source witness without making discovery depend on the build-record format"
+
+[[allowed_same_layer_edges]]
+from = "molt-ir"
+to = "molt-scalar"
+reason = "One arithmetic type for TIR and runtime without bringing machine layout or runtime objects into IR"
 
 [[allowed_same_layer_edges]]
 from = "molt-ir"

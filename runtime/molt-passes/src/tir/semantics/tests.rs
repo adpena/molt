@@ -1,6 +1,6 @@
 //! CPython-semantic teeth for SCCP builtin and operation folding.
 
-use super::super::ConstVal;
+use super::ConstVal;
 use super::builtins::evaluate_builtin_call;
 use super::ops::evaluate_op;
 use crate::tir::ops::OpCode;
@@ -248,7 +248,7 @@ fn truthiness_uses_real_boolean_operations_not_mutable_builtin_lookup() {
 
 #[test]
 fn compound_materialization_checks_recursive_cost_before_allocation() {
-    use super::super::MAX_COMPOUND_ELEMENTS;
+    use super::MAX_COMPOUND_ELEMENTS;
     use crate::tir::ops::OpCode;
     let eval = |opcode, values: &[ConstVal]| {
         super::ops::evaluate_op(opcode, &values.iter().map(Some).collect::<Vec<_>>())

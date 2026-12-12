@@ -9,6 +9,7 @@ use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::word::{BranchBuilder, WordBuilder};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_semantics::Arithmetic;
 use std::cell::{Cell, RefCell};
 
 use super::refcount::{INLINE_REFCOUNT_SITES_PER_FUNCTION, LlvmRefcountSite};
@@ -346,12 +347,24 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
     ) -> IntValue<'ctx> {
         let builder = self.words.builder;
         match (op, no_signed_wrap) {
-            (IntBinary::Add, true) => builder.build_int_nsw_add(left, right, "add"),
-            (IntBinary::Add, false) => builder.build_int_add(left, right, "add"),
-            (IntBinary::Sub, true) => builder.build_int_nsw_sub(left, right, "sub"),
-            (IntBinary::Sub, false) => builder.build_int_sub(left, right, "sub"),
-            (IntBinary::Mul, true) => builder.build_int_nsw_mul(left, right, "mul"),
-            (IntBinary::Mul, false) => builder.build_int_mul(left, right, "mul"),
+            (IntBinary::Arithmetic(Arithmetic::Add), true) => {
+                builder.build_int_nsw_add(left, right, "add")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Add), false) => {
+                builder.build_int_add(left, right, "add")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Sub), true) => {
+                builder.build_int_nsw_sub(left, right, "sub")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Sub), false) => {
+                builder.build_int_sub(left, right, "sub")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Mul), true) => {
+                builder.build_int_nsw_mul(left, right, "mul")
+            }
+            (IntBinary::Arithmetic(Arithmetic::Mul), false) => {
+                builder.build_int_mul(left, right, "mul")
+            }
             (IntBinary::And, _) => builder.build_and(left, right, "band"),
             (IntBinary::Or, _) => builder.build_or(left, right, "bor"),
             (IntBinary::Xor, _) => builder.build_xor(left, right, "bxor"),
@@ -487,9 +500,15 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         let builder = self.words.builder;
         let (left, right) = (left.into_float_value(), right.into_float_value());
         let value = match op {
-            FloatBinary::Add => builder.build_float_add(left, right, "fadd"),
-            FloatBinary::Sub => builder.build_float_sub(left, right, "fsub"),
-            FloatBinary::Mul => builder.build_float_mul(left, right, "fmul"),
+            FloatBinary::Arithmetic(Arithmetic::Add) => {
+                builder.build_float_add(left, right, "fadd")
+            }
+            FloatBinary::Arithmetic(Arithmetic::Sub) => {
+                builder.build_float_sub(left, right, "fsub")
+            }
+            FloatBinary::Arithmetic(Arithmetic::Mul) => {
+                builder.build_float_mul(left, right, "fmul")
+            }
             FloatBinary::Divide => builder.build_float_div(left, right, "fdiv"),
             FloatBinary::Remainder => builder.build_float_rem(left, right, "frem"),
         }

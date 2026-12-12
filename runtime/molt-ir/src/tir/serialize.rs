@@ -1,4 +1,6 @@
-//! Canonical full-TIR-function artifact serialization for the compiler cache.
+//! Full TIR functions. Editable JSON and cache MessagePack share the typed
+//! artifact, relocations, validation and deterministic ordering. The MLIR-like
+//! diagnostic dump in printer.rs is intentionally lossy.
 
 use crate::deterministic_hash::HashMap;
 
@@ -105,6 +107,7 @@ struct TirFunctionArtifact {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TirBlockArtifact {
     id: BlockId,
     args: Vec<TirValue>,
@@ -557,17 +560,50 @@ pub fn deserialize_tir_function(
         return None;
     }
     let artifact = rmp_serde::from_slice::<TirFunctionArtifact>(payload).ok()?;
+    bind_function(artifact, resolve).ok()
+}
+
+/// Lossless, editable text. The caller supplies the same symbol table as for
+/// cache publication. Integer float bits survive JSON, even for NaNs and -0.
+pub fn print_function_text(
+    function: &TirFunction,
+    table: &crate::FunctionTable,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(&TirFunctionArtifactRef::new(function, table))
+}
+
+/// Resolve document-local calls and admit SSA before handing a body to a pass.
+pub fn parse_function_text(
+    text: &str,
+    resolve: &dyn Fn(&str) -> Option<crate::FunctionId>,
+) -> Result<TirFunction, String> {
+    let artifact = serde_json::from_str(text).map_err(|error| format!("TIR text: {error}"))?;
+    bind_function(artifact, resolve)
+}
+
+fn bind_function(
+    artifact: TirFunctionArtifact,
+    resolve: &dyn Fn(&str) -> Option<crate::FunctionId>,
+) -> Result<TirFunction, String> {
     if !artifact.has_canonical_map_entries() {
-        return None;
+        return Err("noncanonical TIR map, block identity or custody".into());
     }
     let callees = artifact
         .callee_symbols
         .iter()
-        .map(|symbol| resolve(symbol))
-        .collect::<Option<Vec<_>>>()?;
-    let function = artifact.into_function(&callees)?;
-    super::verify::verify_function(&function).ok()?;
-    Some(function)
+        .map(|symbol| resolve(symbol).ok_or_else(|| format!("unresolved callee {symbol:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let function = artifact
+        .into_function(&callees)
+        .ok_or("invalid TIR relocation or custody")?;
+    super::verify::verify_function(&function).map_err(|errors| {
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    Ok(function)
 }
 
 #[cfg(test)]
@@ -649,6 +685,17 @@ mod tests {
             serialize_tir_function(&call(2), &table(&["caller", "other", "helper"])).unwrap();
         let second = serialize_tir_function(&call(0), &table(&["helper", "caller"])).unwrap();
         assert_eq!(first, second);
+        let source = table(&["caller", "other", "helper"]);
+        let text = print_function_text(&call(2), &source).unwrap();
+        assert!(parse_function_text(&text, &|_| None).is_err());
+        let moved = parse_function_text(&text, &|symbol| {
+            (symbol == "helper").then_some(crate::FunctionId(0))
+        })
+        .unwrap();
+        assert_eq!(
+            print_function_text(&moved, &table(&["helper", "caller"])).unwrap(),
+            text
+        );
         let probe = call(2);
         assert_eq!(
             super::super::verify::verify_function(&probe).map_err(|e| format!("{e:?}")),

@@ -117,8 +117,8 @@ use super::spliced_frame::OperationBracket;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
-    opcode_fast_path_expansion_rule_table, opcode_requires_i64_shift_count_guard_table,
+    FastPathExpansionRule, opcode_fast_path_expansion_rule_table,
+    opcode_requires_i64_shift_count_guard_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -307,8 +307,7 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
 /// iteration (struct_point, 2026-11-29: two `molt_add` calls per iteration).
 /// `MOLT_CHECKED_INT_LOOPS_STATS=1` names each demoted site and its operand.
 fn demote_boxed_checked_ops(environment: &BackendEnvironment, func: &mut TirFunction) -> usize {
-    let checked =
-        |op: &TirOp| opcode_checked_demotion_rule_table(op.opcode) != CheckedDemotionRule::None;
+    let checked = |op: &TirOp| op.opcode.checked_operation().is_some();
     if !func.blocks().flat_map(|block| &block.ops).any(checked) {
         return 0;
     }
@@ -342,11 +341,10 @@ fn demote_boxed_checked_ops(environment: &BackendEnvironment, func: &mut TirFunc
             };
             let flag = op.results[1];
             let op = &mut block.ops[index];
-            op.opcode = match opcode_checked_demotion_rule_table(op.opcode) {
-                CheckedDemotionRule::Add => OpCode::Add,
-                CheckedDemotionRule::Mul => OpCode::Mul,
-                CheckedDemotionRule::None => unreachable!("only checked ops reach demotion"),
-            };
+            op.opcode = op
+                .opcode
+                .checked_operation()
+                .expect("only checked ops reach demotion");
             op.results.truncate(1);
             if let Some(function_name) = &function_name {
                 text.push_str(&format!(
@@ -1102,26 +1100,29 @@ fn expansion_of(
         )
     };
     match opcode_fast_path_expansion_rule_table(op.opcode) {
-        FastPathExpansionRule::NumericAdd => numeric(
-            Some((OpCode::Add, TirType::I64, ArmShape::Plain)),
-            Some((OpCode::Add, TirType::F64)),
-            FullRange::Checked(OpCode::CheckedAdd),
-            true,
-        ),
-        FastPathExpansionRule::NumericSub => numeric(
-            Some((OpCode::Sub, TirType::I64, ArmShape::Plain)),
-            Some((OpCode::Sub, TirType::F64)),
-            FullRange::CheckedSub,
-            true,
-        ),
-        // The int product of two inline payloads can leave i64: CheckedMul
-        // tests the overflow and the arm leaves for the runtime on it.
-        FastPathExpansionRule::NumericMul => numeric(
-            Some((OpCode::CheckedMul, TirType::I64, ArmShape::Checked)),
-            Some((OpCode::Mul, TirType::F64)),
-            FullRange::Checked(OpCode::CheckedMul),
-            true,
-        ),
+        FastPathExpansionRule::NumericAdd
+        | FastPathExpansionRule::NumericSub
+        | FastPathExpansionRule::NumericMul => {
+            use crate::tir::op_semantics::Arithmetic;
+            let arithmetic = op.opcode.arithmetic()?;
+            let plain = OpCode::from(arithmetic);
+            let full = match arithmetic {
+                Arithmetic::Add => FullRange::Checked(OpCode::CheckedAdd),
+                Arithmetic::Sub => FullRange::CheckedSub,
+                Arithmetic::Mul => FullRange::Checked(OpCode::CheckedMul),
+            };
+            let (int, shape) = if arithmetic.inline_pair_fits_i64() {
+                (plain, ArmShape::Plain)
+            } else {
+                (OpCode::CheckedMul, ArmShape::Checked)
+            };
+            numeric(
+                Some((int, TirType::I64, shape)),
+                Some((plain, TirType::F64)),
+                full,
+                true,
+            )
+        }
         // True division computes in F64 on every arm, two ints included: two
         // inline payloads convert exactly, and one IEEE division of exact
         // operands is CPython's correctly rounded int quotient below 2**53

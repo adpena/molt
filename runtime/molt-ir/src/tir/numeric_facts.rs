@@ -8,6 +8,7 @@
 use crate::tir::blocks::BlockId;
 use crate::tir::op_kinds_generated::CountedLoopComparisonRole;
 use crate::tir::values::ValueId;
+use molt_scalar::Arithmetic;
 
 #[path = "../../../molt-codegen-abi/src/inline_int_generated.rs"]
 mod inline_int_generated;
@@ -83,8 +84,8 @@ impl IntRange {
     // (whose contract is wrapping/unchecked `+` on a scalar, not interval join).
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: IntRange) -> IntRange {
-        let lo = (self.lo as i128) + (other.lo as i128);
-        let hi = (self.hi as i128) + (other.hi as i128);
+        let lo = Arithmetic::Add.integer(self.lo, other.lo);
+        let hi = Arithmetic::Add.integer(self.hi, other.hi);
         IntRange::from_i128(lo, hi)
     }
 
@@ -115,8 +116,8 @@ impl IntRange {
     // Inherent saturating-interval method, not `std::ops::Sub` (see `add`).
     #[allow(clippy::should_implement_trait)]
     pub fn sub(self, other: IntRange) -> IntRange {
-        let lo = (self.lo as i128) - (other.hi as i128);
-        let hi = (self.hi as i128) - (other.lo as i128);
+        let lo = Arithmetic::Sub.integer(self.lo, other.hi);
+        let hi = Arithmetic::Sub.integer(self.hi, other.lo);
         IntRange::from_i128(lo, hi)
     }
 
@@ -125,11 +126,12 @@ impl IntRange {
     // Inherent saturating-interval method, not `std::ops::Mul` (see `add`).
     #[allow(clippy::should_implement_trait)]
     pub fn mul(self, other: IntRange) -> IntRange {
-        let a = self.lo as i128;
-        let b = self.hi as i128;
-        let c = other.lo as i128;
-        let d = other.hi as i128;
-        let p = [a * c, a * d, b * c, b * d];
+        let p = [
+            Arithmetic::Mul.integer(self.lo, other.lo),
+            Arithmetic::Mul.integer(self.lo, other.hi),
+            Arithmetic::Mul.integer(self.hi, other.lo),
+            Arithmetic::Mul.integer(self.hi, other.hi),
+        ];
         let lo = *p.iter().min().unwrap();
         let hi = *p.iter().max().unwrap();
         IntRange::from_i128(lo, hi)

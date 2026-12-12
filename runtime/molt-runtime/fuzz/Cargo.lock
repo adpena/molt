@@ -848,6 +848,7 @@ dependencies = [
  "molt-runtime-vfs",
  "molt-runtime-xml",
  "molt-runtime-zoneinfo",
+ "molt-scalar",
  "molt-stdlib-graphlib",
  "molt-stdlib-text",
  "num-bigint 0.5.1",
@@ -1122,6 +1123,10 @@ dependencies = [
  "molt-lang-obj-model",
  "molt-runtime-core",
 ]
+
+[[package]]
+name = "molt-scalar"
+version = "0.1.0"
 
 [[package]]
 name = "molt-stdlib-graphlib"

@@ -753,9 +753,7 @@ pub(crate) mod tests {
         fn int_binary(&mut self, op: IntBinary, left: u64, right: u64, _exact: bool) -> u64 {
             let (l, r) = (left as i64, right as i64);
             (match op {
-                IntBinary::Add => l.wrapping_add(r),
-                IntBinary::Sub => l.wrapping_sub(r),
-                IntBinary::Mul => l.wrapping_mul(r),
+                IntBinary::Arithmetic(op) => op.integer(l, r) as i64,
                 IntBinary::And => l & r,
                 IntBinary::Or => l | r,
                 IntBinary::Xor => l ^ r,
@@ -776,10 +774,12 @@ pub(crate) mod tests {
         }
         fn int_checked(&mut self, op: CheckedBinary, left: u64, right: u64) -> (u64, bool) {
             let (l, r) = (left as i64, right as i64);
-            let (value, overflow) = match op {
-                CheckedBinary::Add => l.overflowing_add(r),
-                CheckedBinary::Mul => l.overflowing_mul(r),
+            use molt_ir::tir::op_semantics::Arithmetic;
+            let arithmetic = match op {
+                CheckedBinary::Add => Arithmetic::Add,
+                CheckedBinary::Mul => Arithmetic::Mul,
             };
+            let (value, overflow) = arithmetic.checked(l, r);
             (value as u64, overflow)
         }
         fn is_zero(&mut self, value: Value) -> bool {
@@ -829,9 +829,7 @@ pub(crate) mod tests {
                 panic!("a float instruction takes floats");
             };
             Value::Float(match op {
-                FloatBinary::Add => l + r,
-                FloatBinary::Sub => l - r,
-                FloatBinary::Mul => l * r,
+                FloatBinary::Arithmetic(op) => op.apply(l, r),
                 FloatBinary::Divide => l / r,
                 // Rust's `%` on floats is C's `fmod`.
                 FloatBinary::Remainder => l % r,

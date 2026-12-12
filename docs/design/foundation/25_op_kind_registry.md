@@ -730,7 +730,7 @@ authorities and native/WASM differential execution.
 
 ### One staged definition per operation (HF-1080)
 
-Ruling (integrator, 2026-12-11; not scheduled as a compiler stack yet): an
+Ruling (integrator, 2026-12-11): an
 operation's meaning is authored once, as a staged definition over a small
 primitive interface. Four instances read it: concrete (values), staged (the TIR
 builder), abstract (type × constant × range, with joins) and symbolic
@@ -738,7 +738,7 @@ builder), abstract (type × constant × range, with joins) and symbolic
 checked once per instance, not N operations × M domains. The Lean boxed-word
 cell already checks the word generators the primitives call.
 
-The interface the Add trial settled on:
+The Add trial settled the following interface.
 
 - Two-level predicates (`Static(bool)` or `Dynamic(value)`): a tag test that
   the facts decide at staging time folds, so a raw operand emits no test.
@@ -779,15 +779,6 @@ that belongs in the body. The exact-result proof comes from
 instance. The trial did not reach a `raw_result` expansion or an exact-result
 proof with an exact float operand.
 
-A real version decides seven things first: where the primitives live
-(`molt-codegen-abi`, beside `WordBuilder`); the per-primitive agreement check;
-whether the runtime entry becomes the concrete instance, keeping its
-bigint-first order; how SCCP, range and loop analyses consume the abstract
-instance; that the constant instance declines NaN-producing folds; the next op,
-chosen by a census of real code; and first-match arms or a decision tree with
-memoized tests (HF-1122: −9/−5 instructions on int+float, nothing dearer,
-census first).
-
 Prior art (checked 2026-12-11 against the source named; no checked work
 derives all four instances from one source):
 
@@ -802,6 +793,125 @@ derives all four instances from one source):
 | Tagless-final (Carette, Kiselyov, Shan) | <https://www.cas.mcmaster.ca/~carette/publications/jfp.pdf> | paper | One term interface with many instances |
 | Truffle | <https://arxiv.org/abs/1611.09906> | paper | Fast paths by partial evaluation of one implementation |
 | Abstracting Definitional Interpreters (Darais et al.) | <https://arxiv.org/abs/1707.04755> | paper | **Unverified**: only the abstract was readable; the abstract instance by swapping the monad is from memory |
+
+### Executing the definition (HF-1069, HF-1075, HF-1080)
+
+The smallest useful boundary is one verified function, one immutable input
+tuple and the sequence of its actual transformations. A broken rewrite can
+survive the structural verifier, and two broken rewrites can cancel. Compare
+the initial observation with **each** intermediate body, including cleanup
+and restoration of a snapshot. Keep CPython independent. Agreement between
+two clients of one faulty definition is weak evidence about Python.
+
+#### What owns a fact
+
+- `op_kinds.toml` owns the operation, signature, effects and links to the
+  existing checked-demotion and expansion rules. The verifier and the
+  optimizer already read those generated rules. Adding a second set of
+  effect or arity declarations for execution would reintroduce drift.
+- `molt-scalar` owns exact builtin Add, Sub and Mul on scalars. One closed
+  Rust value identifies the primitive across layers. Signed input words
+  widen to i128 before any narrowing. The runtime can promote, checked
+  instructions return the low word and overflow, and an abstract evaluation
+  can decline a result. Constant folding keeps its NaN policy. Interval
+  arithmetic reads the same operation at its extrema. The integer and float
+  builders take that value all the way to instruction selection in Cranelift
+  and LLVM (including wasm32). The interpreting builder consumes it too.
+  A new variant forces exhaustive Rust matches at those boundaries.
+- A dependency-free leaf lets the IR use the operation without reading
+  target layout or importing the runtime. Putting it beside `WordBuilder`
+  would make layout changes invalidate the IR. The measured maximum
+  downstream cone stayed at 30 with the leaf. This is a dependency result,
+  with no measured improvement in compiler wall time or binary size.
+- The existing expansion still owns control flow. First-match lazy tests
+  preserve the trial's cost bound. A memoized decision tree needs the
+  HF-1122 census first. The runtime owns bigint precedence, subclass and
+  reflected calls, allocation, object identity, exceptions and finalizers.
+  These are effect boundaries. An eventual test host must bind a typed
+  runtime entry, keep handles alive across callbacks and compare the
+  ordered effects, pending exception and exit as well as the value.
+  Simulating callbacks with an immutable map would miss the reviewed bugs.
+- `molt_passes::tir::semantics` now owns the former private SCCP immutable
+  evaluator. SCCP owns reachability, joins and materialization. The
+  `cfg(test)` reference reads the same literal, truth, builtin and operation
+  evaluators. The production pass manager instantiates an empty observer.
+  It has no evaluator switch, process launch or executable fallback.
+
+This realizes the common arithmetic **leaf** of the four-instance design.
+The complete staged body, abstract product lattice, symbolic instance and
+mechanically derived per-operation documentation remain open. No op should
+be counted as fully derived just because its numeric leaf is shared.
+
+#### Text and the execution boundary
+
+`molt_ir::tir::serialize::{print_function_text, parse_function_text}` use
+the cache artifact's sorted maps, typed payloads, integer float bits and
+local symbol relocations. JSON costs more space than MessagePack but gives
+editable fixtures without a second grammar. The compact diagnostic
+`print_function` omits facts and cannot be parsed losslessly. Reformatting
+or rebinding a function id preserves canonical text when the symbol stays
+the same. Unresolved callees, bad relocations and malformed SSA refuse
+entry. See the signed-zero function in `semantics/reference.rs` for a
+complete text pass test and an injected wrong answer.
+
+A verified borrow admits the graph and exception regions once per phase.
+Mutation ends the borrow. Parallel edge arguments are read before any are
+rebound. Fuel charges blocks and instructions. Exact observations distinguish
+types and float bits, including negative zero. Return, branch, conditional
+branch and integer switch execute. Unsupported instructions, state dispatch,
+unwind, unreachable, missing values and budget exhaustion fail validation.
+Two refusals cannot establish equivalence.
+
+The generated domain covers +, −, ×, true and floor division, remainder,
+six comparisons, three bitwise operations and two shifts. It exercises real
+late expansion, including boxed tag tests, unboxing, conversions, checked
+results and actual numeric runtime callees recovered from typed generated
+entries. Other partial rules include immutable tuples, strings, truth,
+identity where class suffices, unary operations and exact builtin folds.
+This is bounded evidence. Arbitrary precision, exact mixed comparisons
+outside the representable range, mutation, general calls, generators and
+exceptional exits need additional execution support. Backend instruction
+differentials exercise selected primitives separately. Whole machine-code
+functions and every possible pass configuration remain unvalidated.
+
+#### Evidence and donor decisions, 2026-12-11
+
+On molt-linux aarch64 with the development profile, the scalar libtest
+took 56.9 ms for 2,047 inputs and 357 late instructions on the trunk-based
+candidate. Batched assertions took 22 ms in uv-managed CPython 3.15.2
+with `-I -S -B`. The earlier front-half-unit experiment took 52.3 and
+20 ms respectively. These times exclude compilation (26.64 s for the
+trunk-based passes test build). Each source expression is already a
+one-operator witness. Pinning the oracle and running the batch continuously
+are separate obligations from running the Rust test. A warmed compiler
+built each isolated imported-module witness in 2.7–4.3 s. Those product
+failures involve callbacks, frame and exception state outside this scalar
+domain. They cannot be credited to scalar pass validation.
+
+The `fuzz-environment-20261210` history was already reachable. The existing
+`fuzz_tir_passes` targets structural panics on arbitrary graphs and checks
+representation facts. Such graphs lack a defined Python observation.
+Reuse the real pass manager and the backend's existing differential builder.
+The trial above is design evidence. Its duplicate scratch expansion stays
+out of the product. Lean is appropriate for the signed inline interval and
+overflow counterexample in `Runtime/WasmNative.lean`. A proof of a pure
+bound does not need a second transition system in Quint. A future effect
+model should exercise re-entry and exception ownership before abstracting
+those protocols. The new Lean statements await execution in a Lean cell.
+
+#### Additional prior art
+
+Reviewed as design sources only. No external source or dependency was
+incorporated.
+
+| Work | License | Decision |
+|---|---|---|
+| [Cranelift interpreter](https://docs.rs/cranelift-interpreter/latest/cranelift_interpreter/) and [ISLE](https://docs.rs/cranelift-isle/latest/cranelift_isle/) | Apache-2.0 with LLVM exception | Separate step and state. Keep target selection at the instruction boundary. |
+| [Alive2](https://github.com/AliveToolkit/alive2) and [lli](https://llvm.org/docs/CommandGuide/lli.html) | MIT and Apache-2.0 with LLVM exception respectively | Bound the claim by inputs and paths. Running lowered code alone cannot locate the first wrong pass. |
+| [WebAssembly spec and reference](https://github.com/WebAssembly/spec) | [Apache-2.0 for code, W3C for specification](https://github.com/WebAssembly/spec/blob/main/LICENSE) | Share the typed syntax. Keep the executable reference outside deployment. |
+| [K](https://github.com/runtimeverification/k) and [CompCert](https://github.com/AbsInt/CompCert/blob/master/LICENSE) | BSD-3-Clause and mixed INRIA noncommercial, commercial and LGPL terms respectively | Define observable transitions. Prove narrow claims with explicit hypotheses before attempting simulation of all effects. |
+| [Csmith](https://github.com/csmith-project/csmith/blob/master/COPYING) and [Hypothesis](https://github.com/HypothesisWorks/hypothesis) | BSD and MPL-2.0 respectively | Generate from a defined domain and minimize within that domain. |
+| [Miri](https://github.com/rust-lang/miri) | MIT or Apache-2.0 | Make unsupported execution explicit. Keep the host and observable state separate. |
 
 ## 6. Remaining dangerous-cell burndown plan
 

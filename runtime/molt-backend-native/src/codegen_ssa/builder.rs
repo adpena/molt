@@ -63,9 +63,7 @@ pub(crate) enum IntComparison {
 /// proves them first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntBinary {
-    Add,
-    Sub,
-    Mul,
+    Arithmetic(molt_ir::tir::op_semantics::Arithmetic),
     And,
     Or,
     Xor,
@@ -90,9 +88,7 @@ pub(crate) enum CheckedBinary {
 /// A two-operand IEEE float instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FloatBinary {
-    Add,
-    Sub,
-    Mul,
+    Arithmetic(molt_ir::tir::op_semantics::Arithmetic),
     Divide,
     /// The remainder with the dividend's sign (C `fmod`).
     Remainder,

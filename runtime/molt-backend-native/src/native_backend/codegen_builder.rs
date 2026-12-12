@@ -11,6 +11,7 @@
 use cranelift_codegen::ir::{StackSlot, TrapCode};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::word::{BranchBuilder, WordBuilder};
+use molt_ir::tir::op_semantics::Arithmetic;
 use target_lexicon::Architecture;
 
 use super::*;
@@ -235,9 +236,9 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
     fn int_binary(&mut self, op: IntBinary, left: Value, right: Value, _exact: bool) -> Value {
         let ins = self.ins();
         match op {
-            IntBinary::Add => ins.iadd(left, right),
-            IntBinary::Sub => ins.isub(left, right),
-            IntBinary::Mul => ins.imul(left, right),
+            IntBinary::Arithmetic(Arithmetic::Add) => ins.iadd(left, right),
+            IntBinary::Arithmetic(Arithmetic::Sub) => ins.isub(left, right),
+            IntBinary::Arithmetic(Arithmetic::Mul) => ins.imul(left, right),
             IntBinary::And => ins.band(left, right),
             IntBinary::Or => ins.bor(left, right),
             IntBinary::Xor => ins.bxor(left, right),
@@ -297,9 +298,9 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
 
     fn float_binary(&mut self, op: FloatBinary, left: Value, right: Value) -> Value {
         match op {
-            FloatBinary::Add => self.ins().fadd(left, right),
-            FloatBinary::Sub => self.ins().fsub(left, right),
-            FloatBinary::Mul => self.ins().fmul(left, right),
+            FloatBinary::Arithmetic(Arithmetic::Add) => self.ins().fadd(left, right),
+            FloatBinary::Arithmetic(Arithmetic::Sub) => self.ins().fsub(left, right),
+            FloatBinary::Arithmetic(Arithmetic::Mul) => self.ins().fmul(left, right),
             FloatBinary::Divide => self.ins().fdiv(left, right),
             FloatBinary::Remainder => {
                 let mut signature = self.module.make_signature();

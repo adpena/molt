@@ -5,10 +5,15 @@
 //! stronger instance fact here. Semantic result type is independent of physical
 //! representation and never licenses raw storage by itself.
 
+use super::op_kinds_generated::{
+    CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
+    opcode_fast_path_expansion_rule_table,
+};
 use crate::deterministic_hash::HashMap;
 use crate::tir::op_kinds_generated::{
     MethodLookupRule, ProofKind, opcode_method_lookup_rule_table,
 };
+pub use molt_scalar::Arithmetic;
 
 use super::op_kinds_generated::{
     OPCODE_EFFECTS_IMPURE, OPCODE_EFFECTS_PURE, OpcodeEffects, PredicateSemantics,
@@ -19,6 +24,39 @@ use super::op_kinds_generated::{
 use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use super::values::ValueId;
+
+impl From<Arithmetic> for OpCode {
+    fn from(operation: Arithmetic) -> Self {
+        match operation {
+            Arithmetic::Add => Self::Add,
+            Arithmetic::Sub => Self::Sub,
+            Arithmetic::Mul => Self::Mul,
+        }
+    }
+}
+
+impl OpCode {
+    /// The arithmetic operation whose low word and overflow flag this
+    /// instruction computes. A boxed demotion computes the exact result.
+    pub fn checked_operation(self) -> Option<Self> {
+        match opcode_checked_demotion_rule_table(self) {
+            CheckedDemotionRule::Add => Some(Self::Add),
+            CheckedDemotionRule::Mul => Some(Self::Mul),
+            CheckedDemotionRule::None => None,
+        }
+    }
+
+    /// The exact scalar operation shared by regular and augmented assignments.
+    /// The original operation retains its own boxed protocol on a guard miss.
+    pub fn arithmetic(self) -> Option<Arithmetic> {
+        match opcode_fast_path_expansion_rule_table(self) {
+            FastPathExpansionRule::NumericAdd => Some(Arithmetic::Add),
+            FastPathExpansionRule::NumericSub => Some(Arithmetic::Sub),
+            FastPathExpansionRule::NumericMul => Some(Arithmetic::Mul),
+            _ => None,
+        }
+    }
+}
 
 /// Semantic container result for the canonical SimpleIR constructor kind.
 /// Copy-carried constructors produce a container, never operand zero's element
