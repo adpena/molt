@@ -1082,13 +1082,15 @@ def test_farm_host_temp_reclaims_closed_guard_scratch_only(
     assert unowned.is_dir()
 
 
-def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
+def test_wsl_capacity_credits_the_images_own_slack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A guest build's room on the Windows drive is the drive's free space plus
     the bytes the dynamic image already holds that ext4 does not use: freed
     blocks are reused inside the image (2026-11-29: C: alone refused every
     run while the image held 23 GB of slack). Other paths measure as usual."""
     import os
-    from molt.disk_capacity import _default_measure_free_bytes
+    from molt import disk_capacity
     from tools import trunk_loop
 
     drive = tmp_path / "c"
@@ -1099,12 +1101,22 @@ def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     slack = 10 << 30
     with image.open("wb") as handle:
         handle.truncate(used + slack)  # sparse: the length is the allocation
+    # Compare each result with the same observation used by the probe.
+    # Parallel jobs can allocate blocks between two successive stat calls.
+    observed: dict[Path, int] = {}
+    read_free = disk_capacity._default_measure_free_bytes
+
+    def observe(path: Path) -> int:
+        observed[path] = read_free(path)
+        return observed[path]
+
+    monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", observe)
     measure = trunk_loop.wsl_host_room(
         r"C:\Molt\wsl\guest\ext4.vhdx", guest_root=tmp_path, mount_root=tmp_path
     )
-    credited = measure(drive) - _default_measure_free_bytes(drive)
+    credited = measure(drive) - observed[drive]
     assert abs(credited - slack) < (1 << 30)
-    assert measure(tmp_path) == _default_measure_free_bytes(tmp_path)
+    assert measure(tmp_path) == observed[tmp_path]
 
 
 def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
