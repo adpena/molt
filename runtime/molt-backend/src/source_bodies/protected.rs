@@ -12,6 +12,7 @@ use molt_ir::{OpIR, OpKind};
 #[derive(Clone, Copy)]
 pub(super) enum HandlerName<'t> {
     Home(usize),
+    Task(i64),
     Global(&'t str),
     Namespace(&'t str),
     Cell(&'t str),
@@ -470,7 +471,13 @@ impl<'t> Emitter<'t> {
             Some(match self.callable_storage(name) {
                 Some(super::Storage::Global) => HandlerName::Global(name),
                 Some(super::Storage::Cell(_)) => HandlerName::Cell(name),
-                _ => HandlerName::Home(self.slots[name]),
+                _ => {
+                    let slot = self.slots[name];
+                    match &self.stateful {
+                        Some(frame) => HandlerName::Task(frame.lexical_offsets[slot]),
+                        None => HandlerName::Home(slot),
+                    }
+                }
             })
         } else {
             None
@@ -478,17 +485,16 @@ impl<'t> Emitter<'t> {
     }
     fn clear_handler_name(&mut self, bound: Option<HandlerName<'t>>, pos: Option<Position>) {
         match bound {
-            Some(HandlerName::Home(slot)) => {
-                // Publish None before releasing the old value.
-                // Its finalizer can read this same frame.
+            // Publish None before releasing the old value. Its finalizer
+            // can read the same activation in either storage layout.
+            Some(HandlerName::Task(offset)) => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                if let Some(frame) = &self.stateful {
-                    let offset = frame.lexical_offsets[slot];
-                    self.store_task_word(offset, none, pos);
-                    let missing = self.value(OpIR::new(OpKind::Missing), None).name;
-                    self.store_task_word(offset, missing, pos);
-                    return;
-                }
+                self.store_task_word(offset, none, pos);
+                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+                self.store_task_word(offset, missing, pos);
+            }
+            Some(HandlerName::Home(slot)) => {
+                let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 let mut store = OpIR::new(OpKind::FrameHomeStore);
                 store.value = Some(slot as i64);
                 store.args = Some(vec![none]);
@@ -761,14 +767,19 @@ impl<'t> Emitter<'t> {
             self.push(OpIR::new(OpKind::ExceptionPush), pos);
             self.push(OpIR::new(OpKind::ExceptionPop), pos);
         }
-        // Clearing global and cell bindings runs checked operations.
-        // Separate the incoming unwind from a new failure during cleanup.
-        let pending = (exit == Exit::Raise
-            && matches!(
-                bound,
-                Some(HandlerName::Global(_) | HandlerName::Cell(_) | HandlerName::Namespace(_))
-            ))
-        .then(|| {
+        // A task word uses a checked closure store, even when the lexical
+        // binding is local. Only ordinary frame homes can be cleared with
+        // the original exception still pending.
+        let checked = match bound {
+            None | Some(HandlerName::Home(_)) => false,
+            Some(
+                HandlerName::Task(_)
+                | HandlerName::Cell(_)
+                | HandlerName::Global(_)
+                | HandlerName::Namespace(_),
+            ) => true,
+        };
+        let pending = (exit == Exit::Raise && checked).then(|| {
             let error = self.finally_pending(pos);
             self.push(OpIR::new(OpKind::ExceptionClear), pos);
             error
