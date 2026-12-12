@@ -223,7 +223,8 @@ decides independently of the untrusted finder.
   or as an explicit requested workflow step. No AI attribution in commits or PRs
   (`tools/check_commit_attribution.py`).
 - **WIP.** The integrator harvests work without a live worker, proves and lands or folds
-  it into main and retires it the same day. Preserve before moving. Retirement requires
+  it into main and retires it the same day. Land or distill before moving. An archive ref
+  is debt with a zero target. Every kept ref needs an owner and a retirement test. Retirement requires
   two source/history/current-owner passes, one independent when available. Identify useful,
   satisfied and superseded changes. Index unresolved work for recovery with owner and
   question. Keep claim, exact commit and proof receipt in existing coordination records.
