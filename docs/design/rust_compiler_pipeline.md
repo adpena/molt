@@ -213,6 +213,13 @@ facts. The facts store keeps them, so a store hit still reports them. The build
 diagnostics list the rows as `source_body_refusals` and count them by cause and
 by cause and node class. That census chooses the next admitted body shape.
 
+Discovery owns the constructor list in `syntax_node_classes!`. It distinguishes
+the async forms of functions, loops and context managers and the two forms of
+`try`. The same list produces CPython class names, statement and expression
+membership, and the backend conversion to and from the protocol's existing
+node kinds. Rust checks coverage in both directions. The differential compares
+each class and both family predicates with the target interpreter.
+
 Rust publishes the final operation array when settled binding removes every
 optional read capture and the declaration needs only that array's positions.
 Python binds the declaration's symbol and publishes its location table, then

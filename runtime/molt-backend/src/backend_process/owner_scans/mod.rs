@@ -44,15 +44,18 @@ fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, S
 /// Activations include class and type-alias bodies as well as functions.
 /// An absent coordinate is still a negative premise answer for this source.
 fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
-    let kind = match key.kind.as_str() {
-        "FunctionDef" => "FunctionDef",
-        "AsyncFunctionDef" => "AsyncFunctionDef",
-        "ClassDef" => "ClassDef",
-        "TypeAlias" => "TypeAlias",
-        "Lambda" => "Lambda",
-        "GeneratorExp" => "GeneratorExp",
-        _ => return None,
-    };
+    use wire::SyntaxNodeKind as Kind;
+    let kind = [
+        Kind::FunctionDef,
+        Kind::AsyncFunctionDef,
+        Kind::ClassDef,
+        Kind::TypeAlias,
+        Kind::Lambda,
+        Kind::GeneratorExp,
+    ]
+    .into_iter()
+    .map(Kind::python_name)
+    .find(|&name| name == key.kind)?;
     Some(SourceKey {
         line: key.line,
         col: key.col,
