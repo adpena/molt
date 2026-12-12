@@ -451,7 +451,23 @@ class GateRuntime:
     def environment_for(
         self, gate: SelectedGate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
-        return gate_environment(self.environments[gate.toolchains], profile)
+        context = gate_environment(self.environments[gate.toolchains], profile)
+        if (
+            sys.platform == "darwin"
+            and gate.cargo_target_access is CargoTargetAccess.SHARED
+        ):
+            from molt.memory_guard_paths import STATE_ROOT_ENV, memory_guard_state_root
+
+            # Bind the guard's existing artifact control root explicitly. Its
+            # scratch lease then stays beside the admitted target, including
+            # nested builds that take TMPDIR from the test session. Hot can
+            # share an APFS pool with a live Lima reservation.
+            env = context.environment
+            if not env.get(STATE_ROOT_ENV, "").strip():
+                context = context.overlay(
+                    {STATE_ROOT_ENV: str(memory_guard_state_root(self.repo, env))}
+                )
+        return context
 
 
 def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
