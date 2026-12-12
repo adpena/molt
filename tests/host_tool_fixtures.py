@@ -72,3 +72,24 @@ def host_ir_verifier(_host_syntax_facts_gate: _SyntaxFactsGate) -> Iterator[None
         yield
     finally:
         close_process_local_verifier()
+
+
+@pytest.fixture
+def host_build_syntax_facts(
+    _host_syntax_facts_gate: _SyntaxFactsGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admit a real build's selected producer under the host's Cargo lock.
+
+    The entrypoint selects its own profile and cache. Only the admission
+    needs the prebuild's placement, before the table starts serving requests.
+    Private stores over one Cargo output cannot verify each other's Fresh hits.
+    """
+    from molt.cli.syntax_facts import SyntaxFactsTable
+
+    start = SyntaxFactsTable.start
+
+    def admit(table: SyntaxFactsTable) -> None:
+        with host_tool_admission(_host_syntax_facts_gate):
+            start(table)
+
+    monkeypatch.setattr(SyntaxFactsTable, "start", admit)
