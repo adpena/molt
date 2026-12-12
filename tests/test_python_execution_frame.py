@@ -913,7 +913,9 @@ def test_channel_names_retain_live_calls_without_implicit_suspension(send_first,
     )
 
 
-def annotation_evaluator_tree(generator, kind, *, in_class):
+def annotation_evaluator_tree(
+    generator: SimpleTIRGenerator, kind: str, *, in_class: bool
+) -> ast.Module:
     source = {
         "alias": "type Alias = super()",
         "bound": "def function[T: super()](): pass",
@@ -1069,6 +1071,7 @@ def test_annotation_dependency_authority_requests_implicit_class_cell(kind):
     authority = PythonDependencyAuthority(
         eager_annotations=False, future_annotations=False
     )
+    assert isinstance(tree.body[0], ast.ClassDef)
     assert authority.summary(tree.body[0]).class_cell_required
 
 

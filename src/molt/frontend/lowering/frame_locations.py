@@ -81,7 +81,7 @@ def publish_frame_locations(
 ) -> None:
     """Bind every observed position to the code declaration that owns it."""
     direct = source_frames or {}
-    declarations: dict[str, tuple[dict[str, Any], int]] = {}
+    declarations: dict[str, tuple[dict[str, object], int]] = {}
     for function in functions:
         if function["name"] in direct:
             continue
@@ -110,7 +110,7 @@ def publish_frame_locations(
             while table_name in reserved:
                 table_name += "_"
             reserved.add(table_name)
-            table_constant: dict[str, Any] = {
+            table_constant: dict[str, object] = {
                 "kind": WireKinds.CONST_BYTES,
                 "out": table_name,
             }

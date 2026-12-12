@@ -269,7 +269,7 @@ def string_operands(
 
 class NestedBody(msgspec.Struct, frozen=True, array_like=True):
     frame: SourceFrameTemplate
-    functions: tuple[dict[str, Any], ...]
+    functions: tuple[dict[str, object], ...]
     declarations: dict[str, SourceInitializerDeclaration]
     slots: tuple[str, ...]
 

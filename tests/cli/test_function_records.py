@@ -14,6 +14,7 @@ import pytest
 
 from molt.cli import function_records as records
 from molt.cli.cache_keys import FunctionDigests
+from molt.frontend._types import SimpleIROp
 
 
 def _function() -> dict[str, Any]:
@@ -470,7 +471,7 @@ def test_published_source_bindings_survive_cold_and_cached_program_assembly() ->
 
     name = "py.fixture.call"
     # Even a string literal can name a function of interest to the cell planner.
-    ops: list[dict[str, Any]] = [
+    ops: list[SimpleIROp] = [
         {"kind": "trace_enter_slot", "s_value": name, "value": 1},
         {"kind": "const_str", "out": "v0", "s_value": "other", "source_line": 9},
         {"kind": "trace_exit"},
@@ -607,8 +608,8 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         ),
         context=context,
     )
-    producer = {"kind": "const", "value": 7, "out": "v2"}
-    operations: list[dict[str, Any]] = [
+    producer: SimpleIROp = {"kind": "const", "value": 7, "out": "v2"}
+    operations: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": "fixture", "out": "v0"},
         {"kind": "module_new", "args": ["v0"], "out": "v1"},
         producer,
@@ -670,7 +671,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     (assignment,) = initializer.stores["value"]
     assert initializer.unconditional(assignment)
     assert initializer.producers["pyinit.fixture", "v2"] == producer
-    functions: list[dict[str, Any]] = [published]
+    functions = list(admitted["functions"])
     assert not prove_resolved_calls(
         functions,
         {"fixture": functions.copy()},
@@ -751,7 +752,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         "var_positional": False,
         "var_keyword": False,
     }
-    declared_operations: list[dict[str, Any]] = [
+    declared_operations: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": "value", "out": "key"},
         {"kind": "module_get_global", "args": ["self_module", "key"], "out": "global"},
         {"kind": "ret", "args": ["global"]},
@@ -1030,7 +1031,7 @@ def test_opaque_body_stays_closed_without_binding_or_cell_candidates() -> None:
         SourceModuleBodyFacts,
     )
 
-    operations: list[dict[str, Any]] = [
+    operations: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": "external", "out": "key"},
         {"kind": "module_get_global", "args": ["module", "key"], "out": "receiver"},
         {

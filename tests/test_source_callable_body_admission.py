@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import copy
-from typing import Any
 
 import msgspec
 import pytest
@@ -14,7 +13,7 @@ from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.frontend import SimpleTIRGenerator
-from molt.frontend._types import SourceCallableDecision
+from molt.frontend._types import SimpleIROp, SourceCallableDecision
 from molt.source_callable_bodies import SourceCallableBodies, SourceCallableBody
 
 
@@ -150,7 +149,7 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
 
     symbol = "py.fixture.f"
     at_five = dict(source_line=5, source_end_line=5, col_offset=4, end_col_offset=8)
-    original: list[dict[str, Any]] = [
+    original: list[SimpleIROp] = [
         {"kind": "trace_enter_slot", "value": 0},
         {"kind": "get_attr_generic_obj", "s_value": "attr", **at_five},
         {"kind": "trace_exit"},
@@ -196,7 +195,7 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
         (),
     )
     body = SourceCallableBody((), (), None, frame_without_optional_captures=frame)
-    source: list[dict[str, Any]] = [
+    source: list[dict[str, object]] = [
         {"name": "initializer", "ops": declarations},
         {"name": symbol, "ops": [{**original[0], "s_value": symbol}, *original[1:]]},
         {"name": "borrowed", "ops": borrowed},
@@ -206,8 +205,10 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
     publish_frame_locations(control)
     publish_frame_locations(direct, source_frames={symbol: (body, frame)})
     assert direct == control
-    published = direct[1]
+    published = direct[1]["ops"]
+    tables = direct[0]["ops"]
+    assert isinstance(published, list) and isinstance(tables, list)
     assert [
-        op["value"] for op in published["ops"] if op["kind"] == "frame_set_location"
+        op["value"] for op in published if op["kind"] == "frame_set_location"
     ] == [2]
-    assert next(op for op in direct[0]["ops"] if op["kind"] == "const_bytes")["bytes"]
+    assert next(op for op in tables if op["kind"] == "const_bytes")["bytes"]

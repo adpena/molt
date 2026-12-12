@@ -900,9 +900,10 @@ class SerializationMixin(
             if body.nested is None:
                 continue
             for child in body.nested.functions:
-                symbol = child["name"]
+                symbol = child.get("name")
                 if (
-                    symbol in function_metadata
+                    not isinstance(symbol, str)
+                    or symbol in function_metadata
                     or symbol in self.funcs_map
                     or symbol not in self.func_code_ids
                 ):
