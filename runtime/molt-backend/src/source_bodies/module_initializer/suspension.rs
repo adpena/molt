@@ -40,7 +40,7 @@ impl StatefulFrame<'_> {
         )
     }
 
-    fn await_slot(&mut self) -> Lowered<u32> {
+    fn reserve_word(&mut self) -> Lowered<u32> {
         let slot = u32::try_from(self.next_offset).map_err(|_| BodyRefusal::DeclarationLayout)?;
         self.next_offset += 8;
         Ok(slot)
@@ -149,6 +149,22 @@ impl<'t> Emitter<'t> {
             let cell = emit.runtime_call(RuntimeFn::CellNew, [initial], None);
             let address = emit.int(offset);
             emit.runtime_call(RuntimeFn::FrameCellPublish, [address, cell], None);
+        }
+        for (index, &name) in plan.code.freevars.iter().enumerate() {
+            if plan.code.cellvars.contains(&name) {
+                let closure = emit.task_value(first, None).name;
+                let index = emit.int(index as i64);
+                let cell = emit.runtime_call(RuntimeFn::ClosureCell, [closure, index], None);
+                let offset = i64::from(
+                    emit.stateful
+                        .as_mut()
+                        .expect("stateful frame")
+                        .reserve_word()?,
+                );
+                emit.store_task_word(offset, cell, None);
+                emit.rebound_cells
+                    .push((name, crate::source_bodies::ReboundCell::Task(offset)));
+            }
         }
         if let Node::GeneratorExp { elt, generators } = tree.node(plan.owner) {
             emit.generate_expression(generators, *elt, plan.position)?;
@@ -459,7 +475,7 @@ impl<'t> Emitter<'t> {
             .stateful
             .as_mut()
             .ok_or(BodyRefusal::ExecutionKind)?
-            .await_slot()?;
+            .reserve_word()?;
         let (pending, poll, ready) = (self.label(), self.label(), self.label());
         let cursor = self.temp();
         self.store_task_cursor(&cursor, awaited);

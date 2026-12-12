@@ -236,3 +236,16 @@ def class_suite():
 
 
 class_suite()
+
+
+def captured_class_targets():
+    class Subject:
+        source = (3, 5)
+        readers = [lambda: item for item in source]
+        values = [read() for read in readers]
+
+    assert Subject.values == [5, 5] and not hasattr(Subject, "item")
+    print("class comprehension", Subject.values)
+
+
+captured_class_targets()

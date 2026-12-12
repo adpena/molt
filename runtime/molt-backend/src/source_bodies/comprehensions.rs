@@ -96,8 +96,35 @@ impl Emitter<'_> {
             let home = std::mem::replace(&mut self.homes[slot], Home::MaybeUnbound);
             let handler = self.label();
             let outer = std::mem::replace(&mut self.exception_label, handler);
-            restore.push((slot, prior, home, outer));
-            let target = if captured {
+            let restore_kind = match self.inline_target(name) {
+                Some(InlineTarget::Cell(_)) => OpKind::FrameHomeCell,
+                None if self.callable_scope.is_some_and(|(scopes, host)| {
+                    scopes.storage(host, name) == super::Storage::Cell(host)
+                }) =>
+                {
+                    OpKind::FrameHomeCell
+                }
+                _ => OpKind::FrameHomeStore,
+            };
+            restore.push((slot, prior, home, outer, restore_kind));
+            let target = if captured && let Some(address) = self.rebound_cell(name) {
+                let prior_cell = self.load_rebound_cell(address, Some(pos));
+                let cell = self.runtime_call(RuntimeFn::CellNew, [prior_cell], Some(pos));
+                match address {
+                    super::ReboundCell::Frame(index) => {
+                        let mut publish = OpIR::new(OpKind::FrameHomeCell);
+                        publish.args = Some(vec![cell]);
+                        publish.value = Some(index as i64);
+                        let view = self.value(publish, Some(pos)).name;
+                        self.transport_view(index, view.clone(), Some(pos));
+                        InlineTarget::Cell(view)
+                    }
+                    super::ReboundCell::Task(offset) => {
+                        self.store_task_word(offset, cell.clone(), Some(pos));
+                        InlineTarget::Cell(cell)
+                    }
+                }
+            } else if captured {
                 // A distinct cell per evaluation, shared across iterations.
                 let missing = self.value(OpIR::new(OpKind::Missing), None).name;
                 let cell = self.runtime_call(RuntimeFn::CellNew, [missing], Some(pos));
@@ -123,21 +150,21 @@ impl Emitter<'_> {
             pos,
         )?;
         self.inline_slots.truncate(mark);
-        for (slot, prior, home, outer) in restore.into_iter().rev() {
+        for (slot, prior, home, outer, restore_kind) in restore.into_iter().rev() {
             self.homes[slot] = home;
             let failed = std::mem::replace(&mut self.exception_label, outer);
             let done = self.label();
-            self.restore_home(slot, prior.clone(), pos);
+            self.restore_home(slot, prior.clone(), restore_kind, pos);
             self.emit_label(OpKind::Jump, done, Some(pos));
             self.emit_label(OpKind::Label, failed, Some(pos));
-            self.restore_home(slot, prior, pos);
+            self.restore_home(slot, prior, restore_kind, pos);
             self.emit_label(OpKind::Jump, outer, Some(pos));
             self.emit_label(OpKind::Label, done, Some(pos));
         }
         Ok(result)
     }
 
-    fn restore_home(&mut self, slot: usize, value: String, pos: Position) {
+    fn restore_home(&mut self, slot: usize, value: String, kind: OpKind, pos: Position) {
         // The saved word already owns its reference. Restoration must
         // preserve any pending exception while releasing the shadow.
         if let Some(frame) = &self.stateful {
@@ -147,7 +174,7 @@ impl Emitter<'_> {
             self.push(store, Some(pos));
             return;
         }
-        let mut store = OpIR::new(OpKind::FrameHomeStore);
+        let mut store = OpIR::new(kind);
         store.value = Some(slot as i64);
         store.args = Some(vec![value]);
         let view = self.temp();

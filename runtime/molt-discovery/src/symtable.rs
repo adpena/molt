@@ -319,7 +319,7 @@ impl SymbolTable {
                 if scope == Some(Scope::Free) || (class && flags & DEF_FREE_CLASS != 0) {
                     free.push(name.clone());
                 }
-                if scope == Some(Scope::Cell) {
+                if scope == Some(Scope::Cell) || flags & DEF_COMP_CELL != 0 {
                     cells.push(name.clone());
                 }
             }

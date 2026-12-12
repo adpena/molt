@@ -448,6 +448,16 @@ impl ScopeTree {
             }
         }
         for (owner, name) in captured {
+            // An inlined target contributes a cell slot to its host. A
+            // same-named local already bound there must also use deref
+            // storage on both sides of the comprehension.
+            if self.scope(owner).kind == ScopeKind::Comprehension {
+                for host in self.inline_chain(tree, owner) {
+                    if self.storage(host, &name) == Storage::Fast {
+                        self.scopes[host.index()].cells.insert(name.clone());
+                    }
+                }
+            }
             self.scopes[owner.index()].cells.insert(name);
         }
     }

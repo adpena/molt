@@ -312,6 +312,15 @@ enum InlineTarget {
     Cell(String),
 }
 
+// A captured inline target can share its spelling with a free variable.
+// CPython saves the fast slot but MAKE_CELL then replaces the free slot.
+// This is a per-activation change, never a write to the closure tuple.
+#[derive(Clone, Copy)]
+enum ReboundCell {
+    Frame(usize),
+    Task(i64),
+}
+
 struct Emitter<'t> {
     target: TargetMinor,
     tree: &'t Tree,
@@ -335,8 +344,9 @@ struct Emitter<'t> {
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
     // In code-object order, before the inherited closure cells. The
-    // frame owns each handle. Every operation uses the same bound cell.
+    // frame owns each handle. A rebound free cell has its own address.
     cells: Vec<(&'t str, String)>,
+    rebound_cells: Vec<(&'t str, ReboundCell)>,
     evaluating_type: bool,
     type_names: Vec<(String, String)>,
     stateful: Option<module_initializer::StatefulFrame<'t>>,
@@ -409,6 +419,7 @@ impl<'t> Emitter<'t> {
             namespace: None,
             class_namespace: None,
             cells: Vec::new(),
+            rebound_cells: Vec::new(),
             evaluating_type: false,
             type_names: Vec::new(),
             stateful: None,
@@ -536,12 +547,20 @@ impl<'t> Emitter<'t> {
         // including any inline-comprehension slots allocated below.
         let mut suffix = Vec::new();
         for &name in cellvars {
-            if emitter.slots.contains_key(name) {
+            let slot = emitter.slots.get(name).copied();
+            if slot.is_some_and(|slot| slot < parameters.len())
+                || freevars.contains(&name)
+                || (slot.is_some() && scopes.storage(scope, name) == Storage::Global)
+            {
                 continue;
             }
             let missing = emitter.value(OpIR::new(OpKind::Missing), None).name;
             let cell = emitter.runtime_call(RuntimeFn::CellNew, [missing], None);
-            emitter.bind_cell_home(name, cell, &mut suffix);
+            let home = slot.unwrap_or_else(|| {
+                suffix.push(emitter.ops.len());
+                variables.len() + suffix.len() - 1
+            });
+            emitter.bind_cell_home(name, cell, home, false);
         }
         for (index, &name) in freevars.iter().enumerate() {
             let index = emitter.int(index as i64);
@@ -550,7 +569,9 @@ impl<'t> Emitter<'t> {
                 [molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned(), index],
                 None,
             );
-            emitter.bind_cell_home(name, cell, &mut suffix);
+            let slot = variables.len() + suffix.len();
+            suffix.push(emitter.ops.len());
+            emitter.bind_cell_home(name, cell, slot, cellvars.contains(&name));
         }
         let walked = (|| -> Lowered<()> {
             match tree.node(owner) {
@@ -573,6 +594,9 @@ impl<'t> Emitter<'t> {
         emitter.append_callable_unwind();
         let locals = u32::try_from(emitter.slots.len())
             .map_err(|_| (BodyRefusal::DeclarationLayout, None))?;
+        if !emitter.rebound_cells.is_empty() && emitter.slots.len() != variables.len() {
+            return Err((BodyRefusal::DeclarationLayout, None));
+        }
         let mut homes = locals;
         for op in suffix {
             emitter.ops[op].op.value = Some(i64::from(homes));
@@ -1228,13 +1252,34 @@ impl<'t> Emitter<'t> {
             .map(|(scopes, scope)| scopes.storage(scope, name))
     }
 
-    fn bind_cell_home(&mut self, name: &'t str, cell: String, suffix: &mut Vec<usize>) {
+    fn bind_cell_home(&mut self, name: &'t str, cell: String, slot: usize, rebound: bool) {
         let mut home = OpIR::new(OpKind::FrameHomeCell);
         home.args = Some(vec![cell]);
-        home.value = Some(0);
-        suffix.push(self.ops.len());
+        home.value = Some(slot as i64);
         let view = self.value(home, None);
-        self.cells.push((name, view.name));
+        if rebound {
+            self.rebound_cells.push((name, ReboundCell::Frame(slot)));
+            self.transport_view(slot, view.name, None);
+        } else {
+            self.cells.push((name, view.name));
+        }
+    }
+
+    fn rebound_cell(&self, name: &str) -> Option<ReboundCell> {
+        self.rebound_cells
+            .iter()
+            .find_map(|&(key, slot)| (key == name).then_some(slot))
+    }
+
+    fn load_rebound_cell(&mut self, slot: ReboundCell, pos: Option<Position>) -> String {
+        match slot {
+            ReboundCell::Frame(slot) => {
+                let mut load = OpIR::new(OpKind::LoadVar);
+                load.var = Some(Self::transport_name(slot));
+                self.value(load, pos).name
+            }
+            ReboundCell::Task(offset) => self.task_value(offset, pos).name,
+        }
     }
 
     fn binding_cell(&mut self, name: &str, pos: Option<Position>) -> Option<String> {
@@ -1243,6 +1288,9 @@ impl<'t> Emitter<'t> {
         }
         if let Some(class) = &self.class_namespace {
             return class.inherited_cell(name);
+        }
+        if let Some(slot) = self.rebound_cell(name) {
+            return Some(self.load_rebound_cell(slot, pos));
         }
         if self.stateful.is_some() {
             return self.task_cell(name, pos);

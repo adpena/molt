@@ -967,11 +967,7 @@ impl Emitter<'_> {
                 [molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned(), ordinal],
                 None,
             );
-            let mut home = OpIR::new(OpKind::FrameHomeCell);
-            home.args = Some(vec![cell]);
-            home.value = Some((index + variables.len()) as i64);
-            let view = emit.value(home, None);
-            emit.cells.push((name, view.name));
+            emit.bind_cell_home(name, cell, index + variables.len(), cells.contains(&name));
         }
         if let Some(name) = names.first() {
             let arg = emit.load_local(0, name, pos);
