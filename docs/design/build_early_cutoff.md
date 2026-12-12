@@ -535,10 +535,29 @@ A final output/product generation fence rejects replacements during input
 validation. Malformed records, trailing bytes and retired epochs are misses.
 There is no artifact copy or compatibility reader.
 
+The reader validates every parent index, path length and the aggregate
+expansion limit before any row lookup. It expands demanded paths into
+per-worker storage. An exact, absolute, link-free parent walk can serve
+sibling probes during the check. Each leaf still gets its own lookup.
+The first observation runs before fan-out. Workers check contiguous ranges,
+and the lowest changed row determines the miss. The caller participates.
+A missing or unrepresentable record generation refuses reuse. After the
+two product fences, native execution retains each product path ID once.
+
 **Trimming.** A hit refreshes its record's mtime at most once an hour; records
 unused for a week are deleted, at most once an hour.
 
 ## Measured
+
+- On macOS arm64 with Rust 1.100.0, reissuing two historical dependency sets
+  with the current writer gave direct median reader hits of 5.21 → 4.48 ms
+  and 11.43 → 10.52 ms (32 interleaved samples per side). Missing historical
+  paths were excluded. Process CPU and tail times increased in some cases.
+  A separate 279-file record from actual compiler bytecode (8,052,811 bytes)
+  cut cumulative allocator requests from 18,596,216 to 606,302 bytes.
+  Direct hit medians were 3.32 → 3.20 ms across 80 samples per side. A
+  same-size edit with preserved mtime missed on the exact path and restoring
+  the bytes hit. These probes measure record admission alone.
 
 - macOS arm64, CPython 3.12.15, native dev, matched `bench_calls.py` body edit
   and retained project/cache/output: the first unchanged build after the edit
