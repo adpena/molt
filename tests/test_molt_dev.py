@@ -9420,19 +9420,19 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
 
     landed = _remote_main(work)
     assert not lane.exists()  # the landing retired its own checkout
-    tested = _git(lane, "rev-parse", f"{landed}^").stdout.strip()
+    tested = _git(work, "rev-parse", f"{landed}^").stdout.strip()
     # The tested commit merges main into the lane; the landing commit is empty.
-    assert _git(lane, "rev-parse", f"{tested}^2").stdout.strip() == late
+    assert _git(work, "rev-parse", f"{tested}^2").stdout.strip() == late
     assert (
-        _git(lane, "rev-parse", f"{landed}^{{tree}}").stdout
-        == _git(lane, "rev-parse", f"{tested}^{{tree}}").stdout
+        _git(work, "rev-parse", f"{landed}^{{tree}}").stdout
+        == _git(work, "rev-parse", f"{tested}^{{tree}}").stdout
     )
     assert sorted(counter.read_text(encoding="utf-8").split()) == (
         ["batch", "static", "try"] if red_main else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(lane),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=late,
     )
     assert receipt is not None
@@ -9443,7 +9443,7 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert receipt["waived"] == (
         [] if red_main else [f"echo batch >> {shlex.quote(str(counter))}"]
     )
-    message = _git(lane, "log", "-1", "--format=%B", landed).stdout
+    message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
     assert ("Waived to postsubmit: echo batch >>" in message) is not red_main
     assert message.rstrip().endswith(
@@ -9553,7 +9553,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     landed = _remote_main(work)
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(work),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=base,
     )
     assert receipt is not None
@@ -9620,7 +9620,7 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     landed = _remote_main(work)
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(work),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=base,
     )
     assert receipt is not None
@@ -9896,11 +9896,11 @@ def test_land_fast_carries_try_gates_a_pathless_main_move_cannot_affect(
     landed = _remote_main(work)
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert f"Carried from base {first_base[:12]}" in message
-    tested = _git(lane, "rev-parse", f"{landed}^").stdout.strip()
+    tested = _git(work, "rev-parse", f"{landed}^").stdout.strip()
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(lane),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
-        base=_git(lane, "rev-parse", f"{tested}^2").stdout.strip(),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        base=_git(work, "rev-parse", f"{tested}^2").stdout.strip(),
     )
     assert receipt is not None
     carried = [gate for gate in receipt["gates"] if "carried_from_base" in gate]
