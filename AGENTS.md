@@ -98,6 +98,10 @@ consumers. Change the source or generator and regenerate projections together.
 - **Registration.** Every registration needs a proven producer, including test filters
   in the selected crate and features. Retire consumers with the last producer.
   `tools/op_kinds/census.py` owns op-kind proof.
+- **Lifetime.** Nothing is created without its end. Every piece of state (bytes, refs,
+  branches, worktrees, tests, rows, records) gets an owner, a bound and an ending event when
+  it is created. The writer enforces the bound. Never police what is left over with floors,
+  counts, scans or sweeps. Every claim carries the independent check that produced it.
 
 For architecture and performance decisions, reuse matching research, code, history and
 WIP. Investigate open questions in proportion to risk. Consider relevant AOT designs
