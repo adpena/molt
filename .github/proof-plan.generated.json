@@ -9671,6 +9671,10 @@
       "python tools/check_ratio_direction.py": [
         "postsubmit"
       ],
+      "python tools/check_ref_namespaces.py": [
+        "presubmit",
+        "postsubmit"
+      ],
       "python tools/check_runtime_serial_bridge_imports.py": [
         "presubmit",
         "postsubmit"
@@ -9735,7 +9739,8 @@
       "local.always.18",
       "local.always.19",
       "local.always.20",
-      "local.always.21"
+      "local.always.21",
+      "local.always.22"
     ],
     "cargo_target_access": {
       "local.always.0": "none",
@@ -9753,6 +9758,7 @@
       "local.always.2": "none",
       "local.always.20": "none",
       "local.always.21": "none",
+      "local.always.22": "none",
       "local.always.3": "none",
       "local.always.4": "none",
       "local.always.5": "none",
@@ -9914,15 +9920,16 @@
       "local.always.11": "python tools/check_cargo_test_truth.py",
       "local.always.12": "python tools/check_github_actions.py",
       "local.always.13": "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
-      "local.always.14": "python tools/check_stdlib_intrinsic_surface.py --check",
-      "local.always.15": "python tools/build_graph_audit.py --check",
-      "local.always.16": "python tools/check_runtime_symbol_owners.py",
-      "local.always.17": "python tools/check_runtime_serial_bridge_imports.py",
-      "local.always.18": "python tools/check_perf_gate_wiring.py",
-      "local.always.19": "python tools/check_ratio_direction.py",
+      "local.always.14": "python tools/check_ref_namespaces.py",
+      "local.always.15": "python tools/check_stdlib_intrinsic_surface.py --check",
+      "local.always.16": "python tools/build_graph_audit.py --check",
+      "local.always.17": "python tools/check_runtime_symbol_owners.py",
+      "local.always.18": "python tools/check_runtime_serial_bridge_imports.py",
+      "local.always.19": "python tools/check_perf_gate_wiring.py",
       "local.always.2": "python tools/generators.py check",
-      "local.always.20": "python tools/check_public_source_boundary.py",
-      "local.always.21": "python tools/perf_methodology.py --check",
+      "local.always.20": "python tools/check_ratio_direction.py",
+      "local.always.21": "python tools/check_public_source_boundary.py",
+      "local.always.22": "python tools/perf_methodology.py --check",
       "local.always.3": "python tools/generators.py check --changed-since {integration_upstream_commit}",
       "local.always.4": "python tools/check_environment_registry.py --check",
       "local.always.5": "python tools/check_test_ownership.py --check",
@@ -13653,6 +13660,13 @@
         "node"
       ],
       "local.always.21": [
+        "python",
+        "git",
+        "rustfmt",
+        "browser-acorn",
+        "node"
+      ],
+      "local.always.22": [
         "python",
         "git",
         "rustfmt",

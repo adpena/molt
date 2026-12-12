@@ -206,7 +206,7 @@ only inside an ISOLATED worktree or plumbing-index mode (`GIT_INDEX_FILE`).
 - Route any unavoidable destructive op through `python tools/git_guard.py run --
   <git args>` (refuses on the shared checkout, snapshots first).
 - An always-on recovery net (`git_guard.py watch`) snapshots WT+index to
-  `refs/wip-guard/*`; recover via `git_guard.py list` + `git stash apply <sha>`
+  the stash list; recover via `git_guard.py list` + `git stash apply <sha>`
   in a worktree. This is defense-in-depth, NOT a license to run destructive git.
 
 ## God-file and god-crate decomposition (operator P0)

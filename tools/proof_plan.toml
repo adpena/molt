@@ -514,6 +514,7 @@ always = [
   "python tools/check_cargo_test_truth.py",
   { gate = "python tools/check_github_actions.py", modes = ["postsubmit"] },
   "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
+  "python tools/check_ref_namespaces.py",
   "python tools/check_stdlib_intrinsic_surface.py --check",
   "python tools/build_graph_audit.py --check",
   { gate = "python tools/check_runtime_symbol_owners.py", modes = ["postsubmit"] },
