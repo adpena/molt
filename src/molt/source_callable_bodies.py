@@ -26,6 +26,22 @@ from molt.msgpack_framing import container_header
 _OPS_DECODER = msgspec.msgpack.Decoder(list[dict[str, Any]])
 
 
+class DeclarationCall(msgspec.Struct, frozen=True, array_like=True):
+    row: int
+    call: PythonSourceKey
+    read: PythonSourceKey
+    binding: str
+    positional: int | None
+    scratch: str
+
+
+class ReceiverField(msgspec.Struct, frozen=True, array_like=True):
+    row: int
+    constructor: PythonSourceKey | None
+    attribute: str
+    scratch: str
+
+
 class SourceCapture(msgspec.Struct, frozen=True, array_like=True):
     read: PythonSourceKey
     alias: int
@@ -288,6 +304,8 @@ class SourceCallableBody:
 
     nested: NestedBody | None = field(default=None, repr=False)
     live_frame: bool = False
+    calls: tuple[DeclarationCall, ...] = ()
+    fields: tuple[ReceiverField, ...] = ()
     _elided: tuple[SourceCapture, ...] = field(default=(), repr=False)
 
     def bind_captures(self, required: set[PythonSourceKey]) -> SourceCallableBody:
@@ -299,8 +317,8 @@ class SourceCallableBody:
             return self.frame_without_optional_captures
         return None
 
-    def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
-        """Bind the declaration's code-owner symbol at the operation boundary."""
+    def _source_ops(self) -> list[dict[str, Any]]:
+        """Resolve lexical uses without changing Rust's relocation indices."""
         if self.nested is not None:
             raise ValueError("nested code requires its published frame locations")
         if self._ops is not None:
@@ -312,14 +330,12 @@ class SourceCallableBody:
         else:
             raise ValueError("source callable body has no operation record")
         if (
-            not symbol
-            or not ops
+            not ops
             or ops[0].get("kind") != "trace_enter_slot"
             or type(ops[0].get("value")) is not int
             or set(ops[0]) != {"kind", "value"}
         ):
             raise ValueError("source callable body lost its trace entry relocation")
-        ops[0]["s_value"] = symbol
         if not self._elided:
             return ops
         for site in self._elided:
@@ -331,6 +347,64 @@ class SourceCallableBody:
                 if args[operand] != alias["out"]:
                     raise ValueError("invalid lexical capture operand")
                 args[operand] = alias["args"][0]
+        return ops
+
+    def bind_rows(
+        self, bindings: Mapping[int, Callable[[dict[str, Any]], list[dict[str, Any]]]]
+    ) -> SourceCallableBody:
+        """Apply sparse declaration relocations before sealing frame locations."""
+        if not bindings:
+            return self
+        ops = self._source_ops()
+        elided = {site.alias for site in self._elided}
+        bound: list[dict[str, Any]] = []
+        remaining = set(bindings)
+        for row, op in enumerate(ops):
+            if row in elided:
+                continue
+            if row not in remaining:
+                bound.append(op)
+                continue
+            remaining.remove(row)
+            parts = bindings[row](op)
+            if (
+                not parts
+                or row + 1 >= len(ops)
+                or ops[row + 1]["kind"] != "check_exception"
+            ):
+                raise ValueError("source relocation lost its exception edge")
+            for part in parts:
+                for key in (
+                    "source_line",
+                    "source_end_line",
+                    "col_offset",
+                    "end_col_offset",
+                ):
+                    if key in op:
+                        part[key] = op[key]
+                if part is not parts[0] and parts[0]["kind"] == "object_new_bound":
+                    bound.append(ops[row + 1].copy())
+                bound.append(part)
+        if remaining:
+            raise ValueError("source relocation is outside the operation array")
+        return replace(
+            self,
+            _ops=msgspec.Raw(msgspec.msgpack.encode(bound)),
+            captures=(),
+            _elided=(),
+            frame_without_optional_captures=None,
+            fields=(),
+            calls=(),
+        )
+
+    def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
+        """Bind the declaration's code-owner symbol at the operation boundary."""
+        if not symbol:
+            raise ValueError("source callable body requires a code owner")
+        ops = self._source_ops()
+        ops[0]["s_value"] = symbol
+        if not self._elided:
+            return ops
         elided = {site.alias for site in self._elided}
         return [op for index, op in enumerate(ops) if index not in elided]
 
@@ -363,6 +437,8 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
     nested: bytes | None = None
+    calls: tuple[DeclarationCall, ...] = ()
+    fields: tuple[ReceiverField, ...] = ()
 
 
 class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
@@ -402,7 +478,30 @@ def decode_source_callable_record(
             )
             != 1
             or nested is not None
-            and (row.captures or not nested.slots)
+            and (row.captures or row.calls or row.fields or not nested.slots)
+            or any(
+                site.row <= 0
+                or not site.scratch
+                or not site.binding
+                or site.positional is not None
+                and site.positional < 0
+                or site.read[-1] != "Name"
+                or site.call[-1] != "Call"
+                or not python_source_contains(owner, site.call)
+                or not python_source_contains(site.call, site.read)
+                for site in row.calls
+            )
+            or any(
+                site.row <= 0
+                or not site.scratch
+                or not site.attribute
+                or site.constructor is not None
+                and (
+                    site.constructor[-1] != "Call"
+                    or not python_source_contains(owner, site.constructor)
+                )
+                for site in row.fields
+            )
             or owner[-1] not in {"FunctionDef", "Lambda"}
             or owner[0] == 0
             or (previous is not None and previous >= owner)
@@ -430,6 +529,8 @@ def decode_source_callable_record(
             nested.frame if nested is not None else row.frame_without_optional_captures,
             nested,
             live_frame=record.live_frame,
+            calls=row.calls,
+            fields=row.fields,
         )
         previous = owner
     tuples: dict[PythonSourceKey, int] = {}

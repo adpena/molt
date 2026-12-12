@@ -20,6 +20,7 @@ from molt.frontend.class_model import (
     ClassView,
     Closure,
     ConstructorPlan,
+    Member,
     MemberKind,
     ReleasePlan,
     Resolved,
@@ -48,6 +49,56 @@ from molt.frontend.diagnostics import FrontendRejection
 
 from molt.frontend.visitors.call_dispatch_common import CALL_NOT_HANDLED
 from molt.frontend._mixin_base import GeneratorMixinBase
+
+
+def construction_entry(
+    generator: GeneratorMixinBase, class_id: ClassId, positional: int | None
+) -> Member | str | None:
+    """Resolve a proven allocation's initializer or explain the failed call proof."""
+    if positional is None:
+        return "the call passes keywords or unpacked arguments"
+    if generator._class_layout_definition(class_id) is None:
+        return "no class statement stamps the class identity"
+    init_lookup = resolve(
+        generator._class_mro(class_id), "__init__", generator.classes.get
+    )
+    if (
+        isinstance(init_lookup, Unresolved)
+        and init_lookup.reason is not ResolveRefusal.NOT_FOUND
+    ):
+        return f"__init__ cannot be resolved: {init_lookup.reason.value}"
+    init_member = init_lookup.member if isinstance(init_lookup, Resolved) else None
+    init_owner = init_lookup.owner
+    if init_member is None:
+        if positional:
+            # object.__init__ raises for extra arguments.
+            return "object.__init__ receives arguments"
+        return None
+    if init_member.kind is not MemberKind.FUNCTION:
+        return "__init__ is not a plain function"
+    if init_member.closure is not Closure.NONE:
+        return "__init__ is a closure (zero-argument super() or a free variable)"
+    shape = init_member.shape
+    if shape is None or shape.vararg or shape.varkw or shape.kwonly:
+        return "__init__ takes *args, **kwargs or keyword-only parameters"
+    if not init_member.returns_none:
+        return "__init__ may return a value other than None"
+    getattribute_member, _ = generator._resolve_member(class_id, "__getattribute__")
+    if getattribute_member is not None:
+        return "the class defines __getattribute__"
+    if (init_owner or class_id) not in generator.classes:
+        return "__init__ is inherited from a class outside this module"
+    init_symbol = init_member.symbol
+    if init_symbol is None or init_symbol not in generator.func_symbol_names:
+        return "__init__ has no compiled entry"
+    expected_positional = shape.params - 1
+    if positional != expected_positional:
+        return (
+            f"the call passes {positional} positional arguments and "
+            f"__init__ takes {expected_positional} (defaults are not bound "
+            "inline)"
+        )
+    return init_member
 
 
 class CallNamedDispatchMixin(GeneratorMixinBase):
@@ -1083,7 +1134,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
         )
 
     def _object_new_bound_metadata(
-        self, node: ast.Call, class_id: ClassId, class_info: ClassView
+        self, line: int, class_id: ClassId, class_info: ClassView
     ) -> dict[str, object]:
         """The facts an ``OBJECT_NEW_BOUND`` of the class carries: its static
         payload extent (typed-field analysis; not a placement or lifetime
@@ -1099,7 +1150,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
             metadata["release_plan"] = plan.field_words
         else:
             self.constructor_fallbacks.setdefault(self.current_func_name, []).append(
-                f"{self.module_name}:{node.lineno} {class_id.qualname}(): "
+                f"{self.module_name}:{line} {class_id.qualname}(): "
                 f"guarded allocation: {plan.reason}"
             )
         return metadata
@@ -1128,22 +1179,15 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
         runtime class call, which owns CPython's arity and return-value
         errors.
         """
-        if node.keywords or any(isinstance(a, ast.Starred) for a in node.args):
-            return "the call passes keywords or unpacked arguments"
-        if self._class_layout_definition(class_id) is None:
-            return "no class statement stamps the class identity"
-        init_lookup = resolve(self._class_mro(class_id), "__init__", self.classes.get)
-        if (
-            isinstance(init_lookup, Unresolved)
-            and init_lookup.reason is not ResolveRefusal.NOT_FOUND
-        ):
-            return f"__init__ cannot be resolved: {init_lookup.reason.value}"
-        init_member = init_lookup.member if isinstance(init_lookup, Resolved) else None
-        init_owner = init_lookup.owner
+        positional = (
+            None
+            if node.keywords or any(isinstance(a, ast.Starred) for a in node.args)
+            else len(node.args)
+        )
+        init_member = construction_entry(self, class_id, positional)
+        if isinstance(init_member, str):
+            return init_member
         if init_member is None:
-            if node.args:
-                # object.__init__ raises for extra arguments.
-                return "object.__init__ receives arguments"
             res = MoltValue(self.next_var(), type_hint=DeclaredClass(class_id))
             self.emit(
                 MoltOp(
@@ -1151,42 +1195,20 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                     args=[class_ref],
                     result=res,
                     metadata=self._object_new_bound_metadata(
-                        node, class_id, class_info
+                        node.lineno, class_id, class_info
                     ),
                 )
             )
             self._stamp_exact_class(res, class_id)
             return res
-        if init_member.kind is not MemberKind.FUNCTION:
-            return "__init__ is not a plain function"
-        if init_member.closure is not Closure.NONE:
-            return "__init__ is a closure (zero-argument super() or a free variable)"
-        shape = init_member.shape
-        if shape is None or shape.vararg or shape.varkw or shape.kwonly:
-            return "__init__ takes *args, **kwargs or keyword-only parameters"
-        if not init_member.returns_none:
-            return "__init__ may return a value other than None"
-        getattribute_member, _ = self._resolve_member(class_id, "__getattribute__")
-        if getattribute_member is not None:
-            return "the class defines __getattribute__"
-        if (init_owner or class_id) not in self.classes:
-            return "__init__ is inherited from a class outside this module"
         init_symbol = init_member.symbol
-        if init_symbol is None or init_symbol not in self.func_symbol_names:
-            return "__init__ has no compiled entry"
-        expected_positional = shape.params - 1
-        if len(node.args) != expected_positional:
-            return (
-                f"the call passes {len(node.args)} positional arguments and "
-                f"__init__ takes {expected_positional} (defaults are not bound "
-                "inline)"
-            )
+        assert init_symbol is not None
         init_args = self._emit_call_args(list(node.args))
         # The site enters the compiled initializer directly, inline or by a
         # direct call: no runtime class call reaches its generic body.
         self.direct_constructions.add(python_node_source_key(node))
         res = MoltValue(self.next_var(), type_hint=DeclaredClass(class_id))
-        metadata = self._object_new_bound_metadata(node, class_id, class_info)
+        metadata = self._object_new_bound_metadata(node.lineno, class_id, class_info)
         # The allocation names the initializer this site proved; decode makes
         # it the op's typed callee (design 79, fact 1: the class's field facts
         # read that initializer's entry proof).

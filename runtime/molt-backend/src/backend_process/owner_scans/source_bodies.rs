@@ -13,6 +13,8 @@ use std::io;
 use std::path::Path;
 
 type Key = (u32, u32, u32, u32, &'static str);
+type EncodedCall<'a> = (usize, Key, Key, &'a str, Option<usize>, &'a str);
+type EncodedField<'a> = (usize, Option<Key>, &'a str, &'a str);
 type EncodedCapture<'a> = (Key, usize, &'a [(usize, usize)]);
 
 #[derive(Serialize)]
@@ -25,6 +27,8 @@ struct Body<'a> {
     captures: Vec<EncodedCapture<'a>>,
     frame_without_optional_captures: Option<SourceFrameBody>,
     nested: Option<&'a molt_backend::source_bodies::NestedBody>,
+    calls: Vec<EncodedCall<'a>>,
+    fields: Vec<EncodedField<'a>>,
 }
 
 #[derive(Serialize)]
@@ -158,6 +162,32 @@ fn store_body_record(
                         .collect(),
                     ops: (frame.is_none() && body.nested.is_none()).then_some(body.ops.as_slice()),
                     nested: body.nested.as_deref(),
+                    calls: body
+                        .calls
+                        .iter()
+                        .map(|site| {
+                            (
+                                site.row,
+                                site.call.coordinates(),
+                                site.read.coordinates(),
+                                site.binding.as_str(),
+                                site.positional,
+                                site.scratch.as_str(),
+                            )
+                        })
+                        .collect(),
+                    fields: body
+                        .fields
+                        .iter()
+                        .map(|site| {
+                            (
+                                site.row,
+                                site.constructor.map(SourceKey::coordinates),
+                                site.attribute.as_str(),
+                                site.scratch.as_str(),
+                            )
+                        })
+                        .collect(),
                     locals: &body.locals,
                     captures: body
                         .captures

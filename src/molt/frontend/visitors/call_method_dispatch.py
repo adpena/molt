@@ -28,6 +28,49 @@ from molt.frontend.diagnostics import FrontendRejection
 from molt.frontend._mixin_base import GeneratorMixinBase
 
 
+def inline_stores_proven(
+    generator: GeneratorMixinBase,
+    class_id: ClassId,
+    init_assigns: list[tuple[str, ast.expr]],
+    inline_params: list[str],
+    arity: int,
+) -> bool:
+    if len(inline_params) != 1 + arity:
+        return False
+    view = generator.classes.get(class_id)
+    if view is None:
+        return False
+    if (
+        not namespace_closed(view)
+        or view.dataclass is not None
+        or view.custom_metaclass
+        or view.decorated
+    ):
+        return False
+    for owner in generator._class_mro(class_id):
+        if owner == OBJECT_CLASS:
+            continue
+        owner_view = (
+            generator.classes.get(owner) if isinstance(owner, ClassId) else None
+        )
+        if owner_view is None or not namespace_closed(owner_view):
+            return False
+        if defines(owner_view, "__setattr__"):
+            return False
+    fields = {item.name: item.offset for item in view.layout.fields}
+    seen: set[str] = set()
+    for name, expression in init_assigns:
+        if (
+            name in seen
+            or name not in fields
+            or generator._class_attr_may_be_data_descriptor(class_id, name)
+            or not inline_expression_is_frame_independent(expression, inline_params)
+        ):
+            return False
+        seen.add(name)
+    return True
+
+
 class CallMethodDispatchMixin(GeneratorMixinBase):
     def _class_resolves_default_object_new(
         self, class_id: ClassId, view: ClassView
@@ -170,37 +213,10 @@ class CallMethodDispatchMixin(GeneratorMixinBase):
         ``receiver`` is the fresh allocation of ``class_id``; the class comes
         from the allocating constructor, never from a value hint.
         """
-        if len(inline_params) != 1 + len(call_args):
-            return False
-        view = self.classes.get(class_id)
-        if view is None:
-            return False
-        if (
-            not namespace_closed(view)
-            or view.dataclass is not None
-            or view.custom_metaclass
-            or view.decorated
+        if not inline_stores_proven(
+            self, class_id, init_assigns, inline_params, len(call_args)
         ):
             return False
-        for owner in self._class_mro(class_id):
-            if owner == OBJECT_CLASS:
-                continue
-            owner_view = self.classes.get(owner) if isinstance(owner, ClassId) else None
-            if owner_view is None or not namespace_closed(owner_view):
-                return False
-            if defines(owner_view, "__setattr__"):
-                return False
-        fields = {item.name: item.offset for item in view.layout.fields}
-        seen: set[str] = set()
-        for name, expression in init_assigns:
-            if (
-                name in seen
-                or name not in fields
-                or self._class_attr_may_be_data_descriptor(class_id, name)
-                or not inline_expression_is_frame_independent(expression, inline_params)
-            ):
-                return False
-            seen.add(name)
         bindings = dict(zip(inline_params, [receiver, *call_args], strict=True))
         for name, expression in init_assigns:
             value = self._emit_inline_expression(expression, bindings)

@@ -59,7 +59,7 @@ impl Emitter<'_> {
                     self.value(convert, pos).name
                 };
                 self.push(OpIR::new(OpKind::Else), pos);
-                let slow = self.dynamic_source_call(func, args, &[], pos)?;
+                let slow = self.dynamic_source_call(None, func, args, &[], pos)?;
                 self.push(OpIR::new(OpKind::EndIf), pos);
                 Ok(Some(Operand::owned(self.emit_value(
                     OpKind::Phi,

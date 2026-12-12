@@ -304,7 +304,9 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 or (body.live_frame and fact.binding_invalidated)
             ):
                 required.add(capture.read)
-        bound = body.bind_captures(required)
+        from molt.frontend.lowering.source_declarations import bind_declarations
+
+        bound = bind_declarations(self, body.bind_captures(required))
         if bound.nested is not None:
             self.source_callable_decisions.setdefault(
                 SourceCallableDecision.ACCEPTED, []

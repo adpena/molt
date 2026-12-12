@@ -79,6 +79,8 @@ impl NestedBody {
         // Classes have their own location tables. Freeze the actual ownership
         // transfers before computing offsets, just as for an initializer.
         body.captures.clear();
+        body.calls.clear();
+        body.fields.clear();
         let (ops, positions) = class::publish_locations(
             std::mem::take(&mut body.ops),
             declarations.regions,
@@ -656,6 +658,7 @@ impl<'t> Emitter<'t> {
 
     pub(super) fn dynamic_source_call(
         &mut self,
+        call: Option<NodeId>,
         func: NodeId,
         args: &[NodeId],
         keywords: &[NodeId],
@@ -667,6 +670,23 @@ impl<'t> Emitter<'t> {
             values.push(self.captured_expression(arg)?.name);
         }
         let names = self.keyword_operands(keywords, &mut values)?;
+        if let Some(call) = call
+            && self.module_layout.is_none()
+            && self.class_namespace.is_none()
+            && let Node::Name { id, .. } = self.tree.node(func)
+            && self.callable_storage(id)
+                == Some(molt_discovery::closed_world::scope::Storage::Global)
+        {
+            let scratch = self.temp();
+            self.calls.push(super::DeclarationCall {
+                row: self.ops.len(),
+                read: self.tree.source_key(func),
+                call: self.tree.source_key(call),
+                binding: id.to_string(),
+                positional: names.is_none().then_some(args.len()),
+                scratch,
+            });
+        }
         Ok(self.source_call(values, names, pos))
     }
 

@@ -80,10 +80,32 @@ pub struct CallableBody {
     /// Only the uses in `captures` require a graph choice about ownership.
     pub reads: Vec<SourceKey>,
     pub captures: Vec<CaptureSite>,
+    pub calls: Vec<DeclarationCall>,
+    pub fields: Vec<ReceiverField>,
     pub ops: Vec<SourceOp>,
     pub nested: Option<Box<NestedBody>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_module_imports: Vec<ImportDependency>,
+}
+
+/// Declaration facts settle after source emission. These are relocation
+/// slots, never guesses about the value returned by a global lookup.
+pub struct DeclarationCall {
+    pub row: usize,
+    pub call: SourceKey,
+    pub read: SourceKey,
+    pub binding: String,
+    pub positional: Option<usize>,
+    pub scratch: String,
+}
+
+pub struct ReceiverField {
+    pub row: usize,
+    /// None denotes the first entry operand. A call denotes the unique
+    /// reaching constructor expression, before any class proof is applied.
+    pub constructor: Option<SourceKey>,
+    pub attribute: String,
+    pub scratch: String,
 }
 
 /// A lexical operand may need an owned value across callbacks. The module's
@@ -247,12 +269,25 @@ struct Selection {
     observed: Option<Operand>,
 }
 
+#[derive(Clone, Copy)]
+enum FieldReceiver {
+    FirstParameter,
+    Constructed(SourceKey),
+}
+
 /// A target after its receiver and key have been evaluated. Augmented
 /// assignments reuse those exact objects after the operation calls user code.
 enum Place<'a> {
     Name(&'a str),
-    Attribute { object: String, attr: &'a str },
-    Subscript { object: String, key: String },
+    Attribute {
+        object: String,
+        attr: &'a str,
+        receiver: Option<FieldReceiver>,
+    },
+    Subscript {
+        object: String,
+        key: String,
+    },
 }
 
 enum BuilderTarget {
@@ -395,6 +430,8 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
+    calls: Vec<DeclarationCall>,
+    fields: Vec<ReceiverField>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
@@ -470,6 +507,8 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
+            calls: Vec::new(),
+            fields: Vec::new(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
@@ -674,6 +713,8 @@ impl<'t> Emitter<'t> {
             locals: emitter.locals,
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
+            calls: emitter.calls,
+            fields: emitter.fields,
             ops: emitter.ops,
             nested: None,
             used_global_slots: emitter.used_global_slots,
@@ -1580,7 +1621,7 @@ impl<'t> Emitter<'t> {
                 Place::Subscript { object, key } => {
                     self.emit_value(OpKind::DelIndex, [object, key], pos);
                 }
-                Place::Attribute { object, attr } => {
+                Place::Attribute { object, attr, .. } => {
                     let mut op = OpIR::new(OpKind::DelAttrGenericObj);
                     op.s_value = Some(attr.to_owned());
                     op.args = Some(vec![object]);
@@ -1802,6 +1843,7 @@ impl<'t> Emitter<'t> {
             Node::Attribute { value, attr, .. } => Ok(Place::Attribute {
                 object: self.captured_expression(*value)?.name,
                 attr,
+                receiver: self.field_receiver(*value),
             }),
             Node::Subscript { value, slice, .. } => Ok(Place::Subscript {
                 object: self.captured_expression(*value)?.name,
@@ -1811,11 +1853,49 @@ impl<'t> Emitter<'t> {
         }
     }
 
+    // Capture provenance with the receiver, before an augmented RHS can
+    // rebind its home. The store still targets the originally loaded object.
+    fn field_receiver(&self, receiver: NodeId) -> Option<FieldReceiver> {
+        if self.module_layout.is_some() || !self.inline_slots.is_empty() {
+            return None;
+        }
+        let slot = self.fast_slot(receiver)?;
+        match self.homes[slot] {
+            Home::Entry if slot == 0 => Some(FieldReceiver::FirstParameter),
+            Home::Stored(value)
+                if !self.writable_frame && matches!(self.tree.node(value), Node::Call { .. }) =>
+            {
+                Some(FieldReceiver::Constructed(self.tree.source_key(value)))
+            }
+            _ => None,
+        }
+    }
+
+    fn receiver_field(&mut self, receiver: Option<FieldReceiver>, attr: &str) {
+        let constructor = match receiver {
+            Some(FieldReceiver::FirstParameter) => None,
+            Some(FieldReceiver::Constructed(site)) => Some(site),
+            None => return,
+        };
+        let scratch = self.temp();
+        self.fields.push(ReceiverField {
+            row: self.ops.len(),
+            constructor,
+            attribute: attr.to_owned(),
+            scratch,
+        });
+    }
+
     fn read_place(&mut self, id: NodeId, place: &Place<'_>) -> Lowered<Operand> {
         let pos = self.tree.position(id);
         match place {
             Place::Name(name) => self.read_name(id, name),
-            Place::Attribute { object, attr } => {
+            Place::Attribute {
+                object,
+                attr,
+                receiver,
+            } => {
+                self.receiver_field(*receiver, attr);
                 let mut op = OpIR::new(OpKind::GetAttrGenericObj);
                 op.runtime_requirement_bits = simpleir_runtime_attribute_requirements(attr).bits();
                 op.args = Some(vec![object.clone()]);
@@ -1854,7 +1934,12 @@ impl<'t> Emitter<'t> {
                     return self.store_callable_name(name, value, pos);
                 }
             }
-            Place::Attribute { object, attr } => {
+            Place::Attribute {
+                object,
+                attr,
+                receiver,
+            } => {
+                self.receiver_field(receiver, attr);
                 let mut store = OpIR::new(OpKind::SetAttrGenericObj);
                 store.s_value = Some(attr.to_owned());
                 store.args = Some(vec![object, value]);
@@ -2461,7 +2546,7 @@ impl<'t> Emitter<'t> {
                 func,
                 args,
                 keywords,
-            } => self.call(*func, args, keywords, pos),
+            } => self.call(id, *func, args, keywords, pos),
             _ => Err(BodyRefusal::Expression),
         }
     }
@@ -2769,6 +2854,7 @@ impl<'t> Emitter<'t> {
 
     fn call(
         &mut self,
+        id: NodeId,
         func: NodeId,
         args: &[NodeId],
         keywords: &[NodeId],
@@ -2796,12 +2882,12 @@ impl<'t> Emitter<'t> {
             ctx: Ctx::Load,
         } = tree.node(func)
         else {
-            return self.dynamic_source_call(func, args, keywords, pos);
+            return self.dynamic_source_call(Some(id), func, args, keywords, pos);
         };
         // LoadMethod cannot carry acquisition requirements. Keep the
         // bound object and its capabilities on the ordinary attribute load.
         if !simpleir_runtime_attribute_requirements(attr).is_empty() {
-            return self.dynamic_source_call(func, args, keywords, pos);
+            return self.dynamic_source_call(None, func, args, keywords, pos);
         }
         let receiver = self.captured_expression(*value)?;
         let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
