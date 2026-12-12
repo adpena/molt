@@ -9419,7 +9419,7 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert _land_fast(drv, lane, "--subject", "Land the fast lane") == EXIT_OK
 
     landed = _remote_main(work)
-    assert _git(lane, "rev-parse", "HEAD").stdout.strip() == landed
+    assert not lane.exists()  # the landing retired its own checkout
     tested = _git(lane, "rev-parse", f"{landed}^").stdout.strip()
     # The tested commit merges main into the lane; the landing commit is empty.
     assert _git(lane, "rev-parse", f"{tested}^2").stdout.strip() == late
@@ -9498,7 +9498,7 @@ def test_land_fast_carries_only_exact_consumer_statics(
         ["try"] if exact else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane), tree=tree, base=base
+        drv._git_common_directory(work), tree=tree, base=base
     )
     assert receipt is not None
     assert {gate["phase"] for gate in receipt["gates"]} == (
@@ -9552,7 +9552,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     assert sent == [try_gate]
     landed = _remote_main(work)
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
+        drv._git_common_directory(work),
         tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=base,
     )
@@ -9619,7 +9619,7 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     assert counter.read_text(encoding="utf-8").split() == ["static", "try"]
     landed = _remote_main(work)
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
+        drv._git_common_directory(work),
         tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=base,
     )
@@ -9797,7 +9797,7 @@ def test_land_fast_retests_when_main_moves_before_publication(
     assert counter.read_text(encoding="utf-8").split().count("try") == 2
     landed = _remote_main(work)
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
-    assert _git(lane, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+    assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for the gate")
@@ -9842,7 +9842,7 @@ def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
     assert counter.read_text(encoding="utf-8").split().count("try") == 1
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
     landed = _remote_main(work)
-    assert _git(lane, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+    assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 
 def _moving_try_gate(
@@ -9894,7 +9894,7 @@ def test_land_fast_carries_try_gates_a_pathless_main_move_cannot_affect(
     assert runs.count("try") == 1
     assert runs.count("static") == 2
     landed = _remote_main(work)
-    message = _git(lane, "log", "-1", "--format=%B", landed).stdout
+    message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert f"Carried from base {first_base[:12]}" in message
     tested = _git(lane, "rev-parse", f"{landed}^").stdout.strip()
     receipt = landing_receipt.read_receipt(
@@ -10004,7 +10004,7 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
     assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_OK
 
     assert sorted(counter.read_text(encoding="utf-8").split()) == ["static", "try"]
-    assert _remote_main(work) == _git(lane, "rev-parse", "HEAD").stdout.strip()
+    assert _remote_main(work) != base and not lane.exists()
     # --no-push and --subject belong to land --fast alone.
     args = drv.build_parser().parse_args(
         ["land", "--repo", str(lane), "--candidate-controller", "--no-push"]
@@ -10964,6 +10964,8 @@ def test_queue_status_bounds_result_bodies_and_live_inventory(
             row["request"]["id"],
         ),
     )
+    # The fixture's repo is no checkout: the custody counts say why.
+    assert set(report.pop("custody")) == {"unavailable"}
     assert report == {
         "pending": [waiting.id],
         "plan": [[waiting.id]],
