@@ -209,8 +209,8 @@ measured recurring costs. Move recurring probes into the owning tool and retire 
 copies. `docs/design/presubmit_test_strategy.md` owns exit criteria.
 
 Prove landing, gate, farm and queue fixes by use (owner, 2026-12-08). For small fixes with
-known cause, implement, gate and land the same hour via the direct integration path, one
-fix per stack. No census or design blocks this. Compiler stacks keep full landing. Explain
+known cause, implement, gate and land the same hour via the direct integration path, together
+in one batch. Bisect a red batch. No census or design blocks this. Compiler stacks keep full landing. Explain
 every landing step over 1 s. A seconds-long file scan is a defect. Eliminate it, key on
 changes or use a walker already in the lock files. Each gate is a keyed action whose receipt
 binds all declared inputs. Treat any undeclared input as a failure. A small listed checker
