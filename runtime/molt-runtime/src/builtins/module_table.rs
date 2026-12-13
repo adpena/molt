@@ -595,6 +595,15 @@ pub(crate) fn module_execution_target_has_body(name: &str) -> Option<bool> {
     Some(registry.row(id).module_flags & MODULE_FLAG_HAS_BODY != 0)
 }
 
+/// The registry alias row `name` names (`math.integer`). CPython's provider
+/// publishes such a child in `sys.modules` itself, so the parent need not be
+/// a package; `module_ensure` of the row co-publishes it (design §4.3).
+pub(crate) fn module_alias_id(name: &str) -> Option<u32> {
+    let registry = module_registry()?;
+    let id = registry.id_of(name)?;
+    (registry.row(id).kind == MODULE_KIND_ALIAS).then_some(id)
+}
+
 pub(crate) fn module_catalog_is_package(name: &str) -> Option<bool> {
     let registry = module_registry()?;
     let id = registry.id_of(name)?;
