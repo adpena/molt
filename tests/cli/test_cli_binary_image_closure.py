@@ -190,6 +190,7 @@ def test_backend_ir_and_artifact_analysis_attach_to_same_contract(
                             },
                             {
                                 "kind": "object_new_bound",
+                                "class_definition": "app.Class",
                                 "source_line": 5,
                                 "defines_del": True,
                             },
@@ -275,7 +276,11 @@ def test_backend_ir_analysis_cache_reuses_identical_ir_payload(
                 "ops": [
                     {"kind": "const", "source_line": 3},
                     {"kind": "call", "source_line": 4, "s_value": "callee"},
-                    {"kind": "object_new_bound", "source_line": 5},
+                    {
+                        "kind": "object_new_bound",
+                        "class_definition": "app.Class",
+                        "source_line": 5,
+                    },
                 ],
             }
         ]
