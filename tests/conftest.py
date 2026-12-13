@@ -671,8 +671,16 @@ def _isolate_lima_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Non
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _native_fixture_donor(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Bind a lazy donor without loading runtime construction in unrelated tests."""
+def _native_fixture_donor(
+    tmp_path_factory: pytest.TempPathFactory,
+    test_guard_custody_roots: GuardCustodyRoots,
+) -> Iterator[None]:
+    """Freeze the build environment after the session owns nested guard writes.
+
+    The outer gate can explicitly bind its host marker directory. The lazy
+    donor copies the environment once, so it must depend on the fixture that
+    rebinds that directory under this worker's temporary lease.
+    """
     from tests.executable_test_support import bind_native_donor_factory
 
     bind_native_donor_factory(
@@ -1076,9 +1084,6 @@ def pytest_configure(config: pytest.Config) -> None:
     _ensure_pytest_process_scope()
     _bind_test_storage_root(config)
     _keep_hypothesis_storage_in_scratch()
-    # Tests exercise landing code on this host: a test that wants the farm
-    # names it, so the inventory's default gate host never receives test work.
-    os.environ.setdefault("MOLT_LANDING_GATE_HOST", "local")
     # A test session runs rustc directly, as CI does, so a test's Cargo
     # environment never depends on the host's kache pin or store; the
     # compiler-cache tests select kache explicitly (tests/kache_test_support.py).

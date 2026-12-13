@@ -1866,20 +1866,23 @@ def test_a_fast_landing_keeps_a_lane_that_moved_past_the_landed_tip(
     assert _record(family, "moving")["status"] == "running"
 
 
-def test_a_fast_landing_names_an_unmanaged_checkout_it_retains(
-    family: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_fast_landing_deletes_the_unmanaged_branch_it_landed(family: Path) -> None:
+    """A landing kept every non-lane source branch, so each integrator
+    `*-land` branch outlived its landing (31 branches made by 08:30 on
+    2026-12-12). A landed source branch and any other local branch already
+    on main now go in the same step; the local upstream branch stays."""
     from tools import molt_dev_land_fast
 
     main = family / "molt-src"
     upstream = argparse.Namespace(remote="origin", branch="main")
+    tip = molt_dev.Git(main).head_sha()
+    _git(main, "update-ref", "refs/heads/land/by-hand", tip)
+    _git(main, "update-ref", "refs/heads/stale/merged", tip)
 
-    molt_dev_land_fast._retire_landed(
-        main, "land/by-hand", upstream, tip=molt_dev.Git(main).head_sha()
-    )
+    molt_dev_land_fast._retire_landed(main, "land/by-hand", upstream, tip=tip)
 
-    captured = capsys.readouterr()
-    assert "land/by-hand is not a managed lane" in captured.out + captured.err
+    assert _ref(main, "refs/heads/land/by-hand") is None
+    assert _ref(main, "refs/heads/stale/merged") is None
 
 
 def test_the_landing_runner_waits_out_a_brief_hold_of_the_slug_lock(

@@ -127,6 +127,29 @@ only the targets a BUILD-file edit changes for the same reason.
    refuses a main update without a landing receipt; `integrate` and
    `land --fast` (section 9) are the two paths that write one.
 
+### Farm priority
+
+The inventory declares eligible execution purposes. The planner supplies
+effects before [placement](host_capacity.md#farm-placement-and-admission).
+Landing and precheck have rank zero, postsubmit one, worker proofs two
+and measurements three. For both a numbered build slot and a CPU and
+memory grant, each ticket sorts by arrival plus one minute per rank, then
+actual arrival. Thus a newer landing can pass a
+postsubmit for one minute. After that, later arrivals cannot pass it. This
+bounds overtaking given finite holders and a polling worker. It gives no
+wall-clock completion bound. The minute is a policy choice comparable to
+the measured 85 s shared-target wait. The numbered lock budgets concurrent
+builds. Each Linux run owns its mutable target through stage retirement.
+A separate integration lock preserves
+publication order. A command-free collector tries the host collector lock,
+even while every numbered slot is occupied, and skips protected targets.
+
+The small Quint model in `formal/quint/molt_farm_admission.qnt` checks
+that two overlapping numbered writers keep the floor once their declared
+growth is written, the lone-writer exemption and the late-arrival
+boundary. Real flocks, resource probes, process closure, growth beyond
+the declared bound and unbounded liveness remain execution obligations.
+
 ### Postsubmit mechanics
 
 Postsubmit runs apart from the landings (`queue postsubmit`): under its own
@@ -470,8 +493,9 @@ The driver creates, provisions and retires each lane.
   global lease over arbitrary writers. Exact-tip/path retirement intent is
   durable in the existing coordination record before deletion; a failed terminal
   record write can resume only after all owned resources are confirmed absent.
-  Bulk idle retention, cache policy and WIP limits belong to the
-  [DX tooling design](foundation/56_dx_buildspeed_tooling.md); this boundary
+  Bulk idle retention and cache policy belong to the
+  [DX tooling design](foundation/56_dx_buildspeed_tooling.md); the
+  per-worker WIP cap belongs to §4a; this boundary
   closes the already-published managed lane and adds no TTL or retention registry.
 
   Publication and retirement are separate outcomes. A request reports `landed`
@@ -500,6 +524,304 @@ The driver creates, provisions and retires each lane.
   Historical ordinary replay/amend landings remain represented. Merge commits
   require ancestry because manual resolution changes have no equivalent parent
   patch; matching a merge trailer cannot authorize retirement.
+
+### 4a. Change custody: branches, workspaces and archives (HF-1129)
+
+Status: design; owner decisions recorded 2026-12-12 (below). No code yet.
+Ledger row: HF-1129 (family R, owner integrator).
+Research notes with sources:
+`logs/agents/flagship-20261206/handoff-20261208/git-custody-research-20261212.md`
+in the primary checkout.
+
+#### Problem, measured on 2026-12-12
+
+- At 06:00 the repository had 343 local branches, 325 not on main. By
+  08:00, 168 had moved to `refs/archive/20261212`, and 180 remained.
+- 118 registered worktrees at the start of the day and 80 at 08:00.
+- 20 different first words in branch names. Names carry agents, runs,
+  slots and dates (`app1-run5-…`, `slot-02`, `…-20261211`).
+- 74 branches sat inside other unmerged branches. A heuristic labelled 28
+  of them superseded when they were stacks waiting to land.
+- 14 hidden ref namespaces hold about 2,770 refs with no record, term or
+  owner. `refs/preserved/dangling-20261208` alone holds 1,816. No tool in
+  `tools/` or `src/` writes these namespaces.
+- 5 agent worktrees kept app locks after their process ended. A Git
+  worktree lock has no owner process and no expiry.
+- The queue retested stale pending requests for 100 minutes.
+- 808 lane coordination records exist. A glob over them takes 0.24 s, so
+  a cap check cannot read them all.
+
+Sprawl has one cause: Git lets anyone create a ref or a worktree, and no
+step binds that ref to an owner, a purpose and an exit.
+
+#### Prior art
+
+Each line names the invariant this design keeps. Sources and licenses are
+in the research notes.
+
+- Jujutsu: a change id survives rewrites; abandoned work is hidden, not
+  lost; every mutation enters an operation log.
+- Sapling: work needs no name to stay visible; removal is reversible.
+- Gerrit: review units are commits with a stable `Change-Id`, stored in a
+  server-owned namespace (`refs/changes/…`), never user branches.
+- Google trunk-based development (Potvin and Levenberg, CACM 2016;
+  *Software Engineering at Google*, ch. 16): a branch is a short-lived
+  exception, and a workspace is cheap and disposable.
+- git-town: a stack records each parent explicitly
+  (`git-town-branch.<name>.parent`).
+- GitHub merge queue, Zuul, Rust bors and Uber SubmitQueue: a failed or
+  stale candidate leaves the queue and needs a new request (Rust: the
+  culprit loses its approval).
+- Gerrit ships age-based auto-abandon off (`changeCleanup.abandonAfter`
+  defaults to 0), and an abandoned change can be restored.
+- Branch studies: in Windows, removing high-cost branches would save 8.9
+  days of delay per change for 0.04 added conflicts (Bird and
+  Zimmermann, FSE 2012). DORA associates higher delivery performance
+  with three or fewer active branches and daily merges to trunk.
+- Git worktree locks are pins, not leases. Deleting a branch deletes its
+  reflog, so the reflog is not an archive.
+- Papers on concurrent coding agents use one worktree per agent
+  (arXiv:2603.21489). Agent pull requests conflict in 27.67% of simulated
+  merges (arXiv:2604.03551), against 10 to 20% for human merges (Ghiotto
+  et al., TSE 2020). Parallel agents that share helpers interfere in 97%
+  of constructed runs, and a message describing the finished concurrent
+  change recovers 82% (arXiv:2609.25396). None studies lifecycle or
+  cleanup.
+
+#### What already exists and stays
+
+- Per-commit `Change-Id` trailers (§3). Retirement matches by ancestry,
+  Change-Id or patch-id. This design adds no second identity.
+- `lane start / retire / list` (§4) with `lane/<slug>` branches and slot
+  worktrees kept warm by path (HF-491).
+- The coordination record `logs/agents/lane-<slug>/coordination.json`.
+- `tools/molt_dev_retire.py` as the only path that removes a worktree.
+- The landing request state machine (`docs/design/state_machines.md`) as
+  the only authority for queued and landed requests.
+
+#### Primitives
+
+One owner and one lifetime each.
+
+| Primitive | Git object | Owner | Lifetime ends when |
+|---|---|---|---|
+| Change | one branch in `refs/heads` | the coordination record | it lands, or is abandoned or superseded with evidence |
+| Workspace | a slot worktree | the process that holds its lease | that process exits; the slot directory stays warm |
+| Record | a ledger or design row | the row's owner | never; it is the durable result |
+
+A result that will never land is a Record, not a ref. Twenty-one
+branches kept only as witnesses become rows that cite a commit in an
+archived tip until the row holds the fact itself.
+
+#### Archive is debt, not a primitive
+
+DECIDED 2026-12-12 (owner): in an ideal repository no archived, preserved
+or hidden ref exists. We land early, so the only unlanded work is work in
+progress. Unlanded work decays: main moves under it, and its signal
+becomes hard to tell from noise.
+
+- **Target.** Zero refs outside `refs/heads`, `refs/remotes`, `refs/tags`
+  and the queue's own `refs/molt/last-green`. Every other ref counts as
+  debt. `cleanup` reports the count; the count only falls.
+- **Transition only.** An archived tip sits between "verdict given" and
+  "idea landed or result recorded". It is never a resting place.
+- **Owner and date.** Every archived ref has an owner and a harvest date
+  in its manifest row. The 30-day term is a ceiling, not a rest period.
+- **One entry.** A ref enters the archive only through retirement with a
+  verdict. No tool or person writes any other hidden namespace.
+- **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
+  the fact into its design or ledger row) or DROP (nothing unique). The ref
+  goes when its exit lands. Measured staleness ranks the order:
+  `logs/agents/flagship-20261206/handoff-20261208/HARVEST-PLAN-20261212.md`.
+
+#### Identity and names
+
+- **Identity.** A Change is its coordination record. A commit is its
+  `Change-Id`. The branch name is a handle and carries no facts.
+- **Name.** `<kind>/<slug>`. Kind is closed: `lane` (lands) or `probe`
+  (will not land; ends as a Record). DECIDED 2026-12-12 (owner): the
+  prefix stays `lane/`, plus `probe/`. A slug is 1 to 64 lower-case
+  letters, digits, `.`, `_` or `-`; it is short and stable. This section
+  owns branch naming; other documents link here.
+- **Not in a name:** dates, slots, agents, run numbers, ledger ids. The
+  record holds the ledger rows, because rows split and merge and one
+  Change can serve two rows.
+- **Archive name.** `refs/archive/<term-end YYYYMMDD>/<former name>`. The
+  term end is the only date in any ref name. `cleanup` reads one
+  directory level to find expired archives. DECIDED 2026-12-12 (owner):
+  the term is 30 days; at term end `cleanup` writes one bundle per term
+  directory, then deletes its refs.
+
+#### Hierarchy
+
+- One branch per landing unit. A stack that lands as one unit is one
+  branch; its inner commits need no names.
+- A stack that must land in parts is several Changes. Each record names
+  its `parent` Change explicitly. Ancestry never decides parentage.
+- Landing a Change retires it in the same queue transaction that
+  publishes it. Children rebase onto main and keep their own records.
+
+#### The Change state machine
+
+One closed enum. Several tools read it, so it is generated from one table
+(`docs/design/foundation/typed_identity_state_machines.md`, rule for
+implicit state machines). The transition table lives with the existing
+catalog in `docs/design/state_machines.md`. The protocol model is a
+Quint model, `formal/quint/molt_change_custody.qnt`, checked by
+`tools/check_formal_methods.py`.
+
+| State | Meaning | Exits |
+|---|---|---|
+| `open` | the owner may write | `enrolled`, `abandoned`, `superseded` |
+| `enrolled` | a landing request holds the exact tip; the owner stops writing | `landed`, `open` (request failed or went stale) |
+| `landed` | the tip is on main by ancestry, Change-Id or patch-id | terminal |
+| `abandoned` | the owner closed it; the record cites the Record row | terminal |
+| `superseded` | another Change or main commit carries the intent; the record names it and why | terminal |
+
+- `ready` and `queued` are not Change states. The landing request owns
+  them. Copying them would make a second authority.
+- A failed or stale request returns the Change to `open`, as GitHub and
+  Zuul drop failed candidates. The queue never retests it unasked.
+- Every terminal exit names its evidence: a main commit, a Record row, or
+  the replacing Change.
+- A terminal Change holds no branch, no workspace lease and no archive
+  unless its exit says so. `abandoned` may archive its tip only until its
+  Record lands (Archive is debt, above).
+- Quint invariants: every terminal state has evidence; no terminal Change
+  holds a lease; each workspace has at most one writer; no Change enters
+  `enrolled` while its owner holds a write lease.
+
+#### Workspace lease
+
+- A lease is an exclusive file lock in the worktree's Git admin directory,
+  held by the owning process. The operating system releases it when the
+  process dies. No timeout guess.
+- A slot directory outlives leases. Release means: detach at main, keep
+  the Cargo and checkout state (HF-491).
+- `git worktree lock` stays only for owner-pinned trees on removable
+  storage. An agent never uses it as a lease.
+
+#### Limits and creation gate
+
+- **Gate.** The `reference-transaction` hook (Git 2.28 and later) refuses
+  a new `refs/heads/*` ref unless a coordination record names that
+  branch. Git runs the hook for every ref update, once per state, so
+  each commit and fetch starts it several times. The hook acts only in
+  the `preparing` state, before Git locks refs. It exits at once for
+  every other state, for names outside `refs/heads/`, and for lines with
+  a nonzero old id. An all-zero old id means a new ref or a forced
+  update (githooks(5)), so the hook reads that one ref to confirm it is
+  absent before it checks the record.
+- **Cap.** DECIDED 2026-12-12 (owner, confirming the 2026-12-08 rule):
+  a worker holds at most two `open` or `enrolled` Changes; the integrator
+  is exempt. This section is the one owner of the cap; other documents
+  link here. The same hook refuses a third. The live worktree limit
+  (`LIVE_WORKTREE_LIMIT`, 12, design 56 §2.9 item 5) is a separate,
+  host-wide bound on workspaces and stays there.
+- **No scan.** An open-record index holds one entry per open Change,
+  keyed by owner. `lane start` adds the entry; every terminal transition
+  removes it. The hook reads one owner directory: a few entries, not 808
+  records.
+- **Staleness.** `lane list` and the next `lane start` by the same owner
+  report any of that owner's Changes without a new commit for 7 days, as
+  a question for the owner. No daemon and no automatic deletion.
+- **Overlap notice.** Coordination records already carry `owned_paths`.
+  `lane start` names every open Change whose owned paths overlap the new
+  one. When a Change lands, its owner's record names the overlapping
+  open Changes, and their next `lane list` shows the landed commit. The
+  notice is advice, never a gate: cheap Git features predict conflicts
+  poorly (F1 0.57 to 0.68, arXiv:1907.06274).
+
+#### Migration in landable slices
+
+Slice 1 is the smallest change that stops new sprawl. Its measure is
+branches and worktrees created per day, before and after. Baseline,
+read on 2026-12-12 at 08:30 CST: first reflog entries of surviving
+branches show 28 creations on 2026-12-11 and 31 by 08:30 on 2026-12-12;
+worktree admin directories show 22 and 18 births on the same days.
+Deleted branches lose their reflogs, so these counts are lower bounds.
+Slice 1 adds a creation log (one line per admitted or refused creation)
+so the after count is exact.
+
+Each slice names its line budget (non-test lines changed) and the one
+consumer that proves it.
+
+| Slice | Change | Budget | Proving consumer | Deletes |
+|---|---|---|---|---|
+| 0 | This design and HF-1129 | prose | the ledger row | nothing |
+| 1 | Creation gate: the `reference-transaction` hook (shell fast exit) refuses a new `refs/heads/*` without a coordination record naming it; `lane start` writes `kind`, `owner` and `state: open` and accepts `--kind probe`; the hook appends to the creation log | 150 | the next real `lane start` admits; a hand `git switch -c` in a slot is refused; creations per day fall | hand branch creation |
+| 2 | Cap and open-record index (one file per open Change, keyed by owner); `lane start` and the hook refuse a third open or enrolled Change for a worker | 120 | `lane start` by a worker holding two open Changes | none |
+| 3 | Queue: a failed or stale request returns its Change to `open` (with harvest-queue-stop) | 80 | the queue runner on a stale pending request | stale pending retests |
+| 4 | Adopt the current branches into records from `branch-verdicts-20261212.tsv` (pass 2); `cleanup` retires strict verdicts; the 21 witness branches become Record rows citing archived commits; rename `refs/archive/20261212/*` (named by move date, before this scheme) to its term end `refs/archive/20270111/*` | 150 | one `cleanup` run; local branch count | branches with strict verdicts |
+| 5 | Archive term: `cleanup` writes one bundle per expired `refs/archive/<term-end>/` directory, then deletes its refs | 120 | `cleanup` on 2027-01-11, the end of the `refs/archive/20270111` term | expired archive refs |
+| 5b | Map the 14 older hidden namespaces into `refs/archive/<term-end>/…` | 80 | `cleanup` dry run listing them | `refs/preserved`, `refs/molt/orphan`, `refs/w3-custody`, `refs/integrator-recovery`, `refs/harvest`, `refs/codex/*` and other ad-hoc namespaces; needs a separate owner approval |
+| 6 | Staleness question and overlap notice in `lane list` and `lane start` | 100 | `lane list` | none |
+| 7 | Fold the remaining `drift_harvest.py` verdicts and bundles into `cleanup`; move the live worktree limit check into `lane start`; check consumers of `claim_lane.py` and `docs/agent/CLAIMS.md` | negative | `lane start` refusing at the worktree limit | `tools/drift_harvest.py`, then `tools/claim_lane.py` if it has no consumer |
+| 8 | Quint model `molt_change_custody.qnt` and the generated state table | 150 | `tools/check_formal_methods.py` | the free-string lane status |
+
+Slice 1 does not see `git worktree add --detach`, which creates no
+branch; whether Git reports that worktree's new `HEAD` to the hook is
+unverified, and slice 1 checks it before it claims worktree creation.
+Slice 5b deletes refs and waits for its own owner approval.
+
+#### Measured costs
+
+- Listing branches: 0.02 s for 180 refs. Listing worktrees: 0.05 s for 80.
+- Globbing all coordination records: 0.24 s for 808. The gate must not
+  do this; the index reads one owner directory.
+- The hook starts on every ref transaction, several times per commit.
+  One Python start costs tens of milliseconds, too much for every
+  commit. The fast exit must be a shell check of the state argument and
+  the stdin lines; only a real branch creation reads the index. Slice 1
+  measures the per-commit cost and keeps it under 5 ms.
+- The pack holds 608 MB in 388,644 objects. Archive refs keep objects
+  alive; bundles at term end let `git gc` drop them from the pack.
+
+#### Alternatives rejected
+
+- **Changes outside `refs/heads`** (Gerrit style). A worktree checks out
+  a branch, and `git cherry`, retirement and lanes read heads. Hiding
+  live work also hides sprawl: today's 2,770 hidden refs prove it.
+- **A branch-level change id.** The per-commit `Change-Id` already
+  survives rebase. A second id would be a second identity authority.
+- **Ledger ids in names.** Rows split and merge; names would then lie.
+- **One branch per stack element** (Graphite, git-town). It produced the
+  74 contained branches and the 28 false verdicts. Explicit parents on
+  separate Changes cover partial landing.
+- **Reflog as archive.** Branch deletion deletes the reflog, and entries
+  expire.
+- **Bundles only.** Bundles are invisible to `git log` and to retirement
+  checks during the term. Refs during the term, bundles after.
+- **Git notes or `branch.<name>.description` for the record.** Notes
+  travel with commits, not with a Change; config is per clone and lost
+  on rename or deletion. Both would be a second registry beside the
+  coordination record.
+- **Age-based pruning** (`drift_harvest` FRESH 24 h). Age is not
+  liveness. The lease decides liveness.
+- **A new tool.** `lane`, `land`, `cleanup` and the coordination record
+  already own these facts.
+- **Anonymous heads with optional names** (Jujutsu, Sapling). Those tools
+  replace names with a smartlog and an operation log. Plain Git has
+  neither: an unnamed tip survives only in a reflog that expires and dies
+  with branch deletion. This would mean adopting Jujutsu or Sapling.
+- **Auto-abandon by age** (Gerrit `changeCleanup`). Gerrit ships it off.
+  Age is not liveness.
+- **reftable now.** It wins at hundreds of thousands of refs (Android,
+  866k refs: cold lookup 409,660 µs to 33.9 µs). This repository has
+  about 3,000. Revisit past 100,000.
+
+#### Owner decisions (2026-12-12)
+
+The owner approved all three recommendations ("Your recommendations are
+approved."):
+
+1. Branch prefix stays `lane/`, plus `probe/` (Identity and names).
+2. Archive term: 30 days as refs under `refs/archive/<term-end>/`, then
+   one bundle (slice 5). Deleting the older hidden refs (slice 5b) needs
+   a separate approval. Amended the same day: the term is a ceiling, the
+   target count is zero (Archive is debt, above).
+3. WIP cap: two `open` or `enrolled` Changes per worker, integrator
+   exempt (Limits and creation gate). This section owns it.
 
 ### 5. A queue with speculative batches and bisection
 

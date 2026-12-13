@@ -855,6 +855,32 @@ class BuildVolume:
         finally:
             _release_file_lock(handle)
 
+    def lima_room(
+        self,
+        path: Path,
+        growth_bytes: int,
+        *,
+        kind: StorageClass,
+        measure_free_bytes: FreeSpaceMeasurement | None = None,
+    ) -> DiskCapacityReceipt:
+        """Advisory for placement. Repeat under the reservation lock to admit."""
+        committed = 0
+        for active in self._reservations():
+            try:
+                reserved = int(active.read_bytes())
+                if reserved <= 0:
+                    raise self._busy(f"an invalid Lima reservation at {active}")
+                committed += reserved
+            except FileNotFoundError:
+                # A proved-closed run can release while this admission reads.
+                continue
+        return require_storage_capacity(
+            (path,),
+            kind=kind,
+            additional_bytes=committed + growth_bytes,
+            measure_free_bytes=measure_free_bytes,
+        )
+
     def reserve_lima(
         self,
         commit: str,
@@ -862,6 +888,7 @@ class BuildVolume:
         path: Path,
         growth_bytes: int,
         *,
+        kind: StorageClass = "cargo-target",
         measure_free_bytes: FreeSpaceMeasurement | None = None,
     ) -> None:
         from molt.file_locks import _release_file_lock, _try_acquire_file_lock
@@ -876,21 +903,8 @@ class BuildVolume:
             if self != BuildVolume.at(path):
                 raise self._busy("a replaced backing device")
             reservation = self._reservation(commit, owner)
-            committed = 0
-            for active in self._reservations():
-                try:
-                    reserved = int(active.read_bytes())
-                    if reserved <= 0:
-                        raise self._busy(f"an invalid Lima reservation at {active}")
-                    committed += reserved
-                except FileNotFoundError:
-                    # A proved-closed run can release while this admission reads.
-                    continue
-            require_storage_capacity(
-                (path,),
-                kind="cargo-target",
-                additional_bytes=committed + growth_bytes,
-                measure_free_bytes=measure_free_bytes,
+            self.lima_room(
+                path, growth_bytes, kind=kind, measure_free_bytes=measure_free_bytes
             )
             atomic_write_bytes(
                 reservation, str(growth_bytes).encode("ascii"), exclusive=True

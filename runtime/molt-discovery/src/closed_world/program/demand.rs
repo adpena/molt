@@ -1102,6 +1102,13 @@ impl SourceDemands {
                         let site = match usage {
                             Use::Select(select) => {
                                 let (name, target) = self.selects[select];
+                                if name == Name::Protocol(DemandProtocol::Class) {
+                                    // The inherited class descriptor can return the
+                                    // receiver's class. Carry that origin through aliases
+                                    // to the same mutation and escape uses as a direct
+                                    // class reference. An override can add other origins.
+                                    self.flow.publish(target, key);
+                                }
                                 for member in self.member_origins(key, name) {
                                     if self.origin_kind(key.0, member) == MemberKind::Function {
                                         self.flow

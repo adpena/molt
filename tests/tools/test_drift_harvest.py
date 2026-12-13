@@ -215,8 +215,8 @@ def test_empty_orphan_sweep_is_bounded_and_preserves_nonempty(monkeypatch, tmp_p
 
 def test_bundle_signal_captures_detached_head_signal(monkeypatch, tmp_path):
     # Regression for the zero-signal-loss bug: a detached-HEAD SIGNAL worktree
-    # (branch=None, uniq>0) MUST be captured — via a synthetic refs/harvest/<sha>
-    # ref — so prune-safety (path in captured) matches bundle-safety. Before the
+    # (branch=None, uniq>0) MUST be captured — via its worktrees/<id>/HEAD ref,
+    # with no hidden ref written — so prune-safety (path in captured) matches bundle-safety. Before the
     # fix, bundle_signal skipped branch=None rows but --include-signal still pruned
     # them, losing the commits to GC.
     import tools.drift_harvest as dh
@@ -225,7 +225,7 @@ def test_bundle_signal_captures_detached_head_signal(monkeypatch, tmp_path):
 
     class _R:
         returncode = 0
-        stdout = ""
+        stdout = "/repo/.git/worktrees/detached-sig\n"
         stderr = ""
 
     def fake_git(args, cwd=None):
@@ -241,10 +241,10 @@ def test_bundle_signal_captures_detached_head_signal(monkeypatch, tmp_path):
     captured = dh.bundle_signal(rows, tmp_path / "b.bundle", root=tmp_path)
     # Both SIGNAL worktrees captured; the zero-unique one is not.
     assert captured == {Path("/branch-sig"), Path("/detached-sig")}
-    # Detached head pinned under a synthetic GC-safe ref AND put in the bundle.
-    assert ["update-ref", "refs/harvest/deadbeef", "deadbeef"] in calls
+    # Detached head bundled by its worktree ref; no ref is written.
+    assert not any(a and a[0] == "update-ref" for a in calls)
     bundle_cmd = next(a for a in calls if a and a[0] == "bundle")
-    assert "b" in bundle_cmd and "refs/harvest/deadbeef" in bundle_cmd
+    assert "b" in bundle_cmd and "worktrees/detached-sig/HEAD" in bundle_cmd
     # Prune-gate parity: a SIGNAL worktree is prunable under --include-signal ONLY
     # if it is in `captured`. An un-captured SIGNAL row must never be prunable.
     assert Path("/orphan") not in captured

@@ -1181,9 +1181,9 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
     if _git(root, "rev-parse", "HEAD^{tree}") != tree:
         return None
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import gate_host
+    from tools.trunk_landing import farm_platform
 
-    return gate_host(root, FarmPurpose.EXEC)
+    return farm_platform(root, FarmPurpose.EXEC)
 
 
 def _run_importers_on_farm(
@@ -1223,7 +1223,6 @@ def _run_importers_on_farm(
         root,
         head,
         gates,
-        host=host,
         config=config,
         purpose=FarmPurpose.EXEC,
     )

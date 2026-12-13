@@ -9,7 +9,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
-import functools
+import shlex
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools.cross_run import FarmPurpose, Host, parse_inventory  # noqa: E402
+from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
 from tools.molt_dev_gates import GateMemoryObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
@@ -40,13 +41,10 @@ from tools.molt_dev_policy import (  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
-    from tools.cross_run import HostOS
+    from molt.host_capacity import Lease
     from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
-HOST_SETTING = "MOLT_LANDING_GATE_HOST"
-# MOLT_LANDING_GATE_HOST=local runs every gate on this host.
-LOCAL_GATES = "local"
 REACHABILITY_TIMEOUT_S = 5
 
 
@@ -71,72 +69,320 @@ def _pinned_hosts(inventory: Path) -> tuple[Host, ...]:
     return _pin_hosts(inventory) if hosts is None else hosts
 
 
-def gate_host(
-    repo: Path, purpose: FarmPurpose, environ: Mapping[str, str] | None = None
-) -> str | None:
-    """The farm host that runs ``purpose``'s gates, or None to run them here.
+def farm_platform(repo: Path, purpose: FarmPurpose) -> HostOS | None:
+    """Select the execution OS before planning. Placement needs the final gates.
 
-    ``MOLT_LANDING_GATE_HOST`` names a host (``local`` runs here). Unset, the
-    inventory host whose ``gate_purposes`` hold ``purpose`` runs them when it
-    answers an SSH probe within ``REACHABILITY_TIMEOUT_S``: remote execution
-    is the default (Bazel's execution platforms), and an unreachable host is
-    an admission decision made before any work, printed, never a retry after
-    a failure. The landing, precheck, postsubmit, the consumer gate and
-    `exec` all route through here.
+    A staged worker already owns an execution cell. Its children and tests
+    have no dispatch authority, even if they can see an inventory.
     """
-    env = os.environ if environ is None else environ
-    explicit = env.get(HOST_SETTING, "").strip()
-    inventory = _inventory_path(repo)
-    if explicit == LOCAL_GATES:
+    from molt.host_capacity import HOST_WORK_HELD_ENV
+
+    if os.environ.get(HOST_WORK_HELD_ENV) or "PYTEST_CURRENT_TEST" in os.environ:
         return None
-    return _default_gate_host(inventory, purpose, explicit)
+    hosts = _pin_hosts(_inventory_path(repo))
+    candidates = [h for h in hosts if purpose in h.gate_purposes]
+    if any(
+        h.custody_root and _REPO_ROOT.is_relative_to(h.custody_root) for h in candidates
+    ):
+        return None
+    return HostOS.LINUX if candidates else None
 
 
-@functools.cache
-def _default_gate_host(
-    inventory: Path, purpose: FarmPurpose, explicit: str
-) -> str | None:
-    from tools import cross_run
+@dataclass(frozen=True)
+class FarmState:
+    free_bytes: int
+    cpus: int
+    load_milli: int
+    memory_bytes: int
+    available_bytes: int
+    busy_slots: tuple[int, ...]
+    queued: int
+    holders: tuple[FarmPurpose | None, ...] = ()
+    leases: tuple[Lease, ...] = ()
+    used_bytes: int = 0
 
-    hosts = _pin_hosts(inventory)
-    if explicit:
-        return explicit
-    # parse_inventory refuses two hosts for one purpose.
-    host = next(
-        (h for h in hosts if purpose in h.gate_purposes),
-        None,
+    def protects_postsubmit(self, host: Host) -> bool:
+        return FarmPurpose.POSTSUBMIT in host.gate_purposes and (
+            FarmPurpose.POSTSUBMIT in self.holders or None in self.holders
+        )
+
+
+def farm_state(host: Host) -> FarmState:
+    """One bounded round trip. Probe only the inventory locks and live tickets."""
+    from tools import cross_run, trunk_loop
+
+    from molt.custody_layout import SCRATCH_DIRNAME
+    from molt.host_capacity import HOST_WORK_DIRNAME, Lease, development_grants
+
+    if not host.custody_root:
+        raise ValueError(f"{host.name}: no farm custody root")
+    grants = development_grants(
+        Path(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
     )
-    if host is None:
-        return None
-    from molt.process_guard import run_completed_command
-
-    try:
-        # A bounded metadata probe: the typed-argv boundary owns the child.
-        probe = run_completed_command(
+    locks = trunk_loop.worker_slot_locks(host)
+    script = (
+        "set -- "
+        + shlex.join(
             [
-                "ssh",
-                *cross_run.ssh_options(host, connect_timeout=REACHABILITY_TIMEOUT_S),
-                host.ssh_destination,
-                "exit",
-            ],
-            capture_output=True,
-            timeout=REACHABILITY_TIMEOUT_S + 5,
-            check=False,
-            memory_guard_prefix=None,
+                host.remote_dir,
+                str(grants),
+                trunk_loop.POSTSUBMIT_RUN_LOCK,
+                *map(str, locks),
+            ]
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print(
-            f"gates: {host.name} unreachable ({exc}); running gates here",
-            file=sys.stderr,
+        + """
+set -eu
+stage=$1
+grants=$2
+postsubmit=$stage/$3
+shift 3
+df -B1 --output=avail,used "$stage" | tail -1
+nproc
+awk '{print int($1 * 1000)}' /proc/loadavg
+awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {free=$2} END {print total, free}' /proc/meminfo
+i=0
+for f do
+  if test -f "$f" && ! flock -n "$f" true; then
+    holder=
+    if read -r intent pid fd extra < "$f" && test -z "$extra"; then
+      case "$pid:$fd" in
+        *[!0-9:]*|:*|*:|*:*:*) ;;
+        *) if test "$f" -ef "/proc/$pid/fd/$fd"; then holder=$intent; fi ;;
+      esac
+    fi
+    echo "busy $i $holder"
+  fi
+  i=$((i+1))
+done
+if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
+for f in "$stage"/trunk-worker.queue/*.ticket; do
+  test -f "$f" || continue
+  (flock -n 9 || echo queued) 9<"$f" || test ! -e "$f"
+done
+for f in "$grants"/*.grant; do
+  test -f "$f" || continue
+  (
+    flock -n 9 && exit 0
+    row=$(cat "${f%.grant}.json") || exit 1
+    echo "lease $row"
+  ) 9<"$f" || test ! -e "$f"
+done
+"""
+    )
+    out = cross_run.SSHTransport(host).shell_command(
+        script, timeout=REACHABILITY_TIMEOUT_S
+    )
+    disk, cpus, load, memory, *activity = out.splitlines()
+    free, used = map(int, disk.split())
+    total, available = map(int, memory.split())
+    if int(cpus) < 1 or total < 1 or available < 0 or min(free, used) < 0:
+        raise ValueError(f"{host.name}: invalid farm resource observation")
+    held = [row.split() for row in activity if row.startswith("busy ")]
+    busy = tuple(int(row[1]) for row in held)
+    leases = tuple(
+        Lease.from_grant(json.loads(row[6:]))
+        for row in activity
+        if row.startswith("lease ")
+    )
+    if any(i not in range(len(locks)) for i in busy) or len(activity) != len(
+        busy
+    ) + activity.count("queued") + int("postsubmit" in activity) + len(leases):
+        raise ValueError(f"{host.name}: malformed worker lock observation")
+    return FarmState(
+        free,
+        int(cpus),
+        int(load),
+        total * 1024,
+        available * 1024,
+        busy,
+        activity.count("queued"),
+        tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held)
+        + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
+        leases,
+        used,
+    )
+
+
+def placement_score(
+    host: Host,
+    state: FarmState,
+    *,
+    overlap_floor: int | None,
+    floor: int,
+    scratch: int,
+    memory: int,
+    cpus: int,
+) -> tuple[int, ...]:
+    """Prefer immediate admission, then less contention. Name breaks ties."""
+    from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
+
+    occupied = len(state.busy_slots) if overlap_floor is not None else 0
+    queued = state.queued if overlap_floor is not None else 0
+    blocked = int(
+        occupied >= host.max_workers
+        or queued > 0
+        or (
+            occupied > 0
+            and overlap_floor is not None
+            and state.free_bytes < overlap_floor
         )
-        return None
-    if probe.returncode != 0:
-        print(
-            f"gates: {host.name} unreachable (ssh rc {probe.returncode}); running gates here",
-            file=sys.stderr,
+    )
+    short = int(state.free_bytes < floor)
+    reserve = reserve_bytes(state.memory_bytes)
+    budget = HostBudget(
+        state.cpus,
+        max(0, state.memory_bytes - reserve),
+        max(0, state.available_bytes - reserve),
+    )
+    # The largest minimum is the phase every viable host must admit.
+    grant = admit(budget, Demand(1, memory), state.leases) if memory else None
+    pressure = isinstance(grant, Refusal)
+    # Compare occupied fractions in thousandths. A large build can fit
+    # both hosts yet leave too little room for its parallel reader phases.
+    # The lease already accounts for the lesser of free and uncommitted RAM.
+    cpu_load = max(state.load_milli, 1000 * sum(lease.cpus for lease in state.leases))
+    cpu_share = (cpu_load + 1000 * cpus) // state.cpus
+    memory_share = 0
+    if grant is not None and not isinstance(grant, Refusal):
+        assert grant.limit_bytes is not None and budget.memory_bytes
+        memory_share = (
+            1000
+            * (budget.memory_bytes - grant.limit_bytes + grant.memory_bytes)
+            // budget.memory_bytes
         )
-        return None
-    return host.name
+    return (
+        short,
+        int(state.free_bytes < floor + scratch),
+        int(pressure),
+        blocked,
+        queued,
+        occupied,
+        max(cpu_share, memory_share),
+        cpu_share,
+    )
+
+
+def place_run(
+    repo: Path, purpose: FarmPurpose, gates: Sequence[SelectedGate]
+) -> tuple[str, dict]:
+    from concurrent.futures import ThreadPoolExecutor
+    from molt.disk_capacity import (
+        BuildVolume,
+        DiskCapacityError,
+        minimum_headroom_bytes,
+        scratch_budget_bytes,
+    )
+    from tools.molt_dev_gates import _gate_work_demand
+    from tools.trunk_loop import FarmDemand, WslShortfall, require_wsl_headroom
+
+    demand = FarmDemand.from_gates(gates)
+    scratch = scratch_budget_bytes({})
+    floor = minimum_headroom_bytes({}) if demand.builds else scratch
+    # Temporary outputs share the guest volume with Cargo. Preserve the
+    # floor for the next child. A target-free run already budgets scratch.
+    transient = scratch if demand.builds else 0
+    candidates = [
+        h for h in _pinned_hosts(_inventory_path(repo)) if purpose in h.gate_purposes
+    ]
+    facts: dict[str, dict] = {}
+    scores = []
+    with ThreadPoolExecutor(max_workers=max(1, len(candidates))) as executor:
+        probes = [(h, executor.submit(farm_state, h)) for h in candidates]
+        for host, probe in probes:
+            try:
+                state = probe.result()
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as exc:
+                facts[host.name] = {"refused": str(exc)}
+                continue
+            if purpose in (
+                FarmPurpose.EXEC,
+                FarmPurpose.MEASUREMENT,
+            ) and state.protects_postsubmit(host):
+                facts[host.name] = dict(
+                    asdict(state), refused="postsubmit active or holder unknown"
+                )
+                continue
+            backing = None
+            if host.lima_vm is not None:
+                try:
+                    volume = BuildVolume.at(host.lima_dir)
+                    probe = volume.lima_room(
+                        host.lima_dir, demand.growth(host), kind=demand.storage_kind
+                    ).probes[0]
+                except DiskCapacityError as exc:
+                    if not exc.rejected:
+                        facts[host.name] = {"refused": str(exc)}
+                        continue
+                    probe = exc.rejected[0]
+                if probe.available_bytes is None:
+                    facts[host.name] = {"refused": str(probe.error)}
+                    continue
+                backing = probe.available_bytes - probe.required_bytes
+            if host.wsl_distribution:
+                try:
+                    require_wsl_headroom(host, state.used_bytes, demand.growth(host))
+                except WslShortfall:
+                    assert host.wsl_disk_gb is not None
+                    backing = (
+                        host.wsl_disk_gb * 1024**3
+                        - state.used_bytes
+                        - demand.growth(host)
+                    )
+            # Peak minimum of independent phases. Actual groups size to
+            # the live worker lease, including the pytest worker limit.
+            work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
+            memory = max((w.memory_for(1) for w in work), default=0)
+            cpus = max((w.cpus for w in work), default=1)
+            overlap_floor = demand.overlap_floor(host, {})
+            try:
+                score = placement_score(
+                    host,
+                    state,
+                    overlap_floor=overlap_floor,
+                    floor=floor,
+                    scratch=transient,
+                    memory=memory,
+                    cpus=cpus,
+                )
+            except ValueError as exc:
+                facts[host.name] = dict(asdict(state), refused=str(exc))
+                continue
+            if backing is not None and backing < 0:
+                score = (1, *score[1:])
+            facts[host.name] = dict(
+                asdict(state),
+                backing_margin=backing,
+                overlap_floor=overlap_floor,
+                minimum_memory=memory,
+                requested_cpus=cpus,
+                growth_bytes=demand.growth(host),
+                reclaim_first=bool(score[0]),
+                guest_margin_after_scratch=state.free_bytes - floor - transient,
+                wait_resources=bool(score[2]),
+                wait_target=bool(score[3]),
+                score=score,
+            )
+            scores.append((score, host.name))
+    report = dict(
+        purpose=purpose.value,
+        rank=purpose.slot_rank,
+        target=demand.access.value,
+        floor_bytes=floor,
+        candidates=facts,
+    )
+    if not scores:
+        raise DriverError(
+            f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
+        )
+    _, selected = min(scores)
+    report["selected"] = selected
+    print(f"farm placement: {json.dumps(report, sort_keys=True)}", flush=True)
+    return selected, report
 
 
 def gate_records(gates) -> list[dict]:
@@ -198,17 +444,6 @@ def landing_request(
             asdict(item) if item else None for item in gate_memory
         ]
     return request
-
-
-def host_os(repo: Path, host: str) -> "HostOS":
-    """The farm host's OS from the pinned request inventory."""
-    record = next(
-        (item for item in _pinned_hosts(_inventory_path(repo)) if item.name == host),
-        None,
-    )
-    if record is None or record.os is None:
-        raise DriverError(f"{host}: tools/cross_hosts.toml declares no host os")
-    return record.os
 
 
 def request_digest(request: dict) -> str:
@@ -423,7 +658,6 @@ def run_remote(
     commit: str,
     gates: Sequence[SelectedGate],
     *,
-    host: str,
     config: GateConfig,
     purpose: FarmPurpose,
 ) -> "RemoteRun":
@@ -431,7 +665,7 @@ def run_remote(
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
     order, and the gates the host deferred to the caller."""
     return _remote_run(
-        repo, commit, gates, host=host, config=config, keep_going=False, purpose=purpose
+        repo, commit, gates, config=config, keep_going=False, purpose=purpose
     )
 
 
@@ -473,7 +707,6 @@ def run_remote_keep_going(
     commit: str,
     gates: Sequence[SelectedGate],
     *,
-    host: str,
     config: GateConfig,
     purpose: FarmPurpose,
     superseded: Callable[[], bool] | None = None,
@@ -484,7 +717,6 @@ def run_remote_keep_going(
         repo,
         commit,
         gates,
-        host=host,
         config=config,
         keep_going=True,
         purpose=purpose,
@@ -497,7 +729,6 @@ def _remote_run(
     commit: str,
     gates: Sequence[SelectedGate],
     *,
-    host: str,
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
@@ -505,12 +736,14 @@ def _remote_run(
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
+    host, placement = place_run(repo, purpose, gates)
     try:
         return _run_remote(
             repo,
             commit,
             gates,
             host=host,
+            placement=placement,
             config=config,
             keep_going=keep_going,
             purpose=purpose,
@@ -581,7 +814,7 @@ def terminal_exception(log: Path, *, include_exit: bool = False) -> str | None:
     )
 
 
-def reclaim_remote(repo: Path, host: str, *, deficit: int = 0) -> None:
+def reclaim_remote(repo: Path, host: str, *, reason: str, deficit: int = 0) -> None:
     """Use the staged controller without preparing a build on the full volume."""
     from tools import trunk_loop
 
@@ -595,6 +828,9 @@ def reclaim_remote(repo: Path, host: str, *, deficit: int = 0) -> None:
         purpose=FarmPurpose.EXEC,
         keep_going=False,
         reclaim_bytes=deficit,
+        placement=dict(
+            selected=host, reason=reason, reclaim_bytes=deficit, growth_bytes=0
+        ),
     )
     print(f"farm: collection completed on {host}, logs: {run.logs}")
 
@@ -610,6 +846,7 @@ def _run_remote(
     purpose: FarmPurpose,
     superseded: Callable[[], bool] | None = None,
     reclaim_bytes: int | None = None,
+    placement: dict | None = None,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -678,6 +915,7 @@ def _run_remote(
             request["collected_landing"] = collected_landing
     args = argparse.Namespace(
         inventory=inventory,
+        placement=placement,
         host=host,
         commit=commit,
         cell=["landing"],
@@ -776,6 +1014,23 @@ def refused_reasons(output: Path) -> dict[str, str]:
     return dict(_provision_admission(output).get("refused", {}))
 
 
+def landing_result(request: dict) -> dict:
+    """Bind an undecided run before either worker or executor admission."""
+    from tools.trunk_loop import TerminalStatus
+
+    return {
+        "schema": SCHEMA,
+        "source_commit": request["commit"],
+        "source_tree": request["tree"],
+        "source_tree_state": SourceTreeState.UNKNOWN,
+        "request_sha256": request_digest(request),
+        "status": TerminalStatus.INFRASTRUCTURE,
+        "passed": [],
+        "seconds": [],
+        "toolchains": {},
+    }
+
+
 def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
@@ -786,20 +1041,10 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
     request = record["landing"]
     repo = Path(record["checkout"])
     git = drv.Git(repo)
-    seconds = []
     runtime = None
     reused: set[SelectedGate] = set()
-    result = {
-        "schema": SCHEMA,
-        "source_commit": request["commit"],
-        "source_tree": request["tree"],
-        "source_tree_state": SourceTreeState.UNKNOWN,
-        "request_sha256": request_digest(request),
-        "status": TerminalStatus.INFRASTRUCTURE,
-        "passed": [],
-        "seconds": seconds,
-        "toolchains": {},
-    }
+    result = landing_result(request)
+    seconds = result["seconds"]
     try:
         gates = decode_gates(request["gates"])
         drv._assert_integration_source(git, request["commit"])
@@ -856,8 +1101,6 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
         env["PYTHONPATH"] = os.pathsep.join(
             (str(repo), env["PYTHONPATH"], str(output.parent))
         )
-        # The farm host runs its gates itself; it never routes them onward.
-        env[HOST_SETTING] = LOCAL_GATES
         prepared = config.prepare(
             runnable,
             baseline=env,
@@ -904,7 +1147,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
             # Farm exec accepts arbitrary commands, including scripts outside the
             # checked tree (HF-1123). Only the consumer gate's declared importer
             # selection can share cached passes with the landing executor.
-            if purpose is FarmPurpose.EXEC and any(
+            if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT) and any(
                 not gate.pytest and gate.command != backend_prebuild_command()
                 for gate in gates
             ):
@@ -920,9 +1163,11 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 else None,
                 # A standalone exec may already have committed effects. Only
                 # its caller can decide whether to repeat the command.
-                retry_failures=purpose is not FarmPurpose.EXEC
+                retry_failures=purpose
+                not in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT)
                 and not (request["keep_going"] and purpose.integration),
                 integration=purpose.integration,
+                work_class=purpose.work_class,
             )
             reused = _landing_passes(record, runnable, config=config, runtime=runtime)
             if reused:
@@ -957,7 +1202,7 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
             ],
         )
     except Exception as exc:
-        result["error"] = f"{type(exc).__name__}: {exc}"
+        result["error"] = trunk_loop.failure_text(exc)
         # BaseException and unresolved owned children must never publish completion.
         if getattr(exc, "owned_process", None) is not None:
             raise
@@ -982,7 +1227,9 @@ def exec_remote(argv: Sequence[str]) -> int:
     )
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument(
-        "--host", help="an inventory host; default: the host that takes exec runs"
+        "--measurement",
+        action="store_true",
+        help="queue a measurement after worker proofs",
     )
     parser.add_argument(
         "--toolchain",
@@ -990,54 +1237,59 @@ def exec_remote(argv: Sequence[str]) -> int:
         default=[],
         help="a toolchain the command needs (python, uv, cargo, rustc, node, ...)",
     )
+    from tools.proof_plan import CargoTargetAccess
+
+    parser.add_argument(
+        "--cargo-target-access",
+        choices=[value.value for value in CargoTargetAccess],
+        help="the command's declared target effect, including none for a toolchain probe",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("give the command after --")
     repo = args.repo.resolve()
-    args.host = args.host or gate_host(repo, FarmPurpose.EXEC)
-    if not args.host:
-        parser.error(
-            "no reachable inventory host takes exec runs; name one with --host"
-        )
+    purpose = FarmPurpose.MEASUREMENT if args.measurement else FarmPurpose.EXEC
+    if farm_platform(repo, purpose) is None:
+        parser.error("no eligible farm inventory on this controller")
     commit = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"])
     from tools.proof_command_argv import pytest_arguments
 
     try:
         # The executor classifies every gate this way; refuse here, not remotely.
-        pytest_arguments(command, root=repo)
+        pytest = pytest_arguments(command, root=repo) is not None
+        access = CargoTargetAccess.resolve(args.toolchain, args.cargo_target_access)
     except ValueError as exc:
         parser.error(
             f"{exc}; spell the command as the plan's gates are (`python ...` with "
             "--toolchain python), not through a uv launcher"
         )
-    gate = SelectedGate(tuple(command), tuple(args.toolchain))
+    gate = SelectedGate(
+        tuple(command), tuple(args.toolchain), pytest=pytest, cargo_target_access=access
+    )
     config = GateConfig.load(repo / "tools/proof_plan.toml")
     try:
         run = run_remote(
             repo,
             commit,
             [gate],
-            host=args.host,
             config=config,
-            purpose=FarmPurpose.EXEC,
+            purpose=purpose,
         )
         seconds, logs = run.seconds, run.logs
         if run.deferred:
             print(
-                f"farm: {args.host} deferred this command: it refused a toolchain "
+                f"farm: {run.logs.parent.parent.name} deferred this command: it refused a toolchain "
                 f"in its closure ({', '.join(sorted(gate.toolchains))}); see {logs}",
                 file=sys.stderr,
             )
             return 1
     except CandidateFailure as exc:
-        print(
-            f"farm: command failed on {args.host} at {commit}: {exc}", file=sys.stderr
-        )
+        print(f"farm: command failed at {commit}: {exc}", file=sys.stderr)
         return 1
     print(
-        f"farm: command passed on {args.host} at {commit} in "
+        f"farm: command passed on {run.logs.parent.parent.name} at {commit} in "
         f"{seconds[0][0]:.1f} s; logs: {logs}"
     )
     return 0
@@ -1052,9 +1304,38 @@ def main() -> int:
             description="Run only the farm collector under a worker slot, even below the build floor.",
         )
         parser.add_argument("--repo", type=Path, default=Path.cwd())
-        parser.add_argument("--host", required=True)
         args = parser.parse_args(sys.argv[2:])
-        reclaim_remote(args.repo.resolve(), args.host)
+        repo = args.repo.resolve()
+        if farm_platform(repo, FarmPurpose.EXEC) is None:
+            parser.error("no eligible farm inventory on this controller")
+        from molt.disk_capacity import reclaim_target_bytes
+
+        failures = []
+        for host in _pinned_hosts(_inventory_path(repo)):
+            if FarmPurpose.EXEC not in host.gate_purposes:
+                continue
+            try:
+                state = farm_state(host)
+                target = reclaim_target_bytes({})
+                if state.protects_postsubmit(host):
+                    print(f"{host.name}: postsubmit active or holder unknown")
+                elif state.free_bytes < target:
+                    reclaim_remote(
+                        repo,
+                        host.name,
+                        reason=f"{state.free_bytes} free bytes below {target}",
+                    )
+                else:
+                    print(f"{host.name}: {state.free_bytes} free bytes meet {target}")
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as exc:
+                failures.append(f"{host.name}: {exc}")
+        if failures:
+            parser.error(", ".join(failures))
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, required=True)

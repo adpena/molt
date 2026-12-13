@@ -26791,36 +26791,21 @@ def test_failed_wasm_link_evidence_survives_private_deployment_cleanup(
 
 @contextlib.contextmanager
 def _real_frontend_fake_backend(
-    project: Path, cache_root: Path, workers: int, records: list[dict[str, object]]
+    project: Path,
+    cache_root: Path,
+    workers: int,
+    records: list[dict[str, object]],
+    host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> Iterator[None]:
-    """Real CLI/frontend/cache inputs; replace only native artifact production.
-
-    The backend binary has two roles. Discovery runs it as the syntax facts
-    producer, and that role stays real: the producer is selected the way a
-    native dev build selects it, before the fakes below replace the backend
-    binary that produces artifacts, and it keeps its records under this
-    build's cache."""
+    """Share the session's admitted compiler, keeping each build's records private."""
     from molt.default_paths import syntax_facts_store_root
     from tests.determinism.test_ir_determinism import _executable_ir_record
 
-    real_producer = cli_syntax_facts._default_producer()
-    producer = cli_syntax_facts.SyntaxFactsProducer(
-        real_producer.binary, syntax_facts_store_root(cache_root)
-    )
+    producer = replace(host_syntax_facts, store=syntax_facts_store_root(cache_root))
     backend_bin = project / "fixture-backend"
     if not backend_bin.exists():
         backend_bin.write_bytes(b"one unchanged backend image")
-    # Syntax facts are a frontend input the Rust producer writes (HF-938):
-    # the real producer describes the sources, admitted before the patches
-    # below redirect the backend binary and the Cargo target, so no test
-    # cold-builds a backend (`real_syntax_facts_producer`).
-    producer = cli_syntax_facts._default_producer()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            cli_frontend_pipeline,
-            "build_syntax_facts_table",
-            lambda **_kwargs: cli_syntax_facts.SyntaxFactsTable(lambda: producer),
-        )
         patch.setenv("MOLT_PROJECT_ROOT", str(ROOT))
         patch.setenv("MOLT_CACHE", str(cache_root))
         patch.setenv("CARGO_TARGET_DIR", str(cache_root / "cargo-target"))
@@ -26898,11 +26883,17 @@ def _cli_build_diagnostics(project: Path, entry: str, output: str) -> dict[str, 
 
 
 def _capture_hashseed_cli_builds(
-    project: Path, cache_root: Path, workers: int, output: str
+    project: Path,
+    cache_root: Path,
+    workers: int,
+    output: str,
+    host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> dict[str, object]:
     """Real CLI/frontend/cache inputs; replace only native artifact production."""
     records: list[dict[str, object]] = []
-    with _real_frontend_fake_backend(project, cache_root, workers, records):
+    with _real_frontend_fake_backend(
+        project, cache_root, workers, records, host_syntax_facts
+    ):
         diagnostics = [
             _cli_build_diagnostics(project, "main.py", output)
             for _generation in ("cold", "warm")
@@ -26932,6 +26923,7 @@ def _capture_hashseed_cli_builds(
 @pytest.mark.long_pole
 def test_programs_share_the_lowered_form_of_every_imported_module(
     tmp_path: Path,
+    host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
     # The entry's name once entered every module's lowering identity, so each
     # new program re-lowered its whole import closure: 0 of 41 modules reused
@@ -26945,7 +26937,9 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
         (project / f"{name}.py").write_text(
             "import shared\nprint(shared.value())\n", encoding="utf-8"
         )
-    with _real_frontend_fake_backend(project, tmp_path / "cache", 0, []):
+    with _real_frontend_fake_backend(
+        project, tmp_path / "cache", 0, [], host_syntax_facts
+    ):
         first = _cli_build_diagnostics(project, "first.py", "first.o")
         second = _cli_build_diagnostics(project, "second.py", "second.o")
     for generation in (first, second):
@@ -26976,7 +26970,9 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
 @pytest.mark.long_pole
 @pytest.mark.parametrize("workers", [0, 2])
 def test_warm_module_products_reuse_serialized_ir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+    tmp_path: Path,
+    workers: int,
+    host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
 
     project = tmp_path / "project"
@@ -26986,7 +26982,9 @@ def test_warm_module_products_reuse_serialized_ir(
         encoding="utf-8",
     )
     records: list[dict[str, object]] = []
-    with _real_frontend_fake_backend(project, tmp_path / "cache", workers, records):
+    with _real_frontend_fake_backend(
+        project, tmp_path / "cache", workers, records, host_syntax_facts
+    ):
         cold = _cli_build_diagnostics(project, "main.py", "program.o")
 
         warm = _cli_build_diagnostics(project, "main.py", "program.o")
@@ -27038,6 +27036,7 @@ _HASHSEED_BUILDS = (
 @pytest.mark.long_pole
 def test_cli_cold_warm_production_bytes_and_cache_keys_ignore_hashseed(
     tmp_path: Path,
+    host_syntax_facts: cli_syntax_facts.SyntaxFactsProducer,
 ) -> None:
     project = tmp_path / "project"
     project.mkdir()
@@ -27060,14 +27059,23 @@ def test_cli_cold_warm_production_bytes_and_cache_keys_ignore_hashseed(
     def build(index: int) -> tuple[object, ...]:
         workers, seed = _HASHSEED_BUILDS[index]
         cache = tmp_path / f"cache-{index}"
-        # Each build owns its cache, Cargo target and output; they share only
-        # the project's sources, so the builds after the first run together.
+        # Fresh interpreters inherit pytest's isolated storage and Cargo
+        # selectors, but not its session fixture. Pass the admitted generation
+        # and fingerprint, never the host's writable store or build environment.
         script = f"""
 import json, sys
 from pathlib import Path
 sys.path[:0] = [{str(ROOT / "src")!r}, {str(ROOT)!r}]
+from molt.cli.syntax_facts import SyntaxFactsProducer
 from tests.cli.test_cli_import_collection import _capture_hashseed_cli_builds
-print(json.dumps(_capture_hashseed_cli_builds(Path({str(project)!r}), Path({str(cache)!r}), {workers}, "output-{index}.o")))
+producer = SyntaxFactsProducer(
+    binary=Path({str(host_syntax_facts.binary)!r}),
+    store=None,
+    cache_compiler_fingerprint={host_syntax_facts.cache_compiler_fingerprint!r},
+)
+print(json.dumps(_capture_hashseed_cli_builds(
+    Path({str(project)!r}), Path({str(cache)!r}), {workers}, "output-{index}.o", producer
+)))
 """
         completed = run_cli_test_process(
             [sys.executable, "-c", script],
