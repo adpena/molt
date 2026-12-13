@@ -52,9 +52,12 @@ impl From<&CodegenRefusal> for SyntaxRefusal {
                     reason: error.reason.into(),
                 }),
             ),
-            CodegenRefusal::Syntax { position, message } => {
-                (SyntaxRefusalKind::CodegenSyntax, *position, &**message, None)
-            }
+            CodegenRefusal::Syntax { position, message } => (
+                SyntaxRefusalKind::CodegenSyntax,
+                *position,
+                &**message,
+                None,
+            ),
         };
         Self {
             kind,

@@ -304,17 +304,14 @@ impl ProgramSyntax {
                 // compiler_match: a case may be irrefutable only when it is
                 // the last one or carries a guard.
                 let last = cases.len().saturating_sub(1);
-                cases
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, &case)| {
-                        let Node::MatchCase { pattern, guard, .. } = self.tree.node(case) else {
-                            unreachable!("match cases are match_case nodes")
-                        };
-                        // CPython compiles each pattern before its body.
-                        self.irrefutable_pattern(*pattern, guard.is_some() || index == last)
-                            .or_else(|| self.codegen_statement(case, scope))
-                    })
+                cases.iter().enumerate().find_map(|(index, &case)| {
+                    let Node::MatchCase { pattern, guard, .. } = self.tree.node(case) else {
+                        unreachable!("match cases are match_case nodes")
+                    };
+                    // CPython compiles each pattern before its body.
+                    self.irrefutable_pattern(*pattern, guard.is_some() || index == last)
+                        .or_else(|| self.codegen_statement(case, scope))
+                })
             }
             _ => None,
         }
@@ -332,9 +329,12 @@ impl ProgramSyntax {
             } => return self.irrefutable_pattern(*inner, allow),
             Node::MatchOr { patterns } => {
                 let last = patterns.len().saturating_sub(1);
-                return patterns.iter().enumerate().find_map(|(index, &alternative)| {
-                    self.irrefutable_pattern(alternative, allow && index == last)
-                });
+                return patterns
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, &alternative)| {
+                        self.irrefutable_pattern(alternative, allow && index == last)
+                    });
             }
             Node::MatchAs { pattern: None, .. } if allow => return None,
             Node::MatchAs {
