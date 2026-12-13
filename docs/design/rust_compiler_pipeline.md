@@ -1386,6 +1386,29 @@ deltas. Those matched at every repeating call site, as did the separate
 runtime census by entry. These are modeled instructions. Hardware
 retirement was unavailable on this host.
 
+The original Linux AArch64 host subsequently ran the same driver command
+at `6969f17fd0`. The baseline is `e09580afe8` above, before the frontend
+merge and class-writer correction. The x86-64 comparison isolates the
+changes since that merge.
+
+| AArch64 product measurement | Earlier baseline | After publication changes |
+|---|---:|---:|
+| SQLGlot cold / diagnostic ready / edit (s) | 256.95 / 6.33 / 16.83 | 254.31 / 6.32 / 12.60 |
+| Edit inspection (s) | 4.743 | 0.457 |
+| Edit command peak RSS (KiB) | 2,439,120 | 968,152 |
+| Diagnostic ready IR lowering (s) | 2.232 | 2.301 |
+| Orders ETL cold / diagnostic ready / edit (s) | 16.29 / 3.26 / 4.32 | 16.60 / 3.16 / 3.83 |
+| Orders edit inspection (s) | 0.342 | 0.033 |
+
+SQLGlot opened the same 1,023 source bodies on diagnostic ready as on
+x86-64. Fewer opens did not improve AArch64 ready wall time materially.
+Identical launcher requests took 30 ms twice at `6969f17fd0`. The
+launcher already supported this cutoff. The edit inspected two bodies
+on SQLGlot and one on orders. Held compilation led the SQLGlot edit at
+3.75 s. All six outputs matched CPython and the earlier baseline.
+GDB single-stepped the same 60 loop iterations on the two native backends.
+Every count matched, as did all eight runtime call deltas.
+
 #### Earlier coverage measurements
 
 At `b103718dc9` the Linux x86-64 publisher issued bodies for all
