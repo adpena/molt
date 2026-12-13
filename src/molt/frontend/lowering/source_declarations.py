@@ -222,8 +222,13 @@ def bind_declarations(
         ):
             continue
         view = generator.classes[owner]
+        # The guard proves only the receiver's class layout. A class on the
+        # MRO that can bind the name to a data descriptor owns the store and
+        # the load, as for a guarded source access (_exact_field_slots).
         if (
-            view.layout.field(field.attribute) is None
+            not view.layout.static
+            or view.layout.field(field.attribute) is None
+            or generator._class_attr_may_be_data_descriptor(owner, field.attribute)
             or generator._class_is_exception_subclass(owner)
             or BuiltinClass("type") in view.bases
         ):
