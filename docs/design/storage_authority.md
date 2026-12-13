@@ -688,7 +688,17 @@ the storage settings are streamlined, standardized and typed.
    horizon, or its volume is over budget (least recently used first). It runs
    on three triggers:
    - an admission shortfall: reclaim, measure again, then admit, or refuse
-     and name the record that blocked;
+     and name the record that blocked. A farm run decides once, when its
+     worker takes the slot (`trunk_loop.require_worker_capacity`): below
+     the reclaim target the host's collector runs, below the floor the full
+     collector runs before the floor admits or refuses;
+   - publication: a store's writer enforces its class's byte budget. The
+     product store (`Regenerable.max_bytes` of class `products`, 16 GiB per
+     kind) evicts least recently used entries idle past the one-hour
+     renewal interval at each publication. Its idle window alone bounded
+     nothing: one farm `jit-runtime-image` store held 1,220 entries and
+     31 GB, 1,177 of them per-program `libmolt_stdlib_*` images, all inside
+     the five-day window;
    - lane retirement: the lane's artifacts retire with the lane;
    - a periodic pass.
 
