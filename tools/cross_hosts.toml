@@ -182,6 +182,9 @@ checkout = "/home/adpena.guest/Molt/molt-src"
 remote_dir = "/home/adpena.guest/Molt/tmp/trunk-loop"
 launcher = "posix-session"
 proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux"]
-gate_purposes = ["exec", "measurement"]
+# Prechecks returned on 2026-12-13: the guest now has the managed LLVM
+# (hosted clang) whose absence stopped one on 2026-12-08, and a precheck
+# waited 2,368 s on molt-gate behind a post-submit while this host idled.
+gate_purposes = ["precheck", "exec", "measurement"]
 max_workers = 2
 proof_build_gb = 20

@@ -837,6 +837,8 @@ def test_real_asyncio_and_importlib_dynamic_sources_join_runtime_custody(
 
     assert error is None and prepared is not None
     assert "asyncio.events" in prepared.module_graph
+    # asyncio's sslproto reaches ssl through the same discovery.
+    assert "ssl" in prepared.module_graph
     assert "asyncio._debug" not in prepared.module_graph
     assert not (stdlib / "asyncio" / "_debug.py").exists()
     custody = prepared.runtime_import_scan_custody

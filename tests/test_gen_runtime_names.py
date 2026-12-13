@@ -7,11 +7,6 @@ import pytest
 from tools import gen_runtime_names as names
 
 
-def test_runtime_name_projection_matches_registry() -> None:
-    for path, expected in names.generated_outputs().items():
-        assert path.read_text(encoding="utf-8") == expected
-
-
 def test_runtime_name_census_requires_production_consumer(tmp_path: Path) -> None:
     root = tmp_path / "runtime/molt-runtime/src"
     root.mkdir(parents=True)

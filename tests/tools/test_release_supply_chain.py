@@ -377,9 +377,11 @@ def test_source_environment_allowlist_uses_child_name_rule(monkeypatch, rule):
         "LC_ALL": "C",
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_GRAFT_FILE": os.devnull,
-        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "advice.graftFileDeprecated",
         "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "maintenance.auto",
+        "GIT_CONFIG_VALUE_1": "false",
     }
     assert env.rule is rule
 
@@ -411,11 +413,13 @@ def test_immutable_git_environment_preserves_distinct_posix_names(rule):
     )
     expected.update(
         {
-            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_COUNT": "3",
             "GIT_CONFIG_KEY_0": "user.name",
             "GIT_CONFIG_VALUE_0": "Inherited name",
             "GIT_CONFIG_KEY_1": "advice.graftFileDeprecated",
             "GIT_CONFIG_VALUE_1": "false",
+            "GIT_CONFIG_KEY_2": "maintenance.auto",
+            "GIT_CONFIG_VALUE_2": "false",
         }
     )
     assert dict(env) == expected

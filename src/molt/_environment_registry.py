@@ -642,11 +642,6 @@ _REGISTRY_JSON = r"""{
       "summary": "Guard scope for the end-to-end test suite's subprocesses."
     },
     {
-      "name": "MOLT_FORMAL",
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Guard scope for formal-methods tooling."
-    },
-    {
       "name": "MOLT_GENERATOR",
       "owner": "tools/generator_io.py",
       "summary": "Guard scope for code generators that launch subprocesses."
@@ -4085,46 +4080,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/state/metrics.rs",
       "summary": "Unsigned integer slack for the exact-survivor leak gauge (live objects must stay at or below the floor plus this value) that the memory-safety differentials use; unset or non-numeric keeps the default 200000 live-object ceiling instead.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_API_KEY",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Inline API key for the Linear hygiene tool's DSPy routing; a set value wins, and unset makes the tool read the key from the environment variable named by MOLT_LINEAR_HYGIENE_DSPY_API_KEY_ENV (default OPENAI_API_KEY).",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "OPENAI_API_KEY",
-      "kind": "string",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_API_KEY_ENV",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Name of the environment variable that holds the DSPy API key for the Linear hygiene tool when MOLT_LINEAR_HYGIENE_DSPY_API_KEY is unset; unset or empty means OPENAI_API_KEY.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_ENABLE",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Enables DSPy-assisted routing in the Linear hygiene tool; 1, true, yes, or on enable it, 0, false, no, or off disable it, and any other value keeps the default off.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_MODEL",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Model name the Linear hygiene tool configures for DSPy routing; unset or empty leaves the model unconfigured, so DSPy routing reports not ready even when enabled.",
       "values": []
     },
     {

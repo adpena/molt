@@ -2314,6 +2314,11 @@ def storage_write_check(
             raise StorageWriteError(check.violations[0])
 
 
+def storage_write_checks_active() -> bool:
+    """Whether a grant would extend any check; production has none."""
+    return bool(_STORAGE_WRITE_CHECKS)
+
+
 @contextlib.contextmanager
 def grant_storage_writes(*claims: StorageWriteClaim):
     """Extend every active write check with explicit typed claims for a scope.

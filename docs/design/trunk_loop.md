@@ -238,8 +238,10 @@ launched run allocations stay outside automatic farm reclamation.
 The inventory declares eligible purposes. `tools/trunk_landing.farm_platform`
 identifies the OS before gate selection. `place_run` then applies the
 [placement policy](host_capacity.md#farm-placement-and-admission) to the
-actual gates. Both Linux hosts accept worker proofs and measurements.
-The x86 host has the landing, precheck and postsubmit cells. Only the
+actual gates. Both Linux hosts accept worker proofs, measurements and
+prechecks, including the try run of `land --fast`. The x86 host alone has
+the batch landing and postsubmit cells. A try run placed on the aarch64 Lima
+guest proves aarch64; its x86 cell comes from postsubmit. Only the
 workstation owns merge, publication, queue records and lane retirement.
 Consumer importers require an exact committed tree.
 

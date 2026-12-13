@@ -4043,7 +4043,7 @@ def test_platform_portability_is_one_generated_cross_os_authority() -> None:
     }
     assert {(cell["os"], cell["runner"]) for cell in cells.values()} == {
         ("linux", "ubuntu-latest"),
-        ("macos", "macos-14"),
+        ("macos", "xcode-27"),
         ("windows", "windows-2022"),
     }
     commands = [
@@ -4062,7 +4062,7 @@ def test_platform_portability_is_one_generated_cross_os_authority() -> None:
     }
     assert {
         (cell["os"], cell["arch"], cell["runner"]) for cell in rust_cells.values()
-    } == {("linux", "aarch64", "ubuntu-24.04-arm"), ("macos", "aarch64", "macos-14")}
+    } == {("linux", "aarch64", "ubuntu-24.04-arm"), ("macos", "aarch64", "xcode-27")}
     assert {command["cell"] for command in commands} == set(cells) | set(rust_cells)
     commands = [command for command in commands if command["cell"] in cells]
     queue_commands = [command for command in commands if ".queue." in command["id"]]

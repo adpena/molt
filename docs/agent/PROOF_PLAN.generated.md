@@ -47,7 +47,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | Family | Tiers | Required | Executor | Timeout | Commands | Reserve | Headroom | Resource | Selection parents | Admission | Inputs |
 |---|---|---:|---|---:|---:|---:|---:|---|---|---|---:|
 | `repository_policy` | pre-push, pr, main | yes | `github-job` | 60 min | 2520 s | 120 s | 960 s | `repository-policy` | none | `docs-gates` needs none | 35 |
-| `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 209 |
+| `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 207 |
 | `repository_dev_tests` | pre-push, pr, main | yes | `github-job` | 30 min | 900 s | 120 s | 780 s | `repository-tests` | none | `repository-dev-tests` needs `classify-changes` | 5 |
 | `wasm` | pre-push, pr, main | yes | `github-job` | 333 min | 14400 s | 180 s | 5400 s | `compiler-build-resource` | none | `wasm-validation` needs `classify-changes` | 56 |
 | `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 10 |
@@ -89,8 +89,8 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-py312-wasm-dev` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `wasm` | `wasm32-wasip1` | `dev-fast` |
 | `linux-x86_64-py312-static` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `static` |
 | `linux-x86_64-py312-unit` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `test` |
-| `macos-arm64-py312-unit` | `macos-14` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
-| `macos-arm64-py312-compiled` | `macos-14` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
+| `macos-arm64-py312-unit` | `xcode-27` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
+| `macos-arm64-py312-compiled` | `xcode-27` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
 | `linux-x86_64-py312-unit-collection` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `test` |
 | `linux-x86_64-py312-native-dev` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `native` | `x86_64-unknown-linux-gnu` | `dev` |
 | `linux-x86_64-rust-native-dev` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `x86_64-unknown-linux-gnu` | `dev` |
@@ -105,8 +105,8 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-formal-verification` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `formal` | `tir` | `verification` |
 | `linux-x86_64-py312-queue-portability` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `proof-queue` | `host` | `portability` |
 | `linux-aarch64-py312-rust-native-dev` | `ubuntu-24.04-arm` | `linux` | `aarch64` | `3.12` | `rust` | `aarch64-unknown-linux-gnu` | `dev` |
-| `macos-arm64-py312-queue-portability` | `macos-14` | `macos` | `aarch64` | `3.12` | `proof-queue` | `host` | `portability` |
-| `macos-arm64-py312-rust-native-dev` | `macos-14` | `macos` | `aarch64` | `3.12` | `rust` | `aarch64-apple-darwin` | `dev` |
+| `macos-arm64-py312-queue-portability` | `xcode-27` | `macos` | `aarch64` | `3.12` | `proof-queue` | `host` | `portability` |
+| `macos-arm64-py312-rust-native-dev` | `xcode-27` | `macos` | `aarch64` | `3.12` | `rust` | `aarch64-apple-darwin` | `dev` |
 | `windows-x86_64-py312-queue-portability` | `windows-2022` | `windows` | `x86_64` | `3.12` | `proof-queue` | `host` | `portability` |
 | `linux-x86_64-py312-native-release-output` | `farm` | `linux` | `x86_64` | `3.12` | `native` | `x86_64-unknown-linux-gnu` | `release-output` |
 | `linux-x86_64-rust-native-release` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `x86_64-unknown-linux-gnu` | `release` |
@@ -391,7 +391,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
 | `build-early-cutoff` | 17 | 0 |
-| `runtime-wasm-signatures` | 30 | 2 |
+| `runtime-wasm-signatures` | 12 | 2 |
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `structural-ratchet-changed` | 6 | 1 |

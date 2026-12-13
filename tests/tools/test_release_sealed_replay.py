@@ -483,18 +483,27 @@ def test_failed_replay_preserves_materialized_root_and_original_tar(tmp_path):
     execution_root.validate_sealed_tar(archive, root, expected_archive=seal["archive"])
 
 
-def test_consumer_resource_archive_exceeds_generic_envelope_without_nesting(tmp_path):
-    """Actual flat resources cross 4096 nodes; no native/product claim is made."""
+def test_consumer_resource_archive_exceeds_generic_envelope_without_nesting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Flat resources cross the generic member envelope; no native/product claim
+    is made. The generic envelope shrinks to 16 members so 10 payloads cross it."""
     from tools.release import archive as archive_owner
     import zipfile
 
+    generic = archive_owner.ArchivePolicy(max_members=16)
+    for function in (
+        archive_owner.extract_zip_strict,
+        archive_owner.write_reproducible_zip,
+    ):
+        monkeypatch.setitem(function.__kwdefaults__, "policy", generic)
     candidate_dir = tmp_path / "candidate"
     root, tar = tmp_path / "root", tmp_path / "rootfs.tar"
     rows = [
         execution_root.write_payload(
             root, f"source/{i}", i.to_bytes(2, "big"), executable=False
         )
-        for i in range(2050)
+        for i in range(10)
     ]
     seal = execution_root.seal_root(root, tar, expected_files=rows)
     execution_root.retain_root(
@@ -539,7 +548,7 @@ def test_consumer_resource_archive_exceeds_generic_envelope_without_nesting(tmp_
     )
     with zipfile.ZipFile(retained) as handle:
         names = handle.namelist()
-        assert len([name for name in names if name.endswith("/payload")]) == 2050
+        assert len([name for name in names if name.endswith("/payload")]) == 10
         assert not any(name.endswith((".tar", ".zip")) for name in names)
         assert (
             sum(
@@ -547,7 +556,7 @@ def test_consumer_resource_archive_exceeds_generic_envelope_without_nesting(tmp_
                 for row in handle.infolist()
                 if row.filename.endswith("/payload")
             )
-            == 4100
+            == 20
         )
     with pytest.raises(ValueError, match="member-count"):
         archive_owner.extract_zip_strict(retained, tmp_path / "generic")
@@ -755,7 +764,9 @@ def test_sealed_tar_retains_one_exact_root_and_rejects_appended_or_substituted_b
         root, "app/program-data", b"guest artifact", executable=False
     )
     archive = tmp_path / "root.tar"
-    seal = execution_root.seal_root(root, archive, expected_files=[admitted, alias, data])
+    seal = execution_root.seal_root(
+        root, archive, expected_files=[admitted, alias, data]
+    )
     execution_root.validate_sealed_tar(archive, root, expected_archive=seal["archive"])
     assert seal["archive"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     # Receiver transport changes host writability, not executable identity.
@@ -771,7 +782,7 @@ def test_sealed_tar_retains_one_exact_root_and_rejects_appended_or_substituted_b
     link.linkname = "app/program-data"
     header = link.tobuf(tarfile.PAX_FORMAT)
     archive.write_bytes(
-        original[:link.offset] + header + original[link.offset + len(header) :]
+        original[: link.offset] + header + original[link.offset + len(header) :]
     )
     with pytest.raises(ValueError, match="closure differs"):
         execution_root.validate_sealed_tar(

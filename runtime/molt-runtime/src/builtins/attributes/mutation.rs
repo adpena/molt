@@ -2,7 +2,7 @@ use super::*;
 use crate::BuiltinExc;
 use crate::builtins::attr::{
     DescriptorMutation, DescriptorMutationOutcome, class_inferred_field_offset, descriptor_call1,
-    descriptor_call2, descriptor_mutate,
+    descriptor_call2, descriptor_mutate, release_dynamic_attr_name,
 };
 use crate::object::class_layout::is_real_subtype;
 use molt_cpython_abi::hooks::AttributeMutation;
@@ -1570,7 +1570,7 @@ impl WriteSiteName<'_> {
             use_name(name);
         } else if let Some(name) = dynamic_attr_name_bits(py, self.bytes) {
             use_name(name);
-            molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, name));
+            release_dynamic_attr_name(py, name);
         }
     }
 }
@@ -1721,7 +1721,7 @@ unsafe fn mutate_attr_bytes(
             return MoltObject::none().bits();
         };
         let _ = mutate_attr_name(py, object, name, mutation, AttributeMutation::Normal);
-        molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, name));
+        release_dynamic_attr_name(py, name);
         MoltObject::none().bits()
     }
 }

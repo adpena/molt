@@ -5,7 +5,7 @@
 #[path = "support/calling_program.rs"]
 mod calling_program;
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -18,14 +18,79 @@ const PROTOCOL_VERSION: u32 = include!(concat!(
 // Bounds a hung daemon, not a slow one: these tests check concurrency and
 // retirement, and a request that takes 1 s alone took over 30 s in a landing
 // gate that shares the machine with other builds (measured 2026-11-11). A
-// request that spawns production workers pays the first-launch executable scan
-// that START_PATIENCE bounds; on 2026-11-20 two such requests passed 120 s in
+// request that spawns production workers pays their first-launch cost;
+// on 2026-11-20 two such requests passed 120 s in
 // a loaded landing gate while every compile in them took under 2 ms.
 const PATIENCE: Duration = Duration::from_secs(300);
-/// The first launch of a freshly built backend binary can wait on macOS's scan
-/// of the new executable for tens of seconds under load; a daemon that dies
-/// fails at once below, so a long start deadline costs a passing run nothing.
+/// Bound socket readiness after the executable can run on this host.
 const START_PATIENCE: Duration = Duration::from_secs(300);
+
+fn reap(child: &mut Child) {
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn await_exit(child: &mut Child, patience: Duration) -> io::Result<std::process::ExitStatus> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if started.elapsed() >= patience {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "pid {} still alive after {:.1?}",
+                    child.id(),
+                    started.elapsed()
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn admit_cold_backend() {
+    // macOS can hold the first exec of a newly linked image before main for
+    // longer than the whole warm socket deadline. Exercise its existing
+    // features command once, independently of daemon readiness. Bound this
+    // one cold image using the CI cold-process budget (ci_resource_policy.toml).
+    const COLD_IMAGE_PATIENCE: Duration = Duration::from_secs(1200);
+    static ADMISSION: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let result = ADMISSION.get_or_init(|| {
+        let mut probe = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
+            .arg("--features")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|err| format!("spawn --features: {err}"))?;
+        if let Err(err) = await_exit(&mut probe, COLD_IMAGE_PATIENCE) {
+            reap(&mut probe);
+            return Err(err.to_string());
+        }
+        // The features command prints one bounded line. Stderr goes directly
+        // to the test owner, including image-loader and process-start errors.
+        let output = probe.wait_with_output().map_err(|err| err.to_string())?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success()
+            || !stdout
+                .split([',', ' ', '\n'])
+                .any(|s| s == "native-backend")
+        {
+            return Err(format!(
+                "--features exited {} with stdout {stdout:?}",
+                output.status
+            ));
+        }
+        Ok(())
+    });
+    if let Err(err) = result {
+        panic!("cold backend executable admission failed: {err}");
+    }
+}
 
 struct Daemon {
     child: Child,
@@ -35,6 +100,8 @@ struct Daemon {
 
 impl Daemon {
     fn start(name: &str) -> Self {
+        #[cfg(target_os = "macos")]
+        admit_cold_backend();
         // A Unix socket path holds at most 104 bytes on macOS, and a guarded
         // run's TMPDIR can be longer: like src/molt/backend_daemon_paths.py,
         // fall back to /tmp when the path would not fit.
@@ -43,7 +110,7 @@ impl Daemon {
         if dir.join("d.sock").as_os_str().len() >= 104 {
             dir = PathBuf::from("/tmp").join(&leaf);
         }
-        std::fs::create_dir_all(&dir).expect("create daemon directory");
+        std::fs::create_dir(&dir).expect("create private daemon test directory");
         let socket = dir.join("d.sock");
         let child = Command::new(env!("CARGO_BIN_EXE_molt-backend"))
             .arg("--daemon")
@@ -52,16 +119,31 @@ impl Daemon {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
-            .expect("start daemon");
+            .unwrap_or_else(|err| {
+                let _ = std::fs::remove_dir(&dir);
+                panic!("start daemon for {socket:?}: {err}");
+            });
         // Own the child before the first readiness check. Unwinding a timed-out
         // start must reap it and unlink its socket just like an active daemon.
         let mut daemon = Self { child, socket, dir };
-        let deadline = Instant::now() + START_PATIENCE;
-        while UnixStream::connect(&daemon.socket).is_err() {
+        let started = Instant::now();
+        while let Err(err) = UnixStream::connect(&daemon.socket) {
+            let pid = daemon.child.id();
+            let socket = &daemon.socket;
             if let Some(status) = daemon.child.try_wait().expect("poll daemon") {
-                panic!("daemon exited before it listened: {status}");
+                panic!("daemon pid {pid} exited {status} before listening on {socket:?}: {err}");
             }
-            assert!(Instant::now() < deadline, "daemon never listened");
+            let retry = matches!(
+                err.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::Interrupted
+            );
+            assert!(
+                retry && started.elapsed() < START_PATIENCE,
+                "daemon pid {pid} failed to listen on {socket:?} after {:.1?}: {err}",
+                started.elapsed()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         daemon
@@ -79,23 +161,13 @@ impl Daemon {
     }
 
     fn wait_for_exit(&mut self) -> std::process::ExitStatus {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll daemon") {
-                return status;
-            }
-            assert!(Instant::now() < deadline, "retired daemon never exited");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        await_exit(&mut self.child, PATIENCE).expect("retired daemon should exit")
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        reap(&mut self.child);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

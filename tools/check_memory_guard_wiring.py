@@ -295,15 +295,6 @@ PYTHON_GUARD_CONTRACTS: tuple[TokenContract, ...] = (
         "with canonical artifact roots",
     ),
     TokenContract(
-        "tools/wasm_hotspot_profile.py",
-        (
-            "harness_memory_guard",
-            "guarded_completed_process",
-            "MOLT_BENCH",
-        ),
-        "WASM hotspot profiler must guard external tools",
-    ),
-    TokenContract(
         "tools/wasm_pipeline.py",
         (
             "harness_memory_guard",

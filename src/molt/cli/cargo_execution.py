@@ -25,9 +25,11 @@ from molt.cargo_execution_policy import (
     require_cargo_build_capacity,
 )
 from molt.dx import (
+    RunContext,
     control_state_dir,
     development_artifact_env,
     development_artifacts_requested,
+    selected_uv_project_environment,
 )
 from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 from molt.rust_toolchain import cargo_configuration_value
@@ -269,13 +271,15 @@ def _cargo_build_env(
     if development_artifacts_requested(env):
         # The run context's target follows the one project rule
         # (molt.dx.project_cargo_target_dir): only a pinned MOLT_SESSION_ID
-        # scopes it, never a per-process id.
+        # scopes it, never a per-process id. Selection writes nothing; the
+        # launch in `_run_resolved_cargo_plan` materializes the roots, so a
+        # plan or identity resolved only to be read stamps no lane state.
         env = ProcessEnvironmentBuilder(
             development_artifact_env(
                 compiler_source_root(),
                 env,
                 session_prefix="cargo-build",
-                create_dirs=True,
+                create_dirs=False,
             ),
         )
     # Incremental compilation is the primary WARM-REBUILD accelerator: edit one
@@ -400,6 +404,14 @@ def _run_resolved_cargo_plan(
         if json_output
         else (f"{progress_label or label} ({plan.cargo_profile}, {plan.target})")
     )
+    if development_artifacts_requested(plan.environment):
+        source = compiler_source_root()
+        RunContext(source).materialize_environment(
+            plan.environment,
+            protected_python_root=selected_uv_project_environment(
+                plan.environment, source
+            ),
+        )
     with _progress.subprocess_status(status, announce=True) as keepalive_label:
 
         def run_timed_attempt(
