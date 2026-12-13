@@ -122,7 +122,10 @@ class GenerationStore:
         for name in sorted(self.last_used, key=self.last_used.__getitem__):
             if total <= max_bytes:
                 break
-            if name in self.selected or self.now - self.last_used[name] <= protect_seconds:
+            if (
+                name in self.selected
+                or self.now - self.last_used[name] <= protect_seconds
+            ):
                 continue
             try:
                 self.layout.remove(self.root / name)

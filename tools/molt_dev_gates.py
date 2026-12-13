@@ -2747,9 +2747,11 @@ def _run_executor_block(
         _pytest_requested_workers=lambda command: pytest_allocation_request(
             command.argv, root=runtime.repo
         )[2],
-        _command_memory_bytes=lambda command: _gate_work_demand(
-            command.gate, runtime.repo, 1, runtime.measured_memory.get(command.gate)
-        ).memory_bytes,
+        _command_memory_bytes=lambda command: (
+            _gate_work_demand(
+                command.gate, runtime.repo, 1, runtime.measured_memory.get(command.gate)
+            ).memory_bytes
+        ),
     )
     wall = time.monotonic() - block_started
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))

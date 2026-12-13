@@ -611,7 +611,11 @@ def _owned_open_lanes(git: molt_dev.Git, main: Path, owner: str) -> list[str]:
     from tools import coordination_records
 
     listed = git._run(
-        ["for-each-ref", "--format=%(refname:strip=2)", f"refs/heads/{LANE_BRANCH_PREFIX}"]
+        [
+            "for-each-ref",
+            "--format=%(refname:strip=2)",
+            f"refs/heads/{LANE_BRANCH_PREFIX}",
+        ]
     ).stdout.split()
     held = []
     for branch in listed:
