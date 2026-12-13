@@ -1658,13 +1658,21 @@ def start(
         try:
             if backing is not None:
                 _release_terminal_holds(backing, runs, host.name)
+                # The guest's measured growth, as its worker charges it: the
+                # cold bound in every reservation refused local Cargo tests
+                # behind 3 x 20 GiB (2026-12-13).
+                from tools.trunk_landing import farm_state
+
+                growth = demand.growth(
+                    host, farm_state(host).measured if demand.shared else None
+                )
 
                 def reserve() -> None:
                     backing.reserve_lima(
                         subject,
                         run_id,
                         host.lima_dir,
-                        demand.growth(host),
+                        growth,
                         kind=demand.storage_kind,
                     )
 
