@@ -5518,15 +5518,12 @@ name = "runtime-wasm-signatures"
 description = "Build and compare only the candidate's dev/full runtime WASM input family."
 toolchains = ["python", "uv", "rustc", "cargo", "wasm-ld", "wasm-tools", "wasi-clang"]
 cargo_target_access = "shared"
+# The runtime's crate closure is the pair build's own fingerprint closure.
+paths_from = "src/molt/cli/runtime_crate_closure.py:runtime_wasm_signature_paths"
 globs = [
-  "runtime/molt-runtime/**", "runtime/molt-runtime-*/**", "runtime/molt-stdlib-*/**",
-  "runtime/molt-python-codec/**", "runtime/molt-text-storage/**", "runtime/molt-scalar/**",
-  "runtime/molt-obj-model/**", "runtime/molt-codegen-abi/**", "runtime/molt-cpython-abi/**",
-  "runtime/molt-gpu/**", "runtime/molt-gpu-runtime/**", "runtime/build_support/**",
   "runtime/runtime_abi.toml", "tools/wasm_abi_gen/**",
-  "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
-  "LICENSE", "include/molt/**", "vendor/rust/**",
-  "src/molt/wasi_c_abi_protocol.txt", "src/molt/wasm_artifact.py",
+  "rust-toolchain.toml", ".cargo/**",
+  "src/molt/wasm_artifact.py",
   "src/molt/cli/runtime_*.py",
   "src/molt/_wasm*.py",
   "src/molt/cli/cargo_*.py",
