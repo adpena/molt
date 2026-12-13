@@ -734,18 +734,12 @@ def verify_source_extension_abi_headers(
 ) -> None:
     if variant.abi_tier != "cpython-abi":
         return
+    from molt.cli.source_extension_toolchain import cpython_abi_header_version
+
     source_root = repo_root if repo_root is not None else compiler_source_root()
-    python_h = source_root / "runtime" / "molt-cpython-abi" / "include" / "Python.h"
-    text = python_h.read_text(encoding="utf-8")
-    major_match = re.search(r"^#define PY_MAJOR_VERSION ([0-9]+)$", text, re.MULTILINE)
-    minor_match = re.search(r"^#define PY_MINOR_VERSION ([0-9]+)$", text, re.MULTILINE)
-    actual = (
-        f"{major_match.group(1)}.{minor_match.group(1)}"
-        if major_match and minor_match
-        else "<unresolved>"
-    )
+    header, actual = cpython_abi_header_version(source_root)
     if actual != variant.cpython:
         raise ValueError(
             f"source-extension variant requires CPython {variant.cpython}, but "
-            f"{python_h} declares {actual}"
+            f"{header} declares {actual}"
         )

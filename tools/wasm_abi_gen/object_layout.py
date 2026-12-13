@@ -483,6 +483,13 @@ def render_rust_header(data: dict) -> str:
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in names)
     ):
         raise WasmAbiManifestError("invalid object_header flag assignments")
+    # These flags are read on disjoint object kinds. Every other flag needs
+    # its own bit, even when its current consumers happen to be independent.
+    disjoint_class_flags = {"has_instance_dict", "class_declares_finalizer"}
+    if any(
+        len(aliases) > 1 and set(aliases) != disjoint_class_flags for aliases in flags
+    ):
+        raise WasmAbiManifestError("invalid object_header flag alias")
     for bit, aliases in enumerate(flags):
         for name in aliases:
             lines.append(f"pub const HEADER_FLAG_{name.upper()}: u32 = 1 << {bit};")

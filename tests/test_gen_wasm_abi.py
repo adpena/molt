@@ -3261,9 +3261,10 @@ def _shared_boxed_op_fixture() -> dict:
     data = _boxed_abi_fixture()
     data["import"][0]["runtime_name"] = "molt_different_export"
     # Each identity's linker symbol comes from the execution protocol.
-    data["execution_context_abi"] = copy.deepcopy(
-        gen_wasm_abi.load_manifest()["execution_context_abi"]
-    )
+    real = gen_wasm_abi.load_manifest()
+    data["execution_context_abi"] = copy.deepcopy(real["execution_context_abi"])
+    # The runtime-function module also names the spliced frame home keys.
+    data["frame_record"] = copy.deepcopy(real["frame_record"])
     data["runtime_callable_abi"] = []
     data["runtime_callable"] = []
     data["op_loop_runtime_call"] = [

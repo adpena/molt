@@ -735,6 +735,8 @@ outputs = [
   "runtime/molt-runtime/src/builtins/functions/function_abi/declaration_wire_generated.rs",
   "src/molt/_compiled_declaration_generated.py",
   "src/molt/_wasm_abi_generated.py",
+  "src/molt/stdlib/sys.py",
+  "src/molt/stdlib/weakref.py",
   "wasm/wasm_abi_generated.json",
   "wasm/execution_abi_generated.js",
   "wasm/wasi_errno_generated.js",

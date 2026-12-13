@@ -618,6 +618,27 @@ def _source_extension_include_dirs_for_abi_tier(
     return (root / "include",)
 
 
+# `Python.h` includes the version tools/gen_host_capabilities.py generates.
+CPYTHON_ABI_VERSION_HEADER = "_molt_python_version.generated.h"
+
+
+def cpython_abi_header_version(molt_root: Path) -> tuple[Path, str]:
+    """The header that declares the cpython-abi tier's CPython version, and
+    that version (``<unresolved>`` when it declares none)."""
+    shared = _source_extension_include_dirs_for_abi_tier(
+        molt_root=molt_root, abi_tier="cpython-abi"
+    )[1]
+    header = shared / CPYTHON_ABI_VERSION_HEADER
+    text = header.read_text(encoding="utf-8")
+    major, minor = (
+        re.search(rf"^#define PY_{part}_VERSION ([0-9]+)$", text, re.MULTILINE)
+        for part in ("MAJOR", "MINOR")
+    )
+    if major is None or minor is None:
+        return header, "<unresolved>"
+    return header, f"{major.group(1)}.{minor.group(1)}"
+
+
 def _source_extension_python_header_for_abi_tier(
     *,
     molt_root: Path,
@@ -1024,23 +1045,7 @@ def _python_pc_text(
         abi_tier=abi_tier,
     )
     if parse_source_extension_abi_tier(abi_tier) == "cpython-abi":
-        python_header = include_dirs[0] / "Python.h"
-        header_text = python_header.read_text(encoding="utf-8")
-        major = re.search(
-            r"^#define PY_MAJOR_VERSION ([0-9]+)$",
-            header_text,
-            re.MULTILINE,
-        )
-        minor = re.search(
-            r"^#define PY_MINOR_VERSION ([0-9]+)$",
-            header_text,
-            re.MULTILINE,
-        )
-        header_version = (
-            f"{major.group(1)}.{minor.group(1)}"
-            if major is not None and minor is not None
-            else "<unresolved>"
-        )
+        python_header, header_version = cpython_abi_header_version(molt_root)
         if header_version != normalized_python_version:
             raise ValueError(
                 f"CPython-ABI header {python_header} declares {header_version}, "
