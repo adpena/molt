@@ -459,6 +459,9 @@ struct Emitter<'t> {
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
     regions: Vec<Region<'t>>,
+    /// Structured loops open in the operation stream. A cleanup suite that
+    /// a transfer inlines can sit inside loops its own regions no longer list.
+    loop_depth: usize,
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
@@ -539,6 +542,7 @@ impl<'t> Emitter<'t> {
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
             regions: Vec::new(),
+            loop_depth: 0,
             module: None,
             namespace: None,
             class_namespace: None,
@@ -1321,21 +1325,32 @@ impl<'t> Emitter<'t> {
         iterator: Option<String>,
         pos: Position,
     ) -> Lowered<StatementExit> {
+        self.loop_depth += 1;
         self.regions.push(Region::Loop {
             iterator,
             after_else: None,
+            depth: self.loop_depth,
+            continue_label: None,
         });
-        if self.branch(body, pos)? == StatementExit::Normal {
+        let exit = self.branch(body, pos);
+        self.loop_depth -= 1;
+        if exit? == StatementExit::Normal {
             self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
         }
-        self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
         let Some(Region::Loop {
             iterator,
             after_else,
+            continue_label,
+            ..
         }) = self.regions.pop()
         else {
             unreachable!("open loop")
         };
+        if let Some(label) = continue_label {
+            self.emit_label(OpKind::Label, label, Some(pos));
+            self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
+        }
+        self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
         if let Some(iterator) = iterator {
             // END_FOR releases the iterator before entering the else suite.
             self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
