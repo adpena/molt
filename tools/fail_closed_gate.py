@@ -561,6 +561,7 @@ def _line_at(text: str, line_no: int) -> str:
 
 _ECOSYSTEM_REIMPLEMENTATION_ROOTS = ("src/molt/stdlib",)
 
+
 def _ecosystem_reimplementation_signature(text: str, package: str) -> tuple[str, int]:
     for i, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
