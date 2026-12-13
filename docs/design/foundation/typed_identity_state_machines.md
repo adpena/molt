@@ -255,3 +255,333 @@ siblings; module import, `Lib/importlib/_bootstrap.py` `spec._initializing`;
 finalization (PEP 442), `Include/internal/pycore_gc.h` `_PyGC_FINALIZED`.
 Molt's layouts may differ; differential tests check the observable states
 against CPython.
+
+## TIR operation representation (HF-1068, 2026-12-07)
+
+Status 2026-12-13: reviewed design from 2026-12-07, not yet implemented on
+main. `df829eccb3` (2026-12-10) since removed the string-keyed attribute
+maps, so the attribute measurements describe the IR before that change.
+The op shape, the generated `OpData` and the slice order still stand.
+HF-1068 records the unlanded `OpData` and fold-table experiments.
+
+Status: direction accepted 2026-12-07; amended for the coordinator's eight
+points and the Goldfish review. G1 (literal payloads) is the first client.
+
+### Measured today
+
+Base `fd047f04d3` (Codex G2-G5), macOS arm64, sizes from `size_of`. Op counts
+cover the whole `sqlglot_pipeline` closure: an in-process LLVM dev build
+(`MOLT_BACKEND_DAEMON=0`, cold cache) with `MOLT_TIR_DUMP=1`. The earlier
+108-function sample was a truncated relay (HF-1066); both relay paths now
+say what they drop or forward it whole.
+
+| Fact | Value |
+|---|---|
+| `TirOp` inline | 160 B: `AttrDict` 32, two `Vec` 48, three boxes 24, `Option<TirNameId>` 16 (`Arc<str>`), `OpPayload` 8, ids and span |
+| Heap | one hashbrown table per op with attributes; a heap `String` per key |
+| Functions, ops | 10,017 functions, 1,915,659 ops; per function median 59, mean 191.2, max 13,466 |
+| Op storage | 1,915,659 x 160 B = 306 MB inline today; 61 MB at 32 B |
+| Constant ops | 252,059 (13.2%) |
+| Ops with no attribute | 555,952 (29%) |
+| Commonest keys | `_source_op_idx` 1,174,647; `_source_line` 1,018,052; `_end_col_offset` 1,016,217; `_col_offset` 746,317; `_simple_out` 655,385; `value` 616,140; `s_value` 266,386; `nothrow_proof` 83,470; `_var` 80,123 |
+| Distinct keys | about 50, plus `_simple_result_0` to `_simple_result_73` |
+
+The four G1 keys do not each name one meaning:
+- `value` is a literal on 100,039 of 616,140 uses (16%: `const_int`
+  81,886, `const_bool` 18,153). The rest are immediates: `check_exception`
+  267,568, `frame_set_location` 139,853, `line` 41,241, `frame_home_store`
+  27,198, `trace_enter_slot` 10,619, `func_new` 10,149.
+- `s_value` is a literal on 80,464 of 266,386 uses (30%, `const_str`). The
+  rest are names and symbols: `call` 94,165, `load_attr` 19,649,
+  `load_method` 13,005, `code_slot_set` 12,292, `trace_enter_slot` 10,800,
+  `function_init_compiled` 10,621, `module_slot` 8,240.
+- `f_value` (29) and `bytes` (16,113) are always literals.
+
+### The op
+
+One op is 32 B with no per-op heap:
+
+```rust
+struct OpNode {
+    data: OpData,        // 16 B: the tag is the opcode; payload <= 12 B, align 4
+    args: ValueList,     // 4 B: handle into the function's value-list pool
+    results: ValueList,  // 4 B
+    site: SiteId,        // 4 B: row in the function's source-site table
+    proofs: ProofSet,    // 4 B: one bit per opcode-independent ProofKind (19 today)
+}
+```
+
+**One discriminant.** `OpData` is generated from `op_kinds.toml` with one
+variant per opcode; operand-only opcodes are unit variants. `opcode()` is a
+generated match on the tag, so the opcode and its data cannot disagree and no
+verifier rule polices them. `OpCode` stays as the fieldless projection that
+tables and matches use. Fields are private; ops are made only by the
+generated builders. Payload words are `u32`-aligned (`i64` and `f64` bits as
+`[u32; 2]`, as Zig's `extra` does), so a 12 B payload plus a 2 B tag is 16 B.
+Values that do not fit go to a pool or a side table.
+
+**Stable op identity.** Ops live in a per-function `PrimaryMap<OpId, OpNode>`;
+each block holds its order as a list of `OpId`, as Cranelift separates
+`DataFlowGraph` from `Layout`. An `OpId` is never reused within a function, so
+insertion and removal keep it. Side tables are `SecondaryMap<OpId, T>` when
+dense and a sorted `(OpId, T)` vector when sparse. `OpId` replaces
+`_source_op_idx` (6,136 uses, the commonest key) wherever a pass pairs ops;
+its SimpleIR-index use dies with SimpleIR.
+
+Prior art, read 2026-12-07 for ideas only: Cranelift `InstructionData` (16 B,
+size checked by a test; `EntityList`/`ListPool`; `Constant` handles;
+[instructions.rs](https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/codegen/src/ir/instructions.rs),
+Apache-2.0 WITH LLVM-exception); Zig AIR (`Inst { tag: u8, data: 8 B }`,
+struct-of-arrays, `u32` `extra`, one `Ref` for instructions and InternPool
+values; [Air.zig](https://github.com/ziglang/zig/blob/master/src/Air.zig),
+MIT); MLIR ODS (accessors, verifier, printer and parser from one definition;
+uniqued attributes; Apache-2.0 WITH LLVM-exception); rustc `newtype_index!`
+and `IndexVec` (MIT/Apache-2.0). The array-of-structs enum and Zig's
+struct-of-arrays are both 5 times smaller inline than today, and more once
+the per-op table goes. The gap between them is unmeasured and small beside
+that, so the simple enum wins now.
+Accessors keep struct-of-arrays open.
+
+### Where each fact goes
+
+The rule: a fact is inline when every op of its opcode carries it and it
+fits 12 B; an opcode-independent yes/no fact is a `ProofSet` bit; anything
+sparse or larger is a side table keyed by `OpId`. "Owner" is who moves it.
+
+| Today | Destination | Owner |
+|---|---|---|
+| `opcode`, `payload: OpPayload` | the `OpData` tag and variant | G1 slice 1 |
+| `dialect` | derived from the opcode; field deleted. `Gpu`, `Par` and `Simd` had no producer and are deleted; a future dialect returns as a generated schema row, so nothing is precluded | G1 slice 1 |
+| `operands`, `results` (`Vec`; 1,772 uses in molt-passes) | `ValueList` handles into the function's pool | G1 slice 6 |
+| `value`, `f_value` on `ConstInt/Bool/Float` | inline scalar: `ConstInt(i64)`, `ConstFloat(F64Bits)`, `ConstBool(bool)`; done | G1 slice 1 |
+| `s_value`, `bytes` on `ConstStr/Bytes/BigInt` | `ConstId` into the module `ConstPool` | G1 slice 2 |
+| `value` on `check_exception`, `frame_set_location`, `frame_home_*`, `line`, `trace_enter_slot`, `func_new` | inline in that variant | G1 slice 3 |
+| `exception_frame` (Codex G4) | `check_exception` variant inline: edge `u8`, location `u32`, poll and checked-invocation bits; `exception_source` on other ops: side table | Codex |
+| `s_value` names on calls, methods, attributes, code slots; `name` (Codex G2) | `TirNameId` inline | G1 slice 4, after Codex's interner fix |
+| `_source_line`, `_col_offset`, `_end_col_offset`, `_source_file`, `source_span` | the `SourceSite` row behind `site` | G1 slice 5 |
+| `_source_op_idx` | `OpId` (pairing); dies with SimpleIR (index) | G1 slice 5 |
+| `origin: Option<OpKind>` (wire kind) | renamed `wire_kind`; inline on the `Copy` family; dies with SimpleIR | Codex (SimpleIR residue) |
+| `runtime: Option<RuntimeFn>` | inline in `CallRuntime` | Codex (every other key) |
+| `callee: Option<FunctionId>` | inline in function-reference variants | Codex |
+| `routing` (Codex G5) | inline when <= 12 B (`container_type`, `builtin_name`, `runtime_symbol`); `class_definition`, `native_callable_*`: side table | Codex |
+| `definition_facts` (Codex G3) | side table; `exact_field_slots: Vec<(String, i64)>` becomes typed slot ids first | Codex |
+| `ProofKind` keys (`nothrow_proof`, `inline_int_proof`, `callback_free_proof`, `exact_result_proof`, ...) | `ProofSet` bits | Codex |
+| `exact_result_range` (`IntRange`, 16 B), `argument_custody` (bytes per operand) | side tables | Codex |
+| `_simple_out`, `_var`, `_simple_result_*`, `_simple_var_operand`, `_type_hint`, G6 flags, `fast_math`, all other keys | inline, `ProofSet` or side table by the rule; SimpleIR residue dies with SimpleIR | Codex |
+
+The `HashMap` to `PrimaryMap` block swap waits for Codex's `.blocks` accessor
+half; then it is one storage change, mine. Whoever finishes last deletes
+`AttrDict`; the coordinator decides then.
+
+### Op size by slice
+
+| After | Inline op | Per-op heap |
+|---|---|---|
+| today | 160 B | map buckets and keys on ops with attributes |
+| slice 1 | 160 B measured: `OpData` (16 B with the `ConstInt(i64)` payload) replaces `opcode`, `payload` and `dialect`; slice 1 alone measured 152 B before the scalar payloads | none on scalar constants |
+| slices 2-5 | 152 B after slice 4 (148 B padded to 8): `TirNameId` inline (4 B) replaces `Option<TirNameId>` (16 B, `Arc<str>`); the map empties family by family | none on migrated families |
+| Codex's keys gone, `AttrDict` deleted | minus 32 B (the map) and 24 B (three boxes) | none |
+| slice 6 (`ValueList`) | minus 40 B (two `Vec` to two handles) | none |
+| boxes, spans and ids folded | 32 B | none |
+
+### Stable identity (HF-1070)
+
+`OpId`, `ValueId`, `BlockId`, `ConstId`, `TirNameId` and `SiteId` are dense
+in-memory ids, never stable keys, and never persisted. The cache serializes
+each function by content: ops in layout order, names and constants as bytes,
+sites as rows. The loader re-interns them into the loading module's pools; the
+remap is one table per artifact, built in the loader. The inliner remaps the
+same way across modules, as Cranelift's `map_constant` does. One function's
+edit therefore cannot change or corrupt a sibling's artifact. `TirNameId` is
+`Arc<str>` today (16 B, string equality, `From<&str>` bypasses the interner);
+Codex's next item makes it a `u32` into a per-module interner, serialized by
+content. Slice 4 depends on that fix and does not build on the `Arc` form.
+
+Today's writer breaks this rule. `serialize.rs` writes raw `BlockId` pairs, a
+second `id` per block, raw `ValueId` operand and result lists, `value_types`
+keyed by `ValueId` and four loop tables keyed by `BlockId`. The ids are
+function-local and self-consistent, so a load is never wrong. The cost is
+canonicality: two equal bodies with different numbering give different bytes,
+so nothing keyed on the artifact's bytes can deduplicate them or stop early.
+Slice 1c removes the id columns: a block's position is its id, and the writer
+numbers values in definition order.
+
+### Phases as types
+
+`TirFunction<P>` carries a zero-sized phase marker. Passes take the phase-free
+body `&mut TirBody`, so a pass cannot change phase.
+
+| Transition | Owner |
+|---|---|
+| SSA lift -> `Lifted` | the lift |
+| `Lifted` -> `Verified` | `verify`, the only constructor |
+| `Verified` -> `Optimized` | the pass manager, which already re-verifies after the pipeline (`pass_manager.rs`) |
+| `Optimized` -> `Prepared` | backend preparation |
+| cache bytes -> `Optimized` | the loader, through the same verifying constructor |
+
+**Verifier cost**, measured in the same build: 26,201 verifier runs over
+4.22 M ops took 1.22 s CPU, 288 ns per op (median 17 us per function, max
+6.9 ms), against 438 s CPU in the passes: 0.28%. After the pipeline it is
+negligible. On a cache load it is not, because no pass runs: re-verifying the
+whole closure's 1.9 M ops costs about 0.55 s CPU per edit rebuild. The loader
+re-verifies every function today (`deserialize_tir_function`).
+
+So a cached function carries a `Verified` witness instead.
+- The cache writes only functions that passed the verifier.
+- Its namespace is the backend binary's identity (`backend_cache_namespace`),
+  so only the same verifier reads them.
+- Its key is the content hash.
+- Its envelope carries a SHA-256 of the payload, checked on read.
+
+The loader then builds `Optimized` through a constructor private to the cache.
+It still checks the program-dependent bindings it checks today (callee
+symbols). Debug builds re-verify. Besides content, only a new backend binary
+invalidates the witness, and the verifier's version is part of that binary's
+identity.
+
+### Generated from one row
+
+Each `op_kinds.toml` opcode row gains a typed `data` schema (`i64`, `f64`,
+`bool`, `ConstId`, `TirNameId` and existing typed ids). I extend
+`tools/gen_op_kinds.py` and its `tools/op_kinds` package, the one generator
+of that authority; a second generator for the same table would split it. The
+Python projects rows only (about 600 lines); the emitted Rust carries the
+logic: the `OpData` variant, builders, accessors, printer and parser.
+
+### Text tests once
+
+The parser reads a whole function only when every op in it is typed; an op
+that still needs an attribute is a typed parse refusal, never a parsed map.
+Slice 1b adds the structural parser (blocks, values, terminators) beside the
+generated per-variant parsers. From then, a test whose ops are all migrated
+moves to text once. A test that still needs an unmigrated attribute keeps its
+builder form; only its helper bodies change (one edit per helper, call sites
+untouched), and it moves to text in the slice that removes its last attribute.
+
+### One definition of each op's meaning
+
+Effects come only from the schema row (generated `OpcodeEffects`), refined by
+the op's `ProofSet`. `op_semantics.rs` holds value semantics only; its effect
+queries (`op_instance_effects_for_op`, `terminator_effects`) move beside the
+generated effect tables. Its domain is `ConstValue`: `Int(i64)`,
+`Float(f64 bits)`, `Bool`, `None`, and `Str`, `Bytes`, `BigInt`, `Tuple` as
+`ConstId`s, immutable Python values with no object identity. One function,
+`fold(&OpData, &[ConstValue], &ConstPool) -> Fold { Value | Raises(kind) |
+Unknown }`, has two callers on its first day, in slice 1: SCCP's evaluator
+(`sccp/eval/ops.rs`, whose private `ConstVal` holds `Str(String)`) and
+value-range's integer fold (`value_range/lengths.rs`, a second copy of the same
+arithmetic). Folding keeps an op whose result is `Raises`.
+
+Slice 1a built the first form: `fold(OpData, &[Option<&ConstValue>]) ->
+Option<ConstValue>` in `op_semantics/fold.rs`, with `Str(String)` and
+`Tuple(Arc<[ConstValue]>)` still owned in the value, and `None` for both
+`Raises` and `Unknown`. Slice 2 moves `Str`, `Bytes`, `BigInt` and `Tuple` to
+`ConstId`s and adds the `&ConstPool` parameter. `Fold::Raises(kind)` arrives
+with its first reader, the reference interpreter; no caller tells it apart from
+`Unknown` today. The reference
+interpreter is a later caller; its values are `Const(ConstValue)` or an
+object, and it calls `fold` when every operand is a constant and a runtime
+entry by `RuntimeFn` id otherwise.
+
+### Origin preservation
+
+`site` is required on every op. The row is
+`SourceSite { file: FileId, line, col, end_col, span, inlined_at: Option<SiteId> }`.
+
+- **Insert rule.** Builders take a `SiteId` argument with no default. An
+  inserted op (a reference-count op, a guard) takes the site of the op it
+  serves: the use whose value it releases, or the op it guards. Function entry
+  and exit ops take row 0, the function's definition.
+- **Inline rule.** The inliner appends the callee's rows to the caller's table
+  with `inlined_at` set to the call op's site, then remaps the callee's ids.
+- **Verifier rule.** Every `site` indexes the table, and every `inlined_at`
+  names an earlier row, so chains end. Cost: 4 B per op and one bounds check
+  per op and row at verification.
+
+### Version-free middle (HF-1088)
+
+TIR, passes and backends never see a target version. A difference in meaning
+becomes a different op or a typed operand, chosen once at lowering; the
+frontend's one typed feature question lives with the required-versions fact in
+`src/molt/target_python_policy.py`, and no code compares a version number.
+Baseline: molt-passes, molt-tir and molt-backend-native have 0 version
+branches (6 comment matches); the front half has 46 sites (molt-backend 43 in
+source scans and initializers, molt-ir 3 in lowering-model refusal text). The
+246 raw lines under `runtime/` include the guest runtime, which implements
+per-version behaviour by design. Python 3.15 is the only required target.
+
+Errors become one typed diagnostic with stable codes, never
+`Result<_, String>`; that is its own design. The page bakes in no object
+layout: `ConstPool` holds Python values as bytes, and headers, reference
+counts and image-heap materialization belong to slot-06's layout contract
+(HF-1071).
+
+### Migration slices
+
+Each slice moves one family's producer, every reader and the tests together,
+then the verifier and cache loader reject that family's keys. No slice keeps a
+key reader beside the typed field.
+
+1. Generator, `OpData` with the opcode as its tag, scalar constants, `fold`
+   with its two callers, `dialect` derived.
+1a. One `Primitive` per scalar row replaces SCCP's `SccpConstantEvalRule` and
+    value-range's `ValueRangeConstFoldRule` (two closed enums for one fact);
+    `fold` interprets it. A family whose meaning fits no `Primitive` keeps a
+    Rust function, and its row says so. The SMT-LIB or Lean exporter is not
+    built now.
+1b. Structural text parser; first text tests.
+1c. Foundation crate below `molt-ir` and `molt-discovery`: `PrimaryMap` and
+    `SecondaryMap` over dense ids, a dense bitset, a generic `Interner<Tag>`
+    (Codex's `TirNameInterner` design: `NonZeroU32` niche, id-only hash table,
+    content serialization) and generated well-known names. First client: TIR
+    block storage, which Codex's API already hides behind one swap point.
+    Blocks keep layout order, callers stop re-sorting, and disjoint borrows
+    replace the whole-op clones the API forces today. The cache drops its id
+    columns here (see Stable identity), and the five reverse-postorder
+    functions fold into `traversal.rs`. Later passes move their `ValueId` and
+    `BlockId` maps (883 in `molt-passes`, 69 in `molt-ir`) as they are
+    touched.
+1e. Memory effects: `{read, write} x {local, shared}` replaces
+    `may_access_arbitrary_heap` in the row (9 Rust reader sites, 15 generator
+    sites, 31 explicit rows, 15 test sites); each explicit row is decided
+    from what the op reads and writes.
+2. Owned literals into `ConstPool`. `ConstValue`, `ConstPool`, `Primitive`
+   and `fold` live in the 1c foundation crate, so discovery's static truth
+   and the Rust front half fold through the same code as SCCP and value
+   range; six copies of constant meaning become one. `molt-ir` keeps only the
+   generated opcode-to-`Primitive` table.
+3. Exception and frame immediates.
+4. Names (after Codex's `TirNameId` fix).
+5. `SiteId` and the site table; `OpId` replaces `_source_op_idx`.
+6. `ValueList` operands and results (G1).
+7. The remaining dense-id maps in hot passes move to `SecondaryMap` (blocks
+   moved in 1c).
+
+Each slice report gives spelled sites before and after by key, op size before
+and after, and Rust lines added and removed.
+
+### Regret check
+
+1. **Seam rows.** Closes HF-1068 and HF-1069. Advances HF-1070 (content
+   serialization, in-memory ids never persisted) and HF-1073 (side tables keyed
+   by `OpId` are pass fact contracts). Leaves HF-1071 and HF-1072 alone.
+2. **Swap points.** Readers use only accessors and builders, so storage
+   (enum or struct-of-arrays) can change without pass edits once the 5,494
+   `.blocks` uses and the 1,772 list uses are behind them. A pass with declared
+   fact inputs and outputs can move (HF-1073). A backend implements one
+   lowering trait over `TirFunction<Prepared>`.
+3. **Hard to change in two years.** The schema becomes the one op definition,
+   so a new way to describe ops is a generator change; acceptable, it is the
+   closed-world source of truth already. `ConstPool` is per module, so a
+   whole-program pool needs a link-time remap; acceptable, the loader and
+   inliner already remap.
+4. **Does not preclude.** Nothing here is built now.
+
+| Technique | Status under this design |
+|---|---|
+| Equality saturation (egg, MIT; egglog) | Allowed: `OpData` is `Copy + Eq + Hash` over interned ids, so an e-node is `(OpData, [EClassId])`. Rewrite rules must stay schema rows (as `CanonicalizeBinaryRule` is today), not Rust code. |
+| Translation validation, machine-checked passes (Alive2, MIT; CompCert) | Unblocked by slice 1a: each scalar row names a closed `Primitive` that `fold` interprets; an exporter can emit SMT-LIB or Lean from the same rows later. |
+| Profile-fed or learned inlining and specialization | Allowed: ids are not stable across builds, but a site's content (file, line, columns, `inlined_at` chain) is. Its hash is the profile key, and profile data is a side table keyed by `OpId`, filled at load. |
+| A second middle shape (sea-of-nodes, regions) | Allowed: the op map is separate from block order, so ops can float, provided passes use accessors only. |
+| WASM GC, typed references, tagged-memory hardware | Allowed: the op names no word layout or pointer width, and `ConstPool` holds bytes. NaN-boxing stays in lowering and the layout contract (HF-1071). |
+| Free-threading by default | Unblocked by slice 1e: the row's typed memory-effect set {read, write} x {local, shared} replaces `may_access_arbitrary_heap`. |
