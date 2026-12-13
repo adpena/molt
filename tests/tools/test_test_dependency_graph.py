@@ -1001,7 +1001,7 @@ def test_presubmit_binds_shared_files_to_the_executing_hosts_cell(
     )
     assert presubmit.run[shared].cells == ("linux-unit",)
     assert [(envelope.cells, envelope.targets) for envelope in presubmit.foreign] == [
-        (("other-os",), (hosted,))
+        (("other-os",), (shared, hosted))
     ]
     postsubmit = graph_selection(
         landing_graph,
