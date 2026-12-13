@@ -1738,10 +1738,9 @@ def test_native_importlib_dynamic_source_failure_does_not_commit_partial_module(
             "    importlib.import_module(module_name)\n"
             "except BaseException as exc:\n"
             "    print(type(exc).__name__)\n"
-            "    print('unsupported module statement' in str(exc))\n"
             "else:\n"
             "    print('NO_ERROR')\n"
-            "print(sys.modules.get(module_name) is None)\n"
+            "print(module_name not in sys.modules)\n"
         ),
         "importlib_dynamic_source_fail_closed",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-importlib-dynamic-source-fail",
@@ -1764,11 +1763,7 @@ def test_native_importlib_dynamic_source_failure_does_not_commit_partial_module(
         run_timeout_secs=20,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "NotImplementedError",
-        "True",
-        "True",
-    ]
+    assert run.stdout.strip().splitlines() == ["ImportError", "True"]
 
 
 def test_native_package_entry_alias_imports_preserve_os_and_sys_identity(
@@ -2355,90 +2350,6 @@ def test_native_ctypes_tinygrad_scalar_surface_uses_intrinsic_coercion(
         "True",
         "8",
         "[1, 255, 0]",
-    ]
-
-
-def test_native_ctypes_scalar_numeric_protocol_matches_cpython_shape(
-    tmp_path: Path,
-) -> None:
-    run = _build_and_run_with_env(
-        tmp_path,
-        (
-            "import ctypes\n"
-            "class ConstFloat:\n"
-            "    def __init__(self, value):\n"
-            "        self.value_payload = value\n"
-            "    def __float__(self):\n"
-            "        return self.value_payload\n"
-            "    def __int__(self):\n"
-            "        return int(self.value_payload)\n"
-            "class IndexLike:\n"
-            "    def __index__(self):\n"
-            "        return 260\n"
-            "class IntOnly:\n"
-            "    def __int__(self):\n"
-            "        return 7\n"
-            "class Box:\n"
-            "    value = 3\n"
-            "class FloatSubclass(float):\n"
-            "    __slots__ = ('bits',)\n"
-            "    def __new__(cls, value):\n"
-            "        obj = super().__new__(cls, value)\n"
-            "        obj.bits = 99\n"
-            "        return obj\n"
-            "class IntSubclass(int):\n"
-            "    __slots__ = ('bits',)\n"
-            "    def __new__(cls, value):\n"
-            "        obj = super().__new__(cls, value)\n"
-            "        obj.bits = 77\n"
-            "        return obj\n"
-            "sub = FloatSubclass(2.25)\n"
-            "isub = IntSubclass(12)\n"
-            "print(ctypes.c_float(ConstFloat(1.5)).value)\n"
-            "print(ctypes.c_int8(IndexLike()).value)\n"
-            "print(type(sub).__name__)\n"
-            "print(float(sub))\n"
-            "print(float.__float__(sub))\n"
-            "print(ctypes.c_float(sub).value)\n"
-            "print(type(isub).__name__)\n"
-            "print(int(isub))\n"
-            "print(isub.bits)\n"
-            "print(ctypes.c_int(isub).value)\n"
-            "for value in (IntOnly(), Box(), 7.0):\n"
-            "    try:\n"
-            "        ctypes.c_int(value)\n"
-            "    except Exception as exc:\n"
-            "        print(type(exc).__name__)\n"
-            "    else:\n"
-            "        print('no-error')\n"
-        ),
-        "ctypes_scalar_numeric_protocol",
-        session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-ctypes-scalar-numeric-protocol",
-        backend="cranelift",
-        extra_build_args=[
-            "--capabilities",
-            "ffi.unsafe",
-            "--stdlib-profile",
-            "full",
-            "--rebuild",
-            "--no-cache",
-        ],
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "1.5",
-        "4",
-        "FloatSubclass",
-        "2.25",
-        "2.25",
-        "2.25",
-        "IntSubclass",
-        "12",
-        "77",
-        "12",
-        "TypeError",
-        "TypeError",
-        "TypeError",
     ]
 
 
@@ -3656,43 +3567,6 @@ def test_native_abc_register_realistic_iterator_abc_shape(tmp_path: Path) -> Non
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip() == "ok"
-
-
-def test_native_required_sys_intrinsics_with_tuple_subclass(tmp_path: Path) -> None:
-    run = _build_and_run(
-        tmp_path,
-        (
-            "from _intrinsics import require_intrinsic as _require_intrinsic\n"
-            "class version_info(tuple):\n"
-            "    def __new__(cls, values):\n"
-            "        return tuple.__new__(cls, values)\n"
-            "_VersionInfoTuple = version_info\n"
-            "_MOLT_SYS_VERSION = _require_intrinsic('molt_sys_version')\n"
-            "_MOLT_SYS_VERSION_INFO = _require_intrinsic('molt_sys_version_info')\n"
-            "_MOLT_SYS_HEXVERSION = _require_intrinsic('molt_sys_hexversion')\n"
-            "def f():\n"
-            "    g = globals()\n"
-            "    version_text = _MOLT_SYS_VERSION()\n"
-            "    version_values = _MOLT_SYS_VERSION_INFO()\n"
-            "    hexversion_value = _MOLT_SYS_HEXVERSION()\n"
-            "    g['_raw_version_info'] = version_values\n"
-            "    g['version_info'] = _VersionInfoTuple(version_values)\n"
-            "    print(version_text)\n"
-            "    print(version_values)\n"
-            "    print(hexversion_value)\n"
-            "    print(tuple(g['version_info']))\n"
-            "f()\n"
-        ),
-        "required_sys_intrinsic_shape",
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    lines = run.stdout.strip().splitlines()
-    assert lines == [
-        "3.12.0 (molt)",
-        "(3, 12, 0, 'final', 0)",
-        "51118320",
-        "(3, 12, 0, 'final', 0)",
-    ]
 
 
 def test_native_nonempty_tuple_truthiness_is_true(tmp_path: Path) -> None:

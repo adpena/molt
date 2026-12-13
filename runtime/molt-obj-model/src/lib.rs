@@ -17,7 +17,6 @@ pub mod hash_policy;
 pub mod hierarchy;
 pub mod int_literal;
 pub mod python_version_generated;
-pub mod sequence_compare;
 pub use molt_text_storage as text_storage;
 pub mod timsort;
 pub mod unicode;

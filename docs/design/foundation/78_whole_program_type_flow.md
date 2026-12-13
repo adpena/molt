@@ -1008,6 +1008,29 @@ Cranelift 15.03 G -> 10.87 G (-27.7%; 18.15 G before S4). The
 remaining `super()` call is in `Mid.compute`, whose receiver is the later subclass `Leaf`
 (step 3).
 
+### 5.11 One known-callees table: tried and stopped (2026-11-20)
+
+Tried: one TIR pass, `known_callees`, holding a single table for functions,
+generators, intrinsics and guarded calls (§3.2, §3.7). Commits `c470ba9e48` and
+`b95a70e47a` built it (about 600 lines and 6 tests) and removed the Python
+rewrite of the same calls.
+
+Result: parity failed with the Python rewrite disabled.
+`bench_heap_canonical_cache` ran 4.652 G instructions against 2.739 G with
+the Python rewrite (+70%). Cause: `cell_callees` finds a cell's callee from the
+cell's store inside the TIR module. The stdlib compiles in the shared stdlib
+unit, so the store of `sys._MOLT_SYS_INTERN` is not in the program's module.
+
+Kept: `0f68a38964` (on main) calls proven intrinsic cells directly.
+`bench_heap_canonical_cache` 4.583 G -> 2.739 G (-40.2%), `bench_matrix_math`
+1.995 G -> 1.903 G (-4.6%); release native, macOS arm64, output identical.
+
+To resume: whole-program integration stamps the producer identity on each
+`init_once` read as typed attributes (function id, shape, parameters, body
+kind; or runtime function and arity), and the pass reads those attributes.
+Then `prove_init_once_calls` goes. Harvested 2026-12-12 from branch
+`slice/known-callees`.
+
 ## 6. Expected effect, stated as removed runtime calls
 
 The measure is runtime calls executed per iteration in a sampled profile (AGENTS.md, closed

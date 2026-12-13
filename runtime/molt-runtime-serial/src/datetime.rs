@@ -3000,7 +3000,7 @@ pub fn molt_datetime_format_time_attached_body(
     })
 }
 
-/// timedelta.__repr__()
+/// Nonzero arguments for timedelta.__repr__ in CPython field order.
 pub fn molt_timedelta_repr_attached_body(
     _py: &molt_runtime_core::PyToken,
     days_bits: u64,
@@ -3020,10 +3020,18 @@ pub fn molt_timedelta_repr_attached_body(
             Ok(v) => v,
             Err(e) => return e,
         };
-        let s = format!(
-            "timedelta(days={}, seconds={}, microseconds={})",
-            days, secs, us
-        );
+        let mut s = String::new();
+        for (name, value) in [("days", days), ("seconds", secs), ("microseconds", us)] {
+            if value != 0 {
+                if !s.is_empty() {
+                    s.push_str(", ");
+                }
+                write!(s, "{name}={value}").expect("writing to a String");
+            }
+        }
+        if s.is_empty() {
+            s.push('0');
+        }
         string_bits(_py, &s)
     })
 }

@@ -27,7 +27,7 @@ fail-loud, tested** countermeasure inside the driver.
 ## Direct integration for a small apparatus fix
 
 For a known cause in landing, gates, farm or queue, the authorized integrator
-lands one fix per stack the same hour. Prove it by use and explain each landing
+lands the fixes together in one batch the same hour and bisects a red batch. Prove it by use and explain each landing
 step over one second. Compiler stacks keep their full landing. Run the consumer
 gate on the exact paths before committing. From the exclusive clean checkout
 at the reviewed commit, with authority to publish to main, run

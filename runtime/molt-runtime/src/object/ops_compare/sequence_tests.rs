@@ -267,7 +267,7 @@ fn bytearray_declaring_comparison_uses_owned_buffer_protocol() {
         use crate::builtins::array_mod::{
             molt_array_append_attached_body, molt_array_new_attached_body,
         };
-        use molt_obj_model::sequence_compare::RichCompareOp;
+        use molt_scalar::comparison::RichCompareOp;
         let format = MoltObject::from_ptr(alloc_string(py, b"B")).bits();
         let handle = molt_array_new_attached_body(py, format);
         let array = crate::test_support::declared_array_buffer_instance(py, handle);

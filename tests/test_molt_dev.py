@@ -155,6 +155,7 @@ from tools.driver_errors import (  # noqa: E402
     DriverError,
     CandidateFailure,
     GateFailure,
+    GateStopped,
     PublicationUnconfirmed,
 )
 from tools.molt_dev_common import _run_fast_captured_command  # noqa: E402
@@ -5808,7 +5809,6 @@ def test_queue_records_a_closed_farm_refusal_and_serves_the_next_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools import molt_dev_queue as queue
-    from tools.trunk_landing import RemoteGateStopped
 
     _, work = origin_and_clone
     _counting_policy(work, tmp_path / "gate-runs.txt")
@@ -5822,9 +5822,7 @@ def test_queue_records_a_closed_farm_refusal_and_serves_the_next_batch(
     def integrate(_args: argparse.Namespace) -> None:
         attempts.append(len(queue.pending(paths)))
         if len(attempts) == 1:
-            raise RemoteGateStopped(
-                "remote landing published no receipt: disk admission"
-            )
+            raise GateStopped("remote landing published no receipt: disk admission")
         raise CandidateFailure("later candidate was tested")
 
     monkeypatch.setattr(drv, "cmd_integrate", integrate)
@@ -12227,7 +12225,7 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records(
     assert trunk_landing.execute(record, tmp_path) == 1
     failure = json.loads((tmp_path / "receipt.json").read_bytes())
     assert failure["passed"] == []
-    with pytest.raises(trunk_landing.RemoteGateStopped, match="incomplete or unknown"):
+    with pytest.raises(GateStopped, match="incomplete or unknown"):
         trunk_landing.admit_result(failure, refused, config=config)
     base = {
         "schema": trunk_landing.SCHEMA,
@@ -12413,8 +12411,19 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
     )
 
     if route == "queue":
-        with pytest.raises(DriverError, match="reached its 1 s deadline"):
-            drv.cmd_integrate(_integrate_ns(drv, repo=str(work)))
+        replay = failed_gate(SelectedGate(commands[0], ()))
+        monkeypatch.setattr(
+            molt_dev_queue, "main_red_failures", lambda _paths: (replay,)
+        )
+        head = _git(work, "rev-parse", "HEAD").stdout.strip()
+        paths, requests = _enqueue(drv, work, head)
+        assert _run_queue(drv, work) == EXIT_OK
+        stopped = molt_dev_queue.read_result(paths, requests[0].id)
+        assert stopped["status"] == "stopped"
+        assert stopped["stop"] == {"stage": "precheck", "reason": "red_main"}
+        assert "red main still has unproved landing obligations" in stopped["detail"]
+        assert "reached its 1 s deadline" in stopped["detail"]
+        assert not molt_dev_queue.pending(paths)
     else:
         assert _land_fast(drv, work, "--no-push") == EXIT_FAIL
     assert later.read_text(encoding="utf-8") == "completed\n"
@@ -12637,8 +12646,30 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(cargo) == "b"
     assert pick(python) == "a"
     states["b"] = room
-    candidates = trunk_landing._pinned_hosts(tools / "cross_hosts.toml")
-    candidates[1].gate_purposes += (FarmPurpose.POSTSUBMIT,)
+    # Both hosts now accept only exec. An older controller can still
+    # own the service lock or an unlabelled slot on either host.
+    states["a"] = replace(room, busy_slots=(0,), holders=(None,))
+    assert pick(python) == "b"
+    states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
+    assert pick(python) == "a"
+    # A spare slot beside a landing only admits work whose declared
+    # growth preserves the floor for the next nested build (810e31e5).
+    from tools.trunk_loop import FarmDemand
+
+    growth = FarmDemand.from_gates([cargo]).growth(
+        trunk_landing._pinned_hosts(tools / "cross_hosts.toml")[0]
+    )
+    states["b"] = replace(room, holders=(None,), busy_slots=(0,))
+    for holder in (FarmPurpose.LANDING, FarmPurpose.PRECHECK):
+        states["a"] = replace(
+            room, free_bytes=floor + growth - 1, busy_slots=(0,), holders=(holder,)
+        )
+        with pytest.raises(DriverError, match="worker growth crosses"):
+            pick(cargo)
+        assert pick(python) == "a"
+        states["a"] = replace(states["a"], free_bytes=floor + growth)
+        assert pick(cargo) == "a"
+    states["b"] = room
     states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))
     assert pick(python) == "b"
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))
@@ -18086,9 +18117,7 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
     )
     # A second cancellation attempt would violate the one attempted above.
     error = (
-        trunk_landing.RemoteGateStopped
-        if stop == "vanished"
-        else trunk_landing.RemoteGateClosureUnproven
+        GateStopped if stop == "vanished" else trunk_landing.RemoteGateClosureUnproven
     )
     with pytest.raises(error, match=str(record)):
         trunk_landing.run_remote_keep_going(

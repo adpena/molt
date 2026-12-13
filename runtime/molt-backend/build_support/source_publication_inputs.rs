@@ -21,17 +21,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Watch the same trees for additions that the digest walks for bytes.
-pub const PRODUCER_TREES: &[&str] = &[
-    "runtime/molt-discovery/src",
-    "runtime/molt-backend/src/backend_process/owner_scans",
-    "runtime/molt-backend/src/source_bodies",
-    "runtime/molt-python-identity/src",
-    "runtime/molt-ir/src/tir/lowering_model",
+pub const PRODUCER_TREES: &[(&str, &str)] = &[
+    ("runtime/molt-discovery/src", "rs"),
+    ("runtime/molt-backend/src/backend_process/owner_scans", "rs"),
+    ("runtime/molt-backend/src/source_bodies", "rs"),
+    ("runtime/molt-python-identity/src", "rs"),
+    ("runtime/molt-ir/src/tir/lowering_model", "rs"),
+    ("runtime/molt-scalar/src", "rs"),
+    ("vendor/rust/ruff_unicode_names2/src", "rs"),
+    ("vendor/rust/ruff_unicode_names2/data", "txt"),
 ];
 
 const SOURCE_BODY_INPUTS: &[&str] = &[
     "runtime/molt-backend/src/source_bodies.rs",
     "runtime/molt-python-identity/Cargo.toml",
+    "runtime/molt-scalar/Cargo.toml",
     "runtime/molt-codegen-abi/src/code_location.rs",
     "runtime/molt-codegen-abi/src/exception_kinds_generated.rs",
     "runtime/molt-codegen-abi/src/exception_layout.rs",
@@ -70,8 +74,8 @@ pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
     let carrier = backend.join("src/backend_process");
     inputs.push(carrier.join("protocol/schema_generated.rs"));
     inputs.push(carrier.join("syntax_facts.rs"));
-    for tree in PRODUCER_TREES {
-        files_with_extension(&workspace.join(tree), "rs", &mut inputs)?;
+    for &(tree, extension) in PRODUCER_TREES {
+        files_with_extension(&workspace.join(tree), extension, &mut inputs)?;
     }
     inputs.extend(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)));
     let unicode = workspace.join("runtime/molt-obj-model/src");
@@ -80,8 +84,6 @@ pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
     let names = workspace.join("vendor/rust/ruff_unicode_names2");
     inputs.push(names.join("Cargo.toml"));
     inputs.push(names.join("build.rs"));
-    files_with_extension(&names.join("src"), "rs", &mut inputs)?;
-    files_with_extension(&names.join("data"), "txt", &mut inputs)?;
     Ok(inputs)
 }
 
@@ -196,6 +198,8 @@ mod tests {
         let model = workspace.join("runtime/molt-ir/src/tir/lowering_model/regions.rs");
         write(&identity, "\n");
         write(&model, "\n");
+        let scalar = workspace.join("runtime/molt-scalar/src/lib.rs");
+        write(&scalar, "\n");
         for input in SOURCE_BODY_INPUTS {
             write(&workspace.join(input), "\n");
         }
@@ -214,6 +218,9 @@ mod tests {
                 nested.clone(),
                 identity,
                 model,
+                scalar,
+                names.join("src/lib.rs"),
+                names.join("data/UnicodeData.txt"),
             ]
             .into_iter()
             .chain(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)))
@@ -222,8 +229,6 @@ mod tests {
                 unicode.join("unicode_generated.rs"),
                 names.join("Cargo.toml"),
                 names.join("build.rs"),
-                names.join("src/lib.rs"),
-                names.join("data/UnicodeData.txt"),
             ])
             .collect::<Vec<_>>()
         );

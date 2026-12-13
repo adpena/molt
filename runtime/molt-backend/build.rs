@@ -25,7 +25,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     let workspace = source_publication_inputs::workspace_root(&root).expect("workspace root");
-    for tree in source_publication_inputs::PRODUCER_TREES {
+    for &(tree, _) in source_publication_inputs::PRODUCER_TREES {
         println!("cargo:rerun-if-changed={}", workspace.join(tree).display());
     }
     let mut hasher = Sha256::new();

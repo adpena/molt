@@ -513,6 +513,68 @@ enum ArrayStorageError {
     Exception(crate::BuiltinExc, Cow<'static, str>),
     Allocation,
     ExtendedSlice { replacement: usize, expected: usize },
+    UnicodeItem(UnicodeItemRefusal),
+}
+
+#[derive(Clone, Copy)]
+enum UnicodeItemRefusal {
+    NotStr(u64),
+    Length(usize),
+    WideCharacter(u64),
+}
+
+impl UnicodeItemRefusal {
+    fn raise(self, py: &PyToken<'_>) -> u64 {
+        use crate::object::ops_format::{FormatError, FormatOutput, FormatWriter};
+
+        if !crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
+            return raise_exception(
+                py,
+                BuiltinExc::TypeError,
+                "array item must be unicode character",
+            );
+        }
+        let message = (|| {
+            let mut writer = FormatWriter::new(py);
+            match self {
+                Self::NotStr(bits) => {
+                    let name = crate::object::ops_format::format_diagnostic_type_name_bytes(
+                        py,
+                        obj_from_bits(bits),
+                    );
+                    if crate::exception_pending(py) {
+                        return Err(FormatError::Pending);
+                    }
+                    writer.append_bytes(b"array item must be a unicode character, not ")?;
+                    writer.append_bytes(&name)?;
+                }
+                Self::Length(length) => {
+                    writer.append_bytes(format!(
+                        "array item must be a unicode character, not a string of length {length}"
+                    ).as_bytes())?;
+                }
+                Self::WideCharacter(bits) => {
+                    writer.append_bytes(b"string ")?;
+                    writer.append_output(
+                        FormatOutput::OwnedString(
+                            crate::object::ops_convert::molt_ascii_from_obj_attached_body(py, bits),
+                        ),
+                        false,
+                    )?;
+                    writer.append_bytes(b" cannot be converted to a single wchar_t character")?;
+                }
+            }
+            writer.finish().into_bytes_result(py)
+        })();
+        match message {
+            Ok(bytes) => crate::builtins::exceptions::raise_exception_bytes(
+                py,
+                BuiltinExc::TypeError,
+                &bytes,
+            ),
+            Err(error) => error.raise(py),
+        }
+    }
 }
 
 impl ArrayStorageError {
@@ -523,6 +585,7 @@ impl ArrayStorageError {
     fn raise(self, py: &PyToken<'_>) -> u64 {
         match self {
             Self::Exception(kind, message) => raise_exception::<u64>(py, kind, &message),
+            Self::UnicodeItem(error) => error.raise(py),
             Self::Allocation => {
                 crate::record_memory_error_without_allocation(py);
                 MoltObject::none().bits()
@@ -571,11 +634,6 @@ fn ensure_array_resizable(handle: &ArrayHandle) -> Result<(), ArrayStorageError>
     } else {
         Ok(())
     }
-}
-
-fn storage_elem(py: &PyToken<'_>, tc: Typecode, bits: u64) -> Result<ArrayElem, ArrayStorageError> {
-    elem_from_bits_unraised(py, tc, bits)
-        .map_err(|(kind, message)| ArrayStorageError::Exception(kind, message))
 }
 
 fn copy_array_bytes(bytes: &[u8]) -> Result<Vec<u8>, ArrayStorageError> {
@@ -750,53 +808,46 @@ fn array_index_arg_from_bits(_py: &PyToken<'_>, index_bits: u64) -> Option<i64> 
     index_i64_with_overflow(_py, index_bits, &err, None)
 }
 
-/// A `u` array item: a one-character str. The refusal follows the target
-/// Python's wording: through 3.13 `array item must be unicode character`;
-/// from 3.14 it names the item's type or the string's length
-/// (`Modules/arraymodule.c`, `u_setitem`).
-fn unicode_item(py: &PyToken<'_>, value_bits: u64) -> Result<ArrayElem, Cow<'static, str>> {
-    let Some(text) = string_obj_to_owned(obj_from_bits(value_bits)) else {
-        return Err(
-            if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
-                format!(
-                    "array item must be a unicode character, not {}",
-                    crate::class_name_for_error(crate::type_of_bits(py, value_bits))
-                )
-                .into()
-            } else {
-                "array item must be unicode character".into()
-            },
-        );
-    };
-    let mut chars = text.chars();
-    match (chars.next(), chars.next()) {
-        (Some(c), None) => Ok(ArrayElem::Char(u32::from(c))),
-        _ if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) => Err(format!(
-            "array item must be a unicode character, not a string of length {}",
-            text.chars().count()
-        )
-        .into()),
-        _ => Err("array item must be unicode character".into()),
-    }
-}
-
+/// A `u` item is a single code point that fits the target wchar_t.
 /// An element of an int array: an i64, or a u64 above `i64::MAX` (the upper
 /// half of `Q` and 8-byte `L`), which packing range-checks per typecode. A
 /// wider int overflows, as CPython's C conversion does; a non-int is a type
 /// error.
-fn elem_from_bits_unraised(
-    py: &PyToken<'_>,
-    tc: Typecode,
-    value_bits: u64,
-) -> Result<ArrayElem, (crate::BuiltinExc, Cow<'static, str>)> {
+fn storage_elem(tc: Typecode, value_bits: u64) -> Result<ArrayElem, ArrayStorageError> {
     let obj = obj_from_bits(value_bits);
     if tc == Typecode::U {
-        return unicode_item(py, value_bits)
-            .map_err(|message| (crate::BuiltinExc::TypeError, message));
+        // The caller pins the argument (or its source list) through admission.
+        // Python strings contain code points, including isolated surrogates.
+        return unsafe {
+            crate::object::ops_format::with_string_bytes(obj, |bytes| {
+                let mut points = molt_obj_model::text_storage::code_points(bytes);
+                match (points.next(), points.next()) {
+                    (Some(code), None) if wchar_itemsize() == 2 && code > u32::from(u16::MAX) => {
+                        Err(ArrayStorageError::UnicodeItem(
+                            UnicodeItemRefusal::WideCharacter(value_bits),
+                        ))
+                    }
+                    (Some(code), None) => Ok(ArrayElem::Char(code)),
+                    (first, second) => {
+                        Err(ArrayStorageError::UnicodeItem(UnicodeItemRefusal::Length(
+                            usize::from(first.is_some())
+                                + usize::from(second.is_some())
+                                + points.count(),
+                        )))
+                    }
+                }
+            })
+        }
+        .unwrap_or(Err(ArrayStorageError::UnicodeItem(
+            UnicodeItemRefusal::NotStr(value_bits),
+        )));
     }
     if tc.is_float() {
         let Some(v) = to_f64(obj) else {
-            return Err((crate::BuiltinExc::TypeError, "a float is required".into()));
+            return Err(ArrayStorageError::exception(
+                crate::BuiltinExc::TypeError,
+                "a float is required",
+            ));
         };
         return Ok(ArrayElem::Float(v));
     }
@@ -815,11 +866,14 @@ fn elem_from_bits_unraised(
             Typecode::UI | Typecode::UL => "Python int too large to convert to C unsigned long",
             _ => "Python int too large to convert to C long",
         };
-        return Err((crate::BuiltinExc::OverflowError, message.into()));
+        return Err(ArrayStorageError::exception(
+            crate::BuiltinExc::OverflowError,
+            message,
+        ));
     }
-    Err((
+    Err(ArrayStorageError::exception(
         crate::BuiltinExc::TypeError,
-        "an integer is required".into(),
+        "an integer is required",
     ))
 }
 
@@ -835,13 +889,12 @@ fn elem_to_bits(py: &PyToken<'_>, elem: ArrayElem) -> Option<u64> {
         }
         ArrayElem::Float(v) => crate::object::ops::float_result_bits(py, v),
         ArrayElem::Char(c) => {
-            let mut buf = [0u8; 4];
-            let text = char::from_u32(c)?.encode_utf8(&mut buf);
-            let ptr = crate::object::builders::alloc_string(py, text.as_bytes());
-            if ptr.is_null() {
-                return None;
-            }
-            MoltObject::from_ptr(ptr).bits()
+            // Raw bytes can hold a value outside Python's code point domain.
+            // chr owns both that diagnostic and lone surrogate construction.
+            crate::object::ops_sys::molt_chr_attached_body(
+                py,
+                MoltObject::from_int(i64::from(c)).bits(),
+            )
         }
     };
     (!obj_from_bits(bits).is_none()).then_some(bits)
@@ -913,7 +966,7 @@ pub(crate) fn molt_array_from_list_attached_body(
         let result: Result<(), ArrayStorageError> = unsafe {
             crate::object::seq_access::with_borrowed(list_ptr, |seq| {
                 for &bits in seq {
-                    let elem = storage_elem(_py, tc, bits)?;
+                    let elem = storage_elem(tc, bits)?;
                     let mut encoded = [0; 8];
                     let size = handle
                         .encode_elem_into(elem, &mut encoded)
@@ -949,7 +1002,7 @@ pub(crate) fn molt_array_append_attached_body(
         array_status(
             py,
             with_array_storage(&cell, |handle| {
-                let elem = storage_elem(_py, handle.typecode, value_bits)?;
+                let elem = storage_elem(handle.typecode, value_bits)?;
                 let mut encoded = [0; 8];
                 let size = handle
                     .encode_elem_into(elem, &mut encoded)
@@ -1004,7 +1057,7 @@ pub(crate) fn molt_array_extend_attached_body(
                     .try_reserve_exact(additional)
                     .map_err(|_| ArrayStorageError::Allocation)?;
                 for &bits in seq {
-                    let elem = storage_elem(_py, handle.typecode, bits)?;
+                    let elem = storage_elem(handle.typecode, bits)?;
                     let mut item = [0; 8];
                     let size = handle
                         .encode_elem_into(elem, &mut item)
@@ -1270,7 +1323,7 @@ pub(crate) fn molt_array_setitem_attached_body(
                         "array assignment index out of range",
                     ));
                 }
-                let elem = storage_elem(_py, handle.typecode, value_bits)?;
+                let elem = storage_elem(handle.typecode, value_bits)?;
                 handle.set_elem(index as usize, elem).map_err(|message| {
                     ArrayStorageError::exception(crate::BuiltinExc::OverflowError, message)
                 })
@@ -1612,7 +1665,7 @@ pub(crate) fn molt_array_insert_attached_body(
         array_status(
             py,
             with_array_storage(&cell, |handle| {
-                let elem = storage_elem(_py, handle.typecode, value_bits)?;
+                let elem = storage_elem(handle.typecode, value_bits)?;
                 let mut encoded = [0; 8];
                 let size = handle
                     .encode_elem_into(elem, &mut encoded)
@@ -1651,7 +1704,7 @@ pub(crate) fn molt_array_remove_attached_body(
         };
         let result = with_array_storage(&cell, |handle| {
             let tc = handle.typecode;
-            let target = storage_elem(_py, tc, value_bits)?;
+            let target = storage_elem(tc, value_bits)?;
             let n = handle.len();
             let mut found: Option<usize> = None;
             for i in 0..n {
@@ -1717,7 +1770,7 @@ pub(crate) fn molt_array_count_attached_body(
         };
         let result = with_array_storage(&cell, |handle| {
             let tc = handle.typecode;
-            let target = storage_elem(_py, tc, value_bits)?;
+            let target = storage_elem(tc, value_bits)?;
             // SIMD fast path for byte typecodes: use memchr for O(n/16) counting
             if matches!(tc, Typecode::UB) {
                 if let ArrayElem::Uint(v) = target {
@@ -1773,7 +1826,7 @@ pub(crate) fn molt_array_index_attached_body(
         };
         let result = with_array_storage(&cell, |handle| {
             let tc = handle.typecode;
-            let target = storage_elem(_py, tc, value_bits)?;
+            let target = storage_elem(tc, value_bits)?;
             // SIMD fast path for byte typecodes: use memchr for O(n/16) search
             if matches!(tc, Typecode::UB) {
                 if let ArrayElem::Uint(v) = target {

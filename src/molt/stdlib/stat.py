@@ -117,8 +117,9 @@ if _HAS_313_CONSTANTS:
     SF_RESTRICTED = _SF_RESTRICTED
     SF_FIRMLINK = _SF_FIRMLINK
     SF_DATALESS = _SF_DATALESS
-    SF_SUPPORTED = _SF_SUPPORTED
-    SF_SYNTHETIC = _SF_SYNTHETIC
+    if _SF_SUPPORTED:
+        SF_SUPPORTED = _SF_SUPPORTED
+        SF_SYNTHETIC = _SF_SYNTHETIC
 else:
     if any(
         value != 0
@@ -150,6 +151,20 @@ else:
         )
     ):
         raise RuntimeError("stat constants intrinsic returned unexpected Windows payload")
+
+# CPython 3.15.2 Lib/stat.py (PSF-2.0) publishes these constants on
+# every target, independently of whether os.statx is available.
+if sys.version_info >= (3, 15):
+    STATX_ATTR_COMPRESSED = 0x00000004
+    STATX_ATTR_IMMUTABLE = 0x00000010
+    STATX_ATTR_APPEND = 0x00000020
+    STATX_ATTR_NODUMP = 0x00000040
+    STATX_ATTR_ENCRYPTED = 0x00000800
+    STATX_ATTR_AUTOMOUNT = 0x00001000
+    STATX_ATTR_MOUNT_ROOT = 0x00002000
+    STATX_ATTR_VERITY = 0x00100000
+    STATX_ATTR_DAX = 0x00200000
+    STATX_ATTR_WRITE_ATOMIC = 0x00400000
 
 S_ENFMT = S_ISGID
 S_IREAD = S_IRUSR

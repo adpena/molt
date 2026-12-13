@@ -11587,6 +11587,7 @@
           "runtime/molt-stdlib-*/**",
           "runtime/molt-python-codec/**",
           "runtime/molt-text-storage/**",
+          "runtime/molt-scalar/**",
           "runtime/molt-obj-model/**",
           "runtime/molt-codegen-abi/**",
           "runtime/molt-cpython-abi/**",

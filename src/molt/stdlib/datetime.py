@@ -261,7 +261,16 @@ class timedelta:
         return str(_MOLT_TIMEDELTA_STR(self.days, self.seconds, self.microseconds))
 
     def __repr__(self) -> str:
-        return str(_MOLT_TIMEDELTA_REPR(self.days, self.seconds, self.microseconds))
+        # CPython's delta_repr prefixes tp_name: `datetime.timedelta` for the
+        # exact type, a subclass's own name otherwise.
+        cls = type(self)
+        name = (
+            "datetime.timedelta"
+            if cls is timedelta
+            else type.__dict__["__name__"].__get__(cls)
+        )
+        fields = str(_MOLT_TIMEDELTA_REPR(self.days, self.seconds, self.microseconds))
+        return f"{name}({fields})"
 
 
 class tzinfo:
@@ -460,8 +469,11 @@ class time:
         )
 
     def __hash__(self) -> int:
+        # Equality currently compares wall-clock fields for all time values.
         return int(
-            _MOLT_DT_HASH_TIME(self.hour, self.minute, self.second, self.microsecond)
+            _MOLT_DT_HASH_TIME(
+                self.hour, self.minute, self.second, self.microsecond, None
+            )
         )
 
     def __eq__(self, other: object) -> bool:

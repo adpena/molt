@@ -204,7 +204,7 @@ pub(crate) fn molt_slice_eq_attached_body(
             py,
             slice_bits,
             other_bits,
-            molt_obj_model::sequence_compare::RichCompareOp::Eq,
+            molt_scalar::comparison::RichCompareOp::Eq,
         )
     })
 }

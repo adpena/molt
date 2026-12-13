@@ -167,6 +167,8 @@ from tools.driver_errors import (  # noqa: E402
     CandidateFailure,
     DriverError,
     GateFailure,
+    GateStopped,
+    StopReason,
     PublicationRace,
     PublicationUnconfirmed,
     RebaseConflict,
@@ -1876,6 +1878,7 @@ def _integrate_exclusive(
     if not dry:
         _assert_integration_source(git, selected_commit)
         passed = [*remote_ran, *local_passed]
+        stop_reason = StopReason.INCOMPLETE
         if keep_going:
             (failures if failures else unproved).extend(
                 f"selected gate without passing evidence: {_gate_display(gate.command)}"
@@ -1886,6 +1889,7 @@ def _integrate_exclusive(
                 git, selected_commit, main_red_failures(paths), passed
             )
             if missing:
+                stop_reason = StopReason.RED_MAIN
                 unproved.append(
                     "red main still has unproved landing obligations: "
                     + ", ".join(failure.name for failure in missing)
@@ -1909,7 +1913,7 @@ def _integrate_exclusive(
             failures=[*failures, *unproved],
         )
         if unproved:
-            raise DriverError("\n".join([*failures, *unproved]))
+            raise GateStopped("\n".join([*failures, *unproved]), reason=stop_reason)
         if failures:
             raise CandidateFailure("\n".join(failures))
 

@@ -35,11 +35,24 @@ print(array("d", [1.5]).count(1.5), array("d", [1.0]).count(1), a == [1, 2, 3])
 # `u` arrays hold one-character strings.
 u = array("u", "xy")
 print(u[0], u.tolist(), u.count("x"), u.index("y"), u == array("u", "xy"), u < array("u", "xz"))
-for bad in [1, "ab"]:
+surrogates = array("u", [chr(0xD800), chr(0xDFFF)])
+print("unicode code points", [ord(item) for item in surrogates.tolist()])
+
+
+class Container:
+    class Item:
+        pass
+
+
+for bad in [1, Container.Item(), "", "ab", chr(0xD800) + chr(0xDFFF)]:
     try:
         array("u", [bad])
     except TypeError as exc:
         print("u TypeError", exc)
+try:
+    print("non-BMP element", ord(array("u", [chr(0x1F642)])[0]))
+except TypeError as exc:
+    print("u TypeError", exc)
 print(u == array("q", [120, 121]))
 try:
     u < array("q", [1])

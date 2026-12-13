@@ -29,7 +29,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
-from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
+from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
 from tools.molt_dev_gates import GateMemoryObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
@@ -101,10 +101,10 @@ class FarmState:
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
 
-    def protects_postsubmit(self, host: Host) -> bool:
-        return FarmPurpose.POSTSUBMIT in host.gate_purposes and (
-            FarmPurpose.POSTSUBMIT in self.holders or None in self.holders
-        )
+    def protects_postsubmit(self) -> bool:
+        # A live run can outlast the inventory that placed it. Only a
+        # descriptor-bound purpose excludes post-submit on an occupied slot.
+        return FarmPurpose.POSTSUBMIT in self.holders or None in self.holders
 
 
 def farm_state(host: Host) -> FarmState:
@@ -277,7 +277,8 @@ def place_run(
 
     demand = FarmDemand.from_gates(gates)
     scratch = scratch_budget_bytes({})
-    floor = minimum_headroom_bytes({}) if demand.builds else scratch
+    build_floor = minimum_headroom_bytes({})
+    floor = build_floor if demand.builds else scratch
     # Temporary outputs share the guest volume with Cargo. Preserve the
     # floor for the next child. A target-free run already budgets scratch.
     transient = scratch if demand.builds else 0
@@ -299,20 +300,35 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
-            if purpose in (
-                FarmPurpose.EXEC,
-                FarmPurpose.MEASUREMENT,
-            ) and state.protects_postsubmit(host):
-                facts[host.name] = dict(
-                    asdict(state), refused="postsubmit active or holder unknown"
-                )
-                continue
+            growth = demand.growth(host)
+            landing_margin = None
+            if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
+                if state.protects_postsubmit():
+                    facts[host.name] = dict(
+                        asdict(state), refused="postsubmit active or holder unknown"
+                    )
+                    continue
+                if any(
+                    holder in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+                    for holder in state.holders
+                ):
+                    # A free slot can still consume the build floor that an
+                    # admitted landing must check again at its next Cargo child.
+                    landing_margin = state.free_bytes - growth - build_floor
+                    if landing_margin < 0:
+                        facts[host.name] = dict(
+                            asdict(state),
+                            growth_bytes=growth,
+                            landing_margin=landing_margin,
+                            refused="worker growth crosses the active landing build floor",
+                        )
+                        continue
             backing = None
             if host.lima_vm is not None:
                 try:
                     volume = BuildVolume.at(host.lima_dir)
                     probe = volume.lima_room(
-                        host.lima_dir, demand.growth(host), kind=demand.storage_kind
+                        host.lima_dir, growth, kind=demand.storage_kind
                     ).probes[0]
                 except DiskCapacityError as exc:
                     if not exc.rejected:
@@ -325,14 +341,10 @@ def place_run(
                 backing = probe.available_bytes - probe.required_bytes
             if host.wsl_distribution:
                 try:
-                    require_wsl_headroom(host, state.used_bytes, demand.growth(host))
+                    require_wsl_headroom(host, state.used_bytes, growth)
                 except WslShortfall:
                     assert host.wsl_disk_gb is not None
-                    backing = (
-                        host.wsl_disk_gb * 1024**3
-                        - state.used_bytes
-                        - demand.growth(host)
-                    )
+                    backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
             work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
@@ -360,7 +372,8 @@ def place_run(
                 overlap_floor=overlap_floor,
                 minimum_memory=memory,
                 requested_cpus=cpus,
-                growth_bytes=demand.growth(host),
+                growth_bytes=growth,
+                landing_margin=landing_margin,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
                 wait_resources=bool(score[2]),
@@ -450,10 +463,6 @@ def request_digest(request: dict) -> str:
     return hashlib.sha256(
         json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
-class RemoteGateStopped(DriverError):
-    """Farm admission refused or the run closed without deciding the candidate."""
 
 
 class CollectedLanding(TypedDict):
@@ -589,7 +598,7 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
             f"remote landing receipt has an unknown status: {receipt.get('status')!r}"
         ) from exc
     if status is TerminalStatus.INFRASTRUCTURE:
-        raise RemoteGateStopped(
+        raise GateStopped(
             f"remote landing infrastructure stopped: {receipt.get('error')}"
         )
     if receipt.get("source_tree_state") != SourceTreeState.CLEAN:
@@ -750,9 +759,7 @@ def _remote_run(
             superseded=superseded,
         )
     except DiskCapacityError as exc:
-        raise RemoteGateStopped(
-            f"remote landing capacity refused on {host}: {exc}"
-        ) from exc
+        raise GateStopped(f"remote landing capacity refused on {host}: {exc}") from exc
     except DriverError:
         raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -932,7 +939,7 @@ def _run_remote(
         raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
     except trunk_loop.WorkerVanished as exc:
         if purpose is FarmPurpose.POSTSUBMIT:
-            raise RemoteGateStopped(f"{exc}; record {record_path}") from exc
+            raise GateStopped(f"{exc}; record {record_path}") from exc
         raise
     except trunk_loop.RunCancelled as exc:
         trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
@@ -954,7 +961,7 @@ def _run_remote(
         # carries holds the first; the cell's run.log, when present, the second.
         log = result.parent / "worker.log"
         run_log = result.parent / "run.log"
-        raise RemoteGateStopped(
+        raise GateStopped(
             "remote landing published no receipt: "
             + (
                 terminal_exception(run_log, include_exit=True)
@@ -1317,7 +1324,7 @@ def main() -> int:
             try:
                 state = farm_state(host)
                 target = reclaim_target_bytes({})
-                if state.protects_postsubmit(host):
+                if state.protects_postsubmit():
                     print(f"{host.name}: postsubmit active or holder unknown")
                 elif state.free_bytes < target:
                     reclaim_remote(

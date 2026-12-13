@@ -61,76 +61,21 @@ def _is_retired_copy(repo: Path) -> bool:
     return repo.name.startswith(".") and _RETIRED_MARKER in repo.name
 
 
-# Ignored output that tools regenerate from source: removing it loses nothing.
-# Each name is a directory a build or tool cache writes inside a checkout; the
-# storage authority's regenerable checkout classes (custody_layout) add their
-# own roots. Anything else ignored, and every untracked file, is a survivor.
-REBUILDABLE_IGNORED_DIRS = frozenset(
-    {
-        "target",
-        "__pycache__",
-        ".bytecode",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".mypy_cache",
-        ".hypothesis",
-        ".lake",
-        "node_modules",
-        ".molt_cache",
-        ".venv",
-        ".molt-venv",
-    }
-)
 _SURVIVOR_REPORT_LIMIT = 40
 
 
-def _regenerable_checkout_roots() -> tuple[str, ...]:
-    import typing
-
-    from molt.custody_layout import Regenerable, StorageClass, storage_rule
-
-    roots = []
-    for kind in typing.get_args(StorageClass):
-        rule = storage_rule(kind)
-        if rule.volume == "checkout" and isinstance(rule.retention, Regenerable):
-            if rule.relative:
-                roots.append("/".join(rule.relative) + "/")
-    return tuple(roots)
-
-
 def untracked_survivors(git: Git) -> list[str]:
-    """Untracked and ignored paths a removal would destroy that no tool rebuilds.
+    """Untracked paths a removal would destroy.
 
-    One `git status` reads both; Git collapses an ignored or untracked
-    directory to one entry, so the read stays bounded by the tree's top-level
-    shape, not by its file count.
+    `.gitignore` is the one authority for what a checkout may lose: an ignored
+    path is declared output and goes with the tree. Only a path Git reports as
+    untracked is unowned work. Git collapses an untracked directory to one
+    entry, so the read is bounded by the tree's top-level shape.
     """
     out = git._run(
-        [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--ignored=traditional",
-            "--untracked-files=normal",
-        ]
+        ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]
     ).stdout
-    roots = _regenerable_checkout_roots()
-    survivors = []
-    for entry in filter(None, out.split("\0")):
-        code, path = entry[:2], entry[3:]
-        if code not in ("!!", "??"):
-            continue
-        if code == "!!" and (
-            path.startswith(roots)
-            or any(
-                part in REBUILDABLE_IGNORED_DIRS
-                or part.startswith((".molt_cache", ".uv-cache"))
-                for part in path.split("/")
-            )
-        ):
-            continue
-        survivors.append(f"{code} {path}")
-    return survivors
+    return [e for e in filter(None, out.split("\0")) if e.startswith("?? ")]
 
 
 def cleanup_worktree(
@@ -148,8 +93,8 @@ def cleanup_worktree(
         (`landing_representation`): merges require actual ancestry; ordinary
         commits also admit Change-Id or patch-id, OR
       * tracked staged/unstaged (non-ignored) changes exist, OR
-      * an untracked file, or an ignored path that is not a rebuildable
-        output (`untracked_survivors`), exists; the survivors are printed.
+      * an untracked file exists (`untracked_survivors`); ignored paths are
+        declared output and go with the tree.
     --force (force_sha set) overrides all three, but only when force_sha names the
     exact HEAD being abandoned (so an abandon is deliberate + auditable).
     """
@@ -163,7 +108,7 @@ def cleanup_worktree(
         shown = survivors[:_SURVIVOR_REPORT_LIMIT]
         more = len(survivors) - len(shown)
         _warn(
-            f"{len(survivors)} untracked or ignored path(s) no tool rebuilds:\n  "
+            f"{len(survivors)} untracked path(s) no tool rebuilds:\n  "
             + "\n  ".join(shown)
             + (f"\n  ... and {more} more" if more else "")
         )
@@ -180,9 +125,7 @@ def cleanup_worktree(
                 + ", ".join(f"{xy} {p}" for xy, p in dirty)
             )
         if survivors:
-            reasons.append(
-                f"{len(survivors)} untracked or ignored path(s) listed above"
-            )
+            reasons.append(f"{len(survivors)} untracked path(s) listed above")
         if force_sha is None:
             _fail(
                 "REFUSING worktree cleanup (hazard 3): "
@@ -226,9 +169,9 @@ def cleanup_worktree(
         remove_args = ["worktree", "remove"]
         # `git worktree remove` refuses (without --force) on ANY modified,
         # untracked or ignored file. Our policy is the authority: without the
-        # operator's --force we reach here only when every remaining path is a
-        # rebuildable ignored output (`untracked_survivors` found none else),
-        # so this --force waves through only output a tool rebuilds.
+        # operator's --force we reach here only when every remaining path is
+        # ignored (`untracked_survivors` found nothing untracked), so this
+        # --force waves through only declared output.
         has_residual_churn = bool(git.status_porcelain())
         if force_sha is not None or has_residual_churn:
             remove_args.append("--force")
@@ -385,6 +328,19 @@ def retire_landed_branches(
         name = ref.removeprefix("refs/heads/")
         if ref in keep or name.startswith("lane/"):
             continue
+        worktree = held.get(ref)
+        if worktree is not None and worktree != main:
+            # A landed branch takes its checkout with it; cleanup still
+            # refuses a dirty tree or an untracked file.
+            rc = cleanup_worktree(
+                _driver().Git(worktree),
+                worktree,
+                upstream_ref,
+                ignore_globs,
+                force_sha=None,
+            )
+            if rc == EXIT_OK:
+                held.pop(ref)
         if ref in held:
             _warn(f"kept {name}: on {upstream_ref} but checked out in {held[ref]}")
             continue

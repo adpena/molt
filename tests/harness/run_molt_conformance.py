@@ -518,7 +518,12 @@ def run_binary(binary: Path) -> tuple[int | None, str, str]:
             timeout=RUN_TIMEOUT,
         )
         return r.returncode, r.stdout, r.stderr
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        # A timeout can also carry a guard closure failure. Do not unlink a
+        # binary or close its helper scope while a descendant can still use it.
+        outcome = getattr(exc, "guarded_result", None)
+        if outcome is None or not outcome.descendants_closed:
+            raise
         return None, "", "run timeout"
 
 

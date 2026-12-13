@@ -1,20 +1,62 @@
 //! Connection pool primitives for Molt DB integrations.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-struct PoolState<T> {
+/// A value is either idle, leased or being created. Reserve capacity in
+/// the same critical section as observing an empty idle list.
+pub(super) struct PoolState<T> {
     idle: Vec<T>,
+    allocated: usize,
+    limit: usize,
+}
+
+pub(super) enum Checkout<T> {
+    Reuse(T),
+    Create,
+}
+
+impl<T> PoolState<T> {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            idle: Vec::new(),
+            allocated: 0,
+            limit: limit.max(1),
+        }
+    }
+
+    pub(super) fn checkout(&mut self) -> Option<Checkout<T>> {
+        if let Some(item) = self.idle.pop() {
+            Some(Checkout::Reuse(item))
+        } else if self.allocated < self.limit {
+            self.allocated += 1;
+            Some(Checkout::Create)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn finish(&mut self, item: Option<T>) {
+        if let Some(item) = item {
+            self.idle.push(item);
+        } else {
+            self.allocated -= 1;
+        }
+    }
+
+    pub(super) fn allocated(&self) -> usize {
+        self.allocated
+    }
+    pub(super) fn idle_count(&self) -> usize {
+        self.idle.len()
+    }
 }
 
 /// A bounded pool for reusable connection-like objects.
 pub struct Pool<T> {
-    max: usize,
     factory: Box<dyn Fn() -> T + Send + Sync>,
     state: Mutex<PoolState<T>>,
     available: Condvar,
-    in_flight: AtomicUsize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,53 +77,14 @@ impl<T> Pool<T> {
         F: Fn() -> T + Send + Sync + 'static,
     {
         Arc::new(Self {
-            max: max.max(1),
             factory: Box::new(factory),
-            state: Mutex::new(PoolState { idle: Vec::new() }),
+            state: Mutex::new(PoolState::new(max)),
             available: Condvar::new(),
-            in_flight: AtomicUsize::new(0),
         })
     }
 
     pub fn acquire(self: &Arc<Self>, timeout: Option<Duration>) -> Option<Pooled<T>> {
-        let deadline = timeout.map(|limit| Instant::now() + limit);
-        loop {
-            let mut state = self.state.lock().unwrap();
-            if let Some(item) = state.idle.pop() {
-                return Some(Pooled {
-                    pool: Arc::clone(self),
-                    value: Some(item),
-                });
-            }
-
-            if self.in_flight.load(Ordering::SeqCst) < self.max {
-                self.in_flight.fetch_add(1, Ordering::SeqCst);
-                drop(state);
-                let item = (self.factory)();
-                return Some(Pooled {
-                    pool: Arc::clone(self),
-                    value: Some(item),
-                });
-            }
-
-            match deadline {
-                None => {
-                    state = self.available.wait(state).unwrap();
-                }
-                Some(limit) => {
-                    let now = Instant::now();
-                    if now >= limit {
-                        return None;
-                    }
-                    let remaining = limit - now;
-                    let (guard, _) = self.available.wait_timeout(state, remaining).unwrap();
-                    state = guard;
-                    if Instant::now() >= limit {
-                        return None;
-                    }
-                }
-            }
-        }
+        self.checkout(timeout, None).ok()
     }
 
     pub fn acquire_with_cancel<F>(
@@ -92,73 +95,60 @@ impl<T> Pool<T> {
     where
         F: FnMut() -> bool,
     {
+        self.checkout(timeout, Some(&mut cancel_check))
+    }
+
+    fn checkout(
+        self: &Arc<Self>,
+        timeout: Option<Duration>,
+        mut cancel: Option<&mut dyn FnMut() -> bool>,
+    ) -> Result<Pooled<T>, AcquireError> {
         let deadline = timeout.map(|limit| Instant::now() + limit);
-        let poll = Duration::from_millis(5);
         loop {
-            if cancel_check() {
+            if cancel.as_mut().is_some_and(|check| check()) {
                 return Err(AcquireError::Cancelled);
             }
             let mut state = self.state.lock().unwrap();
-            if let Some(item) = state.idle.pop() {
-                return Ok(Pooled {
-                    pool: Arc::clone(self),
-                    value: Some(item),
-                });
-            }
-
-            if self.in_flight.load(Ordering::SeqCst) < self.max {
-                self.in_flight.fetch_add(1, Ordering::SeqCst);
+            if let Some(reservation) = state.checkout() {
                 drop(state);
-                let item = (self.factory)();
-                return Ok(Pooled {
+                // Own the slot even while an unwinding factory has no value.
+                let mut lease = Pooled {
                     pool: Arc::clone(self),
-                    value: Some(item),
+                    value: None,
+                };
+                lease.value = Some(match reservation {
+                    Checkout::Reuse(value) => value,
+                    Checkout::Create => (self.factory)(),
                 });
+                return Ok(lease);
             }
-
-            if cancel_check() {
-                return Err(AcquireError::Cancelled);
+            let remaining = deadline.map(|limit| limit.saturating_duration_since(Instant::now()));
+            if remaining == Some(Duration::ZERO) {
+                return Err(AcquireError::Timeout);
             }
-            match deadline {
-                None => {
-                    let (guard, _) = self.available.wait_timeout(state, poll).unwrap();
-                    state = guard;
+            let wait = if cancel.is_some() {
+                let poll = Duration::from_millis(5);
+                Some(remaining.map_or(poll, |left| left.min(poll)))
+            } else {
+                remaining
+            };
+            if let Some(wait) = wait {
+                drop(self.available.wait_timeout(state, wait).unwrap());
+                if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                    return Err(AcquireError::Timeout);
                 }
-                Some(limit) => {
-                    let now = Instant::now();
-                    if now >= limit {
-                        return Err(AcquireError::Timeout);
-                    }
-                    let remaining = limit - now;
-                    let wait = if remaining > poll { poll } else { remaining };
-                    let (guard, _) = self.available.wait_timeout(state, wait).unwrap();
-                    state = guard;
-                    if Instant::now() >= limit {
-                        return Err(AcquireError::Timeout);
-                    }
-                }
+            } else {
+                drop(self.available.wait(state).unwrap());
             }
         }
     }
 
     pub fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::SeqCst)
+        self.state.lock().unwrap().allocated()
     }
 
     pub fn idle_count(&self) -> usize {
-        let state = self.state.lock().unwrap();
-        state.idle.len()
-    }
-
-    fn release(&self, item: T) {
-        let mut state = self.state.lock().unwrap();
-        state.idle.push(item);
-        self.available.notify_one();
-    }
-
-    fn discard(&self) {
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
-        self.available.notify_one();
+        self.state.lock().unwrap().idle_count()
     }
 }
 
@@ -170,9 +160,7 @@ impl<T> Pooled<T> {
     }
 
     pub fn discard(mut self) {
-        if self.value.take().is_some() {
-            self.pool.discard();
-        }
+        drop(self.value.take());
     }
 }
 
@@ -186,9 +174,9 @@ impl<T> AsRef<T> for Pooled<T> {
 
 impl<T> Drop for Pooled<T> {
     fn drop(&mut self) {
-        if let Some(item) = self.value.take() {
-            self.pool.release(item);
-        }
+        self.pool.state.lock().unwrap().finish(self.value.take());
+        // The selected waiter could expire or cancel without checking out.
+        self.pool.available.notify_all();
     }
 }
 
@@ -238,6 +226,8 @@ mod tests {
         let guard = pool.acquire(None).expect("guard");
         guard.discard();
         let next = pool.acquire(Some(Duration::from_millis(10)));
-        assert!(next.is_some());
+        assert_eq!(next.unwrap().into_inner(), 7);
+        assert_eq!(pool.in_flight(), 0);
+        assert!(pool.acquire(Some(Duration::ZERO)).is_some());
     }
 }

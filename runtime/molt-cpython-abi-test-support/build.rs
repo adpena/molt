@@ -80,9 +80,8 @@ fn main() {
         identity,
         allocation,
         type_factory,
-        shared_abi_include,
-        linked_include.join("Python.h"),
-        public_include.join("molt/Python.h"),
+        linked_include,
+        public_include,
         manifest.join("../build_support/c_codegen.rs"),
     ] {
         println!("cargo:rerun-if-changed={}", path.display());

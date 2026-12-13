@@ -212,27 +212,57 @@ fn repr_by_value_with_types(
     repr_by_value
 }
 
-/// Run-once code (`CodeTemperature::Cold`: a module chunk or one of its split
-/// pieces) keeps every value boxed on the native and WASM backends, and the RC
-/// drop plane reads this map to decide which values need counts. A carrier whose boxed word can own
-/// a heap object (a full-range int boxes to a heap int past the inline window,
-/// a float boxes NaN to a heap float) floors to the boxed lattice here, so the
-/// drop plane counts exactly the values those backends hold as heap words.
-/// Without the floor, a chunk passed one hoisted heap int to several calls
-/// that each adopt their argument, and freed it after the first.
+/// Run-once code generally keeps full-width integers and floats boxed.
+/// Counting their owners is necessary when several consumers can each
+/// adopt a reference. Repeated regions also contain guarded machine
+/// operations. An exact computation from immediate operands that feeds
+/// just one explicit box has no distinct heap owner before that box.
 fn floor_module_chunk_carriers(tir_func: &TirFunction, repr: &mut HashMap<ValueId, Repr>) {
     if !tir_func.code_temperature.runs_once() {
         return;
     }
-    let machine_results: HashSet<_> = tir_func
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .filter(|op| {
-            opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode)
-                == ReprRawI64FullDeoptSeedRule::RawWidthResults
-        })
-        .flat_map(|op| op.results.iter().copied())
-        .collect();
+    let mut machine_results = HashSet::default();
+    let mut exact = HashSet::default();
+    for op in tir_func.blocks().flat_map(|block| &block.ops) {
+        if opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode)
+            == ReprRawI64FullDeoptSeedRule::RawWidthResults
+        {
+            machine_results.extend(op.results.iter().copied());
+        } else if op.has_proof(ProofKind::I64Exact)
+            && op.opcode.arithmetic().is_some()
+            && op
+                .operands
+                .iter()
+                .all(|input| matches!(repr.get(input), Some(Repr::RawI64Safe | Repr::Bool)))
+        {
+            exact.extend(
+                op.results
+                    .iter()
+                    .copied()
+                    .filter(|id| repr.get(id) == Some(&Repr::RawI64FullDeopt)),
+            );
+        }
+    }
+    if !exact.is_empty() {
+        // A second materialization could give two identities to one object.
+        // A branch argument or implicit use could introduce another owner.
+        let mut boxed = HashSet::default();
+        for block in tir_func.blocks() {
+            for op in &block.ops {
+                for input in &op.operands {
+                    if exact.contains(input)
+                        && (op.opcode != OpCode::BoxVal || !boxed.insert(*input))
+                    {
+                        exact.remove(input);
+                    }
+                }
+            }
+            block.terminator.for_each_value(|value| {
+                exact.remove(&value);
+            });
+        }
+        machine_results.extend(exact.intersection(&boxed).copied());
+    }
     for (value, carrier) in repr.iter_mut() {
         if matches!(carrier, Repr::RawI64FullDeopt | Repr::FloatUnboxed)
             && !machine_results.contains(value)
@@ -824,12 +854,6 @@ fn raw_i64_full_deopt_values_for_with_types(
 ) -> molt_ir::deterministic_hash::HashSet<ValueId> {
     let mut seed = molt_ir::deterministic_hash::HashSet::default();
     let mut quotients: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
-    let inline_payloads: molt_ir::deterministic_hash::HashSet<ValueId> = tir_func
-        .blocks()
-        .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode == OpCode::UnboxInlineInt)
-        .flat_map(|op| op.results.iter().copied())
-        .collect();
     for block in tir_func.blocks() {
         for op in &block.ops {
             let rule = opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode);
@@ -843,20 +867,6 @@ fn raw_i64_full_deopt_values_for_with_types(
                 continue;
             }
             match rule {
-                // Two values in the inline window sum exactly in i64; the result
-                // may leave the window, so it boxes through the full-range path.
-                // At least one operand is a late-stage payload, so only the
-                // stage's fast arms take this rule (HF-821).
-                ReprRawI64FullDeoptSeedRule::ExactSumOfInlinePayloads
-                    if let [lhs, rhs] = op.operands[..]
-                        && let [result] = op.results[..]
-                        && inline_safe_values.contains(&lhs)
-                        && inline_safe_values.contains(&rhs)
-                        && (inline_payloads.contains(&lhs) || inline_payloads.contains(&rhs))
-                        && !inline_safe_values.contains(&result) =>
-                {
-                    seed.insert(result);
-                }
                 ReprRawI64FullDeoptSeedRule::CheckedResultZero
                     if let Some(&result) = op.results.first()
                         && is_raw_i64_semantic_candidate(value_types, result) =>

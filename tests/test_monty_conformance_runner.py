@@ -382,16 +382,20 @@ def test_conformance_batch_server_starts_in_guarded_process_group(
     assert "force_close" not in captured
 
 
-def test_run_binary_reports_guard_timeout_as_timeout(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize("closed", [True, False])
+def test_run_binary_reports_guard_timeout_as_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, closed: bool
+) -> None:
     binary = tmp_path / "molt-bin"
     binary.write_text("binary", encoding="utf-8")
 
     def fake_guard(command, **kwargs):
-        result = run_molt_conformance.subprocess.CompletedProcess(
+        result = run_molt_conformance.process_guard_common.guard_result_for_test(
             command,
             run_molt_conformance.process_guard_common.harness_memory_guard.memory_guard.TIMEOUT_RETURN_CODE,
             "",
             "memory_guard: timeout after 2.00s\n",
+            descendants_closed=closed,
         )
 
         result.timed_out = True
@@ -403,6 +407,10 @@ def test_run_binary_reports_guard_timeout_as_timeout(monkeypatch, tmp_path: Path
         fake_guard,
     )
 
+    if not closed:
+        with pytest.raises(run_molt_conformance.subprocess.TimeoutExpired):
+            run_molt_conformance.run_binary(binary)
+        return
     rc, stdout, stderr = run_molt_conformance.run_binary(binary)
 
     assert rc is None
@@ -688,7 +696,8 @@ def test_main_writes_json_summary_for_requested_suite(tmp_path: Path, monkeypatc
     )
 
     assert rc == 0
-    assert outputs and all(path.parent.is_dir() for path in outputs)
+    assert proof_root.is_dir() and outputs
+    assert all(not path.parent.exists() for path in outputs)
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["suite"] == "smoke"
     assert summary["manifest_path"] == smoke_manifest.as_posix()

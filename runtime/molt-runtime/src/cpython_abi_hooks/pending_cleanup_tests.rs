@@ -3093,7 +3093,7 @@ extern "C" fn preparation_buffer_forbidden_fallback(__context: u64, _: u64) -> u
 fn buffer_eligibility_preparation_failure_never_selects_a_fallback_protocol() {
     use crate::builtins::exceptions::ExceptionValue;
     use crate::object::ops_compare::SequenceComparison;
-    use molt_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     assert!(register_cpython_hooks());
     crate::with_gil_entry_nopanic!(py, {
@@ -3280,7 +3280,7 @@ fn buffer_eligibility_preparation_failure_never_selects_a_fallback_protocol() {
 fn bytearray_normalization_preserves_lease_preparation() {
     use crate::builtins::exceptions::ExceptionValue;
     use crate::object::ops_compare::SequenceComparison;
-    use molt_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     assert!(register_cpython_hooks());
     crate::with_gil_entry_nopanic!(py, {

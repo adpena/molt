@@ -139,7 +139,9 @@ postsubmit for one minute. After that, later arrivals cannot pass it. This
 bounds overtaking given finite holders and a polling worker. It gives no
 wall-clock completion bound. The minute is a policy choice comparable to
 the measured 85 s shared-target wait. The numbered lock budgets concurrent
-builds. Each Linux run owns its mutable target through stage retirement.
+builds. Worker placement preserves the build floor of a live landing or
+precheck after charging the incoming run's declared growth. Each Linux
+run owns its mutable target through stage retirement.
 A separate integration lock preserves
 publication order. A command-free collector tries the host collector lock,
 even while every numbered slot is occupied, and skips protected targets.
@@ -280,6 +282,17 @@ red while the gates run adds failures: `land --fast` then runs only those, on
 the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test
 it could have run in seconds.
+
+Once the failed landing receipt is durable and gate custody is closed,
+unproved obligations stop the selected requests. Use the same terminal
+result as a closed farm refusal. Record `red_main` for missing red replay
+evidence and `incomplete` for other missing evidence. Do not publish,
+bisect or blame a lane for that outcome. Serve the next request. An
+unresolved child or receipt write failure still interrupts the runner.
+
+On 12 December candidates 67806c1470 and 00310a262f had the same tree.
+A failed replay previously left both requests pending. Enrolling their
+repair ran the same pair again while the repair waited behind it.
 
 Red receipts list every commit since the previous green as suspect. Restoration
 commands walk first parents newest first, using `git revert --no-edit -m 1` for

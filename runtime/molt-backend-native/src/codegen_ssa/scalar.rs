@@ -8,7 +8,7 @@ use molt_codegen_abi as nanbox;
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
-use super::builder::{CodegenBuilder, FloatComparison, MachineKind};
+use super::builder::{CodegenBuilder, MachineKind, RichCompareOp};
 use super::value_table::HeldCarrier;
 use crate::tir::types::TirType;
 
@@ -140,7 +140,7 @@ pub(crate) fn truth<B: CodegenBuilder>(
         }
         HeldCarrier::RawF64 => {
             let zero = b.float_constant(0.0);
-            b.float_compare(FloatComparison::UnorderedOrNotEqual, value, zero)
+            b.float_compare(RichCompareOp::Ne, value, zero)
         }
         HeldCarrier::Boxed | HeldCarrier::Never => {
             let word = word_of(b, value);
@@ -157,7 +157,7 @@ pub(crate) mod tests {
     //! codec supplies fixtures and the independent expected bit patterns.
 
     use super::*;
-    use crate::codegen_ssa::builder::{CheckedBinary, FloatBinary, IntBinary, IntComparison};
+    use crate::codegen_ssa::builder::{CheckedBinary, FloatBinary, IntBinary};
     use molt_codegen_abi::inline_refcount::RefcountOperation;
     use molt_codegen_abi::word::{BranchBuilder, WordBuilder};
 
@@ -731,34 +731,17 @@ pub(crate) mod tests {
         fn float_constant(&mut self, value: f64) -> Value {
             Value::Float(value)
         }
-        fn float_compare(
-            &mut self,
-            comparison: FloatComparison,
-            left: Value,
-            right: Value,
-        ) -> bool {
+        fn float_compare(&mut self, comparison: RichCompareOp, left: Value, right: Value) -> bool {
             let (Value::Float(left), Value::Float(right)) = (left, right) else {
                 panic!("a float comparison takes floats");
             };
-            match comparison {
-                FloatComparison::OrderedEqual => left == right,
-                // `!=` on IEEE floats is true for unequal or unordered operands.
-                FloatComparison::UnorderedOrNotEqual => left != right,
-                FloatComparison::OrderedLess => left < right,
-                FloatComparison::OrderedLessOrEqual => left <= right,
-                FloatComparison::OrderedGreater => left > right,
-                FloatComparison::OrderedGreaterOrEqual => left >= right,
-            }
+            comparison.test_partial(left.partial_cmp(&right))
         }
         fn int_binary(&mut self, op: IntBinary, left: u64, right: u64, _exact: bool) -> u64 {
             let (l, r) = (left as i64, right as i64);
             (match op {
-                IntBinary::Add => l.wrapping_add(r),
-                IntBinary::Sub => l.wrapping_sub(r),
-                IntBinary::Mul => l.wrapping_mul(r),
-                IntBinary::And => l & r,
-                IntBinary::Or => l | r,
-                IntBinary::Xor => l ^ r,
+                IntBinary::Arithmetic(op) => op.integer(l, r) as i64,
+                IntBinary::Bitwise(op) => op.apply(l, r),
                 IntBinary::ShiftLeft => l << u32::try_from(r).expect("the walker proved the count"),
                 IntBinary::ShiftRightLogical => {
                     ((l as u64) >> u32::try_from(r).expect("the walker proved the count")) as i64
@@ -776,10 +759,8 @@ pub(crate) mod tests {
         }
         fn int_checked(&mut self, op: CheckedBinary, left: u64, right: u64) -> (u64, bool) {
             let (l, r) = (left as i64, right as i64);
-            let (value, overflow) = match op {
-                CheckedBinary::Add => l.overflowing_add(r),
-                CheckedBinary::Mul => l.overflowing_mul(r),
-            };
+            use molt_ir::tir::op_semantics::Arithmetic;
+            let (value, overflow) = Arithmetic::from(op).checked(l, r);
             (value as u64, overflow)
         }
         fn is_zero(&mut self, value: Value) -> bool {
@@ -804,16 +785,9 @@ pub(crate) mod tests {
         fn bit_xor(&mut self, left: bool, right: bool) -> bool {
             left ^ right
         }
-        fn int_compare(&mut self, comparison: IntComparison, left: u64, right: u64) -> bool {
+        fn int_compare(&mut self, comparison: RichCompareOp, left: u64, right: u64) -> bool {
             let (l, r) = (left as i64, right as i64);
-            match comparison {
-                IntComparison::Equal => l == r,
-                IntComparison::NotEqual => l != r,
-                IntComparison::SignedLess => l < r,
-                IntComparison::SignedLessOrEqual => l <= r,
-                IntComparison::SignedGreater => l > r,
-                IntComparison::SignedGreaterOrEqual => l >= r,
-            }
+            comparison.test(l.cmp(&r))
         }
         fn int_negate(&mut self, word: u64) -> u64 {
             (word as i64).wrapping_neg() as u64
@@ -829,9 +803,7 @@ pub(crate) mod tests {
                 panic!("a float instruction takes floats");
             };
             Value::Float(match op {
-                FloatBinary::Add => l + r,
-                FloatBinary::Sub => l - r,
-                FloatBinary::Mul => l * r,
+                FloatBinary::Arithmetic(op) => op.apply(l, r),
                 FloatBinary::Divide => l / r,
                 // Rust's `%` on floats is C's `fmod`.
                 FloatBinary::Remainder => l % r,

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 from tools import harness_memory_guard
 from molt.process_guard import raise_for_guard_outcome
 from molt.python_environment_identity import PYTHON_IDENTITY_PROBE_TIMEOUT_S
-from molt.temporary_artifacts import new_guarded_directory
+from molt.temporary_artifacts import OwnedTemporaryDirectory
 from molt.cargo_execution_policy import (
     default_nested_process_timeout_seconds,
     enforce_owning_proof_timeout,
@@ -441,9 +441,12 @@ def refuse_bare_interpreter(command: Sequence[str]) -> None:
 
 @contextmanager
 def guarded_temporary_directory(*, prefix: str) -> Iterator[Path]:
-    """Allocate helper scratch whose queue or guard owns terminal cleanup."""
-    # Child-tree closure, not the Python context exit, owns reclamation.
-    yield new_guarded_directory(os.environ, prefix=prefix)
+    """Scope ephemeral outputs to guarded calls that close before returning."""
+    owner = OwnedTemporaryDirectory.for_guard(os.environ, prefix=prefix)
+    # An exception may leave child custody unresolved. Keep that subtree
+    # under the outer lease, including when the exception escapes at shutdown.
+    yield owner.retain()
+    owner.cleanup()
 
 
 def run_guarded_test_process(
