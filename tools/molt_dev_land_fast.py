@@ -868,7 +868,7 @@ def cmd_land_direct(args: argparse.Namespace) -> int:
     importers), or a passing receipt for the same tree and base exists; one
     lease push publishes it; main is followed, postsubmit started and the
     landed branch retired. The gate replaces the receipt hook, so the push
-    passes ``--no-verify``.
+    passes ``--no-verify``. ``--dry-run`` does everything before the push.
     """
     from tools import consumer_gate
 
@@ -899,12 +899,25 @@ def cmd_land_direct(args: argparse.Namespace) -> int:
     if receipt is not None and receipt.get("base") == base:
         _ok(f"consumer receipt for tree {tree[:12]} on {git.short(base)}")
     else:
+        # The stack's own gate judges the stack: a pinned controller holds
+        # main's tools and no tests, and its plan validation reads its own
+        # root (2026-12-13: 2,293 missing targets on the first real use).
+        from molt.dx import bind_repo_src_pythonpath
+
+        env = dict(os.environ)
+        bind_repo_src_pythonpath(repo, env)
         paths = consumer_gate.changed_paths(repo, tree, base=base)
-        if consumer_gate.run(repo, paths, pytest_args=None, base=base) != 0:
+        gate = [sys.executable, "-B", str(repo / "tools" / "consumer_gate.py")]
+        if drv._COMMANDS.run(
+            [*gate, "run", "--base", base, "--", *paths], cwd=repo, env=env
+        ).returncode:
             raise CandidateFailure("land --direct: the consumer gate failed")
     _step(
         f"push {git.short(head)} to {args.remote}/{args.branch} over {git.short(base)}"
     )
+    if args.dry_run:
+        _ok(f"dry run: {git.short(head)} is ready; nothing pushed")
+        return EXIT_OK
     pushed = git._run(
         [
             "push",
