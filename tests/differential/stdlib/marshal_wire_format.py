@@ -5,6 +5,10 @@ numeric objects are unshared in the exact-byte corpus; value round trips also
 cover CPython's shared numeric records.
 """
 
+# V1-35: marshal.version 6 needs frozendict (HF-1165), so Molt prints no
+# "wire 6" line at 3.15. The pin is that exact stdout; HF-1165 removes it.
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=V1-35 expect_molt_returncode=0 expect_molt_stdout_sha256=974a6367305fa8524fb8baa40b8062c5a9c5ba7da57ba4933b9632eca8d75684
+
 import io
 import marshal
 import math
