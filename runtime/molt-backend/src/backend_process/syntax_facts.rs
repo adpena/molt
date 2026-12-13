@@ -53,7 +53,7 @@ impl From<&CodegenRefusal> for SyntaxRefusal {
                 }),
             ),
             CodegenRefusal::Syntax { position, message } => {
-                (SyntaxRefusalKind::CodegenSyntax, *position, *message, None)
+                (SyntaxRefusalKind::CodegenSyntax, *position, &**message, None)
             }
         };
         Self {

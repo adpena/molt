@@ -120,7 +120,7 @@ pub enum CodegenRefusal {
     DocstringEncoding(DocstringEncodingError),
     Syntax {
         position: Position,
-        message: &'static str,
+        message: Box<str>,
     },
 }
 
@@ -197,27 +197,14 @@ impl ProgramSyntax {
         })
     }
 
-    /// Check code-generation errors that can compete with docstring cleaning.
+    /// The first code-generation error CPython's compiler raises, in its
+    /// statement order. Every source takes the walk: a body that the Rust
+    /// front half lowers reaches no other compiler that raises these errors.
     pub fn codegen_refusal(&self) -> Option<CodegenRefusal> {
-        if self.symbols.is_err() || !self.target.docstrings_require_utf8() {
+        if self.symbols.is_err() {
             return None;
         }
-        // Only a non-scalar docstring needs the ordered walk. Character
-        // validation on ordinary sources stays on their normal compiler path.
-        self.tree
-            .nodes
-            .iter()
-            .any(|node| {
-                let body = match node {
-                    Node::Module { body }
-                    | Node::FunctionDef { body, .. }
-                    | Node::ClassDef { body, .. } => body,
-                    _ => return false,
-                };
-                self.non_scalar_docstring(body).is_some()
-            })
-            .then(|| self.codegen_statement(Tree::ROOT, CodegenScope::default()))
-            .flatten()
+        self.codegen_statement(Tree::ROOT, CodegenScope::default())
     }
 
     fn non_scalar_docstring(&self, body: &[NodeId]) -> Option<(NodeId, &PythonString)> {
@@ -234,10 +221,10 @@ impl ProgramSyntax {
                 .find_map(|&child| self.codegen_statement(child, scope))
         };
         let position = |id| self.tree.position(id).expect("codegen statement position");
-        let syntax = |message| {
+        let syntax = |message: &str| {
             Some(CodegenRefusal::Syntax {
                 position: position(id),
-                message,
+                message: message.into(),
             })
         };
         let node = self.tree.node(id);
@@ -245,7 +232,12 @@ impl ProgramSyntax {
             Node::Module { body }
             | Node::ClassDef { body, .. }
             | Node::FunctionDef { body, .. } => {
-                if let Some((statement, doc)) = self.non_scalar_docstring(body) {
+                if let Some((statement, doc)) = self
+                    .target
+                    .docstrings_require_utf8()
+                    .then(|| self.non_scalar_docstring(body))
+                    .flatten()
+                {
                     return Some(CodegenRefusal::DocstringEncoding(
                         DocstringEncodingError::new(position(statement), doc),
                     ));
@@ -308,9 +300,57 @@ impl ProgramSyntax {
             Node::With { body, .. }
             | Node::MatchCase { body, .. }
             | Node::ExceptHandler { body, .. } => walk(body, scope),
-            Node::Match { cases, .. } => walk(cases, scope),
+            Node::Match { cases, .. } => {
+                // compiler_match: a case may be irrefutable only when it is
+                // the last one or carries a guard.
+                let last = cases.len().saturating_sub(1);
+                cases
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, &case)| {
+                        let Node::MatchCase { pattern, guard, .. } = self.tree.node(case) else {
+                            unreachable!("match cases are match_case nodes")
+                        };
+                        // CPython compiles each pattern before its body.
+                        self.irrefutable_pattern(*pattern, guard.is_some() || index == last)
+                            .or_else(|| self.codegen_statement(case, scope))
+                    })
+            }
             _ => None,
         }
+    }
+
+    /// CPython's `allow_irrefutable` check (`codegen_pattern_as`,
+    /// `codegen_pattern_or`): a bare capture or wildcard where the pattern
+    /// may not be irrefutable. Sub-patterns of sequence, mapping and class
+    /// patterns allow it, so the walk stops there.
+    fn irrefutable_pattern(&self, pattern: NodeId, allow: bool) -> Option<CodegenRefusal> {
+        let message = match self.tree.node(pattern) {
+            Node::MatchAs {
+                pattern: Some(inner),
+                ..
+            } => return self.irrefutable_pattern(*inner, allow),
+            Node::MatchOr { patterns } => {
+                let last = patterns.len().saturating_sub(1);
+                return patterns.iter().enumerate().find_map(|(index, &alternative)| {
+                    self.irrefutable_pattern(alternative, allow && index == last)
+                });
+            }
+            Node::MatchAs { pattern: None, .. } if allow => return None,
+            Node::MatchAs {
+                pattern: None,
+                name: Some(name),
+            } => format!("name capture '{name}' makes remaining patterns unreachable"),
+            Node::MatchAs {
+                pattern: None,
+                name: None,
+            } => "wildcard makes remaining patterns unreachable".to_owned(),
+            _ => return None,
+        };
+        Some(CodegenRefusal::Syntax {
+            position: self.tree.position(pattern).expect("pattern position"),
+            message: message.into(),
+        })
     }
 
     pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
