@@ -11144,6 +11144,50 @@ def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
     assert receipt["commands"][2]["memory_slice_bytes"] == budget
 
 
+def test_executor_runs_ready_pytest_beside_cargo_gates_at_their_declared_demand(
+    tmp_path: Path,
+) -> None:
+    # 2026-12-13, molt-gate da337ef171: two Cargo gates each reserved half of
+    # a 21 GiB block (peaks 4-6 GiB), and the ready pytest sessions, whose CPU
+    # share asked for 60 GiB, waited 795 s for an empty block.
+    gib = 1024**3
+    cargo = [_synthetic_executor_command(f"synthetic.cargo-{n}") for n in (1, 2)]
+    declared = _synthetic_executor_command("synthetic.tests", resource_class="py")
+    tests = replace(declared, data={**declared.data, "pytest": ["t.py"]})
+    plan = _synthetic_executor_plan(
+        (*cargo, tests), limits={"resource-a": 2, "py": 1}, max_workers=3
+    )
+    running = threading.Barrier(3)
+    allocations: dict[str, proof_executor.CommandAllocation] = {}
+
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_receipts.ReceiptCommand,
+        _event: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
+        allocations[command.id] = allocation
+        running.wait(timeout=10)
+        return _successful_synthetic_record(command)
+
+    assert (
+        _execute_synthetic_policy_commands(
+            plan,
+            (*cargo, tests),
+            tmp_path / "receipt.json",
+            run,
+            granted_cpus=24,
+            granted_memory_bytes=21 * gib,
+            _pytest_worker_bytes=lambda _command: 2 * gib,
+            _command_memory_bytes=lambda _command: 8 * gib,
+        )
+        == 0
+    )
+    assert [allocations[c.id].memory_bytes for c in cargo] == [8 * gib, 8 * gib]
+    assert allocations[tests.id].pytest_cpus == 2
+    assert allocations[tests.id].memory_bytes == 4 * gib
+
+
 def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
