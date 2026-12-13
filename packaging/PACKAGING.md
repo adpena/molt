@@ -353,3 +353,165 @@ Consumer proof v8 and sealed replay v2 carry complete logical lane records.
 The six-host native/LLVM/WASM execution and performance matrix must still be
 qualified on the exact final candidate; the implemented delivery path does not
 establish those results or resolve the separate release-evidence production cycle.
+
+## CPU wheel variants (HF-1037): unreviewed design
+
+Status: design only, never reviewed or landed. A Codex worker wrote it on
+2026-11-30 (commit `7c21da85ff`, `artifacts/design.md`) and stopped at its
+usage limit during the implementation (`62b06581f5`, marked "unreviewed, do
+not land as is"). Both commits lived only in hidden refs
+(`refs/preserved/dangling-20261208/named/7c21da85ffd1` and `.../named/62b06581f538`).
+The text below is the design as written, with headings moved down one level.
+It cites main at `b0f7b61eb2`; recheck each named file before using it.
+
+### Problem and scope
+
+At `b0f7b61eb2`, neither of Molt's two wheel producers emits `variant.json` or a variant label. `write_platform_wheel` combines the Python payload, launcher, compiler and runtime cells into one wheel per bundle. `extension_build` wraps a compiled static extension in a wheel, and the source-extension-set producer can rewrite that wheel. Their filenames identify the platform or Molt target triple and ABI. An installer cannot distinguish two CPU builds with the same wheel tags. This is a source census of two producers and one rewrite path. There is no runtime speed claim or claim that a release wheel has already been built with an elevated CPU floor.
+
+`SourceExtensionTargetPlan` carries an admitted `NativeTargetSpec` and toolchain triple. Neither represents an instruction-set floor. The generated `target_feature_manifest` covers browser and runtime capability profiles. Its `native.vector` row requires a probe and cannot certify the minimum CPU of a distribution. `RustCpuPolicy` in `src/molt/cli/rust_cpu_policy.py` offers baseline and host-native for Molt's compiler and runtime. Host-native flags bind build identity but do not reveal a portable requirement for the whole wheel. `_cpu_baseline` in `extension_manifest.py` provides a descriptive string and cannot serve as evidence of compiler settings. `native_build.py` pins tools and release flags, and the platform audit derives OS and binary compatibility from the assembled artifact. On Linux its ISA check is an additional refusal authority.
+
+Add the PEP 825 preview format to both producers and keep standard platform wheels as the baseline fallback. Keep HF-1037 open in V1 family **T. Installed delivery and witnesses** under the release/packaging findings. The implementation change will record preview progress and the remaining qualification in the ledger and put the durable design in `packaging/PACKAGING.md`, the authority linked from `docs/spec/areas/tooling/0009-packaging.md`. HF-725 remains the separate PyPI availability finding. Production defaults to ordinary wheels. The preview has no public release or upload step.
+
+### Format and prior art
+
+PEP 825 defines the filename suffix, the one-label `variants` object in `.dist-info/variant.json`, the required versioned `$schema` and `default-priorities.namespace`, and metadata consistency across a package version. PEP 817 is an informational overview. The `pyproject.toml` build declarations described by Astral are forthcoming standards work. PEP 850 is the draft provider contract. Use one fixed namespace order across builds on both architectures. A property's value list means alternatives for that feature. Requirements on separate features are conjunctive. A level row represents the floor, so an x86 v4 build does not advertise v2 and v3 as alternative requirements. The installer applies platform compatibility and provider facts, and uses platform tag preference to break a tie between otherwise equivalent candidates. [Astral maintainer guide](https://astral.sh/blog/wheel-variants-for-maintainers), [PEP 825](https://peps.python.org/pep-0825/), [PEP 817](https://peps.python.org/pep-0817/), [PEP 850](https://peps.python.org/pep-0850/).
+
+Use the provider vocabulary for requirements and the target compiler's vocabulary for switches. WheelNext's x86 provider defines `x86_64 :: level :: vN` and named features such as `avx2 :: on`. Its AArch64 provider defines `aarch64 :: version :: 8.1a` and named extensions. The version alone leaves many extensions optional. Clang and rustc have separate tuning and instruction selection options. A CPU model or its tuning name can be an input to resolve a plan. The exported properties must describe the instructions that the chosen compiler settings and payload require. [WheelNext x86-64 provider](https://github.com/wheelnext/x86_64-variant-provider), [WheelNext AArch64 provider](https://github.com/wheelnext/aarch64-variant-provider), [Clang target options](https://clang.llvm.org/docs/UsersManual.html), [GCC AArch64 architecture and model options](https://gcc.gnu.org/onlinedocs/gcc/AArch64-Options.html), [rustc codegen options](https://doc.rust-lang.org/rustc/codegen-options/index.html).
+
+#### Alternatives considered
+
+| Approach | Consequence |
+| --- | --- |
+| Repack existing wheels with `variant-repack` | The experimental tool can provide an interoperability comparison. A post-build production repack would need an independent CPU claim and would change bytes after Molt binds provenance, `RECORD` and wheel checksums. |
+| Put the tuning model in the platform tag, version or package name | Standard platform tags express different facts. Using versions or package names would create independent resolver choices for the same release and require users to know which builds they can run. |
+| Infer requirements from the build host, raw C/Rust flags or a binary header | Cross-builds can use a different target, individual flags have different compiler semantics, and headers cannot census all unguarded instructions. A publisher can opt into a controlled target plan whose commands and artifact closure supply the evidence. |
+| Ship only a baseline with runtime CPU dispatch | Appropriate for optional kernels where both paths are shipped and guarded. Whole-program and release builds need a portable contract for instructions used unconditionally, and shouldn't require a runtime CPU probe to choose the wheel. |
+
+### Target and output model
+
+1. Admit one finite native CPU plan at target selection, before commands or output identities are built. The plan distinguishes OS/ABI baseline, explicit portable requirements, and host-native optimization with no portable floor. For the preview, an ordinary wheel from a baseline plan keeps its exact filename, members, timestamps, attributes and hashes. Trying to wrap a known elevated or host-only plan as an ordinary wheel through the new typed interface fails. Existing default build requests retain their behavior. WASM retains its current wheel behavior and has no native CPU variant.
+2. Use one declarative native CPU authority, with `tools/gen_wheel_variants.py` registered in `tools/generator_manifest.toml`. The projection supplies closed architecture, level, feature and property types, implication and preference facts, normalized model aliases where verified, and compiler switch recipes. Packaging code consumes the admitted plan and generated requirements. The table must distinguish known hardware features from the narrower set with confirmed provider spellings and compiler recipes. Generation fails for duplicate identities, aliases, ambiguous or invalid property values, cycles and unclassified named target features. Each admitted elevated row needs an exact property projection or a typed reason emission is unavailable. Default-off generates no extra metadata or dependency.
+3. Select the initial tiers around x86-64 v2, v3 and v4, and AArch64 versioned floors beginning with Armv8-A. x86 v4 already implies AVX-512F, BW, CD, DQ and VL. Independent requirements such as AVX-512 BF16 attach only when the compiler plan enables them unconditionally and the provider spelling is verified. Use distinct AArch64 extension properties such as `asimdhp`, `sha3` or `sve` when required beyond the floor. Apple M-series and Neoverse aliases must resolve to the exact architecture floor and extensions implied by the admitted compiler recipe, or remain ineligible for wheel emission with an explicit reason. A model used for tuning alone has no effect on compatibility. Complete the generator's classification for every CPU level or feature the new target plan exposes, including unavailable cases. A CPU level below or equal to an OS baseline adds no variant by itself. Unsupported compiler/OS cells fail before compilation. Start enabled compilation with the admitted LLVM C/C++ driver and one host-verifiable portable plan before widening other cells.
+4. Use a stable readable label for level-only plans such as `x86_64_v3` or `aarch64_v8_1a`. Feature combinations append a digest of the sorted canonical property set to a bounded prefix. The digest is based on requirements, independent of user aliases, build machines and compiler flag ordering. Generated rows get a label-uniqueness check. The validator checks runtime compositions against the canonical label and property set. Use one explicit `WheelVariantMode` with `OFF` and `PREVIEW`. A baseline always has an unsuffixed name and no `variant.json`, including when preview is enabled. Reserve `null` for the PEP's distinct null-variant use case. Keep the wheel's `WHEEL` tags and the meaning of platform/ABI fields unchanged.
+5. In the release projection, the wheel covers the maximum requirements of the native payload the installer can use. Bind the launcher, compiler/backend, executable helpers, bundled native libraries and every shipped runtime archive to the chosen plan through build receipts or independently verified bounds. The bundled standalone WASM files have no native CPU requirement. Exact artifact and command identities must bind the plan through native build, runtime cell, staged bundle and wheel. An unknown or incompatible constituent refuses variant emission. Preview can exercise the real wheel projection with a locally compiled, bounded fixture and an admitted payload. Full CPU production of Molt's launcher/backend/runtime, cross-platform audit policy for elevated artifacts and release qualification remain tracked under HF-1037 until the relevant cells prove them. Keep `.github/workflows/release.yml`, release evidence and public index assembly on the baseline path. Candidate admission explicitly checks that the current production wheel is baseline. Future admission of variant candidates requires their audit, signatures, independent builds, consumer trials and index metadata in one integration change.
+6. For source extensions, one `--wheel-variant` request selects preview and an admitted CPU level or a host selection. Bind it to the existing `SourceExtensionTargetPlan` before computing wheel names, per-unit compile commands, artifact identity and output checksums. The admitted LLVM driver recipe must control the actual object compilation. Refuse preview inputs with external object or library dependencies, ISA-changing passthrough options, opaque response files, or compiler/source-plan paths outside the checked subset until their restrictions can be attested. Compiler flags alone cannot prove arbitrary inline assembly or function-level target attributes. Restrict the first qualified source case and record the wider closure obligation. Extend the filename reader and canonical wheel rewrite to check the filename label, embedded metadata and recorded CPU facts together. Preserve exact validated metadata through a rewrite and recompute `RECORD` and the wheel checksum. The existing extension wheel's `molt*` ABI and target-triple platform tags describe Molt-managed static artifacts. Giving it `none` or host platform tags for the uv demonstration would change that contract. Use a platform-wheel projection fixture for installer selection and the real extension producer/inspector for Molt's variant artifact proof.
+7. Construct the label and serialized metadata once from the admitted plan, before staging the archive and before member digests. Write `variant.json` as deterministic UTF-8. Both archive builders use `wheel_record_bytes` so the new member follows the same SHA-256 and unpadded URL-safe base64 convention as all peers. Validate a staged wheel before atomic publication. Reject preexisting or contradictory metadata in inputs a writer owns, and refuse a label/metadata mismatch before writing. Keep extension filename grammar and platform audit handling at their admission boundaries. For preview audits, derive the platform tag from the admitted bundle and vet the exact written contents without relaxing machine, ABI, library or deployment-target checks. Where pinned third-party tooling cannot parse a variant suffix or honor a proved ISA overlay, that platform audit cell remains refused until its authoritative path supports it.
+
+#### Host selection and installer availability
+
+Host selection is a local build request resolved once from architecture and supported feature facts. Select the best admissible row using the same generated requirements and ordering facts as explicit plan admission. A portable cross-target uses the explicit plan. Missing features or an unsupported probe permit only the known baseline when selecting for the host. An explicit elevated request that cannot be represented fails. Host selection changes compilation as well as metadata. It must feed actual backend/runtime or C compiler commands and product/cache identities before claiming the stretch outcome. Molt's current Rust `-C target-cpu=native` and `TargetInfo` runtime vector probe solve different problems. Review the latter read-only since its Rust owner is reserved. For an installed build, packaged runtime lookup still admits only cells provided by the distribution. Never request a cell above the wheel's attested requirements without selecting and verifying a separately admitted runtime product.
+
+Providers and project build declarations wait for their normative contracts, trusted provider availability on the same index, and verified behavior on each OS and translated process. The preview PEP 825 emitter produces format metadata only. If uv 0.13.9 needs draft PEP 850 fields for actual selection, feed the proof a local installer configuration supported by that version or use a locally pinned WheelNext provider from a scratch index and its published preview schema through existing tooling. Keep draft provider integration out of production wheels and record exactly any difference between the generated wheel and the resolver input. Do not count a repacked wheel as proof that uv selected unchanged Molt output. Reject unresolved format/provider disagreements and retain the actual uv error if selection cannot be exercised. An installer can run provider code, so the local experiment uses a trusted, explicitly supplied provider and no index network access. Public delivery waits on final provider semantics, project declarations, version-wide `{name}-{version}-variants.json` consistency, registry support and provider qualification. [WheelNext preview index](https://wheelnext.github.io/variants-index/v0.2.0/), [uv 0.13.8 release](https://github.com/astral-sh/uv/releases/tag/0.13.8).
+
+### Invariants and implementation skeleton
+
+1. One generated CPU table owns plan identities, instruction requirements, compiler recipes, compatibility properties and their implication rules. Both wheel producers and host selection consume that table through typed plan admission. Filename, package tags and metadata originate from the same admitted output.
+2. A variant is valid only when the whole wheel payload is within the advertised floor and all additional requirements. An input whose CPU requirements cannot be proved cannot generate a CPU compatibility claim. Baseline and preview use separate filenames and bound build identities.
+3. An ordinary wheel is byte-identical at the same inputs and has no metadata member. A variant has exactly one filename label and a matching single metadata entry. All archive members other than `RECORD` itself are covered by the final `RECORD`.
+4. Existing release and index admission remain baseline. The preview must be explicitly selected, and installing a wheel is separate evidence from building or publishing it.
+
+The remaining strings are boundary data. Paths are `Path` or `PurePosixPath`, but a wheel basename, wheel tags, raw compiler argv tokens and the versioned schema URL use the spelling required by their external formats. `VariantLabel` is a newtype constructed at filename admission. Packages and versions are open values. Metadata uses a typed wire shape with fixed field names and enum-keyed property mappings. Raw TOML or JSON decoding is the only untyped boundary. No user-supplied property dictionary flows through a writer.
+
+```python
+## src/molt/_wheel_variant_cpu_generated.py
+class CpuLevel(StrEnum): ...  # Generated, including architecture ownership.
+
+
+class CpuFeature(StrEnum): ...  # Generated and classified for emission.
+
+
+class VariantNamespace(StrEnum): ...
+
+
+class VariantFeature(StrEnum): ...
+
+
+class VariantValue(StrEnum): ...
+
+
+## src/molt/wheel_variant_cpu.py
+@dataclass(frozen=True, slots=True)
+class PortableCpuRequirements:
+    level: CpuLevel
+    features: frozenset[CpuFeature]
+
+
+class NativeCpuMode(Enum):
+    BASELINE = auto()
+    HOST_NATIVE = auto()
+
+
+type NativeCpuPlan = NativeCpuMode | PortableCpuRequirements
+
+
+@dataclass(frozen=True, slots=True)
+class CompatibleHostCpu:
+    target: NativeTargetSpec
+    supported_levels: frozenset[CpuLevel]
+    supported_features: frozenset[CpuFeature]
+
+
+def select_host_cpu(host: CompatibleHostCpu) -> NativeCpuPlan:
+    """Requires facts from the current host probe. Ensures the preferred supported
+    plan or the target baseline under invariants 1 and 2. Raises ValueError
+    for contradictory admitted facts. The selector performs no probing."""
+    ...
+
+
+## src/molt/wheel_variant.py
+class WheelVariantMode(StrEnum):
+    OFF = "off"
+    PREVIEW = "preview"
+
+
+@dataclass(frozen=True, slots=True)
+class WheelVariant:
+    label: VariantLabel
+    metadata: bytes
+
+
+def plan_wheel_variant(
+    mode: WheelVariantMode,
+    target: NativeTargetSpec | None,
+    cpu_plan: NativeCpuPlan | None,
+) -> WheelVariant | None:
+    """Requires target and requirement facts admitted by the owning build plan.
+    A non-native target passes None for both. Ensures the deterministic label
+    and PEP 825 member, or None for a baseline under invariants 1–4. Raises
+    ValueError for incompatible architecture, a host-only plan, an
+    unrepresentable requirement, or an elevated plan with the mode off."""
+    ...
+
+
+def variant_wheel_filename(baseline_filename: str, variant: WheelVariant | None) -> str:
+    """Requires the producer's baseline name. Ensures invariant 3, applying a
+    label suffix only for a variant. Raises ValueError for a malformed name."""
+    ...
+```
+
+The assembler and extension command retain control of the admitted payload. `plan_wheel_variant` maps target facts to metadata. It cannot validate a native binary's entire instruction closure by inspecting a wheel. A caller can obtain `PortableCpuRequirements` for a wheel only as a projection of its admitted build plan. The two writers take `WheelVariant | None` derived at that boundary. The extension rewriter checks the source name/member against the expected `WheelVariant` and sends the same typed value to its writer. A metadata mismatch stops the transaction. No changes are needed to `wheel_record_bytes`'s interface.
+
+### Proof and rollout
+
+| Obligation | Independent evidence and failure controls |
+| --- | --- |
+| Generated authority and exhaustive coverage | `tools/generators.py check` verifies freshness. Generation compares all declared plan keys, aliases, feature implications and target recipe coverage with the generated projection. Independently assert representative feature/level examples against the WheelNext providers, Clang and rustc, including x86 v4 implications, additional AVX-512 extensions and an AArch64 option beyond the base tier. Reject a missing/duplicate row, unknown spelling, cross-architecture property and a host missing one conjunctive feature. |
+| PEP 825 shape and identity | Test each real wheel writer with an external, pinned PEP 825 schema shape or its published Appendix constraints and a typed instance check for the package's known namespace/property set. The schema grammar alone admits unknown future namespaces. Reject an unknown namespace, absent or empty required feature values, duplicate/malformed values, a mismatched label, and a metadata member smuggled into a baseline. Check same-package namespace priorities across architectures. |
+| Default compatibility and RECORD | Before editing, capture reproducible baseline wheel bytes using each existing writer and fixed fixture bytes, source epoch and tool identity. Build after the patch with the same inputs and compare the complete ZIPs, including the existing extension rewrite. Independently read every ZIP member and recompute its RECORD path, digest and size. Require exactly one unhashed self row. Match the returned extension digest to the final wheel and exercise normal CLI manifest inspection. |
+| Compiler and payload binding | Compile a portable fixture with a documented elevated requirement and a baseline control, capture effective compiler invocations and independently inspect the object attributes or instructions that exercise the feature. Reject unknown link inputs and contradictory compile switches. Hold the old name, version and platform tags fixed. Run supported reader tests through their ordinary paths. |
+| Local uv install | Use the installed macOS arm64 uv 0.13.9, whose preview flag is accepted. Build an ordinary wheel and a locally compiled platform variant of one version. Install by package name from a scratch `--find-links` directory or local Simple index into separate selected environments, using `--offline`, exact provider/preview settings and isolated caches. For matching features inspect installed `.dist-info/variant.json` and a payload marker or hash. Repeat with the preview off and, if the tool supports deterministic target properties, a preview-on incompatible control. Record the selected filenames and effective provider facts. An explicit-path installation checks ingestion only. Capture the exact command and errors for any unverified cell. |
+
+Inspect existing receipts before proofs. Run format and generator checks, the changed readers, consumer gate and worker handoff precheck in the landing runner's plain environment after implementation. The public candidate gate and its producer proofs remain owned by the integrator. Preserve the review commit in the lane. Move durable decisions to `packaging/PACKAGING.md` and use the integration workflow to keep the review artifact out of public source and history under `docs/ROOT_LAYOUT.md`.
+
+### GoldfishContext
+
+| Concern | Files and consumers to review |
+| --- | --- |
+| Existing build and proof authorities | `AGENTS.md`, `docs/spec/areas/tooling/0009-packaging.md`, `packaging/PACKAGING.md`, `docs/agent/V1_HANDOFF_FINDINGS.md`, `docs/spec/areas/compat/contracts/libmolt_extension_abi_contract.md`, `docs/agent/PROOF_QUEUE.md`, `docs/ops/INTEGRATION.md`, `docs/ROOT_LAYOUT.md` |
+| Actual target facts and planned extension | `src/molt/native_target.py`, `src/molt/native_target_shape.py`, `src/molt/compilation_target.py`, `src/molt/cli/source_extension_target.py`, `src/molt/cli/rust_cpu_policy.py`, `src/molt/target_feature_manifest.toml`. Read-only comparison `runtime/molt-ir/src/tir/target_info.rs` |
+| User build entrypoint, command, custody and rewrite | `src/molt/cli/entrypoint_parser.py`, `src/molt/cli/entrypoint_dispatch.py`, `src/molt/cli/extension_commands.py`, `src/molt/cli/extension_manifest.py`, `src/molt/cli/extension_wheel.py`, `src/molt/cli/source_extension_producer.py`, `src/molt/cli/source_extension_compiler_inputs.py`, `src/molt/cli/source_extension_invocation.py`, `src/molt/cli/source_extension_object_closure.py`, `src/molt/cli/source_extension_set_validation_target.py`, `src/molt/wheel_record.py` |
+| Release composition and exact custody | `tools/release/native_build.py`, `tools/release/build_bundle.py`, `tools/release/platform_wheel.py`, `tools/release/binary_compatibility.py`, `tools/release/archive.py`, `tools/release/runtime_cells.py`, `tools/release/compiler_payload.py`, `tools/release/release_model.py`, `tools/release/release_authority.py`, `tools/release/verify_consumer.py`, `tools/release/release_evidence.py`, `tools/release/consumer_replay.py`, `src/molt/compiler_distribution.py`, `src/molt/cli/installed_runtime.py`, `.github/workflows/release.yml` |
+| Generated and package closure inventories | `tools/generator_manifest.toml`, `tools/generators.py`, `tools/proof_plan.toml`, `.github/proof-plan.generated.json`, `tests/test_proof_plan.py`, `pyproject.toml`. Inspect `src/molt/cli/runtime_source_closure.py` and `src/molt/cli/runtime_build_identity.py` before changing compiled input identities. Inspect `src/molt/environment_registry.toml` and its existing `MOLT_PERF_PROFILE` readers only if adopting host selection at that boundary. The preview introduces no environment variable. |
+| Existing fixtures and consumers | `tests/cli/test_extension_wheel.py`, `tests/cli/test_extension_wheel_retained_inputs.py`, `tests/cli/test_cli_extension_commands.py`, `tests/cli/test_source_extension_producer.py`, `tests/cli/test_source_extension_target.py`, `tests/cli/test_source_extension_reproducibility.py`, `tests/tools/test_release_installed_distribution.py`, `tests/tools/test_release_binary_compatibility.py`, `tests/tools/test_release_native_build.py`, `tests/tools/test_release_supply_chain.py`. A changed release receipt also reaches `tests/release_lane_fixtures.py`. Use the existing proof-plan extension reproducibility, installed-required and release-artifact cells. |
+
+The review should resolve the first qualified C and release payload boundaries and which host feature source can safely drive local automatic selection. Neither `platform.machine()` nor a CPU brand name is evidence of OS-enabled vector state. The existing release allowlists and Python-lock filename readers remain baseline-only while preview wheels are confined to their local writers and extension inspector.
