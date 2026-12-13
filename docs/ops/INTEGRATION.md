@@ -57,8 +57,10 @@ uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py land -
 ```
 
 It refuses tracked edits and a stack that does not descend from the fetched
-main. It runs the consumer gate on the stack against that main, unless a
-passing consumer receipt for the same tree and base exists. The gate checks
+main. It runs the stack's own consumer gate, from the checkout and not from
+main's pinned controller, on the stack against that main, unless a passing
+consumer receipt for the same tree and base exists. `--dry-run` does every
+step before the push. The gate checks
 format, runs the change's own tests and programs first, then the attribution
 and other static gates, the commit gates and the importers. Then it pushes
 with a lease on that main and `--no-verify` (the gate replaces the receipt
