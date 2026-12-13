@@ -73,10 +73,13 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     assert c.has_star_import and c.initializer == "unsupported"
     literal = table.names(sources["literal"], PY315)
     assert literal is not None and literal.initializer == "literal"
-    immutable_tuple = table.names(sources["immutable_tuple"], PY315)
-    assert immutable_tuple is not None and immutable_tuple.initializer == "ordered"
-    mutable_tuple = table.names(sources["mutable_tuple"], PY315)
-    assert mutable_tuple is not None and mutable_tuple.initializer == "literal"
+    assert not literal.needs_body_publication
+    # Literal initializers skip import analysis. Tuple sites still reach
+    # the source publisher, which owns constant sharing.
+    for key in ("immutable_tuple", "mutable_tuple"):
+        names = table.names(sources[key], PY315)
+        assert names is not None and names.initializer == "literal"
+        assert names.needs_body_publication
     # Answers come from the table: no further wave, and one decoded value per
     # source, so every premise built from a universe shares one frozenset.
     assert table.names(sources["a"], PY315) is a
