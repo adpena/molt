@@ -2564,7 +2564,7 @@ mod tests {
                 .expect("optimized call_bind");
             assert!(call.has_flag(TirOpFlag::DefinesDel));
             let list = ops
-                .find(|op| op.opcode == OpCode::BuildList)
+                .find(|op| op.origin == Some(molt_ir::OpKind::ListNew))
                 .expect("absorbing list");
             assert!(list.has_flag(TirOpFlag::BoundLocal));
             (call.results[0], list.results[0])
@@ -2587,9 +2587,11 @@ mod tests {
                 other => panic!("expected one path to a void return, got {other:?}"),
             }
         }
-        let position = |code| ops.iter().position(|op| op.opcode == code).unwrap();
-        let list = position(OpCode::BuildList);
-        let warn = position(OpCode::WarnStderr);
+        let list = ops.iter().position(|op| op.results.contains(&bag)).unwrap();
+        let warn = ops
+            .iter()
+            .position(|op| op.opcode == OpCode::WarnStderr)
+            .unwrap();
         let releases = |value| {
             ops.iter()
                 .enumerate()
