@@ -26919,6 +26919,24 @@ def _capture_hashseed_cli_builds(
     }
 
 
+def _assert_reused_rust_initializers(
+    first: dict[str, Any], second: dict[str, Any], expected: set[str]
+) -> None:
+    digests = first["rust_module_initializer_digests"]
+    assert set(digests) == expected
+    assert digests == second["rust_module_initializer_digests"]
+    for frontend in (first, second):
+        counts = frontend["rust_module_initializer_source_lowering"]
+        assert {
+            name: row["rust_module_initializers"] for name, row in counts.items()
+        } == dict.fromkeys(expected, 1)
+        assert sorted(
+            row["module"]
+            for row in frontend["worker_timings"]
+            if row["mode"] == "rust_module_initializer"
+        ) == sorted(expected)
+
+
 @pytest.mark.slow
 @pytest.mark.long_pole
 def test_programs_share_the_lowered_form_of_every_imported_module(
@@ -26950,14 +26968,8 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
     assert warm["hits"] == warm["observed"] - 1
     first_frontend = first["frontend_parallel"]
     second_frontend = second["frontend_parallel"]
-    digests = first_frontend["rust_module_initializer_digests"]
-    assert set(digests) == {"shared"}
-    assert digests == second_frontend["rust_module_initializer_digests"]
-    assert (
-        second_frontend["rust_module_initializer_source_lowering"]["shared"][
-            "rust_module_initializers"
-        ]
-        == 1
+    _assert_reused_rust_initializers(
+        first_frontend, second_frontend, {"__future__", "shared"}
     )
     assert [
         row["module"]
@@ -26993,21 +27005,11 @@ def test_warm_module_products_reuse_serialized_ir(
     assert cache["observed"] > 2 and cache["hits"] == cache["observed"]
     cold_frontend = cold["frontend_parallel"]
     warm_frontend = warm["frontend_parallel"]
-    digests = cold_frontend["rust_module_initializer_digests"]
-    assert set(digests) == {"operator"}
-    assert digests == warm_frontend["rust_module_initializer_digests"]
-    assert (
-        warm_frontend["rust_module_initializer_source_lowering"]["operator"][
-            "rust_module_initializers"
-        ]
-        == 1
+    _assert_reused_rust_initializers(
+        cold_frontend,
+        warm_frontend,
+        {"__future__", "importlib._bootstrap_external", "operator"},
     )
-    rust_rows = [
-        row["module"]
-        for row in warm_frontend["worker_timings"]
-        if row["mode"] == "rust_module_initializer"
-    ]
-    assert rust_rows == ["operator"]
     modes = {
         row["mode"]
         for row in warm_frontend["worker_timings"]

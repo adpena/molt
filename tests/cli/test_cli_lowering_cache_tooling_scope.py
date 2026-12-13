@@ -521,7 +521,7 @@ def test_semantic_fingerprint_differs_from_broad_on_real_tree() -> None:
 
 _KEY_AND_IR_PROBE = r"""
 import hashlib, json, sys
-from molt.cli import cache_fingerprints
+from molt.cli import cache_fingerprints, cache_keys
 from molt.frontend import compile_to_tir
 
 bind_compiler()
@@ -529,7 +529,8 @@ ir = compile_to_tir(sys.stdin.read())
 print(json.dumps({
     "root": str(cache_fingerprints._compiler_root()),
     "key": cache_fingerprints._frontend_semantic_tooling_fingerprint(),
-    "ir": hashlib.sha256(json.dumps(ir, sort_keys=True, default=str).encode()).hexdigest(),
+    # str(msgspec.Raw) records an address and loses the issued operations.
+    "ir": hashlib.sha256(cache_keys._backend_ir_bytes(ir)).hexdigest(),
 }))
 """
 
