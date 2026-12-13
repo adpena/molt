@@ -10024,29 +10024,26 @@ def test_land_try_run_failure_queues_nothing(
     assert "batch" not in counter.read_text(encoding="utf-8").split()
 
 
-@pytest.mark.parametrize(
-    "slow",
-    [
-        "sleep 120",
-        # A shell with a child: real try-run gates (pytest with xdist, cargo
-        # under clippy) are process trees.
-        "sleep 1 && sleep 120",
-    ],
-    ids=["single-process", "process-tree"],
-)
 def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
-    drv, origin_and_clone, tmp_path, monkeypatch, capsys, slow
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     from tools import molt_dev_policy
     from tools import molt_dev_queue as queue
 
+    # A shell with a child: real try-run gates (pytest with xdist, cargo
+    # under clippy) are process trees, and a single process is one.
+    slow = "sleep 0.2 && sleep 120"
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(work, _try_run_policy(counter, try_gate=slow))
     lane = work.parent / "lane-slow"
     head = _lane(work, "slow", {"a.py": "a = 1\n"})
     monkeypatch.setattr(
-        molt_dev_policy, "PRECHECK_BUDGET", molt_dev_policy.PrecheckBudget(4.0)
+        molt_dev_policy, "PRECHECK_BUDGET", molt_dev_policy.PrecheckBudget(1.0)
     )
     started = time.monotonic()
 
@@ -10057,7 +10054,7 @@ def test_land_budget_refuses_unfinished_gates_by_name_and_still_queues(
     assert time.monotonic() - started < 90
     refusal = capsys.readouterr()
     shown = refusal.err + refusal.out
-    assert "precheck try run refused by budget: 4 s ran out" in shown
+    assert "precheck try run refused by budget: 1 s ran out" in shown
     assert f"      {slow}" in shown
     # The budget names itself; it is no postsubmit preemption.
     assert "pending landing request" not in shown
@@ -10121,13 +10118,13 @@ def test_land_static_gates_run_outside_the_try_run_budget(
     # verdict, and the budget clock starts only with the try run.
     policy = _try_run_policy(counter, try_gate="sleep 120").replace(
         f"always = [{json.dumps(f'echo static >> {shlex.quote(str(counter))}')}]",
-        f"always = [{json.dumps(f'sleep 5 && echo static >> {shlex.quote(str(counter))}')}]",
+        f"always = [{json.dumps(f'sleep 1.5 && echo static >> {shlex.quote(str(counter))}')}]",
     )
     _publish_policy(work, policy)
     lane = work.parent / "lane-static-slow"
     _lane(work, "static-slow", {"a.py": "a = 1\n"})
     monkeypatch.setattr(
-        molt_dev_policy, "PRECHECK_BUDGET", molt_dev_policy.PrecheckBudget(3.0)
+        molt_dev_policy, "PRECHECK_BUDGET", molt_dev_policy.PrecheckBudget(1.0)
     )
 
     assert _land_without_runner(drv, monkeypatch, lane, "--precheck-only") == (

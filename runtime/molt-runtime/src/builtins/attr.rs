@@ -517,6 +517,24 @@ pub(crate) fn dynamic_attr_name_bits(_py: &PyToken<'_>, slice: &[u8]) -> Option<
     Some(bits)
 }
 
+/// Release an owned temporary attribute name without disturbing raised errors.
+#[inline]
+pub(crate) fn release_dynamic_attr_name(py: &PyToken<'_>, bits: u64) {
+    let Some(ptr) = obj_from_bits(bits).as_ptr() else {
+        return;
+    };
+    // Interned names are immortal. Their release cannot run cleanup, so leave
+    // both error channels in place and keep the caller's attached execution.
+    if unsafe {
+        (*crate::object::header_from_obj_ptr(ptr)).has_flag(crate::object::HEADER_FLAG_IMMORTAL)
+    } {
+        return;
+    }
+    molt_cpython_abi::api::errors::with_preserved_error(|| unsafe {
+        crate::object::dec_ref_ptr(py, ptr)
+    });
+}
+
 pub(crate) fn raise_attr_name_type_error(_py: &PyToken<'_>, name_bits: u64) -> u64 {
     crate::gil_assert();
     let name_obj = obj_from_bits(name_bits);

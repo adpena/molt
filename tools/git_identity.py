@@ -18,12 +18,38 @@ GIT_OBJECT_ID_LENGTHS = frozenset({40, 64})
 def immutable_git_environment(
     environment: Mapping[str, str],
 ) -> ProcessEnvironmentBuilder:
-    """Read original Git objects and ancestry, without replacement refs or grafts."""
+    """Run Git as a guarded tool.
+
+    Git reads original objects and ancestry, without replacement refs or
+    grafts, and starts no maintenance child (``without_auto_maintenance``).
+    """
     env = ProcessEnvironmentBuilder(environment)
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_GRAFT_FILE"] = os.devnull
     add_git_config(env, "advice.graftFileDeprecated", "false")
+    without_auto_maintenance(env)
     return env
+
+
+def without_auto_maintenance(environment: MutableMapping[str, str]) -> None:
+    """Stop Git from starting ``git maintenance run --auto --detach``.
+
+    Git follows a commit, merge or fetch with that child, which daemonizes
+    (setsid) even in a one-file repository (Git 2.50.1, trace2 region
+    ``detach``). It leaves the caller's process group, so the process guard
+    cannot close the command's descendants, and in a large repository it runs
+    gc outside every custody. A guarded tool starts no unguarded daemon; the
+    repository's owner keeps its maintenance. Idempotent: the last setting
+    wins in Git, so it appends only when that setting is not already false.
+    """
+    count = int(environment.get("GIT_CONFIG_COUNT", "0") or "0")
+    values = [
+        environment.get(f"GIT_CONFIG_VALUE_{index}")
+        for index in range(count)
+        if environment.get(f"GIT_CONFIG_KEY_{index}") == "maintenance.auto"
+    ]
+    if values[-1:] != ["false"]:
+        add_git_config(environment, "maintenance.auto", "false")
 
 
 def add_git_config(environment: MutableMapping[str, str], key: str, value: str) -> None:

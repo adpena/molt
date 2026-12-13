@@ -679,7 +679,6 @@
         "tests/tools/test_pact_witness_acceptance.py/**",
         "tests/tools/test_pact_witness_receipt.py/**",
         "tests/tools/test_parity_gate.py/**",
-        "tests/tools/test_parity_microscope.py/**",
         "tests/tools/test_pass_delta_dashboard.py/**",
         "tests/tools/test_perf_causality.py/**",
         "tests/tools/test_pin_freshness.py/**",
@@ -737,7 +736,6 @@
         "tests/tools/test_hosted_ci_env.py/**",
         "tests/tools/test_toolchain_env.py/**",
         "tests/tools/test_cargo_lock_audit.py/**",
-        "tests/test_linear_hygiene_tool.py/**",
         "tests/tools/test_benchmark_cext_trampoline.py/**",
         "tests/tools/test_cold_start_decompose.py/**",
         "tests/tools/test_dx_build_timer.py/**",
@@ -3848,7 +3846,6 @@
         "tests/tools/test_pact_witness_acceptance.py",
         "tests/tools/test_pact_witness_receipt.py",
         "tests/tools/test_parity_gate.py",
-        "tests/tools/test_parity_microscope.py",
         "tests/tools/test_pass_delta_dashboard.py",
         "tests/tools/test_perf_causality.py",
         "tests/tools/test_pin_freshness.py",
@@ -3906,7 +3903,6 @@
         "tests/tools/test_hosted_ci_env.py",
         "tests/tools/test_toolchain_env.py",
         "tests/tools/test_cargo_lock_audit.py",
-        "tests/test_linear_hygiene_tool.py",
         "tests/tools/test_benchmark_cext_trampoline.py",
         "tests/tools/test_cold_start_decompose.py",
         "tests/tools/test_dx_build_timer.py",
@@ -6287,9 +6283,6 @@
         "tests/test_json_private_module_surface.py",
         "tests/test_lean_python_correspondence.py",
         "tests/test_lean_rust_correspondence.py",
-        "tests/test_linear_seed_backlog_tool.py",
-        "tests/test_linear_workspace_sync.py",
-        "tests/test_linear_workspace_tool.py",
         "tests/test_magic_concurrency.py",
         "tests/test_manifest_cli_integration.py",
         "tests/test_manifest_enforcement.py",
@@ -6610,9 +6603,6 @@
         "tests/test_json_private_module_surface.py",
         "tests/test_lean_python_correspondence.py",
         "tests/test_lean_rust_correspondence.py",
-        "tests/test_linear_seed_backlog_tool.py",
-        "tests/test_linear_workspace_sync.py",
-        "tests/test_linear_workspace_tool.py",
         "tests/test_magic_concurrency.py",
         "tests/test_manifest_cli_integration.py",
         "tests/test_manifest_enforcement.py",
@@ -14653,7 +14643,7 @@
       "os": "macos",
       "profile": "test",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14663,7 +14653,7 @@
       "os": "macos",
       "profile": "test",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14813,7 +14803,7 @@
       "os": "macos",
       "profile": "portability",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14823,7 +14813,7 @@
       "os": "macos",
       "profile": "dev",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "aarch64-apple-darwin"
     },
     {

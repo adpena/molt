@@ -1,4 +1,4 @@
-//! Per-site inline cache for instance fields.
+//! Per-site inline cache for instance fields and exact property lookups.
 //!
 //! A compiled attribute site whose receivers share one class reads or writes
 //! one inferred instance field. The site remembers that class and the field
@@ -10,8 +10,8 @@
 //! - the receiver is a plain class-shaped object (not a task),
 //! - the class keeps the default `__getattribute__` without `__getattr__`
 //!   (reads) or the default `__setattr__`/`__delattr__` pair (writes),
-//! - no class in the MRO has an attribute of that name, so no descriptor
-//!   can take priority over the instance,
+//! - a read selects an exact builtin property, or no class in the MRO
+//!   binds the name and instance storage owns the value,
 //! - the class layout places the name in an inferred field, or an ordinary
 //!   dictionary write is admitted and no inferred field exists.
 //!
@@ -57,6 +57,7 @@ enum FieldSiteTarget {
         following: Option<usize>,
     },
     Dictionary,
+    Property(u64),
 }
 
 /// Direct-mapped by site id, like the call and method caches.
@@ -130,6 +131,7 @@ unsafe fn cached_target(
     }
 }
 
+#[cfg(test)]
 #[inline]
 unsafe fn cached_offset(
     access: FieldAccess,
@@ -157,16 +159,35 @@ pub(super) fn cached_offset_for_test(
     unsafe { cached_offset(access, site_id, obj_bits, name).map(|(_, offset)| offset) }
 }
 
-/// A warm read site. `Some` carries the owned field value, or tagged None
+/// A warm read site. `Some` carries the owned attribute value, or tagged None
 /// with an exception pending; `None` sends the read to the generic path.
-pub(super) unsafe fn read_cached_field(
+pub(super) unsafe fn read_cached_attribute(
     py: &PyToken<'_>,
     site_id: u64,
     obj_bits: u64,
     name: &[u8],
 ) -> Option<u64> {
     unsafe {
-        let (obj_ptr, offset) = cached_offset(FieldAccess::Read, site_id, obj_bits, name)?;
+        let (obj_ptr, target) = cached_target(FieldAccess::Read, site_id, obj_bits, name)?;
+        let offset = match target {
+            FieldSiteTarget::Inferred { offset, .. }
+                if !crate::object::field_storage::dictionary_backed(obj_ptr) =>
+            {
+                offset
+            }
+            FieldSiteTarget::Property(descriptor) => {
+                // The class and epoch still own the selected descriptor. Bind
+                // takes its own reference before a getter can replace it.
+                return crate::builtins::attr::descriptor_bind(
+                    py,
+                    descriptor,
+                    Some(object_class_bits(obj_ptr)),
+                    Some(obj_bits),
+                )
+                .unwrap_or_else(|()| Some(MoltObject::none().bits()));
+            }
+            _ => return None,
+        };
         let Ok(bits) = object_field_get_ptr_raw(py, obj_ptr, offset) else {
             return Some(MoltObject::none().bits());
         };
@@ -176,6 +197,14 @@ pub(super) unsafe fn read_cached_field(
             return None;
         }
         Some(bits)
+    }
+}
+
+#[cfg(all(test, not(feature = "free-threaded")))]
+pub(super) fn cached_property_for_test(site: u64, object: u64, name: &[u8]) -> Option<u64> {
+    match unsafe { cached_target(FieldAccess::Read, site, object, name) } {
+        Some((_, FieldSiteTarget::Property(descriptor))) => Some(descriptor),
+        _ => None,
     }
 }
 
@@ -213,6 +242,7 @@ pub(super) unsafe fn write_cached_field(
                     let _ = crate::object::field_storage::set_item(py, object, name, val_bits);
                 });
             }
+            FieldSiteTarget::Property(_) => return false,
         }
         true
     }
@@ -265,32 +295,43 @@ pub(super) unsafe fn remember_field_site(
                     == Some(AttributeMutation::Generic)
             }
         };
-        if !default_protocol
-            || class_namespace_lookup_mro_pure(
-                py,
-                class,
-                name_bits,
-                None,
-                crate::builtins::attr::NamespacePreparation::Unresolved,
-            ) != Some(None)
-        {
+        if !default_protocol {
             return Ok(());
         }
-        let target = match class_inferred_field_offset(py, class, name_bits)? {
-            Some(offset) => FieldSiteTarget::Inferred {
-                offset,
-                following: if access == FieldAccess::Write && !cfg!(feature = "free-threaded") {
-                    crate::object::class_layout::consecutive_inferred_suffix(py, class, offset)
-                } else {
-                    None
+        let selected = class_namespace_lookup_mro_pure(
+            py,
+            class,
+            name_bits,
+            None,
+            crate::builtins::attr::NamespacePreparation::Unresolved,
+        );
+        let target = if let Some(None) = selected {
+            match class_inferred_field_offset(py, class, name_bits)? {
+                Some(offset) => FieldSiteTarget::Inferred {
+                    offset,
+                    following: if access == FieldAccess::Write && !cfg!(feature = "free-threaded") {
+                        crate::object::class_layout::consecutive_inferred_suffix(py, class, offset)
+                    } else {
+                        None
+                    },
                 },
-            },
-            None if access == FieldAccess::Write
-                && crate::object::field_storage::allows_dictionary(py, obj_ptr) =>
-            {
-                FieldSiteTarget::Dictionary
+                None if access == FieldAccess::Write
+                    && crate::object::field_storage::allows_dictionary(py, obj_ptr) =>
+                {
+                    FieldSiteTarget::Dictionary
+                }
+                None => return Ok(()),
             }
-            None => return Ok(()),
+        } else if access == FieldAccess::Read
+            && !cfg!(feature = "free-threaded")
+            && let Some(Some(descriptor)) = selected
+            && let Some(pointer) = obj_from_bits(descriptor).as_ptr()
+            && object_type_id(pointer) == TYPE_ID_PROPERTY
+            && type_of_bits(py, descriptor) == builtin_classes(py).property
+        {
+            FieldSiteTarget::Property(descriptor)
+        } else {
+            return Ok(());
         };
         // Finishing the class definition may publish layout; record only a
         // fact that still describes the current class graph.

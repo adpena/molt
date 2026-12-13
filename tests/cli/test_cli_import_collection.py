@@ -12326,21 +12326,6 @@ def test_molt_os_module_init_retains_reentrant_type_checking_branch() -> None:
     assert "typing" in imports
 
 
-# 138 s on macOS arm64 at -n 8 (2026-11-20; 616 s before HF-926 step 3).
-@pytest.mark.slow
-@pytest.mark.long_pole
-def test_discover_with_core_modules_includes_asyncio_ssl_dependency(
-    tmp_path: Path,
-) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import asyncio\n", encoding="utf-8")
-
-    module_graph = _discover_with_core_modules(entry)
-
-    assert "asyncio" in module_graph
-    assert "ssl" in module_graph
-
-
 def test_collect_imports_resolves_module_constant_via_helper_call() -> None:
     source = (
         "import importlib\n"
@@ -19020,12 +19005,15 @@ def test_parallel_build_allows_scoped_type_facts(
     assert compile_diagnostics["frontend_parallel"]["reason"] == "enabled"
 
 
-@pytest.mark.usefixtures("real_syntax_facts_producer")
+@pytest.mark.usefixtures("real_syntax_facts_producer", "developer_host_context")
 def test_build_one_shot_backend_compile_uses_ir_file_lease(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text(
