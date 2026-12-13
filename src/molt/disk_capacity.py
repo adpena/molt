@@ -511,6 +511,7 @@ def require_build_capacity(
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     placement: Iterable[Path] = (),
     committed_bytes: int = 0,
+    growth_bytes: int | None = None,
 ) -> DiskCapacityReceipt:
     """Require capacity on each output volume, preserving raw hot headroom.
 
@@ -525,6 +526,7 @@ def require_build_capacity(
         artifact_root=artifact_root,
         measure_free_bytes=measure_free_bytes,
         committed_bytes=committed_bytes,
+        growth_bytes=growth_bytes,
     )
     if isinstance(result, DiskCapacityReceipt):
         return result
@@ -551,6 +553,7 @@ def admit_build_capacity(
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     committed_bytes: int = 0,
+    growth_bytes: int | None = None,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """Measure; on a shortfall reclaim that root, then measure again.
 
@@ -566,6 +569,7 @@ def admit_build_capacity(
         artifact_root=artifact_root,
         measure_free_bytes=measure_free_bytes,
         committed_bytes=committed_bytes,
+        growth_bytes=growth_bytes,
     )
     if isinstance(error, DiskCapacityReceipt):
         return error
@@ -603,6 +607,8 @@ def admit_build_capacity(
         env=env,
         artifact_root=artifact_root,
         measure_free_bytes=measure_free_bytes,
+        committed_bytes=committed_bytes,
+        growth_bytes=growth_bytes,
     )
     if isinstance(second, DiskCapacityReceipt):
         return second
@@ -682,16 +688,24 @@ def build_capacity_shortfall(
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     committed_bytes: int = 0,
+    growth_bytes: int | None = None,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """The one build-capacity predicate: the receipt, or the rejection.
 
     It measures and returns; it never reclaims or raises. Placement (the
-    Cargo target namer) and admission both read it.
+    Cargo target namer) and admission both read it. A build with a measured
+    ``growth_bytes`` pays that plus the declared-write reserve; an unmeasured
+    one pays the build floor.
     """
+    charge = (
+        minimum_headroom_bytes(env)
+        if growth_bytes is None
+        else HOST_STORAGE.declared_write_reserve.bytes + growth_bytes
+    )
     try:
         return _require_capacity(
             paths,
-            required_bytes=minimum_headroom_bytes(env) + committed_bytes,
+            required_bytes=charge + committed_bytes,
             purpose="build",
             remedy=_BUILD_REMEDY,
             measure_free_bytes=measure_free_bytes,
@@ -870,7 +884,7 @@ class BuildVolume:
             except FileNotFoundError:
                 # A proved-closed run can release while this admission reads.
                 continue
-            if reserved <= 0:
+            if reserved < 0:
                 raise self._busy(f"an invalid Lima reservation at {active}")
             committed += reserved
         return committed
@@ -904,8 +918,8 @@ class BuildVolume:
         from molt.file_locks import _release_file_lock, _try_acquire_file_lock
         from molt.file_publication import atomic_write_bytes
 
-        if growth_bytes <= 0:
-            raise ValueError("Lima backing growth must be positive")
+        if growth_bytes < 0:
+            raise ValueError("Lima backing growth cannot be negative")
         handle = _try_acquire_file_lock(self._lock)
         if handle is None:
             raise self._busy("a live Cargo build or another Lima admission")
@@ -936,12 +950,14 @@ def guarded_cargo_volumes(
     """Admit each compiling Cargo child at its spawn, on every host.
 
     A gate's own Cargo effect is unknown until it runs one, so the child, not
-    the gate's toolchain list, pays the build floor (HF-1047 (1)). On Darwin
+    the gate's toolchain list, pays (HF-1047 (1)): what its target's last
+    children took (``CARGO_GROWTH_RECORD``), else the build floor. On Darwin
     the child also holds its devices against Lima admission until it closes.
     """
     from molt.cargo_execution_policy import cargo_compiles, cargo_output_paths
 
     with ExitStack() as stack:
+        measured: tuple[Path, int] | None = None
         if cargo_compiles(command):
             from tempfile import gettempdir
 
@@ -956,10 +972,53 @@ def guarded_cargo_volumes(
             )
             # The largest commitment covers each volume's own.
             held = [stack.enter_context(volume.local_cargo()) for volume in volumes]
+            # A target Cargo derives from ``cwd`` is a source tree: no record.
+            target = outputs[0] if outputs[0] != root.resolve() else None
             require_build_capacity(
-                outputs, env=environment, committed_bytes=max(held, default=0)
+                outputs,
+                env=environment,
+                committed_bytes=max(held, default=0),
+                growth_bytes=None if target is None else cargo_target_growth(target),
             )
+            if target is not None:
+                measured = (target, _cargo_volume_free(target))
         yield
+        if measured is not None and measured[0].is_dir():
+            _record_cargo_growth(*measured)
+
+
+# One record per Cargo target: the free bytes each of its last
+# CARGO_GROWTH_RUNS compiling children took from the volume. A child is
+# charged their maximum. The record lives and ends with its target; children
+# writing beside it on the same volume only raise the charge.
+CARGO_GROWTH_RECORD = ".molt-cargo-growth"
+CARGO_GROWTH_RUNS = 8
+
+
+def _cargo_growth_runs(target: Path) -> list[int]:
+    try:
+        text = (target / CARGO_GROWTH_RECORD).read_text(encoding="ascii")
+        return [value for value in map(int, text.split()) if value >= 0]
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return []
+
+
+def cargo_target_growth(target: Path) -> int | None:
+    return max(_cargo_growth_runs(target), default=None)
+
+
+def _cargo_volume_free(target: Path) -> int:
+    return shutil.disk_usage(_nearest_existing_directory(target)).free
+
+
+def _record_cargo_growth(target: Path, free_before: int) -> None:
+    from molt.file_publication import atomic_write_bytes
+
+    taken = max(0, free_before - _cargo_volume_free(target))
+    runs = [*_cargo_growth_runs(target), taken][-CARGO_GROWTH_RUNS:]
+    atomic_write_bytes(
+        target / CARGO_GROWTH_RECORD, " ".join(map(str, runs)).encode("ascii")
+    )
 
 
 def probe_capacity(
