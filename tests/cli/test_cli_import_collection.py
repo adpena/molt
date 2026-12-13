@@ -19020,12 +19020,15 @@ def test_parallel_build_allows_scoped_type_facts(
     assert compile_diagnostics["frontend_parallel"]["reason"] == "enabled"
 
 
-@pytest.mark.usefixtures("real_syntax_facts_producer")
+@pytest.mark.usefixtures("real_syntax_facts_producer", "developer_host_context")
 def test_build_one_shot_backend_compile_uses_ir_file_lease(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text(
