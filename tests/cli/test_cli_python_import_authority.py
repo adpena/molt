@@ -56,7 +56,7 @@ from molt.compiler_analysis.python_imports import (
     resolve_relative_import,
 )
 from molt.frontend.lowering import import_lowering, module_lifecycle
-from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
+from molt.frontend import SimpleTIRGenerator
 from tests.namespace_summary_test_support import analyze_source_bindings
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
@@ -1091,37 +1091,29 @@ def test_deferred_relative_import_uses_runtime_transaction(
     )
     generator.visit(generator.prepare_source(source))
 
-    load_ops = generator.funcs_map["py.pkg.module.load"]["ops"]
-    transactions = [
-        op
-        for op in load_ops
-        if op.kind == "IMPORT_NAME" and op.metadata["import_form"] == "dunder"
-    ]
-    assert len(transactions) == 1
-    transaction = transactions[0]
-    name_val, globals_val, locals_val, fromlist_val, level_val = transaction.args
+    from tests.source_declaration_support import assert_shared_tuple
+    from tests.test_frontend_builtin_call_lowering import _statement_import
 
-    def producer(value: MoltValue) -> MoltOp:
-        return next(op for op in load_ops if op.result is value)
-
-    assert producer(name_val).kind == "CONST_STR"
-    assert producer(name_val).args == [name]
-    assert producer(globals_val).kind == "CALL"
-    assert producer(globals_val).args == ["molt_globals_builtin"]
-    assert producer(locals_val).kind == "CONST_NONE"
-    assert producer(fromlist_val).kind == "TUPLE_NEW"
-    assert [producer(value).args for value in producer(fromlist_val).args] == [
-        ["sibling"]
+    (load_ops,) = [
+        function["ops"]
+        for function in generator.to_json()["functions"]
+        if function["name"] == "py.pkg.module.load"
     ]
-    assert all(
-        producer(value).kind == "CONST_STR" for value in producer(fromlist_val).args
+    source_name, scope, _, members, depth = _statement_import(
+        load_ops, name, relative_level=level
     )
-    assert producer(level_val).kind == "CONST"
-    assert producer(level_val).args == [level]
-    imported = next(op for op in load_ops if op.kind == "MODULE_IMPORT_FROM")
-    assert imported.args[0] is transaction.result
-    assert producer(imported.args[1]).kind == "CONST_STR"
-    assert producer(imported.args[1]).args == ["sibling"]
+    definitions = {op["out"]: op for op in load_ops if op.get("out")}
+    assert definitions[source_name]["kind"] == "const_str"
+    assert definitions[scope]["args"] == []
+    assert definitions[depth]["kind"] == "const"
+    assert_shared_tuple(generator, source, load_ops, members, ("sibling",))
+    (imported,) = [op for op in load_ops if op["kind"] == "module_import_from"]
+    module, member = imported["args"]
+    transaction = definitions[module]
+    assert transaction["kind"] == "call"
+    assert transaction["s_value"] == "molt_importlib_import_statement"
+    assert definitions[member]["kind"] == "const_str"
+    assert definitions[member]["s_value"] == "sibling"
 
 
 def test_import_flow_is_cached_and_state_growth_is_bounded() -> None:
