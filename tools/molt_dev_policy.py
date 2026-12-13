@@ -1619,6 +1619,14 @@ def changed_differential_gate(
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
         try_run=mode is LandingMode.PRESUBMIT,
+        # The native comparison runs the prebuilt release-fast backend. Unbound,
+        # it built a second, `release` backend: 308 s beside the 209 s
+        # prebuild on molt-gate run da337ef171 (2026-12-13).
+        backend=mode is LandingMode.PRESUBMIT,
+        # A changed program is the change's own proof: the consumer gate,
+        # which every path runs, compares it before the commit (2026-12-13: a
+        # witness landed without its fix and turned the LLVM cell red).
+        commit=mode is LandingMode.PRESUBMIT,
     )
 
 

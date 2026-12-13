@@ -1361,7 +1361,8 @@ def local_rule_paths_from(rule: Mapping[str, Any], root: Path) -> tuple[str, ...
     """The literal repository paths a rule's `paths_from` function returns.
 
     The function receives a reader of repository files by relative path. A
-    refusal names the rule and its `PathsFromRefusal`.
+    returned directory selects every file under it. A refusal names the rule
+    and its `PathsFromRefusal`.
     """
     spec = rule.get("paths_from")
     if spec is None:
@@ -1412,7 +1413,7 @@ def local_rule_paths_from(rule: Mapping[str, Any], root: Path) -> tuple[str, ...
             portable_relative_path(path)
         except ValueError:
             refuse(PathsFromRefusal.NOT_PATHS, path)
-    return tuple(paths)
+    return tuple(f"{path}/**" if (root / path).is_dir() else path for path in paths)
 
 
 def local_rule_field_error(rule: Mapping[str, Any]) -> str | None:

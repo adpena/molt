@@ -540,7 +540,15 @@ The driver creates, provisions and retires each lane.
 
 ### 4a. Change custody: branches, workspaces and archives (HF-1129)
 
-Status: design; owner decisions recorded 2026-12-12 (below). No code yet.
+Status: owner decisions recorded 2026-12-12 (below). Built 2026-12-13, the
+writer-enforced form of slices 1 and 2: `lane start` requires an owner
+(`--owner` or `MOLT_AGENT_ID`) and writes it into the record; it refuses a
+second lane for an owner unless `--separate` (small fixes land together in
+one batch), and a third for any worker. It reads one ref listing and the
+records of existing `lane/` branches, so no index file is needed. Every
+landing's sweep retires merged `lane/` branches that carry their own
+commits. The `reference-transaction` hook for hand-made branches is not
+built.
 Ledger row: HF-1129 (family R, owner integrator).
 Research notes with sources:
 `logs/agents/flagship-20261206/handoff-20261208/git-custody-research-20261212.md`
@@ -623,8 +631,8 @@ One owner and one lifetime each.
 | Record | a ledger or design row | the row's owner | never; it is the durable result |
 
 A result that will never land is a Record, not a ref. Twenty-one
-branches kept only as witnesses become rows that cite a commit in an
-archived tip until the row holds the fact itself.
+branches kept only as witnesses become rows that cite a bundled commit
+until the row holds the fact itself.
 
 #### Archive is debt, not a primitive
 
@@ -635,13 +643,12 @@ becomes hard to tell from noise.
 
 - **Target.** Zero refs outside `refs/heads`, `refs/remotes`, `refs/tags`
   and the queue's own `refs/molt/last-green`. Every other ref counts as
-  debt. `cleanup` reports the count; the count only falls.
-- **Transition only.** An archived tip sits between "verdict given" and
-  "idea landed or result recorded". It is never a resting place.
-- **Owner and date.** Every archived ref has an owner and a harvest date
-  in its manifest row. The 30-day term is a ceiling, not a rest period.
-- **One entry.** A ref enters the archive only through retirement with a
-  verdict. No tool or person writes any other hidden namespace.
+  debt, the stash included. `queue status` reports the count; the count
+  only falls.
+- **No archive namespace.** No tool writes `refs/archive` or any other
+  hidden namespace; `tools/check_ref_namespaces.py` refuses one in tracked
+  tooling. An unlanded tip that must survive retirement leaves as a
+  verified bundle (`lane retire --abandon`) cited by its Record row.
 - **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
   the fact into its design or ledger row) or DROP (nothing unique). The ref
   goes when its exit lands. Measured staleness ranks the order:
@@ -659,11 +666,6 @@ becomes hard to tell from noise.
 - **Not in a name:** dates, slots, agents, run numbers, ledger ids. The
   record holds the ledger rows, because rows split and merge and one
   Change can serve two rows.
-- **Archive name.** `refs/archive/<term-end YYYYMMDD>/<former name>`. The
-  term end is the only date in any ref name. `cleanup` reads one
-  directory level to find expired archives. DECIDED 2026-12-12 (owner):
-  the term is 30 days; at term end `cleanup` writes one bundle per term
-  directory, then deletes its refs.
 
 #### Hierarchy
 
@@ -697,9 +699,9 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   Zuul drop failed candidates. The queue never retests it unasked.
 - Every terminal exit names its evidence: a main commit, a Record row, or
   the replacing Change.
-- A terminal Change holds no branch, no workspace lease and no archive
-  unless its exit says so. `abandoned` may archive its tip only until its
-  Record lands (Archive is debt, above).
+- A terminal Change holds no branch, no workspace lease and no hidden ref.
+  `abandoned` keeps its tip only as the bundle its Record row cites
+  (Archive is debt, above).
 - Quint invariants: every terminal state has evidence; no terminal Change
   holds a lease; each workspace has at most one writer; no Change enters
   `enrolled` while its owner holds a write lease.
@@ -744,6 +746,14 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   open Changes, and their next `lane list` shows the landed commit. The
   notice is advice, never a gate: cheap Git features predict conflicts
   poorly (F1 0.57 to 0.68, arXiv:1907.06274).
+- **Duplicate notice (built 2026-12-13).** `land` and `land --fast` name
+  every other unlanded local branch that carries one of the landing's
+  Change-Ids (the same change, cherry-picked) or one of its subjects under
+  another id (the same work done twice). One `git log --branches --not
+  <upstream> <head> --source` walk answers it: 0.06 s for 71 branches and
+  1,011 unlanded commits. On 2026-12-13 it named 16 of 70 unlanded
+  branches. A lane is still empty at `lane start`, so the creation-time
+  check there is the dispatch family claim and the owner's open lane.
 
 #### Migration in landable slices
 
@@ -765,9 +775,8 @@ consumer that proves it.
 | 1 | Creation gate: the `reference-transaction` hook (shell fast exit) refuses a new `refs/heads/*` without a coordination record naming it; `lane start` writes `kind`, `owner` and `state: open` and accepts `--kind probe`; the hook appends to the creation log | 150 | the next real `lane start` admits; a hand `git switch -c` in a slot is refused; creations per day fall | hand branch creation |
 | 2 | Cap and open-record index (one file per open Change, keyed by owner); `lane start` and the hook refuse a third open or enrolled Change for a worker | 120 | `lane start` by a worker holding two open Changes | none |
 | 3 | Queue: a failed or stale request returns its Change to `open` (with harvest-queue-stop) | 80 | the queue runner on a stale pending request | stale pending retests |
-| 4 | Adopt the current branches into records from `branch-verdicts-20261212.tsv` (pass 2); `cleanup` retires strict verdicts; the 21 witness branches become Record rows citing archived commits; rename `refs/archive/20261212/*` (named by move date, before this scheme) to its term end `refs/archive/20270111/*` | 150 | one `cleanup` run; local branch count | branches with strict verdicts |
-| 5 | Archive term: `cleanup` writes one bundle per expired `refs/archive/<term-end>/` directory, then deletes its refs | 120 | `cleanup` on 2027-01-11, the end of the `refs/archive/20270111` term | expired archive refs |
-| 5b | Map the 14 older hidden namespaces into `refs/archive/<term-end>/…` | 80 | `cleanup` dry run listing them | `refs/preserved`, `refs/molt/orphan`, `refs/w3-custody`, `refs/integrator-recovery`, `refs/harvest`, `refs/codex/*` and other ad-hoc namespaces; needs a separate owner approval |
+| 4 | Adopt the current branches into records from `branch-verdicts-20261212.tsv` (pass 2); `cleanup` retires strict verdicts; the 21 witness branches become Record rows citing bundled commits | 150 | one `cleanup` run; local branch count | branches with strict verdicts |
+| 5b | Harvest the older hidden namespaces by the exits above (LAND, DISTILL, RECORD, DROP), then delete them | 80 | `cleanup` dry run listing them | `refs/preserved`, `refs/molt/orphan`, `refs/w3-custody`, `refs/integrator-recovery`, `refs/harvest`, `refs/codex/*` and other ad-hoc namespaces; needs a separate owner approval |
 | 6 | Staleness question and overlap notice in `lane list` and `lane start` | 100 | `lane list` | none |
 | 7 | Fold the remaining `drift_harvest.py` verdicts and bundles into `cleanup`; move the live worktree limit check into `lane start`; check consumers of `claim_lane.py` and `docs/agent/CLAIMS.md` | negative | `lane start` refusing at the worktree limit | `tools/drift_harvest.py`, then `tools/claim_lane.py` if it has no consumer |
 | 8 | Quint model `molt_change_custody.qnt` and the generated state table | 150 | `tools/check_formal_methods.py` | the free-string lane status |
@@ -787,8 +796,8 @@ Slice 5b deletes refs and waits for its own owner approval.
   commit. The fast exit must be a shell check of the state argument and
   the stdin lines; only a real branch creation reads the index. Slice 1
   measures the per-commit cost and keeps it under 5 ms.
-- The pack holds 608 MB in 388,644 objects. Archive refs keep objects
-  alive; bundles at term end let `git gc` drop them from the pack.
+- The pack holds 608 MB in 388,644 objects. Hidden refs keep objects
+  alive; a bundle lets `git gc` drop them from the pack.
 
 #### Alternatives rejected
 
@@ -803,8 +812,10 @@ Slice 5b deletes refs and waits for its own owner approval.
   separate Changes cover partial landing.
 - **Reflog as archive.** Branch deletion deletes the reflog, and entries
   expire.
-- **Bundles only.** Bundles are invisible to `git log` and to retirement
-  checks during the term. Refs during the term, bundles after.
+- **An archive ref term** (30 days under `refs/archive/<term-end>/`,
+  approved 2026-12-12 and withdrawn the same day). A term is a resting
+  place, and the hidden refs it would keep are the sprawl this section
+  removes. Bundles only.
 - **Git notes or `branch.<name>.description` for the record.** Notes
   travel with commits, not with a Change; config is per clone and lost
   on rename or deletion. Both would be a second registry beside the
@@ -829,10 +840,9 @@ The owner approved all three recommendations ("Your recommendations are
 approved."):
 
 1. Branch prefix stays `lane/`, plus `probe/` (Identity and names).
-2. Archive term: 30 days as refs under `refs/archive/<term-end>/`, then
-   one bundle (slice 5). Deleting the older hidden refs (slice 5b) needs
-   a separate approval. Amended the same day: the term is a ceiling, the
-   target count is zero (Archive is debt, above).
+2. Archive: superseded the same day by "Archive is debt" (above). No
+   archive namespace and no term; the target count is zero. Deleting the
+   older hidden refs (slice 5b) needs a separate approval.
 3. WIP cap: two `open` or `enrolled` Changes per worker, integrator
    exempt (Limits and creation gate). This section owns it.
 

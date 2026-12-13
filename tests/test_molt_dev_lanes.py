@@ -210,6 +210,8 @@ def _args(root: Path, **values) -> argparse.Namespace:
         "rows": None,
         "dispatch_reason": "integrator_ledger",
         "reason": "lane mechanics fixture",
+        "owner": "integrator",
+        "separate": True,
     }
     base.update(values)
     return argparse.Namespace(**base)
@@ -962,6 +964,24 @@ def test_lane_start_refuses_bad_slugs_and_unlaid_roots(
     with pytest.raises(DriverError, match="pass --root"):
         lanes.cmd_lane_start(_args(family, slug="x", repo=str(plain)))
     assert _ref(plain, "refs/heads/lane/x") is None
+
+
+def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(family: Path) -> None:
+    # One branch per fix piled up 2,964 refs by 2026-12-13. An owner's next
+    # fix joins its open lane; --separate opens a second; a third is refused.
+    main = family / "molt-src"
+    worker = {"owner": "worker-a", "separate": False}
+    assert lanes.cmd_lane_start(_args(family, slug="one", **worker)) == EXIT_OK
+    assert _record(family, "one")["agent"] == "worker-a"
+    with pytest.raises(DriverError, match="commit this fix there"):
+        lanes.cmd_lane_start(_args(family, slug="two", **worker))
+    worker["separate"] = True
+    assert lanes.cmd_lane_start(_args(family, slug="two", **worker)) == EXIT_OK
+    with pytest.raises(DriverError, match="the cap of 2"):
+        lanes.cmd_lane_start(_args(family, slug="three", **worker))
+    assert _ref(main, "refs/heads/lane/three") is None
+    # The integrator is exempt from the cap.
+    _start(family, "three")
 
 
 def test_lane_start_refuses_past_the_work_in_progress_limit(

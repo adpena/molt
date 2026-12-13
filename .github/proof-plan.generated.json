@@ -678,7 +678,6 @@
         "tests/tools/test_pact_witness_acceptance.py/**",
         "tests/tools/test_pact_witness_receipt.py/**",
         "tests/tools/test_parity_gate.py/**",
-        "tests/tools/test_parity_microscope.py/**",
         "tests/tools/test_pass_delta_dashboard.py/**",
         "tests/tools/test_perf_causality.py/**",
         "tests/tools/test_pin_freshness.py/**",
@@ -736,7 +735,6 @@
         "tests/tools/test_hosted_ci_env.py/**",
         "tests/tools/test_toolchain_env.py/**",
         "tests/tools/test_cargo_lock_audit.py/**",
-        "tests/test_linear_hygiene_tool.py/**",
         "tests/tools/test_benchmark_cext_trampoline.py/**",
         "tests/tools/test_cold_start_decompose.py/**",
         "tests/tools/test_dx_build_timer.py/**",
@@ -3847,7 +3845,6 @@
         "tests/tools/test_pact_witness_acceptance.py",
         "tests/tools/test_pact_witness_receipt.py",
         "tests/tools/test_parity_gate.py",
-        "tests/tools/test_parity_microscope.py",
         "tests/tools/test_pass_delta_dashboard.py",
         "tests/tools/test_perf_causality.py",
         "tests/tools/test_pin_freshness.py",
@@ -3905,7 +3902,6 @@
         "tests/tools/test_hosted_ci_env.py",
         "tests/tools/test_toolchain_env.py",
         "tests/tools/test_cargo_lock_audit.py",
-        "tests/test_linear_hygiene_tool.py",
         "tests/tools/test_benchmark_cext_trampoline.py",
         "tests/tools/test_cold_start_decompose.py",
         "tests/tools/test_dx_build_timer.py",
@@ -6284,9 +6280,6 @@
         "tests/test_json_private_module_surface.py",
         "tests/test_lean_python_correspondence.py",
         "tests/test_lean_rust_correspondence.py",
-        "tests/test_linear_seed_backlog_tool.py",
-        "tests/test_linear_workspace_sync.py",
-        "tests/test_linear_workspace_tool.py",
         "tests/test_magic_concurrency.py",
         "tests/test_manifest_cli_integration.py",
         "tests/test_manifest_enforcement.py",
@@ -6607,9 +6600,6 @@
         "tests/test_json_private_module_surface.py",
         "tests/test_lean_python_correspondence.py",
         "tests/test_lean_rust_correspondence.py",
-        "tests/test_linear_seed_backlog_tool.py",
-        "tests/test_linear_workspace_sync.py",
-        "tests/test_linear_workspace_tool.py",
         "tests/test_magic_concurrency.py",
         "tests/test_manifest_cli_integration.py",
         "tests/test_manifest_enforcement.py",
@@ -9783,6 +9773,7 @@
       "local.backend-native.0": "shared",
       "local.backend-protocol-schema-authority.0": "shared",
       "local.backend-protocol-schema-authority.pytest": "shared",
+      "local.backend-source-path-admission.0": "none",
       "local.browser-loader-deployment.pytest": "none",
       "local.browser-loader-deployment.pytest-select-0": "none",
       "local.browser-simd.pytest": "shared",
@@ -9832,6 +9823,7 @@
       "local.module-slot-promotion-row-custody.0": "shared",
       "local.namespace-discovery-consumers.pytest": "shared",
       "local.native-callable-abi.pytest": "shared",
+      "local.native-callable-lowering-projection.0": "none",
       "local.native-launch-abi.0": "shared",
       "local.native-launch-abi.pytest": "shared",
       "local.native-object-emission.0": "shared",
@@ -9909,7 +9901,8 @@
       "local.wasm-host.0": "shared",
       "local.wasm-host.1": "shared",
       "local.wasm-optimizer-policy.0": "none",
-      "local.wasm-split-runtime-bootstrap.0": "shared"
+      "local.wasm-split-runtime-bootstrap.0": "shared",
+      "local.worker-llvm-admission.0": "none"
     },
     "commands": {
       "local.always.0": "python -m ruff check .",
@@ -9955,6 +9948,7 @@
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
       "local.backend-protocol-schema-authority.0": "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
       "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_gen_backend_protocol.py tests/cli/test_link_preparation.py tests/cli/test_syntax_facts.py",
+      "local.backend-source-path-admission.0": "python -m pytest -q -n 0 tests/cli/test_runtime_source_closure.py::test_backend_source_paths_are_feature_aware",
       "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py tests/test_falcon_ocr_prompt_contract.py",
       "local.browser-loader-deployment.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)' tests/test_falcon_driver_scaffold.py",
       "local.browser-simd.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/tools/test_build_browser_simd.py tests/e2e/test_simd_differential.py tests/test_browser_compute_backend_semantics.py",
@@ -10004,6 +9998,7 @@
       "local.module-slot-promotion-row-custody.0": "cargo test --locked --profile dev-fast -p molt-passes --features molt-passes/test-util --test ownership_memory_contracts a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation",
       "local.namespace-discovery-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 'tests/cli/test_cli_module_graph_discovery_authority.py::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]' tests/cli/test_cli_module_graph_discovery_authority.py::test_literal_keyword_reaches_computed_import_through_bound_methods",
       "local.native-callable-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_callable_abi.py",
+      "local.native-callable-lowering-projection.0": "python -m pytest -q -n 0 tests/test_gen_native_callable_abi.py",
       "local.native-launch-abi.0": "cargo test --locked --profile dev-fast -p molt-jit --test runner_launch",
       "local.native-launch-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_launch_abi.py",
       "local.native-object-emission.0": "cargo test --locked --profile dev-fast -p object@0.40.0 -p cranelift-object@0.137.4 -p molt-backend --no-default-features --features molt-backend/native-backend --test integration --test basic --test native_extern_linkage --no-fail-fast -- --skip read::coff::coff_extended_relocations --skip read::elf::get_buildid_bad_elf --skip read::elf::get_buildid_less_bad_elf --skip read::elf::zero_sized_section_works --skip read::macho::test_macho_entry_point --skip read::macho::test_go_macho --skip read::macho::test_macho_load_command_offset",
@@ -10081,7 +10076,8 @@
       "local.wasm-host.0": "cargo build --locked --profile release-fast -p molt-wasm-host",
       "local.wasm-host.1": "cargo test --locked --profile dev-fast -p molt-wasm-host --bin molt-wasm-host --test host_diagnostics --no-fail-fast -- --nocapture --test-threads=1",
       "local.wasm-optimizer-policy.0": "python -m pytest -q tests/test_wasm_optimization_policy.py tests/test_wasm_optimization_imported_memory.py",
-      "local.wasm-split-runtime-bootstrap.0": "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main"
+      "local.wasm-split-runtime-bootstrap.0": "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main",
+      "local.worker-llvm-admission.0": "python -m pytest -q -n 0 tests/tools/test_toolchain_env.py::test_llvm_projection_matches_what_ci_exports"
     },
     "pinned_assets": {
       "local.tinygrad-op-contract.0": [
@@ -11138,6 +11134,46 @@
       },
       {
         "command_ids": [
+          "local.backend-source-path-admission.0"
+        ],
+        "commit": true,
+        "description": "Check the feature-aware backend build input set when a shared ABI input changes.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/cli/test_runtime_source_closure.py::test_backend_source_paths_are_feature_aware"
+        ],
+        "globs": [
+          "runtime/molt-codegen-abi/src/inline_int_generated.rs",
+          "runtime/molt-ir/Cargo.toml"
+        ],
+        "name": "backend-source-path-admission",
+        "precheck": true,
+        "toolchains": [
+          "python"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.worker-llvm-admission.0"
+        ],
+        "commit": true,
+        "description": "Check that a worker's admitted LLVM toolchain matches the CI projection.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/tools/test_toolchain_env.py::test_llvm_projection_matches_what_ci_exports"
+        ],
+        "globs": [
+          "src/molt/cli/setup_readiness.py",
+          "tools/toolchain_env.py",
+          "tools/trunk_loop.py"
+        ],
+        "name": "worker-llvm-admission",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "ld.lld"
+        ]
+      },
+      {
+        "command_ids": [
           "local.cargo-source-closure.pytest"
         ],
         "description": "Canonical Cargo source-identity projection and its independent closure oracles.",
@@ -11582,28 +11618,10 @@
           "python -m pytest -q tests/test_wasm_runtime_call_signature_authority.py"
         ],
         "globs": [
-          "runtime/molt-runtime/**",
-          "runtime/molt-runtime-*/**",
-          "runtime/molt-stdlib-*/**",
-          "runtime/molt-python-codec/**",
-          "runtime/molt-text-storage/**",
-          "runtime/molt-scalar/**",
-          "runtime/molt-obj-model/**",
-          "runtime/molt-codegen-abi/**",
-          "runtime/molt-cpython-abi/**",
-          "runtime/molt-gpu/**",
-          "runtime/molt-gpu-runtime/**",
-          "runtime/build_support/**",
           "runtime/runtime_abi.toml",
           "tools/wasm_abi_gen/**",
-          "Cargo.toml",
-          "Cargo.lock",
           "rust-toolchain.toml",
           ".cargo/**",
-          "LICENSE",
-          "include/molt/**",
-          "vendor/rust/**",
-          "src/molt/wasi_c_abi_protocol.txt",
           "src/molt/wasm_artifact.py",
           "src/molt/cli/runtime_*.py",
           "src/molt/_wasm*.py",
@@ -11614,6 +11632,7 @@
           "tests/test_wasm_runtime_call_signature_authority.py"
         ],
         "name": "runtime-wasm-signatures",
+        "paths_from": "src/molt/cli/runtime_crate_closure.py:runtime_wasm_signature_paths",
         "toolchains": [
           "python",
           "uv",
@@ -11796,6 +11815,7 @@
           "python tools/structural_audit.py --check"
         ],
         "globs": [
+          "runtime/molt-ir/src/call_binding.rs",
           "runtime/molt-ir/src/tir/ops.rs",
           "runtime/molt-ir/src/tir/verify.rs",
           "tools/structural_audit.py",
@@ -13371,6 +13391,25 @@
       },
       {
         "command_ids": [
+          "local.native-callable-lowering-projection.0"
+        ],
+        "commit": true,
+        "description": "Check the native callable ABI projection before a lowering edit can land.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/test_gen_native_callable_abi.py"
+        ],
+        "globs": [
+          "runtime/molt-backend-native/src/codegen_ssa/native.rs",
+          "runtime/molt-backend-native/src/codegen_ssa/native_tests.rs"
+        ],
+        "name": "native-callable-lowering-projection",
+        "precheck": true,
+        "toolchains": [
+          "python"
+        ]
+      },
+      {
+        "command_ids": [
           "local.native-launch-abi.0",
           "local.native-launch-abi.pytest"
         ],
@@ -13845,6 +13884,9 @@
         "git",
         "kache"
       ],
+      "local.backend-source-path-admission.0": [
+        "python"
+      ],
       "local.browser-loader-deployment.pytest": [
         "python",
         "uv",
@@ -14108,6 +14150,9 @@
         "node",
         "wasm-ld",
         "llvm-sdk"
+      ],
+      "local.native-callable-lowering-projection.0": [
+        "python"
       ],
       "local.native-launch-abi.0": [
         "python",
@@ -14539,6 +14584,10 @@
         "wasm-tools",
         "wasi-clang",
         "wasm-opt"
+      ],
+      "local.worker-llvm-admission.0": [
+        "python",
+        "ld.lld"
       ]
     }
   },
@@ -14610,7 +14659,7 @@
       "os": "macos",
       "profile": "test",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14620,7 +14669,7 @@
       "os": "macos",
       "profile": "test",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14770,7 +14819,7 @@
       "os": "macos",
       "profile": "portability",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14780,7 +14829,7 @@
       "os": "macos",
       "profile": "dev",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "aarch64-apple-darwin"
     },
     {

@@ -304,16 +304,6 @@ hashing or reading opaque payloads; callers requesting semantic archive identity
 still hash every content member. Read-byte and hash-call regressions pin that
 distinction rather than treating hash-helper invocation counts as I/O profiles.
 
-## Linear Workspace Hygiene
-- Refresh the repo-backed local Linear artifacts from current TODO contracts with `python3 tools/linear_hygiene.py refresh-local-artifacts --repo-root .` to inspect drift.
-- Apply the refreshed local seed/manifests/index with `python3 tools/linear_hygiene.py refresh-local-artifacts --repo-root . --apply`.
-- `refresh-local-artifacts` is codebase-canonical by default: it harvests structured `TODO(...)` contracts from `src/`, `runtime/`, `tools/`, `tests/`, `formal/`, and `demo/`, materializes the full deduped leaf inventory into `ops/linear/seed_backlog.json`, then reduces that inventory into grouped/category manifests under `ops/linear/manifests/*.json` and updates counts in `ops/linear/manifests/index.json`.
-- Use `--source-mode all` only for audits that explicitly want stale doc signal mixed in; the default `codebase` mode is the source of truth for prioritization and live sync.
-- The grouped manifests are the live-sync source of truth. They preserve strong urgency via worst-leaf Linear priority plus explicit impact/pressure rollups in the issue title/description/metadata, while keeping non-code signal secondary.
-- The local artifact contract is now two-layer:
-  - `ops/linear/seed_backlog.json`: full normalized leaf inventory for auditability.
-  - `ops/linear/manifests/*.json`: grouped/category issues sized for the live Linear workspace.
-
 ## On-Call Runbook (Stdlib Intrinsics Gates)
 Use this section when `python3 tools/check_stdlib_intrinsics.py` fails in CI or
 on-call triage.

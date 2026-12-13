@@ -206,6 +206,61 @@ def landing_representation(
     return LandingRepresentation(merge_base, shas, tuple(pending))
 
 
+def unlanded_donors(git: GitPlumbing, head: str, upstream: str) -> list[str]:
+    """Other unlanded branches that carry this landing's changes, one line each.
+
+    A commit on another local branch, not on ``upstream`` and not reachable
+    from ``head``, is a donor when it carries one of the landing's Change-Ids
+    (the same change, cherry-picked) or the same
+    subject under another id (the same work done twice). One history walk
+    over every branch answers it, about 0.06 s for 71 branches and 1,011
+    unlanded commits (2026-12-13), so `land` asks it every time.
+    """
+    mine = read_commit_records(
+        lambda argv: git._run(argv).stdout, f"{upstream}..{head}"
+    )
+    ids = {value for commit in mine for value in commit.change_ids}
+    subjects = {commit.subject for commit in mine}
+    walk = git._run(
+        [
+            "log",
+            "-z",
+            "--no-merges",
+            "--no-color",
+            "--source",
+            f"--format=%S%x00%s%x00%(trailers:key={CHANGE_ID_TRAILER},valueonly,separator=%x1e)",
+            "--branches",
+            "--not",
+            upstream,
+            head,
+            "--",
+        ]
+    ).stdout
+    found: dict[str, tuple[set[str], set[str]]] = {}
+    fields = walk.rstrip("\0").split("\0") if walk else []
+    for offset in range(0, len(fields) - 2, 3):
+        source, subject, trailers = fields[offset : offset + 3]
+        branch = source.strip().removeprefix("refs/heads/")
+        same_ids = ids.intersection(value.strip() for value in trailers.split("\x1e"))
+        if same_ids:
+            found.setdefault(branch, (set(), set()))[0].update(same_ids)
+        elif subject in subjects:
+            found.setdefault(branch, (set(), set()))[1].add(subject)
+    lines = []
+    for branch, (same_ids, same_subjects) in sorted(found.items()):
+        if same_ids:
+            lines.append(
+                f"{branch} carries {len(same_ids)} of this landing's Change-Ids "
+                "(the same change); retire that branch once this lands"
+            )
+        if same_subjects:
+            lines.append(
+                f"{branch} has the same work under another Change-Id: "
+                + "; ".join(sorted(same_subjects)[:3])
+            )
+    return lines
+
+
 def citing_paths(touched: Sequence[str]) -> list[str]:
     return [
         path

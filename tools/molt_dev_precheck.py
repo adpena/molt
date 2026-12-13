@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -411,6 +411,21 @@ def _write_refused_record(
     return record
 
 
+def _farm_wait(repo: Path, gates: Sequence[SelectedGate]) -> str | None:
+    """Why the farm's best host would queue ``gates`` (no slot, or no room
+    beyond the busy slots' declared growth), or None if it admits them now."""
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import place_run
+
+    selected, placement = place_run(repo, FarmPurpose.PRECHECK, gates)
+    facts = placement["candidates"][selected]
+    if facts.get("wait_target"):
+        return f"{selected}: no free slot or room beyond the busy slots"
+    if facts.get("wait_resources"):
+        return f"{selected}: memory is committed to other work"
+    return None
+
+
 def precheck_landing(
     git,
     repo: Path,
@@ -661,6 +676,12 @@ def precheck_landing(
 
         farm_foreign = config.foreign_cells(farm_host)
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
+        if remote and (wait := _farm_wait(repo, remote)) is not None:
+            # 2026-12-13: a precheck waited 39.5 minutes for room a 2.5-hour
+            # postsubmit held, then failed a 7.4 s test. A precheck the farm
+            # would queue runs here instead.
+            _warn(f"the farm would queue this precheck ({wait}); it runs here")
+            remote = []
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)

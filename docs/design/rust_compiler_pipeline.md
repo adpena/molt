@@ -2193,6 +2193,134 @@ defect is corrected to CPython's behavior, not reproduced.
 | Frontend lowering (HF-981) | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
 | No-change check (HF-250) and driver (HF-982) | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
 
+### Native driver and incremental boundaries (HF-982, December 11)
+
+Status 2026-12-13: this is design and measurement only. The experimental
+implementation is not on main. HF-1133 holds its code shape.
+
+Use a demand-driven action graph around the compiler. Keep semantic queries
+inside the compiler revision. A command first asks for the requested product,
+then for the link inputs it lacks, then for the missing code. On a hit there
+is no reason to construct the graph below that answer. A compiler, runtime
+and link provider are provisioned products. A source installation prepares
+independent missing products within its Cargo and memory grant. An installed
+compiler consumes the selected generation without invoking Cargo. Tool setup
+remains explicit. A failed or ineligible operation cannot start another
+compiler to reinterpret the request.
+
+The image manifest binds the admitted guest version and tag, the encoded
+registry fingerprints, runtime archive and callable projection. Setup
+takes the version from the same target owner as the compiler. On a miss
+the launcher checks configuration against that image and forwards the
+registry bytes unchanged. The backend owns the registry layout. This
+keeps the layer-one launcher independent of the runtime object model
+and keeps it out of the codegen ABI rebuild graph. The compiler and object
+model both declare the same generated guest versions in their Cargo inputs.
+Changing object layouts cannot pull the runtime object model into the backend
+just to read the default Python version.
+
+* Reuse the launcher and build-record reader, including its host and request
+  identity, output fence, observations of absent providers, publication
+  residue and maintenance bound. One record per action binds the actual
+  inputs and product. A missing binary can invalidate the link alone.
+  A changed input forces validation of its readers. An equal answer cuts off
+  propagation. The raw source digest fences publication even when the
+  normalized text and reusable code agree.
+* Reuse discovery's source admission, module initializer and application
+  entry producers, code slots, registry packer, native emission and artifact
+  publication. The first executable cell is a closed script with installed
+  host Cranelift and runtime inputs. This exercises the same module,
+  program and link boundaries as a larger graph. An unresolved import or
+  body is a located refusal. Extending that cell requires the front half's
+  admitted revision, ordered fragments and provider observations. Never
+  resolve an import independently in the driver.
+* The first independently reusable code product is the complete application
+  object. Split reuse at the existing addressed body and terminal partition
+  boundaries as their dependency answers become available. A key needs
+  the selected producer, target, codegen policy, callable surface and
+  consumed bindings, layouts, effects and body identities. The link reads
+  the ordered objects, runtime, launcher policy, linker and target inputs.
+  Changing only an output path must not force source lowering. Preserve the
+  previous product through failure and recheck inputs before replacement.
+* The old slot-02 graph work feeds discovery. Slot-03's typed attribute
+  changes belong to IR. Neither supplies a driver. The unmerged Cargo unit
+  rows at `72a4093a11` address source builds. They cannot establish installed
+  runtime identity. The embedding SDK calls the CLI. The harness measures
+  commands. None of those should become another graph owner.
+* Delete Python request parsing and dispatch with the ordinary command
+  cutover, backend transport with its last producer, then runtime planning,
+  link orchestration and the Python entry point with their remaining
+  package, SDK and command consumers. A development executable proves
+  integration only. Keep landing blocked while coverage needs two drivers.
+
+The design borrows [Cargo fingerprints](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+(MIT or Apache-2.0) for unit boundaries and [Go actions](https://go.dev/src/cmd/go/internal/cache/cache.go)
+(BSD-3-Clause) for separating action and output identity. [uv](https://docs.astral.sh/uv/concepts/cache/)
+(MIT or Apache-2.0) motivates explicit local dependencies.
+[Ninja](https://ninja-build.org/manual.html) (Apache-2.0) shows why unchanged
+outputs can stop a rebuild. [Skyframe](https://bazel.build/reference/skyframe)
+(Apache-2.0) and [Buck2](https://buck2.build/docs/concepts/architecture/)
+(MIT or Apache-2.0) separate dependencies, configured targets and actions.
+Use their declared reads and invalidation discipline without adding a build
+server. Keep [rustc query validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html)
+(MIT or Apache-2.0) and [Salsa](https://salsa-rs.github.io/salsa/overview.html)
+(MIT or Apache-2.0) inside the semantic layer, where a revision can withdraw
+facts. [Native Image](https://www.graalvm.org/latest/reference-manual/native-image/basics/)
+(GPLv2 with Classpath exception for the community compiler) motivates
+entry-driven reachability. Molt retains Python initialization order and
+observable mutation. These are design references. No code is imported.
+
+#### First product path and observations
+
+Explicit setup freezes the startup object, host CRT, resolved archives,
+runtime callable projection, registry commitments, linker and compiler.
+The executable invokes the backend with the captured bytes and the admitted
+registry fingerprints. The backend shares source decoding, parse, initializer
+lowering, code slots, application entries and Cranelift emission with the
+existing compiler. Setup records the generated guest version, tag and release
+and the two little-endian registry fingerprints in the installed runtime
+manifest. The launcher validates the guest request and forwards the header
+bytes. This keeps the compiler ABI and object model out of the launcher’s
+dependency graph. The graph check on the repaired Linux build measured
+60 workspace crates and a maximum of 30 dependent crates.
+[pep440_rs](https://docs.rs/pep440_rs/0.7.3/pep440_rs/) (Apache-2.0 or
+BSD-2-Clause) evaluates the project's Python constraint at admission.
+
+A typed command key excludes presentation flags. Project discovery observes
+each missing and present selector through the build record's path resolver.
+The independent object key excludes output placement, configuration spelling
+and linker inputs. One producer holds the object generation through publication.
+Waiters revalidate the completed product. Link directly beside the destination
+and validate inputs again before durable replacement. A link consumes the
+object generation and retains its transitive dependencies. Evicting the object
+alone cannot invalidate the executable. A failed compiler cannot replace it.
+
+On Linux GNU AArch64, the first successful end-to-end development batch used
+GNU ld. Links occupied 759–804 ms and copying and publishing the binary took
+54–489 ms. The selected LLVM 22.1.8 ELF linker and direct output staging
+gave the following observations on a subsequent snapshot. Times in ms
+include process startup. Each row starts with a fresh compiler cache, a
+prepared dev-fast micro image and warm filesystem caches. The ready columns
+cover seven subsequent requests. Each executable matched CPython 3.15.2
+with `-I -S -B`. Every hit had zero compiles, links, publications and runtime
+archive bytes hashed.
+
+| Program | First | Compile | Link | Publish | Ready median | Ready max | Binary bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single print after edit | 232.081 | 32.448 | 140.481 | 48.531 | 3.918 | 4.914 | 41,847,752 |
+| Callable default capture differential | 359.380 | 42.261 | 148.421 | 164.056 | 2.149 | 3.171 | 41,867,888 |
+
+The parent observed child high-water marks of 315,080 and 316,616 KiB on
+first builds and 21,616 KiB on both first hits via `wait4`. This includes
+the launching harness's fork footprint and does not sum live processes.
+Two simultaneous identical requests executed one compile and one link.
+A same-size edit with restored mtime changed the result. A missing binary
+reused the object. Eviction plus object damage required recompilation.
+These observations precede the presentation flag split. Separate snapshots
+and filesystem variance preclude attributing a speedup to either change
+alone. Both SQLGlot and orders ETL still require admitted import providers.
+The named cold and ready cells remain unmeasured on this path.
+
 ### Command and source admission
 
 The native command owns argument parsing, request submission and result

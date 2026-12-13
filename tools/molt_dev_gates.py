@@ -2055,7 +2055,9 @@ def _run_serial_gate(
     runtime.check_source()
     paths = (
         ()
-        if collection or gate.cargo_target_access is not CargoTargetAccess.SHARED
+        if collection
+        or gate.pytest
+        or gate.cargo_target_access is not CargoTargetAccess.SHARED
         else runtime.cargo_outputs.get(gate.toolchains, ())
     )
     required = runtime.capacity_requirements.get(gate.toolchains, 0)
@@ -2534,9 +2536,12 @@ def _run_executor_block(
         profile = runtime.backend_cargo_profile(command.gate)
         if profile is not None:
             record["backend_cargo_profile"] = profile.value
+        # A pytest session's Cargo children admit at their own spawn
+        # (guarded_cargo_volumes); the session itself builds nothing.
         paths = (
             runtime.cargo_outputs.get(command.gate.toolchains, ())
             if command.gate.cargo_target_access is CargoTargetAccess.SHARED
+            and not command.gate.pytest
             else ()
         )
         required = runtime.capacity_requirements.get(command.gate.toolchains, 0)
@@ -2739,6 +2744,14 @@ def _run_executor_block(
         _pytest_worker_bytes=lambda command: pytest_allocation_request(
             command.argv, root=runtime.repo
         )[1],
+        _pytest_requested_workers=lambda command: pytest_allocation_request(
+            command.argv, root=runtime.repo
+        )[2],
+        _command_memory_bytes=lambda command: (
+            _gate_work_demand(
+                command.gate, runtime.repo, 1, runtime.measured_memory.get(command.gate)
+            ).memory_bytes
+        ),
     )
     wall = time.monotonic() - block_started
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))

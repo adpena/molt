@@ -31,7 +31,11 @@ places it beside the checkout targets of one artifact root.
 - Retention follows last use, as Go's trim does: each admission renews its
   entry in the store's ledger at most once per
   ``PRODUCT_STORE_RENEWAL_SECONDS``, and each publication evicts the entries
-  no build used for ``PRODUCT_STORE_IDLE_SECONDS``. An admission of an absent
+  no build used for ``PRODUCT_STORE_IDLE_SECONDS``, then the least recently
+  used entries past the renewal interval until the store fits
+  ``PRODUCT_STORE_MAX_BYTES``. Time alone bounded nothing: on 2026-12-13 one
+  farm host's ``jit-runtime-image`` store held 1,220 entries and 31 GB, all
+  used inside the five-day window. An admission of an absent
   entry is a miss and writes nothing. A renewal inside the
   interval reads the ledger without the lock and writes nothing, so a warm
   build takes no store lock and makes no write.
@@ -64,6 +68,8 @@ LAYOUT_VERSION = "v1"
 _RETENTION = storage_rule("products").retention
 assert isinstance(_RETENTION, Regenerable)
 PRODUCT_STORE_IDLE_SECONDS = _RETENTION.max_idle_s
+assert _RETENTION.max_bytes is not None
+PRODUCT_STORE_MAX_BYTES = _RETENTION.max_bytes
 # Go renews an entry's mtime at most once an hour (cmd/go/internal/cache,
 # mtimeInterval): a renewal inside the hour cannot change what the window
 # decides, so it costs no lock and no write.
@@ -102,6 +108,18 @@ class ProductStoreError(ValueError):
         self.entry = entry
         self.kind = store.kind
         self.identity = identity
+
+
+def _entry_bytes(path: Path) -> int:
+    """Allocated bytes of one entry; its variants sit one directory down."""
+    total = 0
+    with os.scandir(path) as children:
+        for child in children:
+            if child.is_dir(follow_symlinks=False):
+                total += _entry_bytes(Path(child.path))
+            else:
+                total += child.stat(follow_symlinks=False).st_blocks * 512
+    return total
 
 
 def _remove_entry(path: Path) -> None:
@@ -220,12 +238,17 @@ class ProductStore:
         return True
 
     def retain(self, identity: str) -> tuple[str, ...]:
-        """Renew ``identity`` and evict the entries no build used for the window."""
+        """Renew ``identity``, evict idle entries, then fit the byte budget."""
         self.entry(identity)
         try:
             with generation_store(self.root, _LEDGER) as ledger:
                 ledger.use(identity)
                 evicted = ledger.evict_idle(PRODUCT_STORE_IDLE_SECONDS)
+                evicted += ledger.evict_over(
+                    PRODUCT_STORE_MAX_BYTES,
+                    protect_seconds=PRODUCT_STORE_RENEWAL_SECONDS,
+                    size=_entry_bytes,
+                )
                 # An eviction interrupted after its move left these behind.
                 # Every removal runs under the ledger lock, so none of them
                 # is another process's removal still in progress.

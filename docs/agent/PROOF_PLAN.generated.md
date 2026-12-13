@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 459 |
-| Local path rules | 35 | 100 |
-| Unique local commands | 73 | 93 |
+| Local path rules | 35 | 103 |
+| Unique local commands | 73 | 96 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -47,7 +47,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | Family | Tiers | Required | Executor | Timeout | Commands | Reserve | Headroom | Resource | Selection parents | Admission | Inputs |
 |---|---|---:|---|---:|---:|---:|---:|---|---|---|---:|
 | `repository_policy` | pre-push, pr, main | yes | `github-job` | 60 min | 2520 s | 120 s | 960 s | `repository-policy` | none | `docs-gates` needs none | 35 |
-| `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 209 |
+| `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 207 |
 | `repository_dev_tests` | pre-push, pr, main | yes | `github-job` | 30 min | 900 s | 120 s | 780 s | `repository-tests` | none | `repository-dev-tests` needs `classify-changes` | 5 |
 | `wasm` | pre-push, pr, main | yes | `github-job` | 333 min | 19200 s | 180 s | 600 s | `compiler-build-resource` | none | `wasm-validation` needs `classify-changes` | 59 |
 | `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 10 |
@@ -90,8 +90,8 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-py312-wasm-release` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `wasm` | `wasm32-wasip1` | `wasm-release` |
 | `linux-x86_64-py312-static` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `static` |
 | `linux-x86_64-py312-unit` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `test` |
-| `macos-arm64-py312-unit` | `macos-14` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
-| `macos-arm64-py312-compiled` | `macos-14` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
+| `macos-arm64-py312-unit` | `xcode-27` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
+| `macos-arm64-py312-compiled` | `xcode-27` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
 | `linux-x86_64-py312-unit-collection` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `test` |
 | `linux-x86_64-py312-native-dev` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `native` | `x86_64-unknown-linux-gnu` | `dev` |
 | `linux-x86_64-rust-native-dev` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `x86_64-unknown-linux-gnu` | `dev` |
@@ -106,8 +106,8 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-formal-verification` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `formal` | `tir` | `verification` |
 | `linux-x86_64-py312-queue-portability` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `proof-queue` | `host` | `portability` |
 | `linux-aarch64-py312-rust-native-dev` | `ubuntu-24.04-arm` | `linux` | `aarch64` | `3.12` | `rust` | `aarch64-unknown-linux-gnu` | `dev` |
-| `macos-arm64-py312-queue-portability` | `macos-14` | `macos` | `aarch64` | `3.12` | `proof-queue` | `host` | `portability` |
-| `macos-arm64-py312-rust-native-dev` | `macos-14` | `macos` | `aarch64` | `3.12` | `rust` | `aarch64-apple-darwin` | `dev` |
+| `macos-arm64-py312-queue-portability` | `xcode-27` | `macos` | `aarch64` | `3.12` | `proof-queue` | `host` | `portability` |
+| `macos-arm64-py312-rust-native-dev` | `xcode-27` | `macos` | `aarch64` | `3.12` | `rust` | `aarch64-apple-darwin` | `dev` |
 | `windows-x86_64-py312-queue-portability` | `windows-2022` | `windows` | `x86_64` | `3.12` | `proof-queue` | `host` | `portability` |
 | `linux-x86_64-py312-native-release-output` | `farm` | `linux` | `x86_64` | `3.12` | `native` | `x86_64-unknown-linux-gnu` | `release-output` |
 | `linux-x86_64-rust-native-release` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `x86_64-unknown-linux-gnu` | `release` |
@@ -383,6 +383,8 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `dev-tooling` | 20 | 0 |
 | `checkout-maintenance` | 17 | 0 |
 | `process-forwarding-custody` | 11 | 0 |
+| `backend-source-path-admission` | 2 | 1 |
+| `worker-llvm-admission` | 3 | 1 |
 | `cargo-source-closure` | 3 | 0 |
 | `committed-gate-policy` | 1 | 0 |
 | `managed-git-hooks` | 12 | 0 |
@@ -396,11 +398,11 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
 | `build-early-cutoff` | 17 | 0 |
-| `runtime-wasm-signatures` | 30 | 2 |
+| `runtime-wasm-signatures` | 12 | 2 |
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `structural-ratchet-changed` | 6 | 1 |
-| `structural-baseline-validation` | 4 | 1 |
+| `structural-baseline-validation` | 5 | 1 |
 | `rust-closed-domains` | 3 | 1 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |
@@ -450,6 +452,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `builtin-binding-guard-authority` | 9 | 1 |
 | `wasm-optimizer-policy` | 6 | 1 |
 | `native-callable-abi` | 22 | 0 |
+| `native-callable-lowering-projection` | 2 | 1 |
 | `native-launch-abi` | 9 | 1 |
 | `runtime-regex` | 20 | 2 |
 | `stringprep-leaf` | 2 | 1 |

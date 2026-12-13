@@ -2203,7 +2203,23 @@ def refuse_second_ledger_writer(
             raise LandingRefusal(LandingRefusalReason.LEDGER_PENDING, request_id)
 
 
+def _warn_donors(git: Git, head: str, upstream: str) -> None:
+    """Name every unlanded branch that duplicates this landing's work."""
+    from tools.molt_dev_change_ids import unlanded_donors
+
+    for line in unlanded_donors(git, head, upstream):
+        _warn(f"duplicate work: {line}")
+
+
 def cmd_land(args: argparse.Namespace) -> int:
+    if args.direct:
+        from tools.molt_dev_land_fast import cmd_land_direct
+
+        if args.subject is not None or args.no_push or args.keep_going:
+            raise DriverError(
+                "--subject, --no-push and --keep-going belong to land --fast"
+            )
+        return cmd_land_direct(args)
     if args.fast:
         from tools.molt_dev_land_fast import cmd_land_fast
 
@@ -2223,6 +2239,7 @@ def cmd_land(args: argparse.Namespace) -> int:
     branch = git.symbolic_head()
     managed = (branch or "").startswith("lane/")
     already_landed = git.is_ancestor(head, upstream)
+    _warn_donors(git, head, upstream)
     if managed:
         from tools.molt_dev_lanes import validate_lane_handoff
 
@@ -2737,7 +2754,11 @@ def _after_landing(
         upstream,
         ignore_globs,
         source=None,
-        keep=(f"refs/heads/{args.branch}",),
+        # This batch's own sources already retired above, or said why not.
+        keep=(
+            f"refs/heads/{args.branch}",
+            *(f"refs/heads/{request.branch}" for request in requests if request.branch),
+        ),
     )
     return True
 
@@ -2891,7 +2912,6 @@ _OWNED_REF_PREFIXES = (
     "refs/heads/",
     "refs/remotes/",
     "refs/tags/",
-    "refs/stash",
     LAST_GREEN_REF,
 )
 
@@ -3032,6 +3052,13 @@ def add_queue_arguments(
         "and complete try run on the merged tree, write a landing receipt, and push "
         "one landing commit with a lease (docs/design/landing_queue.md, section 9)",
     )
+    precheck.add_argument(
+        "--direct",
+        action="store_true",
+        help="the integrator's direct push: fast-forward main to this committed "
+        "stack after the consumer gate passes on it against main, then follow "
+        "main, start postsubmit and retire the landed branch",
+    )
     p_land.add_argument(
         "--subject",
         help="land --fast: the landing commit's first line; the receipt writes the rest",
@@ -3051,7 +3078,8 @@ def add_queue_arguments(
     p_land.add_argument(
         "--dry-run",
         action="store_true",
-        help="land --fast: print the merge and the static, try-run and waived gates",
+        help="land --fast: print the merge and the static, try-run and waived "
+        "gates; land --direct: everything before the push",
     )
     add_pinned_controller_arguments(p_land)
     p_land.set_defaults(func=cmd_land)

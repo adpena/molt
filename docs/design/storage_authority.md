@@ -688,7 +688,23 @@ the storage settings are streamlined, standardized and typed.
    horizon, or its volume is over budget (least recently used first). It runs
    on three triggers:
    - an admission shortfall: reclaim, measure again, then admit, or refuse
-     and name the record that blocked;
+     and name the record that blocked. A farm run decides once, when its
+     worker takes the slot (`trunk_loop.require_worker_capacity`): below
+     the reclaim target the host's collector runs, below the floor the full
+     collector runs before the floor admits or refuses. When the collector
+     still falls short and no other slot is building, it empties the kache
+     store and the compile cache with every slot lock held (owner rule,
+     2026-12-10). A Cargo child pays the build floor at its own spawn
+     (`guarded_cargo_volumes`), so a pytest gate that builds nothing pays
+     none, and on Darwin it admits above any Lima run's reserved bound
+     instead of refusing while one is held;
+   - publication: a store's writer enforces its class's byte budget. The
+     product store (`Regenerable.max_bytes` of class `products`, 16 GiB per
+     kind) evicts least recently used entries idle past the one-hour
+     renewal interval at each publication. Its idle window alone bounded
+     nothing: one farm `jit-runtime-image` store held 1,220 entries and
+     31 GB, 1,177 of them per-program `libmolt_stdlib_*` images, all inside
+     the five-day window;
    - lane retirement: the lane's artifacts retire with the lane;
    - a periodic pass.
 

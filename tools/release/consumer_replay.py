@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 import secrets
 import tempfile
 import zipfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from molt.browser_asset_closure import (
     NODE_RUNNER_ENTRY_ASSETS,
@@ -49,8 +49,11 @@ from .archive import (
 )
 from .release_model import ROOT, validate_artifact_record, write_json
 
+if TYPE_CHECKING:
+    from molt.cli.link_input_observation import CompilationInputRecord
+
 SCHEMA = "molt.release-consumer-replay.v4"
-INSTALLED_COMPILATION_SCHEMA = "molt.installed-compilation.v5"
+INSTALLED_COMPILATION_SCHEMA = "molt.installed-compilation.v6"
 # One admitted source closure already exceeds the generic 4096-member envelope.
 # Shared CAS paths can contain two nodes per unique input plus bucket parents;
 # the existing root bound is 65536 regular files. ZIP32 is the smaller hard
@@ -1657,7 +1660,6 @@ def validate_compilation(
         "compiler",
         "compiler_source_root",
         "environment_contract",
-        "providers",
         "root",
         "supervisor_generation",
         "origins",
@@ -2223,12 +2225,11 @@ def prepare_compilation(
     python_captures: list[dict[str, Any]],
     toolchain_capture: dict[str, Any],
     cas_root: Path,
-    native_link_inputs: dict[str, tuple[Path, object, object]],
+    native_link_inputs: dict[str, tuple[Path, CompilationInputRecord, object]],
     environment: dict[str, str],
     cells: list[tuple[ReleaseLane, str, dict[str, Any]]],
     python_minor: str,
     projection: SealedExecutionProjection,
-    archive_cache: Path,
     supervisor: Path,
     generation: dict[str, Any],
     reuse_compilation: Path | None = None,
@@ -2339,18 +2340,6 @@ def prepare_compilation(
             rootfs, reproducer=reproducer, observation=observation
         )
         execution_root.stage_compilation_driver_inputs(rootfs, preparation=preparation)
-    payloads, providers = execution_root.support_payloads(
-        archive_cache, arch=compiler.record["arch"]
-    )
-    existing = {row["path"]: row for row in execution_root.root_inventory(rootfs)}
-    for name, data in payloads.items():
-        if name in existing:
-            _equal_artifact(
-                existing[name],
-                {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
-            )
-        else:
-            execution_root.write_payload(rootfs, name, data, executable=True)
     supervisor_row = execution_root.stage_file(
         rootfs,
         "bin/molt-proof-supervisor",
@@ -2512,7 +2501,6 @@ def prepare_compilation(
         "compiler": dict(compiler.record),
         "compiler_source_root": compiler.source_root.as_posix(),
         "environment_contract": environment_contract,
-        "providers": providers,
         "root": seal,
         "supervisor_generation": generation,
     }
