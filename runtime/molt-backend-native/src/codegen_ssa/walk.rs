@@ -1640,7 +1640,13 @@ mod tests {
         // (work, hint, raised): the answer and the runtime calls.
         for (work, hint, raised, answer, calls) in [
             (0, 0, false, BOXED_NONE, vec![]),
-            (0, 1, false, BOXED_NONE, vec![RuntimeFn::ExceptionLastPending]),
+            (
+                0,
+                1,
+                false,
+                BOXED_NONE,
+                vec![RuntimeFn::ExceptionLastPending],
+            ),
             (
                 0,
                 1,
