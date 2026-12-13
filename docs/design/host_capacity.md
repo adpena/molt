@@ -552,6 +552,17 @@ floor at 23.57 GB free. They passed together after that build released its
 target. A target-free postsubmit
 uses a distinct shared service lock so the same probe can see it without
 consuming a numbered slot. Ignore unlocked contents.
+A spare slot beside a landing or precheck does not reserve disk. On
+12 December WSL admitted a worker beside landing 4d84215b. At 26.29 GB
+the landing could no longer admit the supervisor build. The same sixteen
+cases passed with headroom. Landing 810e31e5 later reached 25.34 GB in
+changed crates. For a worker proof or measurement subtract its declared
+growth from guest free space and preserve the standing build minimum for
+the next landing child. Record the signed margin even on refusal. A
+target-free run pays scratch and a command-free collector can still run.
+This protects observed holders. It cannot guarantee a running build stays
+inside its estimate or predict a later arrival.
+
 Choose the lexicographic minimum in this order.
 
 1. No guest or backing deficit at the requested floor. Among hosts that

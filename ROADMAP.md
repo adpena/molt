@@ -65,7 +65,8 @@ owns the current work and evidence.
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Make builds disposable.** Budget each physical volume before admitting
   overlapping runs. Prefer hosts that sustain the floor through scratch
-  growth, then compare projected CPU and memory shares. Keep reusable
+  growth. Preserve active landing headroom before placing another worker,
+  then compare projected CPU and memory shares. Keep reusable
   outputs in bounded, content-addressed
   stores. Release each run's workspace and test outputs after its last
   reader closes, including recovery after interruption. Use replaced compiler

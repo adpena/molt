@@ -139,7 +139,9 @@ postsubmit for one minute. After that, later arrivals cannot pass it. This
 bounds overtaking given finite holders and a polling worker. It gives no
 wall-clock completion bound. The minute is a policy choice comparable to
 the measured 85 s shared-target wait. The numbered lock budgets concurrent
-builds. Each Linux run owns its mutable target through stage retirement.
+builds. Worker placement preserves the build floor of a live landing or
+precheck after charging the incoming run's declared growth. Each Linux
+run owns its mutable target through stage retirement.
 A separate integration lock preserves
 publication order. A command-free collector tries the host collector lock,
 even while every numbered slot is occupied, and skips protected targets.
