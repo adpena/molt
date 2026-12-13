@@ -764,7 +764,9 @@ def test_sealed_tar_retains_one_exact_root_and_rejects_appended_or_substituted_b
         root, "app/program-data", b"guest artifact", executable=False
     )
     archive = tmp_path / "root.tar"
-    seal = execution_root.seal_root(root, archive, expected_files=[admitted, alias, data])
+    seal = execution_root.seal_root(
+        root, archive, expected_files=[admitted, alias, data]
+    )
     execution_root.validate_sealed_tar(archive, root, expected_archive=seal["archive"])
     assert seal["archive"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     # Receiver transport changes host writability, not executable identity.
@@ -780,7 +782,7 @@ def test_sealed_tar_retains_one_exact_root_and_rejects_appended_or_substituted_b
     link.linkname = "app/program-data"
     header = link.tobuf(tarfile.PAX_FORMAT)
     archive.write_bytes(
-        original[:link.offset] + header + original[link.offset + len(header) :]
+        original[: link.offset] + header + original[link.offset + len(header) :]
     )
     with pytest.raises(ValueError, match="closure differs"):
         execution_root.validate_sealed_tar(
