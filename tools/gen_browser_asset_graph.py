@@ -188,10 +188,16 @@ def scan_sources(
     if node is None:
         raise RuntimeError("node is required to validate the browser ECMAScript graph")
     try:
-        # The parser tree comes from its lock file on demand, as `uv run` syncs.
-        checkout_provisioning.ensure(
+        # The generator and browser gate admit Acorn before entering the
+        # consumer's storage lease. Validation has read-only checkout access.
+        parser = checkout_provisioning.checkout_input(
             "browser-acorn", ROOT, guard_source_root=_COMMANDS.repo_root
         )
+        state = checkout_provisioning.input_state(parser)
+        if state != "current":
+            raise checkout_provisioning.ProvisioningError(
+                f"browser-acorn is {state}. Admit the locked parser before validation."
+            )
     except checkout_provisioning.ProvisioningError as exc:
         raise RuntimeError(f"Acorn parser is not provisioned: {exc}") from exc
     if not SCANNER.is_file():
