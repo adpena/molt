@@ -8,6 +8,7 @@ cover CPython's shared numeric records.
 import io
 import marshal
 import math
+import struct
 import sys
 
 
@@ -136,7 +137,10 @@ for version in range(3, marshal.version + 1):
 
 # The oracle must reject plausible defects: collapsed NaN keys, lost aliases,
 # spurious aliases, and a changed sign of zero, even nested in unordered values.
-assert not equivalent({float("nan"), float("nan")}, {float("nan")})
+# Two NaNs with the same bits may be one object (verified subset contract,
+# "Identity of immutable numbers"); quiet NaNs with different payloads are two.
+nan_a, nan_b = struct.unpack("<2d", struct.pack("<2Q", 0x7FF8000000000000, 0x7FF8000000000001))
+assert not equivalent({nan_a, nan_b}, {nan_a})
 assert not equivalent({float("nan"): -0.0}, {float("nan"): 0.0})
 shared = [123]
 assert not equivalent([shared, shared], [[123], [123]], True)
