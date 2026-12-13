@@ -2556,18 +2556,19 @@ mod tests {
         crate::tir::type_refine::refine_types(&mut optimized_tir);
         crate::tir::passes::run_pipeline(&Default::default(), &mut optimized_tir, &tti);
         crate::tir::type_refine::refine_types(&mut optimized_tir);
-        let mut ops = optimized_tir.blocks().flat_map(|block| &block.ops);
-        let call = ops
-            .clone()
-            .find(|op| op.origin == Some(molt_ir::OpKind::CallBind))
-            .expect("optimized call_bind");
-        assert!(call.has_flag(TirOpFlag::DefinesDel));
-        let item = call.results[0];
-        let list = ops
-            .find(|op| op.opcode == OpCode::BuildList)
-            .expect("absorbing list");
-        assert!(list.has_flag(TirOpFlag::BoundLocal));
-        let bag = list.results[0];
+        let (item, bag) = {
+            let mut ops = optimized_tir.blocks().flat_map(|block| &block.ops);
+            let call = ops
+                .clone()
+                .find(|op| op.origin == Some(molt_ir::OpKind::CallBind))
+                .expect("optimized call_bind");
+            assert!(call.has_flag(TirOpFlag::DefinesDel));
+            let list = ops
+                .find(|op| op.opcode == OpCode::BuildList)
+                .expect("absorbing list");
+            assert!(list.has_flag(TirOpFlag::BoundLocal));
+            (call.results[0], list.results[0])
+        };
 
         finalize_function_drops(&Default::default(), &mut optimized_tir, &tti, None);
         assert!(optimized_tir.drop_placement.complete);
