@@ -14567,7 +14567,7 @@
       "os": "macos",
       "profile": "test",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14577,7 +14577,7 @@
       "os": "macos",
       "profile": "test",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14727,7 +14727,7 @@
       "os": "macos",
       "profile": "portability",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "host"
     },
     {
@@ -14737,7 +14737,7 @@
       "os": "macos",
       "profile": "dev",
       "python": "3.12",
-      "runner": "macos-14",
+      "runner": "xcode-27",
       "target": "aarch64-apple-darwin"
     },
     {

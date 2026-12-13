@@ -1187,7 +1187,7 @@ profile = "test"
 
 [[matrix_cell]]
 id = "macos-arm64-py312-unit"
-runner = "macos-14"
+runner = "xcode-27"
 os = "macos"
 arch = "aarch64"
 python = "3.12"
@@ -1199,7 +1199,7 @@ profile = "test"
 # partitions. Preparation and execution stay in one dependency cell.
 [[matrix_cell]]
 id = "macos-arm64-py312-compiled"
-runner = "macos-14"
+runner = "xcode-27"
 os = "macos"
 arch = "aarch64"
 python = "3.12"
@@ -1349,7 +1349,7 @@ profile = "dev"
 
 [[matrix_cell]]
 id = "macos-arm64-py312-queue-portability"
-runner = "macos-14"
+runner = "xcode-27"
 os = "macos"
 arch = "aarch64"
 python = "3.12"
@@ -1359,7 +1359,7 @@ profile = "portability"
 
 [[matrix_cell]]
 id = "macos-arm64-py312-rust-native-dev"
-runner = "macos-14"
+runner = "xcode-27"
 os = "macos"
 arch = "aarch64"
 python = "3.12"
@@ -2305,7 +2305,7 @@ resource_class = "compiler-build-resource"
 # Whole-workspace lint on the primary development host: every lib, bin, test,
 # bench and example target type-checks and lints on aarch64-apple-darwin, so
 # LP64/Mach-O drift surfaces in CI instead of on a developer's machine. Cold
-# macos-14 timing is unmeasured; the suite budget keeps headroom over the
+# xcode-27 timing is unmeasured; the suite budget keeps headroom over the
 # 240-second Linux cross-check for the same command.
 timeout_budget = "suite"
 cache_domain = "cargo-workspace"

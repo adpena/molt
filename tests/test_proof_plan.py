@@ -2286,8 +2286,8 @@ def test_python_unit_runs_the_same_partitions_on_linux_and_macos() -> None:
         cell: (cells[cell].data["os"], cells[cell].data["runner"]) for cell in by_cell
     } == {
         "linux-x86_64-py312-unit": ("linux", "ubuntu-latest"),
-        "macos-arm64-py312-unit": ("macos", "macos-14"),
-        "macos-arm64-py312-compiled": ("macos", "macos-14"),
+        "macos-arm64-py312-unit": ("macos", "xcode-27"),
+        "macos-arm64-py312-compiled": ("macos", "xcode-27"),
     }
     linux = by_cell["linux-x86_64-py312-unit"]
     macos = by_cell["macos-arm64-py312-unit"]
@@ -2325,8 +2325,8 @@ def test_each_matrix_family_receives_only_its_own_runner_cells() -> None:
     unit = json.loads(outputs["python_unit_matrix"])["include"]
     assert [(entry["cell"], entry["runner"]) for entry in unit] == [
         ("linux-x86_64-py312-unit", "ubuntu-latest"),
-        ("macos-arm64-py312-unit", "macos-14"),
-        ("macos-arm64-py312-compiled", "macos-14"),
+        ("macos-arm64-py312-unit", "xcode-27"),
+        ("macos-arm64-py312-compiled", "xcode-27"),
     ]
     for entry in unit:
         assert entry["family"] == "python_unit"
@@ -2404,7 +2404,7 @@ def test_github_job_family_cannot_span_runners() -> None:
     errors = replace(PLAN, families=families).validate()
     assert (
         "python_unit: a github-job runs every command on one runner, but its "
-        "cells name ['macos-14', 'ubuntu-latest']; use executor github-matrix"
+        "cells name ['ubuntu-latest', 'xcode-27']; use executor github-matrix"
     ) in errors
 
 
@@ -4620,7 +4620,7 @@ def test_generated_matrix_records_selection_reason() -> None:
             "ubuntu-24.04-arm",
             "aarch64-unknown-linux-gnu",
         ),
-        ("macos-arm64-py312-rust-native-dev", "macos-14", "aarch64-apple-darwin"),
+        ("macos-arm64-py312-rust-native-dev", "xcode-27", "aarch64-apple-darwin"),
     ]
     assert [entry["command_ids"] for entry in rust_cells] == [
         ["portability.rust.linux-aarch64.clippy-workspace"],
@@ -4641,8 +4641,8 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
     assert [(entry["os"], entry["runner"]) for entry in matrix] == [
         ("linux", "ubuntu-latest"),
         ("linux", "ubuntu-24.04-arm"),
-        ("macos", "macos-14"),
-        ("macos", "macos-14"),
+        ("macos", "xcode-27"),
+        ("macos", "xcode-27"),
         ("windows", "windows-2022"),
     ]
     assert all(entry["family"] == "platform_portability" for entry in matrix)
