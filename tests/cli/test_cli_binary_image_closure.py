@@ -23,7 +23,7 @@ pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 def test_image_capture_events_use_shared_positive_local_operand_facts(
     tmp_path: Path,
 ) -> None:
-    def observe(ops):
+    def observe(ops: list[dict[str, object]]) -> dict[str, int]:
         function = {
             "name": "events",
             "return_abi": "void",
@@ -45,7 +45,11 @@ def test_image_capture_events_use_shared_positive_local_operand_facts(
         [{"kind": "call", "s_value": "callee", "args": []}]
     )
     for name in (None, "len", "molt_len"):
-        op = {"kind": "builtin_func", "s_value": "molt_len", "out": "result"}
+        op: dict[str, object] = {
+            "kind": "builtin_func",
+            "s_value": "molt_len",
+            "out": "result",
+        }
         if name is not None:
             op.update(builtin_name=name, args=["name"])
         categories = observe([op])

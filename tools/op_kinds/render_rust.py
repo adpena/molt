@@ -235,13 +235,14 @@ def _render_image_facts(data: dict) -> str:
         for alias in row.get("aliases", [])
     }
 
-    def facts(kind: str) -> str:
-        canonical = aliases.get(kind, kind)
+    # This generator consumes the TOML spellings that define OpKind.
+    def facts(spelling: str) -> str:
+        canonical = aliases.get(spelling, spelling)
         fields = ", ".join(
             f"{field}: {str(canonical in kinds).lower()}"
             for field, kinds in categories.items()
         )
-        name = _wire.kind_ref(canonical) if canonical != kind else "kind"
+        name = _wire.kind_ref(canonical) if canonical != spelling else "kind"
         return f"BinaryImageFacts {{ canonical: {name}, {fields} }}"
 
     return (
