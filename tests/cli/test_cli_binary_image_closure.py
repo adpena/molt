@@ -178,6 +178,7 @@ def test_backend_ir_and_artifact_analysis_attach_to_same_contract(
                         "ops": [
                             {
                                 "kind": "const",
+                                "value": 42,
                                 "source_line": 3,
                                 "col_offset": 11,
                                 "end_col_offset": 12,
@@ -274,7 +275,7 @@ def test_backend_ir_analysis_cache_reuses_identical_ir_payload(
                 "execution_context": "inherited",
                 "source_file": "app.py",
                 "ops": [
-                    {"kind": "const", "source_line": 3},
+                    {"kind": "const", "value": 42, "source_line": 3},
                     {"kind": "call", "source_line": 4, "s_value": "callee"},
                     {
                         "kind": "object_new_bound",
@@ -366,7 +367,7 @@ def test_backend_ir_analysis_cache_preserves_order_source_and_header_inputs(
         },
         {
             "functions": [
-                {**first, "ops": [{"kind": "const", "source_line": 3}]},
+                {**first, "ops": [{"kind": "const", "value": 42, "source_line": 3}]},
                 second,
             ]
         },

@@ -29,22 +29,25 @@ def backend_ir_binary_image_analysis_payload(
     operations = observation.backend_ir
     sites = observation.source_sites
     ownership = observation.allocation_ownership
+    # The public report uses JSON arrays, including on the first observation.
+    # msgspec.to_builtins preserves tuples in the frozen transport types.
+    report = msgspec.json.decode(msgspec.json.encode(observation))
     return {
         "schema_version": SCHEMA_VERSION,
         "backend_ir": {
-            **msgspec.to_builtins(operations),
+            **report["backend_ir"],
             "profile_attached": profile,
             "runtime_feedback_attached": runtime_feedback,
         },
         "source_sites": {
-            **msgspec.to_builtins(sites),
+            **report["source_sites"],
             "carrier": SOURCE_SITE_CARRIER,
             "coverage_ratio": round(sites.attributed_op_count / operations.op_count, 6)
             if operations.op_count
             else 1.0,
         },
         "allocation_ownership": {
-            **msgspec.to_builtins(ownership),
+            **report["allocation_ownership"],
             "carrier": ALLOCATION_OWNERSHIP_CARRIER,
             "source_coverage_ratio": round(
                 ownership.source_attributed_event_count / ownership.event_count, 6
