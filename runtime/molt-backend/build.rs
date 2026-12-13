@@ -24,10 +24,11 @@ fn main() {
     for path in &inputs {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    println!(
-        "cargo:rerun-if-changed={}",
-        root.with_file_name("molt-discovery").join("src").display()
-    );
+    for (directory, _) in source_publication_inputs::enumerated_directories(&root)
+        .expect("source publication inputs are readable")
+    {
+        println!("cargo:rerun-if-changed={}", directory.display());
+    }
     let mut hasher = Sha256::new();
     source_publication_inputs::feed_producer_inputs(
         source_publication_inputs::workspace_root(&root).expect("workspace root"),
