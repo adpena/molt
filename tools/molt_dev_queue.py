@@ -2203,6 +2203,14 @@ def refuse_second_ledger_writer(
             raise LandingRefusal(LandingRefusalReason.LEDGER_PENDING, request_id)
 
 
+def _warn_donors(git: Git, head: str, upstream: str) -> None:
+    """Name every unlanded branch that duplicates this landing's work."""
+    from tools.molt_dev_change_ids import unlanded_donors
+
+    for line in unlanded_donors(git, head, upstream):
+        _warn(f"duplicate work: {line}")
+
+
 def cmd_land(args: argparse.Namespace) -> int:
     if args.fast:
         from tools.molt_dev_land_fast import cmd_land_fast
@@ -2223,6 +2231,7 @@ def cmd_land(args: argparse.Namespace) -> int:
     branch = git.symbolic_head()
     managed = (branch or "").startswith("lane/")
     already_landed = git.is_ancestor(head, upstream)
+    _warn_donors(git, head, upstream)
     if managed:
         from tools.molt_dev_lanes import validate_lane_handoff
 

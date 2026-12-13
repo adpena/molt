@@ -625,6 +625,10 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         base = drv.require_git_object_id(
             git.rev_parse(f"{args.remote}/{args.branch}"), label="landing base"
         )
+        if attempt == 1:
+            from tools.molt_dev_queue import _warn_donors
+
+            _warn_donors(git, git.head_sha(), base)
         if args.dry_run:
             return _dry_run(git, repo, head=git.head_sha(), base=base)
         head = _merge_main(git, repo, base)

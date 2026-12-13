@@ -746,6 +746,14 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   open Changes, and their next `lane list` shows the landed commit. The
   notice is advice, never a gate: cheap Git features predict conflicts
   poorly (F1 0.57 to 0.68, arXiv:1907.06274).
+- **Duplicate notice (built 2026-12-13).** `land` and `land --fast` name
+  every other unlanded local branch that carries one of the landing's
+  Change-Ids (the same change, cherry-picked) or one of its subjects under
+  another id (the same work done twice). One `git log --branches --not
+  <upstream> <head> --source` walk answers it: 0.06 s for 71 branches and
+  1,011 unlanded commits. On 2026-12-13 it named 16 of 70 unlanded
+  branches. A lane is still empty at `lane start`, so the creation-time
+  check there is the dispatch family claim and the owner's open lane.
 
 #### Migration in landable slices
 
