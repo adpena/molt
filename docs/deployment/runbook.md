@@ -183,10 +183,8 @@ No image content or user identifiers are ever logged.
 
 ## Updating Model Weights
 
-1. Download new weights:
-   ```bash
-   python3 tests/e2e/falcon_ocr_real_weights.py --download
-   ```
+1. Download the new model snapshot into the Hugging Face cache. The former
+   test-tree downloader is deleted (HF-615).
 
 2. Upload to R2:
    ```bash

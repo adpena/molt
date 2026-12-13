@@ -133,10 +133,6 @@ select = ["E4", "E7", "E9", "F", "TID251"]
 "src/molt/stdlib/_sys_impl.py" = ["F822"]  # __all__ names are bootstrap-populated.
 "src/molt/stdlib/sys.py" = ["F822"]        # __all__ names are bootstrap-populated.
 "examples/cloudflare-demo/src/app.py" = ["E402"]  # Route handlers intentionally follow large GPT weights.
-"tests/e2e/falcon_ocr_baseline.py" = ["E402"]     # Standalone script path setup precedes sibling imports.
-"tests/e2e/test_falcon_ocr_parity.py" = ["E402"]  # Standalone script path setup precedes sibling imports.
-"tests/e2e/test_falcon_ocr_real.py" = ["E402"]    # Standalone script path setup precedes sibling imports.
-"tests/e2e/test_falcon_ocr_targets.py" = ["E402"] # Standalone script path setup precedes sibling imports.
 "tests/runtime_compat/scripts/*.py" = ["E402"]    # Harness scripts are executed directly by compatibility runner.
 
 [tool.ty.src]

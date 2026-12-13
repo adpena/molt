@@ -497,12 +497,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .expect("the async-work service answers a word");
         b.jump(done, &[serviced]);
         b.switch_to_block(fast);
-        let byte = b.load_byte(
-            thread,
-            molt_codegen_abi::THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
-        );
-        let byte = b.zero_extend(byte);
         if payload {
+            let byte = b.load_byte(
+                thread,
+                molt_codegen_abi::THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
+            );
+            let byte = b.zero_extend(byte);
             let capture = b.create_block("async_poll_capture_exception");
             let zero = b.constant(0);
             let raised = b.int_compare(RichCompareOp::Ne, byte, zero);
@@ -514,7 +514,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 .expect("the pending-exception reader answers a word");
             b.jump(done, &[b.word_value(observed)]);
         } else {
-            b.jump(done, &[b.word_value(byte)]);
+            // A set hint can belong to a stale task; the shared reader
+            // confirms the current task, as ordinary exception checks do.
+            let observed = pending::exception_pending_word(b, thread);
+            b.jump(done, &[b.word_value(observed)]);
         }
         b.switch_to_block(done);
         b.expect_word(answer)
@@ -1637,6 +1640,7 @@ mod tests {
         // (work, hint, raised): the answer and the runtime calls.
         for (work, hint, raised, answer, calls) in [
             (0, 0, false, BOXED_NONE, vec![]),
+            (0, 1, false, BOXED_NONE, vec![RuntimeFn::ExceptionLastPending]),
             (
                 0,
                 1,
@@ -1694,6 +1698,8 @@ mod tests {
         // (work, hint, raised): the answer, the service calls, the location.
         for (work, hint, raised, answer, serviced, location) in [
             (0, 0, false, OBJECT, false, 57),
+            (0, 1, false, OBJECT, false, 57),
+            (0, 0xff, false, OBJECT, false, 57),
             (0, 1, true, BOXED_NONE, false, 57),
             (1, 0, false, OBJECT, true, 21),
             (1, 0, true, BOXED_NONE, true, 21),
@@ -1716,6 +1722,8 @@ mod tests {
             assert_eq!(run.results, [Value::Word(answer)], "{case}");
             let calls: &[RuntimeFn] = if serviced {
                 &[RuntimeFn::AsyncWorkPollAndExceptionPending]
+            } else if hint != 0 {
+                &[RuntimeFn::ExceptionPending]
             } else {
                 &[]
             };

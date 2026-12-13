@@ -58,9 +58,8 @@ the gap with package-local behavior drift.
 
 - **Rust crate**: `runtime/molt-gpu/` (48 files, 15,748 LOC — 25 source, 21 test, 2 bench)
 - **Python package API**: upstream tinygrad source admitted through
-  package/import custody. The former Molt-owned implementation is quarantined at
-  `demos/tinygrad/reference_stdlib/tinygrad/` for research/reference only and is
-  not a shipped stdlib/runtime package.
+  package/import custody. The former Molt-owned implementation and its reference
+  copy are deleted (HF-615).
 - **Transitional public tinygrad shim**: `src/tinygrad/` re-exports selected
   `molt.gpu` primitives for current compatibility probes. It is not the
   end-state package semantics authority; package behavior belongs to upstream
@@ -237,7 +236,7 @@ qualification obligations; these structural facts are not speedup claims.
 
 ### Python Tensor API
 
-The quarantined reference package at `demos/tinygrad/reference_stdlib/tinygrad/tensor.py` preserves the former user-facing Tensor class with ~80 methods that compose the 26 primitives:
+The deleted reference package (`demos/tinygrad/reference_stdlib/tinygrad/tensor.py`, HF-615) held the former user-facing Tensor class with ~80 methods that compose the 26 primitives:
 
 - `exp()`, `log()`, `sin()`, `sqrt()` -- direct unary ops
 - `matmul()` -- RESHAPE + EXPAND + MUL + REDUCE_SUM

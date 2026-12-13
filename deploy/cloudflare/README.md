@@ -51,9 +51,8 @@ model. `deploy/scripts/deploy.sh` combines a build with uploads and deployment,
 so it is not a local build or measurement command.
 
 Paddle's driver still imports `tinygrad.lazy.LazyOp` and `LazyBuffer`; the public
-compatibility surface under `src/tinygrad` does not provide that module. Do not
-make production builds resolve through `demos/tinygrad/reference_stdlib`: that
-tree is quarantined for research and reference tests. The demo compilation and
+compatibility surface under `src/tinygrad` does not provide that module, and no
+Molt-owned clone may supply it (HF-615). The demo compilation and
 parity obligation is tracked by HF-351 in the
 [V1 ledger](../../docs/agent/V1_HANDOFF_FINDINGS.md). Falcon's remaining module-local
 lifetime obligation is HF-548; the earlier WASM nesting repair is recorded under

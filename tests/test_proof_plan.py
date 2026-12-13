@@ -359,12 +359,6 @@ def test_local_generator_freshness_has_one_execution_owner() -> None:
         if covered.intersection(rule.get("gates", ()))
     }
     assert not duplicates, duplicates
-    # Host-input generators are outside the reproducible aggregate. Their
-    # independently selected checks must survive freshness consolidation.
-    gpu = next(
-        rule for rule in PLAN.local_rules if rule["name"] == "tinygrad-op-contract"
-    )
-    assert "python tools/gen_gpu_op_contract.py --check" in gpu["gates"]
 
 
 def test_generated_local_dx_projection_has_stable_command_ids() -> None:
@@ -377,9 +371,6 @@ def test_generated_local_dx_projection_has_stable_command_ids() -> None:
         policy.data for policy in PLAN.toolchain_policies
     ]
     assert projection["pinned_assets"] == list(PLAN.pinned_assets.values())
-    assert projection["local"]["pinned_assets"]["local.tinygrad-op-contract.0"] == [
-        "tinygrad-oracle"
-    ]
     assert projection["cargo_execution_policy"]["timeout_seconds_by_class"] == {
         "cold": 1200,
         "cross-check": 240,
@@ -2854,11 +2845,7 @@ def test_wasm_python_consumers_share_prebuild_entrypoint_and_wrapper_selection(
         "wasm.integration.split-runtime",
         "wasm.integration.host-exports.gpu-kernel",
         "wasm.integration.host-boundaries",
-        "wasm.integration.host-exports.tinygrad-dtype",
-        "wasm.integration.host-exports.tinygrad-tensor",
-        "wasm.integration.host-exports.tensor-row-ops",
         "wasm.integration.host-exports.gpu-bytes-ownership",
-        "wasm.integration.host-exports.falcon-driver",
         "wasm.test.freestanding-e2e",
         "wasm.test.finally-pending-observer-parity.native",
         "wasm.test.finally-pending-observer-parity.wasm",
@@ -2912,24 +2899,8 @@ def test_wasm_host_export_applications_have_independent_cold_partitions() -> Non
             "test_split_runtime_compiled_gpu_kernel_vector_add_matches_expected_output",
             set(),
         ),
-        "wasm.integration.host-exports.tinygrad-dtype": (
-            "test_linked_host_export_imports_tinygrad_dtype_class",
-            set(),
-        ),
-        "wasm.integration.host-exports.tinygrad-tensor": (
-            "test_linked_host_export_imports_tinygrad_tensor_module",
-            set(),
-        ),
-        "wasm.integration.host-exports.tensor-row-ops": (
-            "test_linked_host_export_tensor_row_ops_accept_equivalent_float_dtype",
-            set(),
-        ),
         "wasm.integration.host-exports.gpu-bytes-ownership": (
             "test_split_runtime_host_export_bytes_survive_raw_temp_cleanup",
-            set(),
-        ),
-        "wasm.integration.host-exports.falcon-driver": (
-            "test_linked_falcon_ocr_wasm_driver_runs_stub_generation",
             set(),
         ),
     }
@@ -2939,32 +2910,13 @@ def test_wasm_host_export_applications_have_independent_cold_partitions() -> Non
         if row.id.startswith("wasm.integration.host-exports")
     }
     assert set(rows) == set(expected)
-    # The Falcon driver builds without --build-profile, which is release
-    # (wasm-release runtime), so its cell says so; the others build dev.
-    falcon_cell = next(
-        cell
-        for cell in PLAN.matrix_cells
-        if cell.id == rows["wasm.integration.host-exports.falcon-driver"].data["cell"]
-    )
-    falcon_source = (
-        Path(__file__).resolve().parent / "test_wasm_split_runtime.py"
-    ).read_text(encoding="utf-8")
-    falcon_test = falcon_source.split(
-        "def test_linked_falcon_ocr_wasm_driver_runs_stub_generation", 1
-    )[1].split("\ndef ", 1)[0]
-    assert '"--build-profile"' not in falcon_test
-    assert falcon_cell.data["profile"] == "wasm-release"
     for name, (test_name, runtime_dependencies) in expected.items():
         row = rows[name]
         assert row.argv[6] == f"tests/test_wasm_split_runtime.py::{test_name}"
-        assert row.argv[7:] == (
-            ("tests/test_falcon_driver_scaffold.py",)
-            if name == "wasm.integration.host-exports.falcon-driver"
-            else ()
-        )
+        assert row.argv[7:] == ()
         assert row.data["timeout_budget"] == "cold"
         assert {"node", "wasi-clang"}.issubset(PLAN.required_toolchains(row))
-        # Each program retains its own import closure. The GPU/tinygrad cells
+        # Each program retains its own import closure. The GPU cells
         # compile their exact feature generation. Node needs no native host or
         # other runtime tier.
         assert set(row.dependencies) == {"wasm.build.backend", *runtime_dependencies}
@@ -3019,9 +2971,6 @@ def test_falcon_execution_contract_changes_select_existing_wasm_proof() -> None:
         "drivers/falcon/browser_webgpu/browser.js",
         "drivers/falcon/browser_webgpu/deploy.py",
         "drivers/cloudflare/thin_adapter/verify.py",
-        "tests/test_falcon_driver_scaffold.py",
-        "tests/test_falcon_ocr_prompt_contract.py",
-        "tests/fixtures/falcon_ocr/driver-manifest.base.json",
     ):
         assert "wasm" in {family.name for family in PLAN.select([path]).selected}, path
     assert "wasm" not in {
@@ -3043,7 +2992,6 @@ def test_wasm_lifecycle_consumers_are_enrolled_with_required_node() -> None:
         "tests/test_wasm_browser_embed.py::test_browser_embed_keeps_raw_wasi_and_molt_error_domains_separate",
         "tests/test_driver_cloudflare_verify.py",
         "tests/test_driver_cloudflare_worker.py",
-        "tests/test_falcon_ocr_prompt_contract.py",
     }
     assert {"pr", "main"} <= set(startup.data["tiers"])
     assert {"node", "browser-acorn", "wasm-opt"} <= set(
@@ -3052,7 +3000,6 @@ def test_wasm_lifecycle_consumers_are_enrolled_with_required_node() -> None:
     for receiver in (
         "tests/test_driver_cloudflare_verify.py",
         "tests/test_driver_cloudflare_worker.py",
-        "tests/test_falcon_ocr_prompt_contract.py",
     ):
         assert all(
             receiver not in command.argv

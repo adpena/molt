@@ -2287,14 +2287,6 @@ owner = "runtime/molt-worker/src/main.rs"
 summary = "Simulated database latency in milliseconds the molt-worker fake database waits per request; parsed as an unsigned integer, invalid values use 0, and bench/scripts/run_demo_bench.py records the value in its artifact."
 
 [[variable]]
-name = "MOLT_FALCON_OCR_ARTIFACT_ROOT"
-audience = "developer"
-kind = "path"
-default = ""
-owner = "tests/helpers/falcon_ocr_paths.py"
-summary = "Falcon OCR experiment checkout that holds the weights (weights/model.safetensors, weights/config.json, weights/tokenizer.json) and the helper modules the OCR tests load; these are external artifacts with no default location, so a test that needs one skips while this is unset."
-
-[[variable]]
 name = "MOLT_FM_CMD"
 audience = "developer"
 kind = "string"

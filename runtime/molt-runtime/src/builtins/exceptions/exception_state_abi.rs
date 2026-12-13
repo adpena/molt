@@ -399,6 +399,12 @@ pub(crate) fn molt_async_work_poll_and_exception_last_pending_attached_body(
 #[cold]
 fn service_async_work(_py: &PyToken<'_>) -> bool {
     use molt_codegen_abi::PendingWorkKind;
+    // A failed call transfers its raised exception before periodic work. Leave
+    // every notification armed for the next normal boundary. A finally body
+    // has its handled exception in context and can still service work there.
+    if exception_pending(_py) {
+        return true;
+    }
     // CPython `_Py_HandlePending`: pending Python signal handlers run first,
     // on the registered main thread only, and a raising handler ends this
     // safepoint with its exception.
