@@ -896,6 +896,10 @@ role = "projects backend settings and diagnostic observations carried by measure
 path = "src/molt/backend_environment.json"
 role = "defines which backend settings can affect compilation, diagnostics, and artifact reuse"
 
+[[mechanics]]
+path = "src/molt/cli/backend_ir_transport.py"
+reason = "syntax_facts imports BackendIrProgram only under TYPE_CHECKING to annotate its input. This import executes no transport and selects no workload dependency."
+
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"
 role = "canonical source/import analysis used to admit benchmark workload dependencies (the Rust raw namespace summary, HF-938 Q1)"
