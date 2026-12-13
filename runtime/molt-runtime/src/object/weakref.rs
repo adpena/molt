@@ -1,4 +1,5 @@
 use super::heap_lifecycle::DetachedEdgeSink;
+use super::layout::WeakrefHash;
 use super::weak_container::{
     WeakEntryId, weakcontainer_target_dead, weakcontainer_target_dead_detach,
 };
@@ -11,8 +12,6 @@ use crate::{
 };
 use std::num::NonZeroU64;
 use std::ptr;
-
-pub(crate) const WEAKREF_HASH_UNSET: i64 = -1;
 
 /// Registration projects the sealed class admission record for every public
 /// object. Generated heap facts are native-constructor inputs, never a second
@@ -567,6 +566,13 @@ fn unregister_weakref(_py: &PyToken<'_>, weak_ptr: *mut u8) -> Option<WeakRefEnt
     // by `try_retain_registered_ptr`. Terminal object storage cannot be freed
     // until this half of the protocol has completed.
     let mut entry = registry.by_ref.remove(&weak_slot);
+    if entry.is_some() {
+        // GC can clear a still-allocated reference. A later registration on
+        // this object starts fresh, before releasing any callback or cookie.
+        unsafe { WeakrefHash::get(weak_ptr) }
+            .expect("a registered ReferenceType has its native prefix")
+            .store(WeakrefHash::UNSET);
+    }
     if let Some(entry) = entry.as_mut()
         && let Some(cookie) = entry.container_cookie
         && !try_pin_cookie_state(cookie)
@@ -876,7 +882,7 @@ pub(crate) fn molt_weakref_register_attached_body(
         let Some(weak_ptr) = obj_from_bits(weak_bits).as_ptr() else {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "weakref must be an object");
         };
-        if !object_is_weakref_slot(weak_ptr) {
+        if unsafe { WeakrefHash::get(weak_ptr) }.is_none() {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
@@ -956,7 +962,6 @@ pub(crate) fn molt_weakref_register_attached_body(
                         target: target_slot,
                         callback_bits,
                         container_cookie: None,
-                        cached_hash: WEAKREF_HASH_UNSET,
                     },
                 );
                 if let Some(list) = registry.by_target.get_mut(&target_slot) {
@@ -996,69 +1001,57 @@ pub(crate) fn molt_weakref_register_attached_body(
     })
 }
 
-/// Return a weakref's sticky CPython hash, computing it from a live referent at
-/// most once.  The registry lock is never held across user `__hash__` code.
-/// A successfully pinned referent cannot die during computation; after the
-/// call, the result is committed only if this registration still names the
-/// same referent.  Cached lookup is callback-free and remains valid after
-/// referent death.
+/// A cached hash stays readable after referent death. Each call that starts
+/// with an unset hash publishes its own result, even when the referent's
+/// `__hash__` recursively hashed the same reference.
 pub(crate) fn weakref_cached_hash_or_compute(_py: &PyToken<'_>, weak_bits: u64) -> i64 {
     let Some(weak_ptr) = obj_from_bits(weak_bits).as_ptr() else {
         raise_exception::<()>(_py, BuiltinExc::TypeError, "weakref must be an object");
         return -1;
     };
-    if !object_is_weakref_slot(weak_ptr) {
+    let Some(slot) = (unsafe { WeakrefHash::get(weak_ptr) }) else {
         raise_exception::<()>(_py, BuiltinExc::TypeError, "weakref must be an object");
         return -1;
+    };
+    let cached = slot.load();
+    if cached != WeakrefHash::UNSET {
+        return cached;
     }
     let weak_slot = PtrSlot(weak_ptr);
     let target_bits = {
         let registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let Some(entry) = registry.by_ref.get(&weak_slot) else {
-            raise_exception::<()>(_py, BuiltinExc::TypeError, "weak object has gone away");
-            return -1;
-        };
-        if entry.cached_hash != WEAKREF_HASH_UNSET {
-            return entry.cached_hash;
+        if let Some(entry) = registry.by_ref.get(&weak_slot) {
+            let cached = slot.load();
+            if cached != WeakrefHash::UNSET {
+                return cached;
+            }
+            try_retain_registered_ptr(&registry, entry.target.0)
+        } else {
+            None
         }
-        if entry.target.0.is_null() {
-            raise_exception::<()>(_py, BuiltinExc::TypeError, "weak object has gone away");
-            return -1;
-        }
-        let Some(bits) = try_retain_registered_ptr(&registry, entry.target.0) else {
-            raise_exception::<()>(_py, BuiltinExc::TypeError, "weak object has gone away");
-            return -1;
-        };
-        bits
+    };
+    let Some(target_bits) = target_bits else {
+        raise_exception::<()>(_py, BuiltinExc::TypeError, "weak object has gone away");
+        return -1;
     };
 
-    let target_ptr = obj_from_bits(target_bits)
-        .as_ptr()
-        .unwrap_or_else(|| std::process::abort());
     let hash = super::ops_hash::hash_bits_signed(_py, target_bits);
-    dec_ref_bits(_py, target_bits);
-    if hash == -1 {
-        return -1;
-    }
-
-    let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-    if let Some(entry) = registry.by_ref.get_mut(&weak_slot) {
-        if entry.cached_hash == WEAKREF_HASH_UNSET
-            && (entry.target.0.is_null() || entry.target.0 == target_ptr)
+    {
+        let registry = runtime_state(_py).weakrefs.lock().unwrap();
+        if let Some(entry) = registry.by_ref.get(&weak_slot)
+            && entry.target.0 == crate::ptr_from_bits(target_bits)
         {
-            entry.cached_hash = hash;
+            // An outer failure restores the unset sentinel. Retiring the pin
+            // can run a weakref callback that must see this completed result.
+            slot.store(hash);
         }
-        return if entry.cached_hash == WEAKREF_HASH_UNSET {
-            hash
-        } else {
-            entry.cached_hash
-        };
     }
+    dec_ref_bits(_py, target_bits);
     hash
 }
 
-/// Publish a hash already computed by a weak container into the registry's
-/// canonical sticky-hash slot. WeakKeyDictionary and WeakSet index their
+/// Publish a hash already computed by a weak container into the registered
+/// reference's native prefix. WeakKeyDictionary and WeakSet index their
 /// tables with this value, so calling user `__hash__` a second time would be
 /// redundant and could disagree with the table bucket.
 pub(crate) fn weakref_seed_cached_hash(
@@ -1070,23 +1063,25 @@ pub(crate) fn weakref_seed_cached_hash(
     let Some(weak_ptr) = obj_from_bits(weak_bits).as_ptr() else {
         return false;
     };
-    if !object_is_weakref_slot(weak_ptr) {
+    let Some(slot) = (unsafe { WeakrefHash::get(weak_ptr) }) else {
         return false;
-    }
-    let mut registry = runtime_state(_py).weakrefs.lock().unwrap();
-    let Some(entry) = registry.by_ref.get_mut(&PtrSlot(weak_ptr)) else {
+    };
+    let registry = runtime_state(_py).weakrefs.lock().unwrap();
+    let Some(entry) = registry.by_ref.get(&PtrSlot(weak_ptr)) else {
         return false;
     };
     if entry.target.0.is_null()
         || MoltObject::from_ptr(entry.target.0).bits() != expected_target_bits
-        || hash == WEAKREF_HASH_UNSET
+        || hash == WeakrefHash::UNSET
     {
         return false;
     }
-    if entry.cached_hash == WEAKREF_HASH_UNSET {
-        entry.cached_hash = hash;
+    let cached = slot.load();
+    if cached == WeakrefHash::UNSET {
+        slot.store(hash);
+        return true;
     }
-    entry.cached_hash == hash
+    cached == hash
 }
 
 pub(crate) fn weakref_has_live_target(
@@ -1595,6 +1590,34 @@ mod tests {
             ));
             crate::dec_ref_bits(_py, target_bits);
             assert_eq!(weakref_cached_hash_or_compute(_py, weak_bits), 313);
+            // A dead referent leaves the registration and its hash intact.
+            // Clearing the weakref itself retires both before releasing edges.
+            let mut detached = super::DetachedEdgeSink::try_with_capacities(0, 0).unwrap();
+            super::weakref_object_detach_owned_edges(
+                _py,
+                crate::obj_from_bits(weak_bits).as_ptr().unwrap(),
+                &mut detached,
+            );
+            detached.release_all(_py);
+            assert_eq!(weakref_cached_hash_or_compute(_py, weak_bits), -1);
+            assert!(crate::exception_pending(_py));
+            crate::clear_exception(_py);
+
+            let next = crate::object::builders::alloc_set_with_entries(_py, &[]);
+            let next_bits = crate::MoltObject::from_ptr(next).bits();
+            let register = || {
+                crate::molt_weakref_register_attached_body(
+                    _py,
+                    weak_bits,
+                    next_bits,
+                    crate::MoltObject::none().bits(),
+                )
+            };
+            assert_eq!(register(), crate::MoltObject::from_bool(true).bits());
+            assert!(weakref_seed_cached_hash(_py, weak_bits, next_bits, 919));
+            assert_eq!(register(), crate::MoltObject::from_bool(false).bits());
+            assert_eq!(weakref_cached_hash_or_compute(_py, weak_bits), 919);
+            crate::dec_ref_bits(_py, next_bits);
             crate::dec_ref_bits(_py, weak_bits);
         });
     }

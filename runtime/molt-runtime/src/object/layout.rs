@@ -2577,9 +2577,44 @@ impl WrapperKind {
     }
 }
 
+/// Signed, non-owning hash word in the inherited ReferenceType prefix.
+/// Python normalizes a successful hash of -1 to -2.
+#[repr(transparent)]
+pub(super) struct WeakrefHash(super::MoltAuxWord);
+
+impl WeakrefHash {
+    pub(super) const UNSET: i64 = -1;
+
+    /// The final word of every class-shaped allocation belongs to its dictionary.
+    unsafe fn storage(ptr: *mut u8) -> Option<*mut Self> {
+        (unsafe { object_type_id(ptr) } == crate::TYPE_ID_WEAKREF
+            && unsafe { super::object_payload_size(ptr) }
+                >= std::mem::size_of::<Self>() + std::mem::size_of::<InstanceDictTail>())
+        .then_some(ptr.cast())
+    }
+
+    /// The caller holds this initialized object alive for the returned borrow.
+    #[inline]
+    pub(super) unsafe fn get<'a>(ptr: *mut u8) -> Option<&'a Self> {
+        unsafe { Self::storage(ptr).map(|slot| &*slot) }
+    }
+
+    #[inline]
+    pub(super) fn load(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire) as i64
+    }
+
+    #[inline]
+    pub(super) fn store(&self, hash: i64) {
+        self.0
+            .store(hash as u64, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[inline(always)]
 pub(crate) const fn class_native_prefix_size_for_type_id(type_id: u32) -> usize {
     match type_id {
+        crate::TYPE_ID_WEAKREF => std::mem::size_of::<WeakrefHash>(),
         TYPE_ID_MODULE => std::mem::size_of::<ModulePayload>(),
         // The list prefix reserves an ABI storage word on both native and wasm32.
         TYPE_ID_LIST => molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES,
@@ -2637,6 +2672,17 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
     ptr: *mut u8,
 ) -> bool {
     let type_id = unsafe { object_type_id(ptr) };
+    if type_id == crate::TYPE_ID_WEAKREF {
+        let Some(storage) = (unsafe { WeakrefHash::storage(ptr) }) else {
+            return false;
+        };
+        unsafe {
+            storage.write(WeakrefHash(super::MoltAuxWord::new(
+                WeakrefHash::UNSET as u64,
+            )))
+        };
+        return true;
+    }
     if type_id == TYPE_ID_LIST || type_id == TYPE_ID_MODULE {
         let minimum =
             class_native_prefix_size_for_type_id(type_id) + std::mem::size_of::<InstanceDictTail>();
