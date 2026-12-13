@@ -142,6 +142,8 @@ def repo(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (root / "lib.py").write_text("VALUE = 1\n", encoding="utf-8")
+    # The tests below write throwaway test bodies; the format check skips them.
+    (root / "ruff.toml").write_text('extend-exclude = ["tests"]\n', encoding="utf-8")
     (root / "generated.txt").write_text("1\n", encoding="utf-8")
     (root / "tests/test_lib.py").write_text(
         "def test_value():\n    assert True\n", encoding="utf-8"
@@ -237,6 +239,7 @@ def _graph(monkeypatch, importers: tuple[str, ...]) -> list[list[str]]:
 
     class Graph:
         inputs: dict[str, object] = {}  # No closure: keys take the root tree.
+        tests: frozenset[str] = frozenset()  # No test owns the change outright.
 
         def direct_readers(
             self, changed: list[str], *, before: object = None
@@ -1093,21 +1096,12 @@ def test_node_gate_keeps_unselected_data_readers_in_the_receipt(
     assert covered == set()
 
     class Graph:
+        tests: frozenset[str] = frozenset()
+
         def direct_readers(
             self, changed: list[str], *, before: object
         ) -> DirectReaders:
             return DirectReaders((), (test_file, enclosing, admitted, outstanding))
-
-    def run_gates(
-        root: Path, head: str, base: str, gates: tuple[SelectedGate, ...]
-    ) -> list[str]:
-        assert gates == (gate,)
-        command = gate.command
-        assert isinstance(command, tuple)
-        run_guarded_test_process(
-            [consumer_gate.sys.executable, *command[1:]], cwd=root, check=True
-        )
-        return [" ".join(command)]
 
     graph = Graph()
     monkeypatch.setattr(test_dependency_graph, "load_graph", lambda root: graph)
@@ -1117,13 +1111,13 @@ def test_node_gate_keeps_unselected_data_readers_in_the_receipt(
     monkeypatch.setattr(
         consumer_gate, "_selected", lambda root, tree, base: ((gate,), None)
     )
-    monkeypatch.setattr(consumer_gate, "_run_selected_reader_gates", run_gates)
     assert consumer_gate.run(repo, [test_file], base=base, pytest_args=None) == 0
     tree = _git(repo, "rev-parse", "HEAD^{tree}").strip()
     receipt = json.loads(
         consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
     )
-    assert receipt["reader_gates"] == [" ".join(gate.command)]
+    # The selected reader gate runs at landing, never before the commit.
+    assert receipt["landing_readers"] == [test_file, enclosing, admitted]
     assert receipt["data_readers"] == [test_file, enclosing, outstanding]
 
 

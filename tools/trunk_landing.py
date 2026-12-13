@@ -100,6 +100,10 @@ class FarmState:
     holders: tuple[FarmPurpose | None, ...] = ()
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
+    # Per busy slot, the growth its holder declared; None when it declared none.
+    declared: tuple[int | None, ...] = ()
+    # The host's measured building-run growth (`trunk_loop.measured_run_growth`).
+    measured: int | None = None
 
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
@@ -127,6 +131,7 @@ def farm_state(host: Host) -> FarmState:
                 host.remote_dir,
                 str(grants),
                 trunk_loop.POSTSUBMIT_RUN_LOCK,
+                trunk_loop.MEASURED_GROWTH,
                 *map(str, locks),
             ]
         )
@@ -135,7 +140,8 @@ set -eu
 stage=$1
 grants=$2
 postsubmit=$stage/$3
-shift 3
+measured=$stage/$4
+shift 4
 df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
@@ -150,11 +156,13 @@ for f do
         *) if test "$f" -ef "/proc/$pid/fd/$fd"; then holder=$intent; fi ;;
       esac
     fi
-    echo "busy $i $holder"
+    growth=$(cat "$f.growth" 2>/dev/null) || growth=-
+    echo "busy $i ${growth:--} $holder"
   fi
   i=$((i+1))
 done
 if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
+echo "measured $(cat "$measured" 2>/dev/null || true)"
 for f in "$stage"/trunk-worker.queue/*.ticket; do
   test -f "$f" || continue
   (flock -n 9 || echo queued) 9<"$f" || test ! -e "$f"
@@ -179,14 +187,23 @@ done
         raise ValueError(f"{host.name}: invalid farm resource observation")
     held = [row.split() for row in activity if row.startswith("busy ")]
     busy = tuple(int(row[1]) for row in held)
+    declared = tuple(None if row[2] == "-" else int(row[2]) for row in held)
+    (runs,) = [row.split()[1:] for row in activity if row.startswith("measured")]
+    measured = max(map(int, runs), default=None)
     leases = tuple(
         Lease.from_grant(json.loads(row[6:]))
         for row in activity
         if row.startswith("lease ")
     )
-    if any(i not in range(len(locks)) for i in busy) or len(activity) != len(
-        busy
-    ) + activity.count("queued") + int("postsubmit" in activity) + len(leases):
+    if (
+        any(i not in range(len(locks)) for i in busy)
+        or len(activity)
+        != len(busy)
+        + activity.count("queued")
+        + int("postsubmit" in activity)
+        + len(leases)
+        + 1
+    ):
         raise ValueError(f"{host.name}: malformed worker lock observation")
     return FarmState(
         free,
@@ -196,10 +213,12 @@ done
         available * 1024,
         busy,
         activity.count("queued"),
-        tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held)
+        tuple(FarmPurpose(row[3]) if len(row) == 4 else None for row in held)
         + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
         leases,
         used,
+        declared,
+        measured,
     )
 
 
@@ -216,15 +235,20 @@ def placement_score(
     """Prefer immediate admission, then less contention. Name breaks ties."""
     from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
 
+    from tools.trunk_loop import overlap_room
+
     occupied = len(state.busy_slots) if overlap_floor is not None else 0
     queued = state.queued if overlap_floor is not None else 0
+    # The worker's own admission rule, so a placement never picks a host
+    # whose worker then waits for room (2026-12-13).
+    room = overlap_room(state.free_bytes, state.declared or (None,) * occupied)
     blocked = int(
         occupied >= host.max_workers
         or queued > 0
         or (
             occupied > 0
             and overlap_floor is not None
-            and state.free_bytes < overlap_floor
+            and (room is None or room < overlap_floor)
         )
     )
     short = int(state.free_bytes < floor)
@@ -300,7 +324,7 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
-            growth = demand.growth(host)
+            growth = demand.growth(host, state.measured)
             landing_margin = None
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
@@ -350,7 +374,7 @@ def place_run(
             work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
-            overlap_floor = demand.overlap_floor(host, {})
+            overlap_floor = demand.overlap_floor(host, {}, state.measured)
             try:
                 score = placement_score(
                     host,
