@@ -19,6 +19,7 @@ the key (docs/design/frontend_semantic_fingerprint.md). These tests prove that:
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -27,7 +28,10 @@ import shutil
 import sys
 from pathlib import Path
 
+import msgspec
 import pytest
+
+from molt.cli.syntax_facts import SyntaxFactsProducer
 
 from tests.process_guard_common import run_guarded_test_process
 
@@ -292,6 +296,7 @@ builtins.__import__ = recording_import
 sys.addaudithook(audit)
 from molt.frontend import compile_to_tir
 
+bind_compiler()
 ir = compile_to_tir(sys.stdin.read())
 print(json.dumps({
     "functions": len(ir["functions"]),
@@ -306,6 +311,8 @@ from dataclasses import dataclass
 
 
 class Account:
+    __category = 1
+
     def __init__(self, owner, balance=0):
         self.__owner = owner
         self.balance = balance
@@ -361,16 +368,35 @@ def _compiler_process_env() -> dict[str, str]:
     return env
 
 
-def _run_with_compiler(src_root: Path, script: str, stdin: str = "") -> dict:
+def _run_with_compiler(
+    src_root: Path, script: str, stdin: str, producer: SyntaxFactsProducer, store: Path
+) -> dict:
     """Run ``script`` in a fresh interpreter that imports only ``src_root``.
 
     ``-I -S`` keeps the checkout's site hook from importing another ``molt``.
     ``-I`` also ignores PYTHONDONTWRITEBYTECODE, so the bootstrap turns bytecode
     writes off: the probe must never write into the compiler tree it reads.
     """
+    # Import the selected image's dependencies without running site hooks.
+    # The copied compiler and the original must use the same admitted issuer.
     bootstrap = (
-        "import sys; sys.dont_write_bytecode = True; "
-        f"sys.path.insert(0, {str(src_root)!r})\n" + script
+        f"""
+import sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, {str(src_root)!r})
+sys.path.append({str(Path(msgspec.__file__).resolve().parents[1])!r})
+
+def bind_compiler():
+    from molt.cli import syntax_facts
+    issuer = syntax_facts.SyntaxFactsProducer(
+        binary=Path({str(producer.binary)!r}),
+        store=Path({str(store)!r}),
+        cache_compiler_fingerprint={producer.cache_compiler_fingerprint!r},
+    )
+    syntax_facts._default_producer = lambda: issuer
+"""
+        + script
     )
     completed = run_guarded_test_process(
         [sys.executable, "-I", "-S", "-c", bootstrap],
@@ -382,8 +408,13 @@ def _run_with_compiler(src_root: Path, script: str, stdin: str = "") -> dict:
     return json.loads(completed.stdout)
 
 
-def test_every_import_the_lowering_runs_is_declared() -> None:
-    result = _run_with_compiler(MOLT.parent, _RUNTIME_PROBE, _PROGRAM)
+def test_every_import_the_lowering_runs_is_declared(
+    tmp_path: Path, host_syntax_facts: SyntaxFactsProducer
+) -> None:
+    store = tmp_path / "issuer"
+    result = _run_with_compiler(
+        MOLT.parent, _RUNTIME_PROBE, _PROGRAM, host_syntax_facts, store
+    )
     modules = _module_files()
     # Non-vacuous: the probe lowered the program through non-frontend producers.
     assert result["functions"] >= 5
@@ -398,10 +429,24 @@ def test_every_import_the_lowering_runs_is_declared() -> None:
     )
     assert not undeclared, f"the lowering imports undeclared modules: {undeclared}"
     keyed_roots = [MOLT / entry for entry, role in INPUTS.items() if role.keyed]
+    # Executable source records are producer outputs. The module lowering
+    # key commits to the exact bytes through source_body_digest.
+    issued = set()
+    for reader, path in result["reads"]:
+        record = Path(path)
+        if reader != "molt.cli.source_body_publication" or not record.is_relative_to(
+            store
+        ):
+            continue
+        digest = hashlib.sha256(record.read_bytes()).hexdigest()
+        assert record == store / "callable-bodies" / digest[:2] / f"{digest}.msgpack"
+        issued.add((reader, record))
+    assert issued
     unkeyed_reads = sorted(
         (reader, path)
         for reader, path in result["reads"]
         if _declared_role(modules[reader]) is ROLE.PRODUCER
+        and (reader, Path(path)) not in issued
         and not any(
             Path(path).resolve() == root.resolve()
             or Path(path).resolve().is_relative_to(root.resolve())
@@ -479,6 +524,7 @@ import hashlib, json, sys
 from molt.cli import cache_fingerprints
 from molt.frontend import compile_to_tir
 
+bind_compiler()
 ir = compile_to_tir(sys.stdin.read())
 print(json.dumps({
     "root": str(cache_fingerprints._compiler_root()),
@@ -490,6 +536,7 @@ print(json.dumps({
 
 def test_key_changes_whenever_a_compiler_edit_changes_lowered_ir(
     tmp_path: Path,
+    host_syntax_facts: SyntaxFactsProducer,
 ) -> None:
     """Independent oracle: lower one program with an edited copy of the compiler."""
     copy = tmp_path / "compiler"
@@ -507,7 +554,13 @@ def test_key_changes_whenever_a_compiler_edit_changes_lowered_ir(
     shutil.copy2(MOLT / "stdlib" / "struct.py", copy / "src/molt/stdlib/struct.py")
 
     def lower() -> dict:
-        result = _run_with_compiler(copy / "src", _KEY_AND_IR_PROBE, _PROGRAM)
+        result = _run_with_compiler(
+            copy / "src",
+            _KEY_AND_IR_PROBE,
+            _PROGRAM,
+            host_syntax_facts,
+            tmp_path / "issuer",
+        )
         assert Path(result["root"]).resolve() == copy.resolve()
         return result
 
