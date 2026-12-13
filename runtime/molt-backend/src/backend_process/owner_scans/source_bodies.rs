@@ -4,7 +4,7 @@ use crate::backend_process::syntax_facts::{is_sha256, source_key, text_key};
 use molt_backend::source_bodies::ModuleImportPolicy;
 use molt_backend::source_bodies::{
     AllocationRows, BodyRefusal, CallableBodies, FieldRows, RefusedBody, SourceFrameBody, SourceOp,
-    lower_callable_bodies,
+    lower_callable_bodies, valid_global_layout,
 };
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
@@ -105,6 +105,7 @@ impl OwnerSession {
                 let module = row.context.module.as_str();
                 let input = &row.source;
                 if module.is_empty()
+                    || !valid_global_layout(&row.context.global_layout)
                     || !modules.insert(module)
                     || !is_sha256(&input.key)
                     || input

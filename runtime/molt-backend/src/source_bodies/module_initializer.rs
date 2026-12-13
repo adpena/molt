@@ -376,8 +376,13 @@ pub fn lower_module_initializer(
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
-    let mut emit = Emitter::new(source, input.module, Default::default(), input.imports);
-    emit.module_layout = Some((input.module, input.global_layout));
+    let mut emit = Emitter::new(
+        source,
+        input.module,
+        input.global_layout,
+        Default::default(),
+        input.imports,
+    );
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.exception_label = NO_FRAME_FAILURE;
     let module_name = emit.string(input.module);
@@ -530,7 +535,7 @@ fn is_dunder_name(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
-fn valid_global_layout(layout: &[String]) -> bool {
+pub fn valid_global_layout(layout: &[String]) -> bool {
     u32::try_from(layout.len()).is_ok()
         && layout.windows(2).all(|pair| pair[0] < pair[1])
         && layout
@@ -636,20 +641,19 @@ impl<'t> Emitter<'t> {
         Ok(self.value(op, pos))
     }
 
-    fn global_slot(&mut self, name: &str) -> Option<GlobalSlotRef> {
-        let (module, layout) = self.module_layout?;
+    pub(super) fn global_slot(&mut self, name: &str) -> Option<GlobalSlotRef> {
         if is_dunder_name(name) {
             return None;
         }
         let index = if let Some(&index) = self.used_global_slots.get(name) {
             index
         } else {
-            let index = global_slot_index(layout, name);
+            let index = global_slot_index(self.global_layout, name);
             self.used_global_slots.insert(name.to_owned(), index);
             index
         }?;
         Some(GlobalSlotRef {
-            module: module.to_owned(),
+            module: self.module_name.to_owned(),
             index,
             cell: false,
             init_once: false,
@@ -671,7 +675,7 @@ impl<'t> Emitter<'t> {
         }
         let names = self.keyword_operands(keywords, &mut values)?;
         if let Some(call) = call
-            && self.module_layout.is_none()
+            && self.record_relocations
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
             && !self.guardable_builtin(id)

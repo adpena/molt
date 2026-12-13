@@ -18,7 +18,11 @@ from typing import Any, Generic, TypeVar
 import msgspec
 
 from molt.cli.chain_control import ChainControl
-from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+from molt.source_callable_bodies import (
+    PublishedSourceFunction,
+    SourceAssemblyFacts,
+    SourceModuleBodyFacts,
+)
 
 
 _FUNCTION_DIGEST_DOMAIN = b"molt.function-body.msgpack.v1\0"
@@ -50,13 +54,13 @@ class _FunctionRecord(
 
 
 class _PublishedRecord(_FunctionRecord, frozen=True):
-    facts: tuple[SourceAssemblyFacts, bytes] | msgspec.UnsetType = msgspec.UNSET
+    facts: tuple[SourceModuleBodyFacts, bytes] | msgspec.UnsetType = msgspec.UNSET
 
 
 def _facts_digest(body_digest: bytes, facts: SourceAssemblyFacts) -> bytes:
     """Bind the sparse assembly observations to the executable they describe."""
     return hashlib.sha256(
-        b"molt.source-assembly-facts.v1\0" + body_digest + _ENCODER.encode(facts)
+        b"molt.source-assembly-facts.v2\0" + body_digest + _ENCODER.encode(facts)
     ).digest()
 
 
@@ -150,6 +154,8 @@ def encode_lowering_record(
         digest = function_body_digest(body)
         control = controls[index] if controls is not None else None
         if isinstance(function, PublishedSourceFunction) and function.opaque:
+            if not isinstance(function.facts, SourceModuleBodyFacts):
+                raise ValueError("published lowering lacks registry slot bindings")
             records.append(
                 _PublishedRecord(
                     body,

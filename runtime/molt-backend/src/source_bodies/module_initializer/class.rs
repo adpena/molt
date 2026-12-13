@@ -514,9 +514,7 @@ impl<'t> Emitter<'t> {
     ) {
         if let Some(namespace) = &self.class_namespace {
             if namespace.globals.contains(name) {
-                let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
-                let key = self.string(name);
-                self.emit_effect(OpKind::DictSet, [globals, key, value], pos);
+                self.store_global(name, value, pos);
                 return;
             }
             if matches!(

@@ -850,13 +850,13 @@ class SerializationMixin(
             if frame is not None:
                 from molt.source_callable_bodies import (
                     PublishedSourceFunction,
-                    SourceAssemblyFacts,
+                    SourceModuleBodyFacts,
                 )
 
                 func_entry = PublishedSourceFunction(
                     func_entry,
                     frame.bind(name),
-                    SourceAssemblyFacts(
+                    SourceModuleBodyFacts(
                         frame.entry_value,
                         frame.tail_len + 1,
                         tuple(sorted(frame.kinds)),

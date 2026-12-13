@@ -467,7 +467,10 @@ def test_published_source_bindings_survive_cold_and_cached_program_assembly() ->
     from molt.cli.function_references import FunctionReferenceIndex
     from molt.cli.frontend_integration import _plan_module_code_slots
     from molt.cli.static_module_cells import _symbol_references
-    from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceModuleBodyFacts,
+    )
 
     name = "py.fixture.call"
     # Even a string literal can name a function of interest to the cell planner.
@@ -478,7 +481,7 @@ def test_published_source_bindings_survive_cold_and_cached_program_assembly() ->
         {"kind": "ret", "args": ["v0"]},
     ]
     editable = {"name": name, "module": "fixture", "params": [], "ops": ops}
-    facts = SourceAssemblyFacts(
+    facts = SourceModuleBodyFacts(
         1,
         4,
         tuple(sorted({op["kind"] for op in ops})),
@@ -527,13 +530,16 @@ def test_published_source_bindings_survive_cold_and_cached_program_assembly() ->
 
 
 def test_published_source_record_rejects_reassigned_assembly_observations() -> None:
-    from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceModuleBodyFacts,
+    )
 
     ops = [
         {"kind": "trace_enter_slot", "s_value": "f", "value": 0},
         {"kind": "ret_void"},
     ]
-    facts = SourceAssemblyFacts(
+    facts = SourceModuleBodyFacts(
         0, 2, ("ret_void", "trace_enter_slot"), ((0, "trace_enter_slot", None, "f"),)
     )
     row = PublishedSourceFunction(

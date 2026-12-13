@@ -943,6 +943,7 @@ impl Emitter<'_> {
         let mut emit = Emitter::new(
             source,
             input.module,
+            input.global_layout,
             names.iter().map(|name| (name.to_string(), 0)).collect(),
             input.imports,
         );

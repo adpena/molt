@@ -118,7 +118,13 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(index, name)| (name.to_owned(), index))
             .collect();
-        let mut emit = Self::new(source, context.module, slots, context.imports);
+        let mut emit = Self::new(
+            source,
+            context.module,
+            context.global_layout,
+            slots,
+            context.imports,
+        );
         emit.namespace = Some(namespace);
         emit.reserved_code_symbols = Some(context.reserved_code_symbols);
         emit.callable_scope = Some((context.scopes, context.scope));

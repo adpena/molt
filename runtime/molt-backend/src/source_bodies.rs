@@ -13,7 +13,7 @@ pub use module_initializer::{
     FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
     ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal, ModuleInvocation,
     ModulePublicationRefusal, NamedEntry, NestedBody, emit_tuple_constants,
-    lower_module_initializer,
+    lower_module_initializer, valid_global_layout,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -122,6 +122,25 @@ pub struct SourceOp {
     pub end_line: Option<u32>,
 }
 
+// The outer source record uses positional MessagePack structs. Embedded
+// executable operations require named fields in canonical key order.
+struct RegistrySlot<'a>(&'a molt_ir::ir::GlobalSlotRef);
+
+impl Serialize for RegistrySlot<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let slot = self.0;
+        if slot.cell || slot.init_once {
+            return Err(serde::ser::Error::custom(
+                "static cell before program assembly",
+            ));
+        }
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("index", &slot.index)?;
+        map.serialize_entry("module", &slot.module)?;
+        map.end()
+    }
+}
+
 // Source bodies use the existing sparse frontend operation contract. OpIR's
 // backend serde includes defaulted fields that would change source-body hashes.
 impl Serialize for SourceOp {
@@ -146,6 +165,10 @@ impl Serialize for SourceOp {
         optional!("exception_edge", &op.exception_edge);
         optional!("exception_source", &op.cold().exception_source);
         optional!("f_value", &op.cold().f_value);
+        optional!(
+            "global_slot",
+            op.cold().global_slot.as_ref().map(RegistrySlot)
+        );
         optional!("keyword_names", &op.cold().keyword_names);
         map.serialize_entry("kind", &op.kind)?;
         optional!("lazy_handler_level", &op.cold().lazy_handler_level);
@@ -447,12 +470,14 @@ struct Emitter<'t> {
     type_names: Vec<(String, String)>,
     stateful: Option<module_initializer::StatefulFrame<'t>>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
-    module_layout: Option<(&'t str, &'t [String])>,
+    // Only the ordinary declaration owner can bind constructor and field sites.
+    record_relocations: bool,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
     source: &'t ProgramSource,
-    constant_owner: &'t str,
+    module_name: &'t str,
+    global_layout: &'t [String],
     used_module_imports: Vec<ImportDependency>,
     /// The innermost statement or expression whose lowering refused first.
     refusal_node: Option<NodeId>,
@@ -488,7 +513,8 @@ type Lowered<T> = Result<T, BodyRefusal>;
 impl<'t> Emitter<'t> {
     fn new(
         source: &'t ProgramSource,
-        constant_owner: &'t str,
+        module_name: &'t str,
+        global_layout: &'t [String],
         slots: HashMap<String, usize>,
         module_imports: ModuleImportPolicy<'t>,
     ) -> Self {
@@ -522,12 +548,13 @@ impl<'t> Emitter<'t> {
             type_names: Vec::new(),
             stateful: None,
             callable_scope: None,
-            module_layout: None,
+            record_relocations: false,
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
             module_imports,
             source,
-            constant_owner,
+            module_name,
+            global_layout,
             used_module_imports: Vec::new(),
             refusal_node: None,
         }
@@ -582,6 +609,7 @@ impl<'t> Emitter<'t> {
         let mut emitter = Self::new(
             source,
             namespace.input.module,
+            namespace.input.global_layout,
             slots,
             namespace.input.imports,
         );
@@ -614,9 +642,7 @@ impl<'t> Emitter<'t> {
         for name in &variables[parameters.len()..] {
             emitter.local_slot(name);
         }
-        if let Some(context) = context {
-            emitter.module_layout = Some((context.module, context.global_layout));
-        }
+        emitter.record_relocations = context.is_none();
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(NO_FRAME_FAILURE);
@@ -1384,7 +1410,12 @@ impl<'t> Emitter<'t> {
     fn store_global(&mut self, name: &str, value: String, pos: Option<Position>) {
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
         let key = self.string(name);
-        self.emit_effect(OpKind::DictSet, [globals, key, value], pos);
+        let mut op = OpIR::new(OpKind::DictSet);
+        op.args = Some(vec![globals, key, value]);
+        if let Some(slot) = self.global_slot(name) {
+            op.cold_mut().global_slot = Some(slot);
+        }
+        self.effect(op, pos);
     }
 
     fn delete_global(&mut self, name: &str, pos: Option<Position>) {
@@ -1856,7 +1887,7 @@ impl<'t> Emitter<'t> {
     // Capture provenance with the receiver, before an augmented RHS can
     // rebind its home. The store still targets the originally loaded object.
     fn field_receiver(&self, receiver: NodeId) -> Option<FieldReceiver> {
-        if self.module_layout.is_some() || !self.inline_slots.is_empty() {
+        if !self.record_relocations || !self.inline_slots.is_empty() {
             return None;
         }
         let slot = self.fast_slot(receiver)?;

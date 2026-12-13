@@ -84,6 +84,7 @@ fn daemon_response_payload_omits_false_optional_fields() {
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        image: None,
         link_prepare: None,
         held_link: false,
     })
@@ -94,6 +95,7 @@ fn daemon_response_payload_omits_false_optional_fields() {
     assert!(!text.contains("\"health\""));
     assert!(!text.contains("\"held_link\""));
     assert!(!text.contains("\"link_prepare\""));
+    assert!(!text.contains("\"image\""));
     assert!(!text.contains("\"error\""));
 }
 

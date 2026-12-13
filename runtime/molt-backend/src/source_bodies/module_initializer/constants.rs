@@ -26,7 +26,7 @@ impl Emitter<'_> {
             .tuple_constants()
             .at(site)
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let module = self.boxed_module_slot(self.constant_owner);
+        let module = self.boxed_module_slot(self.module_name);
         let index = self.int(i64::from(id.index()));
         Ok(self.runtime_call(RuntimeFn::ModuleConstant, [module, index], pos))
     }
@@ -46,6 +46,7 @@ pub fn emit_tuple_constants(
     let mut emit = Emitter::new(
         source,
         module,
+        &[],
         Default::default(),
         ModuleImportPolicy {
             fixed_rows: &fixed,
