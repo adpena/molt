@@ -854,7 +854,7 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         finally:
             _release_file_lock(lock)
         # The supervising worker still owns the slot. A peer cannot take it.
-        trunk_loop.collect_farm_targets(host, required_free_bytes=goal, units_only=True)
+        trunk_loop.collect_farm_targets(host, required_free_bytes=goal, proactive=True)
         assert old.is_dir()
         admit()
         assert not old.exists() and linked.is_symlink()
@@ -912,9 +912,11 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         _release_file_lock(slot.lock)
 
 
+@pytest.mark.parametrize("above_floor", [True, False])
 def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, above_floor: bool
 ) -> None:
+    from molt import disk_capacity
     from molt.artifact_index import record_artifact
 
     monkeypatch.setattr(
@@ -946,10 +948,15 @@ def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
         is not None
     )
 
-    trunk_loop.collect_farm_targets(
-        host,
-        required_free_bytes=1 << 20,
-        measure_free=lambda _: 0 if old.exists() else 1 << 30,
+    free = disk_capacity.minimum_headroom_bytes({}) + (1 if above_floor else -1)
+    goal = disk_capacity.reclaim_target_bytes({})
+    monkeypatch.setattr(
+        disk_capacity,
+        "_default_measure_free_bytes",
+        lambda _: free if old.exists() else goal,
+    )
+    trunk_loop.require_worker_capacity(
+        host, trunk_loop._REPO_ROOT, tmp_path, target, {}
     )
     assert not old.exists()
     assert current.is_dir() and target.is_dir()

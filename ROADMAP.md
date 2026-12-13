@@ -69,7 +69,8 @@ owns the current work and evidence.
   outputs in bounded, content-addressed
   stores. Release each run's workspace and test outputs after its last
   reader closes, including recovery after interruption. Use replaced compiler
-  partitions first and stop exhaustive unit lookup at the admission floor. Qualify restored
+  partitions first even before a shortfall. Stop exhaustive unit lookup
+  at the admission floor. Qualify restored
   builds against warm and cold runs before retiring warm farm targets.
   See the [storage design](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11)
   and HF-1047 and HF-1113–1115 in the findings ledger. Keep shared Cargo
