@@ -430,7 +430,7 @@ fn a_warm_property_site_calls_the_live_getter_and_observes_fallback_mutation() {
         let py = unsafe { PyToken::from_attached_context(ctx) };
         let count = CALLS.fetch_add(1, Ordering::SeqCst) + 1;
         if count >= 3 {
-            return raise_exception::<u64>(&py, BuiltinExc::AttributeError, "from getter");
+            return raise_exception::<u64>(py, BuiltinExc::AttributeError, "from getter");
         }
         MoltObject::from_int(count as i64).bits()
     }
@@ -510,10 +510,10 @@ fn a_cached_property_can_replace_its_class_entry_and_reenter_the_same_site() {
             let object = obj_from_bits(receiver).as_ptr().unwrap();
             let class = unsafe { object_class_bits(object) };
             let replacement = MoltObject::from_int(88).bits();
-            let key = name(&py, FIELD);
+            let key = name(py, FIELD);
             assert_eq!(crate::c_api::PyObject_SetAttr(class, key, replacement), 0);
-            dec_ref_bits(&py, key);
-            assert_eq!(read(&py, receiver, SITE), replacement);
+            dec_ref_bits(py, key);
+            assert_eq!(read(py, receiver, SITE), replacement);
         }
         MoltObject::from_int(count as i64).bits()
     }
