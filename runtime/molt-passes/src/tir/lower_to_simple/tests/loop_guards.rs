@@ -91,7 +91,7 @@ fn tir_round_trip_keeps_loop_index_start_out_of_backedge_path() {
     };
 
     let tir_func = lower_to_tir(&Default::default(), &func_ir);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
 
     let loop_start_idx = round_tripped
         .iter()
@@ -156,7 +156,7 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     });
     func.label_id_map.insert(handler_block.0, 100);
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     assert!(
         validate_labels(&ops),
@@ -340,7 +340,7 @@ fn explicit_loop_cond_block_is_not_reclassified_as_guard_when_exit_raises() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     assert!(
         validate_labels(&ops),
@@ -448,7 +448,7 @@ fn loop_cond_with_external_reentry_keeps_label_no_dangling() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     assert!(
         validate_labels(&ops),
@@ -562,7 +562,7 @@ fn loop_shared_preheader_latch_body_keeps_label_no_dangling() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     assert!(
         validate_labels(&ops),
@@ -718,7 +718,7 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         .insert(header, LoopBreakKind::BreakIfFalse);
     func.loop_cond_blocks.insert(header, cond_block);
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     assert!(
         validate_labels(&ops),

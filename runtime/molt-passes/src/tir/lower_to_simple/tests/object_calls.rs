@@ -22,7 +22,7 @@ fn call_argument_form_survives_tir_roundtrip() {
             .find(|op| op.origin == Some(molt_ir::OpKind::CallargsNew))
             .expect("builder survives lifting");
         assert_eq!(builder.call_argument_form().unwrap(), expected);
-        let lowered = lower_to_simple_ir(&Default::default(), &tir);
+        let lowered = lower_to_simple_ir(&tir);
         let builder = lowered
             .iter()
             .find(|op| op.kind == molt_ir::OpKind::CallargsNew)
@@ -756,7 +756,7 @@ fn tir_round_trip_preserves_object_argument_call_sequence() {
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
         refine_types(&mut tir_func);
-        let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+        let round_tripped = lower_to_simple_ir(&tir_func);
 
         if func_ir.name == "func_objarg__g" {
             let type_of = round_tripped

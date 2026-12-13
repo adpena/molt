@@ -2124,6 +2124,34 @@ the methods' `self.<name>` stores, so it is a per-class summary, not per-functio
 
 ### Function and runtime identity across stages (HF-1086)
 
+**Removing the reverse translator from production, 2026-12-13.** Cranelift and
+LLVM retire source operations after local optimization. All later transforms,
+terminal ownership and rewritten-function dumps use typed bodies. The reverse
+translator remains in test fixtures for the wire and its lift. Delete those
+fixtures with the last wire producer. Source partitioning, including the
+statement budget, continuation, frame and error protocol, still runs before
+the lift. No post-cache pass re-creates source names, partitions the projection,
+then optimizes the new chunks from scratch.
+
+On molt-linux AArch64 at `23b52dff92` (probe `3950e4c0`), full-profile
+`import threading` at the 2,000-op default projected two bodies and split
+neither. At 500 ops the second pass projected 103 bodies and split six
+into 15 chunks. Interleaved on/off/off/on builds printed `threading`.
+The affected definitions produced 596,484 bytes with the second split and
+361,160 without it. Summed Cranelift assembly durations for those definitions
+were 742/658 ms with and 352/297 ms without. Process walls were 21.10/13.72 s
+and 13.50/15.88 s respectively. The wall ranges overlap. Peak RSS fell from
+342,932/327,740 to 319,408/316,548 KiB. The largest affected terminal body
+grew from 970 to 2,163 ops, below the existing 4,000-op deferred flush budget.
+The flush still fires at 16 functions or 4,000 terminal ops and admits a
+single oversized body. This policy bounds accumulated work between flushes.
+
+The second partition never bounded indivisible statements or growth after
+module transforms. A 1,300-append function had 13,022 ops before and after
+module optimization and 14,329 after ownership. Both routes emitted the
+whole body and printed `1300`. This qualifies retirement of the redundant
+pass on the measured cell. It gives no universal per-body size guarantee.
+
 The December 7 census at `049f237222` found 25 joins on a name and 194 string-keyed
 identity sites. Of those 219, 173 consume SimpleIR and can retire with it when the Rust
 front half carries function IDs through to the backend. The counts below describe

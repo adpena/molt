@@ -468,19 +468,14 @@ Each step is a complete migration of one contract, measured before and after.
    This precursor introduces no second call registry and does not complete typed
    CFG or ownership transport.
 
-   Measure the post-cache physical splitter on large bodies and post-module
-   growth after source/name analyses retire. Retained batch timings without
-   splits cannot prove it unnecessary. Delete it only when measured Cranelift
-   costs and the existing aggregate growth policy qualify that retirement;
-   otherwise move it under the typed owner after the last growth-producing
-   module transform and before terminal ownership. Preserve its growth bound,
-   continuation/frame transport, error and finalizer protocol until either
-   outcome is qualified. Reuse the existing liveness solver
-   with full SSA identity and raw values for chunk transport; ownership-root
-   liveness is a different domain. Migrate the emitter's guard facts, reference
-   roots and intra-operation finalizer invalidation with its typed inputs.
-   Reusing optimized source and re-lifting its chunks would leave the same
-   boundary in place. Reuse LLVM's direct typed
+   Source partitioning precedes the lift. The second Cranelift partition
+   retired after measuring its actual splits and post-module growth
+   ([HF-1086](../rust_compiler_pipeline.md#function-and-runtime-identity-across-stages-hf-1086)).
+   Keep the continuation, frame and finalizer protocol with the source
+   splitter until the translator supplies typed bodies. Any future physical
+   split of optimized SSA belongs after module growth and before ownership.
+   Use full SSA liveness including raw values for chunk transport.
+   Cranelift and LLVM share typed
    custody and the existing analysis owners. WASM's operation-reachability
    boundary and the genuine source backends retain their complete migrations.
    Completing the generated enum vocabulary need not block typed transport:

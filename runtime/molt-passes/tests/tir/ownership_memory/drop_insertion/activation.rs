@@ -43,7 +43,7 @@ fn activation_dispatch_transport_preserves_alias_states_and_rejects_bad_targets(
         default: first,
         default_args: vec![],
     };
-    let ops = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+    let ops = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&func);
     let switch = ops
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
@@ -134,7 +134,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
             .iter()
             .all(|op| !matches!(op.opcode, OpCode::StateYield | OpCode::StateTransition))
     }));
-    let simple = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+    let simple = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&func);
     let targets = simple
         .iter()
         .find_map(|op| op.cold().state_targets.as_ref())

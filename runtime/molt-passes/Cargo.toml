@@ -38,5 +38,11 @@ native-backend = ["molt-ir/native-backend"]
 llvm = ["molt-ir/llvm"]
 test-util = ["molt-ir/test-util"]
 
+# Wire fixtures use the test-only reverse projection. The core proof batch
+# selects this target with test-util enabled.
+[[test]]
+name = "ownership_memory_contracts"
+required-features = ["test-util"]
+
 [lints]
 workspace = true

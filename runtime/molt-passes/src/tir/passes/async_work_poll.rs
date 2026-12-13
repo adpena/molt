@@ -1312,8 +1312,7 @@ mod tests {
             "poll materialization preserves the actual parameter identities and order"
         );
 
-        let round_trip =
-            crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &preview);
+        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&preview);
         let observer = round_trip
             .iter()
             .find(|op| op.kind == FINALLY_PENDING_OBSERVER)
@@ -1346,7 +1345,7 @@ mod tests {
         assert!(observer.is_async_work_poll());
         assert_eq!(observer.source_op_index(), Some(0));
 
-        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
+        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
         let observer = round_trip
             .iter()
             .find(|op| op.kind == FINALLY_PENDING_OBSERVER)
@@ -1420,7 +1419,7 @@ mod tests {
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
         assert_valid(&tir);
-        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
+        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
         let call_index = round_trip
             .iter()
             .position(|op| op.kind == molt_ir::OpKind::Call)
@@ -1852,8 +1851,7 @@ mod tests {
                     &target,
                 );
                 assert_valid(&tir);
-                let lowered =
-                    crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
+                let lowered = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
                 let polls = lowered
                     .iter()
                     .filter(|op| op.kind == molt_ir::OpKind::AsyncWorkPoll || op.async_work_poll)
@@ -1907,7 +1905,7 @@ mod tests {
                 assert!(check.is_async_work_poll());
             }
         }
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
         assert_eq!(
             simple
                 .iter()
@@ -1961,7 +1959,7 @@ mod tests {
         let poll = &func.block(entry).ops[2];
         assert!(poll.is_async_work_poll());
         assert_eq!(poll.operands, [ValueId(0)]);
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
         let poll_index = simple
             .iter()
             .position(|op| op.kind == molt_ir::OpKind::AsyncWorkPoll && op.value == Some(70))
@@ -2274,7 +2272,7 @@ mod tests {
             .find(|op| op.is_async_work_poll())
             .expect("anonymous-region call poll");
         assert_eq!(check_label(poll), Some(73));
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
         assert!(crate::tir::lower_to_simple::validate_labels(&simple));
         assert!(
             simple
@@ -2674,7 +2672,7 @@ mod tests {
             values: vec![value],
         };
         run_verified(&mut func);
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
         assert!(
             simple
                 .iter()

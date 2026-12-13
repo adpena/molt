@@ -103,7 +103,7 @@ fn twenty_thousand_block_function_compiles_on_a_default_thread() {
             let target = TargetInfo::llvm_release_fast();
             super::run_pipeline(&Default::default(), &mut tir, &target);
             super::run_drop_phase(&Default::default(), &mut tir, &target);
-            let lowered = lower_to_simple_ir(&Default::default(), &tir);
+            let lowered = lower_to_simple_ir(&tir);
             let checks = lowered
                 .iter()
                 .filter(|op| op.kind == molt_ir::OpKind::CheckException)

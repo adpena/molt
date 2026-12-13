@@ -31,22 +31,10 @@
 //! whole-program-correct: after the module phase, not merely last within one
 //! per-function pipeline invocation.
 //!
-//! ## The two entry shapes (one drop implementation)
-//!
-//! Both delegate to the single [`crate::tir::passes::run_drop_phase`]
-//! implementation; they differ only in the IR carrier they iterate:
-//!
-//! * [`finalize_module_drops`] — runs over a [`TirModule`] in TIR form. Called by
-//!   [`crate::tir::module_phase::run_module_pipeline`] as its terminal step (the
-//!   whole-program build path: native non-batched, LLVM, WASM non-batched). The
-//!   inliner already built the TIR module, so no SimpleIR round-trip is needed.
-//! * [`finalize_simple_ir_drops`] — runs over a slice of `FunctionIR` (SimpleIR).
-//!   Called by the `skip_ir_passes` build paths (the stdlib-cache object and the
-//!   per-batch application codegen) where the whole-program module phase does NOT
-//!   run, so the per-function pipeline is the last transform and drops must be
-//!   applied after it, post-cache. It lifts each function to TIR, runs the drop
-//!   phase, and back-converts every function whose executable ops or RC authority
-//!   facts changed to SimpleIR.
+//! Whole-program optimization and separately compiled objects both reach
+//! [`finalize_module_drops`] with typed bodies. Object constituents bind
+//! declarations and finalize directly. Whole programs finish module transforms
+//! first. Extern declarations contribute signatures but never enter the body list.
 //!
 //! Both honor the same per-function invariants: full-function idempotency (the
 //! drop pass bails on the `drop_inserted` marker, so a re-processed
@@ -1305,81 +1293,6 @@ pub fn finalize_document_drops<'a>(
         .collect()
 }
 
-/// Terminal drop phase over SimpleIR `FunctionIR` bodies (the `skip_ir_passes`
-/// build paths: stdlib-cache object + per-batch application codegen). For each
-/// non-extern function it lifts to TIR (type-refined), runs the drop phase, and —
-/// if the phase changed the body — back-converts the drop-inserted TIR to
-/// SimpleIR in place (which re-emits the drop fact marker ops). Functions the
-/// phase did not change keep their existing (post-per-function-pipeline)
-/// SimpleIR untouched.
-///
-/// Extern functions (shared-stdlib-partition symbols with cleared bodies) are
-/// skipped: they have no body to drop and lifting one would fail the TIR
-/// verifier — the same contract the per-function pipeline honors.
-///
-/// This is the post-cache step: it runs AFTER the (cached) per-function pipeline,
-/// so the cache never stores drop-inserted ops keyed by the drop-free input hash.
-pub fn finalize_simple_ir_drops(
-    environment: &BackendEnvironment,
-    functions: &mut [crate::ir::FunctionIR],
-    tti: &TargetInfo,
-) {
-    finalize_simple_ir_drops_with_tir_custody(
-        environment,
-        functions,
-        tti,
-        &mut std::collections::BTreeMap::new(),
-        |_| {},
-    );
-}
-
-/// Terminal drop phase over SimpleIR bodies, preferring already-optimized TIR
-/// functions when the caller has them. This is the batch/native custody path:
-/// per-function optimization produces typed TIR first, then SimpleIR only as a
-/// legacy backend carrier. Running terminal drops from the TIR custody map avoids
-/// re-lifting the expanded SimpleIR bridge form and keeps block-argument payloads
-/// in TIR until the final backend lowering.
-pub fn finalize_simple_ir_drops_with_tir_custody(
-    environment: &BackendEnvironment,
-    functions: &mut [crate::ir::FunctionIR],
-    tti: &TargetInfo,
-    optimized_tir: &mut BTreeMap<FunctionId, TirFunction>,
-    mut consume_final_tir: impl FnMut(&TirFunction),
-) {
-    for (index, func_ir) in functions.iter_mut().enumerate() {
-        if func_ir.is_extern {
-            continue;
-        }
-        let mut tir_func = optimized_tir
-            .remove(&FunctionId::from_index(index))
-            .unwrap_or_else(|| {
-                super::lower_from_simple::lower_to_tir_for_target(environment, func_ir, tti)
-            });
-        // `finalize_function_drops` refines types before the drop pass (the drop
-        // placement needs repr facts), so no separate refinement is needed here.
-        // The function arriving here already went through the per-function pipeline
-        // (its SimpleIR is the optimized output), so it is NOT yet drop-inserted —
-        // its debug_assert verifies that.
-        let changed = finalize_function_drops(environment, &mut tir_func, tti, None);
-        // Required consumer seam: final typed facts are projected while this
-        // body's custody still exists, before its SimpleIR bridge consumes it.
-        consume_final_tir(&tir_func);
-        if changed {
-            assert_eq!(
-                func_ir.return_abi, tir_func.return_abi,
-                "terminal drops must preserve the authored function return ABI"
-            );
-            let ops = super::lower_to_simple::lower_to_simple_ir(environment, &tir_func);
-            debug_assert!(
-                super::lower_to_simple::validate_labels(&ops),
-                "drop-phase back-conversion emitted invalid labels for '{}'",
-                func_ir.name
-            );
-            func_ir.ops = ops;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1497,10 +1410,9 @@ mod tests {
                 let mut memoized = body.clone();
                 let expected_change =
                     finalize_function_drops(&environment, &mut expected, &target, None);
-                let uses_bounds =
-                    crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &expected)
-                        .iter()
-                        .any(|operation| operation.kind == OpKind::StringSplitFieldSpan);
+                let uses_bounds = crate::tir::lower_to_simple::lower_to_simple_ir(&expected)
+                    .iter()
+                    .any(|operation| operation.kind == OpKind::StringSplitFieldSpan);
                 assert_eq!(uses_bounds, !disabled);
                 let mut cache =
                     FinalizationCache::new(&environment, &mut store, "split-field-test-target");
@@ -2112,8 +2024,7 @@ mod tests {
                 .filter(|op| op.opcode == OpCode::CheckException)
                 .count();
             assert_eq!(checks, expected_checks, "{case}");
-            let projected =
-                crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
+            let projected = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
             assert_eq!(
                 projected
                     .iter()
@@ -2245,8 +2156,7 @@ mod tests {
                 Ok(()),
                 "{boundary}: output"
             );
-            let projected =
-                crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &function);
+            let projected = crate::tir::lower_to_simple::lower_to_simple_ir(&function);
             assert_eq!(
                 projected
                     .iter()
@@ -2575,167 +2485,14 @@ mod tests {
         );
     }
 
-    /// Extern functions are skipped by the SimpleIR finalizer (no body to drop).
     #[test]
-    fn simple_ir_finalizer_skips_extern() {
-        let mut funcs = vec![FunctionIR {
-            module: None,
-            return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "ext".into(),
-            params: vec![],
-            ops: vec![],
-            param_types: None,
-            source_file: None,
-            is_extern: true,
-            codegen_partition: false,
-            frame_locals_exposed: false,
-            entries_resolved: false,
-            code_temperature: Default::default(),
-            execution_kind: Default::default(),
-            parameter_custody: Vec::new(),
-            execution_context: Default::default(),
-        }];
-        // Must not panic (no lift of the empty extern body).
-        finalize_simple_ir_drops(
-            &Default::default(),
-            &mut funcs,
-            &TargetInfo::native_release_fast(),
-        );
-        assert!(funcs[0].ops.is_empty());
-    }
-
-    #[test]
-    fn simple_ir_finalizer_prefers_tir_custody() {
-        use crate::tir::ops::{OpCode, TirOp};
-
-        let mut funcs = vec![FunctionIR {
-            module: None,
-            return_abi: molt_ir::FunctionReturnAbi::Value,
-            name: "custody".into(),
-            params: vec![],
-            ops: vec![OpIR {
-                kind: molt_ir::OpKind::RetVoid,
-                ..OpIR::new(molt_ir::OpKind::RetVoid)
-            }],
-            param_types: None,
-            source_file: None,
-            is_extern: false,
-            codegen_partition: false,
-            frame_locals_exposed: false,
-            entries_resolved: false,
-            code_temperature: Default::default(),
-            execution_kind: Default::default(),
-            parameter_custody: Vec::new(),
-            execution_context: Default::default(),
-        }];
-
-        let mut tir = TirFunction::new(
-            "custody".into(),
-            vec![],
-            crate::tir::types::TirType::I64,
-            molt_ir::FunctionReturnAbi::Value,
-        );
-        let value = tir.fresh_value();
-        let temporary = tir.fresh_value();
-        tir.value_types
-            .insert(value, crate::tir::types::TirType::I64);
-        tir.block_mut(tir.entry_block).ops = vec![
-            TirOp::const_int(7, value),
-            TirOp::new(OpCode::BuildList, vec![value], vec![temporary]),
-        ];
-        tir.block_mut(tir.entry_block).terminator = crate::tir::blocks::Terminator::Return {
-            values: vec![value],
-        };
-
-        let mut custody = std::collections::BTreeMap::new();
-        custody.insert(FunctionId(0), tir);
-        let mut consumed = Vec::new();
-        finalize_simple_ir_drops_with_tir_custody(
-            &Default::default(),
-            &mut funcs,
-            &TargetInfo::native_release_fast(),
-            &mut custody,
-            |function| {
-                assert!(
-                    function.drop_placement.complete,
-                    "consumer must observe final lifetime authority"
-                );
-                assert!(
-                    function
-                        .block(function.entry_block)
-                        .ops
-                        .iter()
-                        .any(|op| op.opcode == OpCode::DecRef && op.operands == [temporary]),
-                    "the temporary's release must already exist when custody is published"
-                );
-                consumed.push(function.name.clone());
-            },
-        );
-
-        assert_eq!(consumed, ["custody"]);
-        assert!(custody.is_empty());
-        assert!(
-            funcs[0]
-                .ops
-                .iter()
-                .any(|op| op.kind == molt_ir::OpKind::Const && op.value == Some(7)),
-            "finalizer must lower the TIR custody body, not the stale SimpleIR body"
-        );
-    }
-
-    #[test]
-    fn simple_ir_finalizer_back_converts_zero_drop_authority_marker() {
-        let mut funcs = vec![FunctionIR {
-            module: None,
-            return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "borrowed_param_store".into(),
-            params: vec!["self".into()],
-            ops: vec![
-                OpIR {
-                    kind: molt_ir::OpKind::StoreVar,
-                    var: Some("self".into()),
-                    args: Some(vec!["self".into()]),
-                    ..OpIR::new(molt_ir::OpKind::StoreVar)
-                },
-                OpIR {
-                    kind: molt_ir::OpKind::RetVoid,
-                    ..OpIR::new(molt_ir::OpKind::RetVoid)
-                },
-            ],
-            param_types: Some(vec!["Any".into()]),
-            source_file: None,
-            is_extern: false,
-            codegen_partition: false,
-            frame_locals_exposed: false,
-            entries_resolved: false,
-            code_temperature: Default::default(),
-            execution_kind: Default::default(),
-            parameter_custody: Vec::new(),
-            execution_context: Default::default(),
-        }];
-
-        finalize_simple_ir_drops(
-            &Default::default(),
-            &mut funcs,
-            &TargetInfo::native_release_fast(),
-        );
-
-        assert_eq!(funcs[0].ops[0].kind, molt_ir::OpKind::DropInserted);
-        assert!(
-            funcs[0]
-                .ops
-                .iter()
-                .all(|op| op.kind != molt_ir::OpKind::DecRef && op.kind != molt_ir::OpKind::IncRef),
-            "borrowed-param-only SimpleIR must only gain the authority marker"
-        );
-    }
-
-    #[test]
-    fn native_roundtrip_preserves_call_bind_finalizer_fact_for_absorption_drops() {
+    fn native_finalization_preserves_call_bind_finalizer_fact_for_absorption_drops() {
+        use crate::tir::{OpCode, Terminator};
+        use molt_ir::tir::op_flags::TirOpFlag;
         let func_ir = FunctionIR {
             module: None,
             return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "call_bind_finalizer_roundtrip".into(),
+            name: "call_bind_finalizer".into(),
             params: vec![],
             ops: vec![
                 OpIR {
@@ -2799,138 +2556,54 @@ mod tests {
         crate::tir::type_refine::refine_types(&mut optimized_tir);
         crate::tir::passes::run_pipeline(&Default::default(), &mut optimized_tir, &tti);
         crate::tir::type_refine::refine_types(&mut optimized_tir);
-        let optimized_ops =
-            crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &optimized_tir);
-
-        let roundtripped_call = optimized_ops
-            .iter()
-            .find(|op| op.kind == molt_ir::OpKind::CallBind)
-            .expect("native per-function roundtrip must preserve call_bind");
-        let item_name = roundtripped_call
-            .out
+        let mut ops = optimized_tir.blocks().flat_map(|block| &block.ops);
+        let call = ops
             .clone()
-            .expect("call_bind finalizer result must keep an output name");
-        let bag_name = optimized_ops
-            .iter()
-            .find(|op| op.kind == molt_ir::OpKind::ListNew)
-            .and_then(|op| op.out.clone())
-            .expect("absorbing list_new result must keep an output name");
-        let roundtripped_list = optimized_ops
-            .iter()
-            .find(|op| op.kind == molt_ir::OpKind::ListNew)
-            .expect("absorbing list_new must survive native per-function roundtrip");
-        assert_eq!(
-            roundtripped_call.defines_del,
-            Some(true),
-            "defines_del is a result-lifetime fact and must survive native's \
-             optimize-roundtrip before terminal drop insertion"
-        );
-        assert_eq!(
-            roundtripped_list.bound_local,
-            Some(true),
-            "bound_local is the Python lifetime-boundary fact and must survive \
-             native's optimize-roundtrip before terminal drop insertion"
-        );
+            .find(|op| op.origin == Some(molt_ir::OpKind::CallBind))
+            .expect("optimized call_bind");
+        assert!(call.has_flag(TirOpFlag::DefinesDel));
+        let item = call.results[0];
+        let list = ops
+            .find(|op| op.opcode == OpCode::BuildList)
+            .expect("absorbing list");
+        assert!(list.has_flag(TirOpFlag::BoundLocal));
+        let bag = list.results[0];
 
-        let mut funcs = vec![FunctionIR {
-            module: None,
-            return_abi: func_ir.return_abi,
-            name: func_ir.name.clone(),
-            params: func_ir.params.clone(),
-            ops: optimized_ops,
-            param_types: func_ir.param_types.clone(),
-            source_file: None,
-            is_extern: false,
-            codegen_partition: false,
-            frame_locals_exposed: false,
-            entries_resolved: false,
-            code_temperature: Default::default(),
-            execution_kind: Default::default(),
-            parameter_custody: Vec::new(),
-            execution_context: Default::default(),
-        }];
-        finalize_simple_ir_drops(&Default::default(), &mut funcs, &tti);
-        let ops = &funcs[0].ops;
-        // This oracle claims the no-error execution. Handler layout is not
-        // return identity: follow the canonical CFG's ordinary successors,
-        // leaving its separately represented exception edges untaken.
-        let cfg = crate::tir::cfg::CFG::build(ops);
-        let mut normal_ops = Vec::new();
-        let mut visited = vec![false; cfg.blocks.len()];
-        let mut block = cfg.entry;
+        finalize_function_drops(&Default::default(), &mut optimized_tir, &tti, None);
+        assert!(optimized_tir.drop_placement.complete);
+        // Follow the ordinary path. Handler layout does not determine the
+        // order of observable releases on a successful return.
+        let mut ops = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut id = optimized_tir.entry_block;
         loop {
-            assert!(!visited[block], "normal finalizer path must terminate");
-            visited[block] = true;
-            let range = &cfg.blocks[block];
-            normal_ops.extend(ops[range.start_op..range.end_op].iter());
-            match cfg.successors[block].as_slice() {
-                [] => break,
-                [next] => block = *next,
-                successors => panic!("normal finalizer path is ambiguous: {successors:?}"),
+            assert!(visited.insert(id), "normal finalizer path must terminate");
+            let block = optimized_tir.block(id);
+            ops.extend(&block.ops);
+            match &block.terminator {
+                Terminator::Branch { target, .. } => id = *target,
+                Terminator::Return { values } if values.is_empty() => break,
+                other => panic!("expected one path to a void return, got {other:?}"),
             }
         }
-        let ops = normal_ops;
-        let warn_idx = ops
-            .iter()
-            .position(|op| op.kind == molt_ir::OpKind::WarnStderr)
-            .expect("side effect must remain in the lowered body");
-        let ret_idx = ops
-            .len()
-            .checked_sub(1)
-            .expect("function must still return");
-        assert_eq!(ops[ret_idx].kind, molt_ir::OpKind::RetVoid);
-        let list_idx = ops
-            .iter()
-            .position(|op| op.kind == molt_ir::OpKind::ListNew)
-            .expect("absorbing list constructor must remain in the lowered body");
-
+        let position = |code| ops.iter().position(|op| op.opcode == code).unwrap();
+        let list = position(OpCode::BuildList);
+        let warn = position(OpCode::WarnStderr);
+        let releases = |value| {
+            ops.iter()
+                .enumerate()
+                .filter_map(|(i, op)| {
+                    (op.opcode == OpCode::DecRef && op.operands.contains(&value)).then_some(i)
+                })
+                .collect::<Vec<_>>()
+        };
         assert!(
-            ops[list_idx + 1..warn_idx]
-                .iter()
-                .any(|op| op.kind == molt_ir::OpKind::DecRef
-                    && op
-                        .args
-                        .as_ref()
-                        .is_some_and(|args| args.iter().any(|arg| arg == &item_name))),
-            "drop insertion must release the absorbed call-owned item after \
-             list_new takes ownership; ops={ops:?}"
+            matches!(releases(item).as_slice(), [i] if list < *i && *i < warn),
+            "the list takes ownership and the item drops exactly once before the warning: {ops:?}"
         );
         assert!(
-            ops[..warn_idx].iter().all(|op| {
-                op.kind != molt_ir::OpKind::DecRef
-                    || !op
-                        .args
-                        .as_ref()
-                        .is_some_and(|args| args.iter().any(|arg| arg == &bag_name))
-            }),
-            "the finalizer-sensitive container root must survive until after \
-             later side effects; ops={ops:?}"
-        );
-        let post_warn_dec_refs: Vec<_> = ops[warn_idx + 1..ret_idx]
-            .iter()
-            .filter(|op| {
-                op.kind == molt_ir::OpKind::DecRef
-                    && op.args.as_ref().is_some_and(|args| {
-                        args.iter().any(|arg| arg == &item_name || arg == &bag_name)
-                    })
-            })
-            .collect();
-        assert!(
-            post_warn_dec_refs.iter().all(|op| {
-                !op.args
-                    .as_ref()
-                    .is_some_and(|args| args.iter().any(|arg| arg == &item_name))
-            }),
-            "the absorbed item must not get a second terminal drop; ops={ops:?}"
-        );
-        assert!(
-            post_warn_dec_refs.iter().any(|op| {
-                op.args
-                    .as_ref()
-                    .is_some_and(|args| args.iter().any(|arg| arg == &bag_name))
-            }),
-            "terminal drop insertion must still release the finalizer-sensitive \
-             container root before returning; ops={ops:?}"
+            matches!(releases(bag).as_slice(), [i] if *i > warn),
+            "the finalizer-sensitive root drops exactly once after the warning: {ops:?}"
         );
     }
 }

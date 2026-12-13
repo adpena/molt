@@ -1519,7 +1519,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         .find(|op| op.origin == Some(OpKind::FuncNewClosure))
         .unwrap();
     creation.callee = Some(FunctionId(1));
-    let wire = lower_to_simple_ir(&Default::default(), &factory);
+    let wire = lower_to_simple_ir(&factory);
     let publication = wire
         .iter()
         .find(|op| op.kind == OpKind::FuncNewClosure)
@@ -1743,7 +1743,7 @@ fn late_exact_method_reads_its_published_object_before_arguments() {
                 [callable.results[0], receiver.results[0]]
             );
             assert_eq!(chosen.callee, Some(FunctionId(1)));
-            let emitted = lower_to_simple_ir(&Default::default(), &caller);
+            let emitted = lower_to_simple_ir(&caller);
             assert!(emitted.iter().any(|op| op.kind == OpKind::StaticCellLoad));
             assert!(!emitted.iter().any(|op| op.kind == OpKind::LoadMethod));
         }

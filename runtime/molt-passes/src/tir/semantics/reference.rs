@@ -451,7 +451,7 @@ fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer
         return_abi: body.return_abi,
         name: body.name.clone(),
         params: body.param_names.clone(),
-        ops: crate::tir::lower_to_simple::lower_to_simple_ir(&env, body),
+        ops: crate::tir::lower_to_simple::lower_to_simple_ir(body),
         param_types: None,
         source_file: None,
         is_extern: false,

@@ -65,7 +65,7 @@ fn bool_method_return_preserves_const_bool_value() {
         );
 
         // Roundtrip: TIR → SimpleIR.
-        let roundtripped = super::lower_to_simple_ir(&Default::default(), &tir);
+        let roundtripped = super::lower_to_simple_ir(&tir);
 
         let const_bool_op = roundtripped
             .iter()
@@ -118,7 +118,7 @@ fn not_true_roundtrip_preserves_operand() {
 
     let tir = lower_to_tir(&Default::default(), &func);
     // Roundtrip: TIR → SimpleIR
-    let roundtripped = super::lower_to_simple_ir(&Default::default(), &tir);
+    let roundtripped = super::lower_to_simple_ir(&tir);
 
     // Find the "not" op
     let not_op = roundtripped

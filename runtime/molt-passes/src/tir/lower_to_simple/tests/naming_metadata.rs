@@ -89,7 +89,7 @@ fn block_argument_roundtrip_uses_valid_local_slot_transport() {
         },
     });
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         ops.iter().any(|op| {
             op.kind == molt_ir::OpKind::StoreVar && op.var.as_deref() == Some("_bb1_arg0")
@@ -312,7 +312,7 @@ fn fused_item_shadowing_preserves_the_opaque_parameter_at_lowering_consumer() {
         ..FunctionIR::default()
     };
     let tir = lower_to_tir(&Default::default(), &func);
-    let lowered = lower_to_simple_ir(&Default::default(), &tir);
+    let lowered = lower_to_simple_ir(&tir);
     let fused = lowered
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::IterNextUnboxed)
@@ -379,7 +379,7 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
         TirOp::new(OpCode::ModuleCacheSet, vec![old, replacement], vec![]),
     ];
     entry.terminator = Terminator::Return { values: vec![old] };
-    let lowered = lower_to_simple_ir(&Default::default(), &func);
+    let lowered = lower_to_simple_ir(&func);
     let store = lowered
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StoreVar)
@@ -455,7 +455,7 @@ fn result_carrying_local_store_lifts_and_lowers_one_stable_snapshot() {
         .unwrap();
     assert_eq!(effect.operands, vec![first_result, second_result]);
 
-    let lowered = lower_to_simple_ir(&Default::default(), &tir);
+    let lowered = lower_to_simple_ir(&tir);
     let names = SimpleValueNames::for_function(&tir);
     let stores: Vec<_> = lowered
         .iter()
@@ -533,7 +533,7 @@ fn passthrough_var_read_uses_its_resolved_ssa_operand_after_renaming() {
         Some(1)
     );
     assert_eq!(probe.operands[1], produced);
-    let lowered = lower_to_simple_ir(&Default::default(), &tir);
+    let lowered = lower_to_simple_ir(&tir);
     let probe = lowered
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::Cast)
@@ -624,7 +624,7 @@ fn passthrough_unresolved_var_preserves_metadata_and_all_positional_arguments() 
                     .iter()
                     .map(|&operand| names.value_name(operand))
                     .collect();
-                let lowered = lower_to_simple_ir(&Default::default(), &tir);
+                let lowered = lower_to_simple_ir(&tir);
                 let probe = lowered
                     .iter()
                     .find(|op| op.kind == molt_ir::OpKind::Cast)
@@ -733,7 +733,7 @@ fn mapped_binding_reads_materialize_none_in_var_and_argument_forms() {
                     })
                     .expect("copy result must reach a return");
                 assert_eq!(returned, &copy.results, "{case}");
-                let lowered = lower_to_simple_ir(&Default::default(), &tir);
+                let lowered = lower_to_simple_ir(&tir);
                 tir = lower_to_tir(
                     &Default::default(),
                     &FunctionIR {
@@ -810,7 +810,7 @@ fn type_propagation_types_integer_arithmetic_as_i64() {
         "v2 should be I64 (add of two I64s)"
     );
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(
         ops.iter().any(|o| o.kind == molt_ir::OpKind::Add),
         "expected an 'add' op in output"
@@ -853,7 +853,7 @@ fn type_propagation_types_float_arithmetic_as_f64() {
         "v2 should be F64 (add of two F64s)"
     );
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     assert!(ops.iter().any(|o| o.kind == molt_ir::OpKind::Add));
 }
 
@@ -885,7 +885,7 @@ fn type_propagation_does_not_emit_type_hint_for_bool() {
     entry.terminator = Terminator::Return { values: vec![v2] };
 
     refine_types(&mut func);
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     let eq_ops: Vec<&OpIR> = ops
         .iter()
@@ -921,7 +921,7 @@ fn type_propagation_does_not_emit_scalar_type_hint_for_call_result() {
         values: vec![result],
     };
 
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
 
     let call_ops: Vec<&OpIR> = ops
         .iter()
@@ -1029,7 +1029,7 @@ fn tir_round_trip_preserves_method_loads_as_first_class_ops() {
         assert_eq!(call.operands.len(), 3);
     }
 
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
     for (kind, name, args) in [
         (molt_ir::OpKind::LoadMethod, "f", vec!["recv"]),
         (
@@ -1062,7 +1062,7 @@ fn tir_round_trip_preserves_method_loads_as_first_class_ops() {
 #[test]
 fn empty_type_map_sets_no_type_hint() {
     let func = add_function();
-    let ops = lower_to_simple_ir(&Default::default(), &func);
+    let ops = lower_to_simple_ir(&func);
     let add_ops: Vec<&OpIR> = ops
         .iter()
         .filter(|o| o.kind == molt_ir::OpKind::Add)
@@ -1111,7 +1111,7 @@ fn tir_round_trip_preserves_guarded_field_set_offset() {
     };
 
     let tir_func = lower_to_tir(&Default::default(), &func_ir);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
     let store_op = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::GuardedFieldSet)
@@ -1162,7 +1162,7 @@ fn tir_round_trip_preserves_guarded_field_get_offset() {
     };
 
     let tir_func = lower_to_tir(&Default::default(), &func_ir);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
     let load_op = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::GuardedFieldGet)
@@ -1220,7 +1220,7 @@ fn tir_round_trip_projects_runtime_call_spelling_from_the_typed_entry() {
             .expect("call must carry the admitted runtime entry");
         assert!(call.name_id().is_none(), "the wire spelling is not a name");
 
-        let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+        let round_tripped = lower_to_simple_ir(&tir_func);
         let call = round_tripped
             .iter()
             .find(|op| op.kind == kind)
@@ -1312,7 +1312,7 @@ fn tir_round_trip_preserves_fused_iter_next_output_names() {
     };
 
     let tir_func = lower_to_tir(&Default::default(), &func_ir);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
     let fused = round_tripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::IterNextUnboxed)
@@ -1474,7 +1474,7 @@ fn tir_round_trip_preserves_method_guarded_field_set_sequence() {
     refine_types(&mut tir_func);
     run_pipeline(&Default::default(), &mut tir_func, &target);
     refine_types(&mut tir_func);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+    let round_tripped = lower_to_simple_ir(&tir_func);
 
     let field_set_idx = round_tripped
         .iter()
@@ -1596,7 +1596,7 @@ fn guarded_load_uses_field_custody_and_preserves_its_offset() {
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::LoadAttr)
     );
-    let lowered = lower_to_simple_ir(&Default::default(), &tir);
+    let lowered = lower_to_simple_ir(&tir);
     let load = lowered
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::GuardedLoad)

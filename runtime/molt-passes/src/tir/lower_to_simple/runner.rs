@@ -1,4 +1,3 @@
-use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::ir::OpIR;
@@ -19,7 +18,7 @@ use super::structured::{
 };
 use crate::tir::simple_value_names::SimpleValueNames;
 
-pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) -> Vec<OpIR> {
+pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
     let value_names = SimpleValueNames::for_function(func);
 
     let mut out = Vec::new();
@@ -66,11 +65,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
 
     // Project the shared full-CFG order with suspension layout preserved.
     let rpo = lowering_block_order(func, &state_yield_resume_after);
-    let debug_lower_func = environment.var(BackendEnv::MOLT_DEBUG_LOWER_FUNC).ok();
-    let debug_lowering = debug_lower_func.as_deref() == Some(func.name.as_str());
-    if debug_lowering {
-        eprintln!("LOWER_DEBUG_RPO: {:?}", rpo);
-    }
 
     // Build a BlockId → label_id mapping.  Blocks that have an original
     // SimpleIR label value (stored in label_id_map during lifting) reuse that
@@ -126,9 +120,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
             .get(block)
             .unwrap_or_else(|| panic!("missing conditional trampoline label for {block}"))
     };
-    if debug_lowering {
-        eprintln!("LOWER_DEBUG_LABEL_MAP: {:?}", label_id_for_block);
-    }
 
     // Build a mapping from ORIGINAL label IDs to NEW label IDs.
     // check_exception, try_start, and try_end ops carry original label IDs
@@ -194,14 +185,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
     };
 
     for bid in &rpo {
-        if debug_lowering {
-            eprintln!(
-                "LOWER_DEBUG_PRE_IFPATTERN bid={:?} role={:?} loop_consumed={}",
-                bid,
-                func.loop_roles.get(bid).cloned().unwrap_or(LoopRole::None),
-                loop_consumed.contains(bid)
-            );
-        }
         let role = func.loop_roles.get(bid).cloned().unwrap_or(LoopRole::None);
         if role != LoopRole::LoopHeader {
             continue;
@@ -425,12 +408,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
                 then_args.clone(),
             )
         };
-        if debug_lowering {
-            eprintln!(
-                "LOWER_DEBUG_REGION bid={:?} cond_bid={:?} break_kind={:?} body_entry={:?} exit_block={:?} then={:?} else={:?}",
-                bid, cond_bid, break_kind, body_entry, exit_block, then_block, else_block
-            );
-        }
         // Collect body blocks via DFS from body_entry, stopping at the
         // header (back-edge), header chain blocks, guard chain blocks,
         // cond block, and exit.
@@ -724,12 +701,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
             }
         }
         if_patterns.insert(*bid, IfPattern { then_bid, else_bid });
-        if debug_lowering {
-            eprintln!(
-                "LOWER_DEBUG_IF_PATTERN bid={:?} then={:?} else={:?} join={:?}",
-                bid, then_bid, else_bid, join_bid
-            );
-        }
         if_inlined_blocks.insert(then_bid);
         if_inlined_blocks.insert(else_bid);
     }
@@ -748,15 +719,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
         emit_block_arg_stores(func.entry_block, &args, &value_names, &mut out);
     }
     for bid in &rpo {
-        if debug_lowering {
-            eprintln!(
-                "LOWER_DEBUG_EMIT bid={:?} loop_consumed={} role={:?} if_inlined={}",
-                bid,
-                loop_consumed.contains(bid),
-                func.loop_roles.get(bid).cloned().unwrap_or(LoopRole::None),
-                if_inlined_blocks.contains(bid)
-            );
-        }
         // Skip blocks consumed by structured loop emission.
         if loop_consumed.contains(bid) {
             continue;
@@ -931,9 +893,6 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
         switch.cold_mut().task_closure_size = Some(frame_layout.frame_size);
     }
 
-    if debug_lowering {
-        eprintln!("LOWER_DEBUG_PRE_ELIM: {out:#?}");
-    }
     eliminate_dead_labels(&mut out);
     let mut structure_errors = Vec::new();
     molt_ir::simple_verify::verify_simple_ir_structure(&func.name, &out, &mut structure_errors);

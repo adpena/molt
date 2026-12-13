@@ -2549,16 +2549,6 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
-      "audience": "user",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_DEBUG_LOWER_FUNC",
-      "output_neutral": false,
-      "owner": "runtime/molt-passes/src/tir/lower_to_simple/runner.rs",
-      "summary": "Exact function name for which TIR-to-SimpleIR lowering prints the reverse-postorder block visit order (LOWER_DEBUG_RPO) on stderr; unset prints nothing.",
-      "values": []
-    },
-    {
       "audience": "developer",
       "default": "0",
       "kind": "bool",
@@ -3532,7 +3522,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_DUMP_REWRITTEN_FUNC",
       "output_neutral": false,
       "owner": "runtime/molt-backend-native/src/native_backend/simple_backend/program_pipeline.rs",
-      "summary": "Exact function name; after module and ownership finalization native or LLVM writes that function's final projected op list to tmp/rewritten_func_ir.txt, and unset writes nothing.",
+      "summary": "Exact function name; after module and ownership finalization native or LLVM writes that function's final typed SSA body to tmp/rewritten_func_ir.txt, and unset writes nothing.",
       "values": []
     },
     {
@@ -4229,7 +4219,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_MAX_FUNCTION_OPS",
       "output_neutral": false,
       "owner": "runtime/molt-tir/src/passes/megafunction_split.rs",
-      "summary": "Op count above which the TIR megafunction-split pass breaks a function into private chunk functions at top-level statement boundaries; a value that does not parse as an unsigned integer falls back to 2000.",
+      "summary": "Source operation count above which native preparation attempts to split a function into private chunks at top-level statement boundaries before lifting to TIR. An invalid unsigned integer selects 2000.",
       "values": []
     },
     {

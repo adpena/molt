@@ -103,7 +103,6 @@
         "MOLT_MEMGVN_DIAG",
         "MOLT_MEMGVN_DUMP",
         "MOLT_DEBUG_DROP",
-        "MOLT_DEBUG_LOWER_FUNC",
         "MOLT_STAGE_AUDIT",
         "MOLT_DROP_STAGE_AUDIT_FUNC",
         "MOLT_EMIT_PASS_DELTA",

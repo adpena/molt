@@ -425,7 +425,7 @@ mod tests {
         };
 
         for key in [
-            BackendEnv::MOLT_DEBUG_LOWER_FUNC,
+            BackendEnv::MOLT_DUMP_REWRITTEN_FUNC,
             BackendEnv::MOLT_STDLIB_OBJ,
             BackendEnv::MOLT_BACKEND_BATCH_SIZE,
         ] {
