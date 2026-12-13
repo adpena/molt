@@ -57,6 +57,7 @@ from tests.runtime_build_identity_helper import (
     runtime_wasi_c_abi_plan,
 )
 from molt import llvm_toolchain
+from molt import target_python_policy
 from molt.wasi_sysroot import normalize_wasi_sysroot
 from molt.source_extension_link_inputs import SourceExtensionLinkInputs
 from tests.cli.native_link_test_support import (
@@ -80,6 +81,9 @@ from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 ROOT = Path(__file__).resolve().parents[2]
+# The cpython-abi headers declare the default target version; a request at
+# that tier names it.
+CPYTHON_ABI_PYTHON = target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
 
 
 def _source_extension_target_plan(
@@ -2682,7 +2686,7 @@ def test_direct_build_audits_and_reseals_extracted_wheel(
             abi_tier="cpython-abi",
             target="wasm",
             molt_abi=_default_molt_c_api_version(ROOT),
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             deterministic=True,
         )
         == 0
@@ -2696,7 +2700,7 @@ def test_direct_build_audits_and_reseals_extracted_wheel(
         module="pkg.demoext",
         source_plan_target="pkg.demoext",
         expected_target_triple=manifest["target_triple"],
-        expected_target_python=_parse_target_python_version("3.12"),
+        expected_target_python=_parse_target_python_version(CPYTHON_ABI_PYTHON),
         expected_package_version="0.1.0",
         python_exports=["pkg.demoext"],
         capabilities=["fs.read"],
@@ -3508,7 +3512,7 @@ def test_extension_metadata_materializes_meson_cross_and_python_pc(
     rc = cli_commands.extension_metadata(
         target="wasm",
         out_dir=str(out_dir),
-        python_version="3.12",
+        python_version=CPYTHON_ABI_PYTHON,
         abi_tier="cpython-abi",
         json_output=True,
         verbose=False,
@@ -3525,7 +3529,7 @@ def test_extension_metadata_materializes_meson_cross_and_python_pc(
     assert payload["data"]["abi"]["tier"] == "cpython-abi"
     assert payload["data"]["python"] == {
         "implementation": "cpython",
-        "version": "3.12",
+        "version": CPYTHON_ABI_PYTHON,
     }
     assert payload["data"]["schema_version"] == 6
     assert payload["data"]["build_toolchain"]["commands"] == {
@@ -3629,7 +3633,7 @@ def test_source_extension_metadata_materializes_host_native_tool_family(
             molt_root=ROOT,
             out_dir=tmp_path / "native-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -3735,7 +3739,7 @@ def test_native_target_metadata_commands_drive_real_extension_build(
             molt_root=ROOT,
             out_dir=tmp_path / "native-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -3929,7 +3933,7 @@ def test_source_extension_freestanding_metadata_needs_no_wasi_or_libc(
             molt_root=ROOT,
             out_dir=tmp_path / "freestanding-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -4009,7 +4013,7 @@ def test_freestanding_metadata_commands_drive_compile_and_relocatable_link(
             molt_root=ROOT,
             out_dir=tmp_path / "freestanding-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
