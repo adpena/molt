@@ -181,7 +181,7 @@ reference_flag_bit = 7
 long_digit_bits = 15
 reference_limit = 2147483646
 versions = { BinaryNumbers = 2, SharedReferences = 3, CompactAscii = 4, Slice = 5, FrozenDict = 6 }
-defaults_by_python_minor = { "12" = "CompactAscii", "13" = "CompactAscii", "14" = "Slice", "15" = "FrozenDict" }
+defaults_by_python_minor = { "12" = "CompactAscii", "13" = "CompactAscii", "14" = "Slice", "15" = "Slice" }
 
 [marshal_wire.tags]
 Null = "0"

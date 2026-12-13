@@ -232,7 +232,7 @@ fn admitted_target_facts_select_slice_version_and_aot_errors() {
     let transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::concurrency::gil::with_gil(|py| {
         let py = &py;
-        for (minor, version) in [(12, 4), (13, 4), (14, 5), (15, 6)] {
+        for (minor, version) in [(12, 4), (13, 4), (14, 5), (15, 5)] {
             transaction.with_target_python_minor(py, minor, || {
                 assert_eq!(
                     obj_from_bits(molt_marshal_version_attached_body(py)).as_int(),

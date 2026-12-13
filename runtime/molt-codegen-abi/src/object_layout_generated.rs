@@ -528,7 +528,6 @@ impl MarshalVersion {
 
     pub const fn default_for_python_minor(minor: i64) -> Self {
         match minor {
-            15.. => Self::FrozenDict,
             14.. => Self::Slice,
             _ => Self::CompactAscii,
         }

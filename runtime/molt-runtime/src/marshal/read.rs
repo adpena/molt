@@ -472,15 +472,6 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 false,
             ),
             MarshalTag::Slice => return bad(py, "bad marshal data (unknown type code)"),
-            MarshalTag::FrozenDict
-                if MarshalVersion::default_for_python_minor(target_minor(py))
-                    == MarshalVersion::FrozenDict =>
-            {
-                return bad(
-                    py,
-                    "bad marshal data (frozendict records require frozendict support)",
-                );
-            }
             MarshalTag::FrozenDict => return bad(py, "bad marshal data (unknown type code)"),
             _ => return self.atom(tag, flag).map(Some),
         };
