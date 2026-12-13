@@ -1267,6 +1267,125 @@ backend. Backend preparation led the edit at 6.249 s, including
 enabled. A changed discovery transfer can still require a fresh solve
 of the affected catalog.
 
+#### Ready admission and diagnostic edits
+
+The two ready requests have different contracts. The [launcher
+record](build_early_cutoff.md#the-native-launcher-answers-an-unchanged-build-hf-250) binds the output path, arguments,
+environment, inputs, lookup results and completed products. The native
+launcher checks an ordinary build against this record before starting
+the Python driver. The earlier 6.33 s measurement runs the driver directly,
+asks for fresh diagnostics and writes a different output path
+each time. Those requests still exercise admission, assembly and linking.
+An output name can change linked bytes. Edit inspection was the largest
+removable cost at 4.743 s, ahead of held compilation at 3.981 s and
+ready IR lowering at 2.232 s.
+
+| Owner and forcing input at `e09580afe8` | Ready (s) | Edit (s) | When the work ends |
+|---|---:|---:|---|
+| Driver entry and compiler admission | 1.332 | 1.287 | The launcher accepts the complete record before driver startup. A live compiler must still prove the selected tool and its source identity. |
+| Discovery and module analysis | 0.140 | 1.137 | The import plan checks source and query witnesses. Only changed answers require settlement. |
+| Frontend execution | 1.058 | 1.020 | Source and context digests select module records. A full diagnostic build still assembles their declarations and code slots. |
+| IR assembly | 1.089 | 1.060 | Registry slots travel with Rust frames. Static cells still require program-specific dominance and alias decisions. |
+| Diagnostic image reader | 0.195 | 4.743 | An identical request reuses the ordered report. A changed order or body needs a fresh ordered projection over the surviving observations. |
+| Runtime symbols | 0.878 | 0.786 | Source and generation custody bind the native archive and its symbol file. The complete record covers both on ordinary replay. |
+| Other backend preparation | 0.344 | 0.720 | Check object and stdlib contracts before accepting a compiled artifact. |
+| Held compile and publication | 0 | 4.991 | A changed entry invalidates the application object. The timer includes 3.981 s in the held compiler plus request preparation, validation and publication. |
+| Runtime setup, final link and seal | 0.609 | 0.644 | Reuse requires the admitted product at the selected output path. |
+
+Rust publication adds 81 ms on ready and 66 ms on edit to the AArch64
+phase times above. The remaining 0.60 s and 0.38 s include process
+startup, teardown and work outside those timers.
+
+Previously, one changed body made Python inspect every operation again.
+The Rust compiler now reads the ordered function digests. For each new
+digest it borrows the symbolic function from the publishing session if
+available. Only the remaining bodies cross the verified MessagePack
+lease. The compiler retains one completed generation of immutable
+summaries and one pending selection per connection. Closing the
+connection releases the selection.
+A changed digest gets a new summary. The ordered report still streams
+source and allocation sites through the original SHA-256 projections.
+Combining per-function hashes would change the public digests. The
+summaries cost memory proportional to the last program's attributed
+sites. Ordinary builds without diagnostics have no image request.
+
+The same sorted registry layout already reaches the ordinary callable
+issuer and the full initializer. Keeping the slot on the typed global
+read or store removes another operation scan. The layout participates in
+publication admission. Changed referenced indices and newly resolved
+misses change the executable bytes and therefore the lowering key.
+The module record authenticates the slot-bearing observations with those
+bytes. Constructor and receiver relocations belong to the declaration
+owner independently of whether the namespace has slots.
+
+The paired runs at `f5d66dff8e` and `595815cf98` used the same Linux
+x86-64 host, SQLGlot fixture and TPC-H input, Python 3.12.16 driver,
+CPython 3.15.2 oracle, release compiler, LLVM native dev, full stdlib
+and filesystem read capability. Farm placement did not provide the
+AArch64 host for this pair. Compare the columns within this table.
+
+| Product measurement | Parent | Candidate |
+|---|---:|---:|
+| SQLGlot cold / diagnostic ready / edit (s) | 944.16 / 16.91 / 56.07 | 958.09 / 15.92 / 41.69 |
+| Image inspection cold / ready / edit (s) | 13.679 / 0.437 / 14.965 | 4.071 / 0.356 / 0.950 |
+| IR lowering cold / ready / edit (s) | 80.425 / 6.870 / 6.240 | 81.300 / 6.119 / 6.750 |
+| Source frames and operations opened on ready | 1,969 / 232,287 | 1,023 / 183,119 |
+| Edit command peak RSS (KiB) | 2,400,864 | 963,620 |
+| SQLGlot identical launcher requests (ms) | 110 / 110 | 110 / 110 |
+| Launcher output size (bytes) | 86,591,968 | 86,601,168 |
+| Orders ETL cold / diagnostic ready / edit (s) | 49.54 / 7.83 / 14.23 | 46.16 / 7.87 / 14.23 |
+| Orders edit image inspection (s) | 0.859 | 0.079 |
+
+The launcher verified the edited output twice after publication. File identity,
+size, mtime and ctime stayed fixed on each side. This existing cutoff skips
+driver admission, discovery, assembly, compilation and linking. It does not
+apply to the different destination and fresh diagnostics in the table.
+All six products on each side matched CPython. All 5,184 owner decisions
+agreed after normalizing just the checkout and workload roots.
+
+Cold, ready and edit inspected 10,719, zero and two bodies. On edit 10,717
+prior summaries survived. Orders inspected 1,287, zero and one. An independent
+replay of the previous reader on the same edited IR agreed on every field.
+All 102 SQLGlot module records hit on ready. Only one module visited the
+Python frontend on edit. Worker timing now distinguishes a parallel hit
+from the producer time it carries. Previously 42 parallel hits counted as
+visits. Of 4,689 source bodies, the ready diagnostic still opened 889 for call
+binding, 131 for code slots and three for resolved calls. No body opened
+for global slot assignment. Independent decoding verified 10,734 global
+accesses across 3,706 frames. On a separate edit, read and write slots
+moved together from 3 to 4 to 5 and a prior miss acquired a binding.
+LLVM and Cranelift agreed with CPython at each step.
+
+The SQLGlot cold command took 13.93 s longer. Graph time grew from 333.92 to
+343.62 s and held compilation from 429.08 to 433.37 s. Backend preparation
+fell from 18.87 to 9.45 s. The remaining wall time includes work outside
+these phase timers. One pair cannot establish the cause of the cold
+difference or an end-to-end improvement on orders. On SQLGlot the largest
+remaining edit stage is held compilation at 15.14 s. The diagnostic driver
+still assembles IR in 6.12 s on ready. HF-908 stays open.
+
+The release loop comparison used Callgrind instruction references on
+Linux x86-64 and a separate runtime call census. The samples used
+40,000 and 20,000 iterations. The following per-iteration values agreed
+on both revisions. The map loop cycles over three inputs.
+
+| Loop | LLVM modeled instructions | Cranelift modeled instructions | Runtime calls on each |
+|---|---:|---:|---:|
+| Direct `len` wrapper | 1,395 | 1,487 | 5 |
+| `len` through a value | 357 | 443 | 1 |
+| `max(map(len, ...))` | 11,697.591 | 11,837.591 | 20 |
+| Held-out `abs` wrapper | 1,339 | 1,436 | 5 |
+
+The raw entry-summary comparison failed in three cells. Over the sample
+difference, direct `len` changed by +77 instructions in LLVM literal
+cell fill and −12 in Cranelift function invocation. LLVM `abs` changed by
+−25 in attribute lookup. Each differing call site executed once in each
+sample. Entry self costs plus all outgoing inclusive costs reconciled
+to each of the 32 summaries. The table uses self and recurring call
+deltas. Those matched at every repeating call site, as did the separate
+runtime census by entry. These are modeled instructions. Hardware
+retirement was unavailable on this host.
+
 #### Earlier coverage measurements
 
 At `b103718dc9` the Linux x86-64 publisher issued bodies for all
