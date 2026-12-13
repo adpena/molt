@@ -167,7 +167,7 @@ impl Serialize for SourceOp {
         optional!("f_value", &op.cold().f_value);
         optional!(
             "global_slot",
-            op.cold().global_slot.as_ref().map(RegistrySlot)
+            &op.cold().global_slot.as_ref().map(RegistrySlot)
         );
         optional!("keyword_names", &op.cold().keyword_names);
         map.serialize_entry("kind", &op.kind)?;
