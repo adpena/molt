@@ -49,7 +49,7 @@ fn native_normal_mutation_consumers_invoke_override_and_preserve_failures() {
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
             let mut class: PyTypeObject = std::mem::zeroed();
-            class.ob_base.ob_base.ob_refcnt = 1;
+            class.ob_base.ob_base.refcount.set(1);
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_base = &raw mut PyBaseObject_Type;
             class.tp_name = c"NativeMutationConsumer".as_ptr();
@@ -71,10 +71,7 @@ fn native_normal_mutation_consumers_invoke_override_and_preserve_failures() {
                 );
             }
             let mut receiver = NativeMutationReceiver {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut class,
-                },
+                object: PyObject::new(1, &raw mut class),
                 dictionary: mapping::PyDict_New(),
                 calls: 0,
                 fail: false,
@@ -210,8 +207,8 @@ fn native_normal_mutation_consumers_invoke_override_and_preserve_failures() {
             for value in [mro, class.tp_dict, receiver.dictionary] {
                 refcount::Py_DECREF(value);
             }
-            assert_eq!(receiver.object.ob_refcnt, 1);
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(receiver.object.refcount.get(), 1);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
             assert!(!crate::exception_pending(py));
         }
     });

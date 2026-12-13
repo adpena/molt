@@ -13,6 +13,7 @@
 //! frame's extra locals for a name that is not a code slot.
 
 use crate::BuiltinExc;
+use molt_codegen_abi::{FrameLocalsProxyTail, FrameObjectTail};
 use molt_obj_model::MoltObject;
 
 use super::bindings::{
@@ -28,8 +29,6 @@ use crate::{
     molt_iter_attached_body, molt_len_attached_body, molt_repr_from_obj_attached_body,
     obj_from_bits, object_type_id, raise_exception, string_obj_to_owned,
 };
-
-const WORD: usize = std::mem::size_of::<u64>();
 
 enum FrameSource {
     Empty,
@@ -55,15 +54,18 @@ fn frame_source(bits: u64) -> FrameSource {
     }
 }
 
-/// The typed source word of an object of `shape`: its second-to-last payload
-/// word. The last is its managed `__dict__`.
+/// Return the source slot from a frame or locals proxy with its admitted shape.
 unsafe fn source_slot(ptr: *mut u8, shape: ObjectShapeId) -> Option<*mut u64> {
     unsafe {
         if object_shape_id(ptr) != shape {
             return None;
         }
-        let payload = crate::object::object_payload_size(ptr);
-        (payload >= 2 * WORD).then(|| ptr.add(payload - 2 * WORD).cast::<u64>())
+        let bytes = crate::object::object_payload_size(ptr);
+        match shape {
+            ObjectShapeId::TypesFrame => FrameObjectTail::source_slot(ptr, bytes),
+            ObjectShapeId::TypesFrameLocalsProxy => FrameLocalsProxyTail::source_slot(ptr, bytes),
+            _ => None,
+        }
     }
 }
 
@@ -89,11 +91,11 @@ pub(crate) fn frame_object_set_source(py: &PyToken<'_>, frame_ptr: *mut u8, sour
 }
 
 unsafe fn location_owner_slot(ptr: *mut u8) -> Option<*mut u64> {
-    unsafe {
-        let size = crate::object::object_payload_size(ptr);
-        (object_shape_id(ptr) == ObjectShapeId::TypesFrame && size >= 3 * WORD)
-            .then(|| ptr.add(size - 3 * WORD).cast::<u64>())
+    if object_shape_id(ptr) != ObjectShapeId::TypesFrame {
+        return None;
     }
+    let bytes = unsafe { crate::object::object_payload_size(ptr) };
+    unsafe { FrameObjectTail::location_owner_slot(ptr, bytes) }
 }
 
 pub(crate) fn frame_object_set_location_owner(py: &PyToken<'_>, ptr: *mut u8, owner: u64) -> bool {
@@ -195,6 +197,22 @@ pub(crate) fn molt_frame_f_lasti_get_attached_body(
     frame: u64,
 ) -> u64 {
     frame_location_field(py, frame, false)
+}
+
+pub(crate) fn frame_generator_for_inspection(py: &PyToken<'_>, frame: u64) -> Result<u64, ()> {
+    let Some(slot) = obj_from_bits(frame)
+        .as_ptr()
+        .and_then(|ptr| unsafe { location_owner_slot(ptr) })
+    else {
+        return Ok(MoltObject::none().bits());
+    };
+    let owner = frame_bindings_ptr(py, unsafe { slot.read() })?;
+    let Some(generator) = super::bindings::frame_bindings_live_activation(owner) else {
+        return Ok(MoltObject::none().bits());
+    };
+    let bits = MoltObject::from_ptr(generator).bits();
+    crate::inc_ref_bits(py, bits);
+    Ok(bits)
 }
 
 /// # Safety

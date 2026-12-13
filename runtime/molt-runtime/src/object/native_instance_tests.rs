@@ -109,7 +109,7 @@ fn native_subtype_slots_align_and_survive_dictionary_and_class_changes() {
                 let object = construct(py, first, input);
                 let ptr = obj_from_bits(object).as_ptr().unwrap();
                 let base = unsafe { field_base(ptr) };
-                assert_eq!(base as usize % WORD, 0);
+                assert_eq!(base as usize % size_of::<u64>(), 0);
                 assert!(base as usize > ptr as usize);
                 let field = dynamic_attr_name_bits(py, b"field").unwrap();
                 let target = MoltObject::from_ptr(alloc_list(py, &[])).bits();
@@ -193,7 +193,14 @@ fn native_inline_terminator_precedes_slots_and_the_dictionary_through_c_abi_acce
                             0
                         );
                         assert_eq!(c_length, length as isize);
-                        assert_eq!(data.cast::<u8>().cast_const(), bytes_data(ptr));
+                        assert_eq!(
+                            data.cast::<u8>(),
+                            molt_cpython_abi::abi_types::PyBytesObject::data(view.cast())
+                        );
+                        assert_eq!(
+                            std::slice::from_raw_parts(data.cast::<u8>(), length),
+                            std::slice::from_raw_parts(bytes_data(ptr), length)
+                        );
                         assert_eq!(strings::PyBytes_AS_STRING(view), data);
                         assert_eq!(*data.add(length), 0);
                         refcount::Py_DECREF(view);
@@ -303,7 +310,7 @@ fn native_io_subtype_slots_preserve_payload_dictionary_and_cycle_retirement() {
             assert!(!unsafe { has_fields(exact_ptr) });
             assert_eq!(
                 unsafe { object_payload_size(exact_ptr) },
-                WORD // A 32-bit host pointer is padded to the existing allocation word.
+                size_of::<u64>() // A 32-bit host pointer is padded to the existing allocation word.
             );
             assert_eq!(unsafe { object_class_bits(exact_ptr) }, root);
             dec_ref_bits(py, exact);
@@ -521,14 +528,8 @@ fn native_class_edge_publication_refuses_an_unallocated_tail_atomically() {
             ));
             assert_eq!(object_class_bits(exact), 0);
             assert_eq!((*header_from_obj_ptr(class_ptr)).ref_count_snapshot(), refs);
-            // The rejected publication did not touch payload ownership. Exact
-            // root identity still publishes, then rejects the same bad change.
-            assert!(crate::object::object_init_class_edge_unpublished(
-                py,
-                exact,
-                builtin_classes(py).tuple,
-                crate::object::ClassEdgeOwnership::Borrowed,
-            ));
+            // Exact tuples use inline hash state and implicit type identity.
+            // Publish the same way as alloc_tuple_exact after refusal.
             crate::object::gc::gc_publish_initialized(py, exact);
             assert!(!crate::object::object_replace_class_edge(
                 py,
@@ -536,7 +537,11 @@ fn native_class_edge_publication_refuses_an_unallocated_tail_atomically() {
                 class,
                 crate::object::ClassEdgeOwnership::Owned,
             ));
-            assert_eq!(object_class_bits(exact), builtin_classes(py).tuple);
+            assert_eq!(object_class_bits(exact), 0);
+            assert_eq!(
+                type_of_bits(py, MoltObject::from_ptr(exact).bits()),
+                builtin_classes(py).tuple
+            );
             assert_eq!((*header_from_obj_ptr(class_ptr)).ref_count_snapshot(), refs);
             assert_eq!(crate::object::seq_access::item(exact, 0), Some(item));
         }
@@ -564,6 +569,7 @@ fn code_replacement_metadata_subclasses_form_collectible_cycles() {
         ] {
             let source = crate::alloc_code_obj(
                 py,
+                crate::object::layout::CodeScopeKind::Function,
                 input,
                 input,
                 1,
@@ -624,6 +630,7 @@ fn code_metadata_publication_keeps_earlier_container_owners_collectible() {
         let names = MoltObject::from_ptr(alloc_tuple(py, &[])).bits();
         let code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             input,
             input,
             1,
@@ -682,6 +689,7 @@ fn code_sealing_preserves_atomic_container_fast_paths() {
         });
         let code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             input,
             input,
             1,
@@ -733,6 +741,7 @@ fn code_sealing_preserves_atomic_container_fast_paths() {
         let mutable_names = MoltObject::from_ptr(alloc_tuple(py, &[text])).bits();
         let mutable_code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             input,
             input,
             1,

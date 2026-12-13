@@ -8,7 +8,7 @@ use crate::bridge::{
     raise_exception, raise_not_iterable, seq_read_item_gil_borrowed, seq_read_item_owned,
     seq_read_len, seq_snapshot, tuple_from_iter_bits,
 };
-use molt_codegen_abi::tee_step::{TEE_BLOCK_CAPACITY, TeeBlock, TeeCursor};
+use molt_codegen_abi::{TEE_BLOCK_CAPACITY, TeeBlock, TeeCursor, TeePullState};
 use molt_runtime_core::ObjectShapeId;
 use molt_runtime_core::RuntimeCallableRef;
 use molt_runtime_core::prelude::*;
@@ -3412,7 +3412,7 @@ pub fn molt_itertools_tee_next_attached_body(
                 unsafe { (*self_ptr).index += 1 };
                 return OwnedRuntimeValue::retain(py, value).into_bits();
             }
-            if unsafe { (*block_ptr).running } != 0 {
+            if unsafe { (*block_ptr).running } != TeePullState::Idle {
                 return raise_exception::<u64>(
                     py,
                     BuiltinExc::RuntimeError,
@@ -3424,9 +3424,9 @@ pub fn molt_itertools_tee_next_attached_body(
             // the block or the iterator currently in use.
             let _block = OwnedRuntimeValue::retain(py, cursor.block_bits);
             let iterator = OwnedRuntimeValue::retain(py, unsafe { (*block_ptr).iterator_bits });
-            unsafe { (*block_ptr).running = 1 };
+            unsafe { (*block_ptr).running = TeePullState::Pulling };
             let step = iter_next_owned(py, &iterator);
-            unsafe { (*block_ptr).running = 0 };
+            unsafe { (*block_ptr).running = TeePullState::Idle };
             let value = match step {
                 Err(molt_runtime_core::ErrorIndicatorSet) => return MoltObject::none().bits(),
                 Ok(None) => return raise_exception::<u64>(py, BuiltinExc::StopIteration, ""),
@@ -3726,7 +3726,7 @@ pub unsafe fn itertools_detach_owned_edges(
                 let iterator = std::mem::replace(&mut block.iterator_bits, 0);
                 let next = std::mem::replace(&mut block.next_bits, 0);
                 let len = std::mem::replace(&mut block.len, 0) as usize;
-                block.running = 0;
+                block.running = TeePullState::Idle;
                 detach(iterator);
                 for bits in &mut block.values[..len] {
                     detach(std::mem::replace(bits, 0));

@@ -50,7 +50,7 @@
 //!
 //! ## Data-structure adaptation to molt's NaN-boxed runtime
 //!
-//! molt has no intrusive `PyGC_Head` on the 24-byte header. The candidate set, the
+//! The managed header has no intrusive GC links. The candidate set, the
 //! `gc_refs` scratch, and the unreachable set have TRANSIENT logical contents under
 //! the stop-the-world/GIL boundary. Their allocation-backed workspace is reused
 //! across collections and explicitly released at runtime teardown; no object pointer
@@ -90,13 +90,15 @@ use crate::{
     GC_TRACK_COUNT, GC_TRACKED_HIGH_WATER, GC_TRACKED_LIVE, GC_UNTRACK_COUNT, MoltObject, PyToken,
     profile_enabled_unchecked, profile_hit_bytes_unchecked, profile_hit_unchecked,
 };
-use molt_cpython_abi::{NativeGcEdge, NativeGcEdgeKind};
+use molt_cpython_abi::{NativeGcEdge, NativeGcEdgeWire};
+use molt_obj_model::python_version::PythonVersionInfo;
+use molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION;
 
 mod membership;
 use membership::Generation;
 pub(crate) use membership::Membership;
 
-use molt_codegen_abi::{GC_GENERATION_LISTS, GC_GENERATIONS};
+use molt_codegen_abi::{GC_GENERATION_LISTS, GC_GENERATIONS, GcTargetFeature, GcTargetFeatures};
 pub(crate) const OLDEST_GENERATION: u8 = (GC_GENERATIONS - 1) as u8;
 pub(crate) const PERMANENT_GENERATION: u8 = GC_GENERATIONS as u8;
 const DEBUG_STATS: i64 = 1;
@@ -116,55 +118,31 @@ struct GcTargetPolicy {
     features: GcTargetFeatures,
 }
 
-/// The version-dependent collector behaviours of one target, packed into the
-/// one policy word `GcRuntimeState::target_features` holds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct GcTargetFeatures(u64);
-
-impl GcTargetFeatures {
-    /// An empty dict is tracked from creation (3.14+).
-    const TRACKS_EMPTY_DICTS: u64 = 1 << 0;
-    /// Statistics and callback info carry `candidates` and `duration` (3.15+).
-    const REPORTS_COLLECTION_COST: u64 = 1 << 1;
-    /// Terminal releases count trashcan nesting (`_PyTrash_UNWIND_LEVEL`,
-    /// 3.12 only).
-    const COUNTS_TRASHCAN_NESTING: u64 = 1 << 2;
-
-    const fn for_minor(minor: i64) -> Self {
-        let mut bits = 0;
-        if minor >= 14 {
-            bits |= Self::TRACKS_EMPTY_DICTS;
-        }
-        if minor >= 15 {
-            bits |= Self::REPORTS_COLLECTION_COST;
-        }
-        if minor <= 12 {
-            bits |= Self::COUNTS_TRASHCAN_NESTING;
-        }
-        Self(bits)
-    }
-
-    const fn has(self, feature: u64) -> bool {
-        self.0 & feature != 0
-    }
-}
-
 impl GcTargetPolicy {
-    const fn for_minor(minor: i64) -> Self {
+    const fn for_target(target: PythonVersionInfo) -> Self {
+        let mut features = GcTargetFeatures::EMPTY;
+        if target.at_least(3, 14) {
+            features = features.with(GcTargetFeature::TracksEmptyDicts);
+        }
+        if target.at_least(3, 15) {
+            features = features.with(GcTargetFeature::ReportsCollectionCost);
+        }
+        let thresholds = if target.at_least(3, 13) {
+            [2000, 10, 10]
+        } else {
+            features = features.with(GcTargetFeature::CountsTrashcanNesting);
+            [700, 10, 10]
+        };
         Self {
-            thresholds: if minor <= 12 {
-                [700, 10, 10]
-            } else {
-                [2000, 10, 10]
-            },
-            features: GcTargetFeatures::for_minor(minor),
+            thresholds,
+            features,
         }
     }
 
     /// The policy of the compiler's default target, which a runtime projects
     /// until the compiled startup commits its target.
     const fn default_target() -> Self {
-        Self::for_minor(molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.1)
+        Self::for_target(DEFAULT_TARGET_PYTHON_VERSION)
     }
 }
 const DEBUG_COLLECTABLE: i64 = 2;
@@ -257,6 +235,31 @@ impl GcWord {
             self.0.set(next);
             Ok(observed)
         }
+    }
+}
+
+/// Only generated target features can enter the collector's policy word.
+#[repr(transparent)]
+struct GcTargetFeatureWord(GcWord);
+
+impl GcTargetFeatureWord {
+    const fn new(features: GcTargetFeatures) -> Self {
+        Self(GcWord::new(features.bits()))
+    }
+
+    fn store(&self, features: GcTargetFeatures) {
+        self.0.store(features.bits(), AtomicOrdering::Relaxed);
+    }
+
+    #[inline(always)]
+    fn contains(&self, feature: GcTargetFeature) -> bool {
+        self.0.load(AtomicOrdering::Relaxed) & feature.mask() != 0
+    }
+
+    #[cfg(test)]
+    fn snapshot(&self) -> GcTargetFeatures {
+        GcTargetFeatures::from_bits(self.0.load(AtomicOrdering::Relaxed))
+            .expect("collector policy word stores admitted target features")
     }
 }
 
@@ -364,13 +367,19 @@ impl GenerationStatsWords {
 }
 
 #[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct GcTestTargetSnapshot {
+    thresholds: [u64; GC_GENERATIONS],
+    thresholds_explicit: u64,
+    features: GcTargetFeatures,
+}
+
+#[cfg(test)]
 pub(crate) struct GcRuntimeTestSnapshot {
     enabled: u64,
     pending: u64,
     debug_flags: u64,
-    thresholds: [u64; GC_GENERATIONS],
-    thresholds_explicit: u64,
-    target_features: u64,
+    target: GcTestTargetSnapshot,
     counts: [u64; GC_GENERATIONS],
     stats: [GenerationStats; GC_GENERATIONS],
     long_lived_total: u64,
@@ -396,8 +405,7 @@ molt_codegen_abi::define_gc_runtime_state!(GcWord, Membership;
     /// Nonzero once `gc.set_threshold` (or the C API) chose the thresholds;
     /// committing the compiled target then keeps them.
     thresholds_explicit: GcWord,
-    /// The target's `GcTargetFeatures` bits.
-    target_features: GcWord,
+    target_features: GcTargetFeatureWord,
     stats: [GenerationStatsWords; GC_GENERATIONS],
     long_lived_total: GcWord,
     long_lived_pending: GcWord,
@@ -431,7 +439,7 @@ impl GcRuntimeState {
                 .thresholds
                 .map(|threshold| GcWord::new(threshold as u64)),
             thresholds_explicit: GcWord::new(0),
-            target_features: GcWord::new(policy.features.0),
+            target_features: GcTargetFeatureWord::new(policy.features),
             counts: [const { GcWord::new(0) }; GC_GENERATIONS],
             stats: std::array::from_fn(|_| GenerationStatsWords::new()),
             long_lived_total: GcWord::new(0),
@@ -506,15 +514,14 @@ impl GcRuntimeState {
         self.schedule_if_due();
     }
 
-    /// Adopt the collector policy of the compiled target `3.minor`, as CPython
+    /// Adopt the collector policy of the compiled target, as CPython
     /// initializes its collector state per interpreter. The compiled startup
     /// calls this once when it commits the target; thresholds a host already
     /// set explicitly stay.
-    pub(crate) fn adopt_target(&self, minor: i64) {
+    pub(crate) fn adopt_target(&self, target: PythonVersionInfo) {
         Self::assert_custody();
-        let policy = GcTargetPolicy::for_minor(minor);
-        self.target_features
-            .store(policy.features.0, AtomicOrdering::Relaxed);
+        let policy = GcTargetPolicy::for_target(target);
+        self.target_features.store(policy.features);
         if self.thresholds_explicit.load(AtomicOrdering::Relaxed) == 0 {
             self.store_thresholds(policy.thresholds);
         }
@@ -523,19 +530,12 @@ impl GcRuntimeState {
     /// Test fixtures that swap the committed target adopt its policy here and
     /// hand back the prior policy words for [`Self::restore_test_target`].
     #[cfg(test)]
-    pub(crate) fn enter_test_target(&self, minor: i64) -> [u64; GC_GENERATIONS + 2] {
+    pub(crate) fn enter_test_target(&self, target: PythonVersionInfo) -> GcTestTargetSnapshot {
         Self::assert_custody();
-        let prior = [
-            self.thresholds[0].load(AtomicOrdering::Relaxed),
-            self.thresholds[1].load(AtomicOrdering::Relaxed),
-            self.thresholds[2].load(AtomicOrdering::Relaxed),
-            self.thresholds_explicit.load(AtomicOrdering::Relaxed),
-            self.target_features.load(AtomicOrdering::Relaxed),
-        ];
-        let policy = GcTargetPolicy::for_minor(minor);
-        self.target_features
-            .store(policy.features.0, AtomicOrdering::Relaxed);
-        if prior[GC_GENERATIONS] == 0 {
+        let prior = self.test_target_snapshot();
+        let policy = GcTargetPolicy::for_target(target);
+        self.target_features.store(policy.features);
+        if prior.thresholds_explicit == 0 {
             for (word, threshold) in self.thresholds.iter().zip(policy.thresholds) {
                 word.store(threshold as u64, AtomicOrdering::Relaxed);
             }
@@ -544,15 +544,26 @@ impl GcRuntimeState {
     }
 
     #[cfg(test)]
-    pub(crate) fn restore_test_target(&self, prior: [u64; GC_GENERATIONS + 2]) {
+    fn test_target_snapshot(&self) -> GcTestTargetSnapshot {
+        GcTestTargetSnapshot {
+            thresholds: self
+                .thresholds
+                .each_ref()
+                .map(|word| word.load(AtomicOrdering::Relaxed)),
+            thresholds_explicit: self.thresholds_explicit.load(AtomicOrdering::Relaxed),
+            features: self.target_features.snapshot(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore_test_target(&self, prior: GcTestTargetSnapshot) {
         Self::assert_custody();
-        for (word, threshold) in self.thresholds.iter().zip(&prior[..GC_GENERATIONS]) {
-            word.store(*threshold, AtomicOrdering::Relaxed);
+        for (word, threshold) in self.thresholds.iter().zip(prior.thresholds) {
+            word.store(threshold, AtomicOrdering::Relaxed);
         }
         self.thresholds_explicit
-            .store(prior[GC_GENERATIONS], AtomicOrdering::Relaxed);
-        self.target_features
-            .store(prior[GC_GENERATIONS + 1], AtomicOrdering::Relaxed);
+            .store(prior.thresholds_explicit, AtomicOrdering::Relaxed);
+        self.target_features.store(prior.features);
     }
 
     /// Whether the target tracks an empty dict from creation (3.14+); before
@@ -560,27 +571,22 @@ impl GcRuntimeState {
     /// collection untracks a dict whose values cannot form a cycle.
     #[inline(always)]
     pub(crate) fn tracks_empty_dicts(&self) -> bool {
-        self.target_features()
-            .has(GcTargetFeatures::TRACKS_EMPTY_DICTS)
+        self.target_features
+            .contains(GcTargetFeature::TracksEmptyDicts)
     }
 
     /// Whether statistics and callback info report `candidates` and
     /// `duration` (3.15+).
     pub(crate) fn reports_collection_cost(&self) -> bool {
-        self.target_features()
-            .has(GcTargetFeatures::REPORTS_COLLECTION_COST)
+        self.target_features
+            .contains(GcTargetFeature::ReportsCollectionCost)
     }
 
     /// Whether terminal releases count CPython 3.12's trashcan nesting.
     #[inline(always)]
     pub(crate) fn counts_trashcan_nesting(&self) -> bool {
-        self.target_features()
-            .has(GcTargetFeatures::COUNTS_TRASHCAN_NESTING)
-    }
-
-    #[inline(always)]
-    fn target_features(&self) -> GcTargetFeatures {
-        GcTargetFeatures(self.target_features.load(AtomicOrdering::Relaxed))
+        self.target_features
+            .contains(GcTargetFeature::CountsTrashcanNesting)
     }
 
     pub(crate) fn counts(&self) -> [i64; GC_GENERATIONS] {
@@ -611,11 +617,7 @@ impl GcRuntimeState {
             enabled: self.enabled.load(AtomicOrdering::Relaxed),
             pending: self.pending.load(AtomicOrdering::Relaxed),
             debug_flags: self.debug_flags.load(AtomicOrdering::Relaxed),
-            thresholds: std::array::from_fn(|index| {
-                self.thresholds[index].load(AtomicOrdering::Relaxed)
-            }),
-            thresholds_explicit: self.thresholds_explicit.load(AtomicOrdering::Relaxed),
-            target_features: self.target_features.load(AtomicOrdering::Relaxed),
+            target: self.test_target_snapshot(),
             counts: std::array::from_fn(|index| self.counts[index].load(AtomicOrdering::Relaxed)),
             stats: self.generation_stats(),
             long_lived_total: self.long_lived_total.load(AtomicOrdering::Relaxed),
@@ -632,12 +634,8 @@ impl GcRuntimeState {
             .store(snapshot.pending, AtomicOrdering::Relaxed);
         self.debug_flags
             .store(snapshot.debug_flags, AtomicOrdering::Relaxed);
-        self.thresholds_explicit
-            .store(snapshot.thresholds_explicit, AtomicOrdering::Relaxed);
-        self.target_features
-            .store(snapshot.target_features, AtomicOrdering::Relaxed);
+        self.restore_test_target(snapshot.target);
         for index in 0..GC_GENERATIONS {
-            self.thresholds[index].store(snapshot.thresholds[index], AtomicOrdering::Relaxed);
             self.counts[index].store(snapshot.counts[index], AtomicOrdering::Relaxed);
             self.stats[index].restore(snapshot.stats[index]);
         }
@@ -645,10 +643,10 @@ impl GcRuntimeState {
             .store(snapshot.long_lived_total, AtomicOrdering::Relaxed);
         self.long_lived_pending
             .store(snapshot.long_lived_pending, AtomicOrdering::Relaxed);
-        self.pending_work.serviced(
-            crate::state::pending_work::PendingWorkKind::GarbageCollection,
-            || self.collection_scheduled(),
-        );
+        self.pending_work
+            .serviced(molt_codegen_abi::PendingWorkKind::GarbageCollection, || {
+                self.collection_scheduled()
+            });
     }
 
     pub(crate) fn on_allocation(&self) {
@@ -680,7 +678,7 @@ impl GcRuntimeState {
             self.pending.store(1, AtomicOrdering::Release);
             // CPython `_Py_ScheduleGC(tstate)`: the allocating thread collects.
             crate::state::thread_state::request_on_current(
-                crate::state::pending_work::PendingWorkKind::GarbageCollection,
+                molt_codegen_abi::PendingWorkKind::GarbageCollection,
                 &self.pending_work,
             );
         }
@@ -717,7 +715,7 @@ impl GcRuntimeState {
         Self::assert_custody();
         self.pending.store(1, AtomicOrdering::Release);
         self.pending_work
-            .request(crate::state::pending_work::PendingWorkKind::GarbageCollection);
+            .request(molt_codegen_abi::PendingWorkKind::GarbageCollection);
     }
 
     fn begin_collection(&self, generation: u8) {
@@ -756,16 +754,15 @@ impl GcRuntimeState {
     }
 
     /// Embedded teardown: the next runtime starts from the policy of the
-    /// target `3.minor` it keeps.
-    pub(crate) fn reset(&self, minor: i64) {
+    /// target it keeps.
+    pub(crate) fn reset(&self, target: PythonVersionInfo) {
         Self::assert_custody();
         self.enabled.store(1, AtomicOrdering::Relaxed);
         self.pending.store(0, AtomicOrdering::Relaxed);
         self.debug_flags.store(0, AtomicOrdering::Relaxed);
-        let policy = GcTargetPolicy::for_minor(minor);
+        let policy = GcTargetPolicy::for_target(target);
         self.thresholds_explicit.store(0, AtomicOrdering::Relaxed);
-        self.target_features
-            .store(policy.features.0, AtomicOrdering::Relaxed);
+        self.target_features.store(policy.features);
         for (index, threshold) in policy.thresholds.into_iter().enumerate() {
             self.thresholds[index].store(threshold as u64, AtomicOrdering::Relaxed);
             self.counts[index].store(0, AtomicOrdering::Relaxed);
@@ -1733,7 +1730,7 @@ pub(crate) fn gc_live_native_node_summary(
                     .to_string_lossy()
                     .into_owned()
             };
-            ((*object).ob_refcnt, name)
+            ((*object).refcount.get(), name)
         };
         nodes.push((
             entry.allocation_id,
@@ -2084,21 +2081,18 @@ struct NativeVisitContext<'a> {
 
 #[inline(always)]
 fn node_from_native_gc_edge(edge: NativeGcEdge) -> Option<GcNode> {
-    if edge.kind == NativeGcEdgeKind::ManagedHandle as u8 {
-        return crate::obj_from_bits(edge.value)
+    match edge {
+        NativeGcEdge::ManagedHandle(bits) => crate::obj_from_bits(bits)
             .as_ptr()
-            .map(|ptr| GcNode::Runtime(PtrSlot(ptr)));
+            .map(|ptr| GcNode::Runtime(PtrSlot(ptr))),
+        NativeGcEdge::NativePointer(ptr) => Some(GcNode::Native(ptr.as_ptr().expose_provenance())),
     }
-    if edge.kind == NativeGcEdgeKind::NativePointer as u8 {
-        let Ok(address) = usize::try_from(edge.value) else {
-            std::process::abort();
-        };
-        return (address != 0).then_some(GcNode::Native(address));
-    }
-    std::process::abort();
 }
 
-unsafe extern "C" fn native_gc_visit_edge(edge: NativeGcEdge, context: *mut c_void) -> c_int {
+unsafe extern "C" fn native_gc_visit_edge(edge: NativeGcEdgeWire, context: *mut c_void) -> c_int {
+    let Some(edge) = edge.decode() else {
+        return -1;
+    };
     let context = unsafe { &mut *context.cast::<NativeVisitContext<'_>>() };
     (context.visit)(edge);
     0
@@ -2766,22 +2760,12 @@ pub(crate) unsafe fn public_gc_value_is_visible(bits: u64) -> bool {
 }
 
 pub(crate) unsafe fn public_gc_edge_is_visible(edge: NativeGcEdge) -> bool {
-    if edge.kind == NativeGcEdgeKind::ManagedHandle as u8 {
-        return unsafe { public_gc_value_is_visible(edge.value) };
+    match edge {
+        NativeGcEdge::ManagedHandle(bits) => unsafe { public_gc_value_is_visible(bits) },
+        NativeGcEdge::NativePointer(ptr) => molt_cpython_abi::bridge::GLOBAL_BRIDGE
+            .molt_handle_for_pyobj(ptr.as_ptr())
+            .is_none_or(|value| unsafe { public_gc_value_is_visible(value.bits()) }),
     }
-    if edge.kind == NativeGcEdgeKind::NativePointer as u8 {
-        let Ok(address) = usize::try_from(edge.value) else {
-            // Preserve the caller's existing malformed-edge error path.
-            return true;
-        };
-        let pointer =
-            std::ptr::with_exposed_provenance_mut::<molt_cpython_abi::abi_types::PyObject>(address);
-        if let Some(value) = molt_cpython_abi::bridge::GLOBAL_BRIDGE.molt_handle_for_pyobj(pointer)
-        {
-            return unsafe { public_gc_value_is_visible(value.bits()) };
-        }
-    }
-    true
 }
 
 unsafe fn node_api_is_visible(node: GcNode) -> bool {
@@ -2789,13 +2773,10 @@ unsafe fn node_api_is_visible(node: GcNode) -> bool {
         GcNode::Runtime(ptr) => unsafe {
             public_gc_value_is_visible(MoltObject::from_ptr(ptr.0).bits())
         },
-        GcNode::Native(address) => unsafe {
-            public_gc_edge_is_visible(NativeGcEdge {
-                kind: NativeGcEdgeKind::NativePointer as u8,
-                reserved: [0; 7],
-                value: address as u64,
-            })
-        },
+        GcNode::Native(address) => std::ptr::NonNull::new(std::ptr::with_exposed_provenance_mut(
+            address,
+        ))
+        .is_none_or(|ptr| unsafe { public_gc_edge_is_visible(NativeGcEdge::NativePointer(ptr)) }),
     }
 }
 
@@ -2842,22 +2823,16 @@ unsafe fn api_target_from_bits(bits: u64) -> GcApiTarget {
 /// uses that canonical value without observing mutable state or allocating a
 /// foreign wrapper merely to compare it. Unbound native objects keep their
 /// native identity; collector classification remains unchanged.
-unsafe fn api_target_from_native_gc_edge(edge: NativeGcEdge) -> Option<GcApiTarget> {
-    if edge.kind == NativeGcEdgeKind::ManagedHandle as u8 {
-        return Some(unsafe { api_target_from_bits(edge.value) });
+unsafe fn api_target_from_native_gc_edge(edge: NativeGcEdge) -> GcApiTarget {
+    match edge {
+        NativeGcEdge::ManagedHandle(bits) => unsafe { api_target_from_bits(bits) },
+        NativeGcEdge::NativePointer(ptr) => {
+            match molt_cpython_abi::bridge::GLOBAL_BRIDGE.molt_handle_for_pyobj(ptr.as_ptr()) {
+                Some(value) => unsafe { api_target_from_bits(value.bits()) },
+                None => GcApiTarget::Node(GcNode::Native(ptr.as_ptr().expose_provenance())),
+            }
+        }
     }
-    let node = node_from_native_gc_edge(edge)?;
-    let GcNode::Native(address) = node else {
-        std::process::abort();
-    };
-    let pointer =
-        std::ptr::with_exposed_provenance_mut::<molt_cpython_abi::abi_types::PyObject>(address);
-    Some(
-        match molt_cpython_abi::bridge::GLOBAL_BRIDGE.molt_handle_for_pyobj(pointer) {
-            Some(value) => unsafe { api_target_from_bits(value.bits()) },
-            None => GcApiTarget::Node(node),
-        },
-    )
 }
 
 /// Introspection retains inline payload values and uses the same physical
@@ -2886,25 +2861,17 @@ unsafe fn visit_api_referents(
         },
         GcNode::Native(_) => node,
     };
+    let mut visit_public = |edge| unsafe {
+        if public_gc_edge_is_visible(edge) {
+            visit(api_target_from_native_gc_edge(edge));
+        }
+    };
     unsafe {
         match node {
             GcNode::Runtime(ptr) => {
-                let status = super::heap_lifecycle::visit_owned_gc_edges(py, ptr.0, &mut |edge| {
-                    if public_gc_edge_is_visible(edge)
-                        && let Some(target) = api_target_from_native_gc_edge(edge)
-                    {
-                        visit(target);
-                    }
-                });
-                status == 0
+                super::heap_lifecycle::visit_owned_gc_edges(py, ptr.0, &mut visit_public) == 0
             }
-            GcNode::Native(address) => visit_native_owned_edges(address, &mut |edge| {
-                if public_gc_edge_is_visible(edge)
-                    && let Some(target) = api_target_from_native_gc_edge(edge)
-                {
-                    visit(target);
-                }
-            }),
+            GcNode::Native(address) => visit_native_owned_edges(address, &mut visit_public),
         }
     }
 }
@@ -4296,8 +4263,8 @@ mod tests {
                             py,
                             obj_from_bits(view).as_ptr().unwrap(),
                             &mut |edge| {
-                                if edge.kind == NativeGcEdgeKind::ManagedHandle as u8 {
-                                    physical.push(edge.value);
+                                if let NativeGcEdge::ManagedHandle(bits) = edge {
+                                    physical.push(bits);
                                 }
                             },
                         ),
@@ -4404,14 +4371,8 @@ mod tests {
     fn native_nodes_share_registry_order_and_retain_lifecycle_metadata() {
         let _guard = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
         crate::with_gil_entry_nopanic!(_py, {
-            let mut first_object = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut PyLong_Type,
-            };
-            let mut second_object = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut PyLong_Type,
-            };
+            let mut first_object = PyObject::new(1, &raw mut PyLong_Type);
+            let mut second_object = PyObject::new(1, &raw mut PyLong_Type);
             let first = std::ptr::from_mut(&mut first_object).expose_provenance();
             let second = std::ptr::from_mut(&mut second_object).expose_provenance();
             assert!(native_gc_allocate(_py, first));
@@ -4452,10 +4413,12 @@ mod tests {
             assert!(native_gc_is_finalized(first));
 
             native_gc_untrack(first);
-            first_object.ob_refcnt = molt_cpython_abi::abi_types::IMMORTAL_REFCNT;
+            first_object
+                .refcount
+                .set(molt_cpython_abi::abi_types::IMMORTAL_REFCNT);
             assert!(unsafe { native_gc_track(first) });
             assert_eq!(
-                first_object.ob_refcnt,
+                first_object.refcount.get(),
                 molt_cpython_abi::abi_types::IMMORTAL_REFCNT,
                 "tracking cannot change the native object's lifetime"
             );
@@ -4470,7 +4433,9 @@ mod tests {
             assert!(!native_gc_is_enrolled(first));
             assert!(!native_gc_is_enrolled(second));
             unsafe {
-                (*std::ptr::with_exposed_provenance_mut::<PyObject>(first)).ob_refcnt = 1;
+                (*std::ptr::with_exposed_provenance_mut::<PyObject>(first))
+                    .refcount
+                    .set(1);
             }
             assert!(native_gc_allocate(_py, first));
             assert!(unsafe { native_gc_track(first) });
@@ -4526,7 +4491,7 @@ mod tests {
             assert!(!unsafe { gc_is_tracked(atomic) });
             assert_eq!(state.counts()[0], allocation_count);
             dec_ref_bits(_py, atomic_bits);
-            assert_eq!(unsafe { (*atomic_pointer).ob_refcnt }, 1);
+            assert_eq!(unsafe { (*atomic_pointer).refcount.get() }, 1);
             assert_eq!(state.counts()[0], allocation_count);
             drop(atomic_owner);
 
@@ -4576,11 +4541,11 @@ mod tests {
                 0
             );
             assert!(unsafe { gc_is_tracked(enrolled) });
-            assert_eq!(unsafe { (*gc_pointer).ob_refcnt }, 1);
+            assert_eq!(unsafe { (*gc_pointer).refcount.get() }, 1);
             assert_eq!(state.counts()[0], allocation_count + 2);
             dec_ref_bits(_py, enrolled_bits);
             assert!(!unsafe { gc_is_tracked(enrolled) });
-            assert_eq!(unsafe { (*gc_pointer).ob_refcnt }, 1);
+            assert_eq!(unsafe { (*gc_pointer).refcount.get() }, 1);
             assert_eq!(state.counts()[0], allocation_count + 1);
             drop(gc_owner);
             assert!(!native_gc_is_enrolled(gc_address));
@@ -4823,13 +4788,17 @@ mod tests {
             // `gc.get_threshold()` of each managed CPython interpreter.
             // `gc.get_stats()` keys: `candidates` and `duration` from 3.15.
             // Trashcan nesting: `_PyTrash_UNWIND_LEVEL` on 3.12 only.
+            let target = |minor| PythonVersionInfo {
+                minor,
+                ..DEFAULT_TARGET_PYTHON_VERSION
+            };
             for (minor, thresholds, tracks_empty_dicts, reports_cost, trashcan) in [
                 (12, [700, 10, 10], false, false, true),
                 (13, [2000, 10, 10], false, false, false),
                 (14, [2000, 10, 10], true, false, false),
                 (15, [2000, 10, 10], true, true, false),
             ] {
-                state.adopt_target(minor);
+                state.adopt_target(target(minor));
                 assert_eq!(state.thresholds(), thresholds, "3.{minor}");
                 assert_eq!(state.tracks_empty_dicts(), tracks_empty_dicts, "3.{minor}");
                 assert_eq!(state.reports_collection_cost(), reports_cost, "3.{minor}");
@@ -4837,13 +4806,13 @@ mod tests {
             }
             // Thresholds a host chose before the target commit stay.
             state.set_thresholds([5, 6, 7]);
-            state.adopt_target(12);
+            state.adopt_target(target(12));
             assert_eq!(state.thresholds(), [5, 6, 7]);
             assert!(!state.tracks_empty_dicts());
-            state.reset(15);
+            state.reset(target(15));
             assert_eq!(state.thresholds(), [2000, 10, 10]);
             assert!(state.tracks_empty_dicts());
-            state.adopt_target(12);
+            state.adopt_target(target(12));
             assert_eq!(state.thresholds(), [700, 10, 10]);
             assert_eq!(state.counts(), [0, 0, 0]);
 
@@ -5476,7 +5445,7 @@ mod tests {
                 (*native).notes = std::ptr::null_mut();
                 Py_DECREF(hidden_view);
                 assert_eq!(
-                    (*hidden_view).ob_refcnt,
+                    (*hidden_view).refcount.get(),
                     1,
                     "only the runtime owner's borrowed-view bias remains"
                 );
@@ -5501,7 +5470,7 @@ mod tests {
                 1
             );
             assert_eq!(
-                unsafe { (*native).ob_base.ob_refcnt },
+                unsafe { (*native).ob_base.refcount.get() },
                 3,
                 "root, wrapper custody, clean list mirror"
             );
@@ -5545,7 +5514,7 @@ mod tests {
                 "introspection uses the same physical native-edge authority",
             );
             assert_eq!(
-                unsafe { (*native).ob_base.ob_refcnt },
+                unsafe { (*native).ob_base.refcount.get() },
                 5,
                 "visits do not acquire references"
             );
@@ -5555,14 +5524,14 @@ mod tests {
             );
             unsafe { molt_clear(py, owner) };
             assert_eq!(
-                unsafe { (*native).ob_base.ob_refcnt },
+                unsafe { (*native).ob_base.refcount.get() },
                 3,
                 "clearing releases each physical edge once"
             );
             dec_ref_bits(py, bits);
             dec_ref_bits(py, list_bits);
             dec_ref_bits(py, native_bits);
-            assert_eq!(unsafe { (*native).ob_base.ob_refcnt }, 1);
+            assert_eq!(unsafe { (*native).ob_base.refcount.get() }, 1);
             assert_eq!(
                 molt_cpython_abi::bridge::GLOBAL_BRIDGE.mirrored_c_refcount(address),
                 0
@@ -5710,10 +5679,7 @@ mod tests {
             module_type.tp_name = c"ModuleClearWitness".as_ptr();
             module_type.tp_dealloc = Some(observe_module_clear);
             let mut module = ModuleClearWitness {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut module_type,
-                },
+                object: PyObject::new(1, &raw mut module_type),
                 callable_bits: bits,
                 callable,
                 receiver: receiver_view,
@@ -6078,11 +6044,15 @@ mod tests {
                 molt_cpython_abi::api::refcount::Py_INCREF(view);
                 dec_ref_bits(_py, bits);
                 assert_eq!(header_refcount(ptr), 1, "only stable view hold remains");
-                assert_eq!((*view).ob_refcnt, 1, "one direct C owner, no runtime bias");
+                assert_eq!(
+                    (*view).refcount.get(),
+                    1,
+                    "one direct C owner, no runtime bias"
+                );
                 pin_node(node);
                 assert_eq!(header_refcount(ptr), 2);
                 assert_eq!(
-                    (*view).ob_refcnt,
+                    (*view).refcount.get(),
                     2,
                     "physical pin restores runtime-owner bias"
                 );
@@ -6094,7 +6064,7 @@ mod tests {
                 release_node_pin(_py, node);
                 assert_eq!(header_refcount(ptr), 1);
                 assert_eq!(
-                    (*view).ob_refcnt,
+                    (*view).refcount.get(),
                     1,
                     "pin release retires runtime-owner bias"
                 );
@@ -6103,7 +6073,7 @@ mod tests {
                 pin_node(node);
                 molt_cpython_abi::api::refcount::Py_DECREF(view);
                 assert_eq!(
-                    (*view).ob_refcnt,
+                    (*view).refcount.get(),
                     1,
                     "physical pin retains runtime-owner bias"
                 );
@@ -6206,7 +6176,7 @@ mod tests {
                     "stable hold, collector, upgraded owner"
                 );
                 assert_eq!(
-                    (*view).ob_refcnt,
+                    (*view).refcount.get(),
                     1,
                     "one runtime-owner bias regardless of owner count"
                 );

@@ -95,16 +95,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                     self.task_wait(b, op, frame);
                 }
             }
-            // Module and import operations: positional borrowed runtime calls
-            // with canonical rows.
             OpCode::ImportFrom => self.module_call(b, op, RuntimeFn::ModuleGetAttr, 2),
-            OpCode::ModuleCacheSet => self.module_call(b, op, RuntimeFn::ModuleCacheSet, 2),
-            OpCode::ModuleCacheDel => self.module_call(b, op, RuntimeFn::ModuleCacheDel, 1),
-            OpCode::ModuleSetAttr => self.module_call(b, op, RuntimeFn::ModuleSetAttr, 3),
-            OpCode::ModuleDelGlobal => self.module_call(b, op, RuntimeFn::ModuleDelGlobal, 2),
-            OpCode::ModuleDelGlobalIfPresent => {
-                self.module_call(b, op, RuntimeFn::ModuleDelGlobalIfPresent, 2)
-            }
             OpCode::ClosureLoad | OpCode::ClosureStore => self.closure_slot_op(b, op),
             // A direct call's inline recursion charge.
             OpCode::RecursionAdmits | OpCode::RecursionCount | OpCode::RecursionRelease => {
@@ -614,8 +605,8 @@ impl<'a> PreparedFunction<'a> {
                 func.name, func.entry_block
             )]);
         }
-        let frame =
-            super::frame::FrameLayout::for_function(func).map_err(|message| vec![message])?;
+        let frame = super::frame::FrameLayout::for_function(func)
+            .map_err(|error| vec![error.diagnostic(&func.name)])?;
         Ok(Self { func, frame })
     }
 }
@@ -1262,7 +1253,7 @@ mod tests {
         );
     }
 
-    const NONE: u64 = molt_codegen_abi::box_none_bits() as u64;
+    const BOXED_NONE: u64 = molt_codegen_abi::box_none_bits() as u64;
 
     #[test]
     fn split_frame_publishes_location_and_returns_the_borrowed_binding() {
@@ -1287,7 +1278,11 @@ mod tests {
         block.terminator = Terminator::Return {
             values: vec![result],
         };
-        let mut record = [57u64, molt_codegen_abi::FRAME_HOME_PLAIN as u64, OBJECT];
+        let mut record = [
+            57u64,
+            molt_codegen_abi::FrameHomeKind::Plain.code() as u64,
+            OBJECT,
+        ];
         let run = walk_in(
             &func,
             &[],
@@ -1300,12 +1295,16 @@ mod tests {
         assert_eq!(run.results, [Value::Word(OBJECT)]);
         assert_eq!(
             record,
-            [13, molt_codegen_abi::FRAME_HOME_PLAIN as u64, OBJECT]
+            [
+                13,
+                molt_codegen_abi::FrameHomeKind::Plain.code() as u64,
+                OBJECT
+            ]
         );
         assert!(run.runtime_calls.is_empty());
         let missing = walk(&func, &[]);
         assert_eq!(missing.fact, Ok(()));
-        assert_eq!(missing.results, [Value::Word(NONE)]);
+        assert_eq!(missing.results, [Value::Word(BOXED_NONE)]);
         assert!(missing.runtime_calls.is_empty());
     }
 
@@ -1414,7 +1413,11 @@ mod tests {
     #[test]
     fn an_exception_check_unwinds_only_on_a_confirmed_exception() {
         let func = checked();
-        for (hint, raised, answer) in [(0, false, OBJECT), (0xff, false, OBJECT), (1, true, NONE)] {
+        for (hint, raised, answer) in [
+            (0, false, OBJECT),
+            (0xff, false, OBJECT),
+            (1, true, BOXED_NONE),
+        ] {
             let state = ThreadState {
                 hint,
                 raised,
@@ -1505,7 +1508,7 @@ mod tests {
             ..ThreadState::default()
         };
         let run = walk_in(&func, &[OBJECT], raised);
-        assert_eq!(run.results, [Value::Word(NONE)]);
+        assert_eq!(run.results, [Value::Word(BOXED_NONE)]);
         assert_eq!(run.origins, [0]);
         assert_eq!(
             run.runtime_calls,
@@ -1521,8 +1524,13 @@ mod tests {
         let entry = func.block_mut(func.entry_block);
         entry.ops[0].set_exception_edge_kind(ExceptionEdgeKind::Origin);
         entry.ops[0].set_frame_location(13);
-        for (hint, raised, answer, location) in [(0, false, OBJECT, 57), (1, true, NONE, 13)] {
-            let mut record = [57u64, molt_codegen_abi::FRAME_HOME_PLAIN as u64, OBJECT];
+        for (hint, raised, answer, location) in [(0, false, OBJECT, 57), (1, true, BOXED_NONE, 13)]
+        {
+            let mut record = [
+                57u64,
+                molt_codegen_abi::FrameHomeKind::Plain.code() as u64,
+                OBJECT,
+            ];
             let homes = record[1..].as_mut_ptr() as u64;
             let state = ThreadState {
                 hint,
@@ -1628,7 +1636,7 @@ mod tests {
         );
         // (work, hint, raised): the answer and the runtime calls.
         for (work, hint, raised, answer, calls) in [
-            (0, 0, false, NONE, vec![]),
+            (0, 0, false, BOXED_NONE, vec![]),
             (
                 0,
                 1,
@@ -1686,11 +1694,15 @@ mod tests {
         // (work, hint, raised): the answer, the service calls, the location.
         for (work, hint, raised, answer, serviced, location) in [
             (0, 0, false, OBJECT, false, 57),
-            (0, 1, true, NONE, false, 57),
+            (0, 1, true, BOXED_NONE, false, 57),
             (1, 0, false, OBJECT, true, 21),
-            (1, 0, true, NONE, true, 21),
+            (1, 0, true, BOXED_NONE, true, 21),
         ] {
-            let mut record = [57u64, molt_codegen_abi::FRAME_HOME_PLAIN as u64, OBJECT];
+            let mut record = [
+                57u64,
+                molt_codegen_abi::FrameHomeKind::Plain.code() as u64,
+                OBJECT,
+            ];
             let state = ThreadState {
                 hint,
                 raised,

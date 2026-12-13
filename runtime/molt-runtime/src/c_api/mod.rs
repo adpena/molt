@@ -560,13 +560,7 @@ pub(crate) unsafe fn c_api_module_visit_native_edges(
     }
     let mut context = Context { visit };
     let foreign = molt_cpython_abi::hooks::ForeignExecutionGuard::capture();
-    let result = unsafe {
-        callback(
-            object,
-            edge as *const () as *mut std::ffi::c_void,
-            std::ptr::from_mut(&mut context).cast(),
-        )
-    };
+    let result = unsafe { callback(object, Some(edge), std::ptr::from_mut(&mut context).cast()) };
     foreign.validate();
     result
 }

@@ -53,3 +53,20 @@ class HashResult:
 print("custom signed fit", hash(HashResult(high - 1)) == high - 1)
 print("custom overflow", hash(HashResult(high)) == hash(high))
 print("custom sentinel", hash(HashResult(-1)) == -2)
+
+
+class HashCounter:
+    def __init__(self):
+        self.calls = 0
+
+    def __hash__(self):
+        self.calls += 1
+        return 731
+
+
+item = HashCounter()
+tuple_key = (item,)
+first_hash = hash(tuple_key)
+second_hash = hash(tuple_key)
+expected_calls = 1 if sys.version_info >= (3, 15) else 2
+print("tuple cache contract", first_hash == second_hash and item.calls == expected_calls)

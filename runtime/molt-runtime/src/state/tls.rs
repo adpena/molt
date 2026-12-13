@@ -130,9 +130,9 @@ impl ExecutionTls {
 
     /// Plain inline refcounts need the full execution attachment, lifecycle
     /// lease and GIL with transition diagnostics off; atomic builds never use
-    /// them (`inline_refcount::CompiledRefcountAdmission`).
+    /// them (`molt_codegen_abi::CompiledRefcountAdmission`).
     fn refresh_refcount_admission(&self) {
-        use molt_codegen_abi::inline_refcount::CompiledRefcountAdmission;
+        use molt_codegen_abi::CompiledRefcountAdmission;
         let admission = if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC
             || !crate::concurrency::execution::runtime_execution_custody_in(self)
             || self.cext_execution_depth.get() == 0
@@ -145,7 +145,7 @@ impl ExecutionTls {
         } else {
             CompiledRefcountAdmission::AttachedPlain
         };
-        self.refcount_admission.set(admission as u64);
+        self.refcount_admission.set(admission);
     }
 }
 
@@ -158,7 +158,7 @@ thread_local! {
             frame_top: Cell::new(0),
             arena_top: Cell::new(0),
             arena_limit: Cell::new(0),
-            refcount_admission: Cell::new(0),
+            refcount_admission: Cell::new(molt_codegen_abi::CompiledRefcountAdmission::Runtime),
             profile_enabled: Cell::new(0),
             recursion_depth: Cell::new(0),
             recursion_limit_ptr: Cell::new(0),

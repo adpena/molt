@@ -25,7 +25,9 @@ enum Value {
     Method { function: u64, receiver: u64 },
     String(Vec<u8>),
     Bytes(Vec<u8>),
-    Dict(Vec<Option<(u64, u64)>>),
+    // The C view borrows an opaque key-table identity across hash map
+    // growth, vector relocation and clears.
+    Dict(Vec<Option<(u64, u64)>>, Box<u8>),
     List(Vec<u64>),
     Tuple(Vec<Option<u64>>),
     Iterator { source: u64, index: usize },
@@ -387,7 +389,7 @@ pub unsafe extern "C" fn dec_ref(bits: u64) {
         value, on_retire, ..
     } = VALUES.lock().unwrap().remove(&bits).unwrap();
     match value {
-        Value::Dict(entries) => {
+        Value::Dict(entries, _) => {
             for (key, value) in entries.into_iter().flatten() {
                 unsafe {
                     dec_ref(key);
@@ -452,7 +454,7 @@ pub unsafe extern "C" fn foreign_new(address: usize) -> u64 {
     allocate(Value::Foreign(address))
 }
 pub unsafe extern "C" fn alloc_dict() -> u64 {
-    allocate(Value::Dict(Vec::new()))
+    allocate(Value::Dict(Vec::new(), Box::new(0)))
 }
 pub unsafe extern "C" fn alloc_module(name: *const u8, len: usize) -> u64 {
     let dict = unsafe { alloc_dict() };
@@ -484,7 +486,7 @@ pub unsafe extern "C" fn dict_resolve(bits: u64, _: u8) -> BorrowedHandleResult 
         .lock()
         .unwrap()
         .get(&bits)
-        .is_some_and(|entry| matches!(entry.value, Value::Dict(_)))
+        .is_some_and(|entry| matches!(entry.value, Value::Dict(..)))
     {
         BorrowedHandleResult::ok(bits)
     } else {
@@ -522,7 +524,7 @@ fn key_equal(values: &HashMap<u64, Entry>, left: u64, right: u64) -> bool {
     }
 }
 fn dict_index(values: &HashMap<u64, Entry>, dict: u64, key: u64) -> Option<usize> {
-    let Value::Dict(entries) = &values.get(&dict)?.value else {
+    let Value::Dict(entries, _) = &values.get(&dict)?.value else {
         return None;
     };
     entries
@@ -536,7 +538,7 @@ pub unsafe extern "C" fn dict_mutate(
     key: u64,
     value: u64,
     delete: u8,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<molt_cpython_abi::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> i32 {
     if !matches!(
@@ -560,7 +562,7 @@ pub unsafe extern "C" fn dict_mutate(
     let displaced = {
         let mut values = VALUES.lock().unwrap();
         let index = dict_index(&values, dict, key);
-        let Value::Dict(entries) = &mut values.get_mut(&dict).unwrap().value else {
+        let Value::Dict(entries, _) = &mut values.get_mut(&dict).unwrap().value else {
             unreachable!("dictionary admitted above");
         };
         if delete != 0 {
@@ -594,7 +596,7 @@ pub unsafe extern "C" fn dict_pop(dict: u64, key: u64) -> OwnedHandleResult {
         let mut values = VALUES.lock().unwrap();
         let index = dict_index(&values, dict, key);
         let Some(Entry {
-            value: Value::Dict(entries),
+            value: Value::Dict(entries, _),
             ..
         }) = values.get_mut(&dict)
         else {
@@ -625,7 +627,7 @@ pub unsafe extern "C" fn dict_get(
 ) -> BorrowedHandleResult {
     let values = VALUES.lock().unwrap();
     let Some(Entry {
-        value: Value::Dict(entries),
+        value: Value::Dict(entries, _),
         ..
     }) = values.get(&dict)
     else {
@@ -635,10 +637,29 @@ pub unsafe extern "C" fn dict_get(
         .map(|index| entries[index].unwrap().1)
         .map_or_else(BorrowedHandleResult::missing, BorrowedHandleResult::ok)
 }
+pub unsafe extern "C" fn dict_snapshot(
+    dict: u64,
+    output: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    let values = VALUES.lock().unwrap();
+    let Some(Entry {
+        value: Value::Dict(entries, keys),
+        ..
+    }) = values.get(&dict)
+    else {
+        return -1;
+    };
+    let Some(output) = (unsafe { output.as_mut() }) else {
+        return -1;
+    };
+    output.used = entries.iter().flatten().count() as isize;
+    output.keys = std::ptr::from_ref(keys.as_ref()).cast_mut().cast();
+    0
+}
 pub unsafe extern "C" fn dict_len(dict: u64) -> usize {
     let values = VALUES.lock().unwrap();
     let Some(Entry {
-        value: Value::Dict(entries),
+        value: Value::Dict(entries, _),
         ..
     }) = values.get(&dict)
     else {
@@ -657,7 +678,7 @@ pub unsafe extern "C" fn dict_next(
     }
     let values = VALUES.lock().unwrap();
     let Some(Entry {
-        value: Value::Dict(entries),
+        value: Value::Dict(entries, _),
         ..
     }) = values.get(&dict)
     else {
@@ -688,7 +709,7 @@ pub unsafe extern "C" fn dict_op(op: u32, dict: u64) -> u64 {
     let entries = {
         let mut values = VALUES.lock().unwrap();
         let Some(Entry {
-            value: Value::Dict(entries),
+            value: Value::Dict(entries, _),
             ..
         }) = values.get_mut(&dict)
         else {
@@ -761,22 +782,22 @@ pub unsafe extern "C" fn str_data(bits: u64, out_len: *mut usize) -> *const u8 {
     }
     std::ptr::null()
 }
-pub unsafe extern "C" fn classify_heap(bits: u64) -> u8 {
+pub unsafe extern "C" fn classify_heap(bits: u64) -> MoltTypeTag {
     let values = VALUES.lock().unwrap();
     match values.get(&bits).map(|entry| &entry.value) {
-        Some(Value::Integer(_) | Value::PatternInteger { .. }) => MoltTypeTag::Int as u8,
-        Some(Value::Float(_)) => MoltTypeTag::Float as u8,
-        Some(Value::Complex(_, _)) => MoltTypeTag::Complex as u8,
-        Some(Value::ManagedType) => MoltTypeTag::Type as u8,
-        Some(Value::CFunction { .. }) => MoltTypeTag::RuntimeCallable as u8,
-        Some(Value::Method { .. }) => MoltTypeTag::BoundMethod as u8,
-        Some(Value::String(_)) => MoltTypeTag::Str as u8,
-        Some(Value::Bytes(_)) => MoltTypeTag::Bytes as u8,
-        Some(Value::Dict(_)) => MoltTypeTag::Dict as u8,
-        Some(Value::List(_)) => MoltTypeTag::List as u8,
-        Some(Value::Tuple(_)) => MoltTypeTag::Tuple as u8,
-        Some(Value::Module(_)) => MoltTypeTag::Module as u8,
-        _ => MoltTypeTag::Other as u8,
+        Some(Value::Integer(_) | Value::PatternInteger { .. }) => MoltTypeTag::Int,
+        Some(Value::Float(_)) => MoltTypeTag::Float,
+        Some(Value::Complex(_, _)) => MoltTypeTag::Complex,
+        Some(Value::ManagedType) => MoltTypeTag::Type,
+        Some(Value::CFunction { .. }) => MoltTypeTag::RuntimeCallable,
+        Some(Value::Method { .. }) => MoltTypeTag::BoundMethod,
+        Some(Value::String(_)) => MoltTypeTag::Str,
+        Some(Value::Bytes(_)) => MoltTypeTag::Bytes,
+        Some(Value::Dict(..)) => MoltTypeTag::Dict,
+        Some(Value::List(_)) => MoltTypeTag::List,
+        Some(Value::Tuple(_)) => MoltTypeTag::Tuple,
+        Some(Value::Module(_)) => MoltTypeTag::Module,
+        _ => MoltTypeTag::Other,
     }
 }
 // Storage classification does not supply Python class identity. Public type
@@ -858,17 +879,17 @@ pub unsafe extern "C" fn runtime_class_borrowed(bits: u64) -> BorrowedHandleResu
     // Consult their installed classifier without holding the shared value lock.
     let tag = unsafe { molt_cpython_abi::hooks::hooks_or_stubs().classify_heap(bits) };
     let class = match tag {
-        tag if tag == MoltTypeTag::Type as u8 => classes.type_class,
-        tag if tag == MoltTypeTag::Str as u8 => classes.string,
-        tag if tag == MoltTypeTag::Bool as u8 => classes.boolean,
-        tag if tag == MoltTypeTag::Int as u8 => classes.integer,
-        tag if tag == MoltTypeTag::Float as u8 => classes.float,
-        tag if tag == MoltTypeTag::Complex as u8 => classes.complex,
-        tag if tag == MoltTypeTag::Bytes as u8 => classes.bytes,
-        tag if tag == MoltTypeTag::Dict as u8 => classes.dict,
-        tag if tag == MoltTypeTag::Module as u8 => classes.module,
-        tag if tag == MoltTypeTag::List as u8 => classes.list,
-        tag if tag == MoltTypeTag::Tuple as u8 => classes.tuple,
+        MoltTypeTag::Type => classes.type_class,
+        MoltTypeTag::Str => classes.string,
+        MoltTypeTag::Bool => classes.boolean,
+        MoltTypeTag::Int => classes.integer,
+        MoltTypeTag::Float => classes.float,
+        MoltTypeTag::Complex => classes.complex,
+        MoltTypeTag::Bytes => classes.bytes,
+        MoltTypeTag::Dict => classes.dict,
+        MoltTypeTag::Module => classes.module,
+        MoltTypeTag::List => classes.list,
+        MoltTypeTag::Tuple => classes.tuple,
         _ => classes.opaque,
     };
     BorrowedHandleResult::ok(class)
@@ -1031,12 +1052,13 @@ pub fn wire_numeric(hooks: &mut RuntimeHooks) {
 
 /// The shared language fixture declares its Python target, independently of
 /// the production interpreter owner. Version-specific tests supply their own hook.
-pub unsafe extern "C" fn target_python_at_least(major: i64, minor: i64) -> bool {
-    (3, 12) >= (major, minor)
+pub unsafe extern "C" fn target_python_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    super::fixture_python_version((3, 12))
 }
 
 pub fn wire(hooks: &mut RuntimeHooks) {
-    hooks.target_python_at_least = target_python_at_least;
+    hooks.target_python_version = target_python_version;
     wire_numeric(hooks);
     hooks.register_c_function = Some(register_c_function);
     hooks.method_new = Some(method_new);
@@ -1049,6 +1071,7 @@ pub fn wire(hooks: &mut RuntimeHooks) {
     hooks.dict_resolve = dict_resolve;
     hooks.dict_get = dict_get;
     hooks.dict_len = dict_len;
+    hooks.dict_snapshot = dict_snapshot;
     hooks.dict_next = dict_next;
     hooks.dict_op = dict_op;
     hooks.alloc_str = Some(alloc_str);

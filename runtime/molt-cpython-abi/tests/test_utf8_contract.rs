@@ -72,23 +72,23 @@ unsafe extern "C" fn bytes_data(bits: u64, out_len: *mut usize) -> *const u8 {
     value.as_ptr()
 }
 
-unsafe extern "C" fn classify_heap(bits: u64) -> u8 {
+unsafe extern "C" fn classify_heap(bits: u64) -> MoltTypeTag {
     if STRINGS
         .lock()
         .unwrap()
         .as_ref()
         .is_some_and(|strings| strings.contains_key(&bits))
     {
-        MoltTypeTag::Str as u8
+        MoltTypeTag::Str
     } else if BYTES
         .lock()
         .unwrap()
         .as_ref()
         .is_some_and(|bytes| bytes.contains_key(&bits))
     {
-        MoltTypeTag::Bytes as u8
+        MoltTypeTag::Bytes
     } else {
-        MoltTypeTag::Other as u8
+        MoltTypeTag::Other
     }
 }
 
@@ -192,10 +192,7 @@ fn check_accepts_subclasses_while_exact_identity_rejects_them() {
     let mut unicode_subtype: PyTypeObject = unsafe { std::mem::zeroed() };
     unicode_subtype.tp_flags = Py_TPFLAGS_UNICODE_SUBCLASS;
     unicode_subtype.tp_base = &raw mut PyUnicode_Type;
-    let mut unicode = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut unicode_subtype,
-    };
+    let mut unicode = PyObject::new(1, &raw mut unicode_subtype);
     assert_eq!(
         unsafe { molt_cpython_abi::api::strings::PyUnicode_Check(&raw mut unicode) },
         1
@@ -205,10 +202,7 @@ fn check_accepts_subclasses_while_exact_identity_rejects_them() {
     let mut bytes_subtype: PyTypeObject = unsafe { std::mem::zeroed() };
     bytes_subtype.tp_flags = Py_TPFLAGS_BYTES_SUBCLASS;
     bytes_subtype.tp_base = &raw mut PyBytes_Type;
-    let mut bytes = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut bytes_subtype,
-    };
+    let mut bytes = PyObject::new(1, &raw mut bytes_subtype);
     assert_eq!(
         unsafe { molt_cpython_abi::api::strings::PyBytes_Check(&raw mut bytes) },
         1

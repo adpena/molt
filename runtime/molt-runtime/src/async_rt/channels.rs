@@ -113,20 +113,21 @@ fn assert_send_hook_result_paths(
 }
 
 pub(crate) use capabilities::{
-    capability_fix_hint, freeze_capabilities, has_capability, is_trusted, operation_allowed,
+    CapabilityGrants, CapabilityName, ConfiguredExecutionTarget, capability_fix_hint,
+    freeze_capabilities, has_capability, has_named_capability, is_trusted, operation_allowed,
     operation_supported_here, raise_capability_denied, require_named_operation, require_operation,
     require_operation_with_capabilities,
 };
 pub use channel::molt_chan_recv_blocking;
-pub(crate) use molt_runtime_core::host_capabilities_generated::OperationId;
+pub(crate) use molt_runtime_core::host_capabilities_generated::{CapabilityId, OperationId};
 pub use stream::*;
 pub(crate) use stream::{
     capture_stream_max_queued_bytes, stream_close_local, stream_enqueue_bytes_blocking,
     stream_new_with_byte_budget, stream_release_queued_bytes,
 };
-pub use websocket::*;
 #[cfg(molt_net)]
-pub(crate) use websocket::{ws_wait_detach_resource, ws_wait_release_detached_resource};
+pub(crate) use websocket::ws_wait_release_detached_resource;
+pub use websocket::*;
 pub use {
     channel::MoltChannel, channel::molt_chan_drop, channel::molt_chan_new, channel::molt_chan_recv,
     channel::molt_chan_send, channel::molt_chan_send_blocking, channel::molt_chan_try_recv,

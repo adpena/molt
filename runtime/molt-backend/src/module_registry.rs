@@ -6,17 +6,56 @@
 //! import or infer a module's provider from its linker symbol.
 
 use molt_codegen_abi::module_registry::{
-    MODULE_FLAG_HAS_BODY, MODULE_KIND_ALIAS, MODULE_KIND_EXTENSION, MODULE_KIND_NAMESPACE_PARENT,
-    MODULE_KIND_RUNTIME_BUILTIN, MODULE_KIND_SOURCE, MODULE_REGISTRY_HEADER_BYTES,
-    MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_PHF_BUCKET_SIZE, MODULE_REGISTRY_ROW_BYTES,
-    MODULE_REGISTRY_ROW_INIT_PTR_OFFSET, MODULE_REGISTRY_SCHEMA_VERSION, RegistryImage, name_hash,
+    MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_PHF_BUCKET_SIZE, MODULE_REGISTRY_SCHEMA_VERSION,
+    NO_MODULE_ID, NO_RUNTIME_ROOT, RegistryFlag, RegistryFlags, RegistryImage,
+    RegistryInitializerWord, RegistryKind, RegistryLayoutError, RegistryWireDisplacement,
+    RegistryWireHeader, RegistryWireNameLength, RegistryWireRow, RegistryWireSlot, name_hash,
     phf_hashes_from_hash,
 };
 
 use molt_ir::ir::registry_catalog::{ModuleRegistryCatalog, RegistryCatalogPacker};
-use molt_ir::ir::{ModuleRegistryIR, ModuleRegistryRowIR};
+use molt_ir::ir::{ModuleRegistryIR, ModuleRegistryRowIR, ModuleRegistryValidationError};
 
-use molt_codegen_abi::module_registry::RegistryKind;
+#[derive(Debug)]
+pub enum RegistryPackError {
+    NoHashSeed,
+    SpanOverflow,
+    Layout(RegistryLayoutError),
+    Structure(ModuleRegistryValidationError),
+    Schema(u32),
+    Digest,
+    RowNameOrder,
+    Kind { name: String, kind: u8 },
+    Flags { name: String, flags: u8 },
+    Ownership(String),
+    AliasCycle(String),
+    AliasTarget(String),
+}
+
+impl std::fmt::Display for RegistryPackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoHashSeed => f.write_str("module registry perfect hash found no seed"),
+            Self::SpanOverflow => f.write_str("module registry span exceeds the u32 ABI"),
+            Self::Layout(error) => error.fmt(f),
+            Self::Structure(error) => error.fmt(f),
+            Self::Schema(schema) => write!(f, "unsupported module registry schema {schema}"),
+            Self::Digest => f.write_str("registry digest must have 64 lowercase hex digits"),
+            Self::RowNameOrder => {
+                f.write_str("registry rows require strictly sorted nonempty names")
+            }
+            Self::Kind { name, kind } => write!(f, "registry row {name} has invalid kind {kind}"),
+            Self::Flags { name, flags } => {
+                write!(f, "registry row {name} has invalid flags 0x{flags:02x}")
+            }
+            Self::Ownership(name) => write!(f, "registry row {name} has invalid ownership"),
+            Self::AliasCycle(name) => write!(f, "registry row {name} has an alias cycle"),
+            Self::AliasTarget(name) => {
+                write!(f, "registry row {name} has an unadmitted alias target")
+            }
+        }
+    }
+}
 
 /// One logical row, already admitted against the source/extension catalog.
 struct RegistryRow<'a> {
@@ -25,7 +64,7 @@ struct RegistryRow<'a> {
     parent: Option<u32>,
     alias_target: Option<u32>,
     kind: RegistryKind,
-    flags: u8,
+    flags: RegistryFlags,
     runtime_root: Option<u8>,
     origin: &'a str,
     portions: &'a [String],
@@ -50,10 +89,8 @@ struct PerfectHash {
     slots: Vec<u32>,
 }
 
-const NO_ROW: u32 = u32::MAX;
-
 /// Preserve the existing hash seed, bucket order and first admissible pair.
-fn perfect_hash(rows: &[RegistryRow<'_>], count: u32) -> Result<PerfectHash, String> {
+fn perfect_hash(rows: &[RegistryRow<'_>], count: u32) -> Result<PerfectHash, RegistryPackError> {
     if rows.is_empty() {
         return Ok(PerfectHash {
             seed: 0,
@@ -78,7 +115,7 @@ fn perfect_hash(rows: &[RegistryRow<'_>], count: u32) -> Result<PerfectHash, Str
         }
         let mut order: Vec<_> = (0..bucket_count).collect();
         order.sort_unstable_by_key(|&index| (std::cmp::Reverse(buckets[index].len()), index));
-        let mut slots = vec![NO_ROW; rows.len()];
+        let mut slots = vec![NO_MODULE_ID; rows.len()];
         let mut displacements = vec![(0, 0); bucket_count];
         let mut cursor = 0;
         let mut placed = true;
@@ -87,7 +124,7 @@ fn perfect_hash(rows: &[RegistryRow<'_>], count: u32) -> Result<PerfectHash, Str
             match keys.as_slice() {
                 [] => continue,
                 &[key] => {
-                    while slots[cursor] != NO_ROW {
+                    while slots[cursor] != NO_MODULE_ID {
                         cursor += 1;
                     }
                     slots[cursor] = key as u32;
@@ -113,13 +150,13 @@ fn perfect_hash(rows: &[RegistryRow<'_>], count: u32) -> Result<PerfectHash, Str
                             continue;
                         }
                         for (first, slot) in slots.iter().enumerate() {
-                            if *slot != NO_ROW {
+                            if *slot != NO_MODULE_ID {
                                 continue;
                             }
                             let d2 = (first as u64 + modulus - bases[0]) % modulus;
                             if bases
                                 .iter()
-                                .all(|base| slots[((base + d2) % modulus) as usize] == NO_ROW)
+                                .all(|base| slots[((base + d2) % modulus) as usize] == NO_MODULE_ID)
                             {
                                 choice = Some((d1, d2));
                                 break;
@@ -148,34 +185,42 @@ fn perfect_hash(rows: &[RegistryRow<'_>], count: u32) -> Result<PerfectHash, Str
             });
         }
     }
-    Err("module registry perfect hash found no seed".into())
+    Err(RegistryPackError::NoHashSeed)
 }
 
-fn u32_size(n: usize) -> Result<u32, String> {
-    u32::try_from(n).map_err(|_| "module registry span exceeds the u32 ABI".into())
+fn u32_size(n: usize) -> Result<u32, RegistryPackError> {
+    u32::try_from(n).map_err(|_| RegistryPackError::SpanOverflow)
 }
 
-fn append_text(buffer: &mut Vec<u8>, text: &str) -> Result<(u32, u32), String> {
+fn append_text(buffer: &mut Vec<u8>, text: &str) -> Result<(u32, u32), RegistryPackError> {
     let span = (u32_size(buffer.len())?, u32_size(text.len())?);
     buffer.extend_from_slice(text.as_bytes());
     Ok(span)
 }
 
-fn append_names(buffer: &mut Vec<u8>, names: &[String]) -> Result<(u32, u32), String> {
+fn append_names(buffer: &mut Vec<u8>, names: &[String]) -> Result<(u32, u32), RegistryPackError> {
     let start = buffer.len();
     for name in names {
-        buffer.extend(u32_size(name.len())?.to_le_bytes());
+        buffer.extend(
+            RegistryWireNameLength {
+                length: u32_size(name.len())?,
+            }
+            .encode(),
+        );
         buffer.extend_from_slice(name.as_bytes());
     }
     Ok((u32_size(start)?, u32_size(buffer.len() - start)?))
 }
 
-fn pack_registry(rows: &[RegistryRow<'_>], seal: &RegistrySeal) -> Result<PackedRegistry, String> {
+fn pack_registry(
+    rows: &[RegistryRow<'_>],
+    seal: &RegistrySeal,
+) -> Result<PackedRegistry, RegistryPackError> {
     let count = u32_size(rows.len())?;
     if rows.iter().any(|row| row.name.is_empty())
         || rows.windows(2).any(|rows| rows[0].name >= rows[1].name)
     {
-        return Err("registry rows require strictly sorted nonempty names".into());
+        return Err(RegistryPackError::RowNameOrder);
     }
     let hash = perfect_hash(rows, count)?;
     let mut names = Vec::new();
@@ -184,87 +229,84 @@ fn pack_registry(rows: &[RegistryRow<'_>], seal: &RegistrySeal) -> Result<Packed
     let mut globals = Vec::new();
     let mut packed_rows = Vec::new();
     let mut relocations = Vec::new();
-    for row in rows {
+    for (row_index, row) in rows.iter().enumerate() {
         if let Some(symbol) = row.init_symbol {
-            let offset = MODULE_REGISTRY_HEADER_BYTES
-                + packed_rows.len()
-                + MODULE_REGISTRY_ROW_INIT_PTR_OFFSET;
-            relocations.push((offset as u64, symbol.to_owned()));
+            relocations.push((
+                RegistryWireRow::init_ptr_relocation(row_index),
+                symbol.to_owned(),
+            ));
         }
         let (name, name_len) = append_text(&mut names, row.name)?;
         let (origin, origin_len) = append_text(&mut origins, row.origin)?;
         let (portion, portion_len) = append_names(&mut portions, row.portions)?;
         let (global, global_len) = append_names(&mut globals, row.globals)?;
-        packed_rows.extend(name.to_le_bytes());
-        packed_rows.extend(name_len.to_le_bytes());
-        packed_rows.extend(0u64.to_le_bytes());
-        packed_rows.extend(row.parent.unwrap_or(NO_ROW).to_le_bytes());
-        packed_rows.extend(row.alias_target.unwrap_or(NO_ROW).to_le_bytes());
-        packed_rows.extend([
-            row.kind as u8,
-            row.flags,
-            row.runtime_root.unwrap_or(u8::MAX),
-            0,
-        ]);
-        for word in [
-            origin,
-            origin_len,
-            portion,
-            portion_len,
-            0,
-            global,
-            global_len,
-        ] {
-            packed_rows.extend(word.to_le_bytes());
-        }
+        packed_rows.extend(
+            RegistryWireRow {
+                name_offset: name,
+                name_length: name_len,
+                init_ptr: RegistryInitializerWord::EMPTY_BITS,
+                parent: row.parent.unwrap_or(NO_MODULE_ID),
+                alias_target: row.alias_target.unwrap_or(NO_MODULE_ID),
+                kind: row.kind.code(),
+                flags: row.flags.code(),
+                runtime_root: row.runtime_root.unwrap_or(NO_RUNTIME_ROOT),
+                reserved_tag: 0,
+                origin_offset: origin,
+                origin_length: origin_len,
+                portions_offset: portion,
+                portions_length: portion_len,
+                reserved: 0,
+                globals_offset: global,
+                globals_length: global_len,
+            }
+            .encode(),
+        );
     }
-    debug_assert_eq!(packed_rows.len() % MODULE_REGISTRY_ROW_BYTES, 0);
-    let mut blob = Vec::new();
-    blob.extend(MODULE_REGISTRY_MAGIC.to_le_bytes());
-    blob.extend(MODULE_REGISTRY_SCHEMA_VERSION.to_le_bytes());
-    blob.extend(count.to_le_bytes());
-    blob.extend(seal.digest_prefix);
-    for word in [
-        names.len() as u64,
-        origins.len() as u64,
-        portions.len() as u64,
-        globals.len() as u64,
-        seal.roots_fingerprint,
-        seal.manifest_fingerprint,
-        hash.seed,
-    ] {
-        blob.extend(word.to_le_bytes());
+    let mut blob = RegistryWireHeader {
+        magic: MODULE_REGISTRY_MAGIC,
+        schema: MODULE_REGISTRY_SCHEMA_VERSION,
+        count,
+        digest: seal.digest_prefix,
+        names_length: names.len() as u64,
+        origins_length: origins.len() as u64,
+        portions_length: portions.len() as u64,
+        globals_length: globals.len() as u64,
+        roots_fingerprint: seal.roots_fingerprint,
+        manifest_fingerprint: seal.manifest_fingerprint,
+        phf_seed: hash.seed,
+        phf_buckets: u32_size(hash.displacements.len())?,
+        reserved: 0,
     }
-    blob.extend(u32_size(hash.displacements.len())?.to_le_bytes());
-    blob.extend(0u32.to_le_bytes());
-    debug_assert_eq!(blob.len(), MODULE_REGISTRY_HEADER_BYTES);
+    .encode()
+    .to_vec();
     blob.extend(packed_rows);
-    for (d1, d2) in hash.displacements {
-        blob.extend(d1.to_le_bytes());
-        blob.extend(d2.to_le_bytes());
+    for (first, second) in hash.displacements {
+        blob.extend(RegistryWireDisplacement { first, second }.encode());
     }
     for row in hash.slots {
-        blob.extend(row.to_le_bytes());
+        blob.extend(RegistryWireSlot { row }.encode());
     }
     blob.extend(names);
     blob.extend(origins);
     blob.extend(portions);
     blob.extend(globals);
-    RegistryImage::parse(&blob).map_err(|error| error.to_string())?;
+    RegistryImage::parse(&blob).map_err(RegistryPackError::Layout)?;
     Ok(PackedRegistry { blob, relocations })
 }
 
 pub struct ApplicationRegistryPacker;
 
 impl RegistryCatalogPacker for ApplicationRegistryPacker {
-    fn pack(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, String> {
+    type Error = RegistryPackError;
+
+    fn pack(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Self::Error> {
         admit_catalog(catalog)
     }
 }
 
 /// Admit the logical rows from the application program header, deriving the
 /// packed image, relocation roots and backend row descriptors together.
-fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, String> {
+fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, RegistryPackError> {
     let ModuleRegistryCatalog {
         schema,
         registry_digest,
@@ -273,14 +315,14 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
         catalog_rows,
     } = catalog;
     if schema != MODULE_REGISTRY_SCHEMA_VERSION {
-        return Err(format!("unsupported module registry schema {schema}"));
+        return Err(RegistryPackError::Schema(schema));
     }
     if registry_digest.len() != 64
         || !registry_digest
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
-        return Err("registry digest must have 64 lowercase hex digits".into());
+        return Err(RegistryPackError::Digest);
     }
     let mut digest_prefix = [0; 16];
     for (index, byte) in digest_prefix.iter_mut().enumerate() {
@@ -291,19 +333,14 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
 
     let mut packed_rows = Vec::with_capacity(catalog_rows.len());
     for row in &catalog_rows {
-        let kind = match row.kind {
-            MODULE_KIND_SOURCE => RegistryKind::Source,
-            MODULE_KIND_EXTENSION => RegistryKind::Extension,
-            MODULE_KIND_ALIAS => RegistryKind::Alias,
-            MODULE_KIND_NAMESPACE_PARENT => RegistryKind::NamespaceParent,
-            MODULE_KIND_RUNTIME_BUILTIN => RegistryKind::RuntimeBuiltin,
-            other => {
-                return Err(format!(
-                    "registry row {} has invalid kind {other}",
-                    row.name
-                ));
-            }
-        };
+        let kind = RegistryKind::from_abi(row.kind).ok_or_else(|| RegistryPackError::Kind {
+            name: row.name.clone(),
+            kind: row.kind,
+        })?;
+        let flags = RegistryFlags::from_abi(row.flags).ok_or_else(|| RegistryPackError::Flags {
+            name: row.name.clone(),
+            flags: row.flags,
+        })?;
         let parent = row.name.rsplit_once('.').and_then(|(name, _)| {
             catalog_rows
                 .binary_search_by(|parent| parent.name.as_str().cmp(name))
@@ -313,26 +350,23 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
         let has_body = row.init_symbol.is_some();
         let is_alias = matches!(kind, RegistryKind::Alias);
         if parent != row.parent
-            || (row.flags & MODULE_FLAG_HAS_BODY != 0) != has_body
+            || flags.contains(RegistryFlag::HasBody) != has_body
             || is_alias != row.alias_target.is_some()
             || is_alias && has_body
             || matches!(kind, RegistryKind::NamespaceParent) && has_body
             || matches!(kind, RegistryKind::RuntimeBuiltin) && !has_body
         {
-            return Err(format!("registry row {} has invalid ownership", row.name));
+            return Err(RegistryPackError::Ownership(row.name.clone()));
         }
 
         let mut alias = row.alias_target;
         let mut remaining = catalog_rows.len();
         while let Some(target) = alias {
             if remaining == 0 {
-                return Err(format!("registry row {} has an alias cycle", row.name));
+                return Err(RegistryPackError::AliasCycle(row.name.clone()));
             }
             let Some(target) = catalog_rows.get(target as usize) else {
-                return Err(format!(
-                    "registry row {} has an unadmitted alias target",
-                    row.name
-                ));
+                return Err(RegistryPackError::AliasTarget(row.name.clone()));
             };
             alias = target.alias_target;
             remaining -= 1;
@@ -344,7 +378,7 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
             parent: row.parent,
             alias_target: row.alias_target,
             kind,
-            flags: row.flags,
+            flags,
             runtime_root: row.runtime_root,
             origin: &row.origin,
             portions: &row.portions,
@@ -359,6 +393,7 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
             manifest_fingerprint,
         },
     )?;
+    let kinds: Vec<_> = packed_rows.into_iter().map(|row| row.kind).collect();
     let registry = ModuleRegistryIR {
         schema,
         registry_digest,
@@ -366,16 +401,17 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
         relocs: packed.relocations,
         rows: catalog_rows
             .into_iter()
-            .map(|row| ModuleRegistryRowIR {
+            .zip(kinds)
+            .map(|(row, kind)| ModuleRegistryRowIR {
                 name: row.name,
                 init_symbol: row.init_symbol,
-                extension: row.kind == MODULE_KIND_EXTENSION,
+                extension: kind == RegistryKind::Extension,
                 static_cells: row.static_cells,
             })
             .collect(),
         partition_release_scan: None,
     };
-    registry.validate()?;
+    registry.validate().map_err(RegistryPackError::Structure)?;
     Ok(registry)
 }
 
@@ -447,7 +483,7 @@ mod tests {
                         4 => RegistryKind::RuntimeBuiltin,
                         _ => panic!("unknown fixture row kind"),
                     },
-                    flags: row.flags,
+                    flags: RegistryFlags::from_abi(row.flags).unwrap(),
                     runtime_root: row.runtime_root,
                     origin: &row.origin,
                     portions: &row.portions,

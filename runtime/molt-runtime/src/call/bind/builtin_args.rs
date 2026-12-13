@@ -2,6 +2,7 @@ use super::arguments::CallArgumentView;
 use super::frame_binding::function_binding_meta;
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::call::type_policy::{ObjectConstructorCall, object_constructor_extra_args_allowed};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{dict_update_apply, dict_update_set_in_place};

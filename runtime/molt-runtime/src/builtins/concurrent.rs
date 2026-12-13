@@ -229,7 +229,7 @@ impl ConcurrentRuntimeState {
         self.stopped_pending.store(pending, Ordering::Release);
         if pending {
             crate::state::thread_state::request_on_current(
-                crate::state::pending_work::PendingWorkKind::PoolRetirement,
+                molt_codegen_abi::PendingWorkKind::PoolRetirement,
                 &self.pending_work,
             );
         }

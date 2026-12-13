@@ -1,9 +1,11 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::runtime_flags::{self, RuntimeFlag};
 use std::alloc::Layout;
 #[cfg(target_arch = "wasm32")]
 use std::cell::Cell;
 use std::io::Write;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -44,12 +46,14 @@ pub(crate) mod bounded_release;
 pub(crate) mod buffer2d;
 pub(crate) mod buffer_exports;
 pub(crate) mod builders;
+mod bytearray_storage;
 pub(crate) mod cells;
 pub(crate) mod class_layout;
 #[cfg(test)]
 mod class_shape_tests;
 pub(crate) mod class_storage;
 pub(crate) mod class_subclasses;
+pub(crate) mod code_auxiliary;
 pub(crate) mod code_layout;
 pub(crate) mod dict_keys;
 pub(crate) mod field_storage;
@@ -110,10 +114,7 @@ mod wrapper_representation_tests;
 #[allow(unused_imports)]
 pub(crate) use type_ids::*;
 
-use aux_header::{
-    MoltAuxSidecar, SidecarPlacement, alloc_aux_sidecar, aux_sidecar_from_word, aux_sidecar_size,
-    init_prefix_sidecar, retire_aux_sidecar,
-};
+use aux_header::{MoltAuxSidecar, init_prefix_sidecar, retire_aux_sidecar};
 
 #[cfg(molt_net)]
 use crate::async_rt::poll::ws_wait_poll_fn_addr;
@@ -121,14 +122,14 @@ use crate::{
     ALLOC_BYTES_DICT, ALLOC_BYTES_EXCEPTION, ALLOC_BYTES_LIST, ALLOC_BYTES_STRING,
     ALLOC_BYTES_TOTAL, ALLOC_BYTES_TUPLE, ALLOC_CALLARGS_COUNT, ALLOC_COUNT, ALLOC_DICT_COUNT,
     ALLOC_EXCEPTION_COUNT, ALLOC_OBJECT_COUNT, ALLOC_STRING_COUNT, ALLOC_TUPLE_COUNT,
-    AUX_CLASS_INLINE_COUNT, AUX_STATE_INLINE_COUNT, DEALLOC_BIGINT_COUNT, DEALLOC_BYTES_EXCEPTION,
-    DEALLOC_BYTES_TOTAL, DEALLOC_COUNT, DEALLOC_DICT_COUNT, DEALLOC_EXCEPTION_COUNT,
-    DEALLOC_OBJECT_COUNT, DEALLOC_STRING_COUNT, DEALLOC_TUPLE_COUNT, PyToken,
-    TYPE_ID_ASYNC_GENERATOR, TYPE_ID_BIGINT, TYPE_ID_BYTEARRAY, TYPE_ID_CODE, TYPE_ID_DICT,
-    TYPE_ID_EXCEPTION, TYPE_ID_FILE_HANDLE, TYPE_ID_FUNCTION, TYPE_ID_GENERATOR, TYPE_ID_ITER,
-    TYPE_ID_LIST_BUILDER, TYPE_ID_OBJECT, TYPE_ID_STRING, TYPE_ID_TUPLE, asyncgen_call_finalizer,
-    builtin_classes_if_initialized, bytearray_data, bytearray_len, bytearray_vec_ptr,
-    code_filename_bits, code_name_bits, code_names_bits, code_varnames_bits,
+    AUX_CLASS_INLINE_COUNT, AUX_SIDECAR_ALLOC_FAILURE_COUNT, AUX_STATE_INLINE_COUNT,
+    DEALLOC_BIGINT_COUNT, DEALLOC_BYTES_EXCEPTION, DEALLOC_BYTES_TOTAL, DEALLOC_COUNT,
+    DEALLOC_DICT_COUNT, DEALLOC_EXCEPTION_COUNT, DEALLOC_OBJECT_COUNT, DEALLOC_STRING_COUNT,
+    DEALLOC_TUPLE_COUNT, PyToken, TYPE_ID_ASYNC_GENERATOR, TYPE_ID_BIGINT, TYPE_ID_BYTEARRAY,
+    TYPE_ID_CODE, TYPE_ID_DICT, TYPE_ID_EXCEPTION, TYPE_ID_FILE_HANDLE, TYPE_ID_FUNCTION,
+    TYPE_ID_GENERATOR, TYPE_ID_ITER, TYPE_ID_LIST_BUILDER, TYPE_ID_OBJECT, TYPE_ID_STRING,
+    TYPE_ID_TUPLE, asyncgen_call_finalizer, builtin_classes_if_initialized, bytearray_data,
+    bytearray_len, code_filename_bits, code_name_bits, code_names_bits, code_varnames_bits,
     contextlib_async_exitstack_enter_context_poll_fn_addr,
     contextlib_async_exitstack_exit_poll_fn_addr, contextlib_asyncgen_enter_poll_fn_addr,
     contextlib_asyncgen_exit_poll_fn_addr, dict_keys, map_iters_ptr, process_poll_fn_addr,
@@ -144,8 +145,7 @@ use crate::{
     asyncio_sock_sendall_poll_fn_addr, asyncio_sock_sendto_poll_fn_addr,
     asyncio_socket_reader_read_poll_fn_addr, asyncio_socket_reader_readline_poll_fn_addr,
     asyncio_stream_reader_read_poll_fn_addr, asyncio_stream_reader_readline_poll_fn_addr,
-    asyncio_stream_send_all_poll_fn_addr, io_wait_detach_resource, io_wait_poll_fn_addr,
-    ws_wait_detach_resource,
+    asyncio_stream_send_all_poll_fn_addr, io_wait_poll_fn_addr,
 };
 fn debug_alloc_list_builder() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_ALLOC_LIST_BUILDER)
@@ -282,14 +282,13 @@ fn flush_file_handle_on_drop(_py: &PyToken<'_>, handle: &mut MoltFileHandle) {
             if unsafe { object_type_id(mem_ptr) } != TYPE_ID_BYTEARRAY {
                 return;
             }
-            let vec_ptr = unsafe { bytearray_vec_ptr(mem_ptr) };
-            if vec_ptr.is_null() {
+            if unsafe { layout::ByteArrayPayload::read(mem_ptr) }.is_null() {
                 return;
             }
             let Some(end) = mem.pos.checked_add(bytes.len()) else {
                 return;
             };
-            let new_len = unsafe { (*vec_ptr).len() }.max(end);
+            let new_len = unsafe { bytearray_len(mem_ptr) }.max(end);
             if unsafe { buffer_exports::bytearray_is_exported(mem_ptr) } {
                 return;
             }
@@ -319,18 +318,18 @@ fn debug_alloc_object_type() -> Option<u32> {
 
 // The common class and state lanes stay inline. Coexistence, polling and
 // oversized allocations use one stable per-object sidecar.
-molt_codegen_abi::define_molt_header!(MoltRefCount, MoltFlags, MoltAuxWord);
+molt_codegen_abi::define_molt_header!(MoltRefCount, MoltFlags);
 
 impl MoltHeader {
     /// Start the lifetime of the refcount field in freshly allocated storage.
     /// Calling an atomic method on merely zero-filled bytes is not sufficient
     /// to construct an `AtomicU32` under Rust's object-lifetime rules.
     #[inline(always)]
-    pub(crate) unsafe fn initialize_refcount_before_publication(header: *mut Self, value: u32) {
+    pub(crate) unsafe fn initialize_refcount_before_publication(header: *mut Self) {
         unsafe {
             std::ptr::write(
                 std::ptr::addr_of_mut!((*header).ref_count),
-                MoltRefCount::new(value),
+                MoltRefCount::new_unique(),
             );
         }
     }
@@ -352,7 +351,7 @@ impl MoltHeader {
 
     #[inline(always)]
     pub(crate) fn is_uniquely_owned(&self) -> bool {
-        self.ref_count.snapshot_acquire() == 1
+        self.ref_count.has_unique_owner()
     }
 
     /// Retain an object through an existing owned reference.
@@ -795,13 +794,6 @@ pub struct MoltAuxWord(AtomicU64);
 pub struct MoltAuxWord(Cell<u64>);
 
 impl MoltAuxWord {
-    /// The word's address, for storage that compiled code also writes (a
-    /// stateful frame record's header).
-    #[inline]
-    pub const fn as_ptr(&self) -> *mut u64 {
-        self.0.as_ptr()
-    }
-
     #[inline]
     pub const fn new(value: u64) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
@@ -936,21 +928,13 @@ unsafe impl Sync for PtrSlot {}
 
 molt_codegen_abi::define_buffer2d!(buffer2d::Buffer2DStorage);
 
-/// Ownership of a memoryview descriptor, carried in the existing status byte.
-/// Callback descendants retain their root as an ordinary GC edge; that edge
-/// neither extends the caller's export nor prevents explicit root.release().
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryViewKind {
-    Ordinary,
-    RestrictedRelease,
-    CallbackRoot,
-    CallbackExpired,
-    CallbackDerived,
-    RestrictedCallbackRoot,
-    RestrictedCallbackExpired,
-    RestrictedCallbackDerived,
-}
+// Callback descendants retain their root as a GC edge. The caller's export
+// can still expire, and the root can still release explicitly.
+molt_codegen_abi::define_memoryview_storage!(
+    molt_vec::MoltVec<isize>,
+    buffer_exports::BufferExports,
+    foreign::RuntimeBufferLease
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemoryViewScope {
@@ -997,27 +981,6 @@ impl MemoryViewKind {
             Self::CallbackExpired
         }
     }
-}
-
-#[repr(C)]
-pub(crate) struct MemoryView {
-    pub(crate) owner_bits: u64,
-    pub(crate) base_bits: u64,
-    pub(crate) data: *mut u8,
-    pub(crate) offset: isize,
-    pub(crate) len: usize,
-    pub(crate) itemsize: usize,
-    pub(crate) stride: isize,
-    pub(crate) readonly: u8,
-    pub(crate) ndim: u8,
-    pub(crate) released: u8,
-    pub(crate) kind: MemoryViewKind,
-    pub(crate) _pad: [u8; 4],
-    pub(crate) format_bits: u64,
-    pub(crate) shape_ptr: *mut crate::object::molt_vec::MoltVec<isize>,
-    pub(crate) strides_ptr: *mut crate::object::molt_vec::MoltVec<isize>,
-    pub(crate) exports: buffer_exports::BufferExports,
-    pub(crate) native_lease: Option<crate::object::foreign::RuntimeBufferLease>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1273,34 +1236,42 @@ pub(crate) use molt_codegen_abi::HEADER_FLAG_HAS_WEAKREF;
 /// sticky `HAS_WEAKREF` bit opens the finalization window.
 pub(crate) use molt_codegen_abi::HEADER_FLAG_IS_WEAKREF;
 
-const CLASS_POLICY_NOT_BASE: u64 = 1;
-const CLASS_POLICY_IMMUTABLE: u64 = 1 << 1;
-const CLASS_POLICY_INSTANCE_KIND_EXPLICIT: u64 = 1 << 2;
-const CLASS_POLICY_INSTANCE_SHAPE_EXPLICIT: u64 = 1 << 3;
-const CLASS_POLICY_DEFINITION_FINISHED: u64 = 1 << 4;
-const CLASS_POLICY_EXCEPTION_LAYOUT_EXPLICIT: u64 = 1 << 5;
-const CLASS_POLICY_DEFINITION_FINISHING: u64 = 1 << 6;
-const CLASS_POLICY_RUNTIME_RETIRING: u64 = 1 << 7;
-const CLASS_POLICY_INSTANCE_SHAPE_SHIFT: u32 = 8;
-const CLASS_POLICY_INSTANCE_SHAPE_MASK: u64 =
-    (u16::MAX as u64) << CLASS_POLICY_INSTANCE_SHAPE_SHIFT;
-const CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT: u32 = 24;
-const CLASS_POLICY_EXCEPTION_LAYOUT_MASK: u64 =
-    (u8::MAX as u64) << CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT;
-const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = molt_codegen_abi::CLASS_POLICY_INSTANCE_KIND_SHIFT;
-const CLASS_POLICY_INSTANCE_KIND_MASK: u64 = (u32::MAX as u64) << CLASS_POLICY_INSTANCE_KIND_SHIFT;
+use molt_codegen_abi::{ClassLayoutPolicy, ClassLayoutPolicyFlag};
 
-#[inline]
-unsafe fn class_policy_word<'a>(class_ptr: *mut u8) -> &'a MoltAuxWord {
-    // TYPE_ID_TYPE payloads reserve this naturally aligned word exclusively
-    // for monotonic class policy. Atomic publication keeps this boundary valid
-    // when type reads become GIL-free; policy never pollutes the hot RC/GC word.
-    unsafe {
-        &*class_ptr
-            .add(molt_codegen_abi::ClassScalarSlot::LayoutPolicy.byte_offset())
-            .cast()
+/// Access the class-owned layout policy while preserving the target's native
+/// atomic or single-threaded auxiliary word semantics.
+#[repr(transparent)]
+struct ClassLayoutPolicyStorage(MoltAuxWord);
+
+impl ClassLayoutPolicyStorage {
+    const fn new(policy: ClassLayoutPolicy) -> Self {
+        Self(MoltAuxWord::new(policy.bits()))
+    }
+
+    #[inline]
+    fn load(&self) -> ClassLayoutPolicy {
+        ClassLayoutPolicy::from_bits(self.0.load(AtomicOrdering::Acquire))
+    }
+
+    #[inline]
+    fn insert(&self, flag: ClassLayoutPolicyFlag) {
+        self.0.fetch_or(flag as u64, AtomicOrdering::AcqRel);
+    }
+
+    #[inline]
+    fn update(
+        &self,
+        mut update: impl FnMut(ClassLayoutPolicy) -> Option<ClassLayoutPolicy>,
+    ) -> bool {
+        self.0
+            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |bits| {
+                update(ClassLayoutPolicy::from_bits(bits)).map(ClassLayoutPolicy::bits)
+            })
+            .is_ok()
     }
 }
+
+molt_codegen_abi::define_class_scalar_storage!(MoltAuxWord, ClassLayoutPolicyStorage);
 
 pub(crate) use molt_runtime_core::{
     ObjectShapeId, ObjectShapeLifecycleFamily, ObjectShapeResourceSlot, object_shape_is_task,
@@ -1309,31 +1280,24 @@ pub(crate) use molt_runtime_core::{
 
 #[inline]
 pub(crate) unsafe fn class_instance_shape_id(class_ptr: *mut u8) -> ObjectShapeId {
-    let word = unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) };
-    let encoded =
-        ((word & CLASS_POLICY_INSTANCE_SHAPE_MASK) >> CLASS_POLICY_INSTANCE_SHAPE_SHIFT) as u16;
-    ObjectShapeId::from_u16(encoded).expect("corrupt class instance-shape policy")
+    let policy = unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() };
+    ObjectShapeId::from_u16(policy.instance_shape()).expect("corrupt class instance-shape policy")
 }
 
-/// Install the payload shape owned by instances of a runtime-created class.
-/// The shape is immutable once selected; a conflicting second writer is an
-/// invariant violation rather than a compatibility lane.
+/// Install the immutable instance shape before class publication.
 pub(crate) unsafe fn class_set_instance_shape_id(class_ptr: *mut u8, shape: ObjectShapeId) -> bool {
     if class_ptr.is_null() || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE {
         return false;
     }
-    let encoded = (shape as u64) << CLASS_POLICY_INSTANCE_SHAPE_SHIFT;
     unsafe {
-        class_policy_word(class_ptr)
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                let current = word & CLASS_POLICY_INSTANCE_SHAPE_MASK;
-                (current == 0 || current == encoded).then_some(
-                    (word & !CLASS_POLICY_INSTANCE_SHAPE_MASK)
-                        | encoded
-                        | CLASS_POLICY_INSTANCE_SHAPE_EXPLICIT,
-                )
-            })
-            .is_ok()
+        (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
+            let current = policy.instance_shape();
+            (current == ObjectShapeId::Plain as u16 || current == shape as u16).then_some(
+                policy
+                    .with_instance_shape(shape as u16)
+                    .with(ClassLayoutPolicyFlag::InstanceShapeExplicit),
+            )
+        })
     }
 }
 
@@ -1341,13 +1305,13 @@ pub(crate) unsafe fn class_can_inherit_instance_shape_id(
     class_ptr: *mut u8,
     inherited: ObjectShapeId,
 ) -> bool {
-    let word = unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) };
-    let current =
-        ((word & CLASS_POLICY_INSTANCE_SHAPE_MASK) >> CLASS_POLICY_INSTANCE_SHAPE_SHIFT) as u16;
+    let policy = unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() };
+    let current = policy.instance_shape();
     if inherited == ObjectShapeId::Plain {
-        current == 0 || word & CLASS_POLICY_INSTANCE_SHAPE_EXPLICIT != 0
+        current == ObjectShapeId::Plain as u16
+            || policy.contains(ClassLayoutPolicyFlag::InstanceShapeExplicit)
     } else {
-        current == 0 || current == inherited as u16
+        current == ObjectShapeId::Plain as u16 || current == inherited as u16
     }
 }
 
@@ -1355,60 +1319,48 @@ pub(crate) unsafe fn class_inherit_instance_shape_id(
     class_ptr: *mut u8,
     inherited: ObjectShapeId,
 ) -> bool {
-    let encoded = (inherited as u64) << CLASS_POLICY_INSTANCE_SHAPE_SHIFT;
     unsafe {
-        class_policy_word(class_ptr)
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                let current = word & CLASS_POLICY_INSTANCE_SHAPE_MASK;
-                let explicit = word & CLASS_POLICY_INSTANCE_SHAPE_EXPLICIT != 0;
-                if inherited == ObjectShapeId::Plain {
-                    return (current == 0 || explicit).then_some(word);
-                }
-                (current == 0 || current == encoded)
-                    .then_some((word & !CLASS_POLICY_INSTANCE_SHAPE_MASK) | encoded)
-            })
-            .is_ok()
+        (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
+            let current = policy.instance_shape();
+            let plain = current == ObjectShapeId::Plain as u16;
+            if inherited == ObjectShapeId::Plain {
+                return (plain || policy.contains(ClassLayoutPolicyFlag::InstanceShapeExplicit))
+                    .then_some(policy);
+            }
+            (plain || current == inherited as u16)
+                .then_some(policy.with_instance_shape(inherited as u16))
+        })
     }
 }
 
-/// Immutable builtin-exception physical root carried by the class itself.
-/// This byte is read on every exception allocation, so it lives in the atomic
-/// class policy word rather than a name lookup or side registry.
+/// Read the class's immutable concrete exception layout root.
 #[inline]
 pub(crate) unsafe fn class_exception_layout_root(
     class_ptr: *mut u8,
 ) -> molt_obj_model::ExceptionLayoutRoot {
-    let word = unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) };
-    let encoded =
-        ((word & CLASS_POLICY_EXCEPTION_LAYOUT_MASK) >> CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT) as u8;
-    molt_obj_model::ExceptionLayoutRoot::from_u8(encoded)
+    unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() }
+        .exception_root()
         .expect("corrupt class exception-layout policy")
 }
 
-/// Seed a concrete builtin root before base/MRO publication. A conflicting
-/// writer is an invariant violation; aliases share the already-seeded class.
+/// Seed a concrete builtin root before base and MRO publication.
 pub(crate) unsafe fn class_set_exception_layout_root(
     class_ptr: *mut u8,
     root: molt_obj_model::ExceptionLayoutRoot,
 ) -> bool {
-    if root == molt_obj_model::ExceptionLayoutRoot::Base
-        || class_ptr.is_null()
-        || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE
-    {
+    use molt_obj_model::ExceptionLayoutRoot::Base;
+    if root == Base || class_ptr.is_null() || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE {
         return false;
     }
-    let encoded = (root as u64) << CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT;
     unsafe {
-        class_policy_word(class_ptr)
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                let current = word & CLASS_POLICY_EXCEPTION_LAYOUT_MASK;
-                (current == 0 || current == encoded).then_some(
-                    (word & !CLASS_POLICY_EXCEPTION_LAYOUT_MASK)
-                        | encoded
-                        | CLASS_POLICY_EXCEPTION_LAYOUT_EXPLICIT,
-                )
-            })
-            .is_ok()
+        (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
+            let current = policy.exception_root();
+            (current == Some(Base) || current == Some(root)).then_some(
+                policy
+                    .with_exception_root(root)
+                    .with(ClassLayoutPolicyFlag::ExceptionRootExplicit),
+            )
+        })
     }
 }
 
@@ -1416,13 +1368,13 @@ pub(crate) unsafe fn class_can_inherit_exception_layout_root(
     class_ptr: *mut u8,
     inherited: molt_obj_model::ExceptionLayoutRoot,
 ) -> bool {
-    let word = unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) };
-    let current = word & CLASS_POLICY_EXCEPTION_LAYOUT_MASK;
-    let encoded = (inherited as u64) << CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT;
-    if inherited == molt_obj_model::ExceptionLayoutRoot::Base {
-        current == 0 || word & CLASS_POLICY_EXCEPTION_LAYOUT_EXPLICIT != 0
+    use molt_obj_model::ExceptionLayoutRoot::Base;
+    let policy = unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() };
+    let current = policy.exception_root();
+    if inherited == Base {
+        current == Some(Base) || policy.contains(ClassLayoutPolicyFlag::ExceptionRootExplicit)
     } else {
-        current == 0 || current == encoded
+        current == Some(Base) || current == Some(inherited)
     }
 }
 
@@ -1430,46 +1382,39 @@ pub(crate) unsafe fn class_inherit_exception_layout_root(
     class_ptr: *mut u8,
     inherited: molt_obj_model::ExceptionLayoutRoot,
 ) -> bool {
-    let encoded = (inherited as u64) << CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT;
+    use molt_obj_model::ExceptionLayoutRoot::Base;
     unsafe {
-        class_policy_word(class_ptr)
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                let current = word & CLASS_POLICY_EXCEPTION_LAYOUT_MASK;
-                let explicit = word & CLASS_POLICY_EXCEPTION_LAYOUT_EXPLICIT != 0;
-                if inherited == molt_obj_model::ExceptionLayoutRoot::Base {
-                    return (current == 0 || explicit).then_some(if explicit {
-                        word
-                    } else {
-                        word & !CLASS_POLICY_EXCEPTION_LAYOUT_MASK
-                    });
-                }
-                (current == 0 || current == encoded)
-                    .then_some((word & !CLASS_POLICY_EXCEPTION_LAYOUT_MASK) | encoded)
-            })
-            .is_ok()
+        (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
+            let current = policy.exception_root();
+            if inherited == Base {
+                return (current == Some(Base)
+                    || policy.contains(ClassLayoutPolicyFlag::ExceptionRootExplicit))
+                .then_some(policy);
+            }
+            (current == Some(Base) || current == Some(inherited))
+                .then_some(policy.with_exception_root(inherited))
+        })
     }
 }
 
 #[inline]
-unsafe fn class_add_policy(class_ptr: *mut u8, policy: u64) {
-    unsafe {
-        class_policy_word(class_ptr).fetch_or(policy, AtomicOrdering::AcqRel);
-    }
+unsafe fn class_add_policy(class_ptr: *mut u8, flag: ClassLayoutPolicyFlag) {
+    unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).insert(flag) };
 }
 
 #[inline]
-unsafe fn class_has_policy(class_ptr: *mut u8, policy: u64) -> bool {
-    unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) & policy != 0 }
+unsafe fn class_has_policy(class_ptr: *mut u8, flag: ClassLayoutPolicyFlag) -> bool {
+    unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() }.contains(flag)
 }
 
 struct ClassDefinitionFinishGuard<'a> {
-    policy: &'a MoltAuxWord,
+    policy: &'a ClassLayoutPolicyStorage,
     active: bool,
 }
 
 impl<'a> ClassDefinitionFinishGuard<'a> {
-    fn begin(policy: &'a MoltAuxWord) -> Self {
-        policy.fetch_or(CLASS_POLICY_DEFINITION_FINISHING, AtomicOrdering::AcqRel);
+    fn begin(policy: &'a ClassLayoutPolicyStorage) -> Self {
+        policy.insert(ClassLayoutPolicyFlag::DefinitionFinishing);
         Self {
             policy,
             active: true,
@@ -1477,13 +1422,13 @@ impl<'a> ClassDefinitionFinishGuard<'a> {
     }
 
     fn complete(mut self) {
-        // Publish success and retire in-progress state in one transition. The
-        // typed word preserves unrelated policy bits on both native and WASM.
-        let _ = self
-            .policy
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                Some((word | CLASS_POLICY_DEFINITION_FINISHED) & !CLASS_POLICY_DEFINITION_FINISHING)
-            });
+        self.policy.update(|policy| {
+            Some(
+                policy
+                    .with(ClassLayoutPolicyFlag::DefinitionFinished)
+                    .without(ClassLayoutPolicyFlag::DefinitionFinishing),
+            )
+        });
         self.active = false;
     }
 }
@@ -1491,24 +1436,23 @@ impl<'a> ClassDefinitionFinishGuard<'a> {
 impl Drop for ClassDefinitionFinishGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            let _ =
-                self.policy
-                    .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                        Some(word & !CLASS_POLICY_DEFINITION_FINISHING)
-                    });
+            self.policy
+                .update(|policy| Some(policy.without(ClassLayoutPolicyFlag::DefinitionFinishing)));
         }
     }
 }
 
 #[inline]
-pub(crate) unsafe fn class_instance_type_id(class_ptr: *mut u8) -> u32 {
-    let word = unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) };
-    let encoded = (word & CLASS_POLICY_INSTANCE_KIND_MASK) >> CLASS_POLICY_INSTANCE_KIND_SHIFT;
-    if encoded == 0 {
-        TYPE_ID_OBJECT
-    } else {
-        encoded as u32
+fn effective_class_instance_kind(policy: ClassLayoutPolicy) -> u32 {
+    match policy.instance_kind() {
+        0 => TYPE_ID_OBJECT,
+        kind => kind,
     }
+}
+
+#[inline]
+pub(crate) unsafe fn class_instance_type_id(class_ptr: *mut u8) -> u32 {
+    effective_class_instance_kind(unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() })
 }
 
 /// Whether this heap kind permits the shared Python class/slot/dict layout.
@@ -1538,18 +1482,15 @@ pub(crate) unsafe fn class_set_instance_type_id(class_ptr: *mut u8, type_id: u32
     {
         return false;
     }
-    let encoded = (type_id as u64) << CLASS_POLICY_INSTANCE_KIND_SHIFT;
     unsafe {
-        class_policy_word(class_ptr)
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                let current = word & CLASS_POLICY_INSTANCE_KIND_MASK;
-                (current == 0 || current == encoded).then_some(
-                    (word & !CLASS_POLICY_INSTANCE_KIND_MASK)
-                        | encoded
-                        | CLASS_POLICY_INSTANCE_KIND_EXPLICIT,
-                )
-            })
-            .is_ok()
+        (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
+            let current = policy.instance_kind();
+            (current == 0 || current == type_id).then_some(
+                policy
+                    .with_instance_kind(type_id)
+                    .with(ClassLayoutPolicyFlag::InstanceKindExplicit),
+            )
+        })
     }
 }
 
@@ -1562,24 +1503,17 @@ pub(crate) unsafe fn class_inherit_instance_type_id(
     {
         return false;
     }
-    let inherited = (inherited_type_id as u64) << CLASS_POLICY_INSTANCE_KIND_SHIFT;
     unsafe {
-        class_policy_word(class_ptr)
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |word| {
-                let current = word & CLASS_POLICY_INSTANCE_KIND_MASK;
-                let explicit = word & CLASS_POLICY_INSTANCE_KIND_EXPLICIT != 0;
-                let current_type_id = if current == 0 {
-                    TYPE_ID_OBJECT
-                } else {
-                    (current >> CLASS_POLICY_INSTANCE_KIND_SHIFT) as u32
-                };
-                if inherited_type_id == TYPE_ID_OBJECT {
-                    return (current_type_id == TYPE_ID_OBJECT || explicit).then_some(word);
-                }
-                (current_type_id == TYPE_ID_OBJECT || current == inherited)
-                    .then_some((word & !CLASS_POLICY_INSTANCE_KIND_MASK) | inherited)
-            })
-            .is_ok()
+        (*ClassScalarStorage::layout_policy(class_ptr)).update(|policy| {
+            let current = effective_class_instance_kind(policy);
+            if inherited_type_id == TYPE_ID_OBJECT {
+                return (current == TYPE_ID_OBJECT
+                    || policy.contains(ClassLayoutPolicyFlag::InstanceKindExplicit))
+                .then_some(policy);
+            }
+            (current == TYPE_ID_OBJECT || current == inherited_type_id)
+                .then_some(policy.with_instance_kind(inherited_type_id))
+        })
     }
 }
 
@@ -1587,17 +1521,12 @@ pub(crate) unsafe fn class_can_inherit_instance_type_id(
     class_ptr: *mut u8,
     inherited_type_id: u32,
 ) -> bool {
-    let word = unsafe { class_policy_word(class_ptr).load(AtomicOrdering::Acquire) };
-    let current = word & CLASS_POLICY_INSTANCE_KIND_MASK;
-    let current_type_id = if current == 0 {
-        TYPE_ID_OBJECT
-    } else {
-        (current >> CLASS_POLICY_INSTANCE_KIND_SHIFT) as u32
-    };
+    let policy = unsafe { (*ClassScalarStorage::layout_policy(class_ptr)).load() };
+    let current = effective_class_instance_kind(policy);
     if inherited_type_id == TYPE_ID_OBJECT {
-        current_type_id == TYPE_ID_OBJECT || word & CLASS_POLICY_INSTANCE_KIND_EXPLICIT != 0
+        current == TYPE_ID_OBJECT || policy.contains(ClassLayoutPolicyFlag::InstanceKindExplicit)
     } else {
-        current_type_id == TYPE_ID_OBJECT || current_type_id == inherited_type_id
+        current == TYPE_ID_OBJECT || current == inherited_type_id
     }
 }
 
@@ -1607,7 +1536,7 @@ pub(crate) unsafe fn class_set_not_base(_py: &PyToken<'_>, class_ptr: *mut u8) -
         return false;
     }
     unsafe {
-        class_add_policy(class_ptr, CLASS_POLICY_NOT_BASE);
+        class_add_policy(class_ptr, ClassLayoutPolicyFlag::NotBase);
     }
     true
 }
@@ -1617,7 +1546,7 @@ pub(crate) unsafe fn class_is_not_base(_py: &PyToken<'_>, class_ptr: *mut u8) ->
     if class_ptr.is_null() || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE {
         return false;
     }
-    unsafe { class_has_policy(class_ptr, CLASS_POLICY_NOT_BASE) }
+    unsafe { class_has_policy(class_ptr, ClassLayoutPolicyFlag::NotBase) }
 }
 
 pub(crate) unsafe fn class_set_immutable(_py: &PyToken<'_>, class_ptr: *mut u8) -> bool {
@@ -1626,7 +1555,7 @@ pub(crate) unsafe fn class_set_immutable(_py: &PyToken<'_>, class_ptr: *mut u8) 
         return false;
     }
     unsafe {
-        class_add_policy(class_ptr, CLASS_POLICY_IMMUTABLE);
+        class_add_policy(class_ptr, ClassLayoutPolicyFlag::Immutable);
     }
     true
 }
@@ -1636,7 +1565,7 @@ pub(crate) unsafe fn class_is_immutable(_py: &PyToken<'_>, class_ptr: *mut u8) -
     if class_ptr.is_null() || unsafe { object_type_id(class_ptr) } != TYPE_ID_TYPE {
         return false;
     }
-    unsafe { class_has_policy(class_ptr, CLASS_POLICY_IMMUTABLE) }
+    unsafe { class_has_policy(class_ptr, ClassLayoutPolicyFlag::Immutable) }
 }
 
 /// Close new weak-reference admission for a runtime-owned canonical class.
@@ -1644,32 +1573,31 @@ pub(crate) unsafe fn class_is_immutable(_py: &PyToken<'_>, class_ptr: *mut u8) -
 /// pinned class until the shared retirement transaction detaches its identity.
 pub(crate) unsafe fn class_begin_runtime_retirement(class_ptr: *mut u8) {
     crate::gil_assert();
-    unsafe { class_add_policy(class_ptr, CLASS_POLICY_RUNTIME_RETIRING) };
+    unsafe { class_add_policy(class_ptr, ClassLayoutPolicyFlag::RuntimeRetiring) };
 }
 
 pub(crate) unsafe fn class_is_runtime_retiring(class_ptr: *mut u8) -> bool {
-    unsafe { class_has_policy(class_ptr, CLASS_POLICY_RUNTIME_RETIRING) }
+    unsafe { class_has_policy(class_ptr, ClassLayoutPolicyFlag::RuntimeRetiring) }
 }
 
 pub(crate) unsafe fn class_definition_is_finished(class_ptr: *mut u8) -> bool {
-    unsafe { class_has_policy(class_ptr, CLASS_POLICY_DEFINITION_FINISHED) }
+    unsafe { class_has_policy(class_ptr, ClassLayoutPolicyFlag::DefinitionFinished) }
 }
 
 // ---------------------------------------------------------------------------
 // Header aux authority
 // ---------------------------------------------------------------------------
 
-pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_CLASS_INLINE;
-pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_NONE;
-pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_SIDECAR;
-pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_STATE_INLINE;
+pub(crate) use molt_codegen_abi::HeaderAuxKind;
 
 #[inline]
-const fn header_aux_storage_bytes(kind: u16) -> usize {
-    if kind == HEADER_AUX_KIND_SIDECAR {
-        aux_sidecar_size()
-    } else {
-        0
+const fn object_storage_prefix_bytes(kind: HeaderAuxKind, gc_head: bool) -> usize {
+    match kind {
+        HeaderAuxKind::Sidecar => aux_header::aux_sidecar_layout().object_prefix_bytes(gc_head),
+        HeaderAuxKind::ClassInline | HeaderAuxKind::StateInline => {
+            molt_codegen_abi::inline_aux_prefix_bytes(gc_head)
+        }
+        HeaderAuxKind::None => gc_head_bytes(gc_head),
     }
 }
 pub(crate) use molt_codegen_abi::HEADER_CLASS_WORD_BITS_MASK;
@@ -1677,9 +1605,22 @@ pub(crate) use molt_codegen_abi::HEADER_CLASS_WORD_BORROWED;
 pub(crate) use molt_codegen_abi::HEADER_CLASS_WORD_TAG_MASK;
 
 #[derive(Clone, Copy, Debug)]
-struct ObjectAuxSnapshot {
-    kind: u16,
-    word: u64,
+enum ObjectAuxStorage {
+    None,
+    ClassInline(NonNull<MoltAuxWord>),
+    StateInline(NonNull<MoltAuxWord>),
+    Sidecar(NonNull<MoltAuxSidecar>),
+}
+
+impl ObjectAuxStorage {
+    fn kind(self) -> HeaderAuxKind {
+        match self {
+            Self::None => HeaderAuxKind::None,
+            Self::ClassInline(_) => HeaderAuxKind::ClassInline,
+            Self::StateInline(_) => HeaderAuxKind::StateInline,
+            Self::Sidecar(_) => HeaderAuxKind::Sidecar,
+        }
+    }
 }
 
 /// Representation selected before GC tracking/publication. Constructors use
@@ -1692,128 +1633,119 @@ pub(crate) enum ObjectAuxPreselection {
     Sidecar,
 }
 
+/// Project the immutable geometry while the allocation is live.
 #[inline]
-unsafe fn header_aux_snapshot(header: *const MoltHeader) -> ObjectAuxSnapshot {
+unsafe fn header_aux_storage(header: *mut MoltHeader) -> ObjectAuxStorage {
     unsafe {
-        let kind = (*header).aux_kind;
-        debug_assert!(matches!(
-            kind,
-            HEADER_AUX_KIND_NONE
-                | HEADER_AUX_KIND_CLASS_INLINE
-                | HEADER_AUX_KIND_STATE_INLINE
-                | HEADER_AUX_KIND_SIDECAR
-        ));
-        ObjectAuxSnapshot {
-            kind,
-            word: (*header).aux.load(AtomicOrdering::Acquire),
+        match (*header).aux_kind {
+            HeaderAuxKind::None => ObjectAuxStorage::None,
+            HeaderAuxKind::ClassInline => ObjectAuxStorage::ClassInline(NonNull::new_unchecked(
+                inline_aux_word_from_header(header),
+            )),
+            HeaderAuxKind::StateInline => ObjectAuxStorage::StateInline(NonNull::new_unchecked(
+                inline_aux_word_from_header(header),
+            )),
+            HeaderAuxKind::Sidecar => {
+                let prefix = object_storage_prefix_bytes(
+                    HeaderAuxKind::Sidecar,
+                    (*header).has_flag(HEADER_FLAG_GC_HEAD),
+                );
+                ObjectAuxStorage::Sidecar(NonNull::new_unchecked(
+                    header.cast::<u8>().sub(prefix).cast(),
+                ))
+            }
         }
     }
 }
 
+/// The selected inline word shares the header's backing allocation.
 #[inline]
-unsafe fn object_aux_snapshot(data_ptr: *mut u8) -> ObjectAuxSnapshot {
-    unsafe { header_aux_snapshot(header_from_obj_ptr(data_ptr)) }
+unsafe fn inline_aux_word_from_header(header: *mut MoltHeader) -> *mut MoltAuxWord {
+    let has_gc_head = unsafe { (*header).has_flag(HEADER_FLAG_GC_HEAD) };
+    let prefix = molt_codegen_abi::inline_aux_prefix_bytes(has_gc_head);
+    unsafe { header.cast::<u8>().sub(prefix).cast() }
 }
 
 #[inline]
-unsafe fn sidecar_from_snapshot(snapshot: ObjectAuxSnapshot) -> &'static MoltAuxSidecar {
-    debug_assert_eq!(snapshot.kind, HEADER_AUX_KIND_SIDECAR);
-    unsafe { aux_sidecar_from_word(snapshot.word) }
+unsafe fn object_aux_storage(data_ptr: *mut u8) -> ObjectAuxStorage {
+    unsafe { header_aux_storage(header_from_obj_ptr(data_ptr)) }
+}
+
+#[inline]
+unsafe fn object_sidecar(data_ptr: *mut u8) -> Option<NonNull<MoltAuxSidecar>> {
+    match unsafe { object_aux_storage(data_ptr) } {
+        ObjectAuxStorage::Sidecar(sidecar) => Some(sidecar),
+        _ => None,
+    }
 }
 
 /// Select the initial aux representation before allocation and publication.
-fn initial_aux_kind(type_id: u32, size_class: u16, preselection: ObjectAuxPreselection) -> u16 {
+fn initial_aux_kind(
+    type_id: u32,
+    size_class: u16,
+    preselection: ObjectAuxPreselection,
+) -> HeaderAuxKind {
     if size_class == molt_codegen_abi::NO_SIZE_CLASS
         || preselection == ObjectAuxPreselection::Sidecar
         || (preselection == ObjectAuxPreselection::Default
             && matches!(type_id, TYPE_ID_GENERATOR | TYPE_ID_ASYNC_GENERATOR))
     {
-        HEADER_AUX_KIND_SIDECAR
+        HeaderAuxKind::Sidecar
     } else if preselection == ObjectAuxPreselection::ClassInline {
-        HEADER_AUX_KIND_CLASS_INLINE
+        HeaderAuxKind::ClassInline
     } else if preselection == ObjectAuxPreselection::StateInline
         || (preselection == ObjectAuxPreselection::Default
             && matches!(type_id, TYPE_ID_STRING | TYPE_ID_BYTES | TYPE_ID_BYTEARRAY))
     {
-        HEADER_AUX_KIND_STATE_INLINE
+        HeaderAuxKind::StateInline
     } else {
-        HEADER_AUX_KIND_NONE
+        HeaderAuxKind::None
     }
 }
 
 /// Publish the selected representation into a still-private header.
-unsafe fn write_header_aux(header: *mut MoltHeader, kind: u16, word: u64) {
+unsafe fn write_header_aux(header: *mut MoltHeader, kind: HeaderAuxKind) {
     unsafe {
-        std::ptr::write(
-            std::ptr::addr_of_mut!((*header).aux),
-            MoltAuxWord::new(word),
-        );
+        if matches!(
+            kind,
+            HeaderAuxKind::ClassInline | HeaderAuxKind::StateInline
+        ) {
+            inline_aux_word_from_header(header).write(MoltAuxWord::new(0));
+        }
         (*header).aux_kind = kind;
     }
 }
 
-/// Upgrade an unpublished object to stable sidecar storage while preserving
-/// any inline class or state word. Published callers must never use this: a
-/// kind/address transition after publication would be a torn two-word update.
+/// Recover the extent from its admitted size class or the prefix sidecar.
 ///
 /// # Safety
-/// `data_ptr` must refer to a live object that has not been published to any
-/// reader, registry, container, GC traversal, or foreign ABI view.
-#[must_use]
-pub(crate) unsafe fn object_init_sidecar_unpublished(data_ptr: *mut u8) -> bool {
-    unsafe {
-        let header = header_from_obj_ptr(data_ptr);
-        let snapshot = header_aux_snapshot(header);
-        if snapshot.kind == HEADER_AUX_KIND_SIDECAR {
-            return true;
-        }
-        let (class_edge, state) = match snapshot.kind {
-            HEADER_AUX_KIND_CLASS_INLINE => (snapshot.word, 0),
-            HEADER_AUX_KIND_STATE_INLINE => (0, snapshot.word as i64),
-            HEADER_AUX_KIND_NONE => (0, 0),
-            _ => unreachable!("validated aux kind"),
-        };
-        let Some(word) = alloc_aux_sidecar(class_edge, state, 0) else {
-            return false;
-        };
-        (*header).aux.store(word, AtomicOrdering::Release);
-        (*header).aux_kind = HEADER_AUX_KIND_SIDECAR;
-        true
-    }
-}
-
-/// Derive the total allocation size from a stable header snapshot. Oversized
-/// objects carry their exact immutable size in their sidecar.
+/// The auxiliary storage must still belong to a live allocation.
 #[inline]
-fn total_size_from_header_fields(size_class: u16, aux_kind: u16, aux_word: u64) -> usize {
+unsafe fn total_size_from_header_fields(size_class: u16, aux: ObjectAuxStorage) -> usize {
     let sc = size_class as usize;
     if size_class != molt_codegen_abi::NO_SIZE_CLASS && sc < SIZE_CLASS_TABLE.len() {
         SIZE_CLASS_TABLE[sc]
-    } else if aux_kind == HEADER_AUX_KIND_SIDECAR && aux_word != 0 {
-        unsafe { aux_sidecar_from_word(aux_word) }.extended_size()
+    } else if let ObjectAuxStorage::Sidecar(sidecar) = aux {
+        unsafe { sidecar.as_ref() }.extended_size()
     } else {
-        // Class-shaped native frame storage derives its extent from the sealed
-        // class. It does not carry an allocator size class.
+        // A class-shaped frame allocation derives its extent from the sealed class.
         0
     }
 }
 
+/// # Safety
+/// The data pointer must refer to a live managed allocation.
 #[inline]
-pub(crate) fn total_size_from_header(header: &MoltHeader, _data_ptr: *mut u8) -> usize {
-    let snapshot = unsafe { header_aux_snapshot(header) };
-    total_size_from_header_fields(header.size_class, snapshot.kind, snapshot.word)
+pub(crate) unsafe fn total_size_from_header(data_ptr: *mut u8) -> usize {
+    let header = unsafe { header_from_obj_ptr(data_ptr) };
+    unsafe { total_size_from_header_fields((*header).size_class, header_aux_storage(header)) }
 }
 
-/// One object allocation: `head_bytes` of GC head (zero or
-/// [`molt_codegen_abi::GC_HEAD_BYTES`]), then the header and payload, whose rounded extent
-/// is `object_size` and whose size class the header records. `alloc_size`
-/// covers both, and the layout is the allocator's.
+/// The header and payload extent, rounded to the size class if one applies.
+/// The selected auxiliary and GC storage precede this extent.
 #[derive(Clone, Copy)]
 struct ObjectAllocationPlan {
-    alloc_size: usize,
     object_size: usize,
-    head_bytes: usize,
-    layout: Layout,
     size_class: u16,
 }
 
@@ -1828,7 +1760,7 @@ pub(crate) fn boxed_object_total_size(py: &PyToken<'_>, payload_bits: u64) -> Op
         crate::record_memory_error_without_allocation(py);
         return None;
     };
-    if payload % std::mem::size_of::<u64>() != 0 {
+    if !payload.is_multiple_of(molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES) {
         crate::raise_exception::<()>(
             py,
             BuiltinExc::SystemError,
@@ -1856,48 +1788,47 @@ pub(crate) unsafe fn alloc_scoped_boxed_object(
     };
     const GC_HEAD: bool = kind_reserves_gc_head(TYPE_ID_OBJECT);
     const GC_HEAD_FLAG: u32 = if GC_HEAD { HEADER_FLAG_GC_HEAD } else { 0 };
-    let Some(plan) = object_allocation_plan(total_size, gc_head_bytes(GC_HEAD)) else {
+    let Some(plan) = object_allocation_plan(total_size) else {
         crate::record_memory_error_without_allocation(py);
         return MoltObject::none().bits();
     };
-    let storage = allocate(plan.alloc_size);
-    if storage.is_null() {
+    let kind = initial_aux_kind(
+        TYPE_ID_OBJECT,
+        plan.size_class,
+        ObjectAuxPreselection::Default,
+    );
+    let Some((layout, header_offset)) = plan.storage(kind, GC_HEAD) else {
+        record_aux_allocation_failure(kind);
         crate::record_memory_error_without_allocation(py);
         return MoltObject::none().bits();
-    }
+    };
+    let Some(storage) = std::ptr::NonNull::new(allocate(layout.size())) else {
+        record_aux_allocation_failure(kind);
+        crate::record_memory_error_without_allocation(py);
+        return MoltObject::none().bits();
+    };
     unsafe {
-        std::ptr::write_bytes(storage, 0, plan.alloc_size);
-        let header = storage.add(plan.head_bytes).cast::<MoltHeader>();
+        std::ptr::write_bytes(storage.as_ptr(), 0, layout.size());
+        let header = storage.as_ptr().add(header_offset).cast::<MoltHeader>();
         (*header).type_id = TYPE_ID_OBJECT;
-        MoltHeader::initialize_refcount_before_publication(header, 1);
+        MoltHeader::initialize_refcount_before_publication(header);
         MoltHeader::initialize_flags_gc_unpublished(
             header,
             HEADER_FLAG_SCOPED | HEADER_FLAG_RAW_ALLOC | GC_HEAD_FLAG,
         );
         (*header).size_class = plan.size_class;
-        let kind = initial_aux_kind(
-            TYPE_ID_OBJECT,
-            plan.size_class,
-            ObjectAuxPreselection::Default,
-        );
-        let word = if kind == HEADER_AUX_KIND_SIDECAR {
-            let Some(word) = alloc_aux_sidecar(0, 0, plan.extended_size()) else {
-                crate::record_memory_error_without_allocation(py);
-                return MoltObject::none().bits();
-            };
-            word
-        } else {
-            0
-        };
-        write_header_aux(header, kind, word);
-        let data = header.cast::<u8>().add(std::mem::size_of::<MoltHeader>());
+        if kind == HeaderAuxKind::Sidecar {
+            init_prefix_sidecar(storage.cast(), plan.extended_size());
+        }
+        write_header_aux(header, kind);
+        let data = payload_from_header(header);
         gc::gc_track_if_cyclic(py, data, TYPE_ID_OBJECT);
         MoltObject::from_ptr(data).bits()
     }
 }
 
 #[inline]
-fn object_allocation_plan(total_size: usize, head_bytes: usize) -> Option<ObjectAllocationPlan> {
+fn object_allocation_plan(total_size: usize) -> Option<ObjectAllocationPlan> {
     if total_size < std::mem::size_of::<MoltHeader>() {
         return None;
     }
@@ -1907,24 +1838,31 @@ fn object_allocation_plan(total_size: usize, head_bytes: usize) -> Option<Object
     } else {
         total_size
     };
-    let alloc_size = object_size.checked_add(head_bytes)?;
-    let layout = heap_storage_layout(object_size, head_bytes)?;
     Some(ObjectAllocationPlan {
-        alloc_size,
         object_size,
-        head_bytes,
-        layout,
         size_class,
     })
 }
 
 impl ObjectAllocationPlan {
+    fn storage(self, kind: HeaderAuxKind, gc_head: bool) -> Option<(Layout, usize)> {
+        let prefix = object_storage_prefix_bytes(kind, gc_head);
+        Some((heap_storage_layout(self.object_size, prefix)?, prefix))
+    }
+
     fn extended_size(self) -> usize {
         if self.size_class == molt_codegen_abi::NO_SIZE_CLASS {
             self.object_size
         } else {
             0
         }
+    }
+}
+
+#[cold]
+fn record_aux_allocation_failure(kind: HeaderAuxKind) {
+    if kind == HeaderAuxKind::Sidecar {
+        crate::profile_hit_unchecked(&AUX_SIDECAR_ALLOC_FAILURE_COUNT);
     }
 }
 
@@ -1940,11 +1878,7 @@ fn heap_storage_layout(object_size: usize, header_offset: usize) -> Option<Layou
 /// Get the poll function from stable sidecar storage.
 #[inline]
 pub(crate) fn object_poll_fn(data_ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { object_aux_snapshot(data_ptr) };
-    if snapshot.kind != HEADER_AUX_KIND_SIDECAR {
-        return 0;
-    }
-    unsafe { sidecar_from_snapshot(snapshot) }.poll_fn()
+    unsafe { object_sidecar(data_ptr) }.map_or(0, |sidecar| unsafe { sidecar.as_ref() }.poll_fn())
 }
 
 /// Read the immutable typed payload shape selected before publication.
@@ -1954,9 +1888,8 @@ pub(crate) fn object_poll_fn(data_ptr: *mut u8) -> u64 {
 /// layout. This is the only lifecycle dispatch authority for OBJECT payloads.
 #[inline]
 pub(crate) fn object_shape_id(data_ptr: *mut u8) -> ObjectShapeId {
-    let snapshot = unsafe { object_aux_snapshot(data_ptr) };
-    if snapshot.kind == HEADER_AUX_KIND_SIDECAR {
-        let encoded = unsafe { sidecar_from_snapshot(snapshot) }.shape();
+    if let Some(sidecar) = unsafe { object_sidecar(data_ptr) } {
+        let encoded = unsafe { sidecar.as_ref() }.shape();
         if encoded != 0 {
             return ObjectShapeId::from_u16(encoded).expect("corrupt object shape id");
         }
@@ -1973,25 +1906,21 @@ pub(crate) fn object_shape_id(data_ptr: *mut u8) -> ObjectShapeId {
         .unwrap_or(ObjectShapeId::Plain)
 }
 
-/// Set a sidecar-owned payload shape before the object is published.
-/// Conflicting initialization is rejected; published mutation is forbidden.
-#[must_use]
-pub(crate) unsafe fn object_init_shape_unpublished(
+/// Initialize the poll and payload shape in a preselected task sidecar.
+///
+/// # Safety
+/// The object must be unpublished and its sidecar must be freshly allocated.
+pub(crate) unsafe fn object_init_task_unpublished(
     data_ptr: *mut u8,
+    poll_fn: u64,
     shape: ObjectShapeId,
-) -> bool {
-    unsafe {
-        if !object_init_sidecar_unpublished(data_ptr) {
-            return false;
-        }
-        let sidecar = sidecar_from_snapshot(object_aux_snapshot(data_ptr));
-        sidecar
-            .shape
-            .try_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, |current| {
-                (current == 0 || current == shape as u64).then_some(shape as u64)
-            })
-            .is_ok()
-    }
+) {
+    let sidecar =
+        unsafe { object_sidecar(data_ptr) }.expect("task allocation reserves its sidecar");
+    let sidecar = unsafe { sidecar.as_ref() };
+    debug_assert_eq!(sidecar.shape.load(AtomicOrdering::Relaxed), 0);
+    sidecar.poll_fn.store(poll_fn, AtomicOrdering::Release);
+    sidecar.shape.store(shape as u64, AtomicOrdering::Release);
 }
 
 /// Resolve a task constructor's code pointer to its immutable lifecycle shape.
@@ -2102,93 +2031,32 @@ fn net_task_shape_for_poll_fn(poll_fn: u64) -> Option<ObjectShapeId> {
     .map(|(_, shape)| shape)
 }
 
-/// Initialize a poll function before publication, selecting sidecar storage if
-/// necessary.
-///
-/// # Safety
-/// `data_ptr` must still satisfy `object_init_sidecar_unpublished`'s unpublished
-/// object contract.
-#[must_use]
-pub(crate) unsafe fn object_init_poll_fn_unpublished(data_ptr: *mut u8, poll_fn: u64) -> bool {
+#[inline]
+unsafe fn object_state_word(data_ptr: *mut u8) -> Option<NonNull<MoltAuxWord>> {
     unsafe {
-        if !object_init_sidecar_unpublished(data_ptr) {
-            return false;
+        match object_aux_storage(data_ptr) {
+            ObjectAuxStorage::StateInline(word) => Some(word),
+            ObjectAuxStorage::Sidecar(sidecar) => Some(NonNull::new_unchecked(
+                std::ptr::addr_of_mut!((*sidecar.as_ptr()).state),
+            )),
+            ObjectAuxStorage::None | ObjectAuxStorage::ClassInline(_) => None,
         }
-        let sidecar = sidecar_from_snapshot(object_aux_snapshot(data_ptr));
-        sidecar.poll_fn.store(poll_fn, AtomicOrdering::Release);
-        true
     }
 }
 
-#[inline]
-fn object_state_raw(data_ptr: *mut u8) -> i64 {
-    let snapshot = unsafe { object_aux_snapshot(data_ptr) };
-    match snapshot.kind {
-        HEADER_AUX_KIND_STATE_INLINE => snapshot.word as i64,
-        HEADER_AUX_KIND_SIDECAR => unsafe { sidecar_from_snapshot(snapshot) }.state(),
-        _ => 0,
-    }
-}
-
-#[inline]
 /// Read non-class state. Class and state coexist in separate sidecar lanes.
 pub(crate) fn object_state(data_ptr: *mut u8) -> i64 {
-    object_state_raw(data_ptr)
-}
-
-/// Initialize state before publication, selecting inline or sidecar storage
-/// while it is still safe to choose the object's immutable representation.
-///
-/// # Safety
-/// `data_ptr` must not yet be published to any reader.
-#[must_use]
-pub(crate) unsafe fn object_init_state_unpublished(data_ptr: *mut u8, state: i64) -> bool {
-    unsafe {
-        let header = header_from_obj_ptr(data_ptr);
-        let snapshot = header_aux_snapshot(header);
-        match snapshot.kind {
-            HEADER_AUX_KIND_NONE => {
-                (*header).aux.store(state as u64, AtomicOrdering::Release);
-                (*header).aux_kind = HEADER_AUX_KIND_STATE_INLINE;
-            }
-            HEADER_AUX_KIND_STATE_INLINE => {
-                (*header).aux.store(state as u64, AtomicOrdering::Release);
-            }
-            HEADER_AUX_KIND_CLASS_INLINE => {
-                if !object_init_sidecar_unpublished(data_ptr) {
-                    return false;
-                }
-                sidecar_from_snapshot(object_aux_snapshot(data_ptr))
-                    .state
-                    .store(state as u64, AtomicOrdering::Release);
-            }
-            HEADER_AUX_KIND_SIDECAR => {
-                sidecar_from_snapshot(snapshot)
-                    .state
-                    .store(state as u64, AtomicOrdering::Release);
-            }
-            _ => unreachable!("validated aux kind"),
-        }
-        true
-    }
+    unsafe { object_state_word(data_ptr) }.map_or(0, |word| {
+        unsafe { word.as_ref() }.load(AtomicOrdering::Acquire) as i64
+    })
 }
 
 /// Mutate state without changing the published aux kind/address.
 pub(crate) fn object_set_state(data_ptr: *mut u8, state: i64) {
-    let snapshot = unsafe { object_aux_snapshot(data_ptr) };
-    match snapshot.kind {
-        HEADER_AUX_KIND_STATE_INLINE => unsafe {
-            (*header_from_obj_ptr(data_ptr))
-                .aux
-                .store(state as u64, AtomicOrdering::Release);
-        },
-        HEADER_AUX_KIND_SIDECAR => unsafe {
-            sidecar_from_snapshot(snapshot)
-                .state
-                .store(state as u64, AtomicOrdering::Release);
-        },
-        _ => panic!("published object state requires preselected state or sidecar aux storage"),
-    }
+    let word = unsafe { object_state_word(data_ptr) }
+        .expect("published object state requires preselected state or sidecar aux storage");
+    let word = unsafe { word.as_ref() };
+    word.store(state as u64, AtomicOrdering::Release);
 }
 
 /// Atomically OR `bits` into the state lane without changing the published
@@ -2196,20 +2064,10 @@ pub(crate) fn object_set_state(data_ptr: *mut u8, state: i64) {
 /// uses this, not a load and a store: under free-threaded execution two
 /// writers that each load and then store can lose one writer's bit.
 pub(crate) fn object_state_fetch_or(data_ptr: *mut u8, bits: i64) -> i64 {
-    let snapshot = unsafe { object_aux_snapshot(data_ptr) };
-    match snapshot.kind {
-        HEADER_AUX_KIND_STATE_INLINE => unsafe {
-            (*header_from_obj_ptr(data_ptr))
-                .aux
-                .fetch_or(bits as u64, AtomicOrdering::AcqRel) as i64
-        },
-        HEADER_AUX_KIND_SIDECAR => unsafe {
-            sidecar_from_snapshot(snapshot)
-                .state
-                .fetch_or(bits as u64, AtomicOrdering::AcqRel) as i64
-        },
-        _ => panic!("published object state requires preselected state or sidecar aux storage"),
-    }
+    let word = unsafe { object_state_word(data_ptr) }
+        .expect("published object state requires preselected state or sidecar aux storage");
+    let word = unsafe { word.as_ref() };
+    word.fetch_or(bits as u64, AtomicOrdering::AcqRel) as i64
 }
 
 // ---------------------------------------------------------------------------
@@ -2272,8 +2130,8 @@ pub(crate) fn molt_obj_set_state_attached_body(
 ///
 /// # Safety
 /// `storage` must identify 8-byte-aligned exclusively writable storage of at
-/// least `molt_codegen_abi::GC_HEAD_BYTES + MoltHeader::SIZE + payload_size_bytes` bytes: the
-/// instance is cycle-capable, so its GC head precedes its header. The caller must keep it
+/// least `molt_codegen_abi::inline_aux_prefix_bytes(true) + size_of::<MoltHeader>() +
+/// payload_size_bytes` bytes. The caller must keep it
 /// valid until every owner, including cyclic/internal owners, has been released
 /// and terminal cleanup has completed. Neither returning a boxed reference nor
 /// dropping only the caller's initial reference establishes that condition.
@@ -2309,23 +2167,22 @@ pub(crate) unsafe fn molt_object_init_stack_attached_body(
                 return crate::molt_object_new_bound_attached_body(_py, cls_bits);
             }
             const _: () = assert!(kind_reserves_gc_head(TYPE_ID_OBJECT));
-            let Some(total) =
-                (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<MoltHeader>()).checked_add(payload)
+            const PREFIX: usize = object_storage_prefix_bytes(HeaderAuxKind::ClassInline, true);
+            let Some(total) = (PREFIX + std::mem::size_of::<MoltHeader>()).checked_add(payload)
             else {
                 return MoltObject::none().bits();
             };
             std::ptr::write_bytes(storage, 0, total);
-            let header = storage.add(molt_codegen_abi::GC_HEAD_BYTES) as *mut MoltHeader;
+            let header = storage.add(PREFIX).cast::<MoltHeader>();
             (*header).type_id = class_instance_type_id(cls_ptr);
-            MoltHeader::initialize_refcount_before_publication(header, 1);
+            MoltHeader::initialize_refcount_before_publication(header);
             MoltHeader::initialize_flags_gc_unpublished(
                 header,
                 HEADER_FLAG_SCOPED | HEADER_FLAG_GC_HEAD,
             );
             (*header).size_class = molt_codegen_abi::NO_SIZE_CLASS;
-            (*header).aux_kind = HEADER_AUX_KIND_CLASS_INLINE;
-            std::ptr::write(std::ptr::addr_of_mut!((*header).aux), MoltAuxWord::new(0));
-            let data_ptr = header.cast::<u8>().add(std::mem::size_of::<MoltHeader>());
+            write_header_aux(header, HeaderAuxKind::ClassInline);
+            let data_ptr = payload_from_header(header);
             assert!(object_init_class_edge_unpublished(
                 _py,
                 data_ptr,
@@ -2373,7 +2230,7 @@ fn release_shutdown_owned_bits(_py: &PyToken<'_>, bits: u64) {
         return;
     };
     unsafe {
-        let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+        let header_ptr = header_from_obj_ptr(ptr);
         if (*header_ptr).has_flag(HEADER_FLAG_HAS_ABI_VIEW) {
             molt_cpython_abi::bridge::GLOBAL_BRIDGE.prepare_runtime_immortal_for_shutdown(bits);
         }
@@ -2420,13 +2277,11 @@ pub(crate) const fn kind_reserves_gc_head(type_id: u32) -> bool {
 /// Bytes an allocation reserves before its header.
 #[inline(always)]
 const fn gc_head_bytes(gc_head: bool) -> usize {
-    if gc_head { molt_codegen_abi::GC_HEAD_BYTES } else { 0 }
-}
-
-/// Bytes an allocation with these header flags reserves before its header.
-#[inline(always)]
-pub(crate) const fn gc_head_bytes_for_flags(flags: u32) -> usize {
-    gc_head_bytes(flags & HEADER_FLAG_GC_HEAD != 0)
+    if gc_head {
+        molt_codegen_abi::GC_HEAD_BYTES
+    } else {
+        0
+    }
 }
 
 /// What a fixed-size allocation was for, as the fatal diagnostic names it
@@ -2559,7 +2414,7 @@ fn alloc_object_zeroed_with_aux_policy(
     gc_head: bool,
 ) -> *mut u8 {
     crate::gil_assert();
-    let Some(plan) = object_allocation_plan(total_size, gc_head_bytes(gc_head)) else {
+    let Some(plan) = object_allocation_plan(total_size) else {
         if debug_oom() {
             eprintln!(
                 "molt OOM alloc_object_zeroed type_id={} invalid total_size={}",
@@ -2570,18 +2425,14 @@ fn alloc_object_zeroed_with_aux_policy(
         return std::ptr::null_mut();
     };
     let aux_kind = initial_aux_kind(type_id, plan.size_class, aux);
-    let prefix_bytes = header_aux_storage_bytes(aux_kind);
-    let header_offset = plan.head_bytes + prefix_bytes;
-    let layout = if prefix_bytes == 0 {
-        plan.layout
-    } else {
-        let Some(combined) = heap_storage_layout(plan.object_size, header_offset) else {
-            crate::record_memory_error_without_allocation(_py);
-            return std::ptr::null_mut();
-        };
-        combined
+    let has_sidecar = aux_kind == HeaderAuxKind::Sidecar;
+    let Some((layout, header_offset)) = plan.storage(aux_kind, gc_head) else {
+        record_aux_allocation_failure(aux_kind);
+        crate::record_memory_error_without_allocation(_py);
+        return std::ptr::null_mut();
     };
     if crate::resource::charge_allocation(layout.size()).is_err() {
+        record_aux_allocation_failure(aux_kind);
         crate::record_memory_error_without_allocation(_py);
         return std::ptr::null_mut();
     }
@@ -2593,7 +2444,7 @@ fn alloc_object_zeroed_with_aux_policy(
                 not(target_arch = "wasm32"),
                 not(miri)
             ))]
-            let _scope = (prefix_bytes != 0).then(|| {
+            let _scope = has_sidecar.then(|| {
                 crate::attestation_probe::AllocationScopeGuard::enter(
                     crate::attestation_probe::AllocationScope::SidecarObjectAllocate,
                 )
@@ -2602,6 +2453,7 @@ fn alloc_object_zeroed_with_aux_policy(
         };
         let Some(storage) = std::ptr::NonNull::new(ptr) else {
             crate::resource::release_allocation(layout.size());
+            record_aux_allocation_failure(aux_kind);
             if debug_oom() {
                 eprintln!(
                     "molt OOM alloc_object_zeroed type_id={} total_size={}",
@@ -2615,23 +2467,21 @@ fn alloc_object_zeroed_with_aux_policy(
         let header = ptr.add(header_offset).cast::<MoltHeader>();
         let head_flag = if gc_head { HEADER_FLAG_GC_HEAD } else { 0 };
         (*header).type_id = type_id;
-        MoltHeader::initialize_refcount_before_publication(header, 1);
+        MoltHeader::initialize_refcount_before_publication(header);
         if unpublished {
             MoltHeader::initialize_flags_gc_unpublished(header, head_flag);
         } else {
             MoltHeader::initialize_flags_before_publication(header, head_flag);
         }
         (*header).size_class = plan.size_class;
-        let aux_word = if prefix_bytes == 0 {
-            0
-        } else {
-            init_prefix_sidecar(storage.cast(), plan.extended_size())
-        };
-        write_header_aux(header, aux_kind, aux_word);
+        if has_sidecar {
+            init_prefix_sidecar(storage.cast(), plan.extended_size());
+        }
+        write_header_aux(header, aux_kind);
         if crate::profile_enabled(_py) {
             record_allocation_profile(_py, header, type_id, layout.size());
         }
-        let data_ptr = header.cast::<u8>().add(std::mem::size_of::<MoltHeader>());
+        let data_ptr = payload_from_header(header);
         // Only a head-bearing allocation can be a member; a kind without a
         // head never tracks, and an exact `object()` has none.
         if gc_head {
@@ -2676,9 +2526,18 @@ pub(crate) fn alloc_object_with_aux(
     alloc_object_zeroed_with_aux(_py, total_size, type_id, aux)
 }
 
+/// # Safety
+/// `ptr` must be the payload address in a managed object allocation.
 #[inline(always)]
 pub(crate) unsafe fn header_from_obj_ptr(ptr: *mut u8) -> *mut MoltHeader {
-    unsafe { ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader }
+    unsafe { ptr.cast::<MoltHeader>().sub(1) }
+}
+
+/// # Safety
+/// `header` must point to the header in a managed object allocation.
+#[inline(always)]
+unsafe fn payload_from_header(header: *mut MoltHeader) -> *mut u8 {
+    unsafe { header.add(1).cast() }
 }
 
 // On wasm32 profile_hit is a guaranteed no-op, so inline this function to let
@@ -2697,11 +2556,11 @@ fn profile_alloc_type(_py: &PyToken<'_>, type_id: u32) {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(always))]
-fn profile_alloc_aux_kind(_py: &PyToken<'_>, aux_kind: u16) {
+fn profile_alloc_aux_kind(_py: &PyToken<'_>, aux_kind: HeaderAuxKind) {
     match aux_kind {
-        HEADER_AUX_KIND_CLASS_INLINE => profile_hit(_py, &AUX_CLASS_INLINE_COUNT),
-        HEADER_AUX_KIND_STATE_INLINE => profile_hit(_py, &AUX_STATE_INLINE_COUNT),
-        _ => {}
+        HeaderAuxKind::ClassInline => profile_hit(_py, &AUX_CLASS_INLINE_COUNT),
+        HeaderAuxKind::StateInline => profile_hit(_py, &AUX_STATE_INLINE_COUNT),
+        HeaderAuxKind::None | HeaderAuxKind::Sidecar => {}
     }
 }
 
@@ -2746,19 +2605,20 @@ pub(crate) unsafe fn object_type_id(ptr: *mut u8) -> u32 {
 pub(crate) unsafe fn object_payload_size(ptr: *mut u8) -> usize {
     unsafe {
         let header = &*header_from_obj_ptr(ptr);
-        let total = total_size_from_header(header, ptr);
-        if total == 0 && header.has_flag(HEADER_FLAG_SCOPED) {
-            let snapshot = header_aux_snapshot(header);
-            if snapshot.kind == HEADER_AUX_KIND_CLASS_INLINE
-                && let Some(class) =
-                    obj_from_bits(object_class_bits_from_word(snapshot.word)).as_ptr()
-                && object_type_id(class) == TYPE_ID_TYPE
-            {
-                // Stack construction admits exactly the sealed class extent.
-                // No allocator size-class exists for these scoped payloads.
-                return layout::class_cached_layout_size(class)
-                    .expect("stack instance requires sealed layout extent");
-            }
+        let total = total_size_from_header(ptr);
+        if total == 0
+            && header.has_flag(HEADER_FLAG_SCOPED)
+            && let ObjectAuxStorage::ClassInline(word) = object_aux_storage(ptr)
+            && let Some(class) = obj_from_bits(object_class_bits_from_word(
+                word.as_ref().load(AtomicOrdering::Acquire),
+            ))
+            .as_ptr()
+            && object_type_id(class) == TYPE_ID_TYPE
+        {
+            // Stack construction admits exactly the sealed class extent.
+            // No allocator size-class exists for these scoped payloads.
+            return layout::class_cached_layout_size(class)
+                .expect("stack instance requires sealed layout extent");
         }
         total.saturating_sub(std::mem::size_of::<MoltHeader>())
     }
@@ -2785,13 +2645,10 @@ pub(crate) unsafe fn instance_dict_bits_ptr(ptr: *mut u8) -> *mut u64 {
         }
         if native_instance::has_fields(ptr) {
             let size = native_instance::field_payload_size(ptr);
-            return if size < std::mem::size_of::<u64>() {
-                std::ptr::null_mut()
-            } else {
-                native_instance::field_base(ptr)
-                    .add(size - std::mem::size_of::<u64>())
-                    .cast()
-            };
+            return molt_codegen_abi::InstanceDictTail::slot(
+                native_instance::field_base(ptr),
+                size,
+            );
         }
         // The physical kind admits class layout only when its immutable
         // subshape does too. Native payloads may own their final word; logical
@@ -2799,11 +2656,7 @@ pub(crate) unsafe fn instance_dict_bits_ptr(ptr: *mut u8) -> *mut u64 {
         if !object_has_class_shape(ptr) || object_class_bits(ptr) == 0 {
             return std::ptr::null_mut();
         }
-        let payload = object_payload_size(ptr);
-        if payload < std::mem::size_of::<u64>() {
-            return std::ptr::null_mut();
-        }
-        ptr.add(payload - std::mem::size_of::<u64>()) as *mut u64
+        molt_codegen_abi::InstanceDictTail::slot(ptr, object_payload_size(ptr))
     }
 }
 
@@ -2868,12 +2721,9 @@ unsafe fn object_class_bits_from_word(word: u64) -> u64 {
 
 #[inline]
 unsafe fn object_class_word(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    match snapshot.kind {
-        HEADER_AUX_KIND_CLASS_INLINE => snapshot.word,
-        HEADER_AUX_KIND_SIDECAR => unsafe { sidecar_from_snapshot(snapshot) }.class_edge(),
-        _ => 0,
-    }
+    unsafe { class_edge_target(ptr) }.map_or(0, |word| {
+        unsafe { word.as_ref() }.load(AtomicOrdering::Acquire)
+    })
 }
 
 #[inline]
@@ -2889,11 +2739,13 @@ pub(crate) unsafe fn object_has_class_edge(ptr: *mut u8) -> bool {
 /// container skips every class and shape resolution.
 #[inline(always)]
 pub(crate) unsafe fn object_has_bare_payload(ptr: *mut u8) -> bool {
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    match snapshot.kind {
-        HEADER_AUX_KIND_CLASS_INLINE => snapshot.word & HEADER_CLASS_WORD_BITS_MASK == 0,
-        HEADER_AUX_KIND_SIDECAR => false,
-        _ => true,
+    match unsafe { object_aux_storage(ptr) } {
+        ObjectAuxStorage::ClassInline(word) => {
+            unsafe { word.as_ref() }.load(AtomicOrdering::Acquire) & HEADER_CLASS_WORD_BITS_MASK
+                == 0
+        }
+        ObjectAuxStorage::Sidecar(_) => false,
+        ObjectAuxStorage::None | ObjectAuxStorage::StateInline(_) => true,
     }
 }
 
@@ -2965,16 +2817,14 @@ unsafe fn validated_class_edge_bits(bits: u64) -> Option<u64> {
 }
 
 #[inline]
-unsafe fn class_edge_target(
-    ptr: *mut u8,
-    snapshot: ObjectAuxSnapshot,
-) -> Option<&'static MoltAuxWord> {
+unsafe fn class_edge_target(ptr: *mut u8) -> Option<NonNull<MoltAuxWord>> {
     unsafe {
-        match snapshot.kind {
-            HEADER_AUX_KIND_CLASS_INLINE => Some(&(*header_from_obj_ptr(ptr)).aux),
-            HEADER_AUX_KIND_SIDECAR => Some(&sidecar_from_snapshot(snapshot).class_edge),
-            HEADER_AUX_KIND_NONE | HEADER_AUX_KIND_STATE_INLINE => None,
-            _ => unreachable!("validated aux kind"),
+        match object_aux_storage(ptr) {
+            ObjectAuxStorage::ClassInline(word) => Some(word),
+            ObjectAuxStorage::Sidecar(sidecar) => Some(NonNull::new_unchecked(
+                std::ptr::addr_of_mut!((*sidecar.as_ptr()).class_edge),
+            )),
+            ObjectAuxStorage::None | ObjectAuxStorage::StateInline(_) => None,
         }
     }
 }
@@ -2999,8 +2849,7 @@ unsafe fn admitted_class_edge(_py: &PyToken<'_>, ptr: *mut u8, bits: u64) -> Opt
     {
         return None;
     }
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    unsafe { class_edge_target(ptr, snapshot) }?;
+    unsafe { class_edge_target(ptr) }?;
     Some(new_bits)
 }
 
@@ -3018,10 +2867,10 @@ unsafe fn replace_published_class_edge(
     let Some(new_bits) = (unsafe { admitted_class_edge(_py, ptr, bits) }) else {
         return false;
     };
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    let Some(target) = (unsafe { class_edge_target(ptr, snapshot) }) else {
+    let Some(target) = (unsafe { class_edge_target(ptr) }) else {
         return false;
     };
+    let target = unsafe { target.as_ref() };
 
     let new_owned = new_bits != 0 && ownership == ClassEdgeOwnership::Owned;
     let new_word = class_word(new_bits, ownership);
@@ -3077,10 +2926,10 @@ pub(crate) unsafe fn object_init_class_edge_unpublished(
     if !unsafe { native_instance::class_edge_fits(ptr, new_bits) } {
         return false;
     }
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    let Some(target) = (unsafe { class_edge_target(ptr, snapshot) }) else {
+    let Some(target) = (unsafe { class_edge_target(ptr) }) else {
         return false;
     };
+    let target = unsafe { target.as_ref() };
     if target.load(AtomicOrdering::Acquire) != 0 {
         return false;
     }
@@ -3103,10 +2952,10 @@ pub(crate) unsafe fn object_init_class_edge_unpublished(
 #[must_use]
 pub(crate) unsafe fn object_clear_class_edge_unpublished(_py: &PyToken<'_>, ptr: *mut u8) -> bool {
     crate::gil_assert();
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    let Some(target) = (unsafe { class_edge_target(ptr, snapshot) }) else {
+    let Some(target) = (unsafe { class_edge_target(ptr) }) else {
         return false;
     };
+    let target = unsafe { target.as_ref() };
     let old_word = target.swap(0, AtomicOrdering::AcqRel);
     let old_bits = unsafe { object_class_bits_from_word(old_word) };
     if old_bits != 0 && old_word & HEADER_CLASS_WORD_BORROWED == 0 {
@@ -3120,10 +2969,10 @@ pub(crate) unsafe fn object_clear_class_edge_unpublished(_py: &PyToken<'_>, ptr:
 /// cleared. The caller releases the returned edge only after every other
 /// inline, backing, ABI, and side-registry source is empty.
 pub(crate) unsafe fn object_detach_class_edge(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { object_aux_snapshot(ptr) };
-    let Some(target) = (unsafe { class_edge_target(ptr, snapshot) }) else {
+    let Some(target) = (unsafe { class_edge_target(ptr) }) else {
         return 0;
     };
+    let target = unsafe { target.as_ref() };
     let old_word = target.swap(0, AtomicOrdering::AcqRel);
     if old_word & HEADER_CLASS_WORD_BORROWED != 0 {
         0
@@ -3253,7 +3102,12 @@ pub(crate) unsafe fn class_refresh_declared_finalizer_flag(_py: &PyToken<'_>, cl
         let has_finalizer = obj_from_bits(layout::class_dict_bits(class_ptr))
             .as_ptr()
             .is_some_and(|dict| {
-                crate::object::ops::dict_get_str_bytes_borrowed(_py, dict, b"__del__").is_some()
+                crate::object::ops::dict_get_str_bytes_borrowed(
+                    _py,
+                    dict,
+                    crate::NameId::DunderDel.as_c_str().to_bytes(),
+                )
+                .is_some()
             });
 
         let header = header_from_obj_ptr(class_ptr);
@@ -3274,9 +3128,9 @@ pub(crate) unsafe fn class_refresh_declared_finalizer_flag(_py: &PyToken<'_>, cl
 /// backing, never by user-visible physical fields.
 pub(crate) unsafe fn class_reserved_layout_tail(_py: &PyToken<'_>, class_ptr: *mut u8) -> usize {
     if unsafe { class_instance_shape_id(class_ptr) } == ObjectShapeId::DictSubclass {
-        layout::DICT_SUBCLASS_RESERVED_TAIL
+        std::mem::size_of::<molt_codegen_abi::DictSubclassTail>()
     } else {
-        std::mem::size_of::<u64>()
+        std::mem::size_of::<molt_codegen_abi::InstanceDictTail>()
     }
 }
 
@@ -3398,7 +3252,7 @@ pub(crate) unsafe fn class_finish_definition(
         if crate::exception_pending(_py) {
             return Err(());
         }
-        if class_has_policy(class_ptr, CLASS_POLICY_DEFINITION_FINISHING) {
+        if class_has_policy(class_ptr, ClassLayoutPolicyFlag::DefinitionFinishing) {
             crate::raise_exception::<()>(
                 _py,
                 BuiltinExc::RuntimeError,
@@ -3406,7 +3260,8 @@ pub(crate) unsafe fn class_finish_definition(
             );
             return Err(());
         }
-        let finish_guard = ClassDefinitionFinishGuard::begin(class_policy_word(class_ptr));
+        let finish_guard =
+            ClassDefinitionFinishGuard::begin(&*ClassScalarStorage::layout_policy(class_ptr));
         // A finished class may be consumed by callback-free GC traversal, so
         // every physical-layout ancestor must already own its concrete record. Seal
         // bases in root-to-leaf order before reading them during this class's
@@ -3526,7 +3381,7 @@ pub(crate) unsafe fn memoryview_stride(ptr: *mut u8) -> isize {
 }
 
 pub(crate) unsafe fn memoryview_readonly(ptr: *mut u8) -> bool {
-    unsafe { (*memoryview_ptr(ptr)).readonly != 0 }
+    unsafe { (*memoryview_ptr(ptr)).readonly }
 }
 
 pub(crate) unsafe fn memoryview_ndim(ptr: *mut u8) -> usize {
@@ -3536,7 +3391,7 @@ pub(crate) unsafe fn memoryview_ndim(ptr: *mut u8) -> usize {
 pub(crate) unsafe fn memoryview_released(ptr: *mut u8) -> bool {
     unsafe {
         let view = &*memoryview_ptr(ptr);
-        if view.released != 0 {
+        if view.released {
             return true;
         }
         match view.kind.scope() {
@@ -3659,7 +3514,7 @@ pub(crate) unsafe fn inc_ref_ptr(_py: &PyToken<'_>, ptr: *mut u8) {
         if ptr.is_null() {
             return;
         }
-        let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+        let header_ptr = header_from_obj_ptr(ptr);
         let type_id = (*header_ptr).type_id;
         // Type-id validity is a MEMORY-SAFETY boundary, not a debug concern: a
         // header whose `type_id` is out of the valid heap range means `ptr` does
@@ -3781,7 +3636,7 @@ pub(crate) unsafe fn inc_ref_n_ptr(_py: &PyToken<'_>, ptr: *mut u8, count: usize
         if ptr.is_null() || count == 0 {
             return;
         }
-        let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+        let header_ptr = header_from_obj_ptr(ptr);
         // Type-id validity is a MEMORY-SAFETY boundary (mirror `inc_ref_ptr`):
         // a corrupted/freed header must not have its `flags`/`ref_count` touched.
         let type_id = (*header_ptr).type_id;
@@ -4111,7 +3966,7 @@ fn record_allocation_profile(
     type_id: u32,
     alloc_size: usize,
 ) {
-    let aux_kind = unsafe { header_aux_snapshot(header) }.kind;
+    let aux_kind = unsafe { (*header).aux_kind };
     profile_hit(py, &ALLOC_COUNT);
     profile_hit_bytes(py, &ALLOC_BYTES_TOTAL, alloc_size as u64);
     profile_alloc_aux_kind(py, aux_kind);
@@ -4122,8 +3977,21 @@ fn record_allocation_profile(
 /// The boxed allocation shape owns all words, including the payload tail. No
 /// named field table or trailing instance-dictionary word exists in this shape.
 unsafe fn boxed_payload_field_slots(ptr: *mut u8) -> impl Iterator<Item = *mut u64> {
-    let words = unsafe { object_payload_size(ptr) } / std::mem::size_of::<u64>();
+    let words = unsafe { object_payload_size(ptr) } / molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
     (0..words).map(move |index| unsafe { ptr.cast::<u64>().add(index) })
+}
+
+unsafe fn task_boxed_payload_slots(
+    ptr: *mut u8,
+    resource: ObjectShapeResourceSlot,
+) -> impl Iterator<Item = *mut u64> {
+    let first_python_slot = match resource {
+        ObjectShapeResourceSlot::None => 0,
+        ObjectShapeResourceSlot::IoSocket | ObjectShapeResourceSlot::Websocket => {
+            molt_codegen_abi::IoWaitPrefix::FIRST_PYTHON_WORD
+        }
+    };
+    unsafe { boxed_payload_field_slots(ptr) }.skip(first_python_slot)
 }
 
 /// Typed projection of the payload edges layered under OBJECT/WEAKREF.
@@ -4136,13 +4004,8 @@ pub(crate) unsafe fn object_shape_visit_owned_edges(
 ) {
     let shape = object_shape_id(ptr);
     if object_shape_is_task(shape) {
-        let slots = unsafe { object_payload_size(ptr) } / std::mem::size_of::<u64>();
-        let first_python_slot = usize::from(!matches!(
-            object_shape_resource_slot(shape),
-            ObjectShapeResourceSlot::None
-        ));
-        for index in first_python_slot..slots {
-            visit(unsafe { *(ptr as *const u64).add(index) });
+        for slot in unsafe { task_boxed_payload_slots(ptr, object_shape_resource_slot(shape)) } {
+            visit(unsafe { slot.read() });
         }
         crate::async_rt::scheduler::task_visit_owned_edges(py, ptr, &mut visit);
         return;
@@ -4198,7 +4061,6 @@ pub(crate) unsafe fn object_shape_clear_cycle_edges(
 ) {
     let shape = object_shape_id(ptr);
     if object_shape_is_task(shape) {
-        let slots = unsafe { object_payload_size(ptr) } / std::mem::size_of::<u64>();
         let none = MoltObject::none().bits();
         let resource_slot = object_shape_resource_slot(shape);
         // Only an I/O-driver future owns a socket or websocket slot, and such
@@ -4210,13 +4072,13 @@ pub(crate) unsafe fn object_shape_clear_cycle_edges(
         );
         #[cfg(molt_net)]
         let detached_resource = match resource_slot {
-            ObjectShapeResourceSlot::IoSocket => io_wait_detach_resource(ptr),
-            ObjectShapeResourceSlot::Websocket => ws_wait_detach_resource(ptr),
+            ObjectShapeResourceSlot::IoSocket | ObjectShapeResourceSlot::Websocket => {
+                crate::async_rt::io_poller::detach_readiness_wait_resource(ptr)
+            }
             ObjectShapeResourceSlot::None => none,
         };
-        let first_python_slot = usize::from(resource_slot != ObjectShapeResourceSlot::None);
-        for index in first_python_slot..slots {
-            let bits = unsafe { (ptr as *mut u64).add(index).replace(none) };
+        for slot in unsafe { task_boxed_payload_slots(ptr, resource_slot) } {
+            let bits = unsafe { slot.replace(none) };
             detached_sink.detach_if_heap(bits);
         }
         crate::async_rt::scheduler::task_detach_owned_edges(py, ptr, detached_sink);
@@ -4339,7 +4201,7 @@ unsafe fn dec_ref_ptr_with_validated_type_id(
             if ptr.is_null() {
                 return;
             }
-            let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+            let header_ptr = header_from_obj_ptr(ptr);
             let type_id = validated_type_id.unwrap_or_else(|| (*header_ptr).type_id);
             // Type-id validity is a MEMORY-SAFETY boundary (see `inc_ref_ptr`). This
             // `type_id` drives the dealloc switch below (reading type-specific inner
@@ -4353,8 +4215,6 @@ unsafe fn dec_ref_ptr_with_validated_type_id(
                 fatal_invalid_dec_ref_header(ptr, type_id);
             }
             let header_flags = (*header_ptr).load_synchronized_flags();
-            let header_size_class = (*header_ptr).size_class;
-            let header_aux = header_aux_snapshot(header_ptr);
             if (header_flags & HEADER_FLAG_IMMORTAL) != 0 {
                 return;
             }
@@ -4372,6 +4232,8 @@ unsafe fn dec_ref_ptr_with_validated_type_id(
                 trace_dec_ref_transition(ptr, type_id, prev);
             }
             if should_finalize {
+                let header_size_class = (*header_ptr).size_class;
+                let header_aux = header_aux_storage(header_ptr);
                 let next_tee_link = dec_ref_ptr_terminal(
                     py,
                     ptr,
@@ -4497,7 +4359,7 @@ fn fatal_invalid_dec_ref_header(ptr: *mut u8, type_id: u32) -> ! {
 /// window, terminal edge detach, typed resource teardown and physical free. It
 /// stays out of line so the release edge inlined at every runtime `dec_ref_*`
 /// call site does not carry a private copy of this lifecycle. The `header_*`
-/// arguments are the caller's pre-release header snapshot.
+/// arguments carry pre-release flags and the geometry of the terminal allocation.
 #[inline(never)]
 unsafe fn dec_ref_ptr_terminal(
     py: &PyToken<'_>,
@@ -4505,7 +4367,7 @@ unsafe fn dec_ref_ptr_terminal(
     type_id: u32,
     header_flags: u32,
     header_size_class: u16,
-    header_aux: ObjectAuxSnapshot,
+    header_aux: ObjectAuxStorage,
 ) -> Option<u64> {
     unsafe {
         if type_id == TYPE_ID_OBJECT
@@ -4542,18 +4404,19 @@ unsafe fn free_plain_leaf(
     ptr: *mut u8,
     header_flags: u32,
     header_size_class: u16,
-    header_aux: ObjectAuxSnapshot,
+    header_aux: ObjectAuxStorage,
 ) -> bool {
     // Compiled inline frees test the same flags.
     const OBSERVED: u32 = molt_codegen_abi::object_lifecycle::OBSERVED_DEATH_FLAGS;
     unsafe {
-        if header_flags & OBSERVED != 0
-            || header_aux.kind != HEADER_AUX_KIND_CLASS_INLINE
-            || header_aux.word & HEADER_CLASS_WORD_BORROWED != 0
-        {
+        let ObjectAuxStorage::ClassInline(class_edge) = header_aux else {
+            return false;
+        };
+        let class_word = class_edge.as_ref().load(AtomicOrdering::Acquire);
+        if header_flags & OBSERVED != 0 || class_word & HEADER_CLASS_WORD_BORROWED != 0 {
             return false;
         }
-        let class_bits = object_class_bits_from_word(header_aux.word);
+        let class_bits = object_class_bits_from_word(class_word);
         let Some(class_ptr) = obj_from_bits(class_bits).as_ptr() else {
             return false;
         };
@@ -4569,14 +4432,16 @@ unsafe fn free_plain_leaf(
         }
         #[cfg(debug_assertions)]
         molt_obj_model::release_ptr(ptr);
-        let total_size =
-            total_size_from_header_fields(header_size_class, header_aux.kind, header_aux.word);
-        let gc_head_bytes = gc_head_bytes_for_flags(header_flags);
+        let total_size = total_size_from_header_fields(header_size_class, header_aux);
+        let prefix = object_storage_prefix_bytes(
+            HeaderAuxKind::ClassInline,
+            header_flags & HEADER_FLAG_GC_HEAD != 0,
+        );
         let layout =
-            heap_storage_layout(total_size, gc_head_bytes).unwrap_or_else(|| std::process::abort());
+            heap_storage_layout(total_size, prefix).unwrap_or_else(|| std::process::abort());
         crate::resource::release_allocation(layout.size());
-        let allocation = header_from_obj_ptr(ptr).cast::<u8>().sub(gc_head_bytes);
-        std::alloc::dealloc(allocation, layout);
+        let header_ptr = header_from_obj_ptr(ptr);
+        std::alloc::dealloc(header_ptr.cast::<u8>().sub(prefix), layout);
         if crate::profile_enabled(py) {
             record_terminal_deallocation(py, TYPE_ID_OBJECT, layout.size() as u64);
         }
@@ -4593,10 +4458,10 @@ unsafe fn dec_ref_ptr_terminal_body(
     type_id: u32,
     header_flags: u32,
     header_size_class: u16,
-    header_aux: ObjectAuxSnapshot,
+    header_aux: ObjectAuxStorage,
 ) -> Option<u64> {
     unsafe {
-        let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+        let header_ptr = header_from_obj_ptr(ptr);
         if type_id == TYPE_ID_EXCEPTION && trace_exception_rc() {
             eprintln!("EXC_RC_FREE ptr=0x{:x} (rc hit 0, freeing)", ptr as usize);
         }
@@ -4613,12 +4478,10 @@ unsafe fn dec_ref_ptr_terminal_body(
         // total is the one value that must be read from the header BEFORE the
         // window runs. Aux kind/address are immutable after publication and
         // oversized exact size is immutable inside the sidecar.
-        let object_bytes =
-            total_size_from_header_fields(header_size_class, header_aux.kind, header_aux.word);
-        let dealloc_bytes = object_bytes
-            .saturating_add(gc_head_bytes_for_flags(header_flags))
-            .saturating_add(header_aux_storage_bytes(header_aux.kind))
-            as u64;
+        let object_bytes = total_size_from_header_fields(header_size_class, header_aux);
+        let header_offset =
+            object_storage_prefix_bytes(header_aux.kind(), header_flags & HEADER_FLAG_GC_HEAD != 0);
+        let dealloc_bytes = object_bytes.saturating_add(header_offset) as u64;
         if debug_dec_ref_zero() {
             eprintln!(
                 "molt dec_ref_zero ptr=0x{:x} type_id={}",
@@ -4873,7 +4736,7 @@ unsafe fn dec_ref_ptr_terminal_body(
         let retirement = if module_registry_edge.is_some() || retired_runtime_view.is_some() {
             heap_lifecycle::TerminalRetirement::Detach
         } else {
-            heap_lifecycle::terminal_retirement(ptr, terminal_flags, header_aux.kind)
+            heap_lifecycle::terminal_retirement(ptr, terminal_flags, header_aux.kind())
         };
         let class_edge = match retirement {
             heap_lifecycle::TerminalRetirement::ClassEdgeOnly => object_detach_class_edge(ptr),
@@ -4894,7 +4757,7 @@ unsafe fn dec_ref_ptr_terminal_body(
             // by this retained physical owner throughout retirement.
             if type_id == TYPE_ID_OBJECT && object_shape_id(ptr) == ObjectShapeId::ItertoolsTeeBlock
             {
-                let block = ptr.cast::<molt_codegen_abi::tee_step::TeeBlock>();
+                let block = ptr.cast::<molt_codegen_abi::TeeBlock>();
                 let next = std::mem::replace(&mut (*block).next_bits, 0);
                 next_tee_link = (next != 0).then_some(next);
             }
@@ -4908,11 +4771,15 @@ unsafe fn dec_ref_ptr_terminal_body(
             }
             terminal_edges.release_all(py);
         }
-        let total_size =
-            total_size_from_header_fields(header_size_class, header_aux.kind, header_aux.word);
+        let total_size = total_size_from_header_fields(header_size_class, header_aux);
         terminal_resource_drop_no_unwind(|| {
             match heap_drop_policy(type_id) {
-                Some(HeapDropPolicy::String) => utf8_cache_forget(py, ptr),
+                Some(HeapDropPolicy::String) => {
+                    if (terminal_flags & HEADER_FLAG_INTERNED) != 0 {
+                        builders::retire_interned_string(py, ptr);
+                    }
+                    utf8_cache_forget(py, ptr);
+                }
                 Some(HeapDropPolicy::Type) => {
                     bump_type_version();
                 }
@@ -4936,9 +4803,9 @@ unsafe fn dec_ref_ptr_terminal_body(
                 Some(HeapDropPolicy::ListBuilder) => {
                     drop_detached_linear_builder_vec(ptr);
                 }
-                Some(HeapDropPolicy::Bytearray) => {
-                    drop_detached_tracked_vec(bytearray_vec_ptr(ptr))
-                }
+                Some(HeapDropPolicy::Bytearray) => bytearray_storage::ByteArrayStorage::release(
+                    layout::ByteArrayPayload::read(ptr),
+                ),
                 Some(HeapDropPolicy::Set | HeapDropPolicy::Frozenset) => {
                     drop_detached_tracked_vec(set_entries_ptr(ptr));
                     drop_detached_tracked_vec(set_table_ptr(ptr));
@@ -5013,14 +4880,10 @@ unsafe fn dec_ref_ptr_terminal_body(
             // Arena chunks account their own bytes; frame storage is not a
             // heap allocation. Both still retire all typed owned edges.
             // A sidecar prefix, if present, precedes the GC head and header.
-            let placement = if header_aux.kind == HEADER_AUX_KIND_SIDECAR {
-                retire_aux_sidecar(header_aux.word)
-            } else {
-                SidecarPlacement::Separate
-            };
+            if let ObjectAuxStorage::Sidecar(sidecar) = header_aux {
+                retire_aux_sidecar(sidecar);
+            }
             if (header_flags & HEADER_FLAG_SCOPED) == 0 {
-                let header_offset =
-                    gc_head_bytes_for_flags(header_flags) + placement.prefix_bytes();
                 let layout = heap_storage_layout(total_size, header_offset)
                     .unwrap_or_else(|| std::process::abort());
                 crate::resource::release_allocation(layout.size());
@@ -5046,62 +4909,67 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::object::{
-        ClassEdgeOwnership, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_SIDECAR,
-        HEADER_AUX_KIND_STATE_INLINE, ObjectAuxPreselection, TYPE_ID_GENERATOR, TYPE_ID_OBJECT,
-        TYPE_ID_STRING, alloc_object, alloc_object_with_aux, dec_ref_bits, object_class_bits,
+        ClassEdgeOwnership, HeaderAuxKind, ObjectAuxPreselection, TYPE_ID_GENERATOR,
+        TYPE_ID_OBJECT, TYPE_ID_STRING, alloc_object, alloc_object_with_aux,
+        alloc_object_zeroed_unpublished_with_aux, dec_ref_bits, object_class_bits,
         object_has_class_edge, object_has_finalizer, object_init_class_edge_unpublished,
-        object_init_poll_fn_unpublished, object_init_sidecar_unpublished,
-        object_init_state_unpublished, object_poll_fn, object_replace_class_edge, object_set_state,
+        object_init_task_unpublished, object_poll_fn, object_replace_class_edge, object_set_state,
         object_state, total_size_from_header,
     };
-    use crate::resource::{LimitedTracker, ResourceLimits, UnlimitedTracker, set_tracker};
+    use crate::resource::{LimitedTracker, ResourceLimits, set_tracker};
 
     static FINALIZER_VIEW_PTR: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
     fn class_definition_success_preserves_policy_and_retires_attempt_state() {
         use super::{
-            CLASS_POLICY_DEFINITION_FINISHED, CLASS_POLICY_DEFINITION_FINISHING,
-            ClassDefinitionFinishGuard, MoltAuxWord,
+            ClassDefinitionFinishGuard, ClassLayoutPolicy, ClassLayoutPolicyFlag,
+            ClassLayoutPolicyStorage,
         };
 
-        let retained = !(CLASS_POLICY_DEFINITION_FINISHED | CLASS_POLICY_DEFINITION_FINISHING);
-        let policy = MoltAuxWord::new(retained);
+        let retained = ClassLayoutPolicy::from_bits(u64::MAX)
+            .without(ClassLayoutPolicyFlag::DefinitionFinished)
+            .without(ClassLayoutPolicyFlag::DefinitionFinishing);
+        let policy = ClassLayoutPolicyStorage::new(retained);
         let guard = ClassDefinitionFinishGuard::begin(&policy);
         assert_eq!(
-            policy.load(Ordering::Acquire),
-            retained | CLASS_POLICY_DEFINITION_FINISHING
+            policy.load(),
+            retained.with(ClassLayoutPolicyFlag::DefinitionFinishing)
         );
         guard.complete();
         assert_eq!(
-            policy.load(Ordering::Acquire),
-            retained | CLASS_POLICY_DEFINITION_FINISHED
+            policy.load(),
+            retained.with(ClassLayoutPolicyFlag::DefinitionFinished)
         );
     }
 
     #[test]
     fn class_definition_failure_preserves_new_policy_and_allows_retry() {
         use super::{
-            CLASS_POLICY_DEFINITION_FINISHED, CLASS_POLICY_DEFINITION_FINISHING,
-            CLASS_POLICY_IMMUTABLE, CLASS_POLICY_NOT_BASE, ClassDefinitionFinishGuard, MoltAuxWord,
+            ClassDefinitionFinishGuard, ClassLayoutPolicy, ClassLayoutPolicyFlag,
+            ClassLayoutPolicyStorage,
         };
 
-        let policy = MoltAuxWord::new(CLASS_POLICY_NOT_BASE);
+        let policy = ClassLayoutPolicyStorage::new(
+            ClassLayoutPolicy::EMPTY.with(ClassLayoutPolicyFlag::NotBase),
+        );
         {
             let _guard = ClassDefinitionFinishGuard::begin(&policy);
-            policy.fetch_or(CLASS_POLICY_IMMUTABLE, Ordering::AcqRel);
+            policy.insert(ClassLayoutPolicyFlag::Immutable);
         }
-        let retained = CLASS_POLICY_NOT_BASE | CLASS_POLICY_IMMUTABLE;
-        assert_eq!(policy.load(Ordering::Acquire), retained);
+        let retained = ClassLayoutPolicy::EMPTY
+            .with(ClassLayoutPolicyFlag::NotBase)
+            .with(ClassLayoutPolicyFlag::Immutable);
+        assert_eq!(policy.load(), retained);
         let retry = ClassDefinitionFinishGuard::begin(&policy);
         assert_eq!(
-            policy.load(Ordering::Acquire),
-            retained | CLASS_POLICY_DEFINITION_FINISHING
+            policy.load(),
+            retained.with(ClassLayoutPolicyFlag::DefinitionFinishing)
         );
         retry.complete();
         assert_eq!(
-            policy.load(Ordering::Acquire),
-            retained | CLASS_POLICY_DEFINITION_FINISHED
+            policy.load(),
+            retained.with(ClassLayoutPolicyFlag::DefinitionFinished)
         );
     }
 
@@ -5265,22 +5133,25 @@ mod tests {
         });
     }
 
-    const OBJECT_HEAD: usize = super::gc_head_bytes(super::kind_reserves_gc_head(TYPE_ID_OBJECT));
+    const OBJECT_HAS_GC_HEAD: bool = super::kind_reserves_gc_head(TYPE_ID_OBJECT);
 
     #[test]
     fn denied_object_allocation_does_not_poison_tracker_state() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
             let small_total = std::mem::size_of::<super::MoltHeader>();
-            let small_plan = super::object_allocation_plan(small_total, OBJECT_HEAD)
-                .expect("valid header-sized object");
-            let large_total = small_plan.alloc_size + 1;
-            let large_plan = super::object_allocation_plan(large_total, OBJECT_HEAD)
-                .expect("valid larger object");
-            assert!(large_plan.alloc_size > small_plan.alloc_size);
+            let ordinary_layout = |total| {
+                super::object_allocation_plan(total)
+                    .and_then(|plan| plan.storage(HeaderAuxKind::None, OBJECT_HAS_GC_HEAD))
+                    .unwrap()
+                    .0
+            };
+            let small_layout = ordinary_layout(small_total);
+            let large_total = small_layout.size() + 1;
+            assert!(ordinary_layout(large_total).size() > small_layout.size());
 
             set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
-                max_memory: Some(small_plan.alloc_size),
+                max_memory: Some(small_layout.size()),
                 ..Default::default()
             })));
             let _reset = crate::test_support::restore_unlimited_tracker_on_drop();
@@ -5303,10 +5174,11 @@ mod tests {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
             let total = std::mem::size_of::<super::MoltHeader>();
-            let plan = super::object_allocation_plan(total, OBJECT_HEAD)
+            let (layout, _) = super::object_allocation_plan(total)
+                .and_then(|plan| plan.storage(HeaderAuxKind::None, OBJECT_HAS_GC_HEAD))
                 .expect("valid header-sized object");
             set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
-                max_memory: Some(plan.alloc_size),
+                max_memory: Some(layout.size()),
                 ..Default::default()
             })));
             let _reset = crate::test_support::restore_unlimited_tracker_on_drop();
@@ -5362,7 +5234,7 @@ mod tests {
                 )
             });
             let header = unsafe { &*super::header_from_obj_ptr(ptr) };
-            assert_eq!(header.aux_kind, HEADER_AUX_KIND_CLASS_INLINE);
+            assert_eq!(header.aux_kind, HeaderAuxKind::ClassInline);
             assert_eq!(unsafe { object_class_bits(ptr) }, class_bits);
             dec_ref_bits(_py, crate::MoltObject::from_ptr(ptr).bits());
         });
@@ -5470,7 +5342,7 @@ mod tests {
                 .as_ptr()
                 .expect("bare object allocation");
             let header = unsafe { &*super::header_from_obj_ptr(obj_ptr) };
-            assert_eq!(header.aux_kind, HEADER_AUX_KIND_CLASS_INLINE);
+            assert_eq!(header.aux_kind, HeaderAuxKind::ClassInline);
             assert!(
                 header.gc_is_published(),
                 "completed bare-object construction must be visible to cycle collection"
@@ -5624,30 +5496,8 @@ mod tests {
             assert!(!ptr.is_null());
             object_set_state(ptr, 41);
             let header = unsafe { &*super::header_from_obj_ptr(ptr) };
-            assert_eq!(header.aux_kind, HEADER_AUX_KIND_STATE_INLINE);
+            assert_eq!(header.aux_kind, HeaderAuxKind::StateInline);
             assert_eq!(object_state(ptr), 41);
-            dec_ref_bits(_py, crate::MoltObject::from_ptr(ptr).bits());
-        });
-    }
-
-    #[test]
-    fn denied_sidecar_upgrade_preserves_inline_state_and_representation() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        crate::with_gil_entry_nopanic!(_py, {
-            let ptr = crate::alloc_string(_py, b"preserve-inline-state");
-            assert!(!ptr.is_null());
-            object_set_state(ptr, 73);
-            set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
-                max_memory: Some(0),
-                ..Default::default()
-            })));
-            let upgraded = unsafe { object_init_sidecar_unpublished(ptr) };
-            set_tracker(Box::new(UnlimitedTracker));
-
-            assert!(!upgraded);
-            let header = unsafe { &*super::header_from_obj_ptr(ptr) };
-            assert_eq!(header.aux_kind, HEADER_AUX_KIND_STATE_INLINE);
-            assert_eq!(object_state(ptr), 73);
             dec_ref_bits(_py, crate::MoltObject::from_ptr(ptr).bits());
         });
     }
@@ -5656,7 +5506,7 @@ mod tests {
     fn class_state_and_poll_share_one_stable_sidecar() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let ptr = alloc_object_with_aux(
+            let ptr = alloc_object_zeroed_unpublished_with_aux(
                 _py,
                 std::mem::size_of::<super::MoltHeader>(),
                 TYPE_ID_OBJECT,
@@ -5672,16 +5522,19 @@ mod tests {
                     ClassEdgeOwnership::Borrowed,
                 )
             });
-            assert!(unsafe { object_init_state_unpublished(ptr, 73) });
-            assert!(unsafe { object_init_poll_fn_unpublished(ptr, 0x1234) });
+            object_set_state(ptr, 73);
+            unsafe {
+                object_init_task_unpublished(ptr, 0x1234, super::ObjectShapeId::GenericTaskPayload);
+                super::gc::gc_publish_initialized(_py, ptr);
+            }
             let header = unsafe { &*super::header_from_obj_ptr(ptr) };
-            let sidecar_addr = header.aux.load(std::sync::atomic::Ordering::Acquire);
-            assert_eq!(header.aux_kind, HEADER_AUX_KIND_SIDECAR);
+            let sidecar_addr = unsafe { super::object_sidecar(ptr) }.unwrap();
+            assert_eq!(header.aux_kind, HeaderAuxKind::Sidecar);
             assert_eq!(unsafe { object_class_bits(ptr) }, class_bits);
             assert_eq!(object_state(ptr), 73);
             assert_eq!(object_poll_fn(ptr), 0x1234);
             assert_eq!(
-                header.aux.load(std::sync::atomic::Ordering::Acquire),
+                unsafe { super::object_sidecar(ptr) }.unwrap(),
                 sidecar_addr,
                 "published sidecar address must never move"
             );
@@ -5717,7 +5570,7 @@ mod tests {
                 ObjectAuxPreselection::Sidecar,
             );
             assert!(!ptr.is_null());
-            unsafe { super::layout::InlineBytesStorage::set_len(ptr, 0) };
+            unsafe { super::layout::set_inline_bytes_len(ptr, 0) };
             assert!(unsafe {
                 object_init_class_edge_unpublished(
                     _py,
@@ -5749,8 +5602,8 @@ mod tests {
             assert!(!ptr.is_null());
             let header = unsafe { &*super::header_from_obj_ptr(ptr) };
             assert_eq!(header.size_class, 0);
-            assert_eq!(header.aux_kind, HEADER_AUX_KIND_SIDECAR);
-            assert_eq!(total_size_from_header(header, ptr), total);
+            assert_eq!(header.aux_kind, HeaderAuxKind::Sidecar);
+            assert_eq!(unsafe { total_size_from_header(ptr) }, total);
             dec_ref_bits(_py, crate::MoltObject::from_ptr(ptr).bits());
         });
     }
@@ -5790,7 +5643,7 @@ mod tests {
         let mut header = std::mem::MaybeUninit::<super::MoltHeader>::zeroed();
         let header = header.as_mut_ptr();
         unsafe {
-            super::MoltHeader::initialize_refcount_before_publication(header, 1);
+            super::MoltHeader::initialize_refcount_before_publication(header);
             super::MoltHeader::initialize_flags_before_publication(
                 header,
                 super::HEADER_FLAG_TASK_QUEUED | super::HEADER_FLAG_CANCEL_PENDING,
@@ -5830,7 +5683,7 @@ mod tests {
         let mut header = std::mem::MaybeUninit::<super::MoltHeader>::zeroed();
         let header = header.as_mut_ptr();
         unsafe {
-            super::MoltHeader::initialize_refcount_before_publication(header, 1);
+            super::MoltHeader::initialize_refcount_before_publication(header);
             super::MoltHeader::initialize_flags_gc_unpublished(
                 header,
                 super::HEADER_FLAG_CONTAINS_REFS,
@@ -5848,9 +5701,8 @@ mod tests {
             type_id: 0,
             ref_count: molt_codegen_abi::MoltRefCount::new(count),
             flags: molt_codegen_abi::MoltFlags::new(0),
-            size_class: molt_codegen_abi::NO_SIZE_CLASS,
-            aux_kind: 0,
-            aux: super::MoltAuxWord::new(0),
+            size_class: 0,
+            aux_kind: HeaderAuxKind::None,
         };
         header.fetch_or_flags(flags);
         header

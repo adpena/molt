@@ -68,7 +68,7 @@ unsafe extern "C" fn fx_richcompare(
         let entries = |dict| {
             assert_eq!(
                 unsafe { support::fake_runtime::classify_heap(dict) },
-                MoltTypeTag::Dict as u8
+                MoltTypeTag::Dict
             );
             let mut result = Vec::new();
             let mut position = 0;
@@ -152,14 +152,14 @@ unsafe extern "C" fn fx_list_item(
     }
 }
 
-unsafe extern "C" fn fx_classify_heap(bits: u64) -> u8 {
+unsafe extern "C" fn fx_classify_heap(bits: u64) -> MoltTypeTag {
     if LISTS
         .lock()
         .unwrap()
         .get_or_insert_default()
         .contains_key(&bits)
     {
-        return MoltTypeTag::List as u8;
+        return MoltTypeTag::List;
     }
     unsafe { support::fake_runtime::classify_heap(bits) }
 }

@@ -223,7 +223,7 @@ fn c_api_hash_aggregate_completion_distinguishes_prior_error_from_operation_fail
                     pfunc: c_api_aggregate_key_equal as *const () as *mut std::ffi::c_void,
                 },
                 PyType_Slot {
-                    slot: 0,
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                     pfunc: std::ptr::null_mut(),
                 },
             ];
@@ -1823,7 +1823,7 @@ fn c_api_frozenset_alias_refusal_precedes_native_key_hash() {
                     pfunc: c_api_frozen_key_hash as *const () as *mut std::ffi::c_void,
                 },
                 PyType_Slot {
-                    slot: 0,
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                     pfunc: std::ptr::null_mut(),
                 },
             ];
@@ -2080,16 +2080,8 @@ fn c_api_unicode_extended() {
 // hands out a descriptor only after the runtime's typed strided storage
 // authority validates it and rejects malformed spans (draining the lease).
 
-#[repr(C)]
-struct TestCHeapHeader {
-    magic: u64,
-    refcnt: u32,
-    kind: u32,
-    type_ptr: usize,
-    dealloc: usize,
-}
+use molt_codegen_abi::{C_HEAP_MAGIC, CHeapHeader, CHeapRefcount};
 
-const TEST_C_HEAP_MAGIC: u64 = 0x4d4f4c54434f424a;
 static TEST_C_HEAP_BUFFER: [u8; 4] = [1, 2, 3, 4];
 static TEST_C_HEAP_RELEASES: AtomicUsize = AtomicUsize::new(0);
 
@@ -2240,26 +2232,26 @@ fn c_heap_buffer_lease_export_roundtrip() {
         const OBJECT_KIND: u32 = 0x4e504101;
         const WRONG_OBJECT_KIND: u32 = 0x4e504102;
 
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
         assert_eq!(molt_c_heap_type_canonicalize(TYPE_KIND, type_ptr), type_ptr);
         assert_eq!(molt_c_heap_contains(type_ptr), 1);
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: OBJECT_KIND,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
         assert_eq!(molt_c_heap_register(object_ptr), 0);
         assert_eq!(molt_c_heap_contains(object_ptr), 1);
 
@@ -2349,25 +2341,25 @@ fn c_heap_exporter_rejects_invalid_buffer_descriptor() {
         const TYPE_KIND: u32 = 0x4d545401;
         const OBJECT_KIND: u32 = 0x4d544101;
 
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
         assert_eq!(molt_c_heap_type_canonicalize(TYPE_KIND, type_ptr), type_ptr);
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: OBJECT_KIND,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
         assert_eq!(molt_c_heap_register(object_ptr), 0);
         assert_eq!(
             molt_c_heap_register_buffer_exporter(
@@ -2411,25 +2403,25 @@ fn c_heap_exporter_rejects_overflowing_buffer_span() {
         const TYPE_KIND: u32 = 0x4d555401;
         const OBJECT_KIND: u32 = 0x4d554101;
 
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
         assert_eq!(molt_c_heap_type_canonicalize(TYPE_KIND, type_ptr), type_ptr);
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: OBJECT_KIND,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
         assert_eq!(molt_c_heap_register(object_ptr), 0);
         assert_eq!(
             molt_c_heap_register_buffer_exporter(
@@ -2463,25 +2455,25 @@ fn c_heap_exporter_rejects_len_shape_mismatch() {
         const TYPE_KIND: u32 = 0x4d565401;
         const OBJECT_KIND: u32 = 0x4d564101;
 
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
         assert_eq!(molt_c_heap_type_canonicalize(TYPE_KIND, type_ptr), type_ptr);
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: OBJECT_KIND,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
         assert_eq!(molt_c_heap_register(object_ptr), 0);
         assert_eq!(
             molt_c_heap_register_buffer_exporter(
@@ -2515,25 +2507,25 @@ fn c_heap_exporter_rejects_undersized_scalar_buffer() {
         const TYPE_KIND: u32 = 0x4d575401;
         const OBJECT_KIND: u32 = 0x4d574101;
 
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
         assert_eq!(molt_c_heap_type_canonicalize(TYPE_KIND, type_ptr), type_ptr);
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: OBJECT_KIND,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
         assert_eq!(molt_c_heap_register(object_ptr), 0);
         assert_eq!(
             molt_c_heap_register_buffer_exporter(
@@ -2572,34 +2564,34 @@ fn c_heap_unregister_revokes_type_owned_buffer_hooks_and_canonical_type() {
         const TYPE_KIND: u32 = 0x5251_5401;
         const OBJECT_KIND: u32 = 0x5251_4101;
 
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
 
-        let next_type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let next_type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: TYPE_KIND,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let next_type_ptr = (next_type_header as *mut TestCHeapHeader) as usize;
-        next_type_header.type_ptr = next_type_ptr;
+        let next_type_ptr = (next_type_header as *mut CHeapHeader) as usize;
+        next_type_header.type_ptr = next_type_ptr as *mut std::ffi::c_void;
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: OBJECT_KIND,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
 
         assert_eq!(molt_c_heap_type_canonicalize(TYPE_KIND, type_ptr), type_ptr);
         assert_eq!(molt_c_heap_register(object_ptr), 0);
@@ -2732,25 +2724,25 @@ fn assert_c_heap_exporter_rejects_and_releases(
 ) {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(_py, {
-        let type_header = Box::leak(Box::new(TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: molt_codegen_abi::IMMORTAL_REFCOUNT,
+        let type_header = Box::leak(Box::new(CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::IMMORTAL,
             kind: type_kind,
-            type_ptr: 0,
-            dealloc: 0,
+            type_ptr: std::ptr::null_mut(),
+            dealloc: std::ptr::null(),
         }));
-        let type_ptr = (type_header as *mut TestCHeapHeader) as usize;
-        type_header.type_ptr = type_ptr;
+        let type_ptr = (type_header as *mut CHeapHeader) as usize;
+        type_header.type_ptr = type_ptr as *mut std::ffi::c_void;
         assert_eq!(molt_c_heap_type_canonicalize(type_kind, type_ptr), type_ptr);
 
-        let mut object_header = TestCHeapHeader {
-            magic: TEST_C_HEAP_MAGIC,
-            refcnt: 1,
+        let mut object_header = CHeapHeader {
+            magic: C_HEAP_MAGIC,
+            refcnt: CHeapRefcount::OWNED,
             kind: object_kind,
-            type_ptr,
-            dealloc: 0,
+            type_ptr: type_ptr as *mut std::ffi::c_void,
+            dealloc: std::ptr::null(),
         };
-        let object_ptr = (&mut object_header as *mut TestCHeapHeader) as usize;
+        let object_ptr = (&mut object_header as *mut CHeapHeader) as usize;
         assert_eq!(molt_c_heap_register(object_ptr), 0);
         assert_eq!(
             molt_c_heap_register_buffer_exporter(object_kind, type_ptr, Some(exporter)),

@@ -398,7 +398,7 @@ pub(crate) fn molt_async_work_poll_and_exception_last_pending_attached_body(
 
 #[cold]
 fn service_async_work(_py: &PyToken<'_>) -> bool {
-    use crate::state::pending_work::PendingWorkKind;
+    use molt_codegen_abi::PendingWorkKind;
     // CPython `_Py_HandlePending`: pending Python signal handlers run first,
     // on the registered main thread only, and a raising handler ends this
     // safepoint with its exception.

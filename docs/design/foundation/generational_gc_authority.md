@@ -72,13 +72,12 @@ follows the same layout rule with one word:
   never a member, as CPython never tracks it (its class's lifecycle plan says `UNTRACKED`;
   call_anatomy.md 4.5, "Implementation (object lifecycle)"); every other heap-class instance
   is a member from allocation, as in CPython. Heap, arena and frame storage
-  all reserve it. The 24-byte header, `HEADER_SIZE_BYTES` and every codegen
-  offset are unchanged; compiled code allocates and frees a plain instance
-  inline (`molt_codegen_abi::object_lifecycle`), tracking and untracking a
-  heap-class instance through the GC record below, and C-API views are
-  separate allocations. The size class still describes header and
-  payload; deallocation frees from the head with the extra 8 bytes, and the
-  resource tracker and allocation profile count them.
+  all reserve it. The generated 16-byte header immediately follows the GC
+  head. Compiled code allocates and frees a plain instance inline
+  (`molt_codegen_abi::object_lifecycle`) and maintains its membership through
+  the GC record below. C-API views have separate allocations. The size class
+  describes header plus payload. Deallocation, the resource tracker and
+  allocation profiling include the selected aux storage and GC head.
 - **Head word.** Zero when untracked; otherwise generation (2 bits) and the
   object's position in its runtime's member list for that generation.
 - **Membership.** Each `RuntimeState` owns `GcRuntimeState::membership`: one

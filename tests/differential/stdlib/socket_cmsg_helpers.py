@@ -24,6 +24,15 @@ cmsg_space_0 = socket.CMSG_SPACE(0)
 print(cmsg_len_0 > 0)
 print(cmsg_space_0 >= cmsg_len_0)
 
+# A representable integer can still overflow the native socket length.
+for helper in (socket.CMSG_LEN, socket.CMSG_SPACE):
+    try:
+        helper(2**31 - 1)
+    except OverflowError:
+        print("ancillary length overflow")
+    else:
+        raise AssertionError("an unrepresentable ancillary extent was accepted")
+
 # has_dualstack_ipv6 returns a bool
 result = socket.has_dualstack_ipv6()
 print(isinstance(result, bool))

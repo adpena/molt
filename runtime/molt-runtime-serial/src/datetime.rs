@@ -17,6 +17,24 @@ use crate::bridge::*;
 use molt_obj_model::hash_policy::{hash_i128, hash_int};
 use molt_runtime_core::prelude::*;
 
+pub fn molt_datetime_capi_attached_body(py: &PyToken) -> u64 {
+    let capsule = molt_cpython_abi::api::datetime::new_datetime_capsule();
+    let bits = capsule.and_then(|capsule| unsafe {
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE.molt_value_for_pyobj(capsule.as_ptr())
+    });
+    if let Some(bits) = bits {
+        bits
+    } else if exception_pending(py) {
+        MoltObject::none().bits()
+    } else {
+        raise_exception(
+            py,
+            BuiltinExc::SystemError,
+            "datetime C API capsule could not be published",
+        )
+    }
+}
+
 #[cfg(windows)]
 unsafe extern "C" {
     #[link_name = "_mktime64"]

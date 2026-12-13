@@ -2,6 +2,7 @@ use super::{
     ATTR_NAME_INLINE_CAP, AttrNameCacheKey, set_attribute_error_members,
     with_class_descriptor_snapshot,
 };
+use crate::RuntimeName;
 use crate::{MoltObject, alloc_string, dec_ref_bits, obj_from_bits};
 
 fn heap_refcount(bits: u64) -> u32 {
@@ -886,7 +887,7 @@ fn native_default_missing_observation_needs_no_allocation_or_error_replacement()
     let _guard = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
-            native_type.ob_base.ob_base.ob_refcnt = 1;
+            native_type.ob_base.ob_base.refcount.set(1);
             native_type.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             native_type.tp_name = c"ForeignLookup".as_ptr();
             native_type.tp_flags = Py_TPFLAGS_READY;
@@ -894,7 +895,7 @@ fn native_default_missing_observation_needs_no_allocation_or_error_replacement()
             native_type.tp_getattro = Some(object::PyObject_GenericGetAttr);
             native_type.tp_dict = mapping::PyDict_New();
             assert!(!native_type.tp_dict.is_null());
-            native_object.ob_refcnt = 1;
+            native_object.refcount.set(1);
             native_object.ob_type = &raw mut *native_type;
             let receiver = GLOBAL_BRIDGE
                 .molt_value_for_pyobj(&raw mut *native_object)
@@ -995,7 +996,7 @@ fn native_default_missing_observation_needs_no_allocation_or_error_replacement()
             dec_ref_bits(py, receiver);
             refcount::Py_DECREF(native_type.tp_dict);
             native_type.tp_dict = std::ptr::null_mut();
-            assert_eq!(native_object.ob_refcnt, 1);
+            assert_eq!(native_object.refcount.get(), 1);
         }
     });
 }

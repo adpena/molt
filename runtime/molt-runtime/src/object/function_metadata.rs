@@ -4,51 +4,9 @@
 use crate::BuiltinExc;
 use crate::*;
 
-// Existing executable/layout words stay at offsets 0 through 12. One 15-word
-// reference tail replaces metadata dictionary allocation. No side registry,
-// secondary metadata mapping, raw resource pointer, or lazy ownership split.
-const METADATA_START: usize = 13;
-pub(crate) const FUNCTION_PAYLOAD_WORDS: usize = METADATA_START + FunctionMetadataField::ALL.len();
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u32)]
-pub(crate) enum FunctionMetadataField {
-    // Native descriptor operation tags 0 through 6 stay unchanged.
-    Name = 0,
-    QualName = 1,
-    Doc = 2,
-    TextSignature = 3,
-    Module = 4,
-    SelfValue = 5,
-    Owner = 6,
-    Defaults,
-    KeywordDefaults,
-    ArgumentNames,
-    PositionalOnly,
-    KeywordOnlyNames,
-    Varargs,
-    VarKeywords,
-    BindKind,
-}
+molt_codegen_abi::define_function_metadata_fields!();
 
 impl FunctionMetadataField {
-    pub(crate) const ALL: [Self; 15] = [
-        Self::Name,
-        Self::QualName,
-        Self::Doc,
-        Self::TextSignature,
-        Self::Module,
-        Self::SelfValue,
-        Self::Owner,
-        Self::Defaults,
-        Self::KeywordDefaults,
-        Self::ArgumentNames,
-        Self::PositionalOnly,
-        Self::KeywordOnlyNames,
-        Self::Varargs,
-        Self::VarKeywords,
-        Self::BindKind,
-    ];
     pub(crate) const SIGNATURE: [Self; 5] = [
         Self::ArgumentNames,
         Self::PositionalOnly,
@@ -64,10 +22,6 @@ impl FunctionMetadataField {
         Self::Defaults,
         Self::KeywordDefaults,
     ];
-
-    pub(crate) fn from_operation(value: u32) -> Option<Self> {
-        Self::ALL.get(value as usize).copied()
-    }
 
     pub(crate) const fn name_id(self) -> crate::NameId {
         match self {
@@ -100,7 +54,7 @@ impl FunctionMetadataField {
     unsafe fn slot(self, function: *mut u8) -> *mut u64 {
         unsafe {
             debug_assert_eq!(object_type_id(function), TYPE_ID_FUNCTION);
-            function.cast::<u64>().add(METADATA_START + self as usize)
+            function.add(self.byte_offset()).cast()
         }
     }
 

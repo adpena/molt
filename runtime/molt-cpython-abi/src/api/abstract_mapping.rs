@@ -13,18 +13,13 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 /// Helper: classify a heap-pointer handle.
-fn classify(bits: u64) -> u8 {
+fn classify(bits: u64) -> crate::abi_types::MoltTypeTag {
     let obj = MoltObject::from_bits(bits);
     if !obj.is_ptr() {
-        return crate::abi_types::MoltTypeTag::Other as u8;
+        return crate::abi_types::MoltTypeTag::Other;
     }
     let h = hooks_or_stubs();
     unsafe { h.classify_heap(bits) }
-}
-
-#[inline]
-fn tag_dict() -> u8 {
-    crate::abi_types::MoltTypeTag::Dict as u8
 }
 
 /// Non-null `mp_subscript` slot presence on the object's type.
@@ -36,8 +31,8 @@ unsafe fn has_mp_subscript(o: *mut PyObject) -> bool {
     if tp.is_null() {
         return false;
     }
-    let m = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-    !m.is_null() && !unsafe { (*m).mp_subscript }.is_null()
+    let m = unsafe { (*tp).tp_as_mapping };
+    !m.is_null() && unsafe { (*m).mp_subscript }.is_some()
 }
 
 unsafe fn set_null_error() {
@@ -120,35 +115,32 @@ pub unsafe extern "C" fn PyMapping_Size(o: *mut PyObject) -> Py_ssize_t {
         }
         let bits = value.bits();
         let tag = classify(bits);
-        if tag == tag_dict() && std::ptr::eq(tp, &raw mut crate::abi_types::PyDict_Type) {
+        if tag == crate::abi_types::MoltTypeTag::Dict
+            && std::ptr::eq(tp, &raw mut crate::abi_types::PyDict_Type)
+        {
             return unsafe { (hooks_or_stubs().dict_len)(bits) as Py_ssize_t };
         }
         // Exact builtin containers share physical sequence/mapping lengths.
         // Subtypes instead read their own mp_length below; their sequence and
         // mapping slots need not agree.
-        if (tag == crate::abi_types::MoltTypeTag::Str as u8
+        if (tag == crate::abi_types::MoltTypeTag::Str
             && std::ptr::eq(tp, &raw mut crate::abi_types::PyUnicode_Type))
-            || (tag == crate::abi_types::MoltTypeTag::Bytes as u8
+            || (tag == crate::abi_types::MoltTypeTag::Bytes
                 && std::ptr::eq(tp, &raw mut crate::abi_types::PyBytes_Type))
         {
             return unsafe { crate::api::abstract_sequence::PySequence_Size(o) };
         }
     }
     if !tp.is_null() {
-        let mapping = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-        if !mapping.is_null() {
-            let slot = unsafe { (*mapping).mp_length };
-            if !slot.is_null() {
-                type LenFunc = unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t;
-                let length: LenFunc =
-                    unsafe { std::mem::transmute::<*mut std::os::raw::c_void, LenFunc>(slot) };
-                return unsafe { length(o) };
-            }
+        let mapping = unsafe { (*tp).tp_as_mapping };
+        if !mapping.is_null()
+            && let Some(length) = unsafe { (*mapping).mp_length }
+        {
+            return unsafe { length(o) };
         }
         // CPython distinguishes a sequence-only length from no length at all.
-        let sequence =
-            unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-        if !sequence.is_null() && !unsafe { (*sequence).sq_length }.is_null() {
+        let sequence = unsafe { (*tp).tp_as_sequence };
+        if !sequence.is_null() && unsafe { (*sequence).sq_length }.is_some() {
             unsafe {
                 set_type_error(format!(
                     "{} is not a mapping",

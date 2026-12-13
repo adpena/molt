@@ -1939,6 +1939,7 @@ pub(crate) unsafe fn call_function_obj_bound_vec(
 #[cfg(test)]
 mod tests {
     use super::enforce_no_pending_on_success;
+    use crate::RuntimeName;
     use crate::object::builders::{alloc_dict_with_pairs, alloc_list, alloc_tuple};
     use crate::runtime_flags::{self, RuntimeFlag};
     use crate::{dec_ref_bits, header_from_obj_ptr, obj_from_bits};
@@ -2009,6 +2010,7 @@ mod tests {
             let empty_tuple_bits = MoltObject::from_ptr(empty_tuple_ptr).bits();
             let code_ptr = crate::alloc_code_obj(
                 _py,
+                crate::object::layout::CodeScopeKind::Function,
                 name_bits,
                 name_bits,
                 1,

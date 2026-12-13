@@ -731,7 +731,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 
     /// `FunctionClosure` (design 78 5.10): the function word's closure tuple,
-    /// one load at `FUNCTION_CLOSURE_OFFSET`. The result is a view: the
+    /// one load from the closure slot. The result is a view: the
     /// function object owns the tuple, and ownership facts give the view no
     /// release of its own.
     pub(crate) fn function_closure_op(&mut self, b: &mut B, op: &TirOp) {
@@ -739,7 +739,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let word = scalar::word_of(b, operand);
         let address = molt_codegen_abi::boxed_word::generate_ptr_payload(b, word);
         let object = b.word_to_address(address);
-        let closure = b.load_word(object, molt_codegen_abi::FUNCTION_CLOSURE_OFFSET);
+        let closure = b.load_word(
+            object,
+            molt_codegen_abi::FunctionPayloadSlot::Closure.byte_offset(),
+        );
         let closure = b.word_value(closure);
         b.set_name(closure, "function_closure");
         self.bind(op.results[0], closure, HeldCarrier::of(&TirType::DynBox));
@@ -1863,7 +1866,7 @@ mod tests {
 
     #[test]
     fn a_proven_tee_reader_steps_without_a_runtime_next_call() {
-        use molt_codegen_abi::tee_step::{TeeBlock, TeeCursor};
+        use molt_codegen_abi::{TeeBlock, TeeCursor};
         use molt_ir::tir::op_flags::TirOpFlag;
 
         if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {

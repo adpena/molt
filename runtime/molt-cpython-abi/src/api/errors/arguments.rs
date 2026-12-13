@@ -670,8 +670,7 @@ unsafe fn convert_argument(
             'k' | 'K' => {
                 // Python 3.14 extends these two units to the index protocol.
                 // Earlier targets require an actual int (including subtypes).
-                let accepts_index =
-                    unsafe { (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14) };
+                let accepts_index = crate::hooks::target_python_version().at_least(3, 14);
                 let admitted = if accepts_index {
                     unsafe { PyIndex_Check(argument) }
                 } else {
@@ -852,7 +851,7 @@ unsafe fn convert_argument(
                             }
                             return 0;
                         }
-                        if status == 0x20000
+                        if status == crate::abi_types::C_PARSE_CONVERTER_CLEANUP
                             && !retain_parse_resource(
                                 cleanup,
                                 ParseResource::Converted(convert, addr),
@@ -1095,14 +1094,16 @@ unsafe fn convert_argument(
                 }
                 return 1;
             }
-            if arg_is_bytes(&obj, bits) {
-                if !has_len && bytes_has_interior_nul(bits) {
+            if let Some((data, len)) =
+                unsafe { crate::api::strings::declaring_bytes_layout(item.as_ptr()) }
+            {
+                if !has_len && unsafe { std::slice::from_raw_parts(data, len) }.contains(&0) {
                     unsafe { set_parse_value_error("embedded null byte") };
                     return 0;
                 }
-                write_out!(0, *const c_char, molt_bytes_ptr(bits));
+                write_out!(0, *const c_char, data.cast::<c_char>().cast_const());
                 if has_len {
-                    write_out!(1, Py_ssize_t, molt_bytes_len(bits) as Py_ssize_t);
+                    write_out!(1, Py_ssize_t, len as Py_ssize_t);
                 }
             } else {
                 unsafe { location.type_error(source_format, "a bytes-like object is required") };
@@ -1111,14 +1112,10 @@ unsafe fn convert_argument(
         }
         'c' => {
             // A bytes/bytearray of length 1 → one C `char`.
-            if arg_is_bytes(&obj, bits) && molt_bytes_len(bits) == 1 {
-                let p = molt_bytes_ptr(bits);
-                let byte = if p.is_null() {
-                    0u8
-                } else {
-                    unsafe { *p.cast::<u8>() }
-                };
-                write_out!(0, c_char, byte as c_char);
+            if let Some((data, 1)) =
+                unsafe { crate::api::strings::declaring_bytes_layout(item.as_ptr()) }
+            {
+                write_out!(0, c_char, unsafe { *data } as c_char);
             } else {
                 unsafe {
                     location.type_error(source_format, "argument must be a byte string of length 1")
@@ -1159,37 +1156,17 @@ type ConverterFn = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
 /// Classify a heap argument handle via the runtime tag hook (`None` for a
 /// non-heap immediate). Backs the `s`/`z`/`y`/`S`/`U`/`c`/`C` type checks so a
 /// wrong-typed arg raises TypeError instead of fabricating an empty string.
-fn arg_heap_tag(obj: &MoltObject, bits: u64) -> Option<u8> {
+fn arg_heap_tag(obj: &MoltObject, bits: u64) -> Option<MoltTypeTag> {
     obj.is_ptr()
         .then(|| unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits) })
 }
 
 fn arg_is_str(obj: &MoltObject, bits: u64) -> bool {
-    arg_heap_tag(obj, bits) == Some(MoltTypeTag::Str as u8)
+    arg_heap_tag(obj, bits) == Some(MoltTypeTag::Str)
 }
 
 fn arg_is_bytes(obj: &MoltObject, bits: u64) -> bool {
-    arg_heap_tag(obj, bits) == Some(MoltTypeTag::Bytes as u8)
-}
-
-/// Null-terminated pointer into a bytes handle's storage (runtime `bytes_data`
-/// authority). Returns a null pointer when unavailable.
-fn molt_bytes_ptr(bits: u64) -> *const c_char {
-    let h = crate::hooks::hooks_or_stubs();
-    let mut len = 0usize;
-    let ptr = unsafe { (h.bytes_data)(bits, std::ptr::addr_of_mut!(len)) };
-    if ptr.is_null() {
-        std::ptr::null()
-    } else {
-        ptr.cast()
-    }
-}
-
-fn molt_bytes_len(bits: u64) -> usize {
-    let h = crate::hooks::hooks_or_stubs();
-    let mut len = 0usize;
-    unsafe { (h.bytes_data)(bits, std::ptr::addr_of_mut!(len)) };
-    len
+    arg_heap_tag(obj, bits) == Some(MoltTypeTag::Bytes)
 }
 
 /// True when a str handle's UTF-8 storage contains an interior NUL byte, which
@@ -1198,13 +1175,6 @@ fn str_has_interior_nul(bits: u64) -> bool {
     let h = crate::hooks::hooks_or_stubs();
     let mut len = 0usize;
     let ptr = unsafe { (h.str_data)(bits, std::ptr::addr_of_mut!(len)) };
-    !ptr.is_null() && unsafe { std::slice::from_raw_parts(ptr, len) }.contains(&0)
-}
-
-fn bytes_has_interior_nul(bits: u64) -> bool {
-    let h = crate::hooks::hooks_or_stubs();
-    let mut len = 0usize;
-    let ptr = unsafe { (h.bytes_data)(bits, std::ptr::addr_of_mut!(len)) };
     !ptr.is_null() && unsafe { std::slice::from_raw_parts(ptr, len) }.contains(&0)
 }
 

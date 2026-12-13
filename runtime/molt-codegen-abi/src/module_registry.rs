@@ -4,30 +4,13 @@
 //! relocation by the interpreter. A row's storage slots come from this
 //! image, never from a second list of Python names.
 
+pub use crate::{
+    MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_SCHEMA_VERSION, NO_MODULE_ID, NO_RUNTIME_ROOT,
+    RegistryFlag, RegistryFlags, RegistryInitializerWord, RegistryKind, RegistryWireDisplacement,
+    RegistryWireHeader, RegistryWireNameLength, RegistryWireRow, RegistryWireSlot,
+};
 use core::fmt;
 use core::ops::Range;
-
-pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = 8;
-pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"MOLTMOD8");
-pub const MODULE_REGISTRY_HEADER_BYTES: usize = 96;
-pub const MODULE_REGISTRY_ROW_BYTES: usize = 56;
-
-pub const MODULE_KIND_SOURCE: u8 = 0;
-pub const MODULE_KIND_EXTENSION: u8 = 1;
-pub const MODULE_KIND_ALIAS: u8 = 2;
-pub const MODULE_KIND_NAMESPACE_PARENT: u8 = 3;
-pub const MODULE_KIND_RUNTIME_BUILTIN: u8 = 4;
-pub const MODULE_FLAG_HAS_BODY: u8 = 0x04;
-
-#[derive(Clone, Copy)]
-#[repr(u8)]
-pub enum RegistryKind {
-    Source = MODULE_KIND_SOURCE,
-    Extension = MODULE_KIND_EXTENSION,
-    Alias = MODULE_KIND_ALIAS,
-    NamespaceParent = MODULE_KIND_NAMESPACE_PARENT,
-    RuntimeBuiltin = MODULE_KIND_RUNTIME_BUILTIN,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryLayoutError {
@@ -38,6 +21,8 @@ pub enum RegistryLayoutError {
     SizeOverflow(&'static str),
     ImageLength { expected: usize, actual: usize },
     UnknownRow(u32),
+    UnknownKind { row: u32, kind: u8 },
+    UnknownFlags { row: u32, flags: u8 },
     RowSpan(u32, &'static str),
     InvalidName(u32),
     NameOrder(u32),
@@ -66,6 +51,15 @@ impl fmt::Display for RegistryLayoutError {
                 "module registry image has {actual} bytes, expected {expected}"
             ),
             Self::UnknownRow(id) => write!(f, "module registry row {id} is out of range"),
+            Self::UnknownKind { row, kind } => {
+                write!(f, "module registry row {row} has unknown kind {kind}")
+            }
+            Self::UnknownFlags { row, flags } => {
+                write!(
+                    f,
+                    "module registry row {row} has unknown flags 0x{flags:02x}"
+                )
+            }
             Self::RowSpan(id, section) => write!(
                 f,
                 "module registry row {id} {section} span exceeds the {section} table"
@@ -81,22 +75,6 @@ impl fmt::Display for RegistryLayoutError {
             ),
         }
     }
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("checked registry field"),
-    )
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(
-        bytes[offset..offset + 8]
-            .try_into()
-            .expect("checked registry field"),
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,23 +97,20 @@ impl RegistryLayout {
     /// Read section boundaries without using any row offsets. The interpreter
     /// uses this at its existing linker-owned pointer boundary.
     pub fn read(header: &[u8]) -> Result<Self, RegistryLayoutError> {
-        let header = header
-            .get(..MODULE_REGISTRY_HEADER_BYTES)
+        let (header, _) = header
+            .split_first_chunk()
             .ok_or(RegistryLayoutError::TruncatedHeader)?;
-        let magic = u64_at(header, 0);
-        if magic != MODULE_REGISTRY_MAGIC {
-            return Err(RegistryLayoutError::Magic(magic));
+        let header = RegistryWireHeader::decode(header);
+        if header.magic != MODULE_REGISTRY_MAGIC {
+            return Err(RegistryLayoutError::Magic(header.magic));
         }
-        let schema = u32_at(header, 8);
-        if schema != MODULE_REGISTRY_SCHEMA_VERSION {
-            return Err(RegistryLayoutError::Schema(schema));
+        if header.schema != MODULE_REGISTRY_SCHEMA_VERSION {
+            return Err(RegistryLayoutError::Schema(header.schema));
         }
-        let count = u32_at(header, 12);
-        let phf_buckets = u32_at(header, 88);
-        if phf_buckets == 0 {
+        if header.phf_buckets == 0 {
             return Err(RegistryLayoutError::NoHashBuckets);
         }
-        let mut end = MODULE_REGISTRY_HEADER_BYTES;
+        let mut end = RegistryWireHeader::BYTES;
         let mut section =
             |count: u64, size: usize, name| -> Result<Range<usize>, RegistryLayoutError> {
                 let start = end;
@@ -146,20 +121,28 @@ impl RegistryLayout {
                     .ok_or(RegistryLayoutError::SizeOverflow(name))?;
                 Ok(start..end)
             };
-        section(u64::from(count), MODULE_REGISTRY_ROW_BYTES, "row table")?;
-        let phf_displacements = section(u64::from(phf_buckets), 8, "perfect hash displacements")?;
-        let phf_slots = section(u64::from(count), 4, "perfect hash slots")?;
-        let names = section(u64_at(header, 32), 1, "name table")?;
-        let origins = section(u64_at(header, 40), 1, "origin table")?;
-        let portions = section(u64_at(header, 48), 1, "portions table")?;
-        let globals = section(u64_at(header, 56), 1, "globals table")?;
+        section(u64::from(header.count), RegistryWireRow::BYTES, "row table")?;
+        let phf_displacements = section(
+            u64::from(header.phf_buckets),
+            RegistryWireDisplacement::BYTES,
+            "perfect hash displacements",
+        )?;
+        let phf_slots = section(
+            u64::from(header.count),
+            RegistryWireSlot::BYTES,
+            "perfect hash slots",
+        )?;
+        let names = section(header.names_length, 1, "name table")?;
+        let origins = section(header.origins_length, 1, "origin table")?;
+        let portions = section(header.portions_length, 1, "portions table")?;
+        let globals = section(header.globals_length, 1, "globals table")?;
         Ok(Self {
-            count,
-            digest: header[16..32].try_into().expect("checked registry digest"),
-            roots_fingerprint: u64_at(header, 64),
-            manifest_fingerprint: u64_at(header, 72),
-            phf_seed: u64_at(header, 80),
-            phf_buckets,
+            count: header.count,
+            digest: header.digest,
+            roots_fingerprint: header.roots_fingerprint,
+            manifest_fingerprint: header.manifest_fingerprint,
+            phf_seed: header.phf_seed,
+            phf_buckets: header.phf_buckets,
             phf_displacements,
             phf_slots,
             names,
@@ -180,9 +163,16 @@ impl RegistryLayout {
                 actual: image.len(),
             });
         }
+        let (rows, _) = image[RegistryWireHeader::BYTES..self.phf_displacements.start].as_chunks();
+        let (displacements, _) = image[self.phf_displacements.clone()].as_chunks();
+        let (slots, _) = image[self.phf_slots.clone()].as_chunks();
         let image = RegistryImage {
-            rows: &image[MODULE_REGISTRY_HEADER_BYTES..self.phf_displacements.start],
+            rows,
+            displacements,
+            slots,
             names: &image[self.names.clone()],
+            origins: &image[self.origins.clone()],
+            portions: &image[self.portions.clone()],
             globals: &image[self.globals.clone()],
         };
         let mut previous = None;
@@ -200,9 +190,23 @@ impl RegistryLayout {
 
 #[derive(Debug, Clone, Copy)]
 pub struct RegistryImage<'a> {
-    rows: &'a [u8],
+    rows: &'a [[u8; RegistryWireRow::BYTES]],
+    displacements: &'a [[u8; RegistryWireDisplacement::BYTES]],
+    slots: &'a [[u8; RegistryWireSlot::BYTES]],
     names: &'a [u8],
+    origins: &'a [u8],
+    portions: &'a [u8],
     globals: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AdmittedRegistryRow {
+    pub initializer: RegistryInitializerWord,
+    pub parent: Option<u32>,
+    pub alias_target: Option<u32>,
+    pub kind: RegistryKind,
+    pub module_flags: RegistryFlags,
+    pub runtime_root: Option<u8>,
 }
 
 impl<'a> RegistryImage<'a> {
@@ -211,60 +215,113 @@ impl<'a> RegistryImage<'a> {
     }
 
     pub fn len(&self) -> usize {
-        self.rows.len() / MODULE_REGISTRY_ROW_BYTES
+        self.rows.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    fn row(&self, id: u32) -> Result<&'a [u8], RegistryLayoutError> {
-        if (id as usize) >= self.len() {
-            return Err(RegistryLayoutError::UnknownRow(id));
-        }
-        let start = (id as usize) * MODULE_REGISTRY_ROW_BYTES;
-        Ok(&self.rows[start..start + MODULE_REGISTRY_ROW_BYTES])
+    fn wire_row(&self, id: u32) -> Result<RegistryWireRow, RegistryLayoutError> {
+        self.rows
+            .get(id as usize)
+            .map(RegistryWireRow::decode)
+            .ok_or(RegistryLayoutError::UnknownRow(id))
+    }
+
+    pub fn row(&self, id: u32) -> Result<AdmittedRegistryRow, RegistryLayoutError> {
+        let row = self.wire_row(id)?;
+        let kind = RegistryKind::from_abi(row.kind).ok_or(RegistryLayoutError::UnknownKind {
+            row: id,
+            kind: row.kind,
+        })?;
+        let module_flags =
+            RegistryFlags::from_abi(row.flags).ok_or(RegistryLayoutError::UnknownFlags {
+                row: id,
+                flags: row.flags,
+            })?;
+        Ok(AdmittedRegistryRow {
+            initializer: RegistryInitializerWord::from_abi(row.init_ptr),
+            parent: (row.parent != NO_MODULE_ID).then_some(row.parent),
+            alias_target: (row.alias_target != NO_MODULE_ID).then_some(row.alias_target),
+            kind,
+            module_flags,
+            runtime_root: (row.runtime_root != NO_RUNTIME_ROOT).then_some(row.runtime_root),
+        })
+    }
+
+    pub fn displacement(&self, bucket: usize) -> RegistryWireDisplacement {
+        RegistryWireDisplacement::decode(&self.displacements[bucket])
+    }
+
+    pub fn slot(&self, slot: usize) -> u32 {
+        RegistryWireSlot::decode(&self.slots[slot]).row
     }
 
     fn span(
         table: &'a [u8],
-        row: &[u8],
-        offset: usize,
+        start: u32,
+        length: u32,
         id: u32,
         section: &'static str,
     ) -> Result<&'a [u8], RegistryLayoutError> {
-        let start = u32_at(row, offset) as usize;
-        let length = u32_at(row, offset + 4) as usize;
         table
-            .get(start..)
-            .and_then(|tail| tail.get(..length))
+            .get(start as usize..)
+            .and_then(|tail| tail.get(..length as usize))
             .ok_or(RegistryLayoutError::RowSpan(id, section))
     }
 
     pub fn name_bytes(&self, id: u32) -> Result<&'a [u8], RegistryLayoutError> {
-        Self::span(self.names, self.row(id)?, 0, id, "name")
+        let row = self.wire_row(id)?;
+        Self::span(self.names, row.name_offset, row.name_length, id, "name")
     }
 
     pub fn name(&self, id: u32) -> Result<&'a str, RegistryLayoutError> {
         core::str::from_utf8(self.name_bytes(id)?).map_err(|_| RegistryLayoutError::InvalidName(id))
     }
 
-    pub fn kind(&self, id: u32) -> Result<u8, RegistryLayoutError> {
-        Ok(self.row(id)?[24])
+    pub fn origin_bytes(&self, id: u32) -> Result<&'a [u8], RegistryLayoutError> {
+        let row = self.wire_row(id)?;
+        Self::span(
+            self.origins,
+            row.origin_offset,
+            row.origin_length,
+            id,
+            "origin",
+        )
+    }
+
+    pub fn portions_bytes(&self, id: u32) -> Result<&'a [u8], RegistryLayoutError> {
+        let row = self.wire_row(id)?;
+        Self::span(
+            self.portions,
+            row.portions_offset,
+            row.portions_length,
+            id,
+            "portions",
+        )
     }
 
     pub fn has_body(&self, id: u32) -> Result<bool, RegistryLayoutError> {
-        Ok(self.row(id)?[25] & MODULE_FLAG_HAS_BODY != 0)
+        Ok(self.row(id)?.module_flags.contains(RegistryFlag::HasBody))
     }
 
     pub fn global_names(&self, id: u32) -> Result<GlobalNames<'a>, RegistryLayoutError> {
-        Self::span(self.globals, self.row(id)?, 48, id, "globals").map(GlobalNames)
+        let row = self.wire_row(id)?;
+        Self::span(
+            self.globals,
+            row.globals_offset,
+            row.globals_length,
+            id,
+            "globals",
+        )
+        .map(GlobalNames)
     }
 }
 
-fn split_name(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (length, bytes) = bytes.split_at_checked(4)?;
-    bytes.split_at_checked(u32::from_le_bytes(length.try_into().ok()?) as usize)
+pub fn split_name(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, bytes) = bytes.split_first_chunk()?;
+    bytes.split_at_checked(RegistryWireNameLength::decode(length).length as usize)
 }
 
 /// One canonical dense global slot layout. Iteration preserves the exact
@@ -340,5 +397,4 @@ pub fn phf_hashes(name: &[u8], seed: u64, count: u32) -> (u64, u64, u64) {
     phf_hashes_from_hash(name_hash(name), seed, count)
 }
 
-pub const MODULE_REGISTRY_ROW_INIT_PTR_OFFSET: usize = 8;
 pub const MODULE_REGISTRY_PHF_BUCKET_SIZE: usize = 5;

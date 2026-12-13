@@ -11,7 +11,7 @@ unsafe fn class_with_slots(
     mut declarations: Vec<PyType_Slot>,
 ) -> OwnedPyObject {
     declarations.push(PyType_Slot {
-        slot: 0,
+        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
         pfunc: ptr::null_mut(),
     });
     let mut specification = PyType_Spec {
@@ -124,16 +124,16 @@ fn builtin_slots_keep_physical_object_identity_through_managed_and_native_descen
                 slots::Py_tp_setattro,
             ] {
                 let expected = typeobj::PyType_GetSlot(root, slot);
-                assert!(!expected.is_null(), "missing object slot {slot}");
+                assert!(!expected.is_null(), "missing object slot {slot:?}");
                 assert_eq!(
                     typeobj::PyType_GetSlot(base.as_ptr().cast(), slot),
                     expected,
-                    "managed slot {slot}"
+                    "managed slot {slot:?}"
                 );
                 assert_eq!(
                     typeobj::PyType_GetSlot(plain.as_ptr().cast(), slot),
                     expected,
-                    "native slot {slot}"
+                    "native slot {slot:?}"
                 );
             }
             let instance = OwnedPyObject::from_owned(object::PyObject_CallNoArgs(plain.as_ptr()));

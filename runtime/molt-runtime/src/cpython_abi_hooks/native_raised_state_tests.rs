@@ -361,7 +361,7 @@ unsafe extern "C" fn exit_context(_self: *mut PyObject, args: *mut PyObject) -> 
         );
         assert_eq!(sequences::PyTuple_GetItem(args, 1), exception);
         assert_eq!(sequences::PyTuple_GetItem(args, 2), traceback);
-        let refs = (*traceback).ob_refcnt;
+        let refs = (*traceback).refcount.get();
         assert!(
             refs >= 2,
             "the exception field and exit argument both own the traceback"
@@ -373,7 +373,7 @@ unsafe extern "C" fn exit_context(_self: *mut PyObject, args: *mut PyObject) -> 
         assert_eq!(old.as_ptr(), traceback);
         drop(old);
         assert_eq!(
-            (*traceback).ob_refcnt,
+            (*traceback).refcount.get(),
             refs - 1,
             "exit's traceback argument owns its replaced native field"
         );
@@ -392,61 +392,8 @@ unsafe extern "C" fn exit_context(_self: *mut PyObject, args: *mut PyObject) -> 
 /// The returned C owner is transferred to the native exception before __exit__.
 unsafe fn context_traceback(py: &PyToken<'_>) -> OwnedPyObject {
     unsafe {
-        let filename = ExceptionValue::adopt(
-            py,
-            MoltObject::from_ptr(crate::alloc_string(py, b"<native-context-exit>")).bits(),
-        );
-        let name = ExceptionValue::adopt(
-            py,
-            MoltObject::from_ptr(crate::alloc_string(py, b"native_context_exit")).bits(),
-        );
-        let empty =
-            ExceptionValue::adopt(py, MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits());
-        let code = crate::alloc_code_obj(
-            py,
-            filename.bits(),
-            name.bits(),
-            7,
-            MoltObject::none().bits(),
-            empty.bits(),
-            empty.bits(),
-            0,
-            0,
-            0,
-        );
-        assert!(!code.is_null());
-        let code = ExceptionValue::adopt(py, MoltObject::from_ptr(code).bits());
-        // A Python frame owns real namespace identities. Zero is an absent
-        // binding, which materialization correctly rejects instead of making
-        // up globals. Follow the live-frame/traceback namespace test authority.
-        let globals = crate::alloc_dict_with_pairs(py, &[]);
-        assert!(!globals.is_null());
-        let globals = ExceptionValue::adopt(py, MoltObject::from_ptr(globals).bits());
-        let builtins = crate::alloc_dict_with_pairs(py, &[]);
-        assert!(!builtins.is_null());
-        let builtins = ExceptionValue::adopt(py, MoltObject::from_ptr(builtins).bits());
-        crate::builtins::frames::frame_stack_push_owned(
-            py,
-            code.into_bits(),
-            globals.into_bits(),
-            builtins.into_bits(),
-        );
-        let frame = std::mem::DropGuard::new(py, |state| {
-            crate::builtins::frames::frame_stack_pop(state);
-        });
-        let payload = crate::builtins::frames::frame_stack_trace_payload_bits(py);
-        let payload = ExceptionValue::adopt(py, payload.expect("captured context frame"));
-        drop(frame);
-        let traceback = ExceptionValue::adopt(
-            py,
-            crate::builtins::frames::traceback_payload_to_traceback_bits(py, payload.bits())
-                .expect("materialized traceback"),
-        );
-        assert!(!MoltObject::from_bits(traceback.bits()).is_none());
-        assert!(!crate::exception_pending(py));
-        assert!(errors::PyErr_Occurred().is_null());
-        let traceback =
-            OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback.into_bits()));
+        let traceback = super::native_test_fixture::traceback_bits(py);
+        let traceback = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback));
         assert!(!traceback.as_ptr().is_null());
         assert_eq!(
             object::Py_TYPE(traceback.as_ptr()),

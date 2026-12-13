@@ -1,4 +1,9 @@
-use molt_cpython_abi::abi_types::PyObject;
+/// First positive value that can demonstrate a physical ownership change.
+#[allow(dead_code)]
+pub const MORTAL_LONG: std::ffi::c_long =
+    (molt_codegen_abi::CPYTHON_LONG_SMALL_MAX + 1) as std::ffi::c_long;
+
+use molt_cpython_abi::abi_types::{CGilState, PyObject};
 use molt_cpython_abi::hooks::RuntimeHooks;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -188,18 +193,26 @@ unsafe extern "C" fn runtime_is_initialized() -> std::os::raw::c_int {
     1
 }
 
-unsafe extern "C" fn gil_ensure() -> std::os::raw::c_int {
-    let unlocked = HOST_CUSTODY.with(|cell| cell.borrow().depth == 0);
-    let _ = enter_host_scope(HostScopeKind::Ensure);
-    i32::from(unlocked)
+fn gil_state_at_depth(depth: usize) -> CGilState {
+    if depth == 0 {
+        CGilState::UNLOCKED
+    } else {
+        CGilState::LOCKED
+    }
 }
-unsafe extern "C" fn gil_leave(returned_state: std::os::raw::c_int) {
+
+unsafe extern "C" fn gil_ensure() -> CGilState {
+    let previous = HOST_CUSTODY.with(|cell| cell.borrow().depth);
+    let _ = enter_host_scope(HostScopeKind::Ensure);
+    gil_state_at_depth(previous)
+}
+unsafe extern "C" fn gil_leave(returned_state: CGilState) {
     let (id, previous) = HOST_CUSTODY.with(|cell| {
         let state = cell.borrow();
         let scope = state.scopes.last().unwrap();
         (scope.id, scope.previous_depth)
     });
-    assert_eq!(returned_state, i32::from(previous == 0));
+    assert_eq!(returned_state, gil_state_at_depth(previous));
     leave_host_scope(id, HostScopeKind::Ensure);
 }
 unsafe extern "C" fn gil_check() -> std::os::raw::c_int {
@@ -360,218 +373,10 @@ macro_rules! assert_same_runtime_hooks {
 fn assert_installed_runtime_hooks(requested: RuntimeHooks) {
     let installed = molt_cpython_abi::hooks::hooks()
         .expect("ABI integration test RuntimeHooks registration failed before attachment");
-    assert_same_runtime_hooks!(requested, installed;
-        scalar {
-            abi_magic,
-            abi_version,
-            struct_size,
-        }
-        required {
-            gil_ensure,
-            gil_leave,
-            gil_release,
-            gil_restore,
-            gil_check,
-            operation_enter,
-            operation_leave,
-            foreign_execution_capture,
-            foreign_execution_validate,
-            runtime_is_initialized,
-            thread_state_drop_enter,
-            thread_state_drop_cleanup,
-            thread_state_drop_leave,
-            attached_runtime_context,
-            pending_call_error,
-            warning_emit,
-            memory_error,
-            alloc_bytes,
-            alloc_bytearray,
-            float_payload,
-            scalar_payload_borrowed,
-            int_from_i64,
-            int_from_u64,
-            int_from_bytes,
-            int_to_bytes,
-            int_num_bits,
-            int_max_str_digits,
-            alloc_list,
-            alloc_list_presized,
-            list_append,
-            list_reserve_additional,
-            list_mutate_indices,
-            list_len,
-            list_item,
-            list_set,
-            list_insert,
-            list_sort,
-            list_reverse,
-            list_set_slice,
-            alloc_dict,
-            mappingproxy_new,
-            dict_resolve,
-            dict_mutate,
-            dict_get,
-            dict_pop,
-            dict_len,
-            dict_next,
-            str_data,
-            unicode_new,
-            unicode_commit,
-            unicode_encode,
-            bytes_data,
-            bytearray_data,
-            bytearray_resize,
-            buffer_acquire,
-            buffer_release,
-            object_get_attr,
-            object_set_attr,
-            method_part,
-            descriptor_protocol,
-            descriptor_get,
-            descriptor_set,
-            object_format,
-            unicode_format,
-            object_str,
-            object_repr,
-            object_is_true,
-            object_length,
-            object_get_item,
-            object_supports_subscript,
-            object_set_item,
-            object_get_iter,
-            iter_check,
-            iter_next,
-            sys_get_object_borrowed,
-            import_module_dict_borrowed,
-            import_get_module,
-            eval_get_builtins_borrowed,
-            object_hash,
-            type_dict_borrowed,
-            type_metadata,
-            type_lookup_borrowed,
-            type_modified,
-            builtin_slot_owner,
-            inc_ref,
-            dec_ref,
-            try_mark_abi_view,
-            alloc_module,
-            alloc_extension_module,
-            module_get_dict_borrowed,
-            import_add_module_borrowed,
-            module_set_attr,
-            module_capi_register,
-            module_capi_get_state,
-            module_capi_get_def,
-            module_state_add,
-            module_state_find,
-            module_state_remove,
-            module_exec_begin,
-            import_module,
-            initialize_extension,
-            exception_pending,
-            pending_exception_class,
-            object_richcompare,
-            object_richcompare_builtin,
-            number_binary_op,
-            number_unary_op,
-            number_power,
-            target_python_at_least,
-            dict_op,
-            set_op,
-            set_new,
-            set_size,
-            set_contains,
-            set_add,
-            set_discard,
-            object_dir,
-            object_call,
-            object_vectorcall,
-            object_is_callable,
-            foreign_new,
-            int_from_digits,
-            int_from_f64_trunc,
-            int_sign,
-            complex_parts,
-            complex_from_doubles,
-            report_unraisable,
-            exception_set_field,
-            exception_get_field,
-            exception_layout_kind,
-            exception_snapshot,
-            exception_commit_snapshot,
-            type_is_subtype,
-            take_pending_exception,
-            clear_pending_exception,
-            with_saved_pending_exception,
-            handled_exception_get,
-            handled_exception_set,
-            managed_gc_control,
-            managed_gc_traverse,
-            managed_gc_clear,
-            native_gc_track,
-            native_gc_untrack,
-            native_gc_defer,
-            native_gc_resume,
-            native_gc_deallocate,
-            native_gc_is_tracked,
-            native_gc_is_finalized,
-            native_gc_claim_finalizer,
-            gc_collect,
-            gc_enable,
-            gc_disable,
-            gc_is_enabled,
-            check_signals,
-            set_interrupt,
-            set_async_exc,
-            interrupt_occurred,
-            notify_pending_calls,
-            sequence_check,
-            sequence_item,
-            object_length_hint,
-            tuple_uses_length_hint,
-            exception_group_admit,
-            object_bytes,
-            memoryview_new,
-            memoryview_release,
-            memoryview_from_buffer,
-            memoryview_snapshot,
-            private_c_heap_contains,
-            slice_new,
-            slice_item,
-            object_contains,
-            context_type_admit,
-            context_new,
-            context_copy_current,
-            context_copy,
-            context_enter,
-            context_exit,
-            context_var_new,
-            context_var_get,
-            context_var_set,
-            context_var_reset,
-            tuple_hidden_len,
-            structseq_type_new,
-            structseq_new,
-            type_runtime_slots,
-        }
-        optional {
-            marshal_write,
-            marshal_read,
-            alloc_str,
-            numeric_identity_new,
-            alloc_tuple,
-            tuple_set,
-            tuple_len,
-            tuple_item,
-            method_new,
-            classify_heap,
-            ref_count,
-            register_c_function,
-            object_classinfo_match,
-            runtime_class_borrowed,
-            native_gc_allocate,
-        }
-    );
+    molt_cpython_abi::with_runtime_hook_fields!(assert_same_runtime_hooks {
+        requested,
+        installed
+    });
 }
 
 /// Own the real CPython ABI runtime-execution boundary for one integration
@@ -692,7 +497,7 @@ impl StaticType {
             .cast::<molt_cpython_abi::abi_types::PyTypeObject>();
             assert!(!pointer.is_null());
             pointer.write(std::mem::zeroed());
-            (*pointer).ob_base.ob_base.ob_refcnt = 1;
+            (*pointer).ob_base.ob_base.refcount.set(1);
             Self(pointer)
         }
     }
@@ -747,6 +552,19 @@ pub fn stub_runtime_hooks() -> RuntimeHooks {
 /// A cleanup assertion then belongs to that test instead of aborting the entire
 /// integration binary from a thread-local destructor.
 #[allow(dead_code)]
+pub fn fixture_python_version(
+    (major, minor): (i64, i64),
+) -> molt_lang_obj_model::python_version::PythonVersionInfo {
+    use molt_lang_obj_model::python_version::{PythonReleaseLevel, PythonVersionInfo};
+    PythonVersionInfo {
+        major,
+        minor,
+        micro: 0,
+        releaselevel: PythonReleaseLevel::Final,
+        serial: 0,
+    }
+}
+
 pub fn enter_abi_test(hooks: RuntimeHooks) -> AbiTestThreadStateTransaction {
     NATIVE_GC_NODES.with(|_| {});
     AbiTestThreadStateTransaction::new(hooks)

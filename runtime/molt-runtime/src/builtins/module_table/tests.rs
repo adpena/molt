@@ -36,7 +36,7 @@ impl BlobBuilder {
                 | if init_ptr == 0 {
                     0
                 } else {
-                    MODULE_FLAG_HAS_BODY
+                    RegistryFlag::HasBody.mask()
                 },
         ));
         self
@@ -76,7 +76,7 @@ impl BlobBuilder {
         blob.extend_from_slice(&seed.to_le_bytes());
         blob.extend_from_slice(&(disps.len() as u32).to_le_bytes());
         blob.extend_from_slice(&0u32.to_le_bytes());
-        assert_eq!(blob.len(), MODULE_REGISTRY_HEADER_BYTES);
+        assert_eq!(blob.len(), RegistryWireHeader::BYTES);
         for ((name, init_ptr, parent, alias, kind, flags), (off, len)) in
             self.rows.iter().zip(&spans)
         {
@@ -184,8 +184,11 @@ pub(super) fn test_ready_block(blob: &[u8]) -> *mut u64 {
 }
 
 /// Parse a test image with its own ready block.
-pub(super) fn parse_test_blob(blob: &[u8]) -> Result<ModuleRegistry, String> {
-    ModuleRegistry::parse(blob.as_ptr(), test_ready_block(blob).cast::<AtomicU64>())
+pub(super) fn parse_test_blob(blob: &[u8]) -> Result<ModuleRegistry, RegistryInstallError> {
+    ModuleRegistry::parse(
+        blob.as_ptr(),
+        test_ready_block(blob).cast::<ModuleReadyWord>(),
+    )
 }
 
 static PARENT_CHILD_OVERRIDE: TestCounter = TestCounter::new(0);
@@ -561,7 +564,7 @@ impl<'a, 'py> ModuleTestRestore<'a, 'py> {
         let owner = initializer_owner(table, index);
         assert_eq!(owner, 0);
         let state = table.initialization().states[index].load(Ordering::Acquire);
-        assert!(!matches!(state, STATE_INITIALIZING));
+        assert!(!matches!(state, ModuleLifecycleState::Initializing));
         let name_bits = crate::dynamic_attr_name_bits(py, name.as_bytes()).unwrap();
         let previous = publication_for_test(py, name);
         if let Some(bits) = previous {
@@ -614,7 +617,8 @@ impl<'a, 'py> ModuleTestRestore<'a, 'py> {
         scope.execution = Some(
             ModuleExecutionGuard::acquire(py, ModuleKey::of(name)).expect("initializer lease"),
         );
-        table.initialization().states[id as usize].store(STATE_INITIALIZING, Ordering::Release);
+        table.initialization().states[id as usize]
+            .store(ModuleLifecycleState::Initializing, Ordering::Release);
         publish_initializing_namespace(py, name, module);
         assert!(module_execution_owns_initializing_namespace(
             py, name, module
@@ -715,7 +719,9 @@ fn raw_module_body_dispatch_preserves_caller_exception_baseline_and_error() {
             py,
             module_registry().unwrap(),
             test_registry_id("g4_src"),
-            changes_baseline_and_raises as *const () as usize as u64,
+            RegistryInitializerWord::from_abi(
+                changes_baseline_and_raises as *const () as usize as u64,
+            ),
         );
         assert_eq!(crate::exception_stack_baseline_get(), 3);
         assert!(exception_pending(py));
@@ -1614,17 +1620,24 @@ pub(crate) fn install_test_registry() {
                 init_test_io as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_RUNTIME_BUILTIN,
+                RegistryKind::RuntimeBuiltin.code(),
                 0,
             )
-            .row("builtins", 0, None, None, MODULE_KIND_RUNTIME_BUILTIN, 0)
-            .row("g4_alias", 0, None, Some(10), MODULE_KIND_ALIAS, 0)
+            .row(
+                "builtins",
+                0,
+                None,
+                None,
+                RegistryKind::RuntimeBuiltin.code(),
+                0,
+            )
+            .row("g4_alias", 0, None, Some(10), RegistryKind::Alias.code(), 0)
             .row(
                 "g4_cycle_a",
                 init_g4_cycle_a as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1632,7 +1645,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_cycle_b as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1640,16 +1653,16 @@ pub(crate) fn install_test_registry() {
                 init_g4_fail as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
-            .row("g4_noinit", 0, None, None, MODULE_KIND_SOURCE, 0)
+            .row("g4_noinit", 0, None, None, RegistryKind::Source.code(), 0)
             .row(
                 "g4_pkg",
                 init_g4_pkg as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1657,7 +1670,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_pkg_sub as *const () as usize as u64,
                 Some(7),
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1665,7 +1678,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_src as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1673,7 +1686,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_target as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1681,7 +1694,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_tomb as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1689,15 +1702,15 @@ pub(crate) fn install_test_registry() {
                 init_g4_tomb_ext as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_EXTENSION,
-                MODULE_FLAG_REINIT_RESURRECT,
+                RegistryKind::Extension.code(),
+                RegistryFlag::ReinitResurrect.mask(),
             )
             .row(
                 "g4_z_recursive",
                 init_g4_z_recursive as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1705,7 +1718,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_z_static_ext_fail as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_EXTENSION,
+                RegistryKind::Extension.code(),
                 0,
             )
             .row(
@@ -1713,7 +1726,7 @@ pub(crate) fn install_test_registry() {
                 init_g4_z_success_mutation as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
+                RegistryKind::Source.code(),
                 0,
             )
             .row(
@@ -1721,15 +1734,15 @@ pub(crate) fn install_test_registry() {
                 init_g4_zz_fixed as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_SOURCE,
-                MODULE_FLAG_FIXED,
+                RegistryKind::Source.code(),
+                RegistryFlag::Fixed.mask(),
             )
             .row(
                 "sys",
                 init_test_sys as *const () as usize as u64,
                 None,
                 None,
-                MODULE_KIND_RUNTIME_BUILTIN,
+                RegistryKind::RuntimeBuiltin.code(),
                 0,
             );
         let blob: &'static [u8] = Box::leak(builder.build().into_boxed_slice());
@@ -1756,7 +1769,8 @@ fn synthetic_initializer_scope_restores_cache_and_row_after_unwind() {
         let cached = publication_for_test(py, "g4_src");
         let outcome = crate::test_support::catch_expected_unwind(|| {
             let _restore = ModuleTestRestore::capture(py, "g4_src");
-            table.initialization().states[index].store(STATE_INITIALIZING, Ordering::Release);
+            table.initialization().states[index]
+                .store(ModuleLifecycleState::Initializing, Ordering::Release);
             let _owner_fixture_1 = TestExecutionOwner::set(
                 table,
                 index,
@@ -1784,6 +1798,7 @@ fn ready_word(id: u32) -> u64 {
         .unwrap()
         .ready_word(id)
         .load(Ordering::Acquire)
+        .map_or(0, std::num::NonZeroU64::get)
 }
 
 /// IC2 and D2a: a Fixed row's word is its dictionary value exactly while the
@@ -1915,7 +1930,7 @@ fn completed_module_has_one_dictionary_owner_and_no_ready_slot_owner() {
         let table = module_table(py).unwrap();
         assert_eq!(
             table.initialization().states[id as usize].load(Ordering::Acquire),
-            STATE_READY
+            ModuleLifecycleState::Ready
         );
         assert_eq!(
             table.initialization().slots[id as usize].load(Ordering::Acquire),
@@ -2093,7 +2108,7 @@ fn compiled_load_module_preseeds_exact_namespace_under_ordinary_owner() {
         let index = test_registry_id("g4_src") as usize;
         assert_eq!(
             table.initialization().states[index].load(Ordering::Acquire),
-            STATE_READY
+            ModuleLifecycleState::Ready
         );
         assert_eq!(initializer_owner(table, index), 0);
         assert_eq!(
@@ -2389,13 +2404,15 @@ fn foreign_wait_uses_observed_public_spec_and_preserves_completed_replacements()
                 }
                 if blocks || started.is_err() {
                     _initializing.release_execution();
-                    table.initialization().states[index].store(STATE_READY, Ordering::Release);
+                    table.initialization().states[index]
+                        .store(ModuleLifecycleState::Ready, Ordering::Release);
                 }
                 result = done_rx.recv_timeout(Duration::from_secs(2));
                 // Release a stuck waiter before reporting the bounded test
                 // failure, so no worker or runtime lease escapes the fixture.
                 _initializing.release_execution();
-                table.initialization().states[index].store(STATE_READY, Ordering::Release);
+                table.initialization().states[index]
+                    .store(ModuleLifecycleState::Ready, Ordering::Release);
                 worker.join().expect("foreign importer terminated");
                 assert!(started.is_ok(), "foreign importer started");
                 assert!(
@@ -2654,7 +2671,8 @@ fn interpreter_sys_publication_requires_initializer_and_rejects_dictionary_paylo
         assert!(runtime_state(py).interpreter_sys.module(py).is_none());
         let table = module_table(py).unwrap();
         let index = module_id_of("sys").unwrap() as usize;
-        table.initialization().states[index].store(STATE_INITIALIZING, Ordering::Release);
+        table.initialization().states[index]
+            .store(ModuleLifecycleState::Initializing, Ordering::Release);
         let _owner_fixture_2 =
             TestExecutionOwner::set(table, index, crate::concurrency::current_thread_id());
         let dictionary = MoltObject::from_ptr(crate::alloc_dict_with_pairs(py, &[])).bits();
@@ -2723,7 +2741,7 @@ fn interpreter_sys_republication_and_version_setup_preserve_user_namespace() {
         let table = module_table(py).unwrap();
         assert_eq!(
             table.initialization().states[id as usize].load(Ordering::Acquire),
-            STATE_READY
+            ModuleLifecycleState::Ready
         );
         assert_eq!(
             detach_cache_publication(py, "sys", Some(marker)),
@@ -2738,7 +2756,7 @@ fn interpreter_sys_republication_and_version_setup_preserve_user_namespace() {
         assert!(!exception_pending(py));
         assert_eq!(
             module_table(py).unwrap().initialization().states[id as usize].load(Ordering::Acquire),
-            STATE_READY,
+            ModuleLifecycleState::Ready,
             "public deletion does not mirror membership into quiescent metadata"
         );
         assert_eq!(
@@ -2755,7 +2773,7 @@ fn interpreter_sys_republication_and_version_setup_preserve_user_namespace() {
         );
         assert_eq!(
             table.initialization().states[id as usize].load(Ordering::Acquire),
-            STATE_READY
+            ModuleLifecycleState::Ready
         );
         assert_eq!(
             reimported, sys,
@@ -2765,7 +2783,8 @@ fn interpreter_sys_republication_and_version_setup_preserve_user_namespace() {
         // Host entry setup can repeat for the same target, but must never
         // replace finalized Python shapes or recreate deleted public keys.
         let (info, _) = crate::object::ops_sys::current_sys_version_info(runtime_state(py));
-        let release = MoltObject::from_ptr(alloc_string(py, info.releaselevel.as_bytes())).bits();
+        let release =
+            MoltObject::from_ptr(alloc_string(py, info.releaselevel.as_str().as_bytes())).bits();
         crate::object::ops_sys::molt_sys_set_version_info_attached_body(
             py,
             MoltObject::from_int(info.major).bits(),
@@ -2827,7 +2846,7 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
         assert!(!exception_pending(py));
         assert_eq!(
             table.initialization().states[idx].load(Ordering::Acquire),
-            STATE_READY
+            ModuleLifecycleState::Ready
         );
         let name = crate::dynamic_attr_name_bits(py, b"g4_src").unwrap();
         let new = crate::builtins::modules::molt_module_new_attached_body(py, name);
@@ -2840,7 +2859,7 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
         assert_eq!(table.initialization().slots[idx].load(Ordering::Acquire), 0);
         assert_eq!(
             table.initialization().states[idx].load(Ordering::Acquire),
-            STATE_REPLACED
+            ModuleLifecycleState::Replaced
         );
         let old_ptr = obj_from_bits(old).as_ptr().unwrap();
         assert_eq!(
@@ -2852,13 +2871,14 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
         assert_eq!(table.initialization().slots[idx].load(Ordering::Acquire), 0);
         assert_eq!(
             table.initialization().states[idx].load(Ordering::Acquire),
-            STATE_REPLACED,
+            ModuleLifecycleState::Replaced,
             "the next ordinary ensure observation owns missing-publication admission"
         );
 
         inc_ref_bits(py, old);
         table.initialization().slots[idx].store(old, Ordering::Release);
-        table.initialization().states[idx].store(STATE_INITIALIZING, Ordering::Release);
+        table.initialization().states[idx]
+            .store(ModuleLifecycleState::Initializing, Ordering::Release);
         let _owner_fixture_3 = TestExecutionOwner::set(
             table,
             idx,
@@ -2872,7 +2892,7 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
         );
         assert_eq!(
             table.initialization().states[idx].load(Ordering::Acquire),
-            STATE_INITIALIZING
+            ModuleLifecycleState::Initializing
         );
         let _owner_fixture_4 =
             TestExecutionOwner::set(table, idx, crate::concurrency::current_thread_id());
@@ -2884,7 +2904,7 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
         );
         assert_eq!(
             table.initialization().states[idx].load(Ordering::Acquire),
-            STATE_INITIALIZING
+            ModuleLifecycleState::Initializing
         );
         dec_ref_bits(py, retired);
         assert_eq!(detach_cache_publication(py, "g4_src", Some(old)), 0);
@@ -2895,7 +2915,7 @@ fn extension_publication_retires_ready_owner_and_preserves_foreign_custody() {
         let retired = detach_cache_publication(py, "g4_src", Some(new));
         dec_ref_bits(py, retired);
         let _owner_fixture_5 = TestExecutionOwner::set(table, idx, 0);
-        table.initialization().states[idx].store(STATE_UNINIT, Ordering::Release);
+        table.initialization().states[idx].store(ModuleLifecycleState::Uninit, Ordering::Release);
         for bits in [old, new, name, sys] {
             dec_ref_bits(py, bits);
         }
@@ -2923,7 +2943,8 @@ fn import_outcome_registered_cache_refresh_preserves_initializer_custody() {
         };
         module_table_view_tombstone(py, id);
         let table = module_table(py).unwrap();
-        table.initialization().states[id as usize].store(STATE_UNINIT, Ordering::Release);
+        table.initialization().states[id as usize]
+            .store(ModuleLifecycleState::Uninit, Ordering::Release);
         let previous = publish_test_module("g4_src", None);
         assert!(unsafe {
             crate::object::ops::dict_del_in_place(py, modules, name).expect("operation succeeds")
@@ -2941,7 +2962,8 @@ fn import_outcome_registered_cache_refresh_preserves_initializer_custody() {
         // without taking the active initializer's transaction slot/state.
         inc_ref_bits(py, current);
         table.initialization().slots[id as usize].store(current, Ordering::Release);
-        table.initialization().states[id as usize].store(STATE_INITIALIZING, Ordering::Release);
+        table.initialization().states[id as usize]
+            .store(ModuleLifecycleState::Initializing, Ordering::Release);
         let _owner_fixture_6 =
             TestExecutionOwner::set(table, id as usize, crate::concurrency::current_thread_id());
         let replacement = MoltObject::from_int(42).bits();
@@ -2956,10 +2978,11 @@ fn import_outcome_registered_cache_refresh_preserves_initializer_custody() {
         );
         assert_eq!(
             table.initialization().states[id as usize].load(Ordering::Acquire),
-            STATE_INITIALIZING
+            ModuleLifecycleState::Initializing
         );
         let _owner_fixture_7 = TestExecutionOwner::set(table, id as usize, 0);
-        table.initialization().states[id as usize].store(STATE_READY, Ordering::Release);
+        table.initialization().states[id as usize]
+            .store(ModuleLifecycleState::Ready, Ordering::Release);
         let completed = table.initialization().slots[id as usize].swap(0, Ordering::AcqRel);
         dec_ref_bits(py, completed);
         unsafe { assert!(crate::dict_set_in_place(py, modules, name, current)) };
@@ -3064,7 +3087,8 @@ fn builtin_bootstrap_publication_precedes_recursive_python_and_preserves_deletio
             "a same-named standalone module must not gain bootstrap privilege"
         );
         assert!(!module_initialization_awaits_publication(py, "builtins"));
-        table.initialization().states[idx].store(STATE_INITIALIZING, Ordering::Release);
+        table.initialization().states[idx]
+            .store(ModuleLifecycleState::Initializing, Ordering::Release);
         let _owner_fixture_8 =
             TestExecutionOwner::set(table, idx, crate::concurrency::current_thread_id());
         assert!(module_initialization_awaits_publication(py, "builtins"));
@@ -3140,7 +3164,7 @@ fn builtin_bootstrap_publication_precedes_recursive_python_and_preserves_deletio
             );
             dec_ref_bits(py, key);
         }
-        table.initialization().states[idx].store(STATE_READY, Ordering::Release);
+        table.initialization().states[idx].store(ModuleLifecycleState::Ready, Ordering::Release);
         let _owner_fixture_9 = TestExecutionOwner::set(table, idx, 0);
         for builtin in ["property", "len", "ValueError"] {
             let key = MoltObject::from_ptr(alloc_string(py, builtin.as_bytes())).bits();
@@ -3222,7 +3246,8 @@ fn builtin_bootstrap_lookup_is_exact_namespace_and_execution_owned() {
         let snapshot = ModuleTestRestore::execution(_py, detach_initializer(table, builtins_id));
         let owner = crate::concurrency::current_thread_id();
         let _owner_fixture_10 = TestExecutionOwner::set(table, idx, owner);
-        table.initialization().states[idx].store(STATE_INITIALIZING, Ordering::Release);
+        table.initialization().states[idx]
+            .store(ModuleLifecycleState::Initializing, Ordering::Release);
         publish_initializing_namespace(_py, "builtins", builtins_bits);
         assert_eq!(interpreter_builtins_dictionary(_py), Some(dict_bits));
         let initializer_namespace = table.initialization().slots[idx].swap(0, Ordering::AcqRel);
@@ -3231,9 +3256,12 @@ fn builtin_bootstrap_lookup_is_exact_namespace_and_execution_owned() {
         // Reservation alone owns no namespace; publication while
         // initializing owns exactly the current slot object. Default
         // lookup still uses the dictionary captured by the real producer.
-        for state in [STATE_UNINIT, STATE_INITIALIZING] {
+        for state in [
+            ModuleLifecycleState::Uninit,
+            ModuleLifecycleState::Initializing,
+        ] {
             table.initialization().states[idx].store(state, Ordering::Release);
-            let namespace_published = state == STATE_INITIALIZING;
+            let namespace_published = state == ModuleLifecycleState::Initializing;
             if namespace_published {
                 publish_initializing_namespace(_py, "builtins", builtins_bits);
             } else {
@@ -3385,8 +3413,8 @@ fn builtin_bootstrap_lookup_is_exact_namespace_and_execution_owned() {
             initial_state,
             "fresh execution restores the exact prior metadata state"
         );
-        for state in [STATE_READY, STATE_TOMBSTONE] {
-            if state == STATE_TOMBSTONE {
+        for state in [ModuleLifecycleState::Ready, ModuleLifecycleState::Tombstone] {
+            if state == ModuleLifecycleState::Tombstone {
                 module_table_view_tombstone(_py, builtins_id);
                 // Keep a held namespace visible to exercise revocation,
                 // without redefining absent-cache lazy startup policy.
@@ -3474,7 +3502,7 @@ fn assert_g4_ensure_state_machine_transitions(public_cache: bool) {
         let table = module_table(_py).expect("table");
         assert_eq!(
             table.initialization().states[ext_fail_id as usize].load(Ordering::Acquire),
-            STATE_UNINIT,
+            ModuleLifecycleState::Uninit,
             "failed static extension init must unwind out of Initializing"
         );
         assert_eq!(
@@ -3632,7 +3660,7 @@ fn assert_g4_ensure_state_machine_transitions(public_cache: bool) {
         let table = module_table(_py).expect("table");
         assert_eq!(
             table.initialization().states[src_id as usize].load(Ordering::Acquire),
-            STATE_REPLACED,
+            ModuleLifecycleState::Replaced,
             "view transition must not be overwritten by ensure"
         );
 
@@ -3680,7 +3708,7 @@ fn r0_static_extension_init_failure_unwinds_initializing() {
         let table = module_table(_py).expect("table");
         assert_eq!(
             table.initialization().states[ext_fail_id as usize].load(Ordering::Acquire),
-            STATE_UNINIT,
+            ModuleLifecycleState::Uninit,
             "failed static extension init must unwind the module row"
         );
         assert_eq!(
@@ -3767,7 +3795,7 @@ fn shutdown_registry_releases_owned_aliases_and_refuses_reconstruction() {
             module_table_view_tombstone(py, target);
             assert_eq!(
                 table.initialization().states[target as usize].load(Ordering::Acquire),
-                STATE_RETIRED
+                ModuleLifecycleState::Retired
             );
             assert_eq!(
                 owners(),
@@ -3788,47 +3816,57 @@ fn g4_registry_blob_shape_is_validated() {
     let _guard = crate::test_support::RuntimeTestTransaction::new();
     // Corrupt magic fails closed.
     let mut builder = BlobBuilder::new();
-    builder.row("zz_shape", 0, None, None, MODULE_KIND_SOURCE, 0);
+    builder.row("zz_shape", 0, None, None, RegistryKind::Source.code(), 0);
     let mut blob = builder.build();
     blob[0] ^= 0xFF;
     assert!(parse_test_blob(&blob).is_err());
     // Unsorted rows fail closed.
     let mut unsorted = BlobBuilder::new();
-    unsorted
-        .rows
-        .push(("zz_b".to_string(), 0, None, None, MODULE_KIND_SOURCE, 0));
-    unsorted
-        .rows
-        .push(("zz_a".to_string(), 0, None, None, MODULE_KIND_SOURCE, 0));
+    unsorted.rows.push((
+        "zz_b".to_string(),
+        0,
+        None,
+        None,
+        RegistryKind::Source.code(),
+        0,
+    ));
+    unsorted.rows.push((
+        "zz_a".to_string(),
+        0,
+        None,
+        None,
+        RegistryKind::Source.code(),
+        0,
+    ));
     let blob = unsorted.build_unchecked();
     let err = parse_test_blob(&blob).expect_err("unsorted must fail");
-    assert!(err.contains("sorted-name order"), "{err}");
+    assert!(err.to_string().contains("sorted-name order"), "{err}");
     // Wrong schema fails closed with a which-artifact diagnostic.
     let mut builder = BlobBuilder::new();
-    builder.row("zz_schema", 0, None, None, MODULE_KIND_SOURCE, 0);
+    builder.row("zz_schema", 0, None, None, RegistryKind::Source.code(), 0);
     let mut blob = builder.build();
     blob[8..12].copy_from_slice(&(MODULE_REGISTRY_SCHEMA_VERSION + 1).to_le_bytes());
     let err = parse_test_blob(&blob).expect_err("schema must fail");
-    assert!(err.contains("schema"), "{err}");
+    assert!(err.to_string().contains("schema"), "{err}");
     blob[8..12].copy_from_slice(&2u32.to_le_bytes());
     let err = parse_test_blob(&blob).expect_err("old schema must fail");
-    assert!(err.contains("schema"), "{err}");
+    assert!(err.to_string().contains("schema"), "{err}");
     blob[0..8].copy_from_slice(b"MOLTMOD2");
     let err = parse_test_blob(&blob).expect_err("old magic must fail");
-    assert!(err.contains("magic"), "{err}");
+    assert!(err.to_string().contains("magic"), "{err}");
 
     // The byte is a closed protocol: every valid combination is admitted,
     // but no unknown bit can silently alter provider/body interpretation.
     let mut flags = BlobBuilder::new();
-    flags.row("zz_flags", 0, None, None, MODULE_KIND_SOURCE, 0);
+    flags.row("zz_flags", 0, None, None, RegistryKind::Source.code(), 0);
     let mut blob = flags.build();
-    let flags_offset = MODULE_REGISTRY_HEADER_BYTES + 25;
+    let flags_offset = RegistryWireHeader::BYTES + 25;
     for value in 0u8..=u8::MAX {
         blob[flags_offset] = value;
         let parsed = parse_test_blob(&blob);
         assert_eq!(
             parsed.is_ok(),
-            value & !MODULE_FLAG_KNOWN_MASK == 0,
+            value & !0x3f == 0,
             "flags 0x{value:02x}: {parsed:?}"
         );
     }
@@ -3836,11 +3874,25 @@ fn g4_registry_blob_shape_is_validated() {
     // Alias cycles are artifact corruption, not a runtime recursion path.
     let mut aliases = BlobBuilder::new();
     aliases
-        .row("zz_alias_a", 0, None, Some(1), MODULE_KIND_ALIAS, 0)
-        .row("zz_alias_b", 0, None, Some(0), MODULE_KIND_ALIAS, 0);
+        .row(
+            "zz_alias_a",
+            0,
+            None,
+            Some(1),
+            RegistryKind::Alias.code(),
+            0,
+        )
+        .row(
+            "zz_alias_b",
+            0,
+            None,
+            Some(0),
+            RegistryKind::Alias.code(),
+            0,
+        );
     let blob = aliases.build();
     let err = parse_test_blob(&blob).expect_err("alias cycle must fail");
-    assert!(err.contains("does not terminate"), "{err}");
+    assert!(err.to_string().contains("does not terminate"), "{err}");
 }
 
 #[cfg(feature = "l7-attestation-probe")]

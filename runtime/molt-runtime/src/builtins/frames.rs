@@ -1,5 +1,6 @@
 use crate::BuiltinExc;
 use crate::PyToken;
+use crate::RuntimeName;
 use crate::builtins::exceptions::raise_exception;
 use crate::builtins::numbers::{index_bigint_from_obj, index_i64_integral_bits};
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -12,6 +13,9 @@ use crate::{
     object_mark_has_ptrs, object_type_id, profile_enabled, string_obj_to_owned, to_i64,
 };
 use locations::LocationId;
+use molt_codegen_abi::{
+    FrameBindingHome, FrameHomeKind, TRACEBACK_PAYLOAD_OWNED_SLOTS, TracebackPayload,
+};
 use molt_obj_model::MoltObject;
 use num_traits::ToPrimitive;
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -230,56 +234,22 @@ pub(crate) struct FrameEntry {
     pub(crate) bindings: bindings::FrameBindings,
 }
 
-const TRACEBACK_PAYLOAD_CODE_OFFSET: usize = 0;
-const TRACEBACK_PAYLOAD_LINE_OFFSET: usize = std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_COL_OFFSET: usize = 2 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_END_COL_OFFSET: usize = 3 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_NEXT_OFFSET: usize = 4 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_GLOBALS_OFFSET: usize = 5 * std::mem::size_of::<u64>();
-/// The frame's binding source, owned: an optimized frame's `FRAME_BINDINGS`
-/// payload, which the exiting frame's bindings move into, or a module body's
-/// namespace mapping (module or class).
-const TRACEBACK_PAYLOAD_SOURCE_OFFSET: usize = 6 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_BUILTINS_OFFSET: usize = 7 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_LOCATION_OFFSET: usize = 8 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_LOCATION_OWNER_OFFSET: usize = 9 * std::mem::size_of::<u64>();
-const TRACEBACK_PAYLOAD_SIZE: usize =
-    std::mem::size_of::<MoltHeader>() + 10 * std::mem::size_of::<u64>();
-
-pub(crate) const TRACEBACK_PAYLOAD_OWNED_SLOTS: [usize; 6] = [0, 4, 5, 6, 7, 9];
-
 pub(crate) unsafe fn traceback_payload_code_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(TRACEBACK_PAYLOAD_CODE_OFFSET) as *const u64) }
+    unsafe { (*ptr.cast::<TracebackPayload>()).code }
 }
 
-/// A line or column a raise has not decoded. A raise records the code and the
-/// location id; the position is decoded only when an observer reads it, as
-/// CPython computes `tb_lineno` from `tb_lasti`. Decoding the varint location
-/// table on every raise was 24% of `bench_exception_heavy` (2026-11-14).
-const TRACEBACK_PAYLOAD_UNRESOLVED: i64 = i64::MIN;
-
-/// The recorded position as (line, column, end column): the payload's own
-/// values when a writer stored them, else decoded from its code and location.
-/// An absent location is the code's first line; a location the table cannot
-/// decode has line 0 (as `FrameEntry::source_line`) and no columns.
+/// A raise records the code and location without decoding their position.
+/// An absent location resolves to the code's first line. A location the table
+/// cannot decode contributes line zero and absent columns.
 unsafe fn traceback_payload_position(ptr: *mut u8) -> (i64, i64, i64) {
     unsafe {
-        let stored = (
-            *(ptr.add(TRACEBACK_PAYLOAD_LINE_OFFSET) as *const i64),
-            *(ptr.add(TRACEBACK_PAYLOAD_COL_OFFSET) as *const i64),
-            *(ptr.add(TRACEBACK_PAYLOAD_END_COL_OFFSET) as *const i64),
-        );
-        if stored.0 != TRACEBACK_PAYLOAD_UNRESOLVED {
-            return stored;
-        }
         let Some(code) = obj_from_bits(traceback_payload_code_bits(ptr)).as_ptr() else {
             return (0, -1, -1);
         };
         if object_type_id(code) != TYPE_ID_CODE {
             return (0, -1, -1);
         }
-        let location =
-            LocationId::from_word(*(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OFFSET) as *const u64));
+        let location = LocationId::from_word((*ptr.cast::<TracebackPayload>()).location);
         if location == LocationId::ABSENT {
             return (code_firstlineno(code), -1, -1);
         }
@@ -302,7 +272,7 @@ pub(crate) unsafe fn traceback_payload_end_col(ptr: *mut u8) -> i64 {
 }
 
 pub(crate) unsafe fn traceback_payload_next_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(TRACEBACK_PAYLOAD_NEXT_OFFSET) as *const u64) }
+    unsafe { (*ptr.cast::<TracebackPayload>()).next }
 }
 
 /// Whether a frame entry records a code object, the frames a traceback keeps.
@@ -316,23 +286,20 @@ fn entry_has_code(entry: FrameEntry) -> bool {
 /// a bindings payload or a namespace mapping.
 unsafe fn traceback_payload_frame_entry(ptr: *mut u8) -> FrameEntry {
     unsafe {
-        let source = *(ptr.add(TRACEBACK_PAYLOAD_SOURCE_OFFSET) as *const u64);
-        let payload = obj_from_bits(source)
+        let payload = &*ptr.cast::<TracebackPayload>();
+        let source = payload.binding_source;
+        let source_is_bindings = obj_from_bits(source)
             .as_ptr()
             .is_some_and(|source| object_type_id(source) == TYPE_ID_FRAME_BINDINGS);
         FrameEntry {
-            code_bits: traceback_payload_code_bits(ptr),
-            location_snapshot: Some(LocationId::from_word(
-                *(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OFFSET) as *const u64),
-            )),
-            globals_bits: *(ptr.add(TRACEBACK_PAYLOAD_GLOBALS_OFFSET) as *const u64),
-            locals_bits: if payload { 0 } else { source },
-            builtins_bits: *(ptr.add(TRACEBACK_PAYLOAD_BUILTINS_OFFSET) as *const u64),
+            code_bits: payload.code,
+            location_snapshot: Some(LocationId::from_word(payload.location)),
+            globals_bits: payload.globals,
+            locals_bits: if source_is_bindings { 0 } else { source },
+            builtins_bits: payload.builtins,
             activation_bits: 0,
             python_context: PythonFrameContext::default(),
-            bindings: bindings::FrameBindings::captured(
-                *(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OWNER_OFFSET) as *const u64),
-            ),
+            bindings: bindings::FrameBindings::captured(payload.location_owner),
         }
     }
 }
@@ -352,12 +319,8 @@ pub(crate) fn traceback_payload_last_namespaces(bits: u64) -> Option<(u64, u64)>
             _ => break,
         }
     }
-    unsafe {
-        Some((
-            *(ptr.add(TRACEBACK_PAYLOAD_GLOBALS_OFFSET) as *const u64),
-            *(ptr.add(TRACEBACK_PAYLOAD_BUILTINS_OFFSET) as *const u64),
-        ))
-    }
+    let payload = unsafe { &*ptr.cast::<TracebackPayload>() };
+    Some((payload.globals, payload.builtins))
 }
 
 pub(crate) fn traceback_payload_is_lazy(bits: u64) -> bool {
@@ -508,7 +471,7 @@ enum RuntimeBodyState {
 
 pub(crate) struct PythonFunctionFrame<'a, 'py> {
     py: &'a PyToken<'py>,
-    homes: *mut u64,
+    homes: *mut FrameBindingHome,
     body_state: RuntimeBodyState,
     code: u64,
     record: Option<records::FrameRecord>,
@@ -524,7 +487,6 @@ impl<'a, 'py> PythonFunctionFrame<'a, 'py> {
         arguments: &[u64],
         cells: &[u64],
     ) -> Result<Self, ()> {
-        use molt_codegen_abi::{FRAME_HOME_CELL, FRAME_HOME_PLAIN, FRAME_HOME_WORDS};
         let [_, _, code] = namespace.bits();
         if !plan.optimized || plan.homes as usize != arguments.len() + cells.len() {
             raise_exception::<()>(
@@ -548,15 +510,14 @@ impl<'a, 'py> PythonFunctionFrame<'a, 'py> {
             return Err(());
         }
         let record = record.expect("an entered frame is linked");
-        frame.homes = record.base() as *mut u64;
+        frame.homes = record.base() as *mut FrameBindingHome;
         // No fallible work or callbacks remain before the argument transfer.
         for (slot, &value) in arguments.iter().enumerate() {
             unsafe {
                 frame
                     .homes
-                    .add(slot * FRAME_HOME_WORDS)
-                    .write(FRAME_HOME_PLAIN as u64);
-                frame.homes.add(slot * FRAME_HOME_WORDS + 1).write(value);
+                    .add(slot)
+                    .write(FrameBindingHome::new(FrameHomeKind::Plain, value));
             }
         }
         for (index, &cell) in cells.iter().enumerate() {
@@ -565,9 +526,8 @@ impl<'a, 'py> PythonFunctionFrame<'a, 'py> {
             unsafe {
                 frame
                     .homes
-                    .add(slot * FRAME_HOME_WORDS)
-                    .write(FRAME_HOME_CELL as u64);
-                frame.homes.add(slot * FRAME_HOME_WORDS + 1).write(cell);
+                    .add(slot)
+                    .write(FrameBindingHome::new(FrameHomeKind::Cell, cell));
             }
         }
         record.bindings().set_location(LocationId::from_word(0));
@@ -577,7 +537,7 @@ impl<'a, 'py> PythonFunctionFrame<'a, 'py> {
 
     /// A fresh owned read observes PEP 667 writes made by an earlier callback.
     pub(crate) fn argument(&self, slot: usize) -> Result<u64, ()> {
-        let home = unsafe { self.homes.add(slot * molt_codegen_abi::FRAME_HOME_WORDS) };
+        let home = unsafe { self.homes.add(slot) };
         let value = bindings::molt_frame_home_load_attached_body(self.py, home as usize as u64);
         if exception_pending(self.py) {
             return Err(());
@@ -1285,7 +1245,7 @@ pub(crate) unsafe fn suspended_frame_bits(py: &PyToken<'_>, ptr: *mut u8) -> u64
     }
 }
 
-unsafe fn alloc_traceback_obj(
+pub(crate) unsafe fn alloc_traceback_obj(
     _py: &PyToken<'_>,
     frame_bits: u64,
     line: i64,
@@ -1340,37 +1300,29 @@ unsafe fn alloc_traceback_payload_obj(
         if !entry_has_code(entry) {
             return None;
         }
-        let ptr = alloc_object(_py, TRACEBACK_PAYLOAD_SIZE, TYPE_ID_TRACEBACK_PAYLOAD);
+        let total_size =
+            std::mem::size_of::<MoltHeader>() + std::mem::size_of::<TracebackPayload>();
+        let ptr = alloc_object(_py, total_size, TYPE_ID_TRACEBACK_PAYLOAD);
         if ptr.is_null() {
             return None;
         }
-        *(ptr.add(TRACEBACK_PAYLOAD_CODE_OFFSET) as *mut u64) = entry.code_bits;
-        // The position is decoded when read (`traceback_payload_position`).
-        for offset in [
-            TRACEBACK_PAYLOAD_LINE_OFFSET,
-            TRACEBACK_PAYLOAD_COL_OFFSET,
-            TRACEBACK_PAYLOAD_END_COL_OFFSET,
-        ] {
-            *(ptr.add(offset) as *mut i64) = TRACEBACK_PAYLOAD_UNRESOLVED;
-        }
-        *(ptr.add(TRACEBACK_PAYLOAD_NEXT_OFFSET) as *mut u64) = next_bits;
-        *(ptr.add(TRACEBACK_PAYLOAD_GLOBALS_OFFSET) as *mut u64) = entry.globals_bits;
-        *(ptr.add(TRACEBACK_PAYLOAD_SOURCE_OFFSET) as *mut u64) = frame_binding_source(&entry);
-        *(ptr.add(TRACEBACK_PAYLOAD_BUILTINS_OFFSET) as *mut u64) = entry.builtins_bits;
-        *(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OFFSET) as *mut u64) = entry
-            .location_snapshot
-            .unwrap_or_else(|| entry.bindings.location())
-            .word();
-        *(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OWNER_OFFSET) as *mut u64) =
-            entry.bindings.payload_bits;
+        ptr.cast::<TracebackPayload>().write(TracebackPayload {
+            code: entry.code_bits,
+            next: next_bits,
+            globals: entry.globals_bits,
+            binding_source: frame_binding_source(&entry),
+            builtins: entry.builtins_bits,
+            location: entry
+                .location_snapshot
+                .unwrap_or_else(|| entry.bindings.location())
+                .word(),
+            location_owner: entry.bindings.payload_bits,
+        });
         if let Some(owner) = obj_from_bits(entry.bindings.payload_bits).as_ptr() {
             bindings::retain_identity_owner(owner);
         }
         for slot in TRACEBACK_PAYLOAD_OWNED_SLOTS {
-            inc_ref_bits(
-                _py,
-                *(ptr.add(slot * std::mem::size_of::<u64>()) as *const u64),
-            );
+            inc_ref_bits(_py, ptr.add(slot.byte_offset()).cast::<u64>().read());
         }
         object_mark_has_ptrs(_py, ptr);
         Some(MoltObject::from_ptr(ptr).bits())
@@ -1378,7 +1330,7 @@ unsafe fn alloc_traceback_payload_obj(
 }
 
 pub(crate) unsafe fn traceback_frame_owner(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OWNER_OFFSET) as *const u64) }
+    unsafe { (*ptr.cast::<TracebackPayload>()).location_owner }
 }
 
 /// Detaching an identity owner can transfer the shared cache edge into its
@@ -1436,6 +1388,107 @@ unsafe fn materialize_traceback_frames(
 pub(crate) fn frame_at_depth(_py: &PyToken<'_>, depth: usize) -> Result<Option<u64>, ()> {
     let mut visible = records::innermost_first().filter(|record| record.python_visible(_py));
     materialize_record(_py, visible.nth(depth))
+}
+
+/// Observe the first Python frame of a registered peer under the shared GIL.
+/// The registration and selected record are revalidated after allocation.
+pub(crate) fn frame_from_peer(
+    py: &PyToken<'_>,
+    head: impl Fn() -> Option<u64>,
+) -> Result<Option<u64>, ()> {
+    let current = || {
+        let record = records::FrameRecord::from_word(head()?)?;
+        std::iter::successors(Some(record), |record| record.prev())
+            .find(|record| record.python_visible(py))
+    };
+    loop {
+        let Some(record) = current() else {
+            return Ok(None);
+        };
+        if let Some(frame) = obj_from_bits(record.observer())
+            .as_ptr()
+            .and_then(bindings::cached_frame)
+        {
+            if exception_pending(py) {
+                return Err(());
+            }
+            inc_ref_bits(py, frame);
+            return Ok(Some(frame));
+        }
+        let entry = record.entry();
+        let _roots = FrameStackSnapshot::retained(py, [entry]);
+        let selected = || {
+            current().is_some_and(|candidate| {
+                candidate == record
+                    && candidate.code_bits() == entry.code_bits
+                    && candidate.activation_bits() == entry.activation_bits
+                    && candidate.bindings() == entry.bindings
+            })
+        };
+        let payload = bindings::observe_record_while(py, record, selected)
+            .map_err(|error| error.raise(py))?;
+        if payload == 0 {
+            if selected() {
+                return Ok(None);
+            }
+            continue;
+        }
+        let entry = record.entry_with(bindings::FrameBindings::captured(payload));
+        let snapshot = FrameStackSnapshot::retained(py, [entry]);
+        let frame = materialize_frame(py, snapshot.entries[0]).ok_or_else(|| {
+            if !exception_pending(py) {
+                raise_exception::<()>(py, BuiltinExc::MemoryError, "frame materialization failed");
+            }
+        })?;
+        if exception_pending(py) {
+            dec_ref_bits(py, frame);
+            return Err(());
+        }
+        return Ok(Some(frame));
+    }
+}
+
+/// Materialize a new C inspection frame without publishing an execution entry.
+pub(crate) fn frame_new_for_inspection(
+    py: &PyToken<'_>,
+    code_bits: u64,
+    globals_bits: u64,
+    locals_bits: u64,
+) -> Option<u64> {
+    let Some(code) = obj_from_bits(code_bits)
+        .as_ptr()
+        .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_CODE)
+    else {
+        raise_exception::<()>(py, BuiltinExc::TypeError, "frame needs a code object");
+        return None;
+    };
+    let builtins_bits = frame_effective_builtins_bits(py, globals_bits).ok()?;
+    let optimized = locals_bits == 0
+        && unsafe { crate::object::layout::code_flags(code) } & crate::object::layout::CO_OPTIMIZED
+            != 0;
+    let locals_bits = if locals_bits == 0 && !optimized {
+        globals_bits
+    } else {
+        locals_bits
+    };
+    let mut entry = FrameEntry {
+        code_bits,
+        globals_bits,
+        builtins_bits,
+        locals_bits,
+        activation_bits: 0,
+        location_snapshot: Some(LocationId::ABSENT),
+        python_context: PythonFrameContext::default(),
+        bindings: bindings::FrameBindings::captured(0),
+    };
+    let _owners = FrameStackSnapshot::retained(py, [entry]);
+    let payload_bits = bindings::inspection_bindings(py, code_bits, optimized)
+        .map_err(|error| error.raise(py))
+        .ok()?;
+    entry.bindings = bindings::FrameBindings::captured(payload_bits);
+    let result = unsafe { alloc_frame_obj(py, entry) };
+    dec_ref_bits(py, payload_bits);
+    result
 }
 
 fn materialize_record(
@@ -1574,8 +1627,7 @@ pub(crate) fn traceback_head_is(tail_bits: u64, record: records::FrameRecord) ->
     obj_from_bits(tail_bits).as_ptr().is_some_and(|ptr| unsafe {
         object_type_id(ptr) == TYPE_ID_TRACEBACK_PAYLOAD
             && traceback_payload_code_bits(ptr) == record.code_bits()
-            && *(ptr.add(TRACEBACK_PAYLOAD_LOCATION_OWNER_OFFSET) as *const u64)
-                == record.observer()
+            && (*ptr.cast::<TracebackPayload>()).location_owner == record.observer()
     })
 }
 
@@ -1851,7 +1903,10 @@ mod tests {
         unsafe { (*header_from_obj_ptr(ptr)).ref_count_snapshot() }
     }
 
-    pub(super) fn alloc_test_code(_py: &crate::PyToken<'_>) -> (*mut u8, u64) {
+    pub(super) fn alloc_test_code(
+        _py: &crate::PyToken<'_>,
+        scope: crate::object::layout::CodeScopeKind,
+    ) -> (*mut u8, u64) {
         let filename_ptr = alloc_string(_py, b"<frame-test>");
         let name_ptr = alloc_string(_py, b"frame_test");
         let filename_bits = MoltObject::from_ptr(filename_ptr).bits();
@@ -1862,6 +1917,7 @@ mod tests {
         let table = MoltObject::from_ptr(table_ptr).bits();
         let code_ptr = alloc_code_obj(
             _py,
+            scope,
             filename_bits,
             name_bits,
             7,
@@ -1970,7 +2026,8 @@ mod tests {
     fn frame_stack_push_borrowed_balances_refcount_on_pop() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let (code_ptr, code_bits) = alloc_test_code(_py);
+            let (code_ptr, code_bits) =
+                alloc_test_code(_py, crate::object::layout::CodeScopeKind::Function);
             assert_eq!(unsafe { ref_count(code_ptr) }, 1);
 
             frame_stack_push(_py, code_bits);
@@ -1986,7 +2043,8 @@ mod tests {
     fn frame_stack_push_owned_takes_existing_reference() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let (code_ptr, code_bits) = alloc_test_code(_py);
+            let (code_ptr, code_bits) =
+                alloc_test_code(_py, crate::object::layout::CodeScopeKind::Function);
             inc_ref_bits(_py, code_bits);
             assert_eq!(unsafe { ref_count(code_ptr) }, 2);
 
@@ -2003,7 +2061,7 @@ mod tests {
     fn frame_depth_counts_only_python_visible_entries() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
-            let (_, code) = alloc_test_code(py);
+            let (_, code) = alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
             let globals = MoltObject::from_ptr(alloc_dict_with_pairs(py, &[])).bits();
             let builtins = MoltObject::from_ptr(alloc_dict_with_pairs(py, &[])).bits();
             for bits in [code, globals, builtins] {

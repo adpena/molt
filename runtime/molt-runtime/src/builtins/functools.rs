@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::NativeCallableKind;
 pub(crate) mod partial_identity;
 pub use partial_identity::*;
@@ -8,6 +9,9 @@ use std::num::NonZeroU64;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
+use molt_codegen_abi::{
+    FunctoolsCmpKeyPayload, FunctoolsLruOrderWord, FunctoolsLruPayload, FunctoolsPartialPayload,
+};
 use molt_obj_model::MoltObject;
 
 use crate::builtins::methods::not_implemented_bits;
@@ -272,7 +276,7 @@ fn partial_class(_py: &PyToken<'_>) -> u64 {
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, true),
             native_module: Some(identity.module.as_str()),
-            layout_size: 32,
+            layout_size: FunctoolsPartialPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::FunctoolsPartial),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
@@ -331,11 +335,11 @@ fn cmpkey_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &functools.cmpkey_class,
-        "_CmpKey",
+        crate::NameId::CmpKey.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false),
-            native_module: Some("functools"),
-            layout_size: 24,
+            native_module: Some(crate::NameId::PublicFunctools.as_str()),
+            layout_size: FunctoolsCmpKeyPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::FunctoolsCmpKey),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -375,13 +379,11 @@ fn lru_wrapper_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &functools.lru_wrapper_class,
-        "_lru_cache_wrapper",
+        crate::NameId::LruCacheWrapper.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::heap(true, false),
-            native_module: Some("functools"),
-            // Eight native words, followed by the canonical instance-dict tail.
-            // CacheInfo's owned constructor occupies native word seven.
-            layout_size: 9 * std::mem::size_of::<u64>() as i64,
+            native_module: Some(crate::NameId::PublicFunctools.as_str()),
+            layout_size: FunctoolsLruPayload::<LruOrderState>::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::FunctoolsLruWrapper),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
@@ -391,113 +393,6 @@ fn lru_wrapper_class(_py: &PyToken<'_>) -> u64 {
         },
         &methods,
     )
-}
-
-unsafe fn partial_func_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-unsafe fn partial_args_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn partial_kwargs_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn partial_set_func_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-unsafe fn partial_set_args_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-unsafe fn partial_set_kwargs_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-
-unsafe fn cmpkey_obj_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-unsafe fn cmpkey_cmp_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn cmpkey_set_obj_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-unsafe fn cmpkey_set_cmp_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-
-unsafe fn lru_func_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-unsafe fn lru_maxsize_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn lru_typed_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn lru_cache_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(3 * std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn lru_order_ptr(ptr: *mut u8) -> *mut LruOrderState {
-    unsafe { *(ptr.add(4 * std::mem::size_of::<u64>()) as *mut *mut LruOrderState) }
-}
-unsafe fn lru_hits(ptr: *mut u8) -> i64 {
-    unsafe { *(ptr.add(5 * std::mem::size_of::<u64>()) as *const i64) }
-}
-unsafe fn lru_misses(ptr: *mut u8) -> i64 {
-    unsafe { *(ptr.add(6 * std::mem::size_of::<u64>()) as *const i64) }
-}
-unsafe fn lru_cache_info_type_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(7 * std::mem::size_of::<u64>()) as *const u64) }
-}
-unsafe fn lru_set_cache_info_type_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(7 * std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-unsafe fn lru_set_func_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-unsafe fn lru_set_maxsize_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-unsafe fn lru_set_typed_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-unsafe fn lru_set_cache_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(3 * std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-unsafe fn lru_set_order_ptr(ptr: *mut u8, order: *mut LruOrderState) {
-    unsafe {
-        *(ptr.add(4 * std::mem::size_of::<u64>()) as *mut *mut LruOrderState) = order;
-    }
-}
-unsafe fn lru_set_hits(ptr: *mut u8, val: i64) {
-    unsafe {
-        *(ptr.add(5 * std::mem::size_of::<u64>()) as *mut i64) = val;
-    }
-}
-unsafe fn lru_set_misses(ptr: *mut u8, val: i64) {
-    unsafe {
-        *(ptr.add(6 * std::mem::size_of::<u64>()) as *mut i64) = val;
-    }
 }
 
 fn extend_positional_from_call_arg(arg_bits: u64, out: &mut Vec<u64>) {
@@ -551,9 +446,9 @@ pub(crate) fn molt_functools_partial_call_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let func_bits = unsafe { partial_func_bits(self_ptr) };
-        let stored_args_bits = unsafe { partial_args_bits(self_ptr) };
-        let stored_kwargs_bits = unsafe { partial_kwargs_bits(self_ptr) };
+        let func_bits = unsafe { (*self_ptr.cast::<FunctoolsPartialPayload>()).func };
+        let stored_args_bits = unsafe { (*self_ptr.cast::<FunctoolsPartialPayload>()).args };
+        let stored_kwargs_bits = unsafe { (*self_ptr.cast::<FunctoolsPartialPayload>()).kwargs };
         // __setstate__ may replace the fields during argument binding or the
         // call. Pin their existing storage, using the GIL custody we already
         // hold rather than re-entering the public reference-count ABI.
@@ -895,8 +790,12 @@ pub(crate) fn molt_functools_cmp_key_func_attached_body(
                 return MoltObject::none().bits();
             }
             let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-            cmpkey_set_obj_bits(inst_ptr, obj_bits);
-            cmpkey_set_cmp_bits(inst_ptr, cmp_bits);
+            inst_ptr
+                .cast::<FunctoolsCmpKeyPayload>()
+                .write(FunctoolsCmpKeyPayload {
+                    obj: obj_bits,
+                    cmp: cmp_bits,
+                });
             inc_ref_bits(_py, obj_bits);
             inc_ref_bits(_py, cmp_bits);
             inst_bits
@@ -912,9 +811,9 @@ fn cmpkey_compare(_py: &PyToken<'_>, self_bits: u64, other_bits: u64) -> Option<
     if self_class == 0 || other_class == 0 || self_class != other_class {
         return None;
     }
-    let obj_bits = unsafe { cmpkey_obj_bits(self_ptr) };
-    let cmp_bits = unsafe { cmpkey_cmp_bits(self_ptr) };
-    let other_obj_bits = unsafe { cmpkey_obj_bits(other_ptr) };
+    let obj_bits = unsafe { (*self_ptr.cast::<FunctoolsCmpKeyPayload>()).obj };
+    let cmp_bits = unsafe { (*self_ptr.cast::<FunctoolsCmpKeyPayload>()).cmp };
+    let other_obj_bits = unsafe { (*other_ptr.cast::<FunctoolsCmpKeyPayload>()).obj };
     let res_bits = unsafe { call_callable2(_py, cmp_bits, obj_bits, other_obj_bits) };
     if exception_pending(_py) {
         return Some(0);
@@ -1342,14 +1241,18 @@ fn build_lru_wrapper(
         std::ptr::null_mut()
     };
     unsafe {
-        lru_set_func_bits(inst_ptr, func_bits);
-        lru_set_maxsize_bits(inst_ptr, maxsize_bits);
-        lru_set_typed_bits(inst_ptr, typed_bits);
-        lru_set_cache_bits(inst_ptr, dict_bits);
-        lru_set_order_ptr(inst_ptr, order_ptr);
-        lru_set_hits(inst_ptr, 0);
-        lru_set_misses(inst_ptr, 0);
-        lru_set_cache_info_type_bits(inst_ptr, cache_info_type_bits);
+        inst_ptr
+            .cast::<FunctoolsLruPayload<LruOrderState>>()
+            .write(FunctoolsLruPayload {
+                func: func_bits,
+                maxsize: maxsize_bits,
+                typed: typed_bits,
+                cache: dict_bits,
+                order: FunctoolsLruOrderWord(order_ptr),
+                hits: 0,
+                misses: 0,
+                cache_info_type: cache_info_type_bits,
+            });
     }
     inc_ref_bits(_py, func_bits);
     inc_ref_bits(_py, maxsize_bits);
@@ -1468,10 +1371,13 @@ pub(crate) fn molt_functools_lru_call_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let func_bits = unsafe { lru_func_bits(self_ptr) };
-        let maxsize_bits = unsafe { lru_maxsize_bits(self_ptr) };
-        let typed_bits = unsafe { lru_typed_bits(self_ptr) };
+        let payload = obj_from_bits(self_bits)
+            .as_ptr()
+            .unwrap()
+            .cast::<FunctoolsLruPayload<LruOrderState>>();
+        let func_bits = unsafe { (*payload).func };
+        let maxsize_bits = unsafe { (*payload).maxsize };
+        let typed_bits = unsafe { (*payload).typed };
         let typed = is_truthy(_py, obj_from_bits(typed_bits));
         let maxsize = if obj_from_bits(maxsize_bits).is_none() {
             None
@@ -1486,8 +1392,7 @@ pub(crate) fn molt_functools_lru_call_attached_body(
             Some(val)
         };
         if maxsize == Some(0) {
-            let misses = unsafe { lru_misses(self_ptr) } + 1;
-            unsafe { lru_set_misses(self_ptr, misses) };
+            unsafe { (*payload).misses += 1 };
             let mut call_pos = Vec::new();
             extend_positional_from_call_arg(args_bits, &mut call_pos);
             let mapping = if kwargs_bits == 0 {
@@ -1503,7 +1408,7 @@ pub(crate) fn molt_functools_lru_call_attached_body(
         if obj_from_bits(key_bits).is_none() {
             return MoltObject::none().bits();
         }
-        let cache_bits = unsafe { lru_cache_bits(self_ptr) };
+        let cache_bits = unsafe { (*payload).cache };
         let cache_ptr = obj_from_bits(cache_bits).as_ptr();
         let Some(cache_ptr) = cache_ptr else {
             dec_ref_bits(_py, key_bits);
@@ -1528,9 +1433,8 @@ pub(crate) fn molt_functools_lru_call_attached_body(
                 }
             };
             if let Some((cache_key_bits, val_bits)) = cached {
-                let hits = lru_hits(self_ptr) + 1;
-                lru_set_hits(self_ptr, hits);
-                let order_ptr = lru_order_ptr(self_ptr);
+                (*payload).hits += 1;
+                let order_ptr = (*payload).order.0;
                 if !order_ptr.is_null() {
                     let order = &mut *order_ptr;
                     order.touch(cache_key_bits);
@@ -1540,8 +1444,7 @@ pub(crate) fn molt_functools_lru_call_attached_body(
                 return val_bits;
             }
         }
-        let misses = unsafe { lru_misses(self_ptr) } + 1;
-        unsafe { lru_set_misses(self_ptr, misses) };
+        unsafe { (*payload).misses += 1 };
         let mut call_pos = Vec::new();
         extend_positional_from_call_arg(args_bits, &mut call_pos);
         let mapping = if kwargs_bits == 0 {
@@ -1595,7 +1498,7 @@ pub(crate) fn molt_functools_lru_call_attached_body(
             let retired = if inserted {
                 // No Python callback from publication through link commit and
                 // exact-identity eviction. Displaced owners release afterward.
-                let order = unsafe { &mut *lru_order_ptr(self_ptr) };
+                let order = unsafe { &mut *(*payload).order.0 };
                 if order.entries.try_reserve(1).is_err() {
                     // Undo the just-published row before error construction or
                     // releasing any owner can reenter the cache.
@@ -1675,11 +1578,14 @@ pub(crate) fn molt_functools_lru_cache_info_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let hits = unsafe { lru_hits(self_ptr) };
-        let misses = unsafe { lru_misses(self_ptr) };
-        let maxsize_bits = unsafe { lru_maxsize_bits(self_ptr) };
-        let cache_bits = unsafe { lru_cache_bits(self_ptr) };
+        let payload = obj_from_bits(self_bits)
+            .as_ptr()
+            .unwrap()
+            .cast::<FunctoolsLruPayload<LruOrderState>>();
+        let hits = unsafe { (*payload).hits };
+        let misses = unsafe { (*payload).misses };
+        let maxsize_bits = unsafe { (*payload).maxsize };
+        let cache_bits = unsafe { (*payload).cache };
         let currsize = if let Some(cache_ptr) = obj_from_bits(cache_bits).as_ptr() {
             unsafe {
                 if object_type_id(cache_ptr) == TYPE_ID_DICT {
@@ -1691,7 +1597,7 @@ pub(crate) fn molt_functools_lru_cache_info_attached_body(
         } else {
             0
         };
-        let constructor = unsafe { lru_cache_info_type_bits(self_ptr) };
+        let constructor = unsafe { (*payload).cache_info_type };
         let args = [
             MoltObject::from_int(hits).bits(),
             MoltObject::from_int(misses).bits(),
@@ -1715,9 +1621,12 @@ pub(crate) fn molt_functools_lru_cache_clear_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let cache_bits = unsafe { lru_cache_bits(self_ptr) };
-        let order_ptr = unsafe { lru_order_ptr(self_ptr) };
+        let payload = obj_from_bits(self_bits)
+            .as_ptr()
+            .unwrap()
+            .cast::<FunctoolsLruPayload<LruOrderState>>();
+        let cache_bits = unsafe { (*payload).cache };
+        let order_ptr = unsafe { (*payload).order.0 };
         let retired = if let Some(cache_ptr) = obj_from_bits(cache_bits).as_ptr() {
             unsafe {
                 if object_type_id(cache_ptr) == TYPE_ID_DICT {
@@ -1735,8 +1644,8 @@ pub(crate) fn molt_functools_lru_cache_clear_attached_body(
             Some(unsafe { std::mem::take(&mut *order_ptr) })
         };
         unsafe {
-            lru_set_hits(self_ptr, 0);
-            lru_set_misses(self_ptr, 0);
+            (*payload).hits = 0;
+            (*payload).misses = 0;
         }
         // Empty dictionary, order and counters are visible before any decref.
         // Bounded clear follows recency in one physical row scan; unbounded
@@ -1757,22 +1666,19 @@ pub(crate) unsafe fn functools_visit_owned_edges(
     use crate::object::ObjectShapeId;
     unsafe {
         match shape {
-            ObjectShapeId::FunctoolsPartial => {
-                visit(partial_func_bits(ptr));
-                visit(partial_args_bits(ptr));
-                visit(partial_kwargs_bits(ptr));
-            }
-            ObjectShapeId::FunctoolsCmpKey => {
-                visit(cmpkey_obj_bits(ptr));
-                visit(cmpkey_cmp_bits(ptr));
-            }
-            ObjectShapeId::FunctoolsLruWrapper => {
-                visit(lru_func_bits(ptr));
-                visit(lru_maxsize_bits(ptr));
-                visit(lru_typed_bits(ptr));
-                visit(lru_cache_bits(ptr));
-                visit(lru_cache_info_type_bits(ptr));
-            }
+            ObjectShapeId::FunctoolsPartial => (&*ptr.cast::<FunctoolsPartialPayload>())
+                .owned_values()
+                .into_iter()
+                .for_each(&mut visit),
+            ObjectShapeId::FunctoolsCmpKey => (&*ptr.cast::<FunctoolsCmpKeyPayload>())
+                .owned_values()
+                .into_iter()
+                .for_each(&mut visit),
+            ObjectShapeId::FunctoolsLruWrapper => (&*ptr
+                .cast::<FunctoolsLruPayload<LruOrderState>>())
+                .owned_values()
+                .into_iter()
+                .for_each(&mut visit),
             _ => unreachable!("non-functools object shape"),
         }
     }
@@ -1785,51 +1691,31 @@ pub(crate) unsafe fn functools_detach_owned_edges(
 ) {
     use crate::object::ObjectShapeId;
     let none = MoltObject::none().bits();
-    let mut detached = [none; 5];
-    let detached_len;
     unsafe {
         match shape {
-            ObjectShapeId::FunctoolsPartial => {
-                detached[..3].copy_from_slice(&[
-                    partial_func_bits(ptr),
-                    partial_args_bits(ptr),
-                    partial_kwargs_bits(ptr),
-                ]);
-                detached_len = 3;
-                partial_set_func_bits(ptr, none);
-                partial_set_args_bits(ptr, none);
-                partial_set_kwargs_bits(ptr, none);
-            }
-            ObjectShapeId::FunctoolsCmpKey => {
-                detached[..2].copy_from_slice(&[cmpkey_obj_bits(ptr), cmpkey_cmp_bits(ptr)]);
-                detached_len = 2;
-                cmpkey_set_obj_bits(ptr, none);
-                cmpkey_set_cmp_bits(ptr, none);
-            }
+            ObjectShapeId::FunctoolsPartial => (&mut *ptr.cast::<FunctoolsPartialPayload>())
+                .owned_slots()
+                .map(|slot| std::mem::replace(slot, none))
+                .into_iter()
+                .for_each(&mut detach),
+            ObjectShapeId::FunctoolsCmpKey => (&mut *ptr.cast::<FunctoolsCmpKeyPayload>())
+                .owned_slots()
+                .map(|slot| std::mem::replace(slot, none))
+                .into_iter()
+                .for_each(&mut detach),
             ObjectShapeId::FunctoolsLruWrapper => {
-                detached[..5].copy_from_slice(&[
-                    lru_func_bits(ptr),
-                    lru_maxsize_bits(ptr),
-                    lru_typed_bits(ptr),
-                    lru_cache_bits(ptr),
-                    lru_cache_info_type_bits(ptr),
-                ]);
-                detached_len = 5;
-                lru_set_func_bits(ptr, none);
-                lru_set_maxsize_bits(ptr, none);
-                lru_set_typed_bits(ptr, none);
-                lru_set_cache_bits(ptr, none);
-                lru_set_cache_info_type_bits(ptr, none);
-                let order = lru_order_ptr(ptr);
+                let payload = &mut *ptr.cast::<FunctoolsLruPayload<LruOrderState>>();
+                let detached = payload
+                    .owned_slots()
+                    .map(|slot| std::mem::replace(slot, none));
+                let order = payload.order.0;
                 if !order.is_null() {
                     (*order).clear();
                 }
+                detached.into_iter().for_each(&mut detach);
             }
             _ => unreachable!("non-functools object shape"),
         }
-    }
-    for bits in detached.into_iter().take(detached_len) {
-        detach(bits);
     }
 }
 
@@ -1840,9 +1726,10 @@ pub(crate) unsafe fn functools_detach_typed_resources(
     ptr: *mut u8,
 ) -> DetachedFunctoolsResource {
     if shape == crate::object::ObjectShapeId::FunctoolsLruWrapper {
-        let order = unsafe { lru_order_ptr(ptr) };
-        unsafe { lru_set_order_ptr(ptr, std::ptr::null_mut()) };
-        DetachedFunctoolsResource(order)
+        let payload = ptr.cast::<FunctoolsLruPayload<LruOrderState>>();
+        DetachedFunctoolsResource(unsafe {
+            std::mem::replace(&mut (*payload).order.0, std::ptr::null_mut())
+        })
     } else {
         DetachedFunctoolsResource(std::ptr::null_mut())
     }
@@ -2198,7 +2085,10 @@ mod tests {
                 assert_eq!(first, value);
                 dec_ref_bits(py, first);
                 let capacity = unsafe {
-                    let order = super::lru_order_ptr(ptr);
+                    let order = (*ptr
+                        .cast::<molt_codegen_abi::FunctoolsLruPayload<super::LruOrderState>>())
+                    .order
+                    .0;
                     assert_eq!(order.is_null(), !bounded);
                     if bounded {
                         (*order).entries.capacity()
@@ -2213,7 +2103,9 @@ mod tests {
                     dec_ref_bits(py, result);
                 }
                 unsafe {
-                    let order = super::lru_order_ptr(ptr);
+                    let payload =
+                        ptr.cast::<molt_codegen_abi::FunctoolsLruPayload<super::LruOrderState>>();
+                    let order = (*payload).order.0;
                     if bounded {
                         assert_eq!((*order).entries.len(), 1);
                         assert_eq!(
@@ -2225,7 +2117,7 @@ mod tests {
                         assert!(order.is_null());
                     }
                     assert_eq!(
-                        super::lru_hits(ptr),
+                        (*payload).hits,
                         if limit == MoltObject::from_int(0).bits() {
                             0
                         } else {
@@ -2246,7 +2138,10 @@ mod tests {
         ptr: *mut u8,
     ) -> (usize, usize, usize, usize, usize, usize, usize) {
         unsafe {
-            let order = super::lru_order_ptr(ptr);
+            let order = (*ptr
+                .cast::<molt_codegen_abi::FunctoolsLruPayload<super::LruOrderState>>())
+            .order
+            .0;
             if order.is_null() {
                 return (0, 0, 0, 0, 0, 0, 0);
             }
@@ -2426,7 +2321,11 @@ mod tests {
             assert!(!crate::exception_pending(py));
             assert_eq!(marker_refs(), marker_baseline + 1);
             assert_eq!(
-                unsafe { super::lru_cache_info_type_bits(wrapper_ptr) },
+                unsafe {
+                    (*wrapper_ptr
+                        .cast::<molt_codegen_abi::FunctoolsLruPayload<super::LruOrderState>>())
+                    .cache_info_type
+                },
                 provider
             );
             assert_eq!(refs(), baseline + 1);

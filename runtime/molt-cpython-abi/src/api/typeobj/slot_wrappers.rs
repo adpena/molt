@@ -8,6 +8,7 @@ use super::{
 use crate::abi_types::*;
 use crate::api::callback::CallbackOperands;
 use crate::api::{errors, mapping, memory, numbers, object, refcount, sequences, strings};
+use molt_codegen_abi::NameId;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
@@ -32,13 +33,13 @@ pub(crate) unsafe fn default_getattribute_wrapper(
         let definition = SLOT_WRAPPER_DEFS
             .iter()
             .find(|row| {
-                row.slot == SlotWrapper::Direct(DirectSlot::GetAttr) && row.base.wrapper.is_some()
+                row.slot == SlotWrapper::Direct(DirectSlot::GetAttr)
+                    && row.base.invocation().is_some()
             })
             .expect("GetAttr has one canonical wrapper adapter");
         !base.is_null()
             && (*base).offset == definition.base.offset
-            && (*base).wrapper.map(|adapter| adapter as *const ())
-                == definition.base.wrapper.map(|adapter| adapter as *const ())
+            && (*base).has_same_adapter(&definition.base)
             && (*default)
                 .tp_getattro
                 .is_some_and(|getter| getter as *const () as *mut c_void == (*wrapper).d_wrapped)
@@ -128,7 +129,11 @@ pub(crate) unsafe fn setter_type_admitted(
             {
                 return true;
             }
-            let operation = if delete { "__delattr__" } else { "__setattr__" };
+            let operation = if delete {
+                NameId::DunderDelattr
+            } else {
+                NameId::DunderSetattr
+            };
             type_error(&format!(
                 "can't apply this {operation} to {} object",
                 if (*ty).tp_name.is_null() {
@@ -144,70 +149,91 @@ pub(crate) unsafe fn setter_type_admitted(
 }
 
 pub(super) struct SlotWrapperDef {
+    pub(super) name: NameId,
     pub(super) slot: SlotWrapper,
     pub(super) base: PyWrapperBase,
 }
 
+impl SlotWrapperDef {
+    const fn named(name: NameId, slot: SlotWrapper, mut base: PyWrapperBase) -> Self {
+        base.name = name.as_c_str().as_ptr();
+        Self { name, slot, base }
+    }
+}
+
+const fn wrapper_doc<const N: usize>(name: &[u8], suffix: &[u8]) -> [u8; N] {
+    let mut doc = [0; N];
+    let (head, tail) = doc.split_at_mut(name.len());
+    head.copy_from_slice(name);
+    tail.copy_from_slice(suffix);
+    doc
+}
+
 macro_rules! definition {
-    ($name:literal, $slot:expr, $offset:expr, $adapter:expr, $flags:expr, $signature:literal, $doc:literal) => {
-        SlotWrapperDef {
-            slot: $slot,
-            base: PyWrapperBase {
-                name: concat!($name, "\0").as_ptr().cast(),
+    ($name:path, $slot:expr, $offset:expr, $invocation:expr, $signature:literal, $doc:literal) => {
+        SlotWrapperDef::named(
+            $name,
+            $slot,
+            PyWrapperBase {
+                name: ptr::null(),
                 offset: $offset as c_int,
                 // Declaration and mutation publication share one typed slot.
                 function: super::native_slot_dispatch::dispatcher($slot),
-                wrapper: Some($adapter),
-                doc: concat!($name, $signature, "\n--\n\n", $doc, "\0")
-                    .as_ptr()
-                    .cast(),
-                flags: $flags,
+                wrapper: PyWrapperCallback { positional: None },
+                doc: {
+                    const NAME: &[u8] = $name.as_c_str().to_bytes();
+                    const SUFFIX: &[u8] = concat!($signature, "\n--\n\n", $doc, "\0").as_bytes();
+                    const DOC: [u8; NAME.len() + SUFFIX.len()] = wrapper_doc(NAME, SUFFIX);
+                    match std::ffi::CStr::from_bytes_with_nul(&DOC) {
+                        Ok(doc) => doc.as_ptr(),
+                        Err(_) => panic!("slot documentation must have one trailing NUL"),
+                    }
+                },
+                flags: 0,
                 name_strobj: ptr::null_mut(),
-            },
-        }
+            }
+            .with_invocation($invocation),
+        )
     };
 }
 macro_rules! direct {
-    ($name:literal, $slot:ident, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
+    ($name:path, $slot:ident, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
         definition!(
             $name,
             SlotWrapper::Direct(DirectSlot::$slot),
             std::mem::offset_of!(PyTypeObject, $field),
-            $adapter,
-            0,
+            WrapperInvocation::Positional($adapter),
             $signature,
             $doc
         )
     };
 }
 macro_rules! keyword {
-    ($name:literal, $slot:ident, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
+    ($name:path, $slot:ident, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
         definition!(
             $name,
             SlotWrapper::Direct(DirectSlot::$slot),
             std::mem::offset_of!(PyTypeObject, $field),
-            unsafe { std::mem::transmute::<PyWrapperFuncKeywords, PyWrapperFunc>($adapter) },
-            PyWrapperFlag_KEYWORDS,
+            WrapperInvocation::Keywords($adapter),
             $signature,
             $doc
         )
     };
 }
 macro_rules! table {
-    ($name:literal, $family:ident, $slot:expr, $table:ident, $type:ty, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
+    ($name:path, $family:ident, $slot:expr, $table:ident, $type:ty, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
         definition!(
             $name,
             SlotWrapper::$family($slot),
             std::mem::offset_of!(PyHeapTypeObject, $table) + std::mem::offset_of!($type, $field),
-            $adapter,
-            0,
+            WrapperInvocation::Positional($adapter),
             $signature,
             $doc
         )
     };
 }
 macro_rules! number {
-    ($name:literal, $slot:ident, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
+    ($name:path, $slot:ident, $field:ident, $adapter:expr, $signature:literal, $doc:literal) => {
         table!(
             $name,
             Number,
@@ -222,7 +248,7 @@ macro_rules! number {
     };
 }
 macro_rules! binary {
-    ($name:literal, $slot:ident, $field:ident, $reverse:literal) => {
+    ($name:path, $slot:ident, $field:ident, $reverse:literal) => {
         number!(
             $name,
             $slot,
@@ -234,7 +260,7 @@ macro_rules! binary {
     };
 }
 macro_rules! sequence {
-    ($name:literal, $slot:ident, $field:ident, $adapter:expr, $signature:literal) => {
+    ($name:path, $slot:ident, $field:ident, $adapter:expr, $signature:literal) => {
         table!(
             $name,
             Sequence,
@@ -249,7 +275,7 @@ macro_rules! sequence {
     };
 }
 macro_rules! mapping {
-    ($name:literal, $slot:ident, $field:ident, $adapter:expr, $signature:literal) => {
+    ($name:path, $slot:ident, $field:ident, $adapter:expr, $signature:literal) => {
         table!(
             $name,
             Mapping,
@@ -266,7 +292,7 @@ macro_rules! mapping {
 
 pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
     direct!(
-        "__repr__",
+        NameId::DunderRepr,
         Repr,
         tp_repr,
         adapters::unary,
@@ -274,7 +300,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return repr(self)."
     ),
     direct!(
-        "__hash__",
+        NameId::DunderHash,
         Hash,
         tp_hash,
         adapters::size,
@@ -282,7 +308,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return hash(self)."
     ),
     keyword!(
-        "__call__",
+        NameId::DunderCall,
         Call,
         tp_call,
         adapters::call,
@@ -290,7 +316,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Call self as a function."
     ),
     direct!(
-        "__str__",
+        NameId::DunderStr,
         Str,
         tp_str,
         adapters::unary,
@@ -298,41 +324,43 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return str(self)."
     ),
     direct!(
-        "__getattribute__",
+        NameId::DunderGetattribute,
         GetAttr,
         tp_getattro,
         adapters::binary::<false>,
         "($self, name, /)",
         "Return getattr(self, name)."
     ),
-    SlotWrapperDef {
-        slot: SlotWrapper::Direct(DirectSlot::GetAttr),
-        base: PyWrapperBase {
-            name: c"__getattr__".as_ptr(),
+    SlotWrapperDef::named(
+        NameId::DunderGetattr,
+        SlotWrapper::Direct(DirectSlot::GetAttr),
+        PyWrapperBase {
+            name: ptr::null(),
             offset: std::mem::offset_of!(PyTypeObject, tp_getattro) as c_int,
             function: super::native_slot_dispatch::dispatcher(SlotWrapper::Direct(
                 DirectSlot::GetAttr,
             )),
-            wrapper: None,
+            wrapper: PyWrapperCallback { positional: None },
             doc: ptr::null(),
             flags: 0,
             name_strobj: ptr::null_mut(),
         },
-    },
-    SlotWrapperDef {
-        slot: SlotWrapper::Direct(DirectSlot::New),
-        base: PyWrapperBase {
-            name: c"__new__".as_ptr(),
+    ),
+    SlotWrapperDef::named(
+        NameId::DunderNew,
+        SlotWrapper::Direct(DirectSlot::New),
+        PyWrapperBase {
+            name: ptr::null(),
             offset: std::mem::offset_of!(PyTypeObject, tp_new) as c_int,
             function: super::native_slot_dispatch::dispatcher(SlotWrapper::Direct(DirectSlot::New)),
-            wrapper: None,
+            wrapper: PyWrapperCallback { positional: None },
             doc: ptr::null(),
             flags: 0,
             name_strobj: ptr::null_mut(),
         },
-    },
+    ),
     direct!(
-        "__setattr__",
+        NameId::DunderSetattr,
         SetAttr,
         tp_setattro,
         adapters::attribute_set::<false>,
@@ -340,7 +368,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Implement setattr(self, name, value)."
     ),
     direct!(
-        "__delattr__",
+        NameId::DunderDelattr,
         SetAttr,
         tp_setattro,
         adapters::attribute_set::<true>,
@@ -348,7 +376,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Implement delattr(self, name)."
     ),
     direct!(
-        "__lt__",
+        NameId::DunderLt,
         RichCompare,
         tp_richcompare,
         adapters::compare::<0>,
@@ -356,7 +384,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return self<value."
     ),
     direct!(
-        "__le__",
+        NameId::DunderLe,
         RichCompare,
         tp_richcompare,
         adapters::compare::<1>,
@@ -364,7 +392,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return self<=value."
     ),
     direct!(
-        "__eq__",
+        NameId::DunderEq,
         RichCompare,
         tp_richcompare,
         adapters::compare::<2>,
@@ -372,7 +400,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return self==value."
     ),
     direct!(
-        "__ne__",
+        NameId::DunderNe,
         RichCompare,
         tp_richcompare,
         adapters::compare::<3>,
@@ -380,7 +408,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return self!=value."
     ),
     direct!(
-        "__gt__",
+        NameId::DunderGt,
         RichCompare,
         tp_richcompare,
         adapters::compare::<4>,
@@ -388,7 +416,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return self>value."
     ),
     direct!(
-        "__ge__",
+        NameId::DunderGe,
         RichCompare,
         tp_richcompare,
         adapters::compare::<5>,
@@ -396,7 +424,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return self>=value."
     ),
     direct!(
-        "__iter__",
+        NameId::DunderIter,
         Iter,
         tp_iter,
         adapters::unary,
@@ -404,7 +432,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Implement iter(self)."
     ),
     direct!(
-        "__next__",
+        NameId::DunderNext,
         IterNext,
         tp_iternext,
         adapters::next,
@@ -412,7 +440,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Implement next(self)."
     ),
     direct!(
-        "__get__",
+        NameId::DunderGet,
         DescrGet,
         tp_descr_get,
         adapters::descr_get,
@@ -420,7 +448,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return an attribute of instance, which is of type owner."
     ),
     direct!(
-        "__set__",
+        NameId::DunderSet,
         DescrSet,
         tp_descr_set,
         adapters::descr_set::<false>,
@@ -428,7 +456,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Set an attribute of instance to value."
     ),
     direct!(
-        "__delete__",
+        NameId::DunderDelete,
         DescrSet,
         tp_descr_set,
         adapters::descr_set::<true>,
@@ -436,7 +464,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Delete an attribute of instance."
     ),
     keyword!(
-        "__init__",
+        NameId::DunderInit,
         Init,
         tp_init,
         adapters::init,
@@ -444,7 +472,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Initialize self. See help(type(self)) for accurate signature."
     ),
     direct!(
-        "__del__",
+        NameId::DunderDel,
         Finalize,
         tp_finalize,
         adapters::finalize,
@@ -452,7 +480,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Called when the instance is about to be destroyed."
     ),
     table!(
-        "__buffer__",
+        NameId::DunderBuffer,
         Buffer,
         BufferSlot::Get,
         as_buffer,
@@ -463,7 +491,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return a buffer object that exposes the underlying memory of the object."
     ),
     table!(
-        "__release_buffer__",
+        NameId::DunderReleaseBuffer,
         Buffer,
         BufferSlot::Release,
         as_buffer,
@@ -474,7 +502,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Release the buffer object that exposes the underlying memory of the object."
     ),
     table!(
-        "__await__",
+        NameId::DunderAwait,
         Async,
         AsyncSlot::Await,
         as_async,
@@ -485,7 +513,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return an iterator to be used in await expression."
     ),
     table!(
-        "__aiter__",
+        NameId::DunderAiter,
         Async,
         AsyncSlot::Iter,
         as_async,
@@ -496,7 +524,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return an asynchronous iterator."
     ),
     table!(
-        "__anext__",
+        NameId::DunderAnext,
         Async,
         AsyncSlot::Next,
         as_async,
@@ -506,18 +534,18 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "($self, /)",
         "Return a value or raise StopAsyncIteration."
     ),
-    binary!("__add__", Add, nb_add, false),
-    binary!("__radd__", Add, nb_add, true),
-    binary!("__sub__", Subtract, nb_subtract, false),
-    binary!("__rsub__", Subtract, nb_subtract, true),
-    binary!("__mul__", Multiply, nb_multiply, false),
-    binary!("__rmul__", Multiply, nb_multiply, true),
-    binary!("__mod__", Remainder, nb_remainder, false),
-    binary!("__rmod__", Remainder, nb_remainder, true),
-    binary!("__divmod__", Divmod, nb_divmod, false),
-    binary!("__rdivmod__", Divmod, nb_divmod, true),
+    binary!(NameId::DunderAdd, Add, nb_add, false),
+    binary!(NameId::DunderRadd, Add, nb_add, true),
+    binary!(NameId::DunderSub, Subtract, nb_subtract, false),
+    binary!(NameId::DunderRsub, Subtract, nb_subtract, true),
+    binary!(NameId::DunderMul, Multiply, nb_multiply, false),
+    binary!(NameId::DunderRmul, Multiply, nb_multiply, true),
+    binary!(NameId::DunderMod, Remainder, nb_remainder, false),
+    binary!(NameId::DunderRmod, Remainder, nb_remainder, true),
+    binary!(NameId::DunderDivmod, Divmod, nb_divmod, false),
+    binary!(NameId::DunderRdivmod, Divmod, nb_divmod, true),
     number!(
-        "__pow__",
+        NameId::DunderPow,
         Power,
         nb_power,
         adapters::ternary::<false>,
@@ -525,7 +553,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return pow(self, value, mod)."
     ),
     number!(
-        "__rpow__",
+        NameId::DunderRpow,
         Power,
         nb_power,
         adapters::ternary::<true>,
@@ -533,7 +561,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "Return pow(value, self, mod)."
     ),
     number!(
-        "__neg__",
+        NameId::DunderNeg,
         Negative,
         nb_negative,
         adapters::unary,
@@ -541,7 +569,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "-self"
     ),
     number!(
-        "__pos__",
+        NameId::DunderPos,
         Positive,
         nb_positive,
         adapters::unary,
@@ -549,7 +577,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "+self"
     ),
     number!(
-        "__abs__",
+        NameId::DunderAbs,
         Absolute,
         nb_absolute,
         adapters::unary,
@@ -557,7 +585,7 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "abs(self)"
     ),
     number!(
-        "__bool__",
+        NameId::DunderBool,
         Bool,
         nb_bool,
         adapters::inquiry,
@@ -565,25 +593,25 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "True if self else False"
     ),
     number!(
-        "__invert__",
+        NameId::DunderInvert,
         Invert,
         nb_invert,
         adapters::unary,
         "($self, /)",
         "~self"
     ),
-    binary!("__lshift__", LShift, nb_lshift, false),
-    binary!("__rlshift__", LShift, nb_lshift, true),
-    binary!("__rshift__", RShift, nb_rshift, false),
-    binary!("__rrshift__", RShift, nb_rshift, true),
-    binary!("__and__", And, nb_and, false),
-    binary!("__rand__", And, nb_and, true),
-    binary!("__xor__", Xor, nb_xor, false),
-    binary!("__rxor__", Xor, nb_xor, true),
-    binary!("__or__", Or, nb_or, false),
-    binary!("__ror__", Or, nb_or, true),
+    binary!(NameId::DunderLshift, LShift, nb_lshift, false),
+    binary!(NameId::DunderRlshift, LShift, nb_lshift, true),
+    binary!(NameId::DunderRshift, RShift, nb_rshift, false),
+    binary!(NameId::DunderRrshift, RShift, nb_rshift, true),
+    binary!(NameId::DunderAnd, And, nb_and, false),
+    binary!(NameId::DunderRand, And, nb_and, true),
+    binary!(NameId::DunderXor, Xor, nb_xor, false),
+    binary!(NameId::DunderRxor, Xor, nb_xor, true),
+    binary!(NameId::DunderOr, Or, nb_or, false),
+    binary!(NameId::DunderRor, Or, nb_or, true),
     number!(
-        "__int__",
+        NameId::DunderInt,
         Int,
         nb_int,
         adapters::unary,
@@ -591,143 +619,190 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
         "int(self)"
     ),
     number!(
-        "__float__",
+        NameId::DunderFloat,
         Float,
         nb_float,
         adapters::unary,
         "($self, /)",
         "float(self)"
     ),
-    binary!("__iadd__", InPlaceAdd, nb_inplace_add, false),
-    binary!("__isub__", InPlaceSubtract, nb_inplace_subtract, false),
-    binary!("__imul__", InPlaceMultiply, nb_inplace_multiply, false),
-    binary!("__imod__", InPlaceRemainder, nb_inplace_remainder, false),
+    binary!(NameId::DunderIadd, InPlaceAdd, nb_inplace_add, false),
+    binary!(
+        NameId::DunderIsub,
+        InPlaceSubtract,
+        nb_inplace_subtract,
+        false
+    ),
+    binary!(
+        NameId::DunderImul,
+        InPlaceMultiply,
+        nb_inplace_multiply,
+        false
+    ),
+    binary!(
+        NameId::DunderImod,
+        InPlaceRemainder,
+        nb_inplace_remainder,
+        false
+    ),
     number!(
-        "__ipow__",
+        NameId::DunderIpow,
         InPlacePower,
         nb_inplace_power,
         adapters::ternary::<false>,
         "($self, value, mod=None, /)",
         "Return self**value."
     ),
-    binary!("__ilshift__", InPlaceLShift, nb_inplace_lshift, false),
-    binary!("__irshift__", InPlaceRShift, nb_inplace_rshift, false),
-    binary!("__iand__", InPlaceAnd, nb_inplace_and, false),
-    binary!("__ixor__", InPlaceXor, nb_inplace_xor, false),
-    binary!("__ior__", InPlaceOr, nb_inplace_or, false),
-    binary!("__floordiv__", FloorDivide, nb_floor_divide, false),
-    binary!("__rfloordiv__", FloorDivide, nb_floor_divide, true),
-    binary!("__truediv__", TrueDivide, nb_true_divide, false),
-    binary!("__rtruediv__", TrueDivide, nb_true_divide, true),
     binary!(
-        "__ifloordiv__",
+        NameId::DunderIlshift,
+        InPlaceLShift,
+        nb_inplace_lshift,
+        false
+    ),
+    binary!(
+        NameId::DunderIrshift,
+        InPlaceRShift,
+        nb_inplace_rshift,
+        false
+    ),
+    binary!(NameId::DunderIand, InPlaceAnd, nb_inplace_and, false),
+    binary!(NameId::DunderIxor, InPlaceXor, nb_inplace_xor, false),
+    binary!(NameId::DunderIor, InPlaceOr, nb_inplace_or, false),
+    binary!(NameId::DunderFloordiv, FloorDivide, nb_floor_divide, false),
+    binary!(NameId::DunderRfloordiv, FloorDivide, nb_floor_divide, true),
+    binary!(NameId::DunderTruediv, TrueDivide, nb_true_divide, false),
+    binary!(NameId::DunderRtruediv, TrueDivide, nb_true_divide, true),
+    binary!(
+        NameId::DunderIfloordiv,
         InPlaceFloorDivide,
         nb_inplace_floor_divide,
         false
     ),
     binary!(
-        "__itruediv__",
+        NameId::DunderItruediv,
         InPlaceTrueDivide,
         nb_inplace_true_divide,
         false
     ),
     number!(
-        "__index__",
+        NameId::DunderIndex,
         Index,
         nb_index,
         adapters::unary,
         "($self, /)",
         "Return self converted to an integer index."
     ),
-    binary!("__matmul__", MatrixMultiply, nb_matrix_multiply, false),
-    binary!("__rmatmul__", MatrixMultiply, nb_matrix_multiply, true),
     binary!(
-        "__imatmul__",
+        NameId::DunderMatmul,
+        MatrixMultiply,
+        nb_matrix_multiply,
+        false
+    ),
+    binary!(
+        NameId::DunderRmatmul,
+        MatrixMultiply,
+        nb_matrix_multiply,
+        true
+    ),
+    binary!(
+        NameId::DunderImatmul,
         InPlaceMatrixMultiply,
         nb_inplace_matrix_multiply,
         false
     ),
-    mapping!("__len__", Length, mp_length, adapters::size, "($self, /)"),
     mapping!(
-        "__getitem__",
+        NameId::DunderLen,
+        Length,
+        mp_length,
+        adapters::size,
+        "($self, /)"
+    ),
+    mapping!(
+        NameId::DunderGetitem,
         Subscript,
         mp_subscript,
         adapters::binary::<false>,
         "($self, key, /)"
     ),
     mapping!(
-        "__setitem__",
+        NameId::DunderSetitem,
         AssSubscript,
         mp_ass_subscript,
         adapters::object_set::<false>,
         "($self, key, value, /)"
     ),
     mapping!(
-        "__delitem__",
+        NameId::DunderDelitem,
         AssSubscript,
         mp_ass_subscript,
         adapters::object_set::<true>,
         "($self, key, /)"
     ),
-    sequence!("__len__", Length, sq_length, adapters::size, "($self, /)"),
     sequence!(
-        "__add__",
+        NameId::DunderLen,
+        Length,
+        sq_length,
+        adapters::size,
+        "($self, /)"
+    ),
+    sequence!(
+        NameId::DunderAdd,
         Concat,
         sq_concat,
         adapters::binary::<false>,
         "($self, value, /)"
     ),
     sequence!(
-        "__mul__",
+        NameId::DunderMul,
         Repeat,
         sq_repeat,
         adapters::index_arg::<false>,
         "($self, value, /)"
     ),
     sequence!(
-        "__rmul__",
+        NameId::DunderRmul,
         Repeat,
         sq_repeat,
         adapters::index_arg::<false>,
         "($self, value, /)"
     ),
     sequence!(
-        "__getitem__",
+        NameId::DunderGetitem,
         Item,
         sq_item,
         adapters::index_arg::<true>,
         "($self, key, /)"
     ),
     sequence!(
-        "__setitem__",
+        NameId::DunderSetitem,
         AssItem,
         sq_ass_item,
         adapters::sequence_set::<false>,
         "($self, key, value, /)"
     ),
     sequence!(
-        "__delitem__",
+        NameId::DunderDelitem,
         AssItem,
         sq_ass_item,
         adapters::sequence_set::<true>,
         "($self, key, /)"
     ),
     sequence!(
-        "__contains__",
+        NameId::DunderContains,
         Contains,
         sq_contains,
         adapters::contains,
         "($self, key, /)"
     ),
     sequence!(
-        "__iadd__",
+        NameId::DunderIadd,
         InPlaceConcat,
         sq_inplace_concat,
         adapters::binary::<false>,
         "($self, value, /)"
     ),
     sequence!(
-        "__imul__",
+        NameId::DunderImul,
         InPlaceRepeat,
         sq_inplace_repeat,
         adapters::index_arg::<false>,
@@ -735,13 +810,58 @@ pub(super) static SLOT_WRAPPER_DEFS: &[SlotWrapperDef] = &[
     ),
 ];
 
+struct WrapperNameIndex {
+    offsets: [u16; NameId::ALL.len() + 1],
+    declarations: [u16; SLOT_WRAPPER_DEFS.len()],
+}
+
+/// Preserve declaration order inside each name's range.
+const WRAPPERS_BY_NAME: &WrapperNameIndex = &{
+    assert!(SLOT_WRAPPER_DEFS.len() <= u16::MAX as usize);
+    let mut offsets = [0; NameId::ALL.len() + 1];
+    let mut row = 0;
+    while row < SLOT_WRAPPER_DEFS.len() {
+        offsets[SLOT_WRAPPER_DEFS[row].name as usize + 1] += 1;
+        row += 1;
+    }
+    let mut name = 1;
+    while name < offsets.len() {
+        offsets[name] += offsets[name - 1];
+        name += 1;
+    }
+    let mut next = offsets;
+    let mut declarations = [0; SLOT_WRAPPER_DEFS.len()];
+    row = 0;
+    while row < SLOT_WRAPPER_DEFS.len() {
+        let name = SLOT_WRAPPER_DEFS[row].name as usize;
+        declarations[next[name] as usize] = row as u16;
+        next[name] += 1;
+        row += 1;
+    }
+    WrapperNameIndex {
+        offsets,
+        declarations,
+    }
+};
+
+pub(super) fn declarations_for_name(
+    name: NameId,
+) -> impl ExactSizeIterator<Item = &'static SlotWrapperDef> {
+    let name = name as usize;
+    let start = usize::from(WRAPPERS_BY_NAME.offsets[name]);
+    let end = usize::from(WRAPPERS_BY_NAME.offsets[name + 1]);
+    WRAPPERS_BY_NAME.declarations[start..end]
+        .iter()
+        .map(|&row| &SLOT_WRAPPER_DEFS[usize::from(row)])
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyDescr_NewWrapper(
     owner: *mut PyTypeObject,
     base: *mut PyWrapperBase,
     wrapped: *mut c_void,
 ) -> *mut PyObject {
-    if base.is_null() || wrapped.is_null() || unsafe { (*base).wrapper.is_none() } {
+    if base.is_null() || wrapped.is_null() || unsafe { (*base).invocation().is_none() } {
         unsafe { errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
     }
@@ -773,12 +893,11 @@ unsafe fn raw_call(
         unsafe { system_error(c"slot wrapper has no invocation metadata") };
         return ptr::null_mut();
     }
-    let Some(adapter) = (unsafe { (*base).wrapper }) else {
+    let Some(invocation) = (unsafe { (*base).invocation() }) else {
         unsafe { system_error(c"slot wrapper has no adapter") };
         return ptr::null_mut();
     };
-    let keywords = unsafe { (*base).flags } & PyWrapperFlag_KEYWORDS != 0;
-    if !keywords && !kwargs.is_null() {
+    if matches!(invocation, WrapperInvocation::Positional(_)) && !kwargs.is_null() {
         let is_dictionary = unsafe { mapping::PyDict_Check(kwargs) };
         if descriptors::pending() {
             return ptr::null_mut();
@@ -799,11 +918,9 @@ unsafe fn raw_call(
     }) else {
         return ptr::null_mut();
     };
-    let result = if keywords {
-        let adapter: PyWrapperFuncKeywords = unsafe { std::mem::transmute(adapter) };
-        unsafe { adapter(self_, args, wrapped, kwargs) }
-    } else {
-        unsafe { adapter(self_, args, wrapped) }
+    let result = match invocation {
+        WrapperInvocation::Keywords(adapter) => unsafe { adapter(self_, args, wrapped, kwargs) },
+        WrapperInvocation::Positional(adapter) => unsafe { adapter(self_, args, wrapped) },
     };
     unsafe { operands.complete_callable_result(result, "native slot wrapper") }
 }
@@ -897,18 +1014,16 @@ unsafe extern "C" fn method_call(
 
 unsafe extern "C" fn method_traverse(
     object: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<PyGcVisitProc>,
     context: *mut c_void,
 ) -> c_int {
-    if visit.is_null() {
+    let Some(visit) = visit else {
         return 0;
-    }
-    let callback: unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(visit) };
+    };
     let wrapper = object.cast::<PyMethodWrapperObject>();
     for edge in unsafe { [(*wrapper).descr.cast(), (*wrapper).self_] } {
         if !edge.is_null() {
-            let status = unsafe { callback(edge, context) };
+            let status = unsafe { visit(edge, context) };
             if status != 0 {
                 return status;
             }

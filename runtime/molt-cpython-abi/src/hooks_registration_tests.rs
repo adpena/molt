@@ -1,18 +1,11 @@
 use super::{
-    RUNTIME_HOOKS_ABI_MAGIC, RUNTIME_HOOKS_ABI_VERSION, RuntimeHooks,
-    molt_cpython_abi_register_hooks,
+    RUNTIME_HOOKS_ABI_MAGIC, RUNTIME_HOOKS_ABI_VERSION, RuntimeHookTableIdentity, RuntimeHooks,
+    RuntimeHooksPrefix, molt_cpython_abi_register_hooks,
 };
 
 // An old producer may allocate only its ABI prefix. Rejection must never read
 // beyond that allocation or construct function pointers from absent bytes.
-#[repr(C)]
-struct RejectedTable {
-    magic: u64,
-    version: u32,
-    size: u32,
-}
-
-fn reject_prefix(prefix: RejectedTable) {
+fn reject_prefix(prefix: RuntimeHooksPrefix) {
     let pointer = std::ptr::addr_of!(prefix).cast::<RuntimeHooks>();
     assert_eq!(unsafe { molt_cpython_abi_register_hooks(pointer) }, -1);
 }
@@ -23,25 +16,25 @@ fn incompatible_hook_tables_are_rejected_before_reading_callbacks() {
         // A changed signature can have the same table size. Version alone
         // must reject it before reading even one callback.
         for size in [
-            std::mem::size_of::<RejectedTable>(),
+            std::mem::size_of::<RuntimeHooksPrefix>(),
             std::mem::size_of::<RuntimeHooks>(),
         ] {
-            reject_prefix(RejectedTable {
-                magic: RUNTIME_HOOKS_ABI_MAGIC,
-                version,
-                size: size as u32,
+            reject_prefix(RuntimeHooksPrefix {
+                abi_magic: RUNTIME_HOOKS_ABI_MAGIC,
+                abi_version: version,
+                struct_size: size as u32,
             });
         }
     }
-    reject_prefix(RejectedTable {
-        magic: RUNTIME_HOOKS_ABI_MAGIC,
-        version: RUNTIME_HOOKS_ABI_VERSION,
-        size: std::mem::size_of::<RejectedTable>() as u32,
+    reject_prefix(RuntimeHooksPrefix {
+        abi_magic: RUNTIME_HOOKS_ABI_MAGIC,
+        abi_version: RUNTIME_HOOKS_ABI_VERSION,
+        struct_size: std::mem::size_of::<RuntimeHooksPrefix>() as u32,
     });
-    reject_prefix(RejectedTable {
-        magic: 0,
-        version: RUNTIME_HOOKS_ABI_VERSION,
-        size: std::mem::size_of::<RuntimeHooks>() as u32,
+    reject_prefix(RuntimeHooksPrefix {
+        abi_magic: 0,
+        abi_version: RUNTIME_HOOKS_ABI_VERSION,
+        struct_size: std::mem::size_of::<RuntimeHooks>() as u32,
     });
     assert_eq!(
         unsafe { molt_cpython_abi_register_hooks(std::ptr::null()) },
@@ -51,13 +44,16 @@ fn incompatible_hook_tables_are_rejected_before_reading_callbacks() {
 
 #[test]
 fn incompatible_unaligned_hook_prefix_is_rejected() {
-    let mut storage = [0u8; 1 + std::mem::size_of::<RejectedTable>()];
+    let mut storage = [0u8; 1 + std::mem::size_of::<RuntimeHooksPrefix>()];
     let pointer = unsafe { storage.as_mut_ptr().add(1) };
     // Byte construction avoids depending on the test struct's alignment or
     // padding while exercising the public entrypoint's unaligned contract.
-    storage[1..9].copy_from_slice(&RUNTIME_HOOKS_ABI_MAGIC.to_ne_bytes());
-    storage[9..13].copy_from_slice(&RUNTIME_HOOKS_ABI_VERSION.to_ne_bytes());
-    storage[13..17].copy_from_slice(&(std::mem::size_of::<RejectedTable>() as u32).to_ne_bytes());
+    let prefix = RuntimeHooksPrefix {
+        abi_magic: RUNTIME_HOOKS_ABI_MAGIC,
+        abi_version: RUNTIME_HOOKS_ABI_VERSION,
+        struct_size: std::mem::size_of::<RuntimeHooksPrefix>() as u32,
+    };
+    unsafe { pointer.cast::<RuntimeHooksPrefix>().write_unaligned(prefix) };
     assert_eq!(
         unsafe { molt_cpython_abi_register_hooks(pointer.cast()) },
         -1
@@ -155,7 +151,7 @@ fn rejected_hook_prefix_does_not_cross_guard_page() {
 
     let pages = GuardedPages::new();
     for unaligned in [false, true] {
-        let length = std::mem::size_of::<RejectedTable>();
+        let length = std::mem::size_of::<RuntimeHooksPrefix>();
         let pointer = unsafe {
             pages
                 .address
@@ -173,18 +169,40 @@ fn rejected_hook_prefix_does_not_cross_guard_page() {
                 std::mem::size_of::<RuntimeHooks>(),
             ),
         ] {
-            let prefix = RejectedTable {
-                magic: RUNTIME_HOOKS_ABI_MAGIC,
-                version,
-                size: size as u32,
+            let prefix = RuntimeHooksPrefix {
+                abi_magic: RUNTIME_HOOKS_ABI_MAGIC,
+                abi_version: version,
+                struct_size: size as u32,
             };
             unsafe {
-                pointer.cast::<RejectedTable>().write_unaligned(prefix);
+                pointer.cast::<RuntimeHooksPrefix>().write_unaligned(prefix);
             }
             assert_eq!(
                 unsafe { molt_cpython_abi_register_hooks(pointer.cast()) },
                 -1
             );
         }
+    }
+
+    // Current size and version with a different callback schema must still
+    // be rejected before the registration path reads any callback address.
+    let identity_offset = std::mem::offset_of!(RuntimeHooks, abi_identity);
+    let readable = identity_offset + std::mem::size_of::<RuntimeHookTableIdentity>();
+    let pointer = unsafe { pages.address.add(pages.page_size - readable) };
+    unsafe {
+        pointer
+            .cast::<RuntimeHooksPrefix>()
+            .write_unaligned(RuntimeHooksPrefix {
+                abi_magic: RUNTIME_HOOKS_ABI_MAGIC,
+                abi_version: RUNTIME_HOOKS_ABI_VERSION,
+                struct_size: std::mem::size_of::<RuntimeHooks>() as u32,
+            });
+        pointer
+            .add(identity_offset)
+            .cast::<RuntimeHookTableIdentity>()
+            .write_unaligned(RuntimeHookTableIdentity(
+                RuntimeHookTableIdentity::CURRENT.0 ^ 1,
+            ));
+        assert_eq!(molt_cpython_abi_register_hooks(pointer.cast()), -1);
     }
 }

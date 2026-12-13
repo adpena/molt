@@ -69,9 +69,9 @@ unsafe extern "C" fn fx_dict_next(
     }
     1
 }
-unsafe extern "C" fn fx_classify_heap(bits: u64) -> u8 {
+unsafe extern "C" fn fx_classify_heap(bits: u64) -> MoltTypeTag {
     if is_fixture_dict(bits) {
-        MoltTypeTag::Dict as u8
+        MoltTypeTag::Dict
     } else {
         unsafe { support::fake_runtime::classify_heap(bits) }
     }
@@ -81,7 +81,7 @@ unsafe extern "C" fn fx_dict_mutate(
     k: u64,
     v: u64,
     delete: u8,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<molt_cpython_abi::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> i32 {
     if is_fixture_dict(d) {
@@ -188,6 +188,16 @@ unsafe extern "C" fn fx_object_set_item(object: u64, _: u64, _: *const u64) -> i
     }
     -1
 }
+unsafe extern "C" fn fx_dict_snapshot(
+    bits: u64,
+    output: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    let status = unsafe { support::fake_runtime::dict_snapshot(bits, output) };
+    if status == 0 && is_fixture_dict(bits) {
+        unsafe { (*output).used = fx_dict_len(bits) as isize };
+    }
+    status
+}
 unsafe extern "C" fn fx_dict_len(bits: u64) -> usize {
     if is_fixture_dict(bits) {
         ENTRIES.lock().unwrap().iter().flatten().count()
@@ -220,6 +230,7 @@ fn install() -> support::AbiTestThreadStateTransaction {
     hooks.dict_resolve = resolve_fixture_dict;
     hooks.dict_get = fx_dict_get;
     hooks.dict_len = fx_dict_len;
+    hooks.dict_snapshot = fx_dict_snapshot;
     hooks.dict_op = fx_dict_op;
     hooks.foreign_new = fx_foreign_new;
     support::enter_runtime_class_abi_test(hooks)
@@ -267,8 +278,8 @@ fn setdefaultref_optional_sink_preserves_status_and_reference_ownership() {
     let default_bits = handle_of(default_value);
     let dict_bits = handle_of(dict);
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
-    let key_refs = unsafe { (*key).ob_refcnt };
-    let default_refs = unsafe { (*default_value).ob_refcnt };
+    let key_refs = unsafe { (*key).refcount.get() };
+    let default_refs = unsafe { (*default_value).refcount.get() };
 
     // CPython 3.13+: NULL means the caller wants only the status. The insert
     // still happens, but no result reference is created for the caller.
@@ -287,8 +298,8 @@ fn setdefaultref_optional_sink_preserves_status_and_reference_ownership() {
         &*SETS.lock().unwrap(),
         &[(dict_bits, key_bits, default_bits)]
     );
-    assert_eq!(unsafe { (*key).ob_refcnt }, key_refs);
-    assert_eq!(unsafe { (*default_value).ob_refcnt }, default_refs);
+    assert_eq!(unsafe { (*key).refcount.get() }, key_refs);
+    assert_eq!(unsafe { (*default_value).refcount.get() }, default_refs);
     assert!(unsafe { molt_cpython_abi::api::errors::PyErr_Occurred() }.is_null());
 
     // The fake lookup reports the key itself as its borrowed existing value.
@@ -306,8 +317,8 @@ fn setdefaultref_optional_sink_preserves_status_and_reference_ownership() {
         1
     );
     assert_eq!(SETS.lock().unwrap().len(), 1, "found must not insert again");
-    assert_eq!(unsafe { (*key).ob_refcnt }, key_refs);
-    assert_eq!(unsafe { (*default_value).ob_refcnt }, default_refs);
+    assert_eq!(unsafe { (*key).refcount.get() }, key_refs);
+    assert_eq!(unsafe { (*default_value).refcount.get() }, default_refs);
 
     let mut found = ptr::null_mut();
     assert_eq!(
@@ -322,7 +333,7 @@ fn setdefaultref_optional_sink_preserves_status_and_reference_ownership() {
         1
     );
     assert_eq!(found, key);
-    assert_eq!(unsafe { (*key).ob_refcnt }, key_refs + 1);
+    assert_eq!(unsafe { (*key).refcount.get() }, key_refs + 1);
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(found) };
 
     PRESENT.lock().unwrap().clear();
@@ -345,7 +356,7 @@ fn setdefaultref_optional_sink_preserves_status_and_reference_ownership() {
         0
     );
     assert_eq!(inserted, default_value);
-    assert_eq!(unsafe { (*default_value).ob_refcnt }, default_refs + 1);
+    assert_eq!(unsafe { (*default_value).refcount.get() }, default_refs + 1);
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(inserted) };
 
     let mut on_error = default_value;
@@ -600,10 +611,7 @@ fn test_dict_getitem_preserves_entry_error_and_routes_foreign_key() {
         },
     );
 
-    let mut foreign_key = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    });
+    let mut foreign_key = Box::new(PyObject::new(1, ptr::null_mut()));
     let key = &raw mut *foreign_key;
     let result = unsafe { molt_cpython_abi::api::mapping::PyDict_GetItem(dict, key) };
     assert!(
@@ -629,7 +637,8 @@ fn test_dict_getitem_preserves_entry_error_and_routes_foreign_key() {
         "the temporary foreign runtime wrapper must release its C custody"
     );
     assert_eq!(
-        foreign_key.ob_refcnt, 1,
+        foreign_key.refcount.get(),
+        1,
         "the non-stealing lookup must leave the caller's key reference intact"
     );
 

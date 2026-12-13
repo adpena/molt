@@ -413,7 +413,7 @@ pub(crate) fn molt_complex_getnewargs_attached_body(_py: &crate::PyToken<'_>, ob
                 "complex.__getnewargs__ requires a complex object",
             );
         };
-        let parts = unsafe { *complex_ref(ptr) };
+        let parts = unsafe { complex_parts(ptr) };
         let result = (|| {
             let real = owned(py, crate::object::ops::float_result_bits(py, parts.re))?;
             let imag = owned(py, crate::object::ops::float_result_bits(py, parts.im))?;
@@ -470,8 +470,8 @@ fn bytearray_reduce(py: &PyToken<'_>, obj: u64, protocol: i32) -> Result<u64, u6
         // pins its extent across allocation/GC; the canonical backing lock then
         // covers the callback-free copy, including in-place buffer writers.
         unsafe {
-            let backing = bytearray_vec_ptr(ptr);
-            let _lock = crate::object::backing::tracked_vec_mutation_lock(backing);
+            let backing = crate::object::layout::bytearray_storage(ptr);
+            let _lock = backing.lock();
             std::ptr::copy_nonoverlapping(
                 bytearray_data(ptr),
                 crate::object::layout::InlineBytesStorage::data(bytes),

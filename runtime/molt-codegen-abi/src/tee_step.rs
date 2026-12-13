@@ -3,20 +3,19 @@
 //! compiler proved (call_anatomy.md 4.5a, "Tee readers").
 //!
 //! The runtime (`molt-runtime-itertools`) allocates, steps, traverses and
-//! retires these objects through the same two types, so every field offset
-//! below has one typed home: `offset_of!` on [`TeeCursor`] and [`TeeBlock`].
+//! retires these objects through the generated cursor and block layouts.
 //!
 //! ```text
 //!   attempt {
 //!     p = unbox_ptr(reader); q = unbox_ptr(load [p + CURSOR_BLOCK]) (required)
 //!     i = load [p + CURSOR_INDEX]; len = load [q + BLOCK_LEN]
 //!     if i <u len:                    the value another reader pulled
-//!       item = load [q + BLOCK_VALUES + 8i], retained
+//!       item = load [q + BLOCK_VALUES + word_bytes * i], retained
 //!     else:                           this reader leads
 //!       require i <u TEE_BLOCK_CAPACITY      (a full block links the next)
 //!       require load [q + BLOCK_RUNNING] == 0 (re-entrancy refuses)
 //!       item = the shared sequence step of load [q + BLOCK_ITERATOR]
-//!       store [q + BLOCK_VALUES + 8i] = item (the block's reference)
+//!       store [q + BLOCK_VALUES + word_bytes * i] = item (the block's reference)
 //!       retain item (the caller's); store [q + BLOCK_LEN] = i + 1
 //!     store [p + CURSOR_INDEX] = i + 1
 //!   } else {
@@ -45,29 +44,11 @@ use crate::iter_step::step_sequence_item;
 use crate::list_item::{ListLocking, TargetUsizeBuilder};
 use crate::word::WordComparison;
 
-/// CPython 3.12--3.15 uses 57 values per link. Retaining this granularity
-/// gives the same retirement boundary while amortizing allocation over 57
-/// yields.
-pub const TEE_BLOCK_CAPACITY: usize = 57;
-
-/// A tee reader's payload: its current block and its index in it.
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-pub struct TeeCursor {
-    pub block_bits: u64,
-    pub index: u64,
-}
-
-/// A link of the readers' shared cache. Slots are NaN-boxed owned edges,
-/// never native pointers; zero slots own no reference.
-#[repr(C, align(8))]
-pub struct TeeBlock {
-    pub iterator_bits: u64,
-    pub next_bits: u64,
-    pub values: [u64; TEE_BLOCK_CAPACITY],
-    pub len: u64,
-    pub running: u64,
-}
+use crate::{
+    SEQUENCE_STORAGE_WORD_BYTES, TEE_BLOCK_CAPACITY, TEE_BLOCK_ITERATOR_OFFSET,
+    TEE_BLOCK_LEN_OFFSET, TEE_BLOCK_RUNNING_OFFSET, TEE_BLOCK_VALUES_OFFSET,
+    TEE_CURSOR_BLOCK_OFFSET, TEE_CURSOR_INDEX_OFFSET, TeeBlock, TeePullState,
+};
 
 impl TeeBlock {
     /// Takes one owned iterator reference.
@@ -77,25 +58,10 @@ impl TeeBlock {
             next_bits: 0,
             values: [0; TEE_BLOCK_CAPACITY],
             len: 0,
-            running: 0,
+            running: TeePullState::Idle,
         }
     }
 }
-
-/// Field offsets the generator reads, from the two types above (T1).
-pub const CURSOR_BLOCK_OFFSET: i32 = core::mem::offset_of!(TeeCursor, block_bits) as i32;
-pub const CURSOR_INDEX_OFFSET: i32 = core::mem::offset_of!(TeeCursor, index) as i32;
-pub const BLOCK_ITERATOR_OFFSET: i32 = core::mem::offset_of!(TeeBlock, iterator_bits) as i32;
-pub const BLOCK_VALUES_OFFSET: i32 = core::mem::offset_of!(TeeBlock, values) as i32;
-pub const BLOCK_LEN_OFFSET: i32 = core::mem::offset_of!(TeeBlock, len) as i32;
-pub const BLOCK_RUNNING_OFFSET: i32 = core::mem::offset_of!(TeeBlock, running) as i32;
-
-const _: () = {
-    assert!(core::mem::size_of::<TeeCursor>() == 16);
-    assert!(core::mem::size_of::<TeeBlock>() == 8 * (TEE_BLOCK_CAPACITY + 4));
-    assert!(core::mem::align_of::<TeeCursor>() <= 8);
-    assert!(core::mem::align_of::<TeeBlock>() <= 8);
-};
 
 /// `next(reader)` on a proven tee reader, as an owned word: the inline step
 /// (module docs), whose miss calls `cold`, the runtime's `next`.
@@ -118,23 +84,23 @@ pub fn generate_tee_next<B: TargetUsizeBuilder>(
             let is_ptr = generate_has_tag(b, reader, BoxTag::Ptr);
             b.require(is_ptr);
             let cursor = crate::boxed_word::generate_ptr_payload(b, reader);
-            let block = b.load_word(cursor, CURSOR_BLOCK_OFFSET);
+            let block = b.load_word(cursor, TEE_CURSOR_BLOCK_OFFSET);
             let block_is_ptr = generate_has_tag(b, block, BoxTag::Ptr);
             b.require(block_is_ptr);
             let block = crate::boxed_word::generate_ptr_payload(b, block);
-            let index = b.load_word(cursor, CURSOR_INDEX_OFFSET);
-            let len = b.load_word(block, BLOCK_LEN_OFFSET);
+            let index = b.load_word(cursor, TEE_CURSOR_INDEX_OFFSET);
+            let len = b.load_word(block, TEE_BLOCK_LEN_OFFSET);
             // A cursor past its block's length is no state `tee_next`
             // leaves; refuse it before any effect.
             let bound = b.add_immediate(len, 1);
             let within = b.compare(WordComparison::UnsignedLessThan, index, bound);
             b.require(within);
-            let offset = b.shift_left(index, 3);
+            let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_BYTES.trailing_zeros());
             let slot = b.add(block, offset);
             let hit = b.compare(WordComparison::UnsignedLessThan, index, len);
             let lead = b.compare(WordComparison::Equal, index, len);
             b.if_then(hit, |b| {
-                let item = b.load_word(slot, BLOCK_VALUES_OFFSET);
+                let item = b.load_word(slot, TEE_BLOCK_VALUES_OFFSET);
                 b.retain(item);
                 b.set(result, item);
             });
@@ -142,20 +108,20 @@ pub fn generate_tee_next<B: TargetUsizeBuilder>(
                 let capacity = b.constant(TEE_BLOCK_CAPACITY as u64);
                 let room = b.compare(WordComparison::UnsignedLessThan, index, capacity);
                 b.require(room);
-                let running = b.load_word(block, BLOCK_RUNNING_OFFSET);
-                let zero = b.constant(0);
-                let idle = b.compare(WordComparison::Equal, running, zero);
+                let running = b.load_word(block, TEE_BLOCK_RUNNING_OFFSET);
+                let idle = b.constant(TeePullState::Idle as u64);
+                let idle = b.compare(WordComparison::Equal, running, idle);
                 b.require(idle);
-                let source = b.load_word(block, BLOCK_ITERATOR_OFFSET);
+                let source = b.load_word(block, TEE_BLOCK_ITERATOR_OFFSET);
                 let item = step_sequence_item(b, source);
-                b.store_word(slot, BLOCK_VALUES_OFFSET, item);
+                b.store_word(slot, TEE_BLOCK_VALUES_OFFSET, item);
                 b.retain(item);
                 let grown = b.add_immediate(index, 1);
-                b.store_word(block, BLOCK_LEN_OFFSET, grown);
+                b.store_word(block, TEE_BLOCK_LEN_OFFSET, grown);
                 b.set(result, item);
             });
             let next = b.add_immediate(index, 1);
-            b.store_word(cursor, CURSOR_INDEX_OFFSET, next);
+            b.store_word(cursor, TEE_CURSOR_INDEX_OFFSET, next);
         },
         |b| {
             let item = cold(b);

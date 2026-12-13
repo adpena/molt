@@ -8,13 +8,11 @@
 use super::field_runtime::{DcValue, dc_attr, dc_result};
 use super::initializer_spec_generated::{INIT_SPEC_FIELDS, InitSpecField};
 use super::*;
+use crate::RuntimeName;
 use crate::builtins::functions::molt_function_init_metadata_packed_attached_body;
 use crate::object::class_storage::ClassReferenceSlot;
 use crate::object::layout::code_names_bits;
 use crate::object::seq_access::with_immutable_tuple_slice;
-use std::sync::Arc;
-
-const CODE_INIT_PLAN_WORD: usize = 25;
 
 #[cfg(test)]
 #[path = "initializer_tests.rs"]
@@ -49,7 +47,7 @@ enum PostInitInput {
 
 /// No Python references: names belong to code, factories/defaults to cells.
 #[derive(Debug)]
-struct InitPlan {
+pub(crate) struct InitPlan {
     stores: Vec<InitStore>,
     post_init: Option<(usize, Vec<PostInitInput>)>,
     factory_marker: Option<InitInput>,
@@ -57,29 +55,6 @@ struct InitPlan {
     arity: usize,
     cells: usize,
     frame: crate::builtins::frames::FramePlan,
-}
-
-unsafe fn code_plan_word(code: *mut u8) -> *mut *const InitPlan {
-    unsafe { code.cast::<u64>().add(CODE_INIT_PLAN_WORD).cast() }
-}
-
-pub(crate) unsafe fn clone_code_init_plan(source: *mut u8, target: *mut u8) {
-    unsafe {
-        let plan = *code_plan_word(source);
-        if !plan.is_null() {
-            Arc::increment_strong_count(plan);
-            code_plan_word(target).write(plan);
-        }
-    }
-}
-
-pub(crate) unsafe fn drop_code_init_plan(code: *mut u8) {
-    unsafe {
-        let plan = code_plan_word(code).replace(std::ptr::null());
-        if !plan.is_null() {
-            drop(Arc::from_raw(plan));
-        }
-    }
 }
 
 fn invalid(py: &PyToken<'_>, message: &str) {
@@ -422,6 +397,7 @@ fn build_initializer<'guard>(
         )?;
         let code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             filename.bits,
             name.bits,
             2,
@@ -499,8 +475,11 @@ fn build_initializer<'guard>(
         plan.frame = crate::builtins::frames::FramePlan::for_code(py, code.bits)
             .map_err(|message| invalid(py, message))?;
         unsafe {
-            code_plan_word(obj_from_bits(code.bits).as_ptr().unwrap())
-                .write(Arc::into_raw(Arc::new(plan)));
+            crate::object::code_auxiliary::publish(
+                py,
+                obj_from_bits(code.bits).as_ptr().unwrap(),
+                crate::object::code_auxiliary::CodeAuxiliary::Dataclass(plan),
+            );
         }
         function
     };
@@ -587,7 +566,7 @@ unsafe fn execute_initializer(
         .ok_or_else(|| invalid(py, "dataclass initializer has no function invocation"))?;
     let [globals, builtins, code] = context.bits();
     let code_ptr = obj_from_bits(code).as_ptr().unwrap();
-    let plan = unsafe { (*code_plan_word(code_ptr)).as_ref() }
+    let plan = unsafe { crate::object::code_auxiliary::initializer(code_ptr) }
         .ok_or_else(|| invalid(py, "dataclass initializer code has no body plan"))?;
     if count != plan.arity {
         invalid(py, "invalid bound dataclass initializer arity");

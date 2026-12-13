@@ -16,10 +16,10 @@ fn pyset_add_rejects_shared_frozenset() {
     let mut hooks = molt_cpython_abi::hooks::STUB_HOOKS;
     hooks.set_add = accept_set_add;
     let _abi_test = support::enter_abi_test(hooks);
-    let frozen = Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut molt_cpython_abi::abi_types::PyFrozenSet_Type,
-    }));
+    let frozen = Box::into_raw(Box::new(PyObject::new(
+        1,
+        &raw mut molt_cpython_abi::abi_types::PyFrozenSet_Type,
+    )));
     let key = register(MoltObject::from_int(9).bits());
     unsafe { molt_cpython_abi::api::refcount::Py_INCREF(frozen) };
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };

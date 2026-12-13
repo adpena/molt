@@ -497,6 +497,10 @@ fn hash_bytes_cached(_py: &PyToken<'_>, ptr: *mut u8, bytes: &[u8]) -> i64 {
     }
     let hash = hash_bytes(_py, bytes);
     super::object_set_state(ptr, hash.wrapping_add(1));
+    if unsafe { (*super::header_from_obj_ptr(ptr)).has_flag(super::HEADER_FLAG_HAS_ABI_VIEW) } {
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE
+            .set_runtime_bytes_hash(MoltObject::from_ptr(ptr).bits(), hash as isize);
+    }
     hash
 }
 
@@ -624,8 +628,38 @@ fn hash_complex(re: f64, im: f64) -> i64 {
     hash_policy::combine_complex_hashes(hash_float(re), hash_float(im))
 }
 
+#[inline]
+pub(crate) fn tuple_cached_hash(ptr: *mut u8) -> i64 {
+    !super::object_state(ptr)
+}
+
+fn publish_tuple_hash(ptr: *mut u8, hash: i64) {
+    super::object_set_state(ptr, !hash);
+    if unsafe { (*super::header_from_obj_ptr(ptr)).has_flag(super::HEADER_FLAG_HAS_ABI_VIEW) } {
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE
+            .set_runtime_tuple_hash(MoltObject::from_ptr(ptr).bits(), hash as isize);
+    }
+}
+
+#[inline]
+pub(super) fn invalidate_tuple_hash(ptr: *mut u8) {
+    if tuple_cached_hash(ptr) != -1 {
+        publish_tuple_hash(ptr, -1);
+    }
+}
+
 fn hash_tuple(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
-    unsafe {
+    let cached = tuple_cached_hash(ptr);
+    if cached != -1 {
+        return cached;
+    }
+    let Some(_recursion) = crate::state::recursion::RecursionGuard::enter_with_message(
+        _py,
+        "maximum recursion depth exceeded while hashing a tuple",
+    ) else {
+        return -1;
+    };
+    let hash = unsafe {
         crate::object::seq_access::with_immutable_tuple_slice(ptr, |elems| {
             let mut acc = TupleHashAccumulator::new();
             for &elem in elems.iter() {
@@ -638,7 +672,11 @@ fn hash_tuple(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
             acc.finish_tuple(elems.len())
         })
         .unwrap_or(-1)
+    };
+    if hash != -1 {
+        publish_tuple_hash(ptr, hash);
     }
+    hash
 }
 
 fn hash_generic_alias(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
@@ -736,7 +774,7 @@ fn hash_frozenset(_py: &PyToken<'_>, ptr: *mut u8) -> i64 {
     // First hashing scans physical extent, including sparse holes, and never
     // invokes element __hash__. Repeated hashing reads only the immutable cache.
     let hash = frozenset_hash_from_member_hashes(
-        unsafe { set_entries(ptr) }
+        unsafe { &*set_entries_ptr(ptr) }
             .iter()
             .filter_map(|row| row.hash.map(|stored| stored.get() as Py_uhash_t)),
         unsafe { set_len(ptr) },
@@ -988,7 +1026,7 @@ pub(crate) fn hash_bits_signed(_py: &PyToken<'_>, bits: u64) -> i64 {
                 return hash_float(f);
             }
             if type_id == TYPE_ID_COMPLEX {
-                let value = *complex_ref(ptr);
+                let value = complex_parts(ptr);
                 return hash_complex(value.re, value.im);
             }
             if type_id == TYPE_ID_TUPLE {
@@ -1496,14 +1534,15 @@ mod numeric_hash_tests {
                 let total = if type_id == TYPE_ID_STRING {
                     super::super::layout::StringStorage::object_size(bytes.len())
                 } else {
-                    super::super::layout::InlineBytesStorage::object_size(bytes.len())
+                    super::super::layout::InlineBytesStorage::payload_size(bytes.len())
+                        .and_then(super::super::checked_object_total_size)
                 }
                 .unwrap();
                 let ptr =
                     alloc_object_with_aux(_py, total, type_id, ObjectAuxPreselection::Sidecar);
                 assert!(!ptr.is_null());
                 unsafe {
-                    super::super::layout::InlineBytesStorage::set_len(ptr, bytes.len());
+                    super::super::layout::set_inline_bytes_len(ptr, bytes.len());
                     std::ptr::copy_nonoverlapping(
                         bytes.as_ptr(),
                         super::super::layout::InlineBytesStorage::data(ptr),

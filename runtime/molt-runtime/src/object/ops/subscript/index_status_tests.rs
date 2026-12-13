@@ -60,9 +60,9 @@ fn native_mapping_slot_status_preserves_prior_and_legitimate_none() {
             let prior_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(prior.bits());
             assert!(!prior_view.is_null());
             let mut mapping: PyMappingMethods = std::mem::zeroed();
-            mapping.mp_subscript = mapping_item as *const () as *mut _;
+            mapping.mp_subscript = Some(mapping_item);
             let mut class = NativeType::subtype(&raw mut PyBaseObject_Type, c"NativeIndexStatus");
-            class.tp_as_mapping = (&raw mut mapping).cast();
+            class.tp_as_mapping = &raw mut mapping;
             assert_eq!(class.ready(), 0);
             let receiver =
                 OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *class, 0));

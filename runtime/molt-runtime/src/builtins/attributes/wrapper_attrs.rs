@@ -4,9 +4,10 @@ use super::*;
 use crate::BuiltinExc;
 use crate::builtins::functions::native_callable::NativeCallableSpec;
 use crate::builtins::types::{
-    NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
+    NativeDescriptorFlavor, NativeDescriptorSelector, NativeDescriptorSpec, alloc_native_descriptor,
 };
 use crate::object::layout::{self, WrapperKind};
+use molt_codegen_abi::{WrapperMemberSelector, WrapperReferenceSlot};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum MemberOwner {
@@ -18,62 +19,13 @@ enum MemberOwner {
     Coroutine,
 }
 
-#[derive(Clone, Copy)]
-enum MemberOperation {
-    Reference(usize),
-    Name,
-    Abstract,
-    Dictionary,
-    LazyMetadata,
-    SuperReference(usize),
-    CoroutineRunning,
-    CoroutineFrame,
-    CoroutineCode,
-    CoroutineAwait,
-    RootMetadata(molt_cpython_abi::api::typeobj::TypeAttributeField),
-}
-
-impl MemberOperation {
-    const fn tag(self) -> u32 {
-        match self {
-            Self::Reference(index) => index as u32 + 1,
-            Self::Name => 5,
-            Self::Abstract => 6,
-            Self::Dictionary => 7,
-            Self::LazyMetadata => 8,
-            Self::SuperReference(index) => 9 + index as u32,
-            Self::CoroutineRunning => 12,
-            Self::CoroutineFrame => 13,
-            Self::CoroutineCode => 14,
-            Self::CoroutineAwait => 15,
-            Self::RootMetadata(field) => field as u32,
-        }
-    }
-
-    fn from_tag(tag: u32) -> Option<Self> {
-        Some(match tag {
-            1..=4 => Self::Reference((tag - 1) as usize),
-            5 => Self::Name,
-            6 => Self::Abstract,
-            7 => Self::Dictionary,
-            8 => Self::LazyMetadata,
-            9..=11 => Self::SuperReference((tag - 9) as usize),
-            12 => Self::CoroutineRunning,
-            13 => Self::CoroutineFrame,
-            14 => Self::CoroutineCode,
-            15 => Self::CoroutineAwait,
-            _ => return None,
-        })
-    }
-}
-
 struct WrapperMember {
     name: crate::NameId,
     owners: &'static [MemberOwner],
     flavor: NativeDescriptorFlavor,
     writable: bool,
     minimum_minor: i64,
-    operation: MemberOperation,
+    operation: NativeDescriptorSelector,
 }
 
 const FUNCTION_WRAPPERS: &[MemberOwner] = &[MemberOwner::Staticmethod, MemberOwner::Classmethod];
@@ -87,7 +39,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::SuperReference(0),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::SuperType),
     },
     WrapperMember {
         name: crate::NameId::DunderSelf,
@@ -95,7 +47,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::SuperReference(1),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::SuperReceiver),
     },
     WrapperMember {
         name: crate::NameId::DunderSelfClass,
@@ -103,7 +55,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::SuperReference(2),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::SuperReceiverClass),
     },
     WrapperMember {
         name: crate::NameId::CrRunning,
@@ -111,7 +63,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::CoroutineRunning,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::CoroutineRunning),
     },
     WrapperMember {
         name: crate::NameId::CrFrame,
@@ -119,7 +71,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::CoroutineFrame,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::CoroutineFrame),
     },
     WrapperMember {
         name: crate::NameId::CrCode,
@@ -127,7 +79,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::CoroutineCode,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::CoroutineCode),
     },
     WrapperMember {
         name: crate::NameId::CrAwait,
@@ -135,7 +87,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::CoroutineAwait,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::CoroutineAwait),
     },
     WrapperMember {
         name: crate::NameId::DunderAnnotate,
@@ -143,7 +95,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::RootMetadata,
         writable: true,
         minimum_minor: 14,
-        operation: MemberOperation::RootMetadata(
+        operation: NativeDescriptorSelector::RootMetadata(
             molt_cpython_abi::api::typeobj::TypeAttributeField::Annotate,
         ),
     },
@@ -153,7 +105,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Reference(0),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::PrimaryReference),
     },
     WrapperMember {
         name: crate::NameId::DunderWrapped,
@@ -161,7 +113,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Reference(0),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::PrimaryReference),
     },
     WrapperMember {
         name: crate::NameId::DunderDict,
@@ -169,7 +121,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: true,
         minimum_minor: 0,
-        operation: MemberOperation::Dictionary,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Dictionary),
     },
     WrapperMember {
         name: crate::NameId::DunderIsabstractmethod,
@@ -177,7 +129,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Abstract,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Abstract),
     },
     WrapperMember {
         name: crate::NameId::DunderAnnotations,
@@ -185,7 +137,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: true,
         minimum_minor: 14,
-        operation: MemberOperation::LazyMetadata,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::LazyMetadata),
     },
     WrapperMember {
         name: crate::NameId::DunderAnnotate,
@@ -193,7 +145,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: true,
         minimum_minor: 14,
-        operation: MemberOperation::LazyMetadata,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::LazyMetadata),
     },
     WrapperMember {
         name: crate::NameId::Fget,
@@ -201,7 +153,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Reference(0),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::PrimaryReference),
     },
     WrapperMember {
         name: crate::NameId::Fset,
@@ -209,7 +161,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Reference(1),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Setter),
     },
     WrapperMember {
         name: crate::NameId::Fdel,
@@ -217,7 +169,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Reference(2),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Deleter),
     },
     WrapperMember {
         name: crate::NameId::DunderDoc,
@@ -225,7 +177,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::Member,
         writable: true,
         minimum_minor: 0,
-        operation: MemberOperation::Reference(3),
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Doc),
     },
     WrapperMember {
         name: crate::NameId::DunderName,
@@ -233,7 +185,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: true,
         minimum_minor: 13,
-        operation: MemberOperation::Name,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Name),
     },
     WrapperMember {
         name: crate::NameId::DunderIsabstractmethod,
@@ -241,7 +193,7 @@ const WRAPPER_MEMBERS: &[WrapperMember] = &[
         flavor: NativeDescriptorFlavor::GetSet,
         writable: false,
         minimum_minor: 0,
-        operation: MemberOperation::Abstract,
+        operation: NativeDescriptorSelector::Wrapper(WrapperMemberSelector::Abstract),
     },
 ];
 
@@ -397,7 +349,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
                 let name_bits = member.name.owned_bits(py)?;
                 let _name_owner = PtrDropGuard::new(py, obj_from_bits(name_bits).as_ptr().unwrap());
                 let (getter, setter, deleter) =
-                    if matches!(member.operation, MemberOperation::RootMetadata(_)) {
+                    if matches!(member.operation, NativeDescriptorSelector::RootMetadata(_)) {
                         let none = MoltObject::none().bits();
                         (none, none, none)
                     } else {
@@ -410,7 +362,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
                         Err(()) => return None,
                     } && let Some(ptr) = obj_from_bits(existing).as_ptr()
                         && layout::native_descriptor_flavor(ptr) == Some(member.flavor)
-                        && layout::native_descriptor_operation(ptr) == Some(member.operation.tag())
+                        && layout::native_descriptor_operation(ptr) == Some(member.operation)
                         && layout::native_descriptor_owner_bits(ptr) == class_bits
                         && layout::native_descriptor_getter_bits(ptr) == getter
                         && dict_del_in_place(py, staged, name_bits).is_err()
@@ -431,7 +383,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
                     }
                     && let Some(ptr) = obj_from_bits(existing).as_ptr()
                     && layout::native_descriptor_flavor(ptr) == Some(member.flavor)
-                    && layout::native_descriptor_operation(ptr) == Some(member.operation.tag())
+                    && layout::native_descriptor_operation(ptr) == Some(member.operation)
                     && layout::native_descriptor_owner_bits(ptr) == class_bits
                     && layout::native_descriptor_getter_bits(ptr) == getter
                 {
@@ -444,7 +396,7 @@ pub(crate) fn prepare_wrapper_members<'guard>(
                     py,
                     NativeDescriptorSpec {
                         flavor: member.flavor,
-                        operation: member.operation.tag(),
+                        operation: member.operation,
                         owner: class_bits,
                         name: name_bits,
                         doc: MoltObject::none().bits(),
@@ -620,12 +572,15 @@ unsafe fn callback_member(
     py: &PyToken<'_>,
     descriptor: u64,
     instance: u64,
-) -> Option<(MemberOperation, *mut u8, u64)> {
+) -> Option<(WrapperMemberSelector, *mut u8, u64)> {
     unsafe {
         let descriptor = obj_from_bits(descriptor).as_ptr()?;
         layout::native_descriptor_flavor(descriptor)?;
-        let operation =
-            MemberOperation::from_tag(layout::native_descriptor_operation(descriptor)?)?;
+        let NativeDescriptorSelector::Wrapper(operation) =
+            layout::native_descriptor_operation(descriptor)?
+        else {
+            return None;
+        };
         let getter = obj_from_bits(layout::native_descriptor_getter_bits(descriptor)).as_ptr()?;
         if object_type_id(getter) != TYPE_ID_FUNCTION
             || function_fn_ptr(getter) != fn_key!(molt_wrapper_member_get)
@@ -634,11 +589,13 @@ unsafe fn callback_member(
         }
         let object = obj_from_bits(instance).as_ptr()?;
         let valid_shape = match operation {
-            MemberOperation::SuperReference(_) => object_type_id(object) == TYPE_ID_SUPER,
-            MemberOperation::CoroutineRunning
-            | MemberOperation::CoroutineFrame
-            | MemberOperation::CoroutineCode
-            | MemberOperation::CoroutineAwait => {
+            WrapperMemberSelector::SuperType
+            | WrapperMemberSelector::SuperReceiver
+            | WrapperMemberSelector::SuperReceiverClass => object_type_id(object) == TYPE_ID_SUPER,
+            WrapperMemberSelector::CoroutineRunning
+            | WrapperMemberSelector::CoroutineFrame
+            | WrapperMemberSelector::CoroutineCode
+            | WrapperMemberSelector::CoroutineAwait => {
                 crate::async_rt::generators::is_native_coroutine_bits(instance)
             }
             _ => WrapperKind::from_type_id(object_type_id(object)).is_some(),
@@ -664,16 +621,16 @@ unsafe fn callback_member(
 unsafe fn coroutine_member_value(
     py: &PyToken<'_>,
     object: *mut u8,
-    operation: MemberOperation,
+    operation: WrapperMemberSelector,
 ) -> Option<u64> {
     unsafe {
         let header = header_from_obj_ptr(object);
         match operation {
-            MemberOperation::CoroutineRunning => {
+            WrapperMemberSelector::CoroutineRunning => {
                 let running = ((*header).load_synchronized_flags() & HEADER_FLAG_CORO_RUNNING) != 0;
                 Some(MoltObject::from_bool(running).bits())
             }
-            MemberOperation::CoroutineFrame => {
+            WrapperMemberSelector::CoroutineFrame => {
                 if crate::object::object_poll_fn(object) == 0
                     || ((*header).load_synchronized_flags() & HEADER_FLAG_TASK_DONE) != 0
                 {
@@ -681,7 +638,7 @@ unsafe fn coroutine_member_value(
                 }
                 Some(suspended_frame_bits(py, object))
             }
-            MemberOperation::CoroutineCode => {
+            WrapperMemberSelector::CoroutineCode => {
                 let code_bits = crate::object::aux_header::object_frame_code_bits(object);
                 if code_bits != 0 {
                     inc_ref_bits(py, code_bits);
@@ -689,7 +646,7 @@ unsafe fn coroutine_member_value(
                 }
                 Some(MoltObject::none().bits())
             }
-            MemberOperation::CoroutineAwait => {
+            WrapperMemberSelector::CoroutineAwait => {
                 if (*header).load_synchronized_flags()
                     & (HEADER_FLAG_CORO_RUNNING | HEADER_FLAG_TASK_DONE)
                     != 0
@@ -722,24 +679,45 @@ pub(crate) fn molt_wrapper_member_get_attached_body(
                 );
             };
             let result = match operation {
-                MemberOperation::SuperReference(index) => {
-                    let value = match index {
-                        0 => super_type_bits(object),
-                        1 => super_obj_bits(object),
-                        2 => layout::super_receiver_class_bits(object),
+                WrapperMemberSelector::SuperType
+                | WrapperMemberSelector::SuperReceiver
+                | WrapperMemberSelector::SuperReceiverClass => {
+                    let value = match operation {
+                        WrapperMemberSelector::SuperType => super_type_bits(object),
+                        WrapperMemberSelector::SuperReceiver => super_obj_bits(object),
+                        WrapperMemberSelector::SuperReceiverClass => {
+                            layout::super_receiver_class_bits(object)
+                        }
                         _ => unreachable!("invalid super member selector"),
                     };
                     inc_ref_bits(py, value);
                     Ok(Some(value))
                 }
-                MemberOperation::CoroutineRunning
-                | MemberOperation::CoroutineFrame
-                | MemberOperation::CoroutineCode
-                | MemberOperation::CoroutineAwait => coroutine_member_value(py, object, operation)
-                    .map(Some)
-                    .ok_or(()),
-                MemberOperation::Reference(index) => {
-                    let bits = layout::wrapper_reference_bits(object, index);
+                WrapperMemberSelector::CoroutineRunning
+                | WrapperMemberSelector::CoroutineFrame
+                | WrapperMemberSelector::CoroutineCode
+                | WrapperMemberSelector::CoroutineAwait => {
+                    coroutine_member_value(py, object, operation)
+                        .map(Some)
+                        .ok_or(())
+                }
+                WrapperMemberSelector::PrimaryReference
+                | WrapperMemberSelector::Setter
+                | WrapperMemberSelector::Deleter
+                | WrapperMemberSelector::Doc => {
+                    let slot = match operation {
+                        WrapperMemberSelector::PrimaryReference
+                            if object_type_id(object) == TYPE_ID_PROPERTY =>
+                        {
+                            WrapperReferenceSlot::Getter
+                        }
+                        WrapperMemberSelector::PrimaryReference => WrapperReferenceSlot::Function,
+                        WrapperMemberSelector::Setter => WrapperReferenceSlot::Setter,
+                        WrapperMemberSelector::Deleter => WrapperReferenceSlot::Deleter,
+                        WrapperMemberSelector::Doc => WrapperReferenceSlot::Doc,
+                        _ => unreachable!("invalid wrapper reference selector"),
+                    };
+                    let bits = layout::wrapper_reference_bits(object, slot);
                     let bits = if is_missing_bits(py, bits) {
                         MoltObject::none().bits()
                     } else {
@@ -748,14 +726,14 @@ pub(crate) fn molt_wrapper_member_get_attached_body(
                     inc_ref_bits(py, bits);
                     Ok(Some(bits))
                 }
-                MemberOperation::Name => property_name_value(py, object),
-                MemberOperation::Abstract => abstract_member(
+                WrapperMemberSelector::Name => property_name_value(py, object),
+                WrapperMemberSelector::Abstract => abstract_member(
                     py,
                     object,
                     WrapperKind::from_type_id(object_type_id(object)).unwrap(),
                 )
                 .map(Some),
-                MemberOperation::Dictionary => {
+                WrapperMemberSelector::Dictionary => {
                     crate::object::field_storage::materialize(py, object)
                         .inspect(|&bits| {
                             inc_ref_bits(py, bits);
@@ -763,9 +741,8 @@ pub(crate) fn molt_wrapper_member_get_attached_body(
                         .map(Some)
                         .ok_or(())
                 }
-                MemberOperation::LazyMetadata => lazy_wrapped_attribute(py, object, name).map(Some),
-                MemberOperation::RootMetadata(_) => {
-                    unreachable!("root metadata has no wrapper callback")
+                WrapperMemberSelector::LazyMetadata => {
+                    lazy_wrapped_attribute(py, object, name).map(Some)
                 }
             };
             match result {
@@ -809,7 +786,7 @@ unsafe fn mutate_member(
             return raise_exception::<u64>(py, BuiltinExc::AttributeError, "readonly attribute");
         }
         match operation {
-            MemberOperation::Reference(3) => {
+            WrapperMemberSelector::Doc => {
                 if !layout::property_replace_doc_bits(
                     py,
                     object,
@@ -823,7 +800,7 @@ unsafe fn mutate_member(
                     );
                 }
             }
-            MemberOperation::Name => {
+            WrapperMemberSelector::Name => {
                 if !layout::property_replace_name_bits(
                     py,
                     object,
@@ -837,7 +814,7 @@ unsafe fn mutate_member(
                     );
                 }
             }
-            MemberOperation::Dictionary => {
+            WrapperMemberSelector::Dictionary => {
                 let Some(value) = value else {
                     return raise_exception::<u64>(
                         py,
@@ -851,7 +828,7 @@ unsafe fn mutate_member(
                     return MoltObject::none().bits();
                 }
             }
-            MemberOperation::LazyMetadata => {
+            WrapperMemberSelector::LazyMetadata => {
                 let Some(dictionary) = crate::object::field_storage::materialize(py, object) else {
                     return MoltObject::none().bits();
                 };
@@ -954,12 +931,20 @@ unsafe fn abstract_member(py: &PyToken<'_>, object: *mut u8, kind: WrapperKind) 
         let name = crate::NameId::DunderIsabstractmethod
             .owned_bits(py)
             .ok_or(())?;
-        let count = if kind == WrapperKind::Property { 3 } else { 1 };
+        let slots: &[WrapperReferenceSlot] = if kind == WrapperKind::Property {
+            &[
+                WrapperReferenceSlot::Getter,
+                WrapperReferenceSlot::Setter,
+                WrapperReferenceSlot::Deleter,
+            ]
+        } else {
+            &[WrapperReferenceSlot::Function]
+        };
         let result = (|| {
-            for index in 0..count {
+            for &slot in slots {
                 // Read each accessor after the prior callback, matching the
                 // native descriptor's reentrant observation order.
-                let target = layout::wrapper_reference_bits(object, index);
+                let target = layout::wrapper_reference_bits(object, slot);
                 if is_missing_bits(py, target) || obj_from_bits(target).is_none() {
                     continue;
                 }
@@ -983,7 +968,7 @@ unsafe fn abstract_member(py: &PyToken<'_>, object: *mut u8, kind: WrapperKind) 
 /// selected dictionary, not to a subsequently installed one.
 unsafe fn lazy_wrapped_attribute(py: &PyToken<'_>, object: *mut u8, name: u64) -> Result<u64, ()> {
     unsafe {
-        let target = layout::wrapper_reference_bits(object, 0);
+        let target = layout::wrapper_reference_bits(object, WrapperReferenceSlot::Function);
         inc_ref_bits(py, target);
         let result = (|| {
             let dictionary = crate::object::field_storage::materialize(py, object).ok_or(())?;
@@ -1088,9 +1073,8 @@ mod tests {
             use molt_cpython_abi::abi_types::{PyList_Type, PyMemoryView_Type};
             unsafe {
                 let minor = WATCH_MINOR.load(Ordering::Relaxed);
-                let at_least = molt_cpython_abi::hooks::hooks_or_stubs().target_python_at_least;
-                let coherent = at_least(3, minor)
-                    && !at_least(3, minor + 1)
+                let version = (molt_cpython_abi::hooks::hooks_or_stubs().target_python_version)();
+                let coherent = version.major_minor() == (3, minor)
                     && PyList_Type.tp_version_tag == 0
                     && PyMemoryView_Type.tp_version_tag == 0;
                 WATCH_COHERENT.fetch_and(coherent, Ordering::Relaxed);
@@ -1116,7 +1100,7 @@ mod tests {
         // startup order (builtins first, compiled version second) are exercised.
         // Bootstrap projects the default target; a compiled target on the other
         // side of 3.14's declaration changes is the publication that changes it.
-        let boot = molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.1;
+        let boot = molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.minor;
         for minor in [12, 14, 12, 14] {
             let changes = (minor >= 14) != (boot >= 14);
             crate::test_support::RuntimeTestTransaction::with_cold_runtime_lifecycle(|| {
@@ -1789,18 +1773,11 @@ mod tests {
                     ],
                 );
                 dec_ref_bits(py, slots);
-                // Exercise the dictless native-receiver lookup contract, not
-                // generic subclass construction (which uses class-shaped
-                // object storage rather than a list's native backing).
-                let instance_ptr = alloc_list(py, &[]);
-                assert!(!instance_ptr.is_null());
-                assert!(crate::object::object_replace_class_edge(
-                    py,
-                    instance_ptr,
-                    class,
-                    crate::object::ClassEdgeOwnership::Owned,
-                ));
-                let instance = MoltObject::from_ptr(instance_ptr).bits();
+                let instance =
+                    crate::call::bind::call_bind_borrowed(py, class, None, &[], &[], &[]);
+                let instance_ptr = obj_from_bits(instance)
+                    .as_ptr()
+                    .expect("list subclass instance");
                 assert!(!exception_pending(py));
                 assert_eq!(
                     object_type_id(obj_from_bits(instance).as_ptr().unwrap()),
@@ -1970,7 +1947,13 @@ mod tests {
                             }
                             assert!(exception_pending(py));
                             assert!(clear_attribute_error_if_pending(py));
-                            assert_eq!(layout::wrapper_reference_bits(object, 0), target);
+                            assert_eq!(
+                                layout::wrapper_reference_bits(
+                                    object,
+                                    WrapperReferenceSlot::Function
+                                ),
+                                target
+                            );
                         }
                         dec_ref_bits(py, name_bits);
                     }

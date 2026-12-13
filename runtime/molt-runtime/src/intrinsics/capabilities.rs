@@ -1,19 +1,17 @@
 use crate::BuiltinExc;
 use crate::audit::{AuditArgs, AuditDecision, AuditEvent, audit_emit};
 use crate::{
-    MoltObject, capability_fix_hint, has_capability, is_trusted, raise_exception,
+    MoltObject, capability_fix_hint, has_named_capability, is_trusted, raise_exception,
     string_obj_to_owned,
 };
 
 pub(crate) fn molt_capabilities_list_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let _ = has_capability(py, "_init");
         let mut names: Vec<&str> = crate::runtime_state(py)
             .capabilities
             .get()
             .expect("frozen capabilities")
-            .iter()
-            .map(String::as_str)
+            .names()
             .collect();
         names.sort_unstable();
         let mut values =
@@ -55,7 +53,7 @@ pub(crate) fn molt_capabilities_has_attached_body(_py: &crate::PyToken<'_>, name
                 );
             }
         };
-        let allowed = has_capability(_py, &name);
+        let allowed = has_named_capability(_py, &name);
         {
             let decision = if allowed {
                 AuditDecision::Allowed
@@ -91,7 +89,7 @@ pub(crate) fn molt_capabilities_require_attached_body(
                 );
             }
         };
-        let allowed = has_capability(_py, &name);
+        let allowed = has_named_capability(_py, &name);
         // Emit audit event for the explicit require() intrinsic.
         // Because `name` is a runtime string we build the event manually.
         {
@@ -253,7 +251,7 @@ mod tests {
         crate::test_support::RuntimeTestTransaction::with_explicit_capabilities(
             "thread.spawn,thread.shared",
             |py| {
-                assert!(!crate::has_capability(py, "os.cpu_count"));
+                assert!(!crate::has_capability(py, crate::CapabilityId::OsCpuCount));
                 let handle =
                     crate::builtins::concurrent::molt_concurrent_threadpool_new_attached_body(
                         py,

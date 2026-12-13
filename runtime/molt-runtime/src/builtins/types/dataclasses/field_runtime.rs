@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::builders::PtrDropGuard;
 use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
 use crate::object::seq_access::PinnedSequenceSnapshot;

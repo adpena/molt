@@ -13,9 +13,9 @@ fn string_strip_impl(
 ) -> u64 {
     let chars = obj_from_bits(chars_bits);
     let method = match (left, right) {
-        (true, true) => "strip",
-        (true, false) => "lstrip",
-        (false, true) => "rstrip",
+        (true, true) => NameId::Strip,
+        (true, false) => NameId::Lstrip,
+        (false, true) => NameId::Rstrip,
         _ => unreachable!(),
     };
     let Some(hay_ptr) = validate_string_receiver(_py, hay_bits, method) else {
@@ -33,7 +33,7 @@ fn string_strip_impl(
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::TypeError,
-                    &format!("{method} arg must be None or str"),
+                    &format!("{} arg must be None or str", method.as_str()),
                 );
             };
             let chars_bytes =

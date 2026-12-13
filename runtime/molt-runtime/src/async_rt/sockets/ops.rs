@@ -1,6 +1,7 @@
 use super::target_capability::{base_socket_type, socket_type_requests_nonblocking};
 use super::*;
 use crate::BuiltinExc;
+use molt_codegen_abi::IoEvents;
 
 #[cfg(molt_has_net_io)]
 pub(crate) fn molt_socket_new_attached_body(
@@ -380,7 +381,7 @@ pub(crate) unsafe fn molt_socket_bind_attached_body(
             };
             let sockaddr = match sockaddr_from_bits(_py, addr_bits, family) {
                 Ok(addr) => addr,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let res = with_socket_mut(socket_ptr, |inner| match &inner.kind {
                 MoltSocketKind::Pending(sock) => sock.bind(&sockaddr),
@@ -577,7 +578,7 @@ pub(crate) unsafe fn molt_socket_accept_attached_body(
                     }
                 };
                 if addr_bits == 0 {
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_READ) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::READ) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,
@@ -638,7 +639,7 @@ pub(crate) unsafe fn molt_socket_connect_attached_body(
             };
             let sockaddr = match sockaddr_from_bits(_py, addr_bits, family) {
                 Ok(addr) => addr,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let timeout = socket_timeout(socket_ptr);
             let res = with_socket_mut(socket_ptr, |inner| {
@@ -750,7 +751,7 @@ pub(crate) unsafe fn molt_socket_connect_attached_body(
             match res {
                 Ok(pending) => {
                     if pending {
-                        if let Err(err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                        if let Err(err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                             if err.kind() == ErrorKind::TimedOut {
                                 return raise_os_error_errno::<u64>(
                                     _py,
@@ -794,7 +795,7 @@ pub(crate) unsafe fn molt_socket_connect_attached_body(
                         ),
                         _ => {
                             if let Err(wait_err) =
-                                socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE)
+                                socket_wait_ready(_py, socket_ptr, IoEvents::WRITE)
                             {
                                 if wait_err.kind() == ErrorKind::TimedOut {
                                     return raise_os_error_errno::<u64>(
@@ -849,7 +850,7 @@ pub(crate) unsafe fn molt_socket_connect_ex_attached_body(
             };
             let sockaddr = match sockaddr_from_bits(_py, addr_bits, family) {
                 Ok(addr) => addr,
-                Err(_msg) => return MoltObject::from_int(libc::EAFNOSUPPORT as i64).bits(),
+                Err(_) => return MoltObject::from_int(libc::EAFNOSUPPORT as i64).bits(),
             };
             let timeout = socket_timeout(socket_ptr);
             enum ConnectExOutcome {
@@ -997,7 +998,7 @@ pub(crate) unsafe fn molt_socket_connect_ex_attached_body(
                     if matches!(timeout, Some(val) if val == Duration::ZERO) {
                         return MoltObject::from_int(val).bits();
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return MoltObject::from_int(libc::ETIMEDOUT as i64).bits();
                         }

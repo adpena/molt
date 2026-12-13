@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 #[cfg(test)]
 use crate::missing_bits;
 use molt_obj_model::MoltObject;

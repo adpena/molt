@@ -6,6 +6,7 @@ use crate::format_exception_with_traceback;
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
 use crate::runtime_flags::{self, RuntimeFlag};
+use crate::{NameId, RuntimeName};
 use molt_obj_model::MoltObject;
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -398,99 +399,45 @@ unsafe fn sys_populate_stdio(_py: &PyToken<'_>, sys_ptr: *mut u8) -> Result<(), 
             }
         };
 
-        let mut keys: Vec<u64> = Vec::with_capacity(6);
-        let stdin_key_bits = {
-            let ptr = alloc_string(_py, b"stdin");
-            if ptr.is_null() {
+        let names = [
+            NameId::Stdin,
+            NameId::DunderStdin,
+            NameId::Stdout,
+            NameId::DunderStdout,
+            NameId::Stderr,
+            NameId::DunderStderr,
+        ];
+        let mut keys = names.map(|_| 0);
+        for (key, name) in keys.iter_mut().zip(names) {
+            *key = name.bits(_py);
+            if *key == 0 {
                 return Err(());
             }
-            let bits = MoltObject::from_ptr(ptr).bits();
-            keys.push(bits);
-            bits
-        };
-        let stdout_key_bits = {
-            let ptr = alloc_string(_py, b"stdout");
-            if ptr.is_null() {
-                for bits in keys {
-                    dec_ref_bits(_py, bits);
-                }
-                return Err(());
-            }
-            let bits = MoltObject::from_ptr(ptr).bits();
-            keys.push(bits);
-            bits
-        };
-        let stderr_key_bits = {
-            let ptr = alloc_string(_py, b"stderr");
-            if ptr.is_null() {
-                for bits in keys {
-                    dec_ref_bits(_py, bits);
-                }
-                return Err(());
-            }
-            let bits = MoltObject::from_ptr(ptr).bits();
-            keys.push(bits);
-            bits
-        };
-        let dunder_stdin_bits = {
-            let ptr = alloc_string(_py, b"__stdin__");
-            if ptr.is_null() {
-                for bits in keys {
-                    dec_ref_bits(_py, bits);
-                }
-                return Err(());
-            }
-            let bits = MoltObject::from_ptr(ptr).bits();
-            keys.push(bits);
-            bits
-        };
-        let dunder_stdout_bits = {
-            let ptr = alloc_string(_py, b"__stdout__");
-            if ptr.is_null() {
-                for bits in keys {
-                    dec_ref_bits(_py, bits);
-                }
-                return Err(());
-            }
-            let bits = MoltObject::from_ptr(ptr).bits();
-            keys.push(bits);
-            bits
-        };
-        let dunder_stderr_bits = {
-            let ptr = alloc_string(_py, b"__stderr__");
-            if ptr.is_null() {
-                for bits in keys {
-                    dec_ref_bits(_py, bits);
-                }
-                return Err(());
-            }
-            let bits = MoltObject::from_ptr(ptr).bits();
-            keys.push(bits);
-            bits
-        };
+        }
+        let [
+            stdin_key_bits,
+            dunder_stdin_bits,
+            stdout_key_bits,
+            dunder_stdout_bits,
+            stderr_key_bits,
+            dunder_stderr_bits,
+        ] = keys;
 
         let stdin_bits = molt_sys_stdin_attached_body(_py);
         if obj_from_bits(stdin_bits).is_none() {
-            for bits in keys {
-                dec_ref_bits(_py, bits);
-            }
             return Err(());
         }
         let stdout_bits = molt_sys_stdout_attached_body(_py);
         if obj_from_bits(stdout_bits).is_none() {
             dec_ref_bits(_py, stdin_bits);
-            for bits in keys {
-                dec_ref_bits(_py, bits);
-            }
+
             return Err(());
         }
         let stderr_bits = molt_sys_stderr_attached_body(_py);
         if obj_from_bits(stderr_bits).is_none() {
             dec_ref_bits(_py, stdin_bits);
             dec_ref_bits(_py, stdout_bits);
-            for bits in keys {
-                dec_ref_bits(_py, bits);
-            }
+
             return Err(());
         }
 
@@ -504,9 +451,7 @@ unsafe fn sys_populate_stdio(_py: &PyToken<'_>, sys_ptr: *mut u8) -> Result<(), 
         dec_ref_bits(_py, stdin_bits);
         dec_ref_bits(_py, stdout_bits);
         dec_ref_bits(_py, stderr_bits);
-        for bits in keys {
-            dec_ref_bits(_py, bits);
-        }
+
         if stored { Ok(()) } else { Err(()) }
     }
 }
@@ -514,15 +459,16 @@ unsafe fn sys_populate_stdio(_py: &PyToken<'_>, sys_ptr: *mut u8) -> Result<(), 
 unsafe fn sys_set_owned_attr(
     _py: &PyToken<'_>,
     dict_ptr: *mut u8,
-    key: &str,
+    key: NameId,
     value_bits: u64,
 ) -> Result<(), ()> {
     if obj_from_bits(value_bits).is_none() {
         return Err(());
     }
-    let result = unsafe { dict_set_str_key_bits(_py, dict_ptr, key, value_bits) };
+    let key = key.bits(_py);
+    let stored = key != 0 && unsafe { dict_set_in_place(_py, dict_ptr, key, value_bits) };
     dec_ref_bits(_py, value_bits);
-    result.map_err(|_| ())
+    stored.then_some(()).ok_or(())
 }
 
 pub(crate) unsafe fn sys_populate_version_metadata(
@@ -544,32 +490,30 @@ pub(crate) unsafe fn sys_populate_version_metadata(
         };
 
         let platform = crate::molt_sys_platform_attached_body(_py);
-        let windows = string_obj_to_owned(obj_from_bits(platform))
-            .is_some_and(|value| value.starts_with("win"));
-        sys_set_owned_attr(_py, dict_ptr, "platform", platform)?;
+        sys_set_owned_attr(_py, dict_ptr, NameId::Platform, platform)?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "version",
+            NameId::Version,
             crate::molt_sys_version_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "hexversion",
+            NameId::Hexversion,
             crate::molt_sys_hexversion_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "api_version",
+            NameId::ApiVersion,
             crate::molt_sys_api_version_attached_body(_py),
         )?;
-        if !windows {
+        if !crate::builtins::platform::sys_platform().is_windows() {
             sys_set_owned_attr(
                 _py,
                 dict_ptr,
-                "abiflags",
+                NameId::AbiFlags,
                 crate::molt_sys_abiflags_attached_body(_py),
             )?;
         }
@@ -596,73 +540,73 @@ unsafe fn sys_populate_bootstrap_metadata(_py: &PyToken<'_>, sys_ptr: *mut u8) -
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "maxsize",
+            NameId::MaxSize,
             crate::molt_sys_maxsize_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "maxunicode",
+            NameId::MaxUnicode,
             crate::molt_sys_maxunicode_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "byteorder",
+            NameId::ByteOrder,
             crate::molt_sys_byteorder_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "prefix",
+            NameId::Prefix,
             crate::molt_sys_prefix_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "exec_prefix",
+            NameId::ExecPrefix,
             crate::molt_sys_exec_prefix_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "base_prefix",
+            NameId::BasePrefix,
             crate::molt_sys_base_prefix_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "base_exec_prefix",
+            NameId::BaseExecPrefix,
             crate::molt_sys_base_exec_prefix_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "platlibdir",
+            NameId::PlatLibDir,
             crate::molt_sys_platlibdir_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "path",
+            NameId::Path,
             crate::molt_sys_path_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "orig_argv",
+            NameId::OrigArgv,
             crate::molt_sys_orig_argv_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "copyright",
+            NameId::Copyright,
             crate::molt_sys_copyright_attached_body(_py),
         )?;
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "builtin_module_names",
+            NameId::BuiltinModuleNames,
             crate::molt_sys_builtin_module_names_attached_body(_py),
         )?;
 
@@ -682,7 +626,7 @@ unsafe fn sys_populate_bootstrap_metadata(_py: &PyToken<'_>, sys_ptr: *mut u8) -
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "meta_path",
+            NameId::MetaPath,
             MoltObject::from_ptr(meta_path_ptr).bits(),
         )?;
 
@@ -697,7 +641,7 @@ unsafe fn sys_populate_bootstrap_metadata(_py: &PyToken<'_>, sys_ptr: *mut u8) -
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "path_hooks",
+            NameId::PathHooks,
             MoltObject::from_ptr(path_hooks_ptr).bits(),
         )?;
 
@@ -708,7 +652,7 @@ unsafe fn sys_populate_bootstrap_metadata(_py: &PyToken<'_>, sys_ptr: *mut u8) -
         sys_set_owned_attr(
             _py,
             dict_ptr,
-            "path_importer_cache",
+            NameId::PathImporterCache,
             MoltObject::from_ptr(path_importer_cache_ptr).bits(),
         )?;
 
@@ -937,28 +881,6 @@ pub(crate) fn module_import_attempt(name_bits: u64) -> Result<ModuleImportOutcom
             crate::builtins::platform::ImportlibImportMode::Builtin,
         )
     })
-}
-
-unsafe fn dict_set_str_key_bits(
-    _py: &PyToken<'_>,
-    dict_ptr: *mut u8,
-    key: &str,
-    value_bits: u64,
-) -> Result<(), u64> {
-    unsafe {
-        let key_ptr = alloc_string(_py, key.as_bytes());
-        if key_ptr.is_null() {
-            return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
-        }
-        let key_bits = MoltObject::from_ptr(key_ptr).bits();
-        let completed = dict_set_in_place(_py, dict_ptr, key_bits, value_bits);
-        dec_ref_bits(_py, key_bits);
-        if completed {
-            Ok(())
-        } else {
-            Err(MoltObject::none().bits())
-        }
-    }
 }
 
 fn copyreg_dict_slot_bits(_py: &PyToken<'_>, slot: &AtomicU64) -> u64 {
@@ -2054,11 +1976,14 @@ pub(crate) fn module_cache_publish(
         if publication == ModuleCachePublication::Extension {
             execution::on_extension_publish(_py, &name, module_bits);
         }
-        let initializing_builtins = name == "builtins"
-            && crate::builtins::module_table::module_initialization_awaits_publication(_py, &name);
-        let is_sys = name == "sys";
-        let initializing_sys = is_sys
-            && crate::builtins::module_table::module_initialization_awaits_publication(_py, &name);
+        use crate::builtins::module_table::ModuleNamespaceRole;
+        let role = ModuleNamespaceRole::from_name(&name);
+        let awaiting_publication =
+            crate::builtins::module_table::module_initialization_awaits_publication(_py, &name);
+        let initializing_builtins =
+            role == Some(ModuleNamespaceRole::Builtins) && awaiting_publication;
+        let is_sys = role == Some(ModuleNamespaceRole::Sys);
+        let initializing_sys = is_sys && awaiting_publication;
         // A new initializer namespace needs bootstrap facts; a public cache
         // rewrite or republished retained namespace must preserve user changes.
         let initialize_sys_namespace =
@@ -2089,7 +2014,7 @@ pub(crate) fn module_cache_publish(
         // Seed only the exact namespace being published by the canonical
         // initializer. Constructing a same-named ModuleType, replacing the
         // visible cache, or re-publishing a live module grants no privilege.
-        if crate::builtins::module_table::module_initialization_awaits_publication(_py, &name)
+        if awaiting_publication
             && !crate::intrinsics::registry::publish_python_native_namespace(
                 _py,
                 &name,
@@ -2187,19 +2112,14 @@ pub(crate) fn module_cache_publish(
             let sys_obj = obj_from_bits(module_bits);
             if let Some(sys_ptr) = sys_obj.as_ptr() {
                 unsafe {
-                    let exe_ptr = alloc_string(_py, b"executable");
-                    if exe_ptr.is_null() {
-                        return crate::builtins::exceptions::ExceptionSentinel::exception_sentinel(
-                        );
-                    }
-                    let exe_name = ExceptionValue::adopt(_py, MoltObject::from_ptr(exe_ptr).bits());
-                    let argv_ptr = alloc_string(_py, b"argv");
-                    if argv_ptr.is_null() {
-                        return crate::builtins::exceptions::ExceptionSentinel::exception_sentinel(
-                        );
-                    }
-                    let argv_name =
-                        ExceptionValue::adopt(_py, MoltObject::from_ptr(argv_ptr).bits());
+                    let Some(exe_name) = crate::NameId::Executable.owned_bits(_py) else {
+                        return MoltObject::none().bits();
+                    };
+                    let exe_name = ExceptionValue::adopt(_py, exe_name);
+                    let Some(argv_name) = crate::NameId::Argv.owned_bits(_py) else {
+                        return MoltObject::none().bits();
+                    };
+                    let argv_name = ExceptionValue::adopt(_py, argv_name);
                     let exe_val =
                         match module_attr_lookup(_py, sys_ptr, exe_name.bits()).into_result() {
                             Ok(value) => value.map(|bits| ExceptionValue::adopt(_py, bits)),
@@ -2526,12 +2446,13 @@ fn import_from_is_string(bits: u64) -> bool {
 fn import_from_attr<'a, 'py>(
     py: &'a PyToken<'py>,
     object: u64,
-    name: &[u8],
+    name: NameId,
 ) -> Result<Option<ExceptionValue<'a, 'py>>, u64> {
-    let key = dynamic_attr_name_bits(py, name)
-        .map(|bits| ExceptionValue::adopt(py, bits))
-        .ok_or_else(|| MoltObject::none().bits())?;
-    crate::builtins::platform::getattr_optional_bits(py, object, key.bits())
+    let key = name.bits(py);
+    if key == 0 {
+        return Err(MoltObject::none().bits());
+    }
+    crate::builtins::platform::getattr_optional_bits(py, object, key)
         .map(|value| value.map(|bits| ExceptionValue::adopt(py, bits)))
 }
 
@@ -2541,14 +2462,14 @@ fn import_from_error(py: &PyToken<'_>, module: u64, attr: u64, name: Option<u64>
     let mut origin = None;
     let mut initializing = false;
     if modern {
-        let spec = match import_from_attr(py, module, b"__spec__") {
+        let spec = match import_from_attr(py, module, NameId::DunderSpec) {
             Ok(value) => value,
             Err(result) => return result,
         };
         // An absent spec differs from a present None: only a present spec
         // takes the file fallback and circular-initialization path in 3.13+.
         if let Some(spec) = spec {
-            let has_location = match import_from_attr(py, spec.bits(), b"has_location") {
+            let has_location = match import_from_attr(py, spec.bits(), NameId::HasLocation) {
                 Ok(value) => value,
                 Err(result) => return result,
             };
@@ -2562,7 +2483,7 @@ fn import_from_error(py: &PyToken<'_>, module: u64, attr: u64, name: Option<u64>
                 None => false,
             };
             if located {
-                origin = match import_from_attr(py, spec.bits(), b"origin") {
+                origin = match import_from_attr(py, spec.bits(), NameId::Origin) {
                     Ok(value) => value.filter(|value| import_from_is_string(value.bits())),
                     Err(result) => return result,
                 };
@@ -2595,7 +2516,7 @@ fn import_from_error(py: &PyToken<'_>, module: u64, attr: u64, name: Option<u64>
             // consult __spec__ when the filename is absent.
             clear_exception(py);
         } else {
-            initializing = import_from_attr(py, module, b"__spec__")
+            initializing = import_from_attr(py, module, NameId::DunderSpec)
                 .and_then(|spec| match spec {
                     Some(spec) => crate::builtins::platform::spec_is_initializing(
                         py,
@@ -2823,7 +2744,7 @@ pub(crate) fn molt_module_import_from_attached_body(
                 Err(result) => return result,
             }
         }
-        let name = match import_from_attr(py, module_bits, b"__name__") {
+        let name = match import_from_attr(py, module_bits, NameId::DunderName) {
             Ok(value) => value.filter(|value| import_from_is_string(value.bits())),
             Err(result) => {
                 if crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
@@ -3335,26 +3256,30 @@ pub(crate) fn module_set_attr(
         if crate::builtins::namespace_slots::static_cell_set(_py, dict_ptr, attr_bits, val_bits) {
             return Ok(());
         }
-        let annotations_bits = crate::NameId::DunderAnnotations.bits(_py);
-        if crate::object::ops_compare::string_storage_equal(attr_bits, annotations_bits) {
+        let attr = crate::object::ops_format::with_string_bytes(
+            obj_from_bits(attr_bits),
+            NameId::from_bytes,
+        )
+        .flatten();
+        if attr == Some(NameId::DunderAnnotations) {
             if !dict_set_in_place(_py, dict_ptr, attr_bits, val_bits) {
                 return Err(());
             }
             if pep649_enabled(_py) {
-                let annotate_bits = crate::NameId::DunderAnnotate.bits(_py);
+                let annotate_bits = NameId::DunderAnnotate.bits(_py);
                 let none_bits = MoltObject::none().bits();
-                if !dict_set_in_place(_py, dict_ptr, annotate_bits, none_bits) {
+                if annotate_bits == 0 || !dict_set_in_place(_py, dict_ptr, annotate_bits, none_bits)
+                {
                     return Err(());
                 }
             }
             return Ok(());
         }
-        let annotate_bits = crate::NameId::DunderAnnotate.bits(_py);
-        if crate::object::ops_compare::string_storage_equal(attr_bits, annotate_bits)
-            && pep649_enabled(_py)
-        {
+        if attr == Some(NameId::DunderAnnotate) && pep649_enabled(_py) {
             let val_obj = obj_from_bits(val_bits);
-            if !val_obj.is_none() {
+            let annotations = if val_obj.is_none() {
+                None
+            } else {
                 let callable_ok = crate::builtins::callable::is_callable_impl(_py, val_bits);
                 if !callable_ok {
                     raise_exception::<()>(
@@ -3364,17 +3289,22 @@ pub(crate) fn module_set_attr(
                     );
                     return Err(());
                 }
-            }
+                let annotations_bits = NameId::DunderAnnotations.bits(_py);
+                if annotations_bits == 0 {
+                    return Err(());
+                }
+                Some(annotations_bits)
+            };
             if !dict_set_in_place(_py, dict_ptr, attr_bits, val_bits) {
                 return Err(());
             }
-            if !val_obj.is_none() {
+            if let Some(annotations_bits) = annotations {
                 dict_del_in_place(_py, dict_ptr, annotations_bits)?;
             }
             return Ok(());
         }
         let (effective_val_bits, owned) =
-            match execution::module_metadata_store(_py, module_bits, attr_bits) {
+            match execution::module_metadata_store(_py, module_bits, attr_bits, attr) {
                 Ok(execution::MetadataStore::Body) => (val_bits, None),
                 Ok(execution::MetadataStore::Value { bits, owned }) => {
                     (bits, owned.then_some(bits))
@@ -3383,13 +3313,8 @@ pub(crate) fn module_set_attr(
                 Err(_) => return Err(()),
             };
         let stored = dict_set_in_place(_py, dict_ptr, attr_bits, effective_val_bits)
-            && execution::after_module_metadata_set(
-                _py,
-                module_bits,
-                attr_bits,
-                effective_val_bits,
-            )
-            .is_ok();
+            && execution::after_module_metadata_set(_py, module_bits, attr, effective_val_bits)
+                .is_ok();
         if let Some(bits) = owned {
             dec_ref_bits(_py, bits);
         }

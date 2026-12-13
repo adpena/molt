@@ -92,8 +92,8 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_runtime_names.py"
 upstream_generators = ["tools/gen_intrinsics.py"]
-outputs = ["runtime/molt-runtime/src/state/names_generated.rs"]
-source = "runtime/molt-ir/src/tir/runtime_names.toml + runtime/molt-runtime/src + tools/gen_runtime_names.py + src/molt/rust_source_scan.py + tools/generator_io.py"
+outputs = ["runtime/molt-codegen-abi/src/names_generated.rs"]
+source = "runtime/molt-ir/src/tir/runtime_names.toml + runtime/molt-runtime/src + runtime/molt-codegen-abi/src + runtime/molt-obj-model/src + runtime/molt-cpython-abi/src + tools/gen_runtime_names.py + src/molt/rust_source_scan.py + tools/generator_io.py"
 check_mode = true
 check_command = "tools/gen_runtime_names.py --check"
 toolchains = ["rustfmt"]
@@ -103,7 +103,7 @@ closed_domains = ["NameId"]
 
 [[closed_domain]]
 name = "NameId"
-enum_file = "runtime/molt-runtime/src/state/names_generated.rs"
+enum_file = "runtime/molt-codegen-abi/src/names_generated.rs"
 enum_name = "NameId"
 owned_by = "tools/gen_runtime_names.py"
 source_table = "runtime/molt-ir/src/tir/runtime_names.toml"
@@ -221,8 +221,9 @@ discovery_only = false
 tool = "tools/gen_cpython_type_slots.py"
 outputs = [
   "include/molt/shared/_molt_typeslots.generated.h",
+  "runtime/molt-cpython-abi/src/type_slots.rs",
 ]
-source = "runtime/molt-cpython-abi/src/type_slots.rs + config/cpython_stable_abi_3_12.toml + tools/generator_io.py"
+source = "runtime/runtime_abi.toml + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_cpython_type_slots.py --check"
@@ -320,6 +321,7 @@ outputs = [
   "src/molt/_host_capabilities_generated.py",
   "runtime/molt-runtime-core/src/host_capabilities_generated.rs",
   "runtime/molt-obj-model/src/python_version_generated.rs",
+  "include/molt/shared/_molt_python_version.generated.h",
   "wasm/host_capabilities_generated.js",
   "docs/spec/areas/security/host_capabilities.generated.md",
 ]
@@ -885,6 +887,7 @@ discovery_only = false
 
 [[generator]]
 tool = "tools/gen_protocol.py"
+upstream_generators = ["tools/gen_wasm_abi.py"]
 outputs = [
   "src/molt/frontend/_protocol.py",
   "src/molt/frontend/_protocol_attrs.py",
@@ -1009,11 +1012,51 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_cpython_abi_layout.py"
 outputs = [
+  "runtime/molt-cpython-abi/src/runtime_hooks_layout_generated.rs",
   "runtime/molt-cpython-abi/include/_molt_abi_layout.generated.h",
   "include/molt/shared/_molt_type_layout.generated.h",
+  "include/molt/shared/_type_abi.h",
+  "runtime/molt-cpython-abi/src/type_layout_generated.rs",
   "include/molt/shared/_molt_c_heap.generated.h",
+  "include/molt/shared/_molt_cpython_refcount.generated.h",
+  "include/molt/shared/_molt_cpython_long.generated.h",
+  "include/molt/shared/_numeric_scalar_abi.h",
+  "include/molt/shared/_molt_cpython_source_records.generated.h",
+  "include/molt/shared/_gil_state_abi.h",
+  "runtime/molt-cpython-abi/src/scalar_layout_generated.rs",
+  "runtime/molt-scalar/src/rich_compare_generated.rs",
+  "include/molt/shared/_molt_cpython_inspection.generated.h",
+  "runtime/molt-cpython-abi/src/inspection_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_unicode.generated.h",
+  "runtime/molt-cpython-abi/src/unicode_layout_generated.rs",
+  "include/molt/shared/_sequence_abi.h",
+  "runtime/molt-cpython-abi/src/sequence_layout_generated.rs",
+  "include/molt/shared/_cfunction_abi.h",
+  "runtime/molt-cpython-abi/src/callable_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_bytearray.generated.h",
+  "runtime/molt-cpython-abi/src/bytearray_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_dict.generated.h",
+  "runtime/molt-cpython-abi/src/dict_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_exceptions.generated.h",
+  "runtime/molt-cpython-abi/src/exception_layout_generated.rs",
+  "include/molt/shared/_descriptor_abi.h",
+  "runtime/molt-cpython-abi/src/descriptor_layout_generated.rs",
+  "include/molt/shared/_module_definition_abi.h",
+  "runtime/molt-cpython-abi/src/module_layout_generated.rs",
+  "include/molt/shared/_type_spec_abi.h",
+  "runtime/molt-cpython-abi/src/type_spec_layout_generated.rs",
+  "runtime/molt-cpython-abi/src/bridge_kind_generated.rs",
+  "include/molt/shared/_buffer_abi.h",
+  "include/molt/shared/_molt_buffer_view.generated.h",
+  "runtime/molt-cpython-abi/src/buffer_layout_generated.rs",
+  "runtime/molt-cpython-abi/src/capsule_layout_generated.rs",
+  "include/molt/shared/_molt_capsule_abi.generated.h",
+  "include/molt/shared/_molt_datetime_abi.generated.h",
+  "src/molt/c_api_imports_generated.py",
+  "include/molt/shared/_molt_cpython_thread_state.generated.h",
+  "runtime/molt-cpython-abi/src/thread_state_layout_generated.rs",
 ]
-source = "runtime/molt-cpython-abi/src/abi_types.rs + runtime/runtime_abi.toml + tools/wasm_abi_gen/object_layout.py + tools/generator_io.py"
+source = "runtime/molt-cpython-abi/src/abi_types.rs + runtime/runtime_abi.toml + runtime/exception_kinds.toml + tools/gen_exception_kinds.py + tools/wasm_abi_gen/object_layout.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_cpython_abi_layout.py --check"

@@ -35,7 +35,7 @@ fn test_type_ready_fails_closed_when_tp_dict_alloc_fails() {
     let _abi_test = init();
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
     let mut tp: PyTypeObject = unsafe { std::mem::zeroed() };
-    tp.ob_base.ob_base.ob_refcnt = 1;
+    tp.ob_base.ob_base.refcount.set(1);
     tp.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     tp.tp_name = c"NoDictionary".as_ptr();
     tp.tp_flags = 0;
@@ -65,7 +65,7 @@ fn test_ready_flag_without_namespace_reenters_readiness_and_fails_closed() {
     // Stub dictionary allocation fails, so this incomplete shell stays unready.
     let _abi_test = init();
     let mut tp: PyTypeObject = unsafe { std::mem::zeroed() };
-    tp.ob_base.ob_base.ob_refcnt = 1;
+    tp.ob_base.ob_base.refcount.set(1);
     tp.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     tp.tp_name = c"IncompleteShell".as_ptr();
     tp.tp_flags = Py_TPFLAGS_READY;
@@ -151,7 +151,7 @@ fn test_generic_alloc_returns_object_with_refcount_one() {
     let mut tp: PyTypeObject = unsafe { std::mem::zeroed() };
     let obj = unsafe { molt_cpython_abi::api::typeobj::PyType_GenericAlloc(&mut tp, 0) };
     assert!(!obj.is_null());
-    assert_eq!(unsafe { (*obj).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*obj).refcount.get() }, 1);
     assert_eq!(unsafe { (*obj).ob_type }, &mut tp as *mut _);
     unsafe { molt_cpython_abi::api::memory::PyMem_Free(obj.cast()) };
 }
@@ -165,7 +165,7 @@ fn test_generic_alloc_initializes_var_object_size() {
     let obj = unsafe { molt_cpython_abi::api::typeobj::PyType_GenericAlloc(&mut tp, 3) };
     assert!(!obj.is_null());
     let var = obj.cast::<PyVarObject>();
-    assert_eq!(unsafe { (*var).ob_base.ob_refcnt }, 1);
+    assert_eq!(unsafe { (*var).ob_base.refcount.get() }, 1);
     assert_eq!(unsafe { (*var).ob_base.ob_type }, &mut tp as *mut _);
     assert_eq!(unsafe { (*var).ob_size }, 3);
     unsafe { molt_cpython_abi::api::memory::PyMem_Free(obj.cast()) };
@@ -201,7 +201,7 @@ fn test_generic_new_returns_valid_object() {
         molt_cpython_abi::api::typeobj::PyType_GenericNew(&mut tp, ptr::null_mut(), ptr::null_mut())
     };
     assert!(!obj.is_null());
-    assert_eq!(unsafe { (*obj).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*obj).refcount.get() }, 1);
     unsafe { molt_cpython_abi::api::memory::PyMem_Free(obj.cast()) };
 }
 
@@ -303,28 +303,6 @@ fn test_meth_flag_constants() {
     assert_eq!(METH_CLASS, 0x0010);
     assert_eq!(METH_STATIC, 0x0020);
     assert_eq!(METH_FASTCALL, 0x0080);
-}
-
-// ---------------------------------------------------------------------------
-// MoltTypeTag
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_type_tag_discriminants() {
-    assert_eq!(MoltTypeTag::None as u8, 0);
-    assert_eq!(MoltTypeTag::Bool as u8, 1);
-    assert_eq!(MoltTypeTag::Int as u8, 2);
-    assert_eq!(MoltTypeTag::Float as u8, 3);
-    assert_eq!(MoltTypeTag::Str as u8, 4);
-    assert_eq!(MoltTypeTag::Bytes as u8, 5);
-    assert_eq!(MoltTypeTag::List as u8, 6);
-    assert_eq!(MoltTypeTag::Tuple as u8, 7);
-    assert_eq!(MoltTypeTag::Dict as u8, 8);
-    assert_eq!(MoltTypeTag::Set as u8, 9);
-    assert_eq!(MoltTypeTag::Type as u8, 10);
-    assert_eq!(MoltTypeTag::Module as u8, 11);
-    assert_eq!(MoltTypeTag::Capsule as u8, 12);
-    assert_eq!(MoltTypeTag::Other as u8, 255);
 }
 
 // ---------------------------------------------------------------------------

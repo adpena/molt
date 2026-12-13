@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from _intrinsics import require_intrinsic as _require_intrinsic
-from sys import _struct_sequence_type, _struct_sequence_new
+from sys import (
+    _STRUCTSEQ_TIME,
+    _STRUCT_TIME_FIELDS,
+    _STRUCT_TIME_VISIBLE,
+    _struct_sequence_new,
+    _struct_sequence_type,
+)
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -146,22 +152,10 @@ class _ClockInfo:
 
 struct_time = _struct_sequence_type(
     "struct_time",
-    (
-        "tm_year",
-        "tm_mon",
-        "tm_mday",
-        "tm_hour",
-        "tm_min",
-        "tm_sec",
-        "tm_wday",
-        "tm_yday",
-        "tm_isdst",
-        "tm_zone",
-        "tm_gmtoff",
-    ),
+    _STRUCT_TIME_FIELDS,
     module="time",
-    visible=9,
-    constructor=3,
+    visible=_STRUCT_TIME_VISIBLE,
+    constructor=_STRUCTSEQ_TIME,
     static_origin=False,
     docs=(
         "year, for example, 1993",

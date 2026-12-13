@@ -50117,11 +50117,16 @@ pub mod runtime_calls {
     pub enum RuntimeCall {
         DictSet,
         Iter,
+        ModuleCacheDel,
         ModuleCacheGet,
+        ModuleCacheSet,
+        ModuleDelGlobal,
+        ModuleDelGlobalIfPresent,
         ModuleGetAttr,
         ModuleGetGlobal,
         ModuleGetName,
         ModuleImportFrom,
+        ModuleSetAttr,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCallRealization {
@@ -50140,32 +50145,68 @@ pub mod runtime_calls {
         pub const ALL: &'static [Self] = &[
             Self::DictSet,
             Self::Iter,
+            Self::ModuleCacheDel,
             Self::ModuleCacheGet,
+            Self::ModuleCacheSet,
+            Self::ModuleDelGlobal,
+            Self::ModuleDelGlobalIfPresent,
             Self::ModuleGetAttr,
             Self::ModuleGetGlobal,
             Self::ModuleGetName,
             Self::ModuleImportFrom,
+            Self::ModuleSetAttr,
         ];
         pub const fn from_op(kind: OpKind) -> Option<Self> {
             match kind {
                 OpKind::DictSet => Some(Self::DictSet),
                 OpKind::Iter | OpKind::GetIter => Some(Self::Iter),
+                OpKind::ModuleCacheDel => Some(Self::ModuleCacheDel),
                 OpKind::ModuleCacheGet => Some(Self::ModuleCacheGet),
+                OpKind::ModuleCacheSet => Some(Self::ModuleCacheSet),
+                OpKind::ModuleDelGlobal => Some(Self::ModuleDelGlobal),
+                OpKind::ModuleDelGlobalIfPresent => Some(Self::ModuleDelGlobalIfPresent),
                 OpKind::ModuleGetAttr => Some(Self::ModuleGetAttr),
                 OpKind::ModuleGetGlobal => Some(Self::ModuleGetGlobal),
                 OpKind::ModuleGetName => Some(Self::ModuleGetName),
                 OpKind::ModuleImportFrom => Some(Self::ModuleImportFrom),
+                OpKind::ModuleSetAttr => Some(Self::ModuleSetAttr),
                 _ => None,
             }
         }
         pub const fn from_opcode(opcode: crate::tir::ops::OpCode) -> Option<Self> {
             match opcode {
                 crate::tir::ops::OpCode::GetIter => Some(Self::Iter),
+                crate::tir::ops::OpCode::ModuleCacheDel => Some(Self::ModuleCacheDel),
                 crate::tir::ops::OpCode::ModuleCacheGet => Some(Self::ModuleCacheGet),
+                crate::tir::ops::OpCode::ModuleCacheSet => Some(Self::ModuleCacheSet),
+                crate::tir::ops::OpCode::ModuleDelGlobal => Some(Self::ModuleDelGlobal),
+                crate::tir::ops::OpCode::ModuleDelGlobalIfPresent => {
+                    Some(Self::ModuleDelGlobalIfPresent)
+                }
                 crate::tir::ops::OpCode::ModuleGetAttr => Some(Self::ModuleGetAttr),
                 crate::tir::ops::OpCode::ModuleGetGlobal => Some(Self::ModuleGetGlobal),
                 crate::tir::ops::OpCode::ModuleGetName => Some(Self::ModuleGetName),
                 crate::tir::ops::OpCode::ModuleImportFrom => Some(Self::ModuleImportFrom),
+                crate::tir::ops::OpCode::ModuleSetAttr => Some(Self::ModuleSetAttr),
+                _ => None,
+            }
+        }
+        /// The source operation's semantic facts, used after terminal lowering.
+        pub const fn terminal_opcode(function: RuntimeFn) -> Option<crate::tir::ops::OpCode> {
+            match function {
+                RuntimeFn::IterChecked => Some(crate::tir::ops::OpCode::GetIter),
+                RuntimeFn::ModuleCacheDel => Some(crate::tir::ops::OpCode::ModuleCacheDel),
+                RuntimeFn::ModuleCacheGet => Some(crate::tir::ops::OpCode::ModuleCacheGet),
+                RuntimeFn::ModuleCacheSet => Some(crate::tir::ops::OpCode::ModuleCacheSet),
+                RuntimeFn::ModuleDelGlobal => Some(crate::tir::ops::OpCode::ModuleDelGlobal),
+                RuntimeFn::ModuleDelGlobalIfPresent => {
+                    Some(crate::tir::ops::OpCode::ModuleDelGlobalIfPresent)
+                }
+                RuntimeFn::ModuleGetAttr => Some(crate::tir::ops::OpCode::ModuleGetAttr),
+                RuntimeFn::ModuleGetGlobal => Some(crate::tir::ops::OpCode::ModuleGetGlobal),
+                RuntimeFn::ModuleGetName => Some(crate::tir::ops::OpCode::ModuleGetName),
+                RuntimeFn::ModuleImportFrom => Some(crate::tir::ops::OpCode::ModuleImportFrom),
+                RuntimeFn::ModuleSetAttr => Some(crate::tir::ops::OpCode::ModuleSetAttr),
                 _ => None,
             }
         }
@@ -50173,33 +50214,48 @@ pub mod runtime_calls {
             match self {
                 Self::DictSet => &[OpKind::DictSet],
                 Self::Iter => &[OpKind::Iter, OpKind::GetIter],
+                Self::ModuleCacheDel => &[OpKind::ModuleCacheDel],
                 Self::ModuleCacheGet => &[OpKind::ModuleCacheGet],
+                Self::ModuleCacheSet => &[OpKind::ModuleCacheSet],
+                Self::ModuleDelGlobal => &[OpKind::ModuleDelGlobal],
+                Self::ModuleDelGlobalIfPresent => &[OpKind::ModuleDelGlobalIfPresent],
                 Self::ModuleGetAttr => &[OpKind::ModuleGetAttr],
                 Self::ModuleGetGlobal => &[OpKind::ModuleGetGlobal],
                 Self::ModuleGetName => &[OpKind::ModuleGetName],
                 Self::ModuleImportFrom => &[OpKind::ModuleImportFrom],
+                Self::ModuleSetAttr => &[OpKind::ModuleSetAttr],
             }
         }
         pub const fn op(self) -> OpKind {
             match self {
                 Self::DictSet => OpKind::DictSet,
                 Self::Iter => OpKind::Iter,
+                Self::ModuleCacheDel => OpKind::ModuleCacheDel,
                 Self::ModuleCacheGet => OpKind::ModuleCacheGet,
+                Self::ModuleCacheSet => OpKind::ModuleCacheSet,
+                Self::ModuleDelGlobal => OpKind::ModuleDelGlobal,
+                Self::ModuleDelGlobalIfPresent => OpKind::ModuleDelGlobalIfPresent,
                 Self::ModuleGetAttr => OpKind::ModuleGetAttr,
                 Self::ModuleGetGlobal => OpKind::ModuleGetGlobal,
                 Self::ModuleGetName => OpKind::ModuleGetName,
                 Self::ModuleImportFrom => OpKind::ModuleImportFrom,
+                Self::ModuleSetAttr => OpKind::ModuleSetAttr,
             }
         }
         pub const fn function(self) -> RuntimeFn {
             match self {
                 Self::DictSet => RuntimeFn::DictSet,
                 Self::Iter => RuntimeFn::IterChecked,
+                Self::ModuleCacheDel => RuntimeFn::ModuleCacheDel,
                 Self::ModuleCacheGet => RuntimeFn::ModuleCacheGet,
+                Self::ModuleCacheSet => RuntimeFn::ModuleCacheSet,
+                Self::ModuleDelGlobal => RuntimeFn::ModuleDelGlobal,
+                Self::ModuleDelGlobalIfPresent => RuntimeFn::ModuleDelGlobalIfPresent,
                 Self::ModuleGetAttr => RuntimeFn::ModuleGetAttr,
                 Self::ModuleGetGlobal => RuntimeFn::ModuleGetGlobal,
                 Self::ModuleGetName => RuntimeFn::ModuleGetName,
                 Self::ModuleImportFrom => RuntimeFn::ModuleImportFrom,
+                Self::ModuleSetAttr => RuntimeFn::ModuleSetAttr,
             }
         }
         /// The boxed call this op lowers to; every runtime-call row names a boxed function.
@@ -50213,8 +50269,24 @@ pub mod runtime_calls {
                     function: RuntimeFn::IterChecked,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
+                Self::ModuleCacheDel => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleCacheDel,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
                 Self::ModuleCacheGet => RuntimeBoxedAbi {
                     function: RuntimeFn::ModuleCacheGet,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleCacheSet => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleCacheSet,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleDelGlobal => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleDelGlobal,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
+                Self::ModuleDelGlobalIfPresent => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleDelGlobalIfPresent,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
                 Self::ModuleGetAttr => RuntimeBoxedAbi {
@@ -50233,6 +50305,10 @@ pub mod runtime_calls {
                     function: RuntimeFn::ModuleImportFrom,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
+                Self::ModuleSetAttr => RuntimeBoxedAbi {
+                    function: RuntimeFn::ModuleSetAttr,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
             }
         }
         /// Explicit references to the canonical effect matrix, never inert Copy.
@@ -50241,11 +50317,16 @@ pub mod runtime_calls {
             (match self {
                 Self::DictSet => OpCode::StoreIndex,
                 Self::Iter => OpCode::GetIter,
+                Self::ModuleCacheDel => OpCode::ModuleCacheDel,
                 Self::ModuleCacheGet => OpCode::ModuleCacheGet,
+                Self::ModuleCacheSet => OpCode::ModuleCacheSet,
+                Self::ModuleDelGlobal => OpCode::ModuleDelGlobal,
+                Self::ModuleDelGlobalIfPresent => OpCode::ModuleDelGlobalIfPresent,
                 Self::ModuleGetAttr => OpCode::ModuleGetAttr,
                 Self::ModuleGetGlobal => OpCode::ModuleGetGlobal,
                 Self::ModuleGetName => OpCode::ModuleGetName,
                 Self::ModuleImportFrom => OpCode::ModuleImportFrom,
+                Self::ModuleSetAttr => OpCode::ModuleSetAttr,
             })
             .definition()
             .effects
@@ -50254,11 +50335,16 @@ pub mod runtime_calls {
             match self {
                 Self::DictSet => RuntimeExceptionProtocol::PendingException,
                 Self::Iter => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleCacheDel => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleCacheGet => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleCacheSet => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleDelGlobal => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleDelGlobalIfPresent => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleGetAttr => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleGetGlobal => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleGetName => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleImportFrom => RuntimeExceptionProtocol::PendingException,
+                Self::ModuleSetAttr => RuntimeExceptionProtocol::PendingException,
             }
         }
         /// Boxed entrypoints borrow operands; the result ABI owns its refinement.
@@ -50272,10 +50358,28 @@ pub mod runtime_calls {
                 (Self::DictSet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleCacheDel, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleCacheDel, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::ModuleCacheGet, TargetKind::NativeCranelift) => {
                     RuntimeCallRealization::Runtime
                 }
                 (Self::ModuleCacheGet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleCacheSet, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleCacheSet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleDelGlobal, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleDelGlobal, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleDelGlobalIfPresent, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleDelGlobalIfPresent, TargetKind::Llvm) => {
+                    RuntimeCallRealization::Runtime
+                }
                 (Self::ModuleGetAttr, TargetKind::NativeCranelift) => {
                     RuntimeCallRealization::Runtime
                 }
@@ -50292,6 +50396,10 @@ pub mod runtime_calls {
                     RuntimeCallRealization::Runtime
                 }
                 (Self::ModuleImportFrom, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::ModuleSetAttr, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::ModuleSetAttr, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
             }
         }
         /// Whether the generic entrypoint realizes every staged call on `target`.
@@ -50317,11 +50425,16 @@ pub mod runtime_calls {
             $crate::OpKind::DictSet
                 | $crate::OpKind::Iter
                 | $crate::OpKind::GetIter
+                | $crate::OpKind::ModuleCacheDel
                 | $crate::OpKind::ModuleCacheGet
+                | $crate::OpKind::ModuleCacheSet
+                | $crate::OpKind::ModuleDelGlobal
+                | $crate::OpKind::ModuleDelGlobalIfPresent
                 | $crate::OpKind::ModuleGetAttr
                 | $crate::OpKind::ModuleGetGlobal
                 | $crate::OpKind::ModuleGetName
                 | $crate::OpKind::ModuleImportFrom
+                | $crate::OpKind::ModuleSetAttr
         };
     }
     /// Typed calls that terminal TIR must replace with CallRuntime.
@@ -50329,11 +50442,16 @@ pub mod runtime_calls {
     macro_rules! terminal_runtime_call_opcodes {
         () => {
             $crate::tir::ops::OpCode::GetIter
+                | $crate::tir::ops::OpCode::ModuleCacheDel
                 | $crate::tir::ops::OpCode::ModuleCacheGet
+                | $crate::tir::ops::OpCode::ModuleCacheSet
+                | $crate::tir::ops::OpCode::ModuleDelGlobal
+                | $crate::tir::ops::OpCode::ModuleDelGlobalIfPresent
                 | $crate::tir::ops::OpCode::ModuleGetAttr
                 | $crate::tir::ops::OpCode::ModuleGetGlobal
                 | $crate::tir::ops::OpCode::ModuleGetName
                 | $crate::tir::ops::OpCode::ModuleImportFrom
+                | $crate::tir::ops::OpCode::ModuleSetAttr
         };
     }
 }

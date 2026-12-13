@@ -48,7 +48,8 @@ fn block_opcodes(func: &TirFunction, block: BlockId) -> Vec<OpCode> {
 
 #[test]
 fn publish_spliced_frames_only_on_observable_numeric_arms() {
-    use crate::tir::passes::spliced_frame::{Binding, KeySpace, Level, bracket_ops};
+    use crate::tir::passes::spliced_frame::{Binding, Level, bracket_ops};
+    use molt_ir::runtime_fn_generated::SplicedHomeKeySpace;
 
     for opcode in [OpCode::Lt, OpCode::Add] {
         let (mut func, _) = binary(opcode, [TirType::DynBox, TirType::DynBox]);
@@ -58,7 +59,7 @@ fn publish_spliced_frames_only_on_observable_numeric_arms() {
             function: ValueId(0),
             identity,
             location: Some(0),
-            key_space: KeySpace::CodeSlot,
+            key_space: SplicedHomeKeySpace::CodeSlot,
             bindings: vec![Binding {
                 key: 0,
                 value: ValueId(1),

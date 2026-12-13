@@ -491,8 +491,6 @@ pub(super) fn alloc_range_from_bigints(
 // bit-equality correct for identity checks (`nan is nan` → True,
 // `float('nan') is float('nan')` → False).
 //
-// Layout: MoltHeader (16 bytes) + f64 (8 bytes) = 24 bytes total.
-
 /// Allocate a heap float and return its NaN-boxed bits (pointer-tagged).
 ///
 /// # Safety
@@ -1430,7 +1428,7 @@ pub(crate) fn molt_dec_ref_obj_attached_body(_py: &crate::PyToken<'_>, bits: u64
     crate::with_attached_entry_nopanic!(_py, _py, {
         if let Some(ptr) = obj.as_ptr() {
             unsafe {
-                let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *const MoltHeader;
+                let header_ptr = header_from_obj_ptr(ptr);
                 let type_id = (*header_ptr).type_id;
                 if !crate::object::is_valid_heap_type_id(type_id) {
                     if let Some((file, line, frame, col, end_col)) =
@@ -1485,7 +1483,7 @@ pub(crate) fn molt_dec_ref_n_attached_body(_py: &crate::PyToken<'_>, bits: u64, 
     }
     crate::with_attached_entry_nopanic!(_py, _py, {
         unsafe {
-            let header_ptr = ptr.sub(std::mem::size_of::<MoltHeader>()) as *const MoltHeader;
+            let header_ptr = header_from_obj_ptr(ptr);
             let type_id = (*header_ptr).type_id;
             if !crate::object::is_valid_heap_type_id(type_id) {
                 eprintln!(
@@ -2145,7 +2143,7 @@ pub(crate) fn truth_value(_py: &PyToken<'_>, obj: MoltObject) -> Result<bool, ()
                 return Ok(bytes_len(ptr) > 0);
             }
             if type_id == TYPE_ID_COMPLEX {
-                let value = *complex_ref(ptr);
+                let value = complex_parts(ptr);
                 return Ok(value.re != 0.0 || value.im != 0.0);
             }
             if type_id == TYPE_ID_BYTEARRAY {

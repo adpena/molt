@@ -26,7 +26,7 @@ mod tests {
     use super::molt_handle_resolve;
     use crate::{
         MoltHeader, MoltObject, ObjectAuxPreselection, TYPE_ID_OBJECT,
-        alloc_object_zeroed_with_aux, object::dec_ref_ptr,
+        object::{alloc_object_zeroed_with_aux, dec_ref_ptr},
     };
 
     #[test]

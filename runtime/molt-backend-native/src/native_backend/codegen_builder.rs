@@ -1026,7 +1026,7 @@ impl crate::codegen_ssa::task::TaskPlacement for NativeCodegen<'_, '_> {
 #[cfg(test)]
 pub(crate) mod machine {
     use cranelift_jit::{JITBuilder, JITModule};
-    use molt_codegen_abi::inline_refcount::CompiledRefcountAdmission;
+    use molt_codegen_abi::CompiledRefcountAdmission;
 
     use super::*;
     use crate::codegen_ssa::differential::{Kernel, Run};

@@ -735,7 +735,7 @@ mod native_fields {
     unsafe fn native_subclass(base: *mut PyTypeObject, name: &'static CStr) -> Box<PyTypeObject> {
         let mut class: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
         unsafe {
-            class.ob_base.ob_base.ob_refcnt = 1;
+            class.ob_base.ob_base.refcount.set(1);
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_name = name.as_ptr();
             class.tp_base = base;
@@ -780,11 +780,17 @@ mod native_fields {
         value
     }
 
-    /// Construct CPython's public base-2**30 PyLong digits in a real native
+    /// Construct CPython's public PyLong digits in a real native
     /// allocation. PyLong_FromLong would instead canonicalize to managed bits.
     unsafe fn native_long(class: *mut PyTypeObject, value: i128) -> refcount::OwnedPyObject {
         let magnitude = value.unsigned_abs();
-        let count = (128 - magnitude.leading_zeros() as usize).div_ceil(30);
+        use molt_codegen_abi::{CLongSign, CPYTHON_LONG_DIGIT_BITS};
+        use molt_cpython_abi::abi_types::CLongTag;
+
+        let bits = CPYTHON_LONG_DIGIT_BITS;
+        let digit_mask = (1u128 << bits) - 1;
+        let sign = CLongSign::from_number(value.signum() as i64).unwrap();
+        let count = (128 - magnitude.leading_zeros() as usize).div_ceil(bits);
         let number = unsafe {
             refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
                 class,
@@ -801,20 +807,13 @@ mod native_fields {
         unsafe {
             std::ptr::write_unaligned(
                 &raw mut (*pointer).long_value.lv_tag,
-                (count << 3)
-                    | if value == 0 {
-                        1
-                    } else if value < 0 {
-                        2
-                    } else {
-                        0
-                    },
+                CLongTag::new(sign, count).unwrap(),
             );
             let digits = (&raw mut (*pointer).long_value.ob_digit).cast::<u32>();
             for index in 0..count.max(1) {
                 digits
                     .add(index)
-                    .write_unaligned(((magnitude >> (30 * index)) & 0x3fff_ffff) as u32);
+                    .write_unaligned(((magnitude >> (bits * index)) & digit_mask) as u32);
             }
         }
         number
@@ -867,9 +866,9 @@ mod native_fields {
             let _callbacks = callback_scope();
             unsafe {
                 let mut slots: Box<PySequenceMethods> = Box::new(std::mem::zeroed());
-                slots.sq_length = overridden_length as *const () as *mut _;
+                slots.sq_length = Some(overridden_length);
                 let mut class = native_subclass(&raw mut PyTuple_Type, c"rendering.NativeTuple");
-                class.tp_as_sequence = (&raw mut *slots).cast();
+                class.tp_as_sequence = &raw mut *slots;
                 let message = text(py, b"group");
                 let child = builtin(py, crate::BuiltinExc::ValueError, &[message.bits()]);
                 let children = tuple(py, &[child.bits()]);
@@ -899,7 +898,7 @@ mod native_fields {
                         ExceptionTypedField::GroupExceptions,
                         native.as_ptr(),
                     );
-                    let refs = (*native.as_ptr()).ob_refcnt;
+                    let refs = (*native.as_ptr()).refcount.get();
                     assert_text(
                         py,
                         super::super::group_str(py.attached_context(), group.bits()),
@@ -915,7 +914,7 @@ mod native_fields {
                         ),
                         expected,
                     );
-                    assert_eq!((*native.as_ptr()).ob_refcnt, refs);
+                    assert_eq!((*native.as_ptr()).refcount.get(), refs);
                     assert_eq!(
                         OVERRIDES.with(Cell::get),
                         0,
@@ -961,9 +960,9 @@ mod native_fields {
         crate::with_gil_entry_nopanic!(py, {
             unsafe {
                 let mut number_slots: Box<PyNumberMethods> = Box::new(std::mem::zeroed());
-                number_slots.nb_index = overridden_index as *const () as *mut _;
+                number_slots.nb_index = Some(overridden_index);
                 let mut subclass = native_subclass(&raw mut PyLong_Type, c"rendering.NativeLong");
-                subclass.tp_as_number = (&raw mut *number_slots).cast();
+                subclass.tp_as_number = &raw mut *number_slots;
                 let message = text(py, b"syntax");
                 let error = builtin(py, crate::BuiltinExc::SyntaxError, &[message.bits()]);
                 for (value, expected) in [

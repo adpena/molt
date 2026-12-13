@@ -36,12 +36,12 @@ mod support;
 // default cargo harness runs a binary's tests on parallel threads.
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-const OFFSET_BIT: usize = 1usize << (8 * std::mem::size_of::<usize>() - 1);
+use molt_cpython_abi::abi_types::PY_VECTORCALL_ARGUMENTS_OFFSET;
 const SENTINEL_VC: std::os::raw::c_long = 24_601; // returned by the vectorcall slot
 const SENTINEL_TP: std::os::raw::c_long = 90_210; // returned by the tp_call recorder
 
 fn nargs_of(nargsf: usize) -> isize {
-    (nargsf & !OFFSET_BIT) as isize
+    (nargsf & !PY_VECTORCALL_ARGUMENTS_OFFSET) as isize
 }
 
 // ── recording of what the vectorcall slot received ──────────────────────────
@@ -142,14 +142,14 @@ unsafe extern "C" fn fake_str_data(bits: u64, out_len: *mut usize) -> *const u8 
 /// known sentinel int so callers can prove the slot (not a fallback) ran.
 unsafe extern "C" fn rec_vectorcall(
     _callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
     let mut r = REC.lock().unwrap();
     r.calls += 1;
     r.nargs = nargs_of(nargsf);
-    r.saw_offset_bit = (nargsf & OFFSET_BIT) != 0;
+    r.saw_offset_bit = (nargsf & PY_VECTORCALL_ARGUMENTS_OFFSET) != 0;
     r.kwnames_addr = kwnames as usize;
     r.kwnames_size = if kwnames.is_null() {
         -1
@@ -194,7 +194,7 @@ fn make_type(
     tp_call: Option<TpCall>,
 ) -> *mut PyTypeObject {
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-    ty.ob_base.ob_base.ob_refcnt = 1 << 30; // immortal-ish; never deallocate
+    ty.ob_base.ob_base.refcount.set(1 << 30); // immortal-ish; never deallocate
     ty.tp_name = c"molt.test.Vc".as_ptr();
     ty.tp_flags = flags;
     ty.tp_vectorcall_offset = vc_offset;
@@ -220,10 +220,7 @@ fn make_vc_instance(
     }
     let ty = make_type(flags, vc_offset, tp_call);
     let inst = VcInstance {
-        ob_base: PyObject {
-            ob_refcnt: 1 << 30,
-            ob_type: ty,
-        },
+        ob_base: PyObject::new(1 << 30, ty),
         vectorcall: slot,
     };
     Box::leak(Box::new(inst)) as *mut VcInstance as *mut PyObject
@@ -239,12 +236,12 @@ fn empty_vectorcall_dict_preserves_offset_scratch_address() {
     let _abi_test = setup();
     unsafe extern "C" fn scratch(
         callable: *mut PyObject,
-        args: *mut *mut PyObject,
+        args: *const *mut PyObject,
         nargsf: usize,
         _names: *mut PyObject,
     ) -> *mut PyObject {
-        if nargsf == OFFSET_BIT && !args.is_null() {
-            unsafe { *args.sub(1) = callable };
+        if nargsf == PY_VECTORCALL_ARGUMENTS_OFFSET && !args.is_null() {
+            unsafe { *args.sub(1).cast_mut() = callable };
         }
         unsafe { PyLong_FromLong(SENTINEL_VC) }
     }
@@ -254,7 +251,7 @@ fn empty_vectorcall_dict_preserves_offset_scratch_address() {
         PyObject_VectorcallDict(
             instance,
             storage.as_mut_ptr().add(1),
-            OFFSET_BIT,
+            PY_VECTORCALL_ARGUMENTS_OFFSET,
             std::ptr::null_mut(),
         )
     };
@@ -447,10 +444,7 @@ fn pyvectorcall_call_without_slot_raises_typeerror() {
     // No HAVE_VECTORCALL flag, offset 0, but tp_call set — PyVectorcall_Call must
     // still refuse (it reads the offset directly and finds none), not recurse.
     let ty = make_type(Py_TPFLAGS_READY | Py_TPFLAGS_DEFAULT, 0, Some(rec_tpcall));
-    let inst = Box::leak(Box::new(PyObject {
-        ob_refcnt: 1 << 30,
-        ob_type: ty,
-    })) as *mut PyObject;
+    let inst = Box::leak(Box::new(PyObject::new(1 << 30, ty))) as *mut PyObject;
     let args = unsafe { PyTuple_New(0) };
 
     let result = unsafe { PyVectorcall_Call(inst, args, std::ptr::null_mut()) };
@@ -489,10 +483,7 @@ fn pyvectorcall_function_reads_slot() {
 
     // A plain object (no HAVE_VECTORCALL flag) → None.
     let plain_ty = make_type(Py_TPFLAGS_READY | Py_TPFLAGS_DEFAULT, 0, None);
-    let plain = Box::leak(Box::new(PyObject {
-        ob_refcnt: 1 << 30,
-        ob_type: plain_ty,
-    })) as *mut PyObject;
+    let plain = Box::leak(Box::new(PyObject::new(1 << 30, plain_ty))) as *mut PyObject;
     assert!(
         unsafe { PyVectorcall_Function(plain) }.is_none(),
         "a non-vectorcall object has no vectorcallfunc"
@@ -513,7 +504,7 @@ fn vectorcall_forwards_arguments_offset_bit() {
     let a1 = unsafe { PyLong_FromLong(6) };
     let mut argv: [*mut PyObject; 2] = [a0, a1];
 
-    let nargsf = 2usize | OFFSET_BIT;
+    let nargsf = 2usize | PY_VECTORCALL_ARGUMENTS_OFFSET;
     let result =
         unsafe { PyObject_Vectorcall(inst, argv.as_mut_ptr(), nargsf, std::ptr::null_mut()) };
     assert_eq!(read_long(result), SENTINEL_VC);
@@ -542,16 +533,13 @@ fn vectorcall_dict_masks_nargs() {
     // Non-vectorcall object with a tp_call recorder → VectorcallDict takes the
     // MakeTpCall fallback and must build a correctly-sized (2) positional tuple.
     let ty = make_type(Py_TPFLAGS_READY | Py_TPFLAGS_DEFAULT, 0, Some(rec_tpcall));
-    let inst = Box::leak(Box::new(PyObject {
-        ob_refcnt: 1 << 30,
-        ob_type: ty,
-    })) as *mut PyObject;
+    let inst = Box::leak(Box::new(PyObject::new(1 << 30, ty))) as *mut PyObject;
 
     let a0 = unsafe { PyLong_FromLong(100) };
     let a1 = unsafe { PyLong_FromLong(200) };
     let mut argv: [*mut PyObject; 2] = [a0, a1];
 
-    let nargsf = 2usize | OFFSET_BIT; // caller set the offset bit
+    let nargsf = 2usize | PY_VECTORCALL_ARGUMENTS_OFFSET; // caller set the offset bit
     let result =
         unsafe { PyObject_VectorcallDict(inst, argv.as_mut_ptr(), nargsf, std::ptr::null_mut()) };
     assert_eq!(
@@ -576,10 +564,7 @@ fn vectorcall_falls_back_to_tp_call_without_slot() {
     let _abi_test = setup();
 
     let ty = make_type(Py_TPFLAGS_READY | Py_TPFLAGS_DEFAULT, 0, Some(rec_tpcall));
-    let inst = Box::leak(Box::new(PyObject {
-        ob_refcnt: 1 << 30,
-        ob_type: ty,
-    })) as *mut PyObject;
+    let inst = Box::leak(Box::new(PyObject::new(1 << 30, ty))) as *mut PyObject;
 
     let a0 = unsafe { PyLong_FromLong(1) };
     let a1 = unsafe { PyLong_FromLong(2) };

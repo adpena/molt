@@ -27,22 +27,13 @@
 
 use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::runtime_fn_generated::{RuntimeFn, SplicedHomeKeySpace};
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
-
-/// How a level's binding keys name its bindings (the runtime's key spaces).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KeySpace {
-    /// A synchronous home is indexed by its code object's localsplus slot.
-    CodeSlot = 0,
-    /// A payload offset of a generator or coroutine binding.
-    StatefulOffset = 1,
-}
 
 /// A frame home at a publication point. The value is read only when the
 /// Boolean `present` is true, so a present Python None remains a binding.
@@ -61,7 +52,7 @@ pub(crate) struct Level {
     pub(crate) identity: ValueId,
     /// The activation's location; `None` when no single publication reaches.
     pub(crate) location: Option<i64>,
-    pub(crate) key_space: KeySpace,
+    pub(crate) key_space: SplicedHomeKeySpace,
     /// The homes this frame state may bind.
     pub(crate) bindings: Vec<Binding>,
 }
@@ -117,7 +108,7 @@ pub(crate) fn link_level(
     ops: &mut Vec<TirOp>,
 ) {
     let location = const_int(func, level.location.unwrap_or(-1), ops);
-    let key_space = const_int(func, level.key_space as i64, ops);
+    let key_space = const_int(func, i64::from(level.key_space.code()), ops);
     runtime_call(
         RuntimeFn::SplicedFrameLink,
         vec![level.function, location, level.identity],

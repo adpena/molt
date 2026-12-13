@@ -144,12 +144,9 @@ fn compiled_headers_follow_runtime_class_for_list_tuple_and_type_projections() {
         // Native C objects still expose their physical class. This is selected
         // by the bridge's identity authority, not duplicated in either header.
         let mut native_type: PyTypeObject = std::mem::zeroed();
-        native_type.ob_base.ob_base.ob_refcnt = 1;
+        native_type.ob_base.ob_base.refcount.set(1);
         native_type.tp_name = c"HeaderNativeReceiver".as_ptr();
-        let mut native = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut native_type,
-        };
+        let mut native = PyObject::new(1, &raw mut native_type);
         check_headers(&raw mut native, &raw mut native_type, 0, 0);
         check_headers(ptr::null_mut(), ptr::null_mut(), 0, 0);
         assert!(!exception_pending(py));

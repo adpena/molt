@@ -32,12 +32,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         function: Option<ValueId>,
         operands: &[ValueId],
     ) -> TaskOperands<B::Word> {
-        layout.validate_closure_size(
-            closure_size,
-            operands.len(),
-            false,
-            crate::GENERATOR_CONTROL_BYTES,
-        );
+        layout.validate_closure_size(closure_size, operands.len(), false);
         let values = self.operands();
         let mut first = BTreeMap::<ValueId, usize>::new();
         let mut words: Vec<(B::Word, PayloadCustody)> = Vec::with_capacity(operands.len());
@@ -164,11 +159,7 @@ impl<B: TaskPlacement> FunctionCx<'_, B> {
             );
         } else {
             let layout = TaskConstructorLayout::for_call_async();
-            let size = layout.required_closure_size(
-                op.operands.len(),
-                false,
-                crate::GENERATOR_CONTROL_BYTES,
-            );
+            let size = layout.required_closure_size(op.operands.len(), false);
             self.construct_task(b, op, layout, size, None, &op.operands);
         }
         true

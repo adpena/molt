@@ -7,7 +7,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::word::{WordBuilder, WordComparison};
-use crate::{FRAME_HOME_CELL, FRAME_HOME_PLAIN, FRAME_HOME_RAW_INT, FRAME_RECORD_OBSERVED};
+use crate::{FRAME_RECORD_OBSERVED, FrameHomeKind};
 
 const THREAD: u64 = 0x1_0000;
 const CHUNK: u64 = 0x2_0000;
@@ -62,8 +62,12 @@ impl Machine {
             FUNCTION.wrapping_add_signed(HEADER_TYPE_ID_OFFSET.into()),
             TYPE_ID_FUNCTION,
         );
-        machine.write(FUNCTION, FUNCTION_CODE_OFFSET, boxed(CODE));
-        machine.write(CODE, CODE_FRAME_SLOT_OFFSET, SLOT + 1);
+        machine.write(
+            FUNCTION,
+            FunctionPayloadSlot::Code.byte_offset(),
+            boxed(CODE),
+        );
+        machine.write(CODE, CodePayloadSlot::FrameSlot.byte_offset(), SLOT + 1);
         machine
     }
 
@@ -226,7 +230,7 @@ fn a_frame_probe_checks_admission_without_reserving_or_retaining() {
         RECURSION_LIMIT,
     );
     machine.write(RECURSION_LIMIT, 0, 10);
-    let code_slot = machine.read(CODE, CODE_FRAME_SLOT_OFFSET) - 1;
+    let code_slot = machine.read(CODE, CodePayloadSlot::FrameSlot.byte_offset()) - 1;
     let function = boxed(FUNCTION);
     let before_top = machine.read(THREAD, THREAD_RECORD_ARENA_TOP_OFFSET);
     let before_frame = machine.read(THREAD, THREAD_RECORD_FRAME_TOP_OFFSET);
@@ -448,10 +452,10 @@ fn a_push_without_a_matching_handoff_or_room_enters_the_runtime() {
             );
         }),
         ("a function without code", |m| {
-            m.write(FUNCTION, FUNCTION_CODE_OFFSET, 0)
+            m.write(FUNCTION, FunctionPayloadSlot::Code.byte_offset(), 0)
         }),
         ("another slot's function", |m| {
-            m.write(CODE, CODE_FRAME_SLOT_OFFSET, SLOT + 2)
+            m.write(CODE, CodePayloadSlot::FrameSlot.byte_offset(), SLOT + 2)
         }),
         ("an empty arena", |m| {
             m.write(THREAD, THREAD_RECORD_ARENA_TOP_OFFSET, 0);
@@ -498,16 +502,16 @@ fn a_push_that_fills_the_chunk_exactly_stays_inline() {
 /// Three homes that hold references and one raw integer, with distinct bits.
 fn bind_homes(machine: &mut Machine, base: u64) {
     for (slot, kind) in [
-        FRAME_HOME_PLAIN,
-        FRAME_HOME_RAW_INT,
-        FRAME_HOME_CELL,
-        FRAME_HOME_PLAIN,
+        FrameHomeKind::Plain,
+        FrameHomeKind::RawInt,
+        FrameHomeKind::Cell,
+        FrameHomeKind::Plain,
     ]
     .into_iter()
     .enumerate()
     {
         let offset = (slot as i64 * FRAME_HOME_BYTES) as i32;
-        machine.write(base, offset + FRAME_HOME_KIND_OFFSET, kind as u64);
+        machine.write(base, offset + FRAME_HOME_KIND_OFFSET, kind.code() as u64);
         machine.write(base, offset + FRAME_HOME_BITS_OFFSET, 0x100 + slot as u64);
     }
 }
@@ -544,7 +548,7 @@ fn a_pop_above_the_inline_threshold_releases_through_the_loop_in_order() {
             machine.write(
                 base,
                 offset + FRAME_HOME_KIND_OFFSET,
-                FRAME_HOME_PLAIN as u64,
+                FrameHomeKind::Plain.code() as u64,
             );
             machine.write(
                 base,
@@ -603,13 +607,11 @@ fn a_runtime_linked_frame_exits_through_the_runtime_only_when_entered() {
 }
 
 const TASK: u64 = 0x5_0000;
-const SIDECAR: u64 = 0x6_0000;
 
 /// A task whose constructor initialized its persistent record.
 fn stateful_machine() -> (Machine, u64) {
     let mut machine = Machine::new();
-    machine.write(TASK, HEADER_AUX_OFFSET, SIDECAR);
-    let base = SIDECAR + SIDECAR_FRAME_RECORD_BASE_OFFSET as u64;
+    let base = TASK - crate::HEADER_SIZE_BYTES as u64 - crate::GC_HEAD_BYTES as u64;
     machine.write(
         base,
         FrameHeaderField::Flags.offset(),

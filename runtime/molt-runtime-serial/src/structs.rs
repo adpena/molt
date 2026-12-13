@@ -887,13 +887,18 @@ fn pack_values(
                     }
                     // Physical admission above guarantees these hooks cannot call Python.
                     // Keep only raw coordinates: an 's'/'p' source may be the destination.
-                    let mut length = 0;
                     let hooks = abi::hooks::hooks_or_stubs();
-                    let source = unsafe {
+                    let (source, length) = unsafe {
                         if kind == TYPE_ID_BYTES {
-                            (hooks.bytes_data)(bits, &mut length)
+                            let mut length = 0;
+                            let source = (hooks.bytes_data)(bits, &mut length);
+                            (source, length)
                         } else {
-                            (hooks.bytearray_data)(bits, &mut length).cast_const()
+                            let mut snapshot = abi::hooks::ByteArrayViewState::default();
+                            if (hooks.bytearray_snapshot)(bits, &mut snapshot) < 0 {
+                                return Err(MoltObject::none().bits());
+                            }
+                            (snapshot.data().cast_const(), snapshot.len as usize)
                         }
                     };
                     if is_char {
@@ -1487,7 +1492,7 @@ pub fn molt_struct_unpack_iterator_type_attached_body(_py: &molt_runtime_core::P
                 pfunc: (&raw mut UNPACK_ITER_METHODS).cast(),
             },
             abi::abi_types::PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: std::ptr::null_mut(),
             },
         ];

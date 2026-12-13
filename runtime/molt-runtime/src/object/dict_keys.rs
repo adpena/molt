@@ -3,7 +3,7 @@
 //! `Objects/dictobject.c`; the compact-dict split of Hettinger's 2012 proposal).
 //!
 //! ```text
-//!   DictKeys { slots, extent, shift }        3 words, 8-aligned
+//!   DictKeys { slots, extent, width }       3 words, 8-aligned
 //!   index cells   [slots] of u8/u16/u32/u64  0 = empty, MAX = tombstone,
 //!                                            else row + 1; padded to 8
 //!   rows          [dict_usable_capacity(slots)] DictEntry
@@ -17,26 +17,16 @@
 //! 2. A block's resource charge is [`block_bytes`] of its slot count, taken by
 //!    [`allocate`] and returned by [`free`]; no charge word is stored.
 //! 3. [`index`] and [`set_index`] keep the table protocol of the probe
-//!    sequence (`0`, [`INDEX_TOMBSTONE`], `row + 1`) whatever the cell width.
+//!    sequence (`0`, [`molt_codegen_abi::TABLE_TOMBSTONE`], `row + 1`) whatever
+//!    the cell width.
 //! 4. `extent` counts written rows, deleted ones included; a deleted row has
 //!    no stored hash. Rows below `extent` are initialized.
 
 use crate::DictEntry;
+#[cfg(test)]
+use molt_codegen_abi::TABLE_TOMBSTONE;
+use molt_codegen_abi::{DICT_INDEX_LOAD_BYTES, DICT_MIN_SLOTS, DictIndexWidth, DictKeys};
 use std::alloc::Layout;
-
-/// The decoded index value of a deleted slot.
-pub(crate) const INDEX_TOMBSTONE: usize = usize::MAX;
-
-#[repr(C, align(8))]
-pub(crate) struct DictKeys {
-    /// Index slots: zero or a power of two.
-    slots: usize,
-    /// Rows written, holes included.
-    extent: usize,
-    /// [`cell_shift`] of `slots`, stored so a probe loads it instead of
-    /// deriving it per cell (CPython's `dk_log2_index_bytes`).
-    shift: usize,
-}
 
 const HEADER_BYTES: usize = std::mem::size_of::<DictKeys>();
 
@@ -45,59 +35,28 @@ const HEADER_BYTES: usize = std::mem::size_of::<DictKeys>();
 /// calloc-style request avoids touching every page of the index.
 const ZEROED_ALLOCATION_BYTES: usize = 64 * 1024;
 
-struct EmptyKeys(DictKeys);
-// SAFETY: the empty block is never written (invariant 1).
-unsafe impl Sync for EmptyKeys {}
-static EMPTY: EmptyKeys = EmptyKeys(DictKeys {
+static EMPTY: DictKeys = DictKeys {
     slots: 0,
     extent: 0,
-    shift: 0,
-});
+    width: DictIndexWidth::for_slots(0),
+};
 
 /// The shared block of a dictionary that has no table.
 #[inline(always)]
 pub(crate) fn empty() -> *mut DictKeys {
-    std::ptr::addr_of!(EMPTY.0).cast_mut()
-}
-
-/// Log2 of the bytes of one index cell for a table of `slots`: the narrowest
-/// width whose maximum (the tombstone) exceeds every `row + 1` the table can
-/// name. Branch-free, so a probe pays no width dispatch per cell.
-#[inline(always)]
-const fn cell_shift(slots: usize) -> u32 {
-    (slots > 1 << 8) as u32 + (slots > 1 << 16) as u32 + (slots as u64 > 1 << 32) as u32
+    (&raw const EMPTY).cast_mut()
 }
 
 #[inline(always)]
 const fn cell_bytes(slots: usize) -> usize {
-    1 << cell_shift(slots)
+    DictIndexWidth::for_slots(slots).bytes()
 }
-
-/// Every bit of a cell at each width; the all-ones cell is the tombstone.
-const CELL_MASK: [u64; 4] = [0xFF, 0xFFFF, 0xFFFF_FFFF, u64::MAX];
-
-/// The smallest table a block holds (CPython's `PyDict_MINSIZE`). With at
-/// least this many slots the rows after the index cover the 8-byte window
-/// [`index`] loads at the last cell.
-pub(crate) const MIN_SLOTS: usize = 8;
-
-/// The width of the one load [`index`] makes per cell.
-const INDEX_LOAD_BYTES: usize = 8;
-const _: () = assert!(std::mem::size_of::<DictEntry>() >= INDEX_LOAD_BYTES);
 
 #[inline(always)]
 fn index_region_bytes(slots: usize) -> Option<usize> {
     slots
         .checked_mul(cell_bytes(slots))?
-        .checked_next_multiple_of(8)
-}
-
-/// [`index_region_bytes`] of a block that exists: its size was admitted at
-/// allocation, and `slots` is zero or a power of two of at least
-/// [`MIN_SLOTS`], so the cells already end on an 8-byte boundary.
-#[inline(always)]
-fn block_index_bytes(slots: usize) -> usize {
-    slots << cell_shift(slots)
+        .checked_next_multiple_of(std::mem::align_of::<DictKeys>())
 }
 
 /// Rows a table of `slots` admits: two thirds of its slots.
@@ -115,14 +74,14 @@ pub(crate) fn block_bytes(slots: usize) -> Option<usize> {
 }
 
 fn block_layout(slots: usize) -> Option<Layout> {
-    Layout::from_size_align(block_bytes(slots)?, std::mem::align_of::<DictEntry>()).ok()
+    Layout::from_size_align(block_bytes(slots)?, std::mem::align_of::<DictKeys>()).ok()
 }
 
 /// A fresh block of `slots` (a power of two, nonzero) with every index cell
 /// empty and no rows, charged as one allocation; None, with nothing charged,
 /// when the size overflows, the limit refuses it or the allocator fails.
 pub(crate) fn allocate(slots: usize) -> Option<*mut DictKeys> {
-    debug_assert!(slots.is_power_of_two() && slots >= MIN_SLOTS);
+    debug_assert!(slots.is_power_of_two() && slots >= DICT_MIN_SLOTS);
     let layout = block_layout(slots)?;
     if crate::resource::charge_allocation(layout.size()).is_err() {
         return None;
@@ -131,6 +90,7 @@ pub(crate) fn allocate(slots: usize) -> Option<*mut DictKeys> {
     // on fresh pages instead of touching each one; a small block clears only
     // its index cells.
     let zeroed = layout.size() >= ZEROED_ALLOCATION_BYTES;
+    let width = DictIndexWidth::for_slots(slots);
     // SAFETY: the layout is nonzero (it holds the header).
     let block = unsafe {
         if zeroed {
@@ -148,7 +108,7 @@ pub(crate) fn allocate(slots: usize) -> Option<*mut DictKeys> {
         block.write(DictKeys {
             slots,
             extent: 0,
-            shift: cell_shift(slots) as usize,
+            width,
         });
         if !zeroed {
             // The index cells, plus the first word of row 0: [`index`] loads
@@ -157,7 +117,7 @@ pub(crate) fn allocate(slots: usize) -> Option<*mut DictKeys> {
             std::ptr::write_bytes(
                 block.cast::<u8>().add(HEADER_BYTES),
                 0,
-                block_index_bytes(slots) + INDEX_LOAD_BYTES,
+                width.index_bytes(slots) + DICT_INDEX_LOAD_BYTES,
             );
         }
     }
@@ -191,7 +151,7 @@ pub(crate) unsafe fn extent(block: *const DictKeys) -> usize {
     unsafe { (*block).extent }
 }
 
-/// The decoded index cell `slot`: 0, [`INDEX_TOMBSTONE`] or `row + 1`.
+/// The decoded index cell `slot`: 0, the shared tombstone or `row + 1`.
 ///
 /// One 8-byte load and a mask at every width. Byte order is part of the
 /// format, not of the target: [`set_index`] stores every cell little-endian
@@ -199,22 +159,16 @@ pub(crate) unsafe fn extent(block: *const DictKeys) -> usize {
 /// low bytes on every target (a no-op on arm64, x86-64 and wasm32, a swap on
 /// a big-endian one). The load never leaves the block or reads an
 /// uninitialized byte: the index region ends on an 8-byte boundary, at least
-/// one row follows it ([`MIN_SLOTS`]), and [`allocate`] zeroes the first
-/// [`INDEX_LOAD_BYTES`] after the last cell.
+/// one row follows it ([`DICT_MIN_SLOTS`]), and [`allocate`] zeroes the first
+/// [`DICT_INDEX_LOAD_BYTES`] after the last cell.
 #[inline(always)]
 pub(crate) unsafe fn index(block: *const DictKeys, slot: usize) -> usize {
     unsafe {
         let slots = (*block).slots;
         debug_assert!(slot < slots);
-        let shift = (*block).shift;
-        let mask = *CELL_MASK.get_unchecked(shift);
-        let at = block.cast::<u8>().add(HEADER_BYTES + (slot << shift));
-        let cell = u64::from_le(std::ptr::read_unaligned(at.cast::<u64>())) & mask;
-        if cell == mask {
-            INDEX_TOMBSTONE
-        } else {
-            cell as usize
-        }
+        (*block)
+            .width
+            .read(block.cast::<u8>().add(HEADER_BYTES), slot)
     }
 }
 
@@ -225,12 +179,7 @@ pub(crate) unsafe fn set_index(block: *mut DictKeys, slot: usize, value: usize) 
         let slots = (*block).slots;
         debug_assert!(slot < slots);
         let cells = block.cast::<u8>().add(HEADER_BYTES);
-        match (*block).shift {
-            0 => *cells.add(slot) = value as u8,
-            1 => *cells.cast::<u16>().add(slot) = (value as u16).to_le(),
-            2 => *cells.cast::<u32>().add(slot) = (value as u32).to_le(),
-            _ => *cells.cast::<u64>().add(slot) = (value as u64).to_le(),
-        }
+        (*block).width.write(cells, slot, value);
     }
 }
 
@@ -246,7 +195,7 @@ pub(crate) unsafe fn copy_index(target: *mut DictKeys, source: *const DictKeys) 
         std::ptr::copy_nonoverlapping(
             source.cast::<u8>().add(HEADER_BYTES),
             target.cast::<u8>().add(HEADER_BYTES),
-            block_index_bytes(slots),
+            (*source).width.index_bytes(slots),
         );
     }
 }
@@ -254,7 +203,7 @@ pub(crate) unsafe fn copy_index(target: *mut DictKeys, source: *const DictKeys) 
 #[inline(always)]
 unsafe fn rows_ptr(block: *mut DictKeys) -> *mut DictEntry {
     unsafe {
-        let index_bytes = (*block).slots << (*block).shift;
+        let index_bytes = (*block).width.index_bytes((*block).slots);
         block.cast::<u8>().add(HEADER_BYTES + index_bytes).cast()
     }
 }
@@ -408,10 +357,10 @@ mod tests {
                 }
                 let last_row = row_capacity(slots) - 1;
                 set_index(block, 0, last_row + 1);
-                set_index(block, slots - 1, INDEX_TOMBSTONE);
+                set_index(block, slots - 1, TABLE_TOMBSTONE);
                 set_index(block, 1, 1);
                 assert_eq!(index(block, 0), last_row + 1);
-                assert_eq!(index(block, slots - 1), INDEX_TOMBSTONE);
+                assert_eq!(index(block, slots - 1), TABLE_TOMBSTONE);
                 assert_eq!(index(block, 1), 1);
                 assert_eq!(index(block, 2), 0);
                 // The stored format is little-endian on every target: cell 1

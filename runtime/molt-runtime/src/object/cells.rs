@@ -9,10 +9,11 @@ use crate::{
     PyToken, TYPE_ID_CELL, TYPE_ID_TUPLE, dec_ref_bits, inc_ref_bits, obj_from_bits,
     raise_exception,
 };
+use molt_codegen_abi::CellPayload;
 use molt_obj_model::MoltObject;
 
-const CELL_VALUE_OFFSET: usize = 0;
-const CELL_TOTAL_SIZE: usize = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<u64>();
+const CELL_TOTAL_SIZE: usize =
+    std::mem::size_of::<MoltHeader>() + std::mem::size_of::<CellPayload>();
 
 pub(crate) struct CellTupleShape {
     pub(crate) len: usize,
@@ -68,7 +69,7 @@ pub(crate) fn cell_ptr_from_bits(bits: u64) -> Option<*mut u8> {
 
 #[inline]
 pub(crate) unsafe fn cell_value_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(CELL_VALUE_OFFSET) as *const u64) }
+    unsafe { (*ptr.cast::<CellPayload>()).value_bits }
 }
 
 #[inline]
@@ -89,7 +90,7 @@ pub(crate) unsafe fn cell_replace_value(_py: &PyToken<'_>, ptr: *mut u8, value_b
     unsafe {
         crate::gil_assert();
         inc_ref_bits(_py, value_bits);
-        let slot = ptr.add(CELL_VALUE_OFFSET) as *mut u64;
+        let slot = &raw mut (*ptr.cast::<CellPayload>()).value_bits;
         let old_bits = slot.replace(value_bits);
         dec_ref_bits(_py, old_bits);
     }
@@ -98,7 +99,7 @@ pub(crate) unsafe fn cell_replace_value(_py: &PyToken<'_>, ptr: *mut u8, value_b
 /// Publish an empty cell and transfer the old owned edge to lifecycle custody.
 #[inline]
 pub(crate) unsafe fn cell_detach_value(ptr: *mut u8, missing_bits: u64) -> u64 {
-    unsafe { (ptr.add(CELL_VALUE_OFFSET) as *mut u64).replace(missing_bits) }
+    unsafe { (&raw mut (*ptr.cast::<CellPayload>()).value_bits).replace(missing_bits) }
 }
 
 pub(crate) fn alloc_cell(_py: &PyToken<'_>, value_bits: u64) -> *mut u8 {
@@ -108,7 +109,7 @@ pub(crate) fn alloc_cell(_py: &PyToken<'_>, value_bits: u64) -> *mut u8 {
     }
     unsafe {
         inc_ref_bits(_py, value_bits);
-        *(ptr.add(CELL_VALUE_OFFSET) as *mut u64) = value_bits;
+        ptr.cast::<CellPayload>().write(CellPayload { value_bits });
     }
     ptr
 }

@@ -1,3 +1,4 @@
+use crate::RuntimeName;
 mod class_cache;
 use crate::BuiltinExc;
 use crate::PyToken;
@@ -728,7 +729,7 @@ fn weakref_callback_descriptor_bits(py: &PyToken<'_>) -> u64 {
                 py,
                 crate::builtins::types::NativeDescriptorSpec {
                     flavor: crate::builtins::types::NativeDescriptorFlavor::GetSet,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner: builtin_classes(py).reference_type,
                     name,
                     doc: none,
@@ -1698,7 +1699,7 @@ unsafe fn bind_descriptor(
                 ) && crate::builtins::types::wrappers::wrapper_uses_default_method(
                     py,
                     pointer,
-                    b"__get__",
+                    crate::NameId::DunderGet,
                     match type_id {
                         TYPE_ID_CLASSMETHOD => fn_key!(molt_classmethod_get),
                         TYPE_ID_STATICMETHOD => fn_key!(molt_staticmethod_get),
@@ -2058,8 +2059,8 @@ pub(crate) unsafe fn descriptor_mutate(
                     py,
                     ptr,
                     match mutation {
-                        DescriptorMutation::Set(_) => b"__set__",
-                        DescriptorMutation::Delete => b"__delete__",
+                        DescriptorMutation::Set(_) => crate::NameId::DunderSet,
+                        DescriptorMutation::Delete => crate::NameId::DunderDelete,
                     },
                     match mutation {
                         DescriptorMutation::Set(_) => fn_key!(molt_property_set),
@@ -2085,10 +2086,10 @@ pub(crate) unsafe fn descriptor_mutate(
             }
             if descriptor_is_data(py, descriptor)? {
                 let name = match mutation {
-                    DescriptorMutation::Set(_) => "__set__",
-                    DescriptorMutation::Delete => "__delete__",
+                    DescriptorMutation::Set(_) => crate::NameId::DunderSet,
+                    DescriptorMutation::Delete => crate::NameId::DunderDelete,
                 };
-                raise_exception::<()>(py, BuiltinExc::AttributeError, name);
+                raise_exception::<()>(py, BuiltinExc::AttributeError, name.as_str());
                 Err(())
             } else {
                 Ok(false)
@@ -2243,11 +2244,20 @@ pub(crate) unsafe fn prepare_class_slot_declaration(
                 };
                 // Namespace conflicts belong to preallocation admission. The
                 // three construction metadata names are consumed by type setup.
-                if bytes != b"__dict__"
-                    && bytes != b"__weakref__"
-                    && bytes != b"__qualname__"
-                    && bytes != b"__classcell__"
-                    && bytes != b"__classdictcell__"
+                let known = crate::NameId::from_bytes(bytes);
+                let is_storage = matches!(
+                    known,
+                    Some(crate::NameId::DunderDict | crate::NameId::DunderWeakref)
+                );
+                if !is_storage
+                    && !matches!(
+                        known,
+                        Some(
+                            crate::NameId::DunderQualname
+                                | crate::NameId::DunderClasscell
+                                | crate::NameId::DunderClassdictcell
+                        )
+                    )
                     && crate::object::ops::dict_get_str_bytes_borrowed(py, dict_ptr, bytes)
                         .is_some()
                 {
@@ -2265,7 +2275,7 @@ pub(crate) unsafe fn prepare_class_slot_declaration(
                 }
                 exact_owners.push(crate::PtrDropGuard::new(py, exact));
                 exact_names.push(MoltObject::from_ptr(exact).bits());
-                if bytes != b"__dict__" && bytes != b"__weakref__" {
+                if !is_storage {
                     fields += 1;
                 }
             }
@@ -2281,7 +2291,10 @@ pub(crate) unsafe fn prepare_class_slot_declaration(
         } else {
             MoltObject::none().bits()
         };
-        let record = alloc_tuple(py, &[names, policy.encode()]);
+        let record = alloc_tuple(
+            py,
+            &molt_codegen_abi::ClassSlotRecord::new(names, policy.encode()).words(),
+        );
         if record.is_null() {
             None
         } else {
@@ -2786,10 +2799,12 @@ pub(crate) unsafe fn super_resolve_method_unbound(
             return Ok(None);
         };
         if object_type_id(self_ptr) == TYPE_ID_TYPE
-            || crate::object::ops_format::string_obj_matches_bytes(
+            || crate::object::ops_format::with_string_bytes(
                 obj_from_bits(attr_bits),
-                b"__class__",
+                crate::NameId::from_bytes,
             )
+            .flatten()
+                == Some(crate::NameId::DunderClass)
         {
             return Ok(None);
         }

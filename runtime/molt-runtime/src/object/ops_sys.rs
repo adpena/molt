@@ -11,9 +11,9 @@ use crate::builtins::numbers::{
 use crate::object::ops::{range_components_bigint, range_len_bigint};
 use crate::object::ops_string::utf8_codepoint_count_cached;
 use crate::runtime_flags::{self, RuntimeFlag};
-use crate::state::runtime_state::PythonVersionInfo;
 use crate::*;
 use molt_obj_model::MoltObject;
+use molt_obj_model::python_version::{PythonReleaseLevel, PythonVersionInfo};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::collections::HashMap;
@@ -337,18 +337,7 @@ pub(crate) fn trace_sys_version() -> bool {
 /// Immutable bootstrap projection of the compiler's canonical default. Reading
 /// this value never commits a target; only the compiled startup setter does.
 fn default_sys_version_info() -> &'static PythonVersionInfo {
-    static DEFAULT: std::sync::LazyLock<PythonVersionInfo> = std::sync::LazyLock::new(|| {
-        let (major, minor, micro, releaselevel, serial) =
-            molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION;
-        PythonVersionInfo {
-            major,
-            minor,
-            micro,
-            releaselevel: releaselevel.to_owned(),
-            serial,
-        }
-    });
-    &DEFAULT
+    &molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION
 }
 
 fn push_i64_decimal(out: &mut String, value: i64) {
@@ -381,56 +370,16 @@ pub(crate) fn format_sys_version(info: &PythonVersionInfo) -> String {
     push_i64_decimal(&mut out, info.minor);
     out.push('.');
     push_i64_decimal(&mut out, info.micro);
-    match info.releaselevel.as_str() {
-        "alpha" => {
-            out.push('a');
-            push_i64_decimal(&mut out, info.serial);
-        }
-        "beta" => {
-            out.push('b');
-            push_i64_decimal(&mut out, info.serial);
-        }
-        "candidate" => {
-            out.push_str("rc");
-            push_i64_decimal(&mut out, info.serial);
-        }
-        "final" => {}
-        other => {
-            out.push_str(other);
-            push_i64_decimal(&mut out, info.serial);
-        }
+    if let Some(suffix) = info.releaselevel.version_suffix() {
+        out.push_str(suffix);
+        push_i64_decimal(&mut out, info.serial);
     }
     out.push_str(" (molt)");
     out
 }
 
-pub(crate) const DEFAULT_SYS_API_VERSION: i64 = 1013;
-pub(crate) const SYS_HEX_RELEASELEVEL_ALPHA: i64 = 0xA;
-pub(crate) const SYS_HEX_RELEASELEVEL_BETA: i64 = 0xB;
-pub(crate) const SYS_HEX_RELEASELEVEL_CANDIDATE: i64 = 0xC;
-pub(crate) const SYS_HEX_RELEASELEVEL_FINAL: i64 = 0xF;
-
-pub(crate) fn releaselevel_hex_nibble(releaselevel: &str) -> i64 {
-    match releaselevel {
-        "alpha" => SYS_HEX_RELEASELEVEL_ALPHA,
-        "beta" => SYS_HEX_RELEASELEVEL_BETA,
-        "candidate" | "rc" => SYS_HEX_RELEASELEVEL_CANDIDATE,
-        "final" => SYS_HEX_RELEASELEVEL_FINAL,
-        _ => SYS_HEX_RELEASELEVEL_FINAL,
-    }
-}
-
-pub(crate) fn sys_hexversion_from_info(info: &PythonVersionInfo) -> i64 {
-    let major = (info.major & 0xFF) << 24;
-    let minor = (info.minor & 0xFF) << 16;
-    let micro = (info.micro & 0xFF) << 8;
-    let releaselevel = releaselevel_hex_nibble(&info.releaselevel) << 4;
-    let serial = info.serial & 0xF;
-    major | minor | micro | releaselevel | serial
-}
-
 pub(crate) fn sys_api_version() -> i64 {
-    DEFAULT_SYS_API_VERSION
+    i64::from(molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION)
 }
 
 pub(crate) fn sys_abiflags() -> &'static str {
@@ -475,12 +424,12 @@ pub(crate) fn sys_flags_hash_randomization(_py: &PyToken<'_>) -> i64 {
     match std::env::var("PYTHONHASHSEED") {
         Ok(value) => {
             if value == "random" {
-                return i64::from(crate::has_capability(_py, "random"));
+                return i64::from(crate::has_capability(_py, crate::CapabilityId::Random));
             }
             let seed: u32 = value.parse().unwrap_or_else(|_| fatal_hash_seed(&value));
             if seed == 0 { 0 } else { 1 }
         }
-        Err(_) => i64::from(crate::has_capability(_py, "random")),
+        Err(_) => i64::from(crate::has_capability(_py, crate::CapabilityId::Random)),
     }
 }
 
@@ -496,7 +445,7 @@ fn project_sys_version_info<T>(
 }
 
 pub(crate) fn current_sys_version_info(state: &RuntimeState) -> (PythonVersionInfo, bool) {
-    project_sys_version_info(state, |info, provisional| (info.clone(), provisional))
+    project_sys_version_info(state, |info, provisional| (*info, provisional))
 }
 
 pub(crate) fn runtime_target_python_info(state: &RuntimeState) -> PythonVersionInfo {
@@ -504,19 +453,16 @@ pub(crate) fn runtime_target_python_info(state: &RuntimeState) -> PythonVersionI
 }
 
 pub(crate) fn runtime_target_version(_py: &PyToken<'_>) -> (i64, i64) {
-    project_sys_version_info(runtime_state(_py), |info, _| (info.major, info.minor))
+    runtime_target_python_info(runtime_state(_py)).major_minor()
 }
 
 pub(crate) fn runtime_target_minor(_py: &PyToken<'_>) -> i64 {
-    // Scalar policy checks (including dictionary allocation) neither clone
-    // the release-level string nor commit the provisional bootstrap target.
+    // Reading the minor does not commit the provisional bootstrap target.
     project_sys_version_info(runtime_state(_py), |info, _| info.minor)
 }
 
 pub(crate) fn runtime_target_at_least(_py: &PyToken<'_>, major: i64, minor: i64) -> bool {
-    project_sys_version_info(runtime_state(_py), |info, _| {
-        info.major > major || (info.major == major && info.minor >= minor)
-    })
+    runtime_target_python_info(runtime_state(_py)).at_least(major, minor)
 }
 
 /// C-ABI view of [`runtime_target_at_least`]. Exposed so satellite stdlib
@@ -559,7 +505,7 @@ pub(crate) fn alloc_sys_version_info_tuple(
     _py: &PyToken<'_>,
     info: &PythonVersionInfo,
 ) -> Option<u64> {
-    let release_ptr = alloc_string(_py, info.releaselevel.as_bytes());
+    let release_ptr = alloc_string(_py, info.releaselevel.as_str().as_bytes());
     if release_ptr.is_null() {
         return None;
     }
@@ -1890,26 +1836,20 @@ pub(crate) fn molt_sys_set_version_info_attached_body(
         let release_bytes = unsafe {
             std::slice::from_raw_parts(string_bytes(release_ptr), string_len(release_ptr))
         };
-        let releaselevel = String::from_utf8_lossy(release_bytes).into_owned();
-
-        if !matches!(
-            releaselevel.as_str(),
-            "alpha" | "beta" | "candidate" | "final"
-        ) {
+        let Some(releaselevel) = PythonReleaseLevel::from_name(release_bytes) else {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::ValueError,
                 "sys.version_info releaselevel must be alpha, beta, candidate or final",
             );
-        }
-        let target = format!("{major}.{minor}");
+        };
         if !molt_obj_model::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS
-            .contains(&target.as_str())
+            .contains(&(major, minor))
         {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::ValueError,
-                &format!("unsupported compiled Python target {target}"),
+                &format!("unsupported compiled Python target {major}.{minor}"),
             );
         }
         let info = PythonVersionInfo {
@@ -1940,7 +1880,11 @@ pub(crate) fn molt_sys_set_version_info_attached_body(
         if trace_sys_version() {
             eprintln!(
                 "molt sys version: set called {}.{}.{} {} {}",
-                info.major, info.minor, info.micro, info.releaselevel, info.serial
+                info.major,
+                info.minor,
+                info.micro,
+                info.releaselevel.as_str(),
+                info.serial
             );
         }
 
@@ -1994,7 +1938,7 @@ pub(crate) fn molt_sys_set_version_info_attached_body(
         publication.commit(_py);
         // The collector starts with the committed target's defaults, as
         // CPython initializes them per interpreter.
-        state.gc.adopt_target(minor);
+        state.gc.adopt_target(info);
         // Only an active initializer may refresh its unfinished public shapes.
         // Repeated host setup after initialization must not replace Python views
         // or recreate public keys removed by user code.
@@ -2028,7 +1972,12 @@ pub(crate) fn molt_sys_version_info_attached_body(_py: &crate::PyToken<'_>) -> u
         if trace_sys_version() {
             eprintln!(
                 "molt sys version: get info {}.{}.{} {} {} provisional={}",
-                info.major, info.minor, info.micro, info.releaselevel, info.serial, provisional
+                info.major,
+                info.minor,
+                info.micro,
+                info.releaselevel.as_str(),
+                info.serial,
+                provisional
             );
         }
         alloc_sys_version_info_tuple(_py, &info).unwrap_or_else(|| MoltObject::none().bits())
@@ -2052,7 +2001,7 @@ pub(crate) fn molt_sys_hexversion_attached_body(_py: &crate::PyToken<'_>) -> u64
     crate::with_attached_entry_nopanic!(_py, _py, {
         let state = runtime_state(_py);
         let (info, _) = current_sys_version_info(state);
-        MoltObject::from_int(sys_hexversion_from_info(&info)).bits()
+        MoltObject::from_int(i64::from(info.hex())).bits()
     })
 }
 
@@ -2102,7 +2051,7 @@ pub(crate) fn molt_sys_implementation_attached_body(
         let (info, _) = current_sys_version_info(state);
         let name = sys_implementation_name();
         let cache_tag = sys_cache_tag(name, &info);
-        let hexversion_bits = MoltObject::from_int(sys_hexversion_from_info(&info)).bits();
+        let hexversion_bits = MoltObject::from_int(i64::from(info.hex())).bits();
 
         let name_ptr = alloc_string(_py, name.as_bytes());
         if name_ptr.is_null() {

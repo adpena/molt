@@ -10,7 +10,8 @@
 mod support;
 
 use molt_cpython_abi::abi_types::{
-    Py_True, Py_complex, PyLong_Type, PyLongObject, PyLongValue, PyObject,
+    CLongSign, CLongTag, MoltTypeTag, Py_True, Py_complex, PyLong_Type, PyLongObject, PyLongValue,
+    PyObject,
 };
 use molt_cpython_abi::api::errors::{PyErr_Clear, PyErr_Occurred};
 use molt_cpython_abi::api::numbers::{
@@ -210,7 +211,7 @@ unsafe extern "C" fn counted_complex_parts(bits: u64, real: *mut f64, imag: *mut
     count_hook();
     unsafe { support::fake_complex::parts(bits, real, imag) }
 }
-unsafe extern "C" fn counted_classify(bits: u64) -> u8 {
+unsafe extern "C" fn counted_classify(bits: u64) -> MoltTypeTag {
     count_hook();
     unsafe { support::fake_runtime::classify_heap(bits) }
 }
@@ -248,10 +249,7 @@ unsafe extern "C" fn counted_mark(bits: u64, present: i32) -> i32 {
         // runtime payload, and its existing witness drives transitions itself.
         // Numeric identities never use this branch: their classifier/payload
         // producer is the shared owner and rejects unregistered numeric handles.
-        i32::from(
-            unsafe { counted_classify(bits) }
-                == molt_cpython_abi::abi_types::MoltTypeTag::Other as u8,
-        )
+        i32::from(unsafe { counted_classify(bits) } == MoltTypeTag::Other)
     }
 }
 
@@ -652,12 +650,9 @@ fn bridge_cases() -> Vec<CaseResult> {
     );
 
     let mut foreign = Box::new(PyLongObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyLong_Type,
-        },
+        ob_base: PyObject::new(1, &raw mut PyLong_Type),
         long_value: PyLongValue {
-            lv_tag: 8,
+            lv_tag: CLongTag::new(CLongSign::Positive, 1).unwrap(),
             ob_digit: [42],
         },
     });

@@ -36,9 +36,12 @@ pub(crate) extern "C" fn io_base_exit(__context: u64, args: u64, kwargs: u64) ->
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) =
-            crate::builtins::native_arguments::NativeArguments::read(py, "__exit__", args, kwargs)
-        else {
+        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
+            py,
+            crate::NameId::DunderExit.as_str(),
+            args,
+            kwargs,
+        ) else {
             return MoltObject::none().bits();
         };
         if !call.keyword_view().is_empty() {

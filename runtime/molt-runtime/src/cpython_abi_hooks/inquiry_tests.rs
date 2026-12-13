@@ -1,6 +1,7 @@
 //! Real managed C inquiries share Python's special-method and error protocols.
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 
 #[test]
 fn runtime_root_type_allocation_slots_remain_executable() {
@@ -2645,8 +2646,35 @@ fn c_dict_argument_errors_preserve_identity_and_optional_results() {
         );
         let value = mapping_view(value_bits);
         assert!(!molt_cpython_abi::abi_types::is_immortal_refcnt(
-            (*value.as_ptr()).ob_refcnt
+            (*value.as_ptr()).refcount.get()
         ));
+        let physical = dict
+            .as_ptr()
+            .cast::<molt_cpython_abi::abi_types::PyDictObject>();
+        assert!(!physical.is_null());
+        assert_eq!(
+            (*physical).ob_base.ob_type,
+            &raw mut molt_cpython_abi::abi_types::PyDict_Type,
+        );
+        let empty_keys = (*physical).ma_keys;
+        assert!(!empty_keys.is_null());
+        assert!((*physical).ma_values.is_null());
+        assert_eq!((*physical).ma_used, 0);
+        assert_eq!(
+            mapping::PyDict_SetItem(dict.as_ptr(), key.as_ptr(), value.as_ptr()),
+            0
+        );
+        assert_eq!((*physical).ma_used, 1);
+        assert_ne!((*physical).ma_keys, empty_keys);
+        assert_eq!(mapping::PyDict_DelItem(dict.as_ptr(), key.as_ptr()), 0);
+        assert_eq!((*physical).ma_used, 0);
+        assert_eq!(
+            mapping::PyDict_SetItem(dict.as_ptr(), key.as_ptr(), value.as_ptr()),
+            0
+        );
+        mapping::PyDict_Clear(dict.as_ptr());
+        assert_eq!((*physical).ma_used, 0);
+        assert_eq!((*physical).ma_keys, empty_keys);
         crate::raise_exception::<()>(py, BuiltinExc::RuntimeError, "dict caller sentinel");
         let original_bits = mapping_owned(
             py,
@@ -2765,7 +2793,7 @@ fn c_dict_argument_errors_preserve_identity_and_optional_results() {
             mapping::PyDict_ContainsString(dict.as_ptr(), c"key".as_ptr()),
             0
         );
-        let references = (*value.as_ptr()).ob_refcnt;
+        let references = (*value.as_ptr()).refcount.get();
         assert_eq!(
             mapping::PyDict_SetDefaultRef(dict.as_ptr(), key.as_ptr(), value.as_ptr(), null_mut()),
             0
@@ -2774,7 +2802,7 @@ fn c_dict_argument_errors_preserve_identity_and_optional_results() {
             mapping::PyDict_SetDefaultRef(dict.as_ptr(), key.as_ptr(), value.as_ptr(), null_mut()),
             1
         );
-        assert_eq!((*value.as_ptr()).ob_refcnt, references);
+        assert_eq!((*value.as_ptr()).refcount.get(), references);
         assert_eq!(
             mapping::PyDict_Pop(dict.as_ptr(), key.as_ptr(), null_mut()),
             1
@@ -2783,7 +2811,7 @@ fn c_dict_argument_errors_preserve_identity_and_optional_results() {
             mapping::PyDict_Pop(dict.as_ptr(), key.as_ptr(), null_mut()),
             0
         );
-        assert_eq!((*value.as_ptr()).ob_refcnt, references);
+        assert_eq!((*value.as_ptr()).refcount.get(), references);
         assert_eq!(
             mapping::PyDict_Next(dict.as_ptr(), null_mut(), null_mut(), null_mut()),
             0

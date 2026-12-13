@@ -1,4 +1,5 @@
 use super::{METHOD_CACHE_SLOT_COUNT, MethodCache, clear_method_cache, clear_runtime_names};
+use crate::RuntimeName;
 use crate::{MoltObject, NameId, RuntimeNames, alloc_string, runtime_state};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,7 +56,7 @@ fn runtime_name_slots_are_manifest_complete_and_unique() {
 
     let typed_slots: HashSet<usize> = NameId::ALL
         .iter()
-        .map(|name| name.slot(&names) as *const AtomicU64 as usize)
+        .map(|&name| names.slot(name) as *const AtomicU64 as usize)
         .collect();
     assert_eq!(
         typed_slots, seen,
@@ -88,7 +89,7 @@ fn clear_runtime_names_releases_every_manifest_slot() {
             let state = runtime_state(_py);
             // An unused TLS keyword must not allocate an object at startup.
             assert_eq!(
-                NameId::Certfile.slot(&state.names).load(Ordering::Acquire),
+                state.names.slot(NameId::Certfile).load(Ordering::Acquire),
                 0
             );
             let certificate = NameId::Certfile.bits(_py);
@@ -105,7 +106,7 @@ fn clear_runtime_names_releases_every_manifest_slot() {
                 assert!(index.iter().any(|&(bits, _)| bits == certificate));
                 assert!(
                     index.iter().all(|&(bits, name)| {
-                        bits == name.slot(&state.names).load(Ordering::Acquire)
+                        bits == state.names.slot(name).load(Ordering::Acquire)
                     }),
                     "every borrowed index key must have its canonical slot owner"
                 );
