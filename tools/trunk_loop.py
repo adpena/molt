@@ -3387,7 +3387,12 @@ def reclaim_farm_scratch(
     ):
         return free
 
-    if reclaim_retired_paths(container, retirement_scope="scratch"):
+    def skip(failed: Exception) -> None:
+        print(f"farm reclaim: kept {failed}", file=sys.stderr, flush=True)
+
+    if reclaim_retired_paths(
+        container, retirement_scope="scratch", skip_failed_leaf=skip
+    ):
         free = measure(custody)
         if free >= required_free_bytes:
             return free
