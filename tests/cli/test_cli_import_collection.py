@@ -16308,6 +16308,11 @@ def test_backend_source_paths_are_feature_aware() -> None:
         # molt-ir reads the generated inline integer bounds from the ABI
         # crate's source as a declared shared input (runtime/molt-ir/Cargo.toml).
         "runtime/molt-codegen-abi/src/inline_int_generated.rs",
+        # molt-ir shares exact scalar operations with the runtime, and
+        # molt-passes reads the generated numeric error policy as a declared
+        # shared input (runtime/molt-passes/Cargo.toml).
+        "runtime/molt-scalar",
+        "runtime/molt-runtime-core/src/numeric_error_policy_generated.rs",
         # Maintained [patch.crates-io] sources: molt-backend always links
         # `object`, and the lock closure is conservative over features.
         "vendor/rust/cranelift-object",

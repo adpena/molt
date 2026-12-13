@@ -5491,7 +5491,7 @@ toolchains = ["python", "uv", "rustc", "cargo", "wasm-ld", "wasm-tools", "wasi-c
 cargo_target_access = "shared"
 globs = [
   "runtime/molt-runtime/**", "runtime/molt-runtime-*/**", "runtime/molt-stdlib-*/**",
-  "runtime/molt-python-codec/**", "runtime/molt-text-storage/**",
+  "runtime/molt-python-codec/**", "runtime/molt-text-storage/**", "runtime/molt-scalar/**",
   "runtime/molt-obj-model/**", "runtime/molt-codegen-abi/**", "runtime/molt-cpython-abi/**",
   "runtime/molt-gpu/**", "runtime/molt-gpu-runtime/**", "runtime/build_support/**",
   "runtime/runtime_abi.toml", "tools/wasm_abi_gen/**",
