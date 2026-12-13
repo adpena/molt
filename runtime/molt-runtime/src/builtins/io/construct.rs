@@ -102,9 +102,12 @@ pub(crate) extern "C" fn buffered_writer_new_method(__context: u64, args: u64, k
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) =
-            crate::builtins::native_arguments::NativeArguments::read(py, "__new__", args, kwargs)
-        else {
+        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
+            py,
+            crate::NameId::DunderNew.as_str(),
+            args,
+            kwargs,
+        ) else {
             return MoltObject::none().bits();
         };
         let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(
@@ -123,9 +126,12 @@ pub(crate) extern "C" fn buffered_reader_new_method(__context: u64, args: u64, k
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) =
-            crate::builtins::native_arguments::NativeArguments::read(py, "__new__", args, kwargs)
-        else {
+        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
+            py,
+            crate::NameId::DunderNew.as_str(),
+            args,
+            kwargs,
+        ) else {
             return MoltObject::none().bits();
         };
         let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(

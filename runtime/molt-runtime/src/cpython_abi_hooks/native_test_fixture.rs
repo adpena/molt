@@ -7,6 +7,70 @@ use std::ops::{Deref, DerefMut};
 use std::os::raw::c_int;
 use std::ptr::{self, NonNull};
 
+/// Capture a complete frame. A class-only instance has no C traceback payload.
+pub(super) unsafe fn traceback_bits(py: &crate::PyToken<'_>) -> u64 {
+    use crate::MoltObject;
+    use crate::builtins::exceptions::ExceptionValue;
+    use molt_cpython_abi::api::errors;
+    unsafe {
+        let filename = ExceptionValue::adopt(
+            py,
+            MoltObject::from_ptr(crate::alloc_string(py, b"<native-context-exit>")).bits(),
+        );
+        let name = ExceptionValue::adopt(
+            py,
+            MoltObject::from_ptr(crate::alloc_string(py, b"native_context_exit")).bits(),
+        );
+        let empty =
+            ExceptionValue::adopt(py, MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits());
+        let code = crate::alloc_code_obj(
+            py,
+            crate::object::layout::CodeScopeKind::Function,
+            filename.bits(),
+            name.bits(),
+            7,
+            MoltObject::none().bits(),
+            empty.bits(),
+            empty.bits(),
+            0,
+            0,
+            0,
+        );
+        assert!(!code.is_null());
+        let code = ExceptionValue::adopt(py, MoltObject::from_ptr(code).bits());
+        // A Python frame owns real namespace identities. Zero is an absent
+        // binding, which materialization correctly rejects instead of making
+        // up globals. Follow the live-frame/traceback namespace test authority.
+        let globals = crate::alloc_dict_with_pairs(py, &[]);
+        assert!(!globals.is_null());
+        let globals = ExceptionValue::adopt(py, MoltObject::from_ptr(globals).bits());
+        let builtins = crate::alloc_dict_with_pairs(py, &[]);
+        assert!(!builtins.is_null());
+        let builtins = ExceptionValue::adopt(py, MoltObject::from_ptr(builtins).bits());
+        crate::builtins::frames::frame_stack_push_owned(
+            py,
+            code.into_bits(),
+            globals.into_bits(),
+            builtins.into_bits(),
+        );
+        let frame = std::mem::DropGuard::new(py, |state| {
+            crate::builtins::frames::frame_stack_pop(state);
+        });
+        let payload = crate::builtins::frames::frame_stack_trace_payload_bits(py);
+        let payload = ExceptionValue::adopt(py, payload.expect("captured context frame"));
+        drop(frame);
+        let traceback = ExceptionValue::adopt(
+            py,
+            crate::builtins::frames::traceback_payload_to_traceback_bits(py, payload.bits())
+                .expect("materialized traceback"),
+        );
+        assert!(!MoltObject::from_bits(traceback.bits()).is_none());
+        assert!(!crate::exception_pending(py));
+        assert!(errors::PyErr_Occurred().is_null());
+        traceback.into_bits()
+    }
+}
+
 pub(crate) trait TypeStorage {
     unsafe fn allocate() -> *mut Self;
     unsafe fn free(allocation: *mut Self);
@@ -54,7 +118,8 @@ impl<T: TypeStorage> NativeType<T> {
             .type_object()
             .ob_base
             .ob_base
-            .ob_refcnt = 1;
+            .refcount
+            .set(1);
         Self(allocation)
     }
 
@@ -124,7 +189,8 @@ impl<T: TypeStorage> Drop for NativeType<T> {
             refcount::Py_CLEAR(&raw mut ty.tp_bases);
             refcount::Py_CLEAR(&raw mut ty.tp_cache);
             assert_eq!(
-                ty.ob_base.ob_base.ob_refcnt, 1,
+                ty.ob_base.ob_base.refcount.get(),
+                1,
                 "native type retained a descriptor, MRO or instance owner"
             );
             for address in native_nodes {

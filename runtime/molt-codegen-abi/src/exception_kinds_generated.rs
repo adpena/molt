@@ -2,19 +2,142 @@
 // DO NOT EDIT. Regenerate with `python tools/gen_exception_kinds.py --write`.
 use crate::exception_layout::{
     BuiltinExceptionSpec, ExceptionBaseSpec, ExceptionFieldPolicy, ExceptionFieldStorage,
-    ExceptionMissingRead, ExceptionStrSlot, exception_alias, exception_spec,
+    ExceptionMissingRead, ExceptionReprSlot, ExceptionStrSlot, exception_alias, exception_spec,
 };
-pub const EXCEPTION_MSG_SLOT: usize = 0;
-pub const EXCEPTION_CAUSE_SLOT: usize = 1;
-pub const EXCEPTION_CONTEXT_SLOT: usize = 2;
-pub const EXCEPTION_SUPPRESS_SLOT: usize = 3;
-pub const EXCEPTION_TRACE_SLOT: usize = 4;
-pub const EXCEPTION_ARGS_SLOT: usize = 5;
-pub const EXCEPTION_DICT_SLOT: usize = 6;
-pub const EXCEPTION_ARGS_PAYLOAD_SLOT: usize = 7;
-pub const EXCEPTION_NOTES_SLOT: usize = 8;
-pub const EXCEPTION_LAYOUT_KIND_SLOT: usize = 9;
+#[repr(C)]
+pub struct ExceptionPrefix {
+    pub msg: u64,
+    pub cause: u64,
+    pub context: u64,
+    pub suppress: u64,
+    pub trace: u64,
+    pub args: u64,
+    pub dict: u64,
+    pub args_payload: u64,
+    pub notes: u64,
+    pub layout_kind: u64,
+}
+
+impl ExceptionPrefix {
+    /// Common initialization order, excluding the immutable layout tag.
+    pub const fn initialized_fields(
+        &self,
+    ) -> [(ExceptionPayloadSlot, u64); EXCEPTION_FIXED_WORDS - 1] {
+        [
+            (ExceptionPayloadSlot::MSG, self.msg),
+            (ExceptionPayloadSlot::CAUSE, self.cause),
+            (ExceptionPayloadSlot::CONTEXT, self.context),
+            (ExceptionPayloadSlot::SUPPRESS, self.suppress),
+            (ExceptionPayloadSlot::TRACE, self.trace),
+            (ExceptionPayloadSlot::ARGS, self.args),
+            (ExceptionPayloadSlot::DICT, self.dict),
+            (ExceptionPayloadSlot::ARGS_PAYLOAD, self.args_payload),
+            (ExceptionPayloadSlot::NOTES, self.notes),
+        ]
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExceptionPayloadSlot(usize);
+
+impl ExceptionPayloadSlot {
+    pub const MSG: Self = Self(0);
+    pub const CAUSE: Self = Self(1);
+    pub const CONTEXT: Self = Self(2);
+    pub const SUPPRESS: Self = Self(3);
+    pub const TRACE: Self = Self(4);
+    pub const ARGS: Self = Self(5);
+    pub const DICT: Self = Self(6);
+    pub const ARGS_PAYLOAD: Self = Self(7);
+    pub const NOTES: Self = Self(8);
+    pub const LAYOUT_KIND: Self = Self(9);
+
+    pub const OWNED_EDGES: [Self; 8] = [
+        Self::MSG,
+        Self::DICT,
+        Self::ARGS,
+        Self::ARGS_PAYLOAD,
+        Self::NOTES,
+        Self::TRACE,
+        Self::CAUSE,
+        Self::CONTEXT,
+    ];
+
+    pub const fn tail(index: usize) -> Self {
+        assert!(index < super::MAX_EXCEPTION_TYPED_TAIL_WORDS);
+        Self(EXCEPTION_FIXED_WORDS + index)
+    }
+
+    pub const fn word(self) -> usize {
+        self.0
+    }
+
+    pub const fn is_tail(self) -> bool {
+        self.0 >= EXCEPTION_FIXED_WORDS
+    }
+
+    pub const fn byte_offset(self) -> i32 {
+        (self.0 * ::core::mem::size_of::<u64>()) as i32
+    }
+
+    /// # Safety
+    /// The caller holds an exception whose admitted payload contains this slot.
+    #[inline]
+    pub unsafe fn address(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.cast::<u64>().add(self.0) }
+    }
+}
+
 pub const EXCEPTION_FIXED_WORDS: usize = 10;
+const _: () = {
+    assert!(
+        ::core::mem::size_of::<ExceptionPrefix>()
+            == EXCEPTION_FIXED_WORDS * ::core::mem::size_of::<u64>()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, msg) as i32
+            == ExceptionPayloadSlot::MSG.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, cause) as i32
+            == ExceptionPayloadSlot::CAUSE.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, context) as i32
+            == ExceptionPayloadSlot::CONTEXT.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, suppress) as i32
+            == ExceptionPayloadSlot::SUPPRESS.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, trace) as i32
+            == ExceptionPayloadSlot::TRACE.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, args) as i32
+            == ExceptionPayloadSlot::ARGS.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, dict) as i32
+            == ExceptionPayloadSlot::DICT.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, args_payload) as i32
+            == ExceptionPayloadSlot::ARGS_PAYLOAD.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, notes) as i32
+            == ExceptionPayloadSlot::NOTES.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(ExceptionPrefix, layout_kind) as i32
+            == ExceptionPayloadSlot::LAYOUT_KIND.byte_offset()
+    );
+};
+
+pub const EXCEPTION_PY_SSIZE_MISSING: u64 = (-1isize) as u64;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -136,16 +259,31 @@ impl ExceptionLayoutRoot {
 
 pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     EXCEPTION_FIXED_WORDS as u64,
-    EXCEPTION_ARGS_SLOT as u64,
-    EXCEPTION_ARGS_PAYLOAD_SLOT as u64,
-    EXCEPTION_CAUSE_SLOT as u64,
-    EXCEPTION_CONTEXT_SLOT as u64,
-    EXCEPTION_DICT_SLOT as u64,
-    EXCEPTION_LAYOUT_KIND_SLOT as u64,
-    EXCEPTION_MSG_SLOT as u64,
-    EXCEPTION_NOTES_SLOT as u64,
-    EXCEPTION_SUPPRESS_SLOT as u64,
-    EXCEPTION_TRACE_SLOT as u64,
+    ExceptionPayloadSlot::ARGS.word() as u64,
+    ExceptionPayloadSlot::ARGS_PAYLOAD.word() as u64,
+    ExceptionPayloadSlot::CAUSE.word() as u64,
+    ExceptionPayloadSlot::CONTEXT.word() as u64,
+    ExceptionPayloadSlot::DICT.word() as u64,
+    ExceptionPayloadSlot::LAYOUT_KIND.word() as u64,
+    ExceptionPayloadSlot::MSG.word() as u64,
+    ExceptionPayloadSlot::NOTES.word() as u64,
+    ExceptionPayloadSlot::SUPPRESS.word() as u64,
+    ExceptionPayloadSlot::TRACE.word() as u64,
+    ExceptionPayloadSlot::MSG.word() as u64,
+    ExceptionPayloadSlot::DICT.word() as u64,
+    ExceptionPayloadSlot::ARGS.word() as u64,
+    ExceptionPayloadSlot::ARGS_PAYLOAD.word() as u64,
+    ExceptionPayloadSlot::NOTES.word() as u64,
+    ExceptionPayloadSlot::TRACE.word() as u64,
+    ExceptionPayloadSlot::CAUSE.word() as u64,
+    ExceptionPayloadSlot::CONTEXT.word() as u64,
+    256,
+    ExceptionAttributeField::Dictionary.operation() as u64,
+    ExceptionAttributeField::Args.operation() as u64,
+    ExceptionAttributeField::Traceback.operation() as u64,
+    ExceptionAttributeField::Context.operation() as u64,
+    ExceptionAttributeField::Cause.operation() as u64,
+    ExceptionAttributeField::SuppressContext.operation() as u64,
     ExceptionLayoutKind::Base as u64,
     1,
     ExceptionLayoutRoot::Base as u64,
@@ -153,17 +291,20 @@ pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     ExceptionLayoutKind::Group as u64,
     1,
     ExceptionLayoutRoot::BaseExceptionGroup as u64,
-    2,
+    3,
     ExceptionTypedField::GroupMessage as u64,
     ExceptionFieldStorage::RuntimeMessage as u64,
     0,
     ExceptionTypedField::GroupExceptions as u64,
     ExceptionFieldStorage::Object as u64,
     0,
+    ExceptionTypedField::GroupExceptionsRepr as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
     ExceptionLayoutKind::Syntax as u64,
     1,
     ExceptionLayoutRoot::SyntaxError as u64,
-    8,
+    9,
     ExceptionTypedField::SyntaxMessage as u64,
     ExceptionFieldStorage::RuntimeMessage as u64,
     0,
@@ -186,6 +327,9 @@ pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     ExceptionFieldStorage::Object as u64,
     0,
     ExceptionTypedField::SyntaxPrintFileAndLine as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxMetadata as u64,
     ExceptionFieldStorage::Object as u64,
     0,
     ExceptionLayoutKind::Import as u64,
@@ -280,6 +424,53 @@ pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     0,
 ]);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExceptionAttributeField {
+    Dictionary,
+    Args,
+    Traceback,
+    Context,
+    Cause,
+    SuppressContext,
+    Typed(ExceptionTypedField),
+}
+impl ExceptionAttributeField {
+    pub(crate) const BASE: [Self; 6] = [
+        Self::Dictionary,
+        Self::Args,
+        Self::Traceback,
+        Self::Context,
+        Self::Cause,
+        Self::SuppressContext,
+    ];
+
+    pub const fn operation(self) -> u32 {
+        match self {
+            Self::Dictionary => 1,
+            Self::Args => 2,
+            Self::Traceback => 3,
+            Self::Context => 4,
+            Self::Cause => 5,
+            Self::SuppressContext => 6,
+            Self::Typed(field) => 256 + field as u32,
+        }
+    }
+
+    pub fn from_operation(operation: u32) -> Option<Self> {
+        Some(match operation {
+            1 => Self::Dictionary,
+            2 => Self::Args,
+            3 => Self::Traceback,
+            4 => Self::Context,
+            5 => Self::Cause,
+            6 => Self::SuppressContext,
+            operation => Self::Typed(ExceptionTypedField::from_u8(
+                u8::try_from(operation.checked_sub(256)?).ok()?,
+            )?),
+        })
+    }
+}
+
 /// Globally unambiguous typed-field identity. Runtime storage uses the order
 /// of [`layout_field_policies`], not these discriminants.
 #[repr(u8)]
@@ -315,6 +506,8 @@ pub enum ExceptionTypedField {
     NameErrorName = 27,
     AttributeErrorObject = 28,
     AttributeErrorName = 29,
+    GroupExceptionsRepr = 30,
+    SyntaxMetadata = 31,
 }
 
 impl ExceptionTypedField {
@@ -350,6 +543,8 @@ impl ExceptionTypedField {
             27 => Some(Self::NameErrorName),
             28 => Some(Self::AttributeErrorObject),
             29 => Some(Self::AttributeErrorName),
+            30 => Some(Self::GroupExceptionsRepr),
+            31 => Some(Self::SyntaxMetadata),
             _ => None,
         }
     }
@@ -365,7 +560,7 @@ pub(crate) const fn layout_field_policies(
         ExceptionLayoutKind::Group => &[
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::GroupMessage,
-                python_name: "message",
+                python_name: Some("message"),
                 storage: ExceptionFieldStorage::RuntimeMessage,
                 writable: false,
                 deletable: false,
@@ -374,7 +569,16 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::GroupExceptions,
-                python_name: "exceptions",
+                python_name: Some("exceptions"),
+                storage: ExceptionFieldStorage::Object,
+                writable: false,
+                deletable: false,
+                constructor_keyword: false,
+                missing_read: ExceptionMissingRead::None,
+            },
+            ExceptionFieldPolicy {
+                field: ExceptionTypedField::GroupExceptionsRepr,
+                python_name: None,
                 storage: ExceptionFieldStorage::Object,
                 writable: false,
                 deletable: false,
@@ -385,7 +589,7 @@ pub(crate) const fn layout_field_policies(
         ExceptionLayoutKind::Syntax => &[
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxMessage,
-                python_name: "msg",
+                python_name: Some("msg"),
                 storage: ExceptionFieldStorage::RuntimeMessage,
                 writable: true,
                 deletable: true,
@@ -394,7 +598,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxFilename,
-                python_name: "filename",
+                python_name: Some("filename"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -403,7 +607,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxLineNumber,
-                python_name: "lineno",
+                python_name: Some("lineno"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -412,7 +616,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxOffset,
-                python_name: "offset",
+                python_name: Some("offset"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -421,7 +625,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxEndLineNumber,
-                python_name: "end_lineno",
+                python_name: Some("end_lineno"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -430,7 +634,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxEndOffset,
-                python_name: "end_offset",
+                python_name: Some("end_offset"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -439,7 +643,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxText,
-                python_name: "text",
+                python_name: Some("text"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -448,7 +652,16 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::SyntaxPrintFileAndLine,
-                python_name: "print_file_and_line",
+                python_name: Some("print_file_and_line"),
+                storage: ExceptionFieldStorage::Object,
+                writable: true,
+                deletable: true,
+                constructor_keyword: false,
+                missing_read: ExceptionMissingRead::None,
+            },
+            ExceptionFieldPolicy {
+                field: ExceptionTypedField::SyntaxMetadata,
+                python_name: Some("_metadata"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -459,7 +672,7 @@ pub(crate) const fn layout_field_policies(
         ExceptionLayoutKind::Import => &[
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::ImportMessage,
-                python_name: "msg",
+                python_name: Some("msg"),
                 storage: ExceptionFieldStorage::RuntimeMessage,
                 writable: true,
                 deletable: true,
@@ -468,7 +681,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::ImportName,
-                python_name: "name",
+                python_name: Some("name"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -477,7 +690,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::ImportPath,
-                python_name: "path",
+                python_name: Some("path"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -486,7 +699,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::ImportNameFrom,
-                python_name: "name_from",
+                python_name: Some("name_from"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -497,7 +710,7 @@ pub(crate) const fn layout_field_policies(
         ExceptionLayoutKind::Unicode => &[
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::UnicodeEncoding,
-                python_name: "encoding",
+                python_name: Some("encoding"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -506,7 +719,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::UnicodeObject,
-                python_name: "object",
+                python_name: Some("object"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -515,7 +728,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::UnicodeStart,
-                python_name: "start",
+                python_name: Some("start"),
                 storage: ExceptionFieldStorage::PySsize,
                 writable: true,
                 deletable: false,
@@ -524,7 +737,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::UnicodeEnd,
-                python_name: "end",
+                python_name: Some("end"),
                 storage: ExceptionFieldStorage::PySsize,
                 writable: true,
                 deletable: false,
@@ -533,7 +746,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::UnicodeReason,
-                python_name: "reason",
+                python_name: Some("reason"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -543,7 +756,7 @@ pub(crate) const fn layout_field_policies(
         ],
         ExceptionLayoutKind::SystemExit => &[ExceptionFieldPolicy {
             field: ExceptionTypedField::SystemExitCode,
-            python_name: "code",
+            python_name: Some("code"),
             storage: ExceptionFieldStorage::Object,
             writable: true,
             deletable: true,
@@ -555,7 +768,7 @@ pub(crate) const fn layout_field_policies(
                 &[
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorErrno,
-                        python_name: "errno",
+                        python_name: Some("errno"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -564,7 +777,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorStrError,
-                        python_name: "strerror",
+                        python_name: Some("strerror"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -573,7 +786,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorFilename,
-                        python_name: "filename",
+                        python_name: Some("filename"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -582,7 +795,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorFilename2,
-                        python_name: "filename2",
+                        python_name: Some("filename2"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -591,7 +804,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorWinError,
-                        python_name: "winerror",
+                        python_name: Some("winerror"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -600,7 +813,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorCharactersWritten,
-                        python_name: "characters_written",
+                        python_name: Some("characters_written"),
                         storage: ExceptionFieldStorage::PySsize,
                         writable: true,
                         deletable: true,
@@ -612,7 +825,7 @@ pub(crate) const fn layout_field_policies(
                 &[
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorErrno,
-                        python_name: "errno",
+                        python_name: Some("errno"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -621,7 +834,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorStrError,
-                        python_name: "strerror",
+                        python_name: Some("strerror"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -630,7 +843,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorFilename,
-                        python_name: "filename",
+                        python_name: Some("filename"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -639,7 +852,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorFilename2,
-                        python_name: "filename2",
+                        python_name: Some("filename2"),
                         storage: ExceptionFieldStorage::Object,
                         writable: true,
                         deletable: true,
@@ -648,7 +861,7 @@ pub(crate) const fn layout_field_policies(
                     },
                     ExceptionFieldPolicy {
                         field: ExceptionTypedField::OSErrorCharactersWritten,
-                        python_name: "characters_written",
+                        python_name: Some("characters_written"),
                         storage: ExceptionFieldStorage::PySsize,
                         writable: true,
                         deletable: true,
@@ -660,7 +873,7 @@ pub(crate) const fn layout_field_policies(
         }
         ExceptionLayoutKind::StopIteration => &[ExceptionFieldPolicy {
             field: ExceptionTypedField::StopIterationValue,
-            python_name: "value",
+            python_name: Some("value"),
             storage: ExceptionFieldStorage::Object,
             writable: true,
             deletable: true,
@@ -669,7 +882,7 @@ pub(crate) const fn layout_field_policies(
         }],
         ExceptionLayoutKind::NameError => &[ExceptionFieldPolicy {
             field: ExceptionTypedField::NameErrorName,
-            python_name: "name",
+            python_name: Some("name"),
             storage: ExceptionFieldStorage::Object,
             writable: true,
             deletable: true,
@@ -679,7 +892,7 @@ pub(crate) const fn layout_field_policies(
         ExceptionLayoutKind::AttributeError => &[
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::AttributeErrorObject,
-                python_name: "obj",
+                python_name: Some("obj"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -688,7 +901,7 @@ pub(crate) const fn layout_field_policies(
             },
             ExceptionFieldPolicy {
                 field: ExceptionTypedField::AttributeErrorName,
-                python_name: "name",
+                python_name: Some("name"),
                 storage: ExceptionFieldStorage::Object,
                 writable: true,
                 deletable: true,
@@ -1508,14 +1721,15 @@ pub(crate) const BUILTIN_EXCEPTION_SPECS: [BuiltinExceptionSpec; 83] = [
         None,
     )
     .with_str_slot(ExceptionStrSlot::Base)
-    .with_repr(),
+    .with_repr_slot(ExceptionReprSlot::Base),
     exception_spec(
         "BaseExceptionGroup",
         BuiltinExc::BaseExceptionGroup,
         ExceptionBaseSpec::One(BuiltinExc::BaseException),
         Some(ExceptionLayoutRoot::BaseExceptionGroup),
     )
-    .with_str_slot(ExceptionStrSlot::Group),
+    .with_str_slot(ExceptionStrSlot::Group)
+    .with_repr_slot(ExceptionReprSlot::Group),
     exception_spec(
         "Exception",
         BuiltinExc::Exception,

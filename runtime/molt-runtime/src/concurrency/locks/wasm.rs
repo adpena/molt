@@ -52,22 +52,6 @@ impl MoltLock {
 }
 
 #[cfg(target_arch = "wasm32")]
-impl MoltCondition {
-    fn new() -> Self {
-        Self {
-            notify_seq: Cell::new(0),
-        }
-    }
-
-    fn notify(&self, n: u64) {
-        if n == 0 {
-            return;
-        }
-        self.notify_seq.set(self.notify_seq.get().saturating_add(n));
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
 impl MoltEvent {
     fn new() -> Self {
         Self {
@@ -317,11 +301,6 @@ pub(crate) struct MoltRLock {
 }
 
 #[cfg(target_arch = "wasm32")]
-struct MoltCondition {
-    notify_seq: Cell<u64>,
-}
-
-#[cfg(target_arch = "wasm32")]
 struct MoltEvent {
     flag: Cell<bool>,
 }
@@ -467,20 +446,6 @@ fn rlock_from_bits(bits: u64) -> Option<Rc<MoltRLock>> {
     }
     unsafe {
         let rc = Rc::from_raw(ptr as *const MoltRLock);
-        let cloned = rc.clone();
-        let _ = Rc::into_raw(rc);
-        Some(cloned)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn condition_from_bits(bits: u64) -> Option<Rc<MoltCondition>> {
-    let ptr = ptr_from_bits(bits);
-    if ptr.is_null() {
-        return None;
-    }
-    unsafe {
-        let rc = Rc::from_raw(ptr as *const MoltCondition);
         let cloned = rc.clone();
         let _ = Rc::into_raw(rc);
         Some(cloned)
@@ -838,88 +803,6 @@ pub(crate) unsafe fn molt_rlock_drop_attached_body(
             }
             release_ptr(ptr);
             let _ = Rc::from_raw(ptr as *const MoltRLock);
-            MoltObject::none().bits()
-        })
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) unsafe fn molt_condition_new_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let condition = Rc::new(MoltCondition::new());
-        let raw = Rc::into_raw(condition) as *mut u8;
-        opaque_handle_bits(raw)
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) unsafe fn molt_condition_wait_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-    timeout_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(condition) = condition_from_bits(handle_bits) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid condition handle");
-        };
-        let timeout = match parse_thread_timeout(_py, timeout_bits, ThreadTimeoutPolicy::Condition)
-        {
-            Ok(v) => v.map(|duration| duration.as_secs_f64()),
-            Err(bits) => return bits,
-        };
-        let start = WasmInstant::now();
-        let seq = condition.notify_seq.get();
-        loop {
-            if condition.notify_seq.get() != seq {
-                return MoltObject::from_bool(true).bits();
-            }
-            if let Some(limit) = timeout
-                && start.elapsed().as_secs_f64() >= limit
-            {
-                return MoltObject::from_bool(false).bits();
-            }
-            std::hint::spin_loop();
-        }
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) unsafe fn molt_condition_notify_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-    count_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(condition) = condition_from_bits(handle_bits) else {
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, "invalid condition handle");
-        };
-        let Some(count) = crate::to_i64(obj_from_bits(count_bits)) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "notify count must be an integer",
-            );
-        };
-        if count > 0 {
-            condition.notify(count as u64);
-        }
-        MoltObject::none().bits()
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) unsafe fn molt_condition_drop_attached_body(
-    _py: &crate::PyToken<'_>,
-    handle_bits: u64,
-) -> u64 {
-    unsafe {
-        crate::with_attached_entry_nopanic!(_py, _py, {
-            let ptr = ptr_from_bits(handle_bits);
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            release_ptr(ptr);
-            let _ = Rc::from_raw(ptr as *const MoltCondition);
             MoltObject::none().bits()
         })
     }

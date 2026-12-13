@@ -15,17 +15,17 @@
 //! path. Debug builds check the word against [`compute`] at each read.
 
 use super::{
-    ObjectShapeId, TYPE_ID_OBJECT, TYPE_ID_TYPE, class_definition_is_finished,
+    ClassScalarStorage, ObjectShapeId, TYPE_ID_OBJECT, TYPE_ID_TYPE, class_definition_is_finished,
     class_header_declares_finalizer, class_instance_shape_id, class_instance_type_id, class_layout,
     class_storage, layout, object_type_id, seq_access,
 };
 use crate::obj_from_bits;
 use molt_codegen_abi::{
-    ClassScalarSlot, PLAN_FIELD_WORDS_SHIFT, PLAN_FINALIZER, PLAN_IDENTITY_FACTS,
-    PLAN_INLINE_ALLOC, PLAN_PLAIN, PLAN_POLL_ADAPTER, PLAN_PRESENT, PLAN_SIZE_CLASS_SHIFT,
-    PLAN_UNTRACKED, PLAN_VALUE_MASK,
+    PLAN_FIELD_WORDS_SHIFT, PLAN_FINALIZER, PLAN_IDENTITY_FACTS, PLAN_INLINE_ALLOC, PLAN_PLAIN,
+    PLAN_POLL_ADAPTER, PLAN_PRESENT, PLAN_SIZE_CLASS_SHIFT, PLAN_UNTRACKED, PLAN_VALUE_MASK,
+    SEQUENCE_STORAGE_WORD_BYTES,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 /// The facts about a class's identity that no mutation changes, given when
 /// it seals.
@@ -82,7 +82,7 @@ impl ClassLifecyclePlan {
     /// dictionary word.
     #[inline(always)]
     pub(crate) fn payload_bytes(self) -> usize {
-        (self.field_words() + 1) * std::mem::size_of::<u64>()
+        (self.field_words() + 1) * SEQUENCE_STORAGE_WORD_BYTES
     }
 
     /// The allocator size class of a plain instance, nonzero when the plan
@@ -105,19 +105,12 @@ impl ClassLifecyclePlan {
     }
 }
 
-#[inline(always)]
-unsafe fn plan_word<'a>(class: *mut u8) -> &'a AtomicU64 {
-    unsafe {
-        &*class
-            .add(ClassScalarSlot::LifecyclePlan.byte_offset())
-            .cast()
-    }
-}
-
 /// The published plan of `class`, a live `TYPE_ID_TYPE` payload.
 #[inline(always)]
 pub(crate) unsafe fn plan(class: *mut u8) -> ClassLifecyclePlan {
-    let plan = ClassLifecyclePlan(unsafe { plan_word(class) }.load(Ordering::Acquire));
+    let plan = ClassLifecyclePlan(unsafe {
+        (*ClassScalarStorage::lifecycle_plan(class)).load(Ordering::Acquire)
+    });
     #[cfg(debug_assertions)]
     if plan.is_present() {
         assert_eq!(
@@ -183,9 +176,10 @@ unsafe fn plain_field_words(class: *mut u8) -> Option<usize> {
         let rows = obj_from_bits(rows).as_ptr()?;
         let words = seq_access::with_immutable_tuple_slice(rows, |rows| {
             let mut count = 0usize;
-            for (index, row) in rows.as_chunks::<3>().0.iter().enumerate() {
+            for (index, row) in class_layout::field_rows(rows).iter().enumerate() {
                 let field = class_layout::decode_row(row);
-                if field.kind.is_intrinsic() || field.offset != index * std::mem::size_of::<u64>() {
+                if field.kind.is_intrinsic() || field.offset != index * SEQUENCE_STORAGE_WORD_BYTES
+                {
                     return None;
                 }
                 count = index + 1;
@@ -193,7 +187,7 @@ unsafe fn plain_field_words(class: *mut u8) -> Option<usize> {
             Some(count)
         })??;
         // The fields, then the one dictionary word.
-        (size == (words + 1) * std::mem::size_of::<u64>()).then_some(words)
+        (size == (words + 1) * SEQUENCE_STORAGE_WORD_BYTES).then_some(words)
     }
 }
 
@@ -236,7 +230,7 @@ pub(crate) unsafe fn publish_sealed(class: *mut u8, identity: ClassIdentity) {
             !identity.root_object || plan.0 == molt_codegen_abi::object_lifecycle::ROOT_OBJECT_PLAN,
             "the builtin object's plan diverged from ROOT_OBJECT_PLAN"
         );
-        plan_word(class).store(plan.0, Ordering::Release);
+        (*ClassScalarStorage::lifecycle_plan(class)).store(plan.0, Ordering::Release);
     }
 }
 
@@ -253,7 +247,7 @@ pub(crate) unsafe fn refresh_family(class: *mut u8) {
 /// facts. A class that has not sealed keeps no plan.
 pub(crate) unsafe fn refresh(class: *mut u8) {
     unsafe {
-        let word = plan_word(class);
+        let word = &*ClassScalarStorage::lifecycle_plan(class);
         let identity = word.load(Ordering::Acquire) & PLAN_IDENTITY_FACTS;
         let plan = compute(class).with_identity(identity);
         word.store(plan.0, Ordering::Release);

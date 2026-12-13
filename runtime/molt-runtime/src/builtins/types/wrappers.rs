@@ -5,7 +5,6 @@
 //! subclasses keep ordinary Python method lookup and construction semantics.
 
 use super::*;
-use crate::BuiltinExc;
 use crate::builtins::attr::clear_attribute_error_if_pending;
 use crate::builtins::native_arguments::{NamedBinding, NativeArguments, NativeKeywords};
 use crate::object::layout::{
@@ -15,6 +14,7 @@ use crate::object::layout::{
     property_replace_set_bits, property_set_getter_doc, staticmethod_func_bits,
     staticmethod_replace_func_bits,
 };
+use crate::{BuiltinExc, NameId, RuntimeName};
 
 impl WrapperKind {
     fn name(self) -> &'static str {
@@ -192,7 +192,7 @@ fn wrapper_initialize(
     args: &[u64],
     keywords: NativeKeywords<'_>,
 ) -> u64 {
-    let Some(ptr) = wrapper_receiver(py, kind, self_bits, "__init__") else {
+    let Some(ptr) = wrapper_receiver(py, kind, self_bits, NameId::DunderInit.as_str()) else {
         return MoltObject::none().bits();
     };
     if kind == WrapperKind::Property {
@@ -293,7 +293,7 @@ pub(crate) fn try_construct_exact_wrapper(
 pub(crate) unsafe fn wrapper_uses_default_method(
     py: &PyToken<'_>,
     ptr: *mut u8,
-    name: &[u8],
+    name: NameId,
     symbol: u64,
 ) -> Result<bool, ()> {
     unsafe {
@@ -307,9 +307,11 @@ pub(crate) unsafe fn wrapper_uses_default_method(
         let Some(class_ptr) = obj_from_bits(class).as_ptr() else {
             return Ok(false);
         };
-        let name = dynamic_attr_name_bits(py, name).ok_or(())?;
+        let name = name.bits(py);
+        if name == 0 {
+            return Err(());
+        }
         let raw = crate::builtins::attr::class_attr_lookup_raw_mro(py, class_ptr, name);
-        dec_ref_bits(py, name);
         Ok(crate::call::type_policy::callable_matches_runtime_symbol(
             raw?, symbol,
         ))
@@ -502,45 +504,49 @@ pub(crate) unsafe fn property_mutate(
     }
 }
 
-fn property_copy(py: &PyToken<'_>, wrapper: u64, replacement: u64, index: usize) -> u64 {
-    let Some(ptr) = wrapper_receiver(
-        py,
-        WrapperKind::Property,
-        wrapper,
-        ["getter", "setter", "deleter"][index],
-    ) else {
+#[derive(Clone, Copy)]
+enum PropertyAccessor {
+    Getter,
+    Setter,
+    Deleter,
+}
+
+fn property_copy(
+    py: &PyToken<'_>,
+    wrapper: u64,
+    replacement: u64,
+    accessor: PropertyAccessor,
+) -> u64 {
+    let name = match accessor {
+        PropertyAccessor::Getter => NameId::Getter,
+        PropertyAccessor::Setter => NameId::Setter,
+        PropertyAccessor::Deleter => NameId::Deleter,
+    };
+    let Some(ptr) = wrapper_receiver(py, WrapperKind::Property, wrapper, name.as_str()) else {
         return MoltObject::none().bits();
     };
     unsafe {
-        let mut accessors = [
-            property_get_bits(ptr),
-            property_set_bits(ptr),
-            property_del_bits(ptr),
-        ];
+        let mut getter = property_get_bits(ptr);
+        let mut setter = property_set_bits(ptr);
+        let mut deleter = property_del_bits(ptr);
         if !obj_from_bits(replacement).is_none() {
-            accessors[index] = replacement;
+            match accessor {
+                PropertyAccessor::Getter => getter = replacement,
+                PropertyAccessor::Setter => setter = replacement,
+                PropertyAccessor::Deleter => deleter = replacement,
+            }
         }
-        let doc = if property_getter_doc(ptr) && !obj_from_bits(accessors[0]).is_none() {
+        let doc = if property_getter_doc(ptr) && !obj_from_bits(getter).is_none() {
             MoltObject::none().bits()
         } else {
             property_doc_bits(ptr)
         };
         let class = type_of_bits(py, wrapper);
-        let _inputs = WrapperInputs::new(
-            py,
-            [
-                wrapper,
-                class,
-                accessors[0],
-                accessors[1],
-                accessors[2],
-                doc,
-            ],
-        );
+        let _inputs = WrapperInputs::new(py, [wrapper, class, getter, setter, deleter, doc]);
         let result = call_with_kwargs(
             py,
             class,
-            &[accessors[0], accessors[1], accessors[2], doc],
+            &[getter, setter, deleter, doc],
             MoltObject::none().bits(),
         );
         if !exception_pending(py)
@@ -577,14 +583,15 @@ fn wrapper_method(
     kwargs_bits: u64,
 ) -> u64 {
     let method = match operation {
-        WrapperOperation::New => "__new__",
-        WrapperOperation::Init => "__init__",
-        WrapperOperation::Get => "__get__",
-        WrapperOperation::Call => "__call__",
-        WrapperOperation::Set => "__set__",
-        WrapperOperation::Delete => "__delete__",
-        WrapperOperation::SetName => "__set_name__",
-    };
+        WrapperOperation::New => NameId::DunderNew,
+        WrapperOperation::Init => NameId::DunderInit,
+        WrapperOperation::Get => NameId::DunderGet,
+        WrapperOperation::Call => NameId::DunderCall,
+        WrapperOperation::Set => NameId::DunderSet,
+        WrapperOperation::Delete => NameId::DunderDelete,
+        WrapperOperation::SetName => NameId::DunderSetName,
+    }
+    .as_str();
     let Some(call) = NativeArguments::read(py, method, args_bits, kwargs_bits) else {
         return MoltObject::none().bits();
     };
@@ -771,7 +778,9 @@ pub(crate) fn molt_property_getter_attached_body(
     wrapper: u64,
     get: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, { property_copy(py, wrapper, get, 0) })
+    crate::with_attached_entry_nopanic!(_py, py, {
+        property_copy(py, wrapper, get, PropertyAccessor::Getter)
+    })
 }
 
 pub(crate) fn molt_property_setter_attached_body(
@@ -779,7 +788,9 @@ pub(crate) fn molt_property_setter_attached_body(
     wrapper: u64,
     set: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, { property_copy(py, wrapper, set, 1) })
+    crate::with_attached_entry_nopanic!(_py, py, {
+        property_copy(py, wrapper, set, PropertyAccessor::Setter)
+    })
 }
 
 pub(crate) fn molt_property_deleter_attached_body(
@@ -787,7 +798,9 @@ pub(crate) fn molt_property_deleter_attached_body(
     wrapper: u64,
     delete: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, { property_copy(py, wrapper, delete, 2) })
+    crate::with_attached_entry_nopanic!(_py, py, {
+        property_copy(py, wrapper, delete, PropertyAccessor::Deleter)
+    })
 }
 
 pub(crate) fn molt_staticmethod_type_new_attached_body(

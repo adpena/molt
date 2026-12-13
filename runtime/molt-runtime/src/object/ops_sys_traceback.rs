@@ -5,9 +5,12 @@ use crate::builtins::exceptions::{
     exception_is_instance,
 };
 use crate::object::ops_format::{format_obj_str_bytes, string_obj_bytes};
+use num_bigint::Sign;
 use rustpython_parser::ast::Ranged;
 use rustpython_parser::{Mode as ParseMode, ast as pyast, parse as parse_python};
 use std::collections::HashSet;
+
+const TRACEBACK_HEADER: &[u8] = b"Traceback (most recent call last):\n";
 
 pub(crate) fn traceback_limit_from_bits(
     _py: &PyToken<'_>,
@@ -54,15 +57,15 @@ fn traceback_attribute<'a, 'py>(
 pub(crate) fn traceback_mutate_field(
     py: &PyToken<'_>,
     tb_ptr: *mut u8,
-    name: &str,
+    name: Option<crate::NameId>,
     value: Option<u64>,
 ) -> Result<bool, ()> {
     match name {
-        "tb_frame" | "tb_lasti" => {
+        Some(crate::NameId::TbFrame | crate::NameId::TbLasti) => {
             raise_exception::<()>(py, BuiltinExc::AttributeError, "readonly attribute");
             return Err(());
         }
-        "tb_lineno" => {
+        Some(crate::NameId::TbLineno) => {
             raise_exception::<()>(
                 py,
                 BuiltinExc::AttributeError,
@@ -70,13 +73,28 @@ pub(crate) fn traceback_mutate_field(
             );
             return Err(());
         }
-        "tb_next" => {}
+        Some(crate::NameId::TbNext) => {}
         _ => return Ok(false),
     }
     let Some(next) = value else {
         raise_exception::<()>(py, BuiltinExc::TypeError, "can't delete tb_next attribute");
         return Err(());
     };
+    let self_bits = MoltObject::from_ptr(tb_ptr).bits();
+    let projection = molt_cpython_abi::bridge::GLOBAL_BRIDGE
+        .prepare_traceback_next(self_bits, next)
+        .ok_or(())?;
+    let retired = traceback_store_next(py, tb_ptr, next)?;
+    projection.publish();
+    drop(retired);
+    Ok(true)
+}
+
+pub(crate) fn traceback_store_next<'a, 'py>(
+    py: &'a PyToken<'py>,
+    tb_ptr: *mut u8,
+    next: u64,
+) -> Result<crate::object::ops::DetachedDictReferences<'a, 'py>, ()> {
     let traceback_type = crate::builtins::classes::builtin_classes(py).traceback;
     if !obj_from_bits(next).is_none()
         && !unsafe { crate::object::class_layout::is_real_instance(py, next, traceback_type) }
@@ -90,6 +108,9 @@ pub(crate) fn traceback_mutate_field(
     }
     let self_bits = MoltObject::from_ptr(tb_ptr).bits();
     let next_name = crate::NameId::TbNext.bits(py);
+    if next_name == 0 {
+        return Err(());
+    }
     let mut cursor = ExceptionValue::pin(py, next);
     while !obj_from_bits(cursor.bits()).is_none() {
         if cursor.bits() == self_bits {
@@ -106,11 +127,7 @@ pub(crate) fn traceback_mutate_field(
         raise_exception::<()>(py, BuiltinExc::AttributeError, "readonly attribute");
         return Err(());
     };
-    if unsafe { crate::dict_set_in_place(py, dict_ptr, next_name, next) } {
-        Ok(true)
-    } else {
-        Err(())
-    }
+    unsafe { crate::object::ops::dict_set_deferred(py, dict_ptr, next_name, next) }
 }
 
 pub(crate) type TracebackFrameInfo = (Vec<u8>, i64, Vec<u8>);
@@ -265,7 +282,7 @@ fn traceback_source_span_native(
     let (capability, allowed) = if is_compiled_source(filename) {
         ("compiled-source", true)
     } else {
-        ("fs.read", has_capability(_py, "fs.read"))
+        ("fs.read", has_capability(_py, crate::CapabilityId::FsRead))
     };
     audit_capability_decision(
         "traceback.source_line",
@@ -532,7 +549,7 @@ mod traceback_format_tests {
                 },
             ];
             let state = crate::runtime_state(py);
-            let saved_version = state.sys_version_info.lock().unwrap().clone();
+            let saved_version = *state.sys_version_info.lock().unwrap();
             for (minor, expected) in [
                 (
                     12,
@@ -551,7 +568,7 @@ mod traceback_format_tests {
                     major: 3,
                     minor,
                     micro: 0,
-                    releaselevel: "final".to_string(),
+                    releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
                 });
                 let entries = traceback_payload_to_formatted_entries(py, &payload)
@@ -959,7 +976,7 @@ mod traceback_format_tests {
             major: 3,
             minor: 12,
             micro: 7,
-            releaselevel: "final".to_string(),
+            releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
             serial: 0,
         };
         assert_eq!(format_sys_version(&info), "3.12.7 (molt)");
@@ -971,7 +988,7 @@ mod traceback_format_tests {
             major: 3,
             minor: 13,
             micro: 0,
-            releaselevel: "candidate".to_string(),
+            releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Candidate,
             serial: 2,
         };
         assert_eq!(format_sys_version(&info), "3.13.0rc2 (molt)");
@@ -1217,7 +1234,7 @@ pub(crate) fn traceback_append_exception_single_lines(
         return;
     }
     if !obj_from_bits(tb_bits).is_none() {
-        out.push(b"Traceback (most recent call last):\n".to_vec());
+        out.push(TRACEBACK_HEADER.to_vec());
         let payload = traceback_payload_from_source(_py, tb_bits, limit);
         if exception_pending(_py) {
             return;
@@ -1233,6 +1250,69 @@ pub(crate) fn traceback_append_exception_single_lines(
         value_bits,
         (!obj_from_bits(tb_bits).is_none()).then_some(HintFrame::Traceback(tb_bits)),
     ));
+}
+
+pub(crate) fn print_c_traceback(py: &PyToken<'_>, traceback: u64, file: u64) -> Result<(), ()> {
+    let builtins = builtin_classes(py);
+    if !unsafe { crate::object::class_layout::is_real_instance(py, traceback, builtins.traceback) }
+    {
+        raise_exception::<()>(py, BuiltinExc::SystemError, "expected a traceback");
+        return Err(());
+    }
+    let mut limit = 1000;
+    if let Some(sys) = crate::builtins::modules::ensure_interpreter_sys_module(py) {
+        let module = obj_from_bits(sys).as_ptr().expect("admitted sys module");
+        let name = crate::NameId::TracebackLimit.bits(py);
+        if name == 0 {
+            return Err(());
+        }
+        if let Some(value) =
+            unsafe { crate::object::accessors::instance_attribute_lookup(py, module, name, None) }?
+        {
+            let value = ExceptionValue::adopt(py, value);
+            if let Some(value) = crate::builtins::numbers::bounded_integral_bits(value.bits()) {
+                limit = match value {
+                    Ok(value) if value <= 0 => return Ok(()),
+                    Ok(value) => usize::try_from(value).unwrap_or(usize::MAX),
+                    Err(Sign::Minus) => return Ok(()),
+                    Err(_) => usize::MAX,
+                };
+            }
+        }
+    } else if exception_pending(py) {
+        return Err(());
+    }
+    let payload = traceback_payload_from_source(py, traceback, Some(limit));
+    if exception_pending(py) {
+        return Err(());
+    }
+    let entries = traceback_payload_to_formatted_entries(py, &payload).map_err(|_| ())?;
+    let name = crate::NameId::Write.bits(py);
+    if name == 0 {
+        return Err(());
+    }
+    let write = ExceptionValue::adopt(
+        py,
+        crate::builtins::attributes::get_attr_name(py, file, name)?,
+    );
+    for bytes in std::iter::once(TRACEBACK_HEADER).chain(entries.iter().map(Vec::as_slice)) {
+        let ptr = alloc_string(py, bytes);
+        if ptr.is_null() {
+            raise_exception::<()>(
+                py,
+                BuiltinExc::MemoryError,
+                "traceback output allocation failed",
+            );
+            return Err(());
+        }
+        let line = ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits());
+        let result = unsafe { call_callable1(py, write.bits(), line.bits()) };
+        dec_ref_bits(py, result);
+        if exception_pending(py) {
+            return Err(());
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

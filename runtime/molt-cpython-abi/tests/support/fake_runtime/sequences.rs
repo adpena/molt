@@ -159,15 +159,14 @@ unsafe extern "C" fn object_supports_subscript(bits: u64) -> i32 {
             MoltTypeTag::Str,
             MoltTypeTag::Dict,
         ]
-        .into_iter()
-        .any(|candidate| tag == candidate as u8),
+        .contains(&tag),
     )
 }
 fn length(values: &HashMap<u64, Entry>, bits: u64) -> Option<usize> {
     match &values.get(&bits)?.value {
         Value::List(items) => Some(items.len()),
         Value::Tuple(items) => Some(items.len()),
-        Value::Dict(items) => Some(items.iter().flatten().count()),
+        Value::Dict(items, _) => Some(items.iter().flatten().count()),
         Value::String(bytes) => Some(
             std::str::from_utf8(&bytes[..bytes.len() - 1])
                 .expect("fixture UTF-8 string")
@@ -203,7 +202,7 @@ unsafe extern "C" fn object_get_iter(bits: u64) -> OwnedHandleResult {
         let values = VALUES.lock().unwrap();
         match values.get(&bits).map(|entry| &entry.value) {
             Some(Value::Iterator { .. }) => 2,
-            Some(Value::List(_) | Value::Tuple(_) | Value::String(_) | Value::Dict(_)) => 1,
+            Some(Value::List(_) | Value::Tuple(_) | Value::String(_) | Value::Dict(..)) => 1,
             _ => 0,
         }
     };
@@ -255,7 +254,7 @@ unsafe extern "C" fn iter_next(bits: u64, exhausted: *mut i32) -> OwnedHandleRes
                 Some(None) => Step::Invalid,
                 None => Step::Done,
             },
-            Some(Value::Dict(items)) => {
+            Some(Value::Dict(items, _)) => {
                 match items
                     .iter()
                     .enumerate()

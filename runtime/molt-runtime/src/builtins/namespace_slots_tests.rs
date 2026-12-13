@@ -124,7 +124,7 @@ fn a_key_that_is_not_an_exact_str_degrades_the_table_for_good() {
         assert!(unsafe { namespace_slots(dict) }.is_some());
         assert!(unsafe { dict_set_in_place(py, dict, int(3), int(1)) });
         assert!(unsafe { namespace_slots(dict) }.is_none());
-        let table = unsafe { &*dict_storage(dict).slots.slots().unwrap() };
+        let table = unsafe { &*(*dict_storage_ptr(dict)).slots.slots().unwrap() };
         assert!(table.degraded());
         assert!((0..table.len()).all(|k| table.value(k) == NAMESPACE_SLOT_UNBOUND));
         unsafe { dict_clear_in_place(py, dict) };
@@ -171,9 +171,9 @@ fn retirement_stores_none_into_bound_cells_and_keeps_unbound_ones() {
             let cells = Box::new(StaticCells {
                 names: Box::new([&b"a"[..], &b"b"[..], &b"c"[..]]),
                 function_cells: 0,
-                words: block,
+                words: block.cast::<NamespaceCellWord>(),
             });
-            dict_storage(dict).slots = NamespaceBinding(Box::into_raw(cells) as usize | CELLS_TAG);
+            (*dict_storage_ptr(dict)).slots = NamespaceBinding::new_cells(Box::into_raw(cells));
         }
         let list = MoltObject::from_ptr(crate::alloc_list(py, &[])).bits();
         for bytes in [&b"a"[..], b"c"] {
@@ -220,9 +220,9 @@ fn namespace_exact_value_reads_cells_before_the_dictionary() {
             let cells = Box::new(StaticCells {
                 names: Box::new([&b"bound"[..], &b"unbound"[..]]),
                 function_cells: 0,
-                words: block,
+                words: block.cast::<NamespaceCellWord>(),
             });
-            dict_storage(dict).slots = NamespaceBinding(Box::into_raw(cells) as usize | CELLS_TAG);
+            (*dict_storage_ptr(dict)).slots = NamespaceBinding::new_cells(Box::into_raw(cells));
         }
         let key = name(py, b"bound");
         assert!(static_cell_set(py, dict, key, int(7)));

@@ -315,7 +315,7 @@ fn exercise_native_tuple_overrides(unwind_after_item: bool, retired: &Cell<[usiz
                 pfunc: overridden_iter as *const () as *mut _,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -477,7 +477,7 @@ fn native_tuple_item_keeps_its_identity_after_source_retirement() {
         let element =
             OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut PyBaseObject_Type, 0));
         assert!(!element.as_ptr().is_null());
-        let baseline = (*element.as_ptr()).ob_refcnt;
+        let baseline = (*element.as_ptr()).refcount.get();
         let tuple =
             OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut PyTuple_Type, 1));
         assert_eq!(
@@ -501,9 +501,9 @@ fn native_tuple_item_keeps_its_identity_after_source_retirement() {
             GLOBAL_BRIDGE.handle_to_borrowed_pyobj(value),
             element.as_ptr()
         );
-        assert!((*element.as_ptr()).ob_refcnt > baseline);
+        assert!((*element.as_ptr()).refcount.get() > baseline);
         dec_ref_bits(py, value);
-        assert_eq!((*element.as_ptr()).ob_refcnt, baseline);
+        assert_eq!((*element.as_ptr()).refcount.get(), baseline);
         assert!(!exception_pending(py));
         assert!(errors::PyErr_Occurred().is_null());
     });

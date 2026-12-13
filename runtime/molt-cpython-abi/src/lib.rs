@@ -98,10 +98,10 @@ mod buffer_export_bench;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErrorIndicatorSet;
 
-pub use abi_types::{Py_ssize_t, PyObject, PyTypeObject};
+pub use abi_types::{NativeGcEdge, NativeGcEdgeWire, Py_ssize_t, PyObject, PyTypeObject};
 pub use api::memory::{
-    NativeGcEdge, NativeGcEdgeKind, NativeGcVisitProc, native_gc_node_clear, native_gc_node_decref,
-    native_gc_node_finalize, native_gc_node_incref, native_gc_node_refcount, native_gc_node_visit,
+    NativeGcVisitProc, native_gc_node_clear, native_gc_node_decref, native_gc_node_finalize,
+    native_gc_node_incref, native_gc_node_refcount, native_gc_node_visit,
 };
 pub use bridge::{AbiHandle, ObjectBridge};
 pub use hooks::{

@@ -29,8 +29,11 @@ struct ListBacking(u8);
 static mut EMPTY_LIST_BACKING: ListBacking = ListBacking(0);
 static mut NONEMPTY_LIST_BACKING: ListBacking = ListBacking(0);
 
-unsafe extern "C" fn list_classify(_bits: u64) -> u8 {
-    MoltTypeTag::List as u8
+unsafe extern "C" fn list_classify(_bits: u64) -> MoltTypeTag {
+    MoltTypeTag::List
+}
+unsafe extern "C" fn sequence_check(bits: u64) -> i32 {
+    i32::from(unsafe { list_classify(bits) } == MoltTypeTag::List)
 }
 unsafe extern "C" fn list_len_hook(_bits: u64) -> usize {
     LIST_LEN.load(Ordering::SeqCst)
@@ -67,6 +70,7 @@ fn init_hooks() -> support::AbiTestThreadStateTransaction {
     hooks.classify_heap = Some(list_classify);
     hooks.list_len = list_len_hook;
     hooks.list_item = list_item_hook;
+    hooks.sequence_check = sequence_check;
     hooks.object_length = object_length_hook;
     hooks.object_is_true = object_truth_hook;
     hooks.foreign_new = support::fake_runtime::foreign_new;
@@ -138,6 +142,15 @@ fn native_container_truthiness_size_and_seqiter() {
     // the terminal IndexError so the final PyIter_Next is a clean NULL. ──
     let it = unsafe { PySeqIter_New(list) };
     assert!(!it.is_null());
+    assert!(!std::ptr::eq(it, list));
+    assert_eq!(
+        unsafe { molt_cpython_abi::api::object::PyIter_Check(it) },
+        1
+    );
+    assert_eq!(
+        unsafe { molt_cpython_abi::api::memory::PyObject_GC_IsTracked(it) },
+        1,
+    );
     let mut count = 0;
     loop {
         let item = unsafe { PyIter_Next(it) };

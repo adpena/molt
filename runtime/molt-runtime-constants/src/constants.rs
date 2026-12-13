@@ -10,17 +10,6 @@ pub const BIND_KIND_FIXED_ONE_OBJECT: i64 = 6;
 
 pub const MAX_SMALL_LIST: usize = 16;
 
-pub const ASYNCGEN_GEN_OFFSET: usize = 0;
-pub const ASYNCGEN_RUNNING_OFFSET: usize = 8;
-pub const ASYNCGEN_PENDING_OFFSET: usize = 16;
-pub const ASYNCGEN_FIRSTITER_OFFSET: usize = 24;
-pub const ASYNCGEN_FINALIZER_OFFSET: usize = 32;
-pub const ASYNCGEN_CONTROL_SIZE: usize = 40;
-pub const ASYNCGEN_OP_ANEXT: i64 = 0;
-pub const ASYNCGEN_OP_ASEND: i64 = 1;
-pub const ASYNCGEN_OP_ATHROW: i64 = 2;
-pub const ASYNCGEN_OP_ACLOSE: i64 = 3;
-
 pub static CALL_DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static STRUCT_FIELD_STORE_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static ATTR_LOOKUP_COUNT: AtomicU64 = AtomicU64::new(0);

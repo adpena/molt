@@ -151,6 +151,7 @@ syntax_names = (
     "end_offset",
     "text",
     "print_file_and_line",
+    "_metadata",
 )
 fields("syntax", syntax, syntax_names)
 for field_name in syntax_names:
@@ -166,6 +167,9 @@ SyntaxError.__init__(syntax_reinit, "newer", ("new.py", 5, 6, "new\n", 7, 8))
 fields("syntax-reinit-location", syntax_reinit, syntax_names)
 SyntaxError.__init__(syntax_reinit, "short", ("short.py", 9, 10, "short\n"))
 fields("syntax-reinit-clears-optional", syntax_reinit, syntax_names)
+metadata = {"parser": "test"}
+SyntaxError.__init__(syntax_reinit, "metadata", ("meta.py", 1, 2, "meta\n", 3, 4, metadata))
+print("syntax metadata identity", syntax_reinit._metadata is metadata)
 constructor_error("syntax-keyword", lambda: SyntaxError("x", bad=1))
 
 

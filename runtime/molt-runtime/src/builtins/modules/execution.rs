@@ -31,7 +31,7 @@ struct ExecutionContext {
     metadata: ExecutionMetadata,
     module_bits: u64,
     sys_modules_swap: Option<SysModulesSwap>,
-    metadata_override_pending: u8,
+    metadata_override_pending: MetadataOverridePending,
     spec_metadata_pending: bool,
 }
 
@@ -50,18 +50,44 @@ pub(crate) enum ExecutionMetadata {
     ImportContainer(String),
 }
 
-const EXECUTION_NAME_PENDING: u8 = 1 << 0;
-const SCRIPT_FILE_PENDING: u8 = 1 << 1;
-const SCRIPT_PACKAGE_PENDING: u8 = 1 << 2;
-const SCRIPT_SPEC_PENDING: u8 = 1 << 3;
-const SCRIPT_METADATA_PENDING: u8 =
-    EXECUTION_NAME_PENDING | SCRIPT_FILE_PENDING | SCRIPT_PACKAGE_PENDING | SCRIPT_SPEC_PENDING;
-/// `Loader.exec_module` sets no module metadata: CPython runs
-/// `_init_module_attrs` only in `module_from_spec`, which bound `__path__` to
-/// the spec's `submodule_search_locations` object. The compiled prologue keeps
-/// each value the module already has and stores none it lacks.
-const LOADER_PATH_PENDING: u8 = 1 << 4;
-const LOADER_METADATA_PENDING: u8 = SCRIPT_METADATA_PENDING | LOADER_PATH_PENDING;
+#[derive(Default)]
+struct MetadataOverridePending {
+    name: bool,
+    file: bool,
+    package: bool,
+    spec: bool,
+    path: bool,
+}
+
+impl MetadataOverridePending {
+    fn for_execution(metadata: &ExecutionMetadata) -> Self {
+        let script = matches!(metadata, ExecutionMetadata::ScriptFile(_));
+        let loader = matches!(metadata, ExecutionMetadata::LoaderNamespace { .. });
+        Self {
+            name: true,
+            file: script || loader,
+            package: script || loader || matches!(metadata, ExecutionMetadata::ImportContainer(_)),
+            spec: script || loader,
+            // module_from_spec binds the exact list. The loader's compiled
+            // prologue keeps that value and stores nothing if it is absent.
+            path: loader,
+        }
+    }
+
+    fn take(&mut self, attr: NameId) -> bool {
+        match attr {
+            NameId::DunderName => std::mem::take(&mut self.name),
+            NameId::DunderFile => std::mem::take(&mut self.file),
+            NameId::DunderPackage => std::mem::take(&mut self.package),
+            NameId::DunderPath => std::mem::take(&mut self.path),
+            NameId::DunderSpec => {
+                // The prologue publishes spec last. Later stores belong to the body.
+                std::mem::take(self).spec
+            }
+            _ => unreachable!("module_metadata_store admits only prologue attributes"),
+        }
+    }
+}
 
 thread_local! {
     static EXECUTION_STACK: std::mem::ManuallyDrop<RefCell<Vec<ExecutionContext>>> = const { std::mem::ManuallyDrop::new(RefCell::new(Vec::new())) };
@@ -83,7 +109,7 @@ struct SysPathSwap {
     path_bits: u64,
 }
 
-unsafe fn sys_list_attr_bits(_py: &PyToken<'_>, attr: &[u8]) -> Result<Option<u64>, u64> {
+unsafe fn sys_list_attr_bits(_py: &PyToken<'_>, attr: NameId) -> Result<Option<u64>, u64> {
     unsafe {
         let Some(sys_bits) = interpreter_sys_module(_py).inspect(|bits| inc_ref_bits(_py, *bits))
         else {
@@ -97,15 +123,13 @@ unsafe fn sys_list_attr_bits(_py: &PyToken<'_>, attr: &[u8]) -> Result<Option<u6
             dec_ref_bits(_py, sys_bits);
             return Ok(None);
         }
-        let attr_ptr = alloc_string(_py, attr);
-        if attr_ptr.is_null() {
+        let attr_bits = attr.bits(_py);
+        if attr_bits == 0 {
             dec_ref_bits(_py, sys_bits);
             return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
         }
-        let attr_bits = MoltObject::from_ptr(attr_ptr).bits();
         let value_bits =
             crate::builtins::attributes::attr_lookup_ptr(_py, sys_ptr, attr_bits).into_result();
-        dec_ref_bits(_py, attr_bits);
         dec_ref_bits(_py, sys_bits);
         let Some(value_bits) = value_bits.map_err(|()| MoltObject::none().bits())? else {
             return Ok(None);
@@ -118,7 +142,7 @@ unsafe fn sys_list_attr_bits(_py: &PyToken<'_>, attr: &[u8]) -> Result<Option<u6
             return Err(raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                &format!("sys.{} must be a list", String::from_utf8_lossy(attr)),
+                &format!("sys.{} must be a list", attr.as_str()),
             ));
         }
         Ok(Some(value_bits))
@@ -127,7 +151,7 @@ unsafe fn sys_list_attr_bits(_py: &PyToken<'_>, attr: &[u8]) -> Result<Option<u6
 
 pub(super) unsafe fn execution_sys_path_entries(_py: &PyToken<'_>) -> Result<Vec<String>, u64> {
     unsafe {
-        let Some(path_bits) = sys_list_attr_bits(_py, b"path")? else {
+        let Some(path_bits) = sys_list_attr_bits(_py, NameId::Path)? else {
             return Ok(Vec::new());
         };
         let path_ptr = obj_from_bits(path_bits)
@@ -146,7 +170,7 @@ pub(super) unsafe fn execution_sys_path_entries(_py: &PyToken<'_>) -> Result<Vec
 
 unsafe fn begin_argv0_swap(_py: &PyToken<'_>, argv0: &str) -> Result<Option<Argv0Swap>, u64> {
     unsafe {
-        let Some(argv_bits) = sys_list_attr_bits(_py, b"argv")? else {
+        let Some(argv_bits) = sys_list_attr_bits(_py, NameId::Argv)? else {
             return Ok(None);
         };
         let argv_ptr = obj_from_bits(argv_bits)
@@ -204,7 +228,7 @@ unsafe fn restore_argv0_swap(_py: &PyToken<'_>, swap: Option<Argv0Swap>) {
             return;
         };
         let saved = save_pending_exception(_py);
-        if let Ok(Some(argv_bits)) = sys_list_attr_bits(_py, b"argv") {
+        if let Ok(Some(argv_bits)) = sys_list_attr_bits(_py, NameId::Argv) {
             let argv_ptr = obj_from_bits(argv_bits)
                 .as_ptr()
                 .expect("validated sys.argv list");
@@ -225,7 +249,7 @@ unsafe fn restore_argv0_swap(_py: &PyToken<'_>, swap: Option<Argv0Swap>) {
 
 unsafe fn begin_sys_path_swap(_py: &PyToken<'_>, path: &str) -> Result<Option<SysPathSwap>, u64> {
     unsafe {
-        let Some(path_list_bits) = sys_list_attr_bits(_py, b"path")? else {
+        let Some(path_list_bits) = sys_list_attr_bits(_py, NameId::Path)? else {
             return Ok(None);
         };
         let path_list_ptr = obj_from_bits(path_list_bits)
@@ -257,7 +281,7 @@ unsafe fn restore_sys_path_swap(_py: &PyToken<'_>, swap: Option<SysPathSwap>) {
             return;
         };
         let saved = save_pending_exception(_py);
-        if let Ok(Some(path_list_bits)) = sys_list_attr_bits(_py, b"path") {
+        if let Ok(Some(path_list_bits)) = sys_list_attr_bits(_py, NameId::Path) {
             let path_list_ptr = obj_from_bits(path_list_bits)
                 .as_ptr()
                 .expect("validated sys.path list");
@@ -334,17 +358,15 @@ pub(super) unsafe fn module_dict_ptr(_py: &PyToken<'_>, module_bits: u64) -> Res
 unsafe fn set_module_dict_name(
     _py: &PyToken<'_>,
     dict_ptr: *mut u8,
-    name: &[u8],
+    name: NameId,
     value_bits: u64,
 ) -> Result<(), u64> {
     unsafe {
-        let key_ptr = alloc_string(_py, name);
-        if key_ptr.is_null() {
+        let key_bits = name.bits(_py);
+        if key_bits == 0 {
             return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
         }
-        let key_bits = MoltObject::from_ptr(key_ptr).bits();
         let completed = dict_set_in_place(_py, dict_ptr, key_bits, value_bits);
-        dec_ref_bits(_py, key_bits);
         if !completed {
             Err(MoltObject::none().bits())
         } else {
@@ -356,7 +378,7 @@ unsafe fn set_module_dict_name(
 unsafe fn set_module_dict_text(
     _py: &PyToken<'_>,
     dict_ptr: *mut u8,
-    name: &[u8],
+    name: NameId,
     value: &str,
 ) -> Result<(), u64> {
     unsafe {
@@ -542,16 +564,20 @@ pub(super) fn on_module_publish(
     // has already initialized `__name__`, so this must happen at publication
     // rather than waiting for a later MODULE_SET_ATTR that may never exist.
     unsafe {
-        set_module_dict_text(_py, module_dict_ptr, b"__name__", &run_name)?;
+        set_module_dict_text(_py, module_dict_ptr, NameId::DunderName, &run_name)?;
         if let ExecutionMetadata::ScriptFile(script_path) = &metadata {
-            set_module_dict_text(_py, module_dict_ptr, b"__file__", script_path)?;
+            set_module_dict_text(_py, module_dict_ptr, NameId::DunderFile, script_path)?;
             let package = run_name
                 .rsplit_once('.')
                 .map(|(prefix, _)| prefix)
                 .unwrap_or_default();
-            set_module_dict_text(_py, module_dict_ptr, b"__package__", package)?;
-            for name in [b"__spec__".as_slice(), b"__cached__", b"__loader__"] {
-                if name == b"__cached__"
+            set_module_dict_text(_py, module_dict_ptr, NameId::DunderPackage, package)?;
+            for name in [
+                NameId::DunderSpec,
+                NameId::DunderCached,
+                NameId::DunderLoader,
+            ] {
+                if name == NameId::DunderCached
                     && crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
                 {
                     continue;
@@ -632,37 +658,19 @@ pub(super) fn module_metadata_store(
     _py: &PyToken<'_>,
     module_bits: u64,
     attr_bits: u64,
+    attr: Option<NameId>,
 ) -> Result<MetadataStore, u64> {
+    let Some(
+        attr @ (NameId::DunderName
+        | NameId::DunderFile
+        | NameId::DunderPackage
+        | NameId::DunderPath
+        | NameId::DunderSpec),
+    ) = attr
+    else {
+        return Ok(MetadataStore::Body);
+    };
     let runtime_id = runtime_state(_py) as *const _ as usize;
-    // Every module global store comes here, so the common answer costs no
-    // allocation: the context decides first, then the name's bytes in place.
-    let window_open = EXECUTION_STACK.with(|stack| {
-        stack.borrow().last().is_some_and(|ctx| {
-            ctx.runtime_id == runtime_id
-                && ctx.module_bits == module_bits
-                && ctx.metadata_override_pending != 0
-        })
-    });
-    if !window_open {
-        return Ok(MetadataStore::Body);
-    }
-    // SAFETY: the match neither calls back nor retires a reference.
-    let attr = unsafe {
-        crate::object::ops_format::with_string_bytes(
-            obj_from_bits(attr_bits),
-            |bytes| match bytes {
-                b"__name__" => Some(NameId::DunderName),
-                b"__file__" => Some(NameId::DunderFile),
-                b"__package__" => Some(NameId::DunderPackage),
-                b"__path__" => Some(NameId::DunderPath),
-                b"__spec__" => Some(NameId::DunderSpec),
-                _ => None,
-            },
-        )
-    };
-    let Some(Some(attr)) = attr else {
-        return Ok(MetadataStore::Body);
-    };
     enum MetadataOverride {
         Text(Option<String>),
         Existing,
@@ -670,60 +678,38 @@ pub(super) fn module_metadata_store(
     let metadata_override = EXECUTION_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
         let ctx = stack.last_mut()?;
-        if ctx.runtime_id != runtime_id || ctx.module_bits != module_bits {
+        if ctx.runtime_id != runtime_id
+            || ctx.module_bits != module_bits
+            || !ctx.metadata_override_pending.take(attr)
+        {
             return None;
         }
-        let pending = ctx.metadata_override_pending;
-        if attr == NameId::DunderSpec {
-            // The prologue admits the spec after its other metadata. The body
-            // owns every later store, including the first __name__ assignment
-            // when the prologue used MODULE_NEW to set the initial name.
-            ctx.metadata_override_pending = 0;
-        }
-        let (bit, value) = match (&ctx.metadata, attr) {
-            (_, NameId::DunderName) => (
-                EXECUTION_NAME_PENDING,
-                MetadataOverride::Text(Some(ctx.run_name.clone())),
-            ),
-            (ExecutionMetadata::ScriptFile(path), NameId::DunderFile) => (
-                SCRIPT_FILE_PENDING,
-                MetadataOverride::Text(Some(path.clone())),
-            ),
-            (ExecutionMetadata::ScriptFile(_), NameId::DunderPackage) => (
-                SCRIPT_PACKAGE_PENDING,
+        Some(match (&ctx.metadata, attr) {
+            (_, NameId::DunderName) => MetadataOverride::Text(Some(ctx.run_name.clone())),
+            (ExecutionMetadata::ScriptFile(path), NameId::DunderFile) => {
+                MetadataOverride::Text(Some(path.clone()))
+            }
+            (ExecutionMetadata::ScriptFile(_), NameId::DunderPackage) => {
                 MetadataOverride::Text(Some(
                     ctx.run_name
                         .rsplit_once('.')
                         .map(|(package, _)| package.to_string())
                         .unwrap_or_default(),
-                )),
-            ),
-            (ExecutionMetadata::ScriptFile(_), NameId::DunderSpec) => {
-                (SCRIPT_SPEC_PENDING, MetadataOverride::Text(None))
+                ))
             }
-            (ExecutionMetadata::ImportContainer(_), NameId::DunderPackage) => (
-                SCRIPT_PACKAGE_PENDING,
-                MetadataOverride::Text(Some(String::new())),
-            ),
-            (ExecutionMetadata::LoaderNamespace { .. }, NameId::DunderFile) => {
-                (SCRIPT_FILE_PENDING, MetadataOverride::Existing)
+            (ExecutionMetadata::ScriptFile(_), NameId::DunderSpec) => MetadataOverride::Text(None),
+            (ExecutionMetadata::ImportContainer(_), NameId::DunderPackage) => {
+                MetadataOverride::Text(Some(String::new()))
             }
-            (ExecutionMetadata::LoaderNamespace { .. }, NameId::DunderPackage) => {
-                (SCRIPT_PACKAGE_PENDING, MetadataOverride::Existing)
-            }
-            (ExecutionMetadata::LoaderNamespace { .. }, NameId::DunderPath) => {
-                (LOADER_PATH_PENDING, MetadataOverride::Existing)
-            }
-            (ExecutionMetadata::LoaderNamespace { .. }, NameId::DunderSpec) => {
-                (SCRIPT_SPEC_PENDING, MetadataOverride::Existing)
-            }
+            (
+                ExecutionMetadata::LoaderNamespace { .. },
+                NameId::DunderFile
+                | NameId::DunderPackage
+                | NameId::DunderPath
+                | NameId::DunderSpec,
+            ) => MetadataOverride::Existing,
             _ => return None,
-        };
-        if pending & bit == 0 {
-            return None;
-        }
-        ctx.metadata_override_pending &= !bit;
-        Some(value)
+        })
     });
     let Some(metadata_override) = metadata_override else {
         return Ok(MetadataStore::Body);
@@ -764,9 +750,12 @@ pub(super) fn module_metadata_store(
 pub(super) unsafe fn after_module_metadata_set(
     _py: &PyToken<'_>,
     module_bits: u64,
-    attr_bits: u64,
+    attr: Option<NameId>,
     effective_val_bits: u64,
 ) -> Result<(), u64> {
+    if attr != Some(NameId::DunderSpec) {
+        return Ok(());
+    }
     unsafe {
         enum SpecMetadataAction {
             Skip,
@@ -774,13 +763,6 @@ pub(super) unsafe fn after_module_metadata_set(
             ImportContainer,
         }
         let runtime_id = runtime_state(_py) as *const _ as usize;
-        let is_spec = crate::object::ops_format::string_obj_matches_bytes(
-            obj_from_bits(attr_bits),
-            b"__spec__",
-        );
-        if !is_spec {
-            return Ok(());
-        }
         let metadata = EXECUTION_STACK.with(|stack| {
             let mut stack = stack.borrow_mut();
             let ctx = stack.last_mut()?;
@@ -812,18 +794,14 @@ pub(super) unsafe fn after_module_metadata_set(
                     "run_path import container has no module spec",
                 ));
             }
-            let name_ptr = alloc_string(_py, b"name");
-            let value_ptr = alloc_string(_py, b"__main__");
-            if name_ptr.is_null() || value_ptr.is_null() {
-                if !name_ptr.is_null() {
-                    dec_ref_bits(_py, MoltObject::from_ptr(name_ptr).bits());
-                }
-                if !value_ptr.is_null() {
-                    dec_ref_bits(_py, MoltObject::from_ptr(value_ptr).bits());
-                }
+            let name_bits = NameId::Name.bits(_py);
+            if name_bits == 0 {
                 return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
             }
-            let name_bits = MoltObject::from_ptr(name_ptr).bits();
+            let value_ptr = alloc_string(_py, NameId::DunderMain.as_c_str().to_bytes());
+            if value_ptr.is_null() {
+                return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
+            }
             let value_bits = MoltObject::from_ptr(value_ptr).bits();
             let result = crate::molt_set_attr_name_attached_body(
                 _py,
@@ -831,7 +809,6 @@ pub(super) unsafe fn after_module_metadata_set(
                 name_bits,
                 value_bits,
             );
-            dec_ref_bits(_py, name_bits);
             dec_ref_bits(_py, value_bits);
             if !obj_from_bits(result).is_none() {
                 dec_ref_bits(_py, result);
@@ -842,21 +819,19 @@ pub(super) unsafe fn after_module_metadata_set(
         }
         let dict_ptr = module_dict_ptr(_py, module_bits)?;
         for (spec_name, module_name) in [
-            (b"loader".as_slice(), b"__loader__".as_slice()),
-            (b"cached".as_slice(), b"__cached__".as_slice()),
+            (NameId::Loader, NameId::DunderLoader),
+            (NameId::Cached, NameId::DunderCached),
         ] {
-            let name_ptr = alloc_string(_py, spec_name);
-            if name_ptr.is_null() {
+            let name_bits = spec_name.bits(_py);
+            if name_bits == 0 {
                 return Err(crate::builtins::exceptions::ExceptionSentinel::exception_sentinel());
             }
-            let name_bits = MoltObject::from_ptr(name_ptr).bits();
             let value_bits = molt_getattr_builtin_attached_body(
                 _py,
                 effective_val_bits,
                 name_bits,
                 MoltObject::none().bits(),
             );
-            dec_ref_bits(_py, name_bits);
             if exception_pending(_py) {
                 if !obj_from_bits(value_bits).is_none() {
                     dec_ref_bits(_py, value_bits);
@@ -865,7 +840,7 @@ pub(super) unsafe fn after_module_metadata_set(
             }
             // runpy still reads spec.cached in 3.15, but no longer overlays
             // __cached__; an existing init_globals value remains untouched.
-            let set_result = if module_name == b"__cached__"
+            let set_result = if module_name == NameId::DunderCached
                 && crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
             {
                 Ok(())
@@ -1036,12 +1011,7 @@ pub(crate) fn execute_compiled_module(
         }
         _ => None,
     };
-    let metadata_override_pending = match &metadata {
-        ExecutionMetadata::ScriptFile(_) => SCRIPT_METADATA_PENDING,
-        ExecutionMetadata::ImportContainer(_) => EXECUTION_NAME_PENDING | SCRIPT_PACKAGE_PENDING,
-        ExecutionMetadata::Module { .. } => EXECUTION_NAME_PENDING,
-        ExecutionMetadata::LoaderNamespace { .. } => LOADER_METADATA_PENDING,
-    };
+    let metadata_override_pending = MetadataOverridePending::for_execution(&metadata);
     EXECUTION_STACK.with(|stack| {
         stack.borrow_mut().push(ExecutionContext {
             runtime_id,

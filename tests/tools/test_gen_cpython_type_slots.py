@@ -10,12 +10,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_type_slot_authority_is_complete_and_generated_header_is_current() -> None:
     generator = gen_cpython_type_slots
-    slots = generator.load_slots()
+    end, floor, slots = generator.load_slots()
 
+    assert end == 0
     assert len(slots) == 81
-    assert slots[0] == ("Py_bf_getbuffer", 1)
-    assert slots[-1] == ("Py_am_send", 81)
-    assert generator.OUTPUT.read_text(encoding="utf-8") == generator.render(slots)
+    assert slots[:4] == (
+        ("Py_bf_getbuffer", 1, 88),
+        ("Py_bf_releasebuffer", 2, 89),
+        ("Py_mp_ass_subscript", 3, 90),
+        ("Py_mp_length", 4, 91),
+    )
+    assert slots[-1] == ("Py_am_send", 81, 81)
+    assert generator.OUTPUT.read_text(encoding="utf-8") == generator.render(
+        end, floor, slots
+    )
+    assert (
+        generator.RUST.read_text(encoding="utf-8")
+        == generator.generated_outputs()[generator.RUST]
+    )
     assert generator.OUTPUT == ROOT / "include/molt/shared/_molt_typeslots.generated.h"
     shared_spec = (ROOT / "include/molt/shared/_type_spec_abi.h").read_text(
         encoding="utf-8"

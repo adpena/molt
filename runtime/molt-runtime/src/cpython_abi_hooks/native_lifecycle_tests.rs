@@ -141,8 +141,10 @@ fn both_c_headers_share_physical_type_factories_and_mro_module_observers() {
             ("public", molt_public_type_factory_probe as TypeFactoryProbe),
         ] {
             let mut slots = [PyModuleDef_Slot {
-                slot: 0,
-                value: ptr::null_mut(),
+                slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                    raw: ptr::null_mut(),
+                },
             }];
             let mut definitions: [PyModuleDef; 3] = std::mem::zeroed();
             let mut module_owners = Vec::new();
@@ -151,7 +153,7 @@ fn both_c_headers_share_physical_type_factories_and_mro_module_observers() {
                 .enumerate()
             {
                 let definition = &mut definitions[index];
-                definition.m_base.ob_base.ob_refcnt = 1;
+                definition.m_base.ob_base.refcount.set(1);
                 definition.m_name = name.as_ptr();
                 definition.m_size = std::mem::size_of::<u64>() as Py_ssize_t;
                 definition.m_slots = slots.as_mut_ptr();
@@ -177,7 +179,7 @@ fn both_c_headers_share_physical_type_factories_and_mro_module_observers() {
                 let module = OwnedPyObject::from_owned(modules::PyModule_FromDefAndSpec2(
                     definition,
                     spec.as_ptr(),
-                    1013,
+                    molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
                 ));
                 assert!(!module.as_ptr().is_null());
                 assert_eq!(modules::PyModule_ExecDef(module.as_ptr(), definition), 0);
@@ -191,11 +193,11 @@ fn both_c_headers_share_physical_type_factories_and_mro_module_observers() {
             }
             let module_a = module_owners[0].as_ptr();
             let module_b = module_owners[1].as_ptr();
-            let module_refs = ((*module_a).ob_refcnt, (*module_b).ob_refcnt);
+            let module_refs = ((*module_a).refcount.get(), (*module_b).refcount.get());
             let mut metaclass =
                 NativeType::<PyTypeObject>::subtype(&raw mut PyType_Type, c"TypeFactoryMeta");
             assert_eq!(metaclass.ready(), 0);
-            let meta_refs = metaclass.ob_base.ob_base.ob_refcnt;
+            let meta_refs = metaclass.ob_base.ob_base.refcount.get();
             let mut types = [ptr::null_mut(); 13];
             let mut buffer_layout = [usize::MAX; 13];
             let result = probe(
@@ -285,11 +287,11 @@ fn both_c_headers_share_physical_type_factories_and_mro_module_observers() {
                 ))
             );
             assert_eq!(
-                ((*module_a).ob_refcnt, (*module_b).ob_refcnt),
+                ((*module_a).refcount.get(), (*module_b).refcount.get()),
                 module_refs,
                 "the type module edges must be released with their type owners"
             );
-            assert_eq!(metaclass.ob_base.ob_base.ob_refcnt, meta_refs);
+            assert_eq!(metaclass.ob_base.ob_base.refcount.get(), meta_refs);
             assert!(errors::PyErr_Occurred().is_null());
             assert!(!crate::exception_pending(py));
         }
@@ -335,7 +337,7 @@ fn spec_construction_and_repeated_abi_bootstrap_preserve_live_builtin_shells() {
         };
         let before: Vec<_> = shells.iter().map(|&kind| snapshot(kind)).collect();
         let mut slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         }];
         let mut spec = PyType_Spec {
@@ -399,14 +401,14 @@ fn generic_object_and_spec_type_retire_through_their_real_allocation_owners() {
             NativeType::<PyTypeObject>::subtype(&raw mut PyType_Type, c"HeapAllocationOwner");
         metaclass.tp_free = Some(observe_type_free);
         assert_eq!(metaclass.ready(), 0);
-        let meta_refs = metaclass.ob_base.ob_base.ob_refcnt;
+        let meta_refs = metaclass.ob_base.ob_base.refcount.get();
         let mut slots = [
             PyType_Slot {
                 slot: molt_cpython_abi::type_slots::Py_tp_free,
                 pfunc: observe_object_free as *const () as *mut c_void,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -432,13 +434,13 @@ fn generic_object_and_spec_type_retire_through_their_real_allocation_owners() {
         assert!(crate::object::gc::native_gc_is_tracked(
             class.as_ptr().addr()
         ));
-        let class_refs = (*class.as_ptr()).ob_refcnt;
+        let class_refs = (*class.as_ptr()).refcount.get();
         let instance =
             refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(class_ptr, 0));
         assert!(!instance.as_ptr().is_null());
-        assert_eq!((*class.as_ptr()).ob_refcnt, class_refs + 1);
+        assert_eq!((*class.as_ptr()).refcount.get(), class_refs + 1);
         drop(instance);
-        assert_eq!((*class.as_ptr()).ob_refcnt, class_refs);
+        assert_eq!((*class.as_ptr()).refcount.get(), class_refs);
         assert_eq!(OBJECT_FREES.load(Ordering::SeqCst), 2);
         // Explicit clear is the public cycle-breaking boundary, not a fixture
         // destructor: it must leave the owned type valid until its last DECREF.
@@ -452,13 +454,13 @@ fn generic_object_and_spec_type_retire_through_their_real_allocation_owners() {
         drop(class);
         assert_eq!(TYPE_FREES.load(Ordering::SeqCst), 1);
         assert!(!crate::object::gc::native_gc_is_enrolled(address));
-        assert_eq!(metaclass.ob_base.ob_base.ob_refcnt, meta_refs);
+        assert_eq!(metaclass.ob_base.ob_base.refcount.get(), meta_refs);
         assert_eq!(errors::PyErr_Occurred(), pending);
         errors::PyErr_Clear();
 
         // A rejected slot must free partially initialized names and native GC
         // storage while preserving the actual construction exception.
-        slots[0].slot = i32::MAX;
+        slots[0].slot = TypeSlotCode::from_abi(i32::MAX);
         spec.slots = slots.as_mut_ptr();
         let failed = typeobj::PyType_FromMetaclass(
             &raw mut *metaclass,
@@ -473,7 +475,7 @@ fn generic_object_and_spec_type_retire_through_their_real_allocation_owners() {
             1,
             "invalid slots fail before allocator callbacks"
         );
-        assert_eq!(metaclass.ob_base.ob_base.ob_refcnt, meta_refs);
+        assert_eq!(metaclass.ob_base.ob_base.refcount.get(), meta_refs);
         errors::PyErr_Clear();
         assert!(!crate::exception_pending(py));
     });
@@ -537,7 +539,7 @@ fn spec_member_storage_bases_and_allocator_failures_share_one_transaction() {
         metaclass.tp_free = Some(observe_type_free);
         assert_eq!(metaclass.ready(), 0);
         let mut base_slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         }];
         let mut base_spec = PyType_Spec {
@@ -563,9 +565,9 @@ fn spec_member_storage_bases_and_allocator_failures_share_one_transaction() {
         let mut members = vec![
             PyMemberDef {
                 name: c"value".as_ptr(),
-                type_: 19,
+                type_: MemberType::PYSSIZET,
                 offset: 0,
-                flags: Py_RELATIVE_OFFSET,
+                flags: MemberFlags::RELATIVE_OFFSET,
                 doc: ptr::null(),
             },
             std::mem::zeroed(),
@@ -580,7 +582,7 @@ fn spec_member_storage_bases_and_allocator_failures_share_one_transaction() {
                 pfunc: members.as_mut_ptr().cast(),
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -606,7 +608,7 @@ fn spec_member_storage_bases_and_allocator_failures_share_one_transaction() {
                 class.as_ptr().cast::<u8>().offset(metaclass.tp_basicsize)
             );
             let member = &*(*type_).tp_members;
-            assert_eq!(member.flags & Py_RELATIVE_OFFSET, 0);
+            assert!(!member.flags.contains(MemberFlags::RELATIVE_OFFSET));
             assert!(member.offset >= std::mem::size_of::<PyObject>() as isize);
             assert!((*(*type_).tp_members.add(1)).name.is_null());
             let instance =
@@ -754,7 +756,7 @@ fn heap_subtype_owns_members_finalization_and_foreign_base_type_release() {
                 pfunc: count_finalization as *const () as *mut c_void,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -770,7 +772,7 @@ fn heap_subtype_owns_members_finalization_and_foreign_base_type_release() {
             (&raw mut *foreign_base).cast(),
         ));
         assert!(!class.as_ptr().is_null());
-        let count = (*class.as_ptr()).ob_refcnt;
+        let count = (*class.as_ptr()).refcount.get();
         let instance = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
             class.as_ptr().cast(),
             0,
@@ -779,16 +781,16 @@ fn heap_subtype_owns_members_finalization_and_foreign_base_type_release() {
         drop(instance);
         assert_eq!(FINALIZER_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(OBJECT_FREES.load(Ordering::SeqCst), 1);
-        assert_eq!((*class.as_ptr()).ob_refcnt, count);
+        assert_eq!((*class.as_ptr()).refcount.get(), count);
         assert_eq!(typeobj::molt_type_clear(class.as_ptr()), 0);
         drop(class);
 
         let mut members = [
             PyMemberDef {
                 name: c"child".as_ptr(),
-                type_: 16,
+                type_: MemberType::OBJECT_EX,
                 offset: std::mem::size_of::<PyObject>() as isize,
-                flags: 0,
+                flags: MemberFlags::NONE,
                 doc: ptr::null(),
             },
             std::mem::zeroed(),
@@ -879,7 +881,7 @@ fn terminal_type_change_retires_the_old_class_and_uses_the_new_free() {
                 pfunc: old_owner_free as *const () as *mut c_void,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -897,7 +899,7 @@ fn terminal_type_change_retires_the_old_class_and_uses_the_new_free() {
         let old_address = old.as_ptr().addr();
         slots[0].slot = molt_cpython_abi::type_slots::Py_tp_free;
         slots[0].pfunc = observe_object_free as *const () as *mut c_void;
-        slots[1].slot = 0;
+        slots[1].slot = TypeSlotCode::END;
         spec.slots = slots.as_mut_ptr();
         spec.name = c"lifecycle.TerminalNew".as_ptr();
         let new = refcount::OwnedPyObject::from_owned(typeobj::PyType_FromSpecWithBases(
@@ -906,7 +908,7 @@ fn terminal_type_change_retires_the_old_class_and_uses_the_new_free() {
         ));
         assert!(!old.as_ptr().is_null() && !new.as_ptr().is_null());
         REPLACEMENT_TYPE.store(new.as_ptr().cast(), Ordering::SeqCst);
-        let count = (*new.as_ptr()).ob_refcnt;
+        let count = (*new.as_ptr()).refcount.get();
         let instance = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
             old.as_ptr().cast(),
             0,
@@ -919,7 +921,7 @@ fn terminal_type_change_retires_the_old_class_and_uses_the_new_free() {
         assert_eq!(FINALIZER_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(OLD_OWNER_FREES.load(Ordering::SeqCst), 0);
         assert_eq!(OBJECT_FREES.load(Ordering::SeqCst), 1);
-        assert_eq!((*new.as_ptr()).ob_refcnt, count);
+        assert_eq!((*new.as_ptr()).refcount.get(), count);
         REPLACEMENT_TYPE.store(ptr::null_mut(), Ordering::SeqCst);
         assert_eq!(typeobj::molt_type_clear(new.as_ptr()), 0);
         assert!(!crate::exception_pending(py));
@@ -933,9 +935,9 @@ fn spec_offsets_are_checked_and_negative_dict_owners_are_collected() {
         let mut members = [
             PyMemberDef {
                 name: c"__dictoffset__".as_ptr(),
-                type_: 19,
+                type_: MemberType::PYSSIZET,
                 offset: (2 * std::mem::size_of::<PyObject>()) as isize,
-                flags: 1,
+                flags: MemberFlags::READONLY,
                 doc: ptr::null(),
             },
             std::mem::zeroed(),
@@ -946,7 +948,7 @@ fn spec_offsets_are_checked_and_negative_dict_owners_are_collected() {
                 pfunc: members.as_mut_ptr().cast(),
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -1007,7 +1009,7 @@ fn spec_offsets_are_checked_and_negative_dict_owners_are_collected() {
         assert_eq!(typeobj::molt_type_clear(class.as_ptr()), 0);
 
         spec.basicsize = 0;
-        slots[0].slot = 0;
+        slots[0].slot = TypeSlotCode::END;
         spec.slots = slots.as_mut_ptr();
         for base in [
             &raw mut PyDict_Type,
@@ -1047,7 +1049,7 @@ fn non_gc_resurrection_and_type_change_reread_the_terminal_storage_owner() {
                 pfunc: observe_object_free as *const () as *mut c_void,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -1076,7 +1078,7 @@ fn non_gc_resurrection_and_type_change_reread_the_terminal_storage_owner() {
         assert!(!instance.as_ptr().is_null());
         assert_eq!(typeobj::molt_type_clear(old_class.as_ptr()), 0);
         drop(old_class);
-        let new_refs = (*new_class.as_ptr()).ob_refcnt;
+        let new_refs = (*new_class.as_ptr()).refcount.get();
         errors::PyErr_SetString(
             (&raw mut PyExc_ValueError).cast(),
             c"preserve through type change".as_ptr(),
@@ -1093,7 +1095,7 @@ fn non_gc_resurrection_and_type_change_reread_the_terminal_storage_owner() {
         drop(resurrected);
         assert_eq!(FINALIZER_CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(OBJECT_FREES.load(Ordering::SeqCst), 1);
-        assert_eq!((*new_class.as_ptr()).ob_refcnt, new_refs);
+        assert_eq!((*new_class.as_ptr()).refcount.get(), new_refs);
         assert_eq!(errors::PyErr_Occurred(), pending);
         errors::PyErr_Clear();
         assert_eq!(typeobj::molt_type_clear(new_class.as_ptr()), 0);
@@ -1118,7 +1120,7 @@ fn native_numeric_tuple_and_bytearray_subclasses_use_their_own_allocator() {
                 pfunc: observe_object_free as *const () as *mut c_void,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -1141,14 +1143,14 @@ fn native_numeric_tuple_and_bytearray_subclasses_use_their_own_allocator() {
                 base.cast(),
             ));
             assert!(!class.as_ptr().is_null());
-            let count = (*class.as_ptr()).ob_refcnt;
+            let count = (*class.as_ptr()).refcount.get();
             let instance = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
                 class.as_ptr().cast(),
                 0,
             ));
             assert!(!instance.as_ptr().is_null());
             drop(instance);
-            assert_eq!((*class.as_ptr()).ob_refcnt, count);
+            assert_eq!((*class.as_ptr()).refcount.get(), count);
             assert_eq!(typeobj::molt_type_clear(class.as_ptr()), 0);
         }
         assert_eq!(OBJECT_FREES.load(Ordering::SeqCst), 5);
@@ -1181,7 +1183,7 @@ fn native_list_subclass_resurrection_and_terminal_free_follow_target_python() {
                         pfunc: observe_object_free as *const () as *mut c_void,
                     },
                     PyType_Slot {
-                        slot: 0,
+                        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                         pfunc: ptr::null_mut(),
                     },
                 ];
@@ -1197,7 +1199,7 @@ fn native_list_subclass_resurrection_and_terminal_free_follow_target_python() {
                     (&raw mut PyList_Type).cast(),
                 ));
                 assert!(!class.as_ptr().is_null());
-                let type_refs = (*class.as_ptr()).ob_refcnt;
+                let type_refs = (*class.as_ptr()).refcount.get();
                 REPLACEMENT_TYPE.store(class.as_ptr().cast(), Ordering::SeqCst);
                 let _cleanup = std::mem::DropGuard::new((), |()| {
                     REPLACEMENT_TYPE.store(ptr::null_mut(), Ordering::SeqCst);
@@ -1218,7 +1220,7 @@ fn native_list_subclass_resurrection_and_terminal_free_follow_target_python() {
                     sequences::PyList_Append(instance.as_ptr(), child.as_ptr()),
                     0
                 );
-                assert_eq!((*child.as_ptr()).ob_refcnt, 2);
+                assert_eq!((*child.as_ptr()).refcount.get(), 2);
                 drop(instance);
                 let resurrected = refcount::OwnedPyObject::from_owned(
                     RESURRECTED.swap(ptr::null_mut(), Ordering::SeqCst),
@@ -1236,8 +1238,8 @@ fn native_list_subclass_resurrection_and_terminal_free_follow_target_python() {
                 REPLACEMENT_TYPE.store(ptr::null_mut(), Ordering::SeqCst);
                 assert_eq!(FINALIZER_CALLS.load(Ordering::SeqCst), 1);
                 assert_eq!(OBJECT_FREES.load(Ordering::SeqCst), expected_custom_frees);
-                assert_eq!((*child.as_ptr()).ob_refcnt, 1);
-                assert_eq!((*class.as_ptr()).ob_refcnt, type_refs);
+                assert_eq!((*child.as_ptr()).refcount.get(), 1);
+                assert_eq!((*class.as_ptr()).refcount.get(), type_refs);
                 assert!(!crate::object::gc::native_gc_is_enrolled(address));
                 assert_eq!(typeobj::molt_type_clear(class.as_ptr()), 0);
             });
@@ -1252,7 +1254,7 @@ fn heap_metaclass_cycle_exposes_its_actual_class_owner_to_the_collector() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     with_gil(|py| unsafe {
         let mut slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         }];
         let mut spec = PyType_Spec {
@@ -1309,10 +1311,7 @@ fn native_hash_readies_inherited_slots_and_limits_type_names_by_bytes() {
         base.tp_hash = Some(hash);
         assert_eq!(base.ready(), 0);
         let mut child = NativeType::subtype(&raw mut *base, c"HashUnreadyChild");
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *child,
-        };
+        let mut object = PyObject::new(1, &raw mut *child);
         assert_eq!(child.tp_flags & Py_TPFLAGS_READY, 0);
         assert!(child.tp_hash.is_none());
         assert_eq!(typeobj::PyObject_Hash(&raw mut object), 867);
@@ -1330,7 +1329,7 @@ fn native_hash_readies_inherited_slots_and_limits_type_names_by_bytes() {
         assert!(!bytes.is_null());
         assert_eq!(
             std::ffi::CStr::from_ptr(bytes).to_string_lossy(),
-            if molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.1 >= 14 {
+            if molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.minor >= 14 {
                 format!("unhashable type: '{}'", "a".repeat(199))
             } else {
                 format!("unhashable type: '{}�'", "a".repeat(199))
@@ -1440,7 +1439,7 @@ fn rejected_custom_type_allocation_revokes_custody_before_raw_free() {
             metaclass.tp_alloc = Some(allocate);
             metaclass.tp_free = Some(raw_type_free_observes_revoked_custody);
             assert_eq!(metaclass.ready(), 0);
-            let meta_refs = metaclass.ob_base.ob_base.ob_refcnt;
+            let meta_refs = metaclass.ob_base.ob_base.refcount.get();
             let mut spec = PyType_Spec {
                 name: c"storage.RejectedType".as_ptr(),
                 basicsize: std::mem::size_of::<PyObject>() as i32,
@@ -1468,7 +1467,7 @@ fn rejected_custom_type_allocation_revokes_custody_before_raw_free() {
             );
             let raised = refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
             assert!(!raised.as_ptr().is_null());
-            assert_eq!(metaclass.ob_base.ob_base.ob_refcnt, meta_refs);
+            assert_eq!(metaclass.ob_base.ob_base.refcount.get(), meta_refs);
         }
     });
 }
@@ -1485,13 +1484,13 @@ fn raw_custom_type_allocator_preserves_captured_member_extent_and_heap_ownership
         metaclass.tp_alloc = Some(raw_type_allocate_then_mutate_layout);
         metaclass.tp_free = Some(observe_type_free);
         assert_eq!(metaclass.ready(), 0);
-        let meta_refs = metaclass.ob_base.ob_base.ob_refcnt;
+        let meta_refs = metaclass.ob_base.ob_base.refcount.get();
         let mut members = [
             PyMemberDef {
                 name: c"value".as_ptr(),
-                type_: 19,
+                type_: MemberType::PYSSIZET,
                 offset: std::mem::size_of::<PyObject>() as Py_ssize_t,
-                flags: 0,
+                flags: MemberFlags::NONE,
                 doc: ptr::null(),
             },
             std::mem::zeroed(),
@@ -1502,7 +1501,7 @@ fn raw_custom_type_allocator_preserves_captured_member_extent_and_heap_ownership
                 pfunc: members.as_mut_ptr().cast(),
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             },
         ];
@@ -1533,7 +1532,7 @@ fn raw_custom_type_allocator_preserves_captured_member_extent_and_heap_ownership
         assert!((*(*type_).tp_members.add(1)).name.is_null());
         assert_ne!(memory::PyObject_GC_IsTracked(class.as_ptr()), 0);
         let name_owner = refcount::OwnedPyObject::from_borrowed((*heap).ht_name);
-        let name_refs = (*name_owner.as_ptr()).ob_refcnt;
+        let name_refs = (*name_owner.as_ptr()).refcount.get();
         // Physical name and GC ownership survive a mutable semantic flag.
         (*type_).tp_flags &= !Py_TPFLAGS_HEAPTYPE;
         assert_eq!(typeobj::molt_type_is_gc(class.as_ptr()), 0);
@@ -1546,8 +1545,8 @@ fn raw_custom_type_allocator_preserves_captured_member_extent_and_heap_ownership
         assert_eq!(typeobj::molt_type_clear(class.as_ptr()), 0);
         drop(class);
         assert_eq!(TYPE_FREES.load(Ordering::SeqCst), 1);
-        assert_eq!((*name_owner.as_ptr()).ob_refcnt, name_refs - 2);
-        assert_eq!(metaclass.ob_base.ob_base.ob_refcnt, meta_refs);
+        assert_eq!((*name_owner.as_ptr()).refcount.get(), name_refs - 2);
+        assert_eq!(metaclass.ob_base.ob_base.refcount.get(), meta_refs);
         assert!(!crate::exception_pending(py));
     });
 }
@@ -1575,7 +1574,7 @@ fn structsequence_c_headers_preserve_static_heap_hidden_and_name_contracts() {
                     as unsafe extern "C" fn(*mut PyObject) -> std::os::raw::c_int,
             ),
         ] {
-            let references = (*edge.as_ptr()).ob_refcnt;
+            let references = (*edge.as_ptr()).refcount.get();
             let status = probe(edge.as_ptr());
             if status != 0 {
                 // Keep the original indicator intact while rendering the exact
@@ -1613,7 +1612,7 @@ fn structsequence_c_headers_preserve_static_heap_hidden_and_name_contracts() {
                 panic!("{header} struct-sequence checkpoint {status}: {description}");
             }
             assert_eq!(
-                (*edge.as_ptr()).ob_refcnt,
+                (*edge.as_ptr()).refcount.get(),
                 references,
                 "{header} hidden owner retirement"
             );
@@ -1676,7 +1675,7 @@ fn native_list_abi_self_alias_follows_target_python() {
                         pfunc: list_alias_c_next as *const () as *mut c_void,
                     },
                     PyType_Slot {
-                        slot: 0,
+                        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                         pfunc: ptr::null_mut(),
                     },
                 ];
@@ -1924,7 +1923,7 @@ fn native_sequence_fast_pins_next_before_length_hint() {
             c"lifecycle.FastOuter",
             &mut [
                 slot(Py_tp_iter, fast_slot_outer_iter as *const ()),
-                slot(0, ptr::null()),
+                slot(TypeSlotCode::END, ptr::null()),
             ],
         );
         let first_class = build_type(
@@ -1933,14 +1932,14 @@ fn native_sequence_fast_pins_next_before_length_hint() {
                 slot(Py_tp_iter, fast_slot_first_iter as *const ()),
                 slot(Py_tp_iternext, fast_slot_invalid_first_pull as *const ()),
                 slot(Py_sq_length, fast_slot_first_hint as *const ()),
-                slot(0, ptr::null()),
+                slot(TypeSlotCode::END, ptr::null()),
             ],
         );
         let drain_class = build_type(
             c"lifecycle.FastDrain",
             &mut [
                 slot(Py_tp_iternext, fast_slot_old_pull as *const ()),
-                slot(0, ptr::null()),
+                slot(TypeSlotCode::END, ptr::null()),
             ],
         );
         let make = |class: &refcount::OwnedPyObject| {

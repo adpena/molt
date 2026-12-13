@@ -401,7 +401,7 @@ pub(crate) fn molt_shutil_copytree_attached_body(
 /// `shutil.rmtree(path)` → None
 pub(crate) fn molt_shutil_rmtree_attached_body(_py: &crate::PyToken<'_>, path_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.write");
+        let allowed = has_capability(_py, crate::CapabilityId::FsWrite);
         audit_capability_decision(
             "shutil.rmtree",
             "fs.write",
@@ -487,7 +487,7 @@ pub(crate) fn molt_shutil_disk_usage_attached_body(
     path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "shutil.disk_usage",
             "fs.read",
@@ -996,7 +996,7 @@ pub(crate) fn molt_shutil_chown_attached_body(
     group_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.write");
+        let allowed = has_capability(_py, crate::CapabilityId::FsWrite);
         audit_capability_decision(
             "shutil.chown",
             "fs.write",

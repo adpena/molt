@@ -1,17 +1,13 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 use crate::builtins::methods::is_missing_bits;
 use crate::object::seq_access::with_immutable_tuple_slice;
+use molt_codegen_abi::{BoundMethodPayload, CellPayload, InstanceDictTail, MappingProxyPayload};
 
 pub(crate) unsafe fn mappingproxy_mapping_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-
-unsafe fn mappingproxy_set_mapping_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
+    unsafe { (*ptr.cast::<MappingProxyPayload>()).mapping }
 }
 
 pub(crate) fn mappingproxy_class(_py: &PyToken<'_>) -> u64 {
@@ -178,11 +174,11 @@ pub(crate) fn mappingproxy_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class_configured(
         _py,
         &state.mappingproxy_class,
-        "mappingproxy",
+        crate::NameId::MappingProxy.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
-            layout_size: 16,
+            layout_size: MappingProxyPayload::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::TypesMappingProxy),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -252,7 +248,7 @@ pub(crate) fn frame_class_ready(_py: &PyToken<'_>) -> bool {
             _py,
             NativeDescriptorSpec {
                 flavor: NativeDescriptorFlavor::GetSet,
-                operation: 0,
+                operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                 owner: frame_class,
                 name,
                 doc: none,
@@ -306,7 +302,7 @@ pub(crate) fn frame_class_ready(_py: &PyToken<'_>) -> bool {
                 _py,
                 NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::GetSet,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner: frame_class,
                     name,
                     doc: none,
@@ -466,11 +462,11 @@ pub(crate) fn frame_locals_proxy_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class_configured(
         _py,
         &state.frame_locals_proxy_class,
-        "FrameLocalsProxy",
+        crate::NameId::FrameLocalsProxy.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
-            layout_size: 16,
+            layout_size: molt_codegen_abi::FrameLocalsProxyTail::INSTANCE_BYTES as i64,
             instance_shape: Some(crate::object::ObjectShapeId::TypesFrameLocalsProxy),
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -544,11 +540,11 @@ pub(crate) fn method_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &state.method_class,
-        "method",
+        crate::NameId::Method.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
-            layout_size: 16,
+            layout_size: std::mem::size_of::<BoundMethodPayload>() as i64,
             instance_shape: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::native(
                 crate::TYPE_ID_BOUND_METHOD,
@@ -597,11 +593,11 @@ pub(crate) fn simplenamespace_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &state.simplenamespace_class,
-        "SimpleNamespace",
+        crate::NameId::SimpleNamespace.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(true),
-            native_module: Some("types"),
-            layout_size: 8,
+            native_module: Some(crate::NameId::PublicTypes.as_str()),
+            layout_size: std::mem::size_of::<InstanceDictTail>() as i64,
             instance_shape: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy {
                 allows_dict: true,
@@ -624,11 +620,11 @@ pub(crate) fn capsule_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &state.capsule_class,
-        "capsule",
+        crate::NameId::Capsule.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
-            layout_size: 8,
+            layout_size: std::mem::size_of::<InstanceDictTail>() as i64,
             instance_shape: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -686,11 +682,11 @@ pub(crate) fn cell_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class_configured(
         _py,
         &state.cell_class,
-        "cell",
+        crate::NameId::Cell.as_str(),
         crate::builtins::types::RuntimeClassLayout {
             semantics: ClassSemanticPolicy::static_type(false),
             native_module: None,
-            layout_size: 8,
+            layout_size: std::mem::size_of::<CellPayload>() as i64,
             instance_shape: None,
             native_slots: Some(crate::object::class_storage::ClassSlotPolicy::default()),
         },
@@ -736,7 +732,7 @@ pub(crate) fn cell_class(_py: &PyToken<'_>) -> u64 {
                 _py,
                 NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::GetSet,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner: class_bits,
                     name,
                     doc: MoltObject::none().bits(),
@@ -830,7 +826,11 @@ pub(crate) fn molt_types_mappingproxy_new_attached_body(
         }
         let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
         unsafe {
-            mappingproxy_set_mapping_bits(inst_ptr, mapping_bits);
+            inst_ptr
+                .cast::<MappingProxyPayload>()
+                .write(MappingProxyPayload {
+                    mapping: mapping_bits,
+                });
         }
         inc_ref_bits(_py, mapping_bits);
         inst_bits
@@ -974,7 +974,11 @@ pub(crate) fn molt_types_mappingproxy_get_attached_body(
             return MoltObject::none().bits();
         }
         if is_missing_bits(_py, method) {
-            return raise_exception::<_>(_py, BuiltinExc::AttributeError, "get");
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::AttributeError,
+                crate::NameId::Get.as_str(),
+            );
         }
         let result = unsafe { call_callable2(_py, method, key_bits, default_bits) };
         dec_ref_bits(_py, method);
@@ -982,22 +986,20 @@ pub(crate) fn molt_types_mappingproxy_get_attached_body(
     })
 }
 
-fn mappingproxy_call_noargs(_py: &PyToken<'_>, self_bits: u64, name: &str) -> u64 {
+fn mappingproxy_call_noargs(_py: &PyToken<'_>, self_bits: u64, name: crate::NameId) -> u64 {
     let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
     let mapping_bits = unsafe { mappingproxy_mapping_bits(self_ptr) };
     let missing = missing_bits(_py);
-    let name_ptr = alloc_string(_py, name.as_bytes());
-    if name_ptr.is_null() {
+    let Some(name_bits) = name.owned_bits(_py) else {
         return MoltObject::none().bits();
-    }
-    let name_bits = MoltObject::from_ptr(name_ptr).bits();
+    };
     let method_bits = molt_getattr_builtin_attached_body(_py, mapping_bits, name_bits, missing);
     dec_ref_bits(_py, name_bits);
     if exception_pending(_py) {
         return MoltObject::none().bits();
     }
     if method_bits == missing {
-        return raise_exception::<_>(_py, BuiltinExc::AttributeError, name);
+        return raise_exception::<_>(_py, BuiltinExc::AttributeError, name.as_str());
     }
     let res_bits = unsafe { call_callable0(_py, method_bits) };
     dec_ref_bits(_py, method_bits);
@@ -1009,7 +1011,7 @@ pub(crate) fn molt_types_mappingproxy_keys_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        mappingproxy_call_noargs(_py, self_bits, "keys")
+        mappingproxy_call_noargs(_py, self_bits, crate::NameId::Keys)
     })
 }
 
@@ -1018,7 +1020,7 @@ pub(crate) fn molt_types_mappingproxy_items_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        mappingproxy_call_noargs(_py, self_bits, "items")
+        mappingproxy_call_noargs(_py, self_bits, crate::NameId::Items)
     })
 }
 
@@ -1027,7 +1029,7 @@ pub(crate) fn molt_types_mappingproxy_values_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        mappingproxy_call_noargs(_py, self_bits, "values")
+        mappingproxy_call_noargs(_py, self_bits, crate::NameId::Values)
     })
 }
 
@@ -1109,7 +1111,7 @@ pub(crate) extern "C" fn mappingproxy_copy(__context: u64, self_bits: u64) -> u6
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        mappingproxy_call_noargs(py, self_bits, "copy")
+        mappingproxy_call_noargs(py, self_bits, crate::NameId::Copy)
     })
 }
 
@@ -1422,7 +1424,7 @@ pub(crate) fn molt_types_simplenamespace_replace_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
             py,
-            "__replace__",
+            crate::NameId::DunderReplace.as_str(),
             args_bits,
             kwargs_bits,
         ) else {
@@ -1616,8 +1618,10 @@ pub(crate) unsafe fn types_detach_owned_edges(
 ) {
     match shape {
         crate::object::ObjectShapeId::TypesMappingProxy => unsafe {
-            let old = mappingproxy_mapping_bits(ptr);
-            mappingproxy_set_mapping_bits(ptr, MoltObject::none().bits());
+            let old = std::mem::replace(
+                &mut (*ptr.cast::<MappingProxyPayload>()).mapping,
+                MoltObject::none().bits(),
+            );
             detach(old);
         },
         crate::object::ObjectShapeId::TypesSentinel => unsafe {

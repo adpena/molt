@@ -1,8 +1,12 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::{GilGuard, PyToken};
 use std::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 use std::sync::{Mutex, TryLockError};
 
+use molt_codegen_abi::{
+    BuiltinClassAnchorPhase, BuiltinClassAnchorStep, BuiltinTypeTag, FrameObjectTail,
+};
 use molt_obj_model::MoltObject;
 
 use crate::object::ops_sys::runtime_target_minor;
@@ -10,15 +14,10 @@ use crate::object::{
     ClassEdgeOwnership, object_clear_class_edge_unpublished, object_init_class_edge_unpublished,
 };
 use crate::{
-    BUILTIN_TAG_BASE_EXCEPTION, BUILTIN_TAG_CLASSMETHOD, BUILTIN_TAG_EXCEPTION, BUILTIN_TAG_OBJECT,
-    BUILTIN_TAG_PROPERTY, BUILTIN_TAG_STATICMETHOD, BUILTIN_TAG_SUPER, BUILTIN_TAG_TYPE,
     RuntimeState, TYPE_ID_BYTEARRAY, TYPE_ID_BYTES, TYPE_ID_CLASSMETHOD, TYPE_ID_COMPLEX,
     TYPE_ID_DICT, TYPE_ID_FILE_HANDLE, TYPE_ID_FROZENSET, TYPE_ID_LIST, TYPE_ID_MODULE,
     TYPE_ID_PROPERTY, TYPE_ID_SET, TYPE_ID_STATICMETHOD, TYPE_ID_STRING, TYPE_ID_TUPLE,
-    TYPE_ID_TYPE, TYPE_ID_WEAKREF, TYPE_TAG_BOOL, TYPE_TAG_BYTEARRAY, TYPE_TAG_BYTES,
-    TYPE_TAG_COMPLEX, TYPE_TAG_DICT, TYPE_TAG_FLOAT, TYPE_TAG_FROZENSET, TYPE_TAG_INT,
-    TYPE_TAG_LIST, TYPE_TAG_MEMORYVIEW, TYPE_TAG_NONE, TYPE_TAG_RANGE, TYPE_TAG_SET,
-    TYPE_TAG_SLICE, TYPE_TAG_STR, TYPE_TAG_TUPLE, alloc_class_obj, alloc_string, alloc_tuple,
+    TYPE_ID_TYPE, TYPE_ID_WEAKREF, alloc_class_obj, alloc_string, alloc_tuple,
     class_bump_layout_version, class_dict_bits, dec_ref_bits, dict_set_in_place, inc_ref_bits,
     molt_class_set_base_attached_body, obj_from_bits, object_type_id, raise_exception,
     runtime_state, runtime_state_for_gil, string_obj_to_owned,
@@ -26,43 +25,30 @@ use crate::{
 
 static BUILTIN_CLASSES_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum BuiltinClassAnchorPhase {
-    Published = 1,
-    BreakingCycles = 2,
-    CyclesBroken = 3,
-    Releasing = 4,
-    Released = 5,
-}
-
 struct BuiltinClassAnchorLifecycle(AtomicU8);
 
 impl BuiltinClassAnchorLifecycle {
     fn published() -> Self {
-        Self(AtomicU8::new(BuiltinClassAnchorPhase::Published as u8))
+        Self(AtomicU8::new(BuiltinClassAnchorPhase::Published.code()))
     }
 
-    fn transition(
-        &self,
-        expected: BuiltinClassAnchorPhase,
-        next: BuiltinClassAnchorPhase,
-        operation: &str,
-    ) {
+    fn transition(&self, step: BuiltinClassAnchorStep) {
+        let (expected, next) = step.phases();
         let observed = self
             .0
             .compare_exchange(
-                expected as u8,
-                next as u8,
+                expected.code(),
+                next.code(),
                 AtomicOrdering::AcqRel,
                 AtomicOrdering::Acquire,
             )
             .unwrap_or_else(|actual| {
                 panic!(
-                    "builtin class anchor {operation} requires phase {expected:?}; observed raw phase {actual}"
+                    "builtin class anchor {} requires phase {expected:?}; observed raw phase {actual}",
+                    step.description(),
                 )
             });
-        debug_assert_eq!(observed, expected as u8);
+        debug_assert_eq!(observed, expected.code());
     }
 }
 
@@ -273,19 +259,13 @@ impl BuiltinClasses {
     fn dec_ref_all(&self, _py: &PyToken<'_>) {
         crate::gil_assert();
         self.assert_anchor_family_live("terminal release");
-        self.anchor_lifecycle.transition(
-            BuiltinClassAnchorPhase::CyclesBroken,
-            BuiltinClassAnchorPhase::Releasing,
-            "release",
-        );
+        self.anchor_lifecycle
+            .transition(BuiltinClassAnchorStep::BeginRelease);
         for bits in self.anchors() {
             dec_ref_bits(_py, bits);
         }
-        self.anchor_lifecycle.transition(
-            BuiltinClassAnchorPhase::Releasing,
-            BuiltinClassAnchorPhase::Released,
-            "release completion",
-        );
+        self.anchor_lifecycle
+            .transition(BuiltinClassAnchorStep::CompleteRelease);
     }
 
     fn assert_anchor_family_live(&self, operation: &str) {
@@ -400,7 +380,7 @@ fn init_frame_layout(_py: &PyToken<'_>, frame_bits: u64) -> Option<()> {
             _py,
             dict_ptr,
             layout_name_bits,
-            MoltObject::from_int(24).bits(),
+            MoltObject::from_int(FrameObjectTail::INSTANCE_BYTES as i64).bits(),
         ) {
             return None;
         }
@@ -1471,11 +1451,9 @@ pub(crate) fn builtin_classes_retire_identities(
     }
     unsafe {
         let builtins = &*ptr;
-        builtins.anchor_lifecycle.transition(
-            BuiltinClassAnchorPhase::Published,
-            BuiltinClassAnchorPhase::BreakingCycles,
-            "cycle break",
-        );
+        builtins
+            .anchor_lifecycle
+            .transition(BuiltinClassAnchorStep::BeginCycleBreak);
         builtins.assert_anchor_family_live("cycle breaking");
         // The shared transaction owns detachment for the entire canonical
         // cohort, including exception and descriptor classes outside this bank.
@@ -1483,11 +1461,9 @@ pub(crate) fn builtin_classes_retire_identities(
         for (index, bits) in builtins.anchors().into_iter().enumerate() {
             assert_builtin_class_anchor_live(index, bits, "cycle break completion");
         }
-        builtins.anchor_lifecycle.transition(
-            BuiltinClassAnchorPhase::BreakingCycles,
-            BuiltinClassAnchorPhase::CyclesBroken,
-            "cycle break completion",
-        );
+        builtins
+            .anchor_lifecycle
+            .transition(BuiltinClassAnchorStep::CompleteCycleBreak);
     }
 }
 
@@ -1518,34 +1494,34 @@ pub(crate) fn is_builtin_class_bits(_py: &PyToken<'_>, bits: u64) -> bool {
     })
 }
 
-pub(crate) fn builtin_type_bits(_py: &PyToken<'_>, tag: i64) -> Option<u64> {
+pub(crate) fn builtin_type_bits(_py: &PyToken<'_>, tag: BuiltinTypeTag) -> Option<u64> {
     let builtins = builtin_classes(_py);
     match tag {
-        TYPE_TAG_INT => Some(builtins.int),
-        TYPE_TAG_FLOAT => Some(builtins.float),
-        TYPE_TAG_COMPLEX => Some(builtins.complex),
-        TYPE_TAG_BOOL => Some(builtins.bool),
-        TYPE_TAG_NONE => Some(builtins.none_type),
-        TYPE_TAG_STR => Some(builtins.str),
-        TYPE_TAG_BYTES => Some(builtins.bytes),
-        TYPE_TAG_BYTEARRAY => Some(builtins.bytearray),
-        TYPE_TAG_LIST => Some(builtins.list),
-        TYPE_TAG_TUPLE => Some(builtins.tuple),
-        TYPE_TAG_DICT => Some(builtins.dict),
-        TYPE_TAG_SET => Some(builtins.set),
-        TYPE_TAG_FROZENSET => Some(builtins.frozenset),
-        TYPE_TAG_RANGE => Some(builtins.range),
-        TYPE_TAG_SLICE => Some(builtins.slice),
-        TYPE_TAG_MEMORYVIEW => Some(builtins.memoryview),
-        BUILTIN_TAG_OBJECT => Some(builtins.object),
-        BUILTIN_TAG_TYPE => Some(builtins.type_obj),
-        BUILTIN_TAG_BASE_EXCEPTION => Some(builtins.base_exception),
-        BUILTIN_TAG_EXCEPTION => Some(builtins.exception),
-        BUILTIN_TAG_CLASSMETHOD => Some(builtins.classmethod),
-        BUILTIN_TAG_STATICMETHOD => Some(builtins.staticmethod),
-        BUILTIN_TAG_PROPERTY => Some(builtins.property),
-        BUILTIN_TAG_SUPER => Some(builtins.super_type),
-        _ => None,
+        BuiltinTypeTag::Int => Some(builtins.int),
+        BuiltinTypeTag::Float => Some(builtins.float),
+        BuiltinTypeTag::Complex => Some(builtins.complex),
+        BuiltinTypeTag::Bool => Some(builtins.bool),
+        BuiltinTypeTag::None => Some(builtins.none_type),
+        BuiltinTypeTag::Str => Some(builtins.str),
+        BuiltinTypeTag::Bytes => Some(builtins.bytes),
+        BuiltinTypeTag::ByteArray => Some(builtins.bytearray),
+        BuiltinTypeTag::List => Some(builtins.list),
+        BuiltinTypeTag::Tuple => Some(builtins.tuple),
+        BuiltinTypeTag::Dict => Some(builtins.dict),
+        BuiltinTypeTag::Set => Some(builtins.set),
+        BuiltinTypeTag::FrozenSet => Some(builtins.frozenset),
+        BuiltinTypeTag::Range => Some(builtins.range),
+        BuiltinTypeTag::Slice => Some(builtins.slice),
+        BuiltinTypeTag::MemoryView => Some(builtins.memoryview),
+        BuiltinTypeTag::Object => Some(builtins.object),
+        BuiltinTypeTag::Type => Some(builtins.type_obj),
+        BuiltinTypeTag::BaseException => Some(builtins.base_exception),
+        BuiltinTypeTag::Exception => Some(builtins.exception),
+        BuiltinTypeTag::ClassMethod => Some(builtins.classmethod),
+        BuiltinTypeTag::StaticMethod => Some(builtins.staticmethod),
+        BuiltinTypeTag::Property => Some(builtins.property),
+        BuiltinTypeTag::Super => Some(builtins.super_type),
+        BuiltinTypeTag::Any | BuiltinTypeTag::Buffer2D => None,
     }
 }
 
@@ -1589,7 +1565,7 @@ pub(crate) fn class_fully_qualified_name(py: &PyToken<'_>, class_bits: u64) -> V
             .flatten()
             .and_then(|bits| string_obj_bytes(obj_from_bits(bits)));
         match module {
-            Some(module) if module != b"builtins" && module != b"__main__" => {
+            Some(module) if crate::NameId::qualifies_type_name(&module) => {
                 [module.as_slice(), b".", qualname.as_slice()].concat()
             }
             _ => qualname,
@@ -1822,7 +1798,7 @@ include!("../attached_exports_generated/builtins/classes.rs");
 #[cfg(test)]
 mod tests {
     use super::{
-        BuiltinClassAnchorLifecycle, BuiltinClassAnchorPhase, assert_builtin_class_anchor_live,
+        BuiltinClassAnchorLifecycle, BuiltinClassAnchorStep, assert_builtin_class_anchor_live,
         release_failed_builtin_classes,
     };
     use crate::object::{ClassEdgeOwnership, object_init_class_edge_unpublished};
@@ -1978,39 +1954,19 @@ mod tests {
     fn builtin_anchor_lifecycle_rejects_early_and_double_release() {
         let lifecycle = BuiltinClassAnchorLifecycle::published();
         assert!(
-            crate::test_support::catch_expected_unwind(|| lifecycle.transition(
-                BuiltinClassAnchorPhase::CyclesBroken,
-                BuiltinClassAnchorPhase::Releasing,
-                "early release",
-            ))
+            crate::test_support::catch_expected_unwind(
+                || lifecycle.transition(BuiltinClassAnchorStep::BeginRelease)
+            )
             .is_err()
         );
-        lifecycle.transition(
-            BuiltinClassAnchorPhase::Published,
-            BuiltinClassAnchorPhase::BreakingCycles,
-            "cycle break",
-        );
-        lifecycle.transition(
-            BuiltinClassAnchorPhase::BreakingCycles,
-            BuiltinClassAnchorPhase::CyclesBroken,
-            "cycle break completion",
-        );
-        lifecycle.transition(
-            BuiltinClassAnchorPhase::CyclesBroken,
-            BuiltinClassAnchorPhase::Releasing,
-            "release",
-        );
-        lifecycle.transition(
-            BuiltinClassAnchorPhase::Releasing,
-            BuiltinClassAnchorPhase::Released,
-            "release completion",
-        );
+        lifecycle.transition(BuiltinClassAnchorStep::BeginCycleBreak);
+        lifecycle.transition(BuiltinClassAnchorStep::CompleteCycleBreak);
+        lifecycle.transition(BuiltinClassAnchorStep::BeginRelease);
+        lifecycle.transition(BuiltinClassAnchorStep::CompleteRelease);
         assert!(
-            crate::test_support::catch_expected_unwind(|| lifecycle.transition(
-                BuiltinClassAnchorPhase::CyclesBroken,
-                BuiltinClassAnchorPhase::Releasing,
-                "double release",
-            ))
+            crate::test_support::catch_expected_unwind(
+                || lifecycle.transition(BuiltinClassAnchorStep::BeginRelease)
+            )
             .is_err()
         );
     }

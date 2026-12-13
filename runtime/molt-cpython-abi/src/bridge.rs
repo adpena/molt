@@ -11,30 +11,18 @@
 //! - `*mut PyObject` → `MoltHandle`: look up the reverse mapping in the
 //!   bridge's pointer table.
 //!
-//! ## SIMD-accelerated type-tag lookup
-//!
-//! When translating handles to PyObject pointers, we need to find the
-//! corresponding `PyTypeObject*` for the Molt type tag embedded in the handle.
-//! The tag table has at most 16 entries (see `MoltTypeTag`), fitting in one
-//! SIMD register.
-//!
-//! - **x86_64 + SSE4.1**: `_mm_cmpeq_epi8` on a 16-byte tag→index table.
-//! - **aarch64 + NEON**: `vceqq_u8` equivalent.
-//! - **Scalar fallback**: linear scan of a 16-entry array.
-//!
-//! The SIMD paths reduce branch mispredictions on the argument dispatch loop
-//! in `PyArg_ParseTuple`, which is called on every C extension function entry.
+//! Physical carrier selection uses the same closed kind as the runtime hook.
+//! Class resolution supplies a semantic type only for views that require it.
 
 use crate::abi_types::{
     MoltManaged_Type, MoltTypeTag, Py_False, Py_None, Py_True, PyAttributeErrorObject,
     PyBaseExceptionGroupObject, PyBaseExceptionObject, PyBaseObject_Type, PyBool_Type,
     PyCFunctionObject, PyCMethodObject, PyImportErrorObject, PyList_Type, PyNameErrorObject,
     PyOSErrorObject, PyObject, PyStopIterationObject, PySyntaxErrorObject, PySystemExitObject,
-    PyTuple_Type, PyType_Type, PyTypeObject, PyUnicodeErrorObject,
+    PyTraceBack_Type, PyTuple_Type, PyType_Type, PyTypeObject, PyUnicodeErrorObject,
 };
 use molt_lang_obj_model::address_hash::RegistryAddressHash;
 use molt_lang_obj_model::{ExceptionLayoutKind, MAX_EXCEPTION_TYPED_FIELDS, MoltObject};
-use once_cell::sync::OnceCell;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
@@ -45,8 +33,11 @@ use std::sync::Once;
 /// A MoltHandle cast to u64, used as bridge map key.
 pub type AbiHandle = u64;
 
+mod bytes;
 mod identity;
+mod inspection;
 mod lifecycle;
+mod memoryview;
 mod publication;
 mod slice;
 
@@ -95,20 +86,6 @@ impl Drop for OwnedTypeName {
 mod unicode;
 use unicode::UnicodeProjection;
 
-#[repr(C)]
-struct BridgeHeader {
-    /// The CPython-layout `PyObject` header. C extensions and the bridge itself
-    /// hold *aliasing* `*mut PyObject` pointers into this field and mutate
-    /// `ob_refcnt` through them (that is what CPython refcounting is). Interior
-    /// mutability (`UnsafeCell`) is therefore mandatory: without it, every fresh
-    /// `&`/`&mut` reborrow of this field would pop previously-handed-out raw
-    /// pointers off the aliasing model's borrow stack, making a later access
-    /// through an earlier pointer undefined behaviour (a real miscompilation
-    /// hazard — LLVM may cache/reorder around the reborrow). `UnsafeCell` is
-    /// `#[repr(transparent)]`, preserving the C-visible `PyObject` prefix.
-    py_obj: UnsafeCell<PyObject>,
-}
-
 /// One CPython-layout list sidecar. Runtime list storage remains canonical;
 /// this separately allocated pointer array is the physical ABI view required
 /// by Cython's unavoidable `((PyListObject *)list)->ob_item` construction path.
@@ -155,7 +132,7 @@ impl ListAllocation {
         };
         let object = Box::new(UnsafeCell::new(crate::abi_types::PyListObject {
             ob_base: crate::abi_types::PyVarObject {
-                ob_base: PyObject { ob_refcnt, ob_type },
+                ob_base: PyObject::new(ob_refcnt, ob_type),
                 ob_size: len as crate::abi_types::Py_ssize_t,
             },
             ob_item,
@@ -493,31 +470,12 @@ impl TupleAllocation {
             };
             return None;
         }
-        let item_offset = std::mem::offset_of!(crate::abi_types::PyTupleObject, ob_item);
-        let Some(item_bytes) = len.checked_mul(std::mem::size_of::<*mut PyObject>()) else {
-            unsafe {
-                crate::api::errors::PyErr_SetString(
-                    (&raw mut crate::abi_types::PyExc_OverflowError).cast::<PyObject>(),
-                    c"tuple allocation size overflow".as_ptr(),
-                )
-            };
-            return None;
-        };
-        let Some(required) = item_offset.checked_add(item_bytes) else {
-            unsafe {
-                crate::api::errors::PyErr_SetString(
-                    (&raw mut crate::abi_types::PyExc_OverflowError).cast::<PyObject>(),
-                    c"tuple allocation size overflow".as_ptr(),
-                )
-            };
-            return None;
-        };
-        // A zero-length tuple has no readable item, but retaining the complete
-        // declared object size keeps Rust initialization in-bounds.
-        let size = required.max(std::mem::size_of::<crate::abi_types::PyTupleObject>());
-        let Ok(layout) = std::alloc::Layout::from_size_align(
-            size,
-            std::mem::align_of::<crate::abi_types::PyTupleObject>(),
+        let Some(layout) = crate::abi_types::c_flexible_array_layout::<
+            crate::abi_types::PyTupleObject,
+            *mut PyObject,
+        >(
+            std::mem::offset_of!(crate::abi_types::PyTupleObject, ob_item),
+            len,
         ) else {
             unsafe {
                 crate::api::errors::PyErr_SetString(
@@ -536,9 +494,12 @@ impl TupleAllocation {
         unsafe {
             object.as_ptr().write(crate::abi_types::PyTupleObject {
                 ob_base: crate::abi_types::PyVarObject {
-                    ob_base: PyObject { ob_refcnt, ob_type },
+                    ob_base: PyObject::new(ob_refcnt, ob_type),
                     ob_size: visible as crate::abi_types::Py_ssize_t,
                 },
+                ob_hash: std::sync::atomic::AtomicIsize::new(
+                    crate::abi_types::C_SEQUENCE_HASH_UNSET,
+                ),
                 ob_item: [std::ptr::null_mut()],
             });
         }
@@ -552,6 +513,11 @@ impl TupleAllocation {
     #[inline]
     fn py_obj(&self) -> *mut PyObject {
         self.object.as_ptr().cast::<PyObject>()
+    }
+
+    fn set_hash(&self, hash: crate::abi_types::Py_hash_t) {
+        unsafe { &(*self.object.as_ptr()).ob_hash }
+            .store(hash, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[inline]
@@ -600,7 +566,8 @@ impl ExceptionViewState {
             suppress_context: 0,
             unicode_start: 0,
             unicode_end: 0,
-            os_error_written: -1,
+            os_error_written: molt_lang_obj_model::exception_layout::EXCEPTION_PY_SSIZE_MISSING
+                as isize,
         }
     }
 
@@ -612,7 +579,7 @@ impl ExceptionViewState {
     }
 }
 
-/// Owns one exactly sized CPython 3.12 exception object. The enum is the sole
+/// Owns one exactly sized CPython exception object. The enum is the sole
 /// allocation authority; no typed exception may fall back to a base-sized
 /// sidecar while advertising a larger `tp_basicsize`.
 enum ExceptionAllocation {
@@ -665,9 +632,10 @@ impl ExceptionAllocation {
             }
         };
         unsafe {
-            allocation.base_mut().ob_base = PyObject { ob_refcnt, ob_type };
+            allocation.base_mut().ob_base = PyObject::new(ob_refcnt, ob_type);
             if let Self::OSError(object) = &mut allocation {
-                (*object.get()).written = -1;
+                (*object.get()).written =
+                    molt_lang_obj_model::exception_layout::EXCEPTION_PY_SSIZE_MISSING as isize;
             }
         }
         allocation
@@ -688,46 +656,33 @@ impl ExceptionAllocation {
         }
     }
 
-    unsafe fn base(&self) -> &PyBaseExceptionObject {
-        unsafe {
-            match self {
-                Self::Base(object) => &*object.get(),
-                Self::Group(object) => &(*object.get()).base,
-                Self::Syntax(object) => &(*object.get()).base,
-                Self::Import(object) => &(*object.get()).base,
-                Self::Unicode(object) => &(*object.get()).base,
-                Self::SystemExit(object) => &(*object.get()).base,
-                Self::OSError(object) => &(*object.get()).base,
-                Self::StopIteration(object) => &(*object.get()).base,
-                Self::NameError(object) => &(*object.get()).base,
-                Self::AttributeError(object) => &(*object.get()).base,
-            }
+    // Preserve the provenance of the full allocation when visiting typed
+    // fields beyond the common base. Every generated layout is repr(C).
+    fn allocation(&self) -> *mut PyBaseExceptionObject {
+        match self {
+            Self::Base(object) => object.get().cast(),
+            Self::Group(object) => object.get().cast(),
+            Self::Syntax(object) => object.get().cast(),
+            Self::Import(object) => object.get().cast(),
+            Self::Unicode(object) => object.get().cast(),
+            Self::SystemExit(object) => object.get().cast(),
+            Self::OSError(object) => object.get().cast(),
+            Self::StopIteration(object) => object.get().cast(),
+            Self::NameError(object) => object.get().cast(),
+            Self::AttributeError(object) => object.get().cast(),
         }
+    }
+
+    unsafe fn base(&self) -> &PyBaseExceptionObject {
+        unsafe { &*self.allocation() }
     }
 
     unsafe fn base_mut(&mut self) -> &mut PyBaseExceptionObject {
-        unsafe {
-            match self {
-                Self::Base(object) => &mut *object.get(),
-                Self::Group(object) => &mut (*object.get()).base,
-                Self::Syntax(object) => &mut (*object.get()).base,
-                Self::Import(object) => &mut (*object.get()).base,
-                Self::Unicode(object) => &mut (*object.get()).base,
-                Self::SystemExit(object) => &mut (*object.get()).base,
-                Self::OSError(object) => &mut (*object.get()).base,
-                Self::StopIteration(object) => &mut (*object.get()).base,
-                Self::NameError(object) => &mut (*object.get()).base,
-                Self::AttributeError(object) => &mut (*object.get()).base,
-            }
-        }
+        unsafe { &mut *self.allocation() }
     }
 
     fn py_obj(&self) -> *mut PyObject {
-        unsafe {
-            std::ptr::from_ref(self.base())
-                .cast_mut()
-                .cast::<PyObject>()
-        }
+        self.allocation().cast()
     }
 
     unsafe fn state(&self) -> ExceptionViewState {
@@ -743,63 +698,22 @@ impl ExceptionAllocation {
                 base.cause,
             ];
             state.suppress_context = base.suppress_context;
+            for (index, policy) in state.layout_kind.field_policies().iter().enumerate() {
+                if let Some(slot) = crate::abi_types::exception_typed_object_slot(
+                    self.allocation(),
+                    state.layout_kind,
+                    policy.field,
+                ) {
+                    state.typed[index] = *slot;
+                }
+            }
             match self {
-                Self::Base(_) => {}
-                Self::Group(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.msg;
-                    state.typed[1] = object.excs;
-                }
-                Self::Syntax(object) => {
-                    let object = &*object.get();
-                    state.typed[..8].copy_from_slice(&[
-                        object.msg,
-                        object.filename,
-                        object.lineno,
-                        object.offset,
-                        object.end_lineno,
-                        object.end_offset,
-                        object.text,
-                        object.print_file_and_line,
-                    ]);
-                }
-                Self::Import(object) => {
-                    let object = &*object.get();
-                    state.typed[..4].copy_from_slice(&[
-                        object.msg,
-                        object.name,
-                        object.path,
-                        object.name_from,
-                    ]);
-                }
                 Self::Unicode(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.encoding;
-                    state.typed[1] = object.object;
-                    state.typed[4] = object.reason;
-                    state.unicode_start = object.start;
-                    state.unicode_end = object.end;
+                    state.unicode_start = (*object.get()).start;
+                    state.unicode_end = (*object.get()).end;
                 }
-                Self::SystemExit(object) => state.typed[0] = (*object.get()).code,
-                Self::OSError(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.myerrno;
-                    state.typed[1] = object.strerror;
-                    state.typed[2] = object.filename;
-                    state.typed[3] = object.filename2;
-                    #[cfg(windows)]
-                    {
-                        state.typed[4] = object.winerror;
-                    }
-                    state.os_error_written = object.written;
-                }
-                Self::StopIteration(object) => state.typed[0] = (*object.get()).value,
-                Self::NameError(object) => state.typed[0] = (*object.get()).name,
-                Self::AttributeError(object) => {
-                    let object = &*object.get();
-                    state.typed[0] = object.obj;
-                    state.typed[1] = object.name;
-                }
+                Self::OSError(object) => state.os_error_written = (*object.get()).written,
+                _ => {}
             }
         }
         state
@@ -819,59 +733,22 @@ impl ExceptionAllocation {
             base.context = state.base[4];
             base.cause = state.base[5];
             base.suppress_context = state.suppress_context;
+            for (index, policy) in state.layout_kind.field_policies().iter().enumerate() {
+                if let Some(slot) = crate::abi_types::exception_typed_object_slot(
+                    self.allocation(),
+                    state.layout_kind,
+                    policy.field,
+                ) {
+                    *slot = state.typed[index];
+                }
+            }
             match self {
-                Self::Base(_) => {}
-                Self::Group(object) => {
-                    let object = &mut *object.get();
-                    object.msg = state.typed[0];
-                    object.excs = state.typed[1];
-                }
-                Self::Syntax(object) => {
-                    let object = &mut *object.get();
-                    object.msg = state.typed[0];
-                    object.filename = state.typed[1];
-                    object.lineno = state.typed[2];
-                    object.offset = state.typed[3];
-                    object.end_lineno = state.typed[4];
-                    object.end_offset = state.typed[5];
-                    object.text = state.typed[6];
-                    object.print_file_and_line = state.typed[7];
-                }
-                Self::Import(object) => {
-                    let object = &mut *object.get();
-                    object.msg = state.typed[0];
-                    object.name = state.typed[1];
-                    object.path = state.typed[2];
-                    object.name_from = state.typed[3];
-                }
                 Self::Unicode(object) => {
-                    let object = &mut *object.get();
-                    object.encoding = state.typed[0];
-                    object.object = state.typed[1];
-                    object.start = state.unicode_start;
-                    object.end = state.unicode_end;
-                    object.reason = state.typed[4];
+                    (*object.get()).start = state.unicode_start;
+                    (*object.get()).end = state.unicode_end;
                 }
-                Self::SystemExit(object) => (*object.get()).code = state.typed[0],
-                Self::OSError(object) => {
-                    let object = &mut *object.get();
-                    object.myerrno = state.typed[0];
-                    object.strerror = state.typed[1];
-                    object.filename = state.typed[2];
-                    object.filename2 = state.typed[3];
-                    #[cfg(windows)]
-                    {
-                        object.winerror = state.typed[4];
-                    }
-                    object.written = state.os_error_written;
-                }
-                Self::StopIteration(object) => (*object.get()).value = state.typed[0],
-                Self::NameError(object) => (*object.get()).name = state.typed[0],
-                Self::AttributeError(object) => {
-                    let object = &mut *object.get();
-                    object.obj = state.typed[0];
-                    object.name = state.typed[1];
-                }
+                Self::OSError(object) => (*object.get()).written = state.os_error_written,
+                _ => {}
             }
         }
         Some(old)
@@ -901,11 +778,11 @@ impl ManagedTypeAllocation {
             let storage = Box::new(UnsafeCell::new(heap));
             unsafe {
                 let heap = storage.get();
-                (*heap).ht_type.tp_as_async = (&raw mut (*heap).as_async).cast();
-                (*heap).ht_type.tp_as_number = (&raw mut (*heap).as_number).cast();
-                (*heap).ht_type.tp_as_sequence = (&raw mut (*heap).as_sequence).cast();
-                (*heap).ht_type.tp_as_mapping = (&raw mut (*heap).as_mapping).cast();
-                (*heap).ht_type.tp_as_buffer = (&raw mut (*heap).as_buffer).cast();
+                (*heap).ht_type.tp_as_async = &raw mut (*heap).as_async;
+                (*heap).ht_type.tp_as_number = &raw mut (*heap).as_number;
+                (*heap).ht_type.tp_as_sequence = &raw mut (*heap).as_sequence;
+                (*heap).ht_type.tp_as_mapping = &raw mut (*heap).as_mapping;
+                (*heap).ht_type.tp_as_buffer = &raw mut (*heap).as_buffer;
             }
             Self::Heap(storage)
         } else {
@@ -960,7 +837,9 @@ impl Drop for NumericAllocation {
 
 enum ManagedView {
     Numeric(NumericAllocation),
-    Object(Box<BridgeHeader>),
+    /// C extensions retain aliasing pointers and mutate the count in place.
+    /// UnsafeCell preserves that access and has the generated PyObject layout.
+    Object(Box<UnsafeCell<PyObject>>),
     /// Concrete `PyCFunctionObject`/`PyCMethodObject` callable layout. A plain
     /// function uses the method allocation with a null `mm_class`, so one
     /// release path owns every C member edge.
@@ -971,6 +850,12 @@ enum ManagedView {
     RuntimeCallable(Box<UnsafeCell<PyCFunctionObject>>),
     /// Immutable field mirrors of the canonical runtime method owner.
     Method(Box<UnsafeCell<crate::abi_types::PyMethodObject>>),
+    Code(inspection::CodeViewAllocation),
+    Traceback(inspection::TracebackViewAllocation),
+    Unicode(UnicodeProjection),
+    Bytes(bytes::BytesViewAllocation),
+    ByteArray(Box<UnsafeCell<crate::abi_types::PyByteArrayObject>>),
+    Dictionary(Box<UnsafeCell<crate::abi_types::PyDictObject>>),
     Type {
         object: ManagedTypeAllocation,
         _name: std::ffi::CString,
@@ -984,10 +869,7 @@ enum ManagedView {
     },
     Exception(ExceptionAllocation),
     Slice(Box<UnsafeCell<crate::abi_types::PySliceObject>>),
-    MemoryView {
-        object: Box<UnsafeCell<crate::abi_types::PyMemoryViewObject>>,
-        format: std::ffi::CString,
-    },
+    MemoryView(memoryview::MemoryViewAllocation),
 }
 
 unsafe impl Send for ManagedView {}
@@ -996,16 +878,22 @@ impl ManagedView {
     fn py_obj(&self) -> *mut PyObject {
         match self {
             Self::Numeric(allocation) => allocation.pointer,
-            Self::Object(header) => header.py_obj.get(),
+            Self::Object(object) => object.get(),
             Self::CFunction(object) => object.get().cast::<PyObject>(),
             Self::RuntimeCallable(object) => object.get().cast::<PyObject>(),
             Self::Method(object) => object.get().cast::<PyObject>(),
+            Self::Code(object) => object.py_obj(),
+            Self::Traceback(object) => object.py_obj(),
+            Self::Unicode(object) => object.py_obj(),
+            Self::Bytes(object) => object.py_obj(),
+            Self::ByteArray(object) => object.get().cast(),
+            Self::Dictionary(object) => object.get().cast(),
             Self::Type { object, .. } => object.get().cast::<PyObject>(),
             Self::Slice(object) => object.get().cast::<PyObject>(),
             Self::Tuple { allocation, .. } => allocation.py_obj(),
             Self::List { allocation, .. } => allocation.py_obj(),
             Self::Exception(allocation) => allocation.py_obj(),
-            Self::MemoryView { object, .. } => object.get().cast(),
+            Self::MemoryView(object) => object.py_obj(),
         }
     }
 
@@ -1084,6 +972,20 @@ impl ManagedView {
                 visit(field(&raw mut (*object).im_func, detach), true);
                 visit(field(&raw mut (*object).im_self, detach), true);
             },
+            Self::Code(allocation) => unsafe {
+                for part in crate::hooks::CodeInspectionPart::METADATA {
+                    visit(field(allocation.field(part), detach), true);
+                }
+            },
+            Self::Traceback(object) => unsafe {
+                let object = object.traceback();
+                for slot in [
+                    (&raw mut (*object).tb_next).cast::<*mut PyObject>(),
+                    (&raw mut (*object).tb_frame).cast::<*mut PyObject>(),
+                ] {
+                    visit(field(slot, detach), false);
+                }
+            },
             Self::CFunction(object) => unsafe {
                 let object = object.get();
                 let receiver = field(&raw mut (*object).func.m_self, detach);
@@ -1133,8 +1035,12 @@ impl ManagedView {
             },
             Self::Numeric(_)
             | Self::Object(_)
+            | Self::Unicode(_)
+            | Self::Bytes(_)
+            | Self::ByteArray(_)
+            | Self::Dictionary(_)
             | Self::RuntimeCallable(_)
-            | Self::MemoryView { .. } => {}
+            | Self::MemoryView(_) => {}
         }
     }
 
@@ -1146,13 +1052,10 @@ impl ManagedView {
 }
 
 thread_local! {
-    /// Exception state crosses the crate boundary through hooks that can
-    /// materialize lazy args/tracebacks and therefore re-enter the bridge.
-    /// Suppress recursion only for the exception already being synchronized.
-    /// A distinct nested exception must still publish its complete physical
-    /// `PyBaseExceptionObject`; a thread-global depth bit left those nested
-    /// views permanently initialized with null fields.
-    static EXCEPTION_SYNC_STACK: RefCell<ReentrantHandleStack> = const {
+    /// Mutable inspection fields cross the crate boundary through hooks that
+    /// can materialize another view. Suppress only repeated writes for a
+    /// handle already committing, so a nested owner can still synchronize.
+    static PROJECTION_WRITE_STACK: RefCell<ReentrantHandleStack> = const {
         RefCell::new(ReentrantHandleStack::new())
     };
     static LIST_SYNC_STACK: RefCell<ReentrantHandleStack> = const {
@@ -1202,13 +1105,13 @@ impl ReentrantHandleStack {
     }
 }
 
-struct ExceptionSyncGuard {
+struct ProjectionWriteGuard {
     bits: AbiHandle,
 }
 
-impl ExceptionSyncGuard {
+impl ProjectionWriteGuard {
     fn enter(bits: AbiHandle) -> Option<Self> {
-        EXCEPTION_SYNC_STACK.with(|stack| {
+        PROJECTION_WRITE_STACK.with(|stack| {
             let mut stack = stack.borrow_mut();
             if stack.contains(bits) {
                 None
@@ -1220,9 +1123,9 @@ impl ExceptionSyncGuard {
     }
 }
 
-impl Drop for ExceptionSyncGuard {
+impl Drop for ProjectionWriteGuard {
     fn drop(&mut self) {
-        EXCEPTION_SYNC_STACK.with(|stack| {
+        PROJECTION_WRITE_STACK.with(|stack| {
             let popped = stack.borrow_mut().pop();
             debug_assert_eq!(popped, Some(self.bits));
         });
@@ -1259,9 +1162,6 @@ impl Drop for ListSyncGuard {
 struct BridgeEntry {
     view: ManagedView,
     bits: AbiHandle,
-    /// The sole object-owned Unicode construction/export projection. It owns
-    /// the codepoint data and optional strict UTF-8 encoding cache together.
-    unicode: Option<UnicodeProjection>,
     publication: PublicationState,
     lifecycle: BridgeLifecycle,
 }
@@ -1307,6 +1207,8 @@ pub struct ObjectBridge {
     foreign_ready: Box<[Condvar]>,
     handle_shards: Box<[Mutex<HandleShard>]>,
     publication_ready: Box<[Condvar]>,
+    datetime_state: std::sync::OnceLock<crate::api::datetime::DateTimeNativeState>,
+    mappingproxy_protocols: crate::api::typeobj::TypeProtocolTables,
     shard_mask: usize,
 }
 
@@ -1324,181 +1226,50 @@ pub(crate) unsafe fn ensure_result_error(message: &std::ffi::CStr) {
 #[cfg(target_arch = "wasm32")]
 unsafe impl Sync for ObjectBridge {}
 
-/// SIMD tag→type lookup table.
-/// Index is `MoltTypeTag as u8`, value is `*mut PyTypeObject`.
-/// Fits in exactly 16 entries (one SIMD lane on SSE/NEON).
-struct TypeTagTable {
-    tags: [u8; 16],
-    types: [*mut PyTypeObject; 16],
-    len: usize,
-}
-
-unsafe impl Send for TypeTagTable {}
-unsafe impl Sync for TypeTagTable {}
-
-static TAG_TABLE: OnceCell<TypeTagTable> = OnceCell::new();
-
-/// Build the tag table once at init time.
-pub fn init_tag_table() {
-    TAG_TABLE.get_or_init(|| {
-        let mut table = TypeTagTable {
-            tags: [0u8; 16],
-            types: [std::ptr::null_mut(); 16],
-            len: 0,
-        };
-        macro_rules! push {
-            ($tag:expr, $ty:expr) => {{
-                let i = table.len;
-                table.tags[i] = $tag as u8;
-                table.types[i] = &raw mut $ty;
-                table.len += 1;
-            }};
-        }
-        // `None` never reaches proxy allocation (the `Py_None` singleton path
-        // resolves first), so it does not consume a SIMD lane.
-        push!(MoltTypeTag::Bool, PyBool_Type);
-        push!(MoltTypeTag::Int, MoltManaged_Type);
-        push!(MoltTypeTag::Float, MoltManaged_Type);
-        push!(MoltTypeTag::Complex, MoltManaged_Type);
-        push!(MoltTypeTag::Str, MoltManaged_Type);
-        push!(MoltTypeTag::Bytes, MoltManaged_Type);
-        // Lists have a real CPython-layout sidecar. Publishing the generic
-        // managed type here would make a truthful `PyListObject` allocation
-        // advertise the wrong physical type and would defeat direct Cython
-        // `ob_item` access.
-        push!(MoltTypeTag::List, PyList_Type);
-        push!(MoltTypeTag::Tuple, PyTuple_Type);
-        push!(MoltTypeTag::Dict, MoltManaged_Type);
-        push!(MoltTypeTag::Set, MoltManaged_Type);
-        push!(MoltTypeTag::FrozenSet, MoltManaged_Type);
-        push!(MoltTypeTag::Type, PyType_Type);
-        push!(MoltTypeTag::Module, MoltManaged_Type);
-        // Traceback's public struct has a frame/next/lineno tail. Until that
-        // entire sidecar exists, expose only the honest generic managed view.
-        push!(MoltTypeTag::Traceback, MoltManaged_Type);
-        // Exception views replace this fallback with the instance's exact
-        // runtime class while building the canonical view.
-        push!(MoltTypeTag::Exception, MoltManaged_Type);
-        // `Other` covers every Molt heap type without a dedicated static type
-        // (functions, classes, bound methods, arbitrary instances). It MUST NOT
-        // masquerade as a concrete builtin: mapping it to `PyUnicode_Type` made
-        // a Molt-compiled function proxy fail `PyObject_Call` with the lying
-        // diagnostic "'str' object is not callable" (numpy `_multiarray_umath`
-        // init calling `numpy.dtypes._add_dtype_helper`). `PyBaseObject_Type`
-        // ("object") is the honest neutral: no `tp_call`, no false type checks.
-        push!(MoltTypeTag::Other, MoltManaged_Type);
-        table
-    });
-}
-
-/// Resolve a Molt type tag to its static `PyTypeObject*` using the fastest
-/// available SIMD instruction set.
-///
-/// # Safety
-/// `init_tag_table()` must have been called before first use.
+/// Select the static physical type shell for a bridge carrier.
 #[inline]
-pub unsafe fn tag_to_type(tag: MoltTypeTag) -> *mut PyTypeObject {
-    if tag == MoltTypeTag::BoundMethod {
-        return &raw mut crate::abi_types::PyMethod_Type;
-    }
-    if tag == MoltTypeTag::Slice {
-        return &raw mut crate::abi_types::PySlice_Type;
-    }
-    if tag == MoltTypeTag::MemoryView {
-        return &raw mut crate::abi_types::PyMemoryView_Type;
-    }
-    // Runtime callable storage has a vectorcall tail, not a native C method
-    // definition. It shares the generic physical discriminator.
-    let tag = if tag == MoltTypeTag::RuntimeCallable {
-        MoltTypeTag::Other
-    } else {
-        tag
+pub fn tag_to_type(tag: MoltTypeTag) -> *mut PyTypeObject {
+    use crate::abi_types::{
+        PyByteArray_Type, PyBytes_Type, PyDict_Type, PyMemoryView_Type, PyMethod_Type,
+        PySlice_Type, PyUnicode_Type,
     };
-    let needle = tag as u8;
-
-    #[cfg(all(target_arch = "x86_64", feature = "simd"))]
-    unsafe {
-        return simd_x86::lookup_type(needle);
-    }
-
-    #[cfg(all(target_arch = "aarch64", feature = "simd"))]
-    unsafe {
-        return simd_neon::lookup_type(needle);
-    }
-
-    // Scalar fallback — 16-entry linear scan, branch predictor handles well.
-    #[allow(unreachable_code)]
-    {
-        let table = TAG_TABLE.get().expect("init_tag_table not called");
-        for i in 0..table.len {
-            if table.tags[i] == needle {
-                return table.types[i];
-            }
-        }
-        // SAFETY: PyBaseObject_Type is a valid static with the same lifetime as the program.
-        &raw mut PyBaseObject_Type
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", feature = "simd"))]
-mod simd_x86 {
-    use super::*;
-    use std::arch::x86_64::*;
-
-    /// SSE4.1 path: compare 16 tag bytes in one instruction.
-    #[target_feature(enable = "sse4.1")]
-    pub unsafe fn lookup_type(needle: u8) -> *mut PyTypeObject {
-        let table = TAG_TABLE.get().expect("init_tag_table not called");
-
-        let tags_vec = unsafe { _mm_loadu_si128(table.tags.as_ptr().cast()) };
-        let needle_vec = unsafe { _mm_set1_epi8(needle as i8) };
-        let cmp = unsafe { _mm_cmpeq_epi8(tags_vec, needle_vec) };
-        let mask = unsafe { _mm_movemask_epi8(cmp) } as u32;
-
-        if mask != 0 {
-            let idx = mask.trailing_zeros() as usize;
-            if idx < table.len {
-                return table.types[idx];
-            }
-        }
-        &raw mut PyBaseObject_Type
-    }
-}
-
-#[cfg(all(target_arch = "aarch64", feature = "simd"))]
-mod simd_neon {
-    use super::*;
-    use std::arch::aarch64::*;
-
-    /// NEON path: vceqq_u8 + first-set-bit extraction.
-    pub unsafe fn lookup_type(needle: u8) -> *mut PyTypeObject {
-        let table = TAG_TABLE.get().expect("init_tag_table not called");
-
-        let tags_vec = unsafe { vld1q_u8(table.tags.as_ptr()) };
-        let needle_vec = unsafe { vdupq_n_u8(needle) };
-        let cmp = unsafe { vceqq_u8(tags_vec, needle_vec) };
-
-        // Extract match positions via u64 lanes.
-        let lo = unsafe { vgetq_lane_u64(vreinterpretq_u64_u8(cmp), 0) };
-        let hi = unsafe { vgetq_lane_u64(vreinterpretq_u64_u8(cmp), 1) };
-
-        let idx = if lo != 0 {
-            lo.trailing_zeros() as usize / 8
-        } else if hi != 0 {
-            8 + hi.trailing_zeros() as usize / 8
-        } else {
-            return &raw mut PyBaseObject_Type;
-        };
-
-        if idx < table.len {
-            table.types[idx]
-        } else {
-            &raw mut PyBaseObject_Type
-        }
+    match tag {
+        MoltTypeTag::Bool => &raw mut PyBool_Type,
+        MoltTypeTag::Str => &raw mut PyUnicode_Type,
+        MoltTypeTag::Bytes => &raw mut PyBytes_Type,
+        MoltTypeTag::ByteArray => &raw mut PyByteArray_Type,
+        MoltTypeTag::List => &raw mut PyList_Type,
+        MoltTypeTag::Tuple => &raw mut PyTuple_Type,
+        MoltTypeTag::Dict => &raw mut PyDict_Type,
+        MoltTypeTag::Type => &raw mut PyType_Type,
+        MoltTypeTag::Traceback => &raw mut PyTraceBack_Type,
+        MoltTypeTag::BoundMethod => &raw mut PyMethod_Type,
+        MoltTypeTag::Slice => &raw mut PySlice_Type,
+        MoltTypeTag::MemoryView => &raw mut PyMemoryView_Type,
+        MoltTypeTag::None | MoltTypeTag::Code | MoltTypeTag::Frame => &raw mut PyBaseObject_Type,
+        MoltTypeTag::Int
+        | MoltTypeTag::Float
+        | MoltTypeTag::Complex
+        | MoltTypeTag::Set
+        | MoltTypeTag::FrozenSet
+        | MoltTypeTag::Module
+        | MoltTypeTag::Exception
+        | MoltTypeTag::RuntimeCallable
+        | MoltTypeTag::Other => &raw mut MoltManaged_Type,
     }
 }
 
 impl ObjectBridge {
+    /// Mirror a runtime tuple's cached hash without changing its owner edges.
+    pub fn set_runtime_tuple_hash(&self, bits: AbiHandle, hash: crate::abi_types::Py_hash_t) {
+        let handle = self.handle_shard(bits).lock();
+        if let Some(ManagedView::Tuple { allocation }) =
+            handle.to_py.get(&bits).map(|entry| &entry.view)
+        {
+            allocation.set_hash(hash);
+        }
+    }
+
     pub fn new() -> Self {
         #[cfg(target_arch = "wasm32")]
         let shard_count = 1usize;
@@ -1544,8 +1315,23 @@ impl ObjectBridge {
             foreign_ready,
             handle_shards,
             publication_ready,
+            datetime_state: std::sync::OnceLock::new(),
+            mappingproxy_protocols: crate::api::typeobj::TypeProtocolTables::new(),
             shard_mask: shard_count - 1,
         }
+    }
+
+    pub(crate) fn datetime_state(&self) -> &crate::api::datetime::DateTimeNativeState {
+        self.datetime_state
+            .get_or_init(crate::api::datetime::DateTimeNativeState::new)
+    }
+
+    pub(crate) fn runtime_protocols_for_type(
+        &self,
+        tp: *mut PyTypeObject,
+    ) -> Option<&crate::api::typeobj::TypeProtocolTables> {
+        std::ptr::eq(tp, &raw mut crate::abi_types::PyDictProxy_Type)
+            .then_some(&self.mappingproxy_protocols)
     }
 
     #[inline(always)]
@@ -1608,8 +1394,8 @@ impl ObjectBridge {
 
     unsafe fn increment_pyobj_ref(ptr: *mut PyObject) {
         unsafe {
-            if !crate::abi_types::is_immortal_refcnt((*ptr).ob_refcnt) {
-                (*ptr).ob_refcnt += 1;
+            if !crate::abi_types::is_immortal_refcnt((*ptr).refcount.get()) {
+                (*ptr).refcount.set((*ptr).refcount.get() + 1);
             }
         }
     }
@@ -1641,7 +1427,7 @@ impl ObjectBridge {
         let Some(expected_layout) = expected_layout else {
             return true;
         };
-        let Some(_sync) = ExceptionSyncGuard::enter(bits) else {
+        let Some(_sync) = ProjectionWriteGuard::enter(bits) else {
             return true;
         };
         let hooks = crate::hooks::hooks_or_stubs();
@@ -1730,7 +1516,7 @@ impl ObjectBridge {
     /// pinned, converted to an owned runtime handle, validated as a complete
     /// snapshot, and only then published by the runtime hook.
     pub fn commit_exception_view(&self, bits: AbiHandle) -> bool {
-        let Some(_sync) = ExceptionSyncGuard::enter(bits) else {
+        let Some(_sync) = ProjectionWriteGuard::enter(bits) else {
             return true;
         };
         let (state, ob_type) = loop {
@@ -2021,9 +1807,9 @@ pub unsafe extern "C" fn molt_capi_result_to_pyobj(bits: u64) -> *mut PyObject {
         || obj.is_ptr()
             && matches!(
                 unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits) },
-                tag if tag == crate::abi_types::MoltTypeTag::Int as u8
-                    || tag == crate::abi_types::MoltTypeTag::Float as u8
-                    || tag == crate::abi_types::MoltTypeTag::Complex as u8
+                tag if tag == crate::abi_types::MoltTypeTag::Int
+                    || tag == crate::abi_types::MoltTypeTag::Float
+                    || tag == crate::abi_types::MoltTypeTag::Complex
             );
     if scalar {
         let (ptr, owned) = unsafe { crate::api::numbers::materialize_numeric_owned_handle(bits) };
@@ -2070,12 +1856,6 @@ pub extern "C" fn molt_cpython_abi_init() {
         // inherit it and `DType.__name__` resolves once a DType crosses into
         // Molt as a foreign wrapper.
         unsafe { crate::api::typeobj::init_type_getattro() };
-        init_tag_table();
-        // Publish the `datetime.datetime_CAPI` capsule so a C extension's
-        // `PyDateTime_IMPORT` (`PyCapsule_Import("datetime.datetime_CAPI", 0)`)
-        // resolves the datetime C API — numpy's `_multiarray_umath` init does
-        // this and returned NULL when the capsule was absent (silent-failure).
-        crate::api::datetime::register_datetime_capi();
     });
 }
 
@@ -2527,27 +2307,30 @@ impl RuntimeTypeMutation {
                     }
                     // Pinned canonical string bytes; no Python callback and no
                     // C string view for a non-slot metadata/namespace name.
-                    let slot_name = crate::api::typeobj::native_slot_mutation::affects_slots(
+                    let slot_name = crate::api::typeobj::native_slot_mutation::slot_name(
                         std::slice::from_raw_parts(bytes, length),
                     );
-                    let projected = if slot_name {
+                    let projected = if let Some(slot_name) = slot_name {
                         let projected = crate::api::refcount::OwnedPyObject::from_owned(
                             GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(self.name),
                         );
                         if projected.as_ptr().is_null() {
                             return Err(crate::ErrorIndicatorSet);
                         }
-                        Some(projected)
+                        Some((slot_name, projected))
                     } else {
                         None
                     };
                     name = Some(projected);
                 }
                 let slots = match name.as_ref().unwrap() {
-                    Some(name) => Some(crate::api::typeobj::native_slot_mutation::prepare(
-                        root.as_ptr().cast(),
-                        name.as_ptr(),
-                    )?),
+                    Some((slot_name, name)) => {
+                        Some(crate::api::typeobj::native_slot_mutation::prepare(
+                            root.as_ptr().cast(),
+                            name.as_ptr(),
+                            Some(*slot_name),
+                        )?)
+                    }
                     None => None,
                 };
                 current.push(self.prepared.len());
@@ -2652,9 +2435,9 @@ pub unsafe fn molt_foreign_type_setattr(
     let receiver = core::ptr::with_exposed_provenance_mut::<PyObject>(c_ptr);
     if unsafe { crate::api::typeobj::PyType_Check(receiver) } == 0 {
         let operation = if value_bits.is_some() {
-            "__setattr__"
+            molt_codegen_abi::NameId::DunderSetattr
         } else {
-            "__delattr__"
+            molt_codegen_abi::NameId::DunderDelattr
         };
         let name =
             unsafe { crate::api::typeobj::object_type_name_with_precision(receiver, usize::MAX) };
@@ -2855,7 +2638,7 @@ mod exception_projection_tests {
             let mut allocation = ExceptionAllocation::new(kind, 7, &raw mut fake_type);
             assert_eq!(allocation.layout_kind(), kind);
             let base = unsafe { allocation.base() };
-            assert_eq!(base.ob_base.ob_refcnt, 7);
+            assert_eq!(base.ob_base.refcount.get(), 7);
             assert_eq!(base.ob_base.ob_type, &raw mut fake_type);
 
             let mut next = ExceptionViewState::empty(kind);
@@ -3047,7 +2830,7 @@ mod bridge_handle_tests {
         for refs in [1, 2, crate::abi_types::IMMORTAL_REFCNT] {
             let empty = TupleAllocation::new(refs, std::ptr::null_mut(), 0, 0)
                 .expect("empty tuple projection allocation");
-            assert_eq!(unsafe { (*empty.py_obj()).ob_refcnt }, refs);
+            assert_eq!(unsafe { (*empty.py_obj()).refcount.get() }, refs);
         }
     }
 
@@ -3056,8 +2839,7 @@ mod bridge_handle_tests {
     /// `str` or another concrete builtin.
     #[test]
     fn other_tag_maps_to_generic_managed_type_not_str() {
-        init_tag_table();
-        let ty = unsafe { tag_to_type(MoltTypeTag::Other) };
+        let ty = tag_to_type(MoltTypeTag::Other);
         assert!(
             std::ptr::eq(ty.cast_const(), &raw const MoltManaged_Type),
             "Other tag must map to MoltManaged_Type"

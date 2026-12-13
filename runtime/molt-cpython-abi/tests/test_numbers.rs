@@ -183,7 +183,7 @@ unsafe extern "C" fn numeric_clear_pending() {
     NUMERIC_RUNTIME_PENDING.with(|value| value.set(0));
 }
 unsafe extern "C" fn numeric_save_pending(
-    callback: unsafe extern "C" fn(*mut c_void) -> std::os::raw::c_int,
+    callback: molt_cpython_abi::hooks::SavedExceptionCallback,
     context: *mut c_void,
 ) {
     let incoming = NUMERIC_RUNTIME_PENDING.with(|value| value.replace(0));
@@ -265,8 +265,9 @@ unsafe extern "C" fn borrowed_slot_result(_object: *mut PyObject) -> *mut PyObje
     }
 }
 
-unsafe extern "C" fn numeric_target_at_least(major: i64, minor: i64) -> bool {
-    TARGET_VERSION.with(Cell::get) >= (major, minor)
+unsafe extern "C" fn numeric_target_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    support::fixture_python_version(TARGET_VERSION.with(Cell::get))
 }
 
 unsafe extern "C" fn protocol_unary(operation: u32, bits: u64) -> OwnedHandleResult {
@@ -389,7 +390,7 @@ fn init() -> support::AbiTestThreadStateTransaction {
     hooks.number_power = capture_number_power;
     hooks.number_binary_op = capture_binary;
     hooks.number_unary_op = protocol_unary;
-    hooks.target_python_at_least = numeric_target_at_least;
+    hooks.target_python_version = numeric_target_version;
     hooks.warning_emit = support::warnings::emit;
     hooks.numeric_identity_new = Some(counted_numeric_identity_new);
     hooks.int_from_bytes = counted_int_from_bytes;
@@ -536,24 +537,18 @@ fn test_pynumber_power_hook_failure_returns_null_with_exception() {
 fn test_pynumber_power_foreign_dispatch_uses_normal_and_inplace_slots() {
     let _abi_test = init();
     let mut methods: Box<PyNumberMethods> = Box::new(unsafe { std::mem::zeroed() });
-    methods.nb_power = foreign_power_slot as *mut c_void;
-    methods.nb_inplace_power = foreign_inplace_power_slot as *mut c_void;
-    methods.nb_matrix_multiply = foreign_matrix_slot as *mut c_void;
-    methods.nb_inplace_matrix_multiply = foreign_inplace_matrix_slot as *mut c_void;
+    methods.nb_power = Some(foreign_power_slot);
+    methods.nb_inplace_power = Some(foreign_inplace_power_slot);
+    methods.nb_matrix_multiply = Some(foreign_matrix_slot);
+    methods.nb_inplace_matrix_multiply = Some(foreign_inplace_matrix_slot);
     let methods = Box::into_raw(methods);
 
     let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
     ty.tp_name = c"PowerProbe".as_ptr();
-    ty.tp_as_number = methods.cast();
+    ty.tp_as_number = methods;
     let ty = Box::into_raw(ty);
-    let base = Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    }));
-    let exponent = Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    }));
+    let base = Box::into_raw(Box::new(PyObject::new(1, ty)));
+    let exponent = Box::into_raw(Box::new(PyObject::new(1, ty)));
 
     let normal = unsafe {
         molt_cpython_abi::api::abstract_number::PyNumber_Power(base, exponent, ptr::null_mut())
@@ -647,20 +642,17 @@ fn test_failed_managed_projection_never_reaches_foreign_numeric_slots() {
     assert!(!list.is_null());
 
     let mut methods: Box<PyNumberMethods> = Box::new(unsafe { std::mem::zeroed() });
-    methods.nb_add = foreign_binary_slot as *mut c_void;
-    methods.nb_power = foreign_power_slot as *mut c_void;
-    methods.nb_inplace_power = foreign_inplace_power_slot as *mut c_void;
-    methods.nb_matrix_multiply = foreign_matrix_slot as *mut c_void;
-    methods.nb_inplace_matrix_multiply = foreign_inplace_matrix_slot as *mut c_void;
+    methods.nb_add = Some(foreign_binary_slot);
+    methods.nb_power = Some(foreign_power_slot);
+    methods.nb_inplace_power = Some(foreign_inplace_power_slot);
+    methods.nb_matrix_multiply = Some(foreign_matrix_slot);
+    methods.nb_inplace_matrix_multiply = Some(foreign_inplace_matrix_slot);
     let methods = Box::into_raw(methods);
     let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
     ty.tp_name = c"ForeignNumericProbe".as_ptr();
-    ty.tp_as_number = methods.cast();
+    ty.tp_as_number = methods;
     let ty = Box::into_raw(ty);
-    let foreign = Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    }));
+    let foreign = Box::into_raw(Box::new(PyObject::new(1, ty)));
 
     assert_commit_failure(unsafe {
         molt_cpython_abi::api::abstract_number::PyNumber_Add(list, foreign)
@@ -811,14 +803,19 @@ fn test_physical_integer_admission_never_requests_runtime_identity() {
     let _abi_test = init();
     DENY_NUMERIC_ADOPTION.with(|deny| deny.set(true));
     unsafe {
-        for value in [i64::MIN, -257, 257, i64::MAX] {
+        for value in [
+            i64::MIN,
+            molt_codegen_abi::CPYTHON_LONG_SMALL_MIN - 1,
+            molt_codegen_abi::CPYTHON_LONG_SMALL_MAX + 1,
+            i64::MAX,
+        ] {
             let object = molt_cpython_abi::api::numbers::PyLong_FromLongLong(value);
             assert!(!object.is_null());
             assert!(
                 GLOBAL_BRIDGE.molt_handle_for_pyobj(object).is_none()
                     || MoltObject::try_from_int(value).is_some()
             );
-            let refs = (*object).ob_refcnt;
+            let refs = (*object).refcount.get();
             assert_eq!(
                 molt_cpython_abi::api::abstract_number::PyIndex_Check(object),
                 1
@@ -826,14 +823,14 @@ fn test_physical_integer_admission_never_requests_runtime_identity() {
             assert_eq!(molt_cpython_abi::api::numbers::PyNumber_Check(object), 1);
             let indexed = molt_cpython_abi::api::abstract_number::PyNumber_Index(object);
             assert_eq!(indexed, object);
-            assert_eq!((*object).ob_refcnt, refs + 1);
+            assert_eq!((*object).refcount.get(), refs + 1);
             assert_eq!(
                 molt_cpython_abi::api::numbers::PyLong_AsLongLong(indexed),
                 value
             );
             assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
             molt_cpython_abi::api::refcount::Py_DECREF(indexed);
-            assert_eq!((*object).ob_refcnt, refs);
+            assert_eq!((*object).refcount.get(), refs);
             molt_cpython_abi::api::refcount::Py_DECREF(object);
         }
         for (boolean, expected) in [
@@ -856,10 +853,10 @@ fn test_physical_integer_admission_never_requests_runtime_identity() {
     }
     unsafe {
         let object = molt_cpython_abi::api::numbers::PyFloat_FromDouble(19.25);
-        let refs = (*object).ob_refcnt;
+        let refs = (*object).refcount.get();
         let converted = molt_cpython_abi::api::abstract_number::PyNumber_Float(object);
         assert_eq!(converted, object);
-        assert_eq!((*object).ob_refcnt, refs + 1);
+        assert_eq!((*object).refcount.get(), refs + 1);
         molt_cpython_abi::api::refcount::Py_DECREF(converted);
         molt_cpython_abi::api::refcount::Py_DECREF(object);
         assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
@@ -1381,10 +1378,7 @@ fn physical_long_fixture(
 ) -> PhysicalLongFixture {
     let count = ((128 - magnitude.leading_zeros()) as usize).div_ceil(30);
     PhysicalLongFixture {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: tp,
-        },
+        ob_base: PyObject::new(1, tp),
         tag: (count << 3)
             | if count == 0 {
                 1
@@ -1402,12 +1396,12 @@ fn test_physical_integer_subtype_index_ignores_override_and_returns_exact_int() 
     let _abi_test = init();
     DENY_NUMERIC_ADOPTION.with(|deny| deny.set(true));
     let mut slots: PyNumberMethods = unsafe { std::mem::zeroed() };
-    slots.nb_index = forbidden_index_override as *const () as *mut c_void;
+    slots.nb_index = Some(forbidden_index_override);
     let mut subtype = support::StaticType::new();
     subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
     subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyLong_Type;
     subtype.tp_name = c"IntSubtype".as_ptr();
-    subtype.tp_as_number = (&raw mut slots).cast();
+    subtype.tp_as_number = &raw mut slots;
     unsafe {
         for (negative, magnitude) in [
             (false, 257),
@@ -1440,7 +1434,7 @@ fn test_physical_integer_subtype_index_ignores_override_and_returns_exact_int() 
                     magnitude as u64
                 );
             }
-            assert_eq!(input.ob_base.ob_refcnt, 1);
+            assert_eq!(input.ob_base.refcount.get(), 1);
             assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
             molt_cpython_abi::api::refcount::Py_DECREF(indexed);
         }
@@ -1499,7 +1493,7 @@ fn exact_integer_normalization_preserves_prior_error_and_physical_owner() {
             );
             assert_eq!(bytes, value.to_le_bytes());
             assert_eq!(input.digits, original_digits);
-            assert_eq!(input.ob_base.ob_refcnt, 1);
+            assert_eq!(input.ob_base.refcount.get(), 1);
             assert!(errors::PyErr_Occurred().is_null());
         }
     }
@@ -1534,7 +1528,7 @@ fn test_as_long_long_overflow_has_cpython_exact_error_and_recovers() {
                 support::take_current_error_text().as_deref(),
                 Some("int too big to convert")
             );
-            assert_eq!(input.ob_base.ob_refcnt, 1);
+            assert_eq!(input.ob_base.refcount.get(), 1);
             let recovered = molt_cpython_abi::api::numbers::PyLong_FromLongLong(-1);
             assert_eq!(
                 molt_cpython_abi::api::numbers::PyLong_AsLongLong(recovered),
@@ -1597,8 +1591,8 @@ fn test_managed_numeric_predicates_use_inherited_type_protocol_presence() {
                 (*object).ob_type,
                 &raw mut molt_cpython_abi::abi_types::MoltManaged_Type
             );
-            let object_refs = (*object).ob_refcnt;
-            let class_refs = class.ob_base.ob_base.ob_refcnt;
+            let object_refs = (*object).refcount.get();
+            let class_refs = class.ob_base.ob_base.refcount.get();
             assert_eq!(
                 molt_cpython_abi::api::numbers::PyNumber_Check(object),
                 number,
@@ -1610,8 +1604,8 @@ fn test_managed_numeric_predicates_use_inherited_type_protocol_presence() {
                 "{name:?}"
             );
             assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
-            assert_eq!((*object).ob_refcnt, object_refs);
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, class_refs);
+            assert_eq!((*object).refcount.get(), object_refs);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), class_refs);
             molt_cpython_abi::api::errors::PyErr_SetString(
                 (&raw mut molt_cpython_abi::abi_types::PyExc_ValueError).cast(),
                 c"retained predicate error".as_ptr(),
@@ -1634,8 +1628,8 @@ fn test_managed_numeric_predicates_use_inherited_type_protocol_presence() {
                 support::take_current_error_text().as_deref(),
                 Some("retained predicate error")
             );
-            assert_eq!((*object).ob_refcnt, object_refs);
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, class_refs);
+            assert_eq!((*object).refcount.get(), object_refs);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), class_refs);
             drop(object_owner);
             drop(class_owner);
         }
@@ -1644,24 +1638,33 @@ fn test_managed_numeric_predicates_use_inherited_type_protocol_presence() {
 
 #[test]
 fn test_foreign_numeric_predicates_use_slots_without_calling_them() {
+    enum Kind {
+        Index,
+        Int,
+        Float,
+        Binary,
+        Empty,
+    }
     let _abi_test = init();
-    for (number, index, kind) in [(1, 1, 0), (1, 0, 1), (1, 0, 2), (0, 0, 3), (0, 0, 4)] {
+    for (number, index, kind) in [
+        (1, 1, Kind::Index),
+        (1, 0, Kind::Int),
+        (1, 0, Kind::Float),
+        (0, 0, Kind::Binary),
+        (0, 0, Kind::Empty),
+    ] {
         let mut slots: PyNumberMethods = unsafe { std::mem::zeroed() };
-        let slot = forbidden_index_override as *const () as *mut c_void;
         match kind {
-            0 => slots.nb_index = slot,
-            1 => slots.nb_int = slot,
-            2 => slots.nb_float = slot,
-            3 => slots.nb_add = foreign_binary_slot as *const () as *mut c_void,
-            _ => {}
+            Kind::Index => slots.nb_index = Some(forbidden_index_override),
+            Kind::Int => slots.nb_int = Some(forbidden_index_override),
+            Kind::Float => slots.nb_float = Some(forbidden_index_override),
+            Kind::Binary => slots.nb_add = Some(foreign_binary_slot),
+            Kind::Empty => {}
         }
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut object = PyObject::new(1, class.as_ptr());
         unsafe {
             assert_eq!(
                 molt_cpython_abi::api::numbers::PyNumber_Check(&raw mut object),
@@ -1673,22 +1676,35 @@ fn test_foreign_numeric_predicates_use_slots_without_calling_them() {
             );
             assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
         }
-        assert_eq!(object.ob_refcnt, 1);
+        assert_eq!(object.refcount.get(), 1);
     }
     assert_eq!(INDEX_OVERRIDE_CALLS.with(Cell::get), 0);
     assert_eq!(FOREIGN_BINARY_CALLS.with(Cell::get), 0);
+
+    let mut class = support::StaticType::new();
+    class.tp_name = c"foreign_numberless".as_ptr();
+    class.tp_as_number = ptr::null_mut();
+    let mut object = PyObject::new(1, class.as_ptr());
+    assert!(
+        unsafe { molt_cpython_abi::api::abstract_number::PyNumber_Negative(&raw mut object) }
+            .is_null()
+    );
+    assert_eq!(
+        support::take_current_error_text().as_deref(),
+        Some("bad operand type for unary -: 'foreign_numberless'")
+    );
 }
 
 #[test]
 fn test_wide_physical_integer_subtype_index_preserves_limbs_and_ownership() {
     let _abi_test = init();
     let mut slots: PyNumberMethods = unsafe { std::mem::zeroed() };
-    slots.nb_index = forbidden_index_override as *const () as *mut c_void;
+    slots.nb_index = Some(forbidden_index_override);
     let mut subtype = support::StaticType::new();
     subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
     subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyLong_Type;
     subtype.tp_name = c"WideIntSubtype".as_ptr();
-    subtype.tp_as_number = (&raw mut slots).cast();
+    subtype.tp_as_number = &raw mut slots;
     unsafe {
         for value in [(1i128 << 100) + 13, -((1i128 << 100) + 13)] {
             let mut input =
@@ -1719,7 +1735,7 @@ fn test_wide_physical_integer_subtype_index_preserves_limbs_and_ownership() {
             );
             assert_eq!(bytes, value.to_le_bytes());
             assert_eq!(input.digits, original_digits);
-            assert_eq!(input.ob_base.ob_refcnt, 1);
+            assert_eq!(input.ob_base.refcount.get(), 1);
             molt_cpython_abi::api::refcount::Py_DECREF(indexed);
             assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
         }
@@ -1737,10 +1753,7 @@ fn test_managed_numeric_carrier_keeps_semantic_subtype_protocols() {
                 &raw mut molt_cpython_abi::abi_types::PyType_Type;
             callable_type.tp_name = c"ComplexConverter".as_ptr();
             callable_type.tp_call = Some(complex_override);
-            let mut callable = PyObject {
-                ob_refcnt: 1,
-                ob_type: callable_type.as_ptr(),
-            };
+            let mut callable = PyObject::new(1, callable_type.as_ptr());
             let mut class = support::StaticType::new();
             class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
             class.tp_name = c"ManagedNumericSubtype".as_ptr();
@@ -1778,7 +1791,7 @@ fn test_managed_numeric_carrier_keeps_semantic_subtype_protocols() {
                 molt_cpython_abi::api::typeobj::_Py_TYPE(object),
                 class.as_ptr()
             );
-            let refs = (*object).ob_refcnt;
+            let refs = (*object).refcount.get();
             FLOAT_OVERRIDE_CALLS.with(|calls| calls.set(0));
             COMPLEX_OVERRIDE_CALLS.with(|calls| calls.set(0));
             if !is_float {
@@ -1847,13 +1860,13 @@ fn test_managed_numeric_carrier_keeps_semantic_subtype_protocols() {
                     if minor >= 13 { 2 } else { 0 }
                 );
             }
-            assert_eq!((*object).ob_refcnt, refs);
+            assert_eq!((*object).refcount.get(), refs);
             assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
             drop(object_owner);
             drop(class_owner);
             // The dict owns the foreign callable; retire it before stack data.
             molt_cpython_abi::api::refcount::Py_CLEAR(&raw mut class.tp_dict);
-            assert_eq!(callable.ob_refcnt, 1);
+            assert_eq!(callable.refcount.get(), 1);
         }
     }
 }
@@ -1862,13 +1875,13 @@ fn test_managed_numeric_carrier_keeps_semantic_subtype_protocols() {
 fn test_native_integer_subtype_int_override_is_distinct_from_index_admission() {
     let _abi_test = init();
     let mut slots: PyNumberMethods = unsafe { std::mem::zeroed() };
-    slots.nb_int = forbidden_index_override as *const () as *mut c_void;
-    slots.nb_index = forbidden_index_override as *const () as *mut c_void;
+    slots.nb_int = Some(forbidden_index_override);
+    slots.nb_index = Some(forbidden_index_override);
     let mut subtype = support::StaticType::new();
     subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
     subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyLong_Type;
     subtype.tp_name = c"OverridingInt".as_ptr();
-    subtype.tp_as_number = (&raw mut slots).cast();
+    subtype.tp_as_number = &raw mut slots;
     let mut input = physical_long_fixture(subtype.as_ptr(), false, 319);
     unsafe {
         let object = (&raw mut input).cast::<PyObject>();
@@ -1887,7 +1900,7 @@ fn test_native_integer_subtype_int_override_is_distinct_from_index_admission() {
         molt_cpython_abi::api::refcount::Py_DECREF(integer);
         assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
     }
-    assert_eq!(input.ob_base.ob_refcnt, 1);
+    assert_eq!(input.ob_base.refcount.get(), 1);
 }
 
 #[test]
@@ -1899,10 +1912,7 @@ fn test_complex_parts_versioned_non_numeric_refusal_and_recovery() {
     class.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_READY;
     class.tp_dict = unsafe { molt_cpython_abi::api::mapping::PyDict_New() };
     assert!(!class.tp_dict.is_null());
-    let mut object = PyObject {
-        ob_refcnt: 1,
-        ob_type: class.as_ptr(),
-    };
+    let mut object = PyObject::new(1, class.as_ptr());
     unsafe {
         for minor in [12, 13, 14] {
             TARGET_VERSION.with(|target| target.set((3, minor)));
@@ -1942,7 +1952,7 @@ fn test_complex_parts_versioned_non_numeric_refusal_and_recovery() {
             molt_cpython_abi::api::refcount::Py_DECREF(recovered);
         }
     }
-    assert_eq!(object.ob_refcnt, 1);
+    assert_eq!(object.refcount.get(), 1);
 }
 
 // Warning transport is shared with member tests; this scope also retires
@@ -1988,15 +1998,12 @@ fn native_bytes_reject_negative_preserves_error_and_buffer_across_integer_owners
         assert!(!runtime.as_ptr().is_null());
 
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = borrowed_slot_result as *const () as *mut c_void;
+        slots.nb_index = Some(borrowed_slot_result);
         let mut source_type = support::StaticType::new();
         source_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         source_type.tp_name = c"NegativeIndex".as_ptr();
-        source_type.tp_as_number = (&raw mut slots).cast();
-        let mut indexed = PyObject {
-            ob_refcnt: 1,
-            ob_type: source_type.as_ptr(),
-        };
+        source_type.tp_as_number = &raw mut slots;
+        let mut indexed = PyObject::new(1, source_type.as_ptr());
         SLOT_RESULT.with(|value| value.set((&raw mut exact) as usize));
 
         let cases = [
@@ -2007,7 +2014,7 @@ fn native_bytes_reject_negative_preserves_error_and_buffer_across_integer_owners
             (&raw mut indexed, true, 2, (-257i64).to_ne_bytes()),
         ];
         for (object, indexed, width, encoded) in cases {
-            let refcount_before = (*object).ob_refcnt;
+            let refcount_before = (*object).refcount.get();
             for flags in [8, 8 | 4, 8 | 2, 8 | 2 | 4, 8 | 256] {
                 let flags = flags | if indexed { 16 } else { 0 };
                 for n_bytes in [0, 1, 8] {
@@ -2051,7 +2058,7 @@ fn native_bytes_reject_negative_preserves_error_and_buffer_across_integer_owners
             }
             assert_eq!(buffer, encoded);
             assert!(errors::PyErr_Occurred().is_null());
-            assert_eq!((*object).ob_refcnt, refcount_before);
+            assert_eq!((*object).refcount.get(), refcount_before);
 
             if !indexed {
                 // The distinct AsUnsigned* API keeps its OverflowError.
@@ -2069,7 +2076,11 @@ fn native_bytes_reject_negative_preserves_error_and_buffer_across_integer_owners
                 errors::PyErr_Clear();
             }
         }
-        assert_eq!(exact.ob_base.ob_refcnt, 1, "index result must be retired");
+        assert_eq!(
+            exact.ob_base.refcount.get(),
+            1,
+            "index result must be retired"
+        );
     });
 }
 
@@ -2104,15 +2115,12 @@ fn private_index_consumers_extract_wide_subtypes_without_exact_materialization()
     let _abi_test = init();
     with_numeric_warning_provider(|| unsafe {
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = borrowed_slot_result as *const () as *mut c_void;
+        slots.nb_index = Some(borrowed_slot_result);
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         class.tp_name = c"IndexProducer".as_ptr();
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut object = PyObject::new(1, class.as_ptr());
         let object_ptr = &raw mut object;
         let mut subtype = support::StaticType::new();
         subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
@@ -2164,10 +2172,7 @@ fn private_index_consumers_extract_wide_subtypes_without_exact_materialization()
         // standalone extraction API. Actual constructor ownership is covered by
         // cpython_abi_hooks::slice_semantics_tests with the runtime provider.
         let mut bound = molt_cpython_abi::abi_types::PySliceObject {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut molt_cpython_abi::abi_types::PySlice_Type,
-            },
+            ob_base: PyObject::new(1, &raw mut molt_cpython_abi::abi_types::PySlice_Type),
             start: &raw mut Py_None,
             stop: object_ptr,
             step: &raw mut Py_None,
@@ -2184,7 +2189,7 @@ fn private_index_consumers_extract_wide_subtypes_without_exact_materialization()
         );
         assert_eq!((start, stop, step), (0, isize::MAX, 1));
         assert_eq!(NUMERIC_BYTE_IMPORTS.with(Cell::get), imports);
-        assert_eq!(result.ob_base.ob_refcnt, 1);
+        assert_eq!(result.ob_base.refcount.get(), 1);
         let original_name = class.tp_name;
         let long_name = std::ffi::CString::new("X".repeat(205)).unwrap();
         for (name, expected) in [
@@ -2229,7 +2234,7 @@ fn private_index_consumers_extract_wide_subtypes_without_exact_materialization()
             1
         );
         errors::PyErr_Clear();
-        assert_eq!(result.ob_base.ob_refcnt, 1);
+        assert_eq!(result.ob_base.refcount.get(), 1);
         DENY_NUMERIC_BYTE_IMPORT.with(|value| value.set(false));
         let public =
             refcount::OwnedPyObject::from_owned(abstract_number::PyNumber_Index(object_ptr));
@@ -2257,8 +2262,7 @@ fn private_index_consumers_extract_wide_subtypes_without_exact_materialization()
         subtype.tp_dealloc = Some(index_result_finalizer);
         // Mutate the published table that foreign conversion reads through
         // object.ob_type, keeping the stack slot storage in place.
-        (*class.tp_as_number.cast::<PyNumberMethods>()).nb_index =
-            owned_index_slot_result as *const () as *mut c_void;
+        (*class.tp_as_number).nb_index = Some(owned_index_slot_result);
         INDEX_RESULT_FINALIZERS.with(|count| count.set(0));
         INDEX_RESULT_ERROR.with(|seen| seen.set(0));
         assert_eq!(numbers::PyLong_AsLongLong(object_ptr), -1);
@@ -2270,13 +2274,13 @@ fn private_index_consumers_extract_wide_subtypes_without_exact_materialization()
             ),
             1
         );
-        assert_eq!(result.ob_base.ob_refcnt, 0);
+        assert_eq!(result.ob_base.refcount.get(), 0);
         let error = refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
         assert!(!error.as_ptr().is_null());
         assert_eq!(INDEX_RESULT_ERROR.with(Cell::get), error.as_ptr().addr());
         drop(error);
         drop(args);
-        assert_eq!(object.ob_refcnt, 1);
+        assert_eq!(object.refcount.get(), 1);
     });
 }
 
@@ -2289,15 +2293,12 @@ fn indexed_integer_conversion_retires_at_the_cpython_publication_phase() {
     });
     with_numeric_warning_provider(|| unsafe {
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = owned_index_slot_result as *const () as *mut c_void;
+        slots.nb_index = Some(owned_index_slot_result);
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         class.tp_name = c"IndexProducer".as_ptr();
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut object = PyObject::new(1, class.as_ptr());
         let mut subtype = support::StaticType::new();
         subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyLong_Type;
@@ -2366,7 +2367,7 @@ fn indexed_integer_conversion_retires_at_the_cpython_publication_phase() {
                     assert_eq!(value, expected, "{minor} {negative} {converter}");
                     assert_eq!(SLOT_RESULT.with(Cell::get), 0);
                     assert_eq!(INDEX_RESULT_FINALIZERS.with(Cell::get), 1);
-                    assert_eq!(result.ob_base.ob_refcnt, 0);
+                    assert_eq!(result.ob_base.refcount.get(), 0);
                     if reports_overflow {
                         let sign = if negative { -1 } else { 1 };
                         assert_eq!(overflow, sign);
@@ -2398,7 +2399,7 @@ fn indexed_integer_conversion_retires_at_the_cpython_publication_phase() {
                 }
             }
         }
-        assert_eq!(object.ob_refcnt, 1);
+        assert_eq!(object.refcount.get(), 1);
     });
 }
 
@@ -2531,7 +2532,7 @@ fn managed_numeric_hook_failures_preserve_runtime_error_before_projection() {
             NUMERIC_UNARY_OPERATION.with(|value| value.set(None));
             NUMERIC_RUNTIME_PENDING.with(|value| value.set(0));
         });
-        let count = (*object.as_ptr()).ob_refcnt;
+        let count = (*object.as_ptr()).refcount.get();
         type Conversion = unsafe extern "C" fn(*mut PyObject) -> *mut PyObject;
         let conversions: [(NumberUnaryOp, Conversion); 3] = [
             (NumberUnaryOp::Index, abstract_number::PyNumber_Index),
@@ -2548,7 +2549,7 @@ fn managed_numeric_hook_failures_preserve_runtime_error_before_projection() {
                         NUMERIC_UNARY_OPERATION.with(Cell::get),
                         Some(operation as u32)
                     );
-                    assert_eq!((*object.as_ptr()).ob_refcnt, count);
+                    assert_eq!((*object.as_ptr()).refcount.get(), count);
                     assert_eq!(NUMERIC_RUNTIME_PENDING.with(Cell::get), pending);
                     if pending != 0 {
                         assert_eq!(
@@ -2607,7 +2608,7 @@ fn numeric_classification_preserves_runtime_only_and_subtype_provider_failures()
             let object =
                 refcount::OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(bits));
             assert!(!object.as_ptr().is_null());
-            let count = (*object.as_ptr()).ob_refcnt;
+            let count = (*object.as_ptr()).refcount.get();
             let calls = NUMERIC_CLASS_CALLS.with(Cell::get);
             let imports = NUMERIC_BYTE_IMPORTS.with(Cell::get);
             NUMERIC_RUNTIME_PENDING.with(|value| value.set(0x1234_5678));
@@ -2620,9 +2621,9 @@ fn numeric_classification_preserves_runtime_only_and_subtype_provider_failures()
             assert_eq!(NUMERIC_RUNTIME_PENDING.with(Cell::get), 0x1234_5678);
             assert_eq!(NUMERIC_CLASS_CALLS.with(Cell::get), calls + 1);
             assert_eq!(NUMERIC_BYTE_IMPORTS.with(Cell::get), imports);
-            assert_eq!((*object.as_ptr()).ob_refcnt, count + 1);
+            assert_eq!((*object.as_ptr()).refcount.get(), count + 1);
             drop(indexed);
-            assert_eq!((*object.as_ptr()).ob_refcnt, count);
+            assert_eq!((*object.as_ptr()).refcount.get(), count);
             assert_eq!(
                 errors::PyErr_Occurred(),
                 (&raw mut molt_cpython_abi::abi_types::PyExc_LookupError).cast()
@@ -2633,7 +2634,7 @@ fn numeric_classification_preserves_runtime_only_and_subtype_provider_failures()
             CLASS_CALLBACK_ERROR.with(|value| value.set(Some((bits, failure.as_ptr() as usize))));
             assert!(abstract_number::PyNumber_Index(object.as_ptr()).is_null());
             assert_eq!(NUMERIC_RUNTIME_PENDING.with(Cell::get), 0);
-            assert_eq!((*object.as_ptr()).ob_refcnt, count);
+            assert_eq!((*object.as_ptr()).refcount.get(), count);
             assert_eq!(NUMERIC_BYTE_IMPORTS.with(Cell::get), imports);
             let observed = refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
             assert_eq!(observed.as_ptr(), failure.as_ptr());
@@ -2699,15 +2700,12 @@ fn float_slot_diagnostics_bound_source_and_result_names_to_fifty_bytes() {
         let source_name = std::ffi::CString::new("S".repeat(70)).unwrap();
         let result_name = std::ffi::CString::new("R".repeat(70)).unwrap();
         let mut methods: PyNumberMethods = std::mem::zeroed();
-        methods.nb_float = borrowed_slot_result as *const () as *mut c_void;
+        methods.nb_float = Some(borrowed_slot_result);
         let mut source_type = support::StaticType::new();
         source_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         source_type.tp_name = source_name.as_ptr();
-        source_type.tp_as_number = (&raw mut methods).cast();
-        let mut source = PyObject {
-            ob_refcnt: 1,
-            ob_type: source_type.as_ptr(),
-        };
+        source_type.tp_as_number = &raw mut methods;
+        let mut source = PyObject::new(1, source_type.as_ptr());
         let mut result_type = support::StaticType::new();
         result_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         result_type.tp_name = result_name.as_ptr();
@@ -2718,10 +2716,7 @@ fn float_slot_diagnostics_bound_source_and_result_names_to_fifty_bytes() {
                 &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type
             };
             let mut result = molt_cpython_abi::abi_types::PyFloatObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: result_type.as_ptr(),
-                },
+                ob_base: PyObject::new(1, result_type.as_ptr()),
                 ob_fval: 3.5,
             };
             SLOT_RESULT.with(|value| value.set((&raw mut result) as usize));
@@ -2744,10 +2739,10 @@ fn float_slot_diagnostics_bound_source_and_result_names_to_fifty_bytes() {
             };
             assert_eq!(errors::PyErr_ExceptionMatches(category), 1);
             assert_eq!(support::take_current_error_text(), Some(expected));
-            assert_eq!(result.ob_base.ob_refcnt, 1);
+            assert_eq!(result.ob_base.refcount.get(), 1);
             SLOT_RESULT.with(|value| value.set(0));
         }
-        assert_eq!(source.ob_refcnt, 1);
+        assert_eq!(source.refcount.get(), 1);
     });
 }
 
@@ -2757,21 +2752,18 @@ fn numeric_result_class_failure_preserves_exact_error_and_owned_results() {
     let _abi_test = init();
     with_numeric_warning_provider(|| unsafe {
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = borrowed_slot_result as *const () as *mut c_void;
-        slots.nb_int = borrowed_slot_result as *const () as *mut c_void;
-        slots.nb_float = borrowed_slot_result as *const () as *mut c_void;
+        slots.nb_index = Some(borrowed_slot_result);
+        slots.nb_int = Some(borrowed_slot_result);
+        slots.nb_float = Some(borrowed_slot_result);
         let mut callable_type = support::StaticType::new();
         callable_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         callable_type.tp_call = Some(borrowed_call_result);
-        let mut callable = PyObject {
-            ob_refcnt: 1,
-            ob_type: callable_type.as_ptr(),
-        };
+        let mut callable = PyObject::new(1, callable_type.as_ptr());
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         class.tp_name = c"NumericResultProducer".as_ptr();
         class.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_READY;
-        class.tp_as_number = (&raw mut slots).cast();
+        class.tp_as_number = &raw mut slots;
         class.tp_dict = mapping::PyDict_New();
         assert_eq!(
             mapping::PyDict_SetItemString(
@@ -2781,10 +2773,7 @@ fn numeric_result_class_failure_preserves_exact_error_and_owned_results() {
             ),
             0
         );
-        let mut producer = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        let mut producer = PyObject::new(1, class.as_ptr());
         errors::PyErr_SetString(
             (&raw mut molt_cpython_abi::abi_types::PyExc_LookupError).cast(),
             c"numeric class failure".as_ptr(),
@@ -2801,7 +2790,7 @@ fn numeric_result_class_failure_preserves_exact_error_and_owned_results() {
                 GLOBAL_BRIDGE.owned_result_to_pyobj(OwnedHandleResult::ok(bits)),
             );
             assert!(!result.as_ptr().is_null());
-            let count = (*result.as_ptr()).ob_refcnt;
+            let count = (*result.as_ptr()).refcount.get();
             let imports = NUMERIC_BYTE_IMPORTS.with(Cell::get);
             let _failure_slot = std::mem::DropGuard::new((), |()| {
                 CLASS_CALLBACK_ERROR.with(|value| value.set(None));
@@ -2813,7 +2802,7 @@ fn numeric_result_class_failure_preserves_exact_error_and_owned_results() {
                 let observed =
                     refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
                 assert_eq!(observed.as_ptr(), failure.as_ptr());
-                assert_eq!((*result.as_ptr()).ob_refcnt, count);
+                assert_eq!((*result.as_ptr()).refcount.get(), count);
                 assert_eq!(NUMERIC_BYTE_IMPORTS.with(Cell::get), imports);
             };
             match kind {
@@ -2858,11 +2847,11 @@ fn numeric_result_class_failure_preserves_exact_error_and_owned_results() {
                 }
             }
             assert!(errors::PyErr_Occurred().is_null());
-            assert_eq!((*result.as_ptr()).ob_refcnt, count);
+            assert_eq!((*result.as_ptr()).refcount.get(), count);
         }
         refcount::Py_CLEAR(&raw mut class.tp_dict);
-        assert_eq!(callable.ob_refcnt, 1);
-        assert_eq!(producer.ob_refcnt, 1);
+        assert_eq!(callable.refcount.get(), 1);
+        assert_eq!(producer.refcount.get(), 1);
     });
 }
 
@@ -2871,15 +2860,12 @@ fn test_foreign_integer_slot_results_validate_normalize_and_preserve_warning_fai
     let _abi_test = init();
     with_numeric_warning_provider(|| unsafe {
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_int = borrowed_slot_result as *const () as *mut c_void;
-        slots.nb_index = borrowed_slot_result as *const () as *mut c_void;
+        slots.nb_int = Some(borrowed_slot_result);
+        slots.nb_index = Some(borrowed_slot_result);
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut object = PyObject::new(1, class.as_ptr());
         let mut subtype = support::StaticType::new();
         subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyLong_Type;
@@ -2909,14 +2895,14 @@ fn test_foreign_integer_slot_results_validate_normalize_and_preserve_warning_fai
                 support::warnings::last_message().as_deref(),
                 Some(expected.as_str())
             );
-            assert_eq!(result.ob_base.ob_refcnt, 1);
+            assert_eq!(result.ob_base.refcount.get(), 1);
             support::warnings::set_as_error(true);
             assert!(convert(&raw mut object).is_null());
             assert_eq!(
                 support::take_current_error_text().as_deref(),
                 Some(expected.as_str())
             );
-            assert_eq!(result.ob_base.ob_refcnt, 1);
+            assert_eq!(result.ob_base.refcount.get(), 1);
             support::warnings::set_as_error(false);
             let wrong = molt_cpython_abi::api::numbers::PyFloat_FromDouble(1.5);
             SLOT_RESULT.with(|value| value.set(wrong as usize));
@@ -2928,7 +2914,7 @@ fn test_foreign_integer_slot_results_validate_normalize_and_preserve_warning_fai
             molt_cpython_abi::api::refcount::Py_DECREF(wrong);
         }
         SLOT_RESULT.with(|value| value.set(0));
-        assert_eq!(object.ob_refcnt, 1);
+        assert_eq!(object.refcount.get(), 1);
     });
 }
 
@@ -2939,10 +2925,7 @@ fn test_foreign_trunc_delegation_version_warning_order_and_result_validation() {
         let mut callable_type = support::StaticType::new();
         callable_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         callable_type.tp_call = Some(trunc_call);
-        let mut callable = PyObject {
-            ob_refcnt: 1,
-            ob_type: callable_type.as_ptr(),
-        };
+        let mut callable = PyObject::new(1, callable_type.as_ptr());
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         class.tp_name = c"TruncOnly".as_ptr();
@@ -2956,10 +2939,7 @@ fn test_foreign_trunc_delegation_version_warning_order_and_result_validation() {
             ),
             0
         );
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        let mut object = PyObject::new(1, class.as_ptr());
         for minor in [12, 13, 14] {
             TARGET_VERSION.with(|target| target.set((3, minor)));
             TRUNC_CALLS.with(|value| value.set(0));
@@ -3010,10 +2990,10 @@ fn test_foreign_trunc_delegation_version_warning_order_and_result_validation() {
                     )
                 );
             }
-            assert_eq!(object.ob_refcnt, 1);
+            assert_eq!(object.refcount.get(), 1);
         }
         molt_cpython_abi::api::refcount::Py_CLEAR(&raw mut class.tp_dict);
-        assert_eq!(callable.ob_refcnt, 1);
+        assert_eq!(callable.refcount.get(), 1);
     });
 }
 
@@ -3026,10 +3006,7 @@ fn test_foreign_number_long_without_conversion_reports_exact_type_error() {
     class.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_READY;
     class.tp_dict = unsafe { molt_cpython_abi::api::mapping::PyDict_New() };
     assert!(!class.tp_dict.is_null());
-    let mut object = PyObject {
-        ob_refcnt: 1,
-        ob_type: class.as_ptr(),
-    };
+    let mut object = PyObject::new(1, class.as_ptr());
     unsafe {
         for minor in [12, 13, 14] {
             TARGET_VERSION.with(|target| target.set((3, minor)));
@@ -3048,7 +3025,7 @@ fn test_foreign_number_long_without_conversion_reports_exact_type_error() {
                     "int() argument must be a string, a bytes-like object or a real number, not 'Opaque'"
                 )
             );
-            assert_eq!(object.ob_refcnt, 1);
+            assert_eq!(object.refcount.get(), 1);
         }
     }
 }
@@ -3057,17 +3034,14 @@ fn test_foreign_number_long_without_conversion_reports_exact_type_error() {
 fn test_foreign_float_storage_read_and_float_constructor_have_distinct_protocols() {
     let _abi_test = init();
     let mut methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-    methods.nb_float = foreign_float_override as *const () as *mut c_void;
+    methods.nb_float = Some(foreign_float_override);
     let mut subtype = support::StaticType::new();
     subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
     subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyFloat_Type;
     subtype.tp_name = c"ForeignFloat".as_ptr();
-    subtype.tp_as_number = (&raw mut methods).cast();
+    subtype.tp_as_number = &raw mut methods;
     let mut object = molt_cpython_abi::abi_types::PyFloatObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: subtype.as_ptr(),
-        },
+        ob_base: PyObject::new(1, subtype.as_ptr()),
         ob_fval: 19.25,
     };
     unsafe {
@@ -3087,7 +3061,7 @@ fn test_foreign_float_storage_read_and_float_constructor_have_distinct_protocols
         molt_cpython_abi::api::refcount::Py_DECREF(converted);
         assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
     }
-    assert_eq!(object.ob_base.ob_refcnt, 1);
+    assert_eq!(object.ob_base.refcount.get(), 1);
 }
 
 #[test]
@@ -3097,10 +3071,7 @@ fn test_complex_subtype_result_warning_and_failure_preserve_owners() {
         let mut callable_type = support::StaticType::new();
         callable_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         callable_type.tp_call = Some(borrowed_call_result);
-        let mut callable = PyObject {
-            ob_refcnt: 1,
-            ob_type: callable_type.as_ptr(),
-        };
+        let mut callable = PyObject::new(1, callable_type.as_ptr());
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         class.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_READY;
@@ -3113,19 +3084,13 @@ fn test_complex_subtype_result_warning_and_failure_preserve_owners() {
             ),
             0
         );
-        let mut object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        let mut object = PyObject::new(1, class.as_ptr());
         let mut subtype = support::StaticType::new();
         subtype.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         subtype.tp_base = &raw mut molt_cpython_abi::abi_types::PyComplex_Type;
         subtype.tp_name = c"ReturnedComplex".as_ptr();
         let mut result = molt_cpython_abi::abi_types::PyComplexObject {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: subtype.as_ptr(),
-            },
+            ob_base: PyObject::new(1, subtype.as_ptr()),
             cval: molt_cpython_abi::abi_types::Py_complex {
                 real: 2.5,
                 imag: -3.0,
@@ -3136,17 +3101,17 @@ fn test_complex_subtype_result_warning_and_failure_preserve_owners() {
         assert_eq!((converted.real, converted.imag), (2.5, -3.0));
         let message = "__complex__ returned non-complex (type ReturnedComplex).  The ability to return an instance of a strict subclass of complex is deprecated, and may be removed in a future version of Python.";
         assert_eq!(support::warnings::last_message().as_deref(), Some(message));
-        assert_eq!(result.ob_base.ob_refcnt, 1);
+        assert_eq!(result.ob_base.refcount.get(), 1);
         support::warnings::set_as_error(true);
         let failed = molt_cpython_abi::api::numbers::PyComplex_AsCComplex(&raw mut object);
         assert_eq!((failed.real, failed.imag), (-1.0, 0.0));
         assert_eq!(support::take_current_error_text().as_deref(), Some(message));
-        assert_eq!(result.ob_base.ob_refcnt, 1);
-        assert_eq!(object.ob_refcnt, 1);
+        assert_eq!(result.ob_base.refcount.get(), 1);
+        assert_eq!(object.refcount.get(), 1);
         support::warnings::set_as_error(false);
         SLOT_RESULT.with(|value| value.set(0));
         molt_cpython_abi::api::refcount::Py_CLEAR(&raw mut class.tp_dict);
-        assert_eq!(callable.ob_refcnt, 1);
+        assert_eq!(callable.refcount.get(), 1);
     });
 }
 

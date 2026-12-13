@@ -16,7 +16,7 @@ mod native_lists {
     };
     use refcount::OwnedPyObject;
     use std::cell::{Cell, RefCell};
-    use std::ffi::{c_int, c_void};
+    use std::ffi::c_int;
     use std::ptr;
 
     #[repr(C)]
@@ -88,10 +88,7 @@ mod native_lists {
                         return errors::PyErr_NoMemory();
                     }
                     temporary.write(Item {
-                        base: PyObject {
-                            ob_refcnt: 1,
-                            ob_type: (*left).ob_type,
-                        },
+                        base: PyObject::new(1, (*left).ob_type),
                         key: 9,
                         tag: 9,
                     });
@@ -136,10 +133,7 @@ mod native_lists {
             let result = memory::PyObject_Malloc(size_of::<Item>()).cast::<Item>();
             assert!(!result.is_null());
             result.write(Item {
-                base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: class,
-                },
+                base: PyObject::new(1, class),
                 key,
                 tag,
             });
@@ -202,7 +196,7 @@ mod native_lists {
             let list = list();
             let _callback_state = callback_state();
             assert_eq!(sequences::PyList_Append(list.as_ptr(), a.as_ptr()), 0);
-            assert_eq!((*a.as_ptr()).ob_refcnt, 2);
+            assert_eq!((*a.as_ptr()).refcount.get(), 2);
             assert_eq!(sequences::PyList_Insert(list.as_ptr(), -99, b.as_ptr()), 0);
             assert_eq!(sequences::PyList_Insert(list.as_ptr(), 99, c.as_ptr()), 0);
             assert_eq!(tags(list.as_ptr()), [2, 1, 3]);
@@ -212,12 +206,12 @@ mod native_lists {
                 sequences::PyList_SetItem(list.as_ptr(), 1, object::Py_NewRef(c.as_ptr())),
                 0
             );
-            assert_eq!((*a.as_ptr()).ob_refcnt, 1);
+            assert_eq!((*a.as_ptr()).refcount.get(), 1);
             assert_eq!(tags(list.as_ptr()), [3, 3, 2]);
-            let previous_refs = (*c.as_ptr()).ob_refcnt;
+            let previous_refs = (*c.as_ptr()).refcount.get();
             sequences::PyList_SET_ITEM(list.as_ptr(), 1, object::Py_NewRef(a.as_ptr()));
             assert_eq!(
-                (*c.as_ptr()).ob_refcnt,
+                (*c.as_ptr()).refcount.get(),
                 previous_refs,
                 "construction macro deliberately does not release its displaced edge"
             );
@@ -238,9 +232,9 @@ mod native_lists {
             errors::PyErr_Clear();
             assert_eq!(tags(list.as_ptr()), [3, 1, 2]);
             assert_eq!(sequences::PyList_Clear(list.as_ptr()), 0);
-            assert_eq!((*a.as_ptr()).ob_refcnt, 1);
-            assert_eq!((*b.as_ptr()).ob_refcnt, 1);
-            assert_eq!((*c.as_ptr()).ob_refcnt, 1);
+            assert_eq!((*a.as_ptr()).refcount.get(), 1);
+            assert_eq!((*b.as_ptr()).refcount.get(), 1);
+            assert_eq!((*c.as_ptr()).refcount.get(), 1);
             DESTINATION.with(|v| v.set(ptr::null_mut()));
         }
     }
@@ -292,7 +286,11 @@ mod native_lists {
             assert_eq!(tags(list.as_ptr()), [3, 4, 4, 3, 4, 4, 3, 4, 4, 3, 4, 4]);
             drop(repeated);
             assert_eq!(sequences::PyList_Clear(list.as_ptr()), 0);
-            assert!(values.iter().all(|value| (*value.as_ptr()).ob_refcnt == 1));
+            assert!(
+                values
+                    .iter()
+                    .all(|value| (*value.as_ptr()).refcount.get() == 1)
+            );
         }
     }
 
@@ -333,17 +331,14 @@ mod native_lists {
             let a = item(items.as_ptr(), 1, 1);
             let b = item(items.as_ptr(), 2, 2);
             let mut slots: PySequenceMethods = std::mem::zeroed();
-            slots.sq_length = length as *mut c_void;
+            slots.sq_length = Some(length);
             let mut class = support::StaticType::new();
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_name = c"NativeListSource".as_ptr();
             class.tp_iter = Some(get_iter);
             class.tp_iternext = Some(next);
-            class.tp_as_sequence = (&raw mut slots).cast();
-            let mut iterator = PyObject {
-                ob_refcnt: 1,
-                ob_type: class.as_ptr(),
-            };
+            class.tp_as_sequence = &raw mut slots;
+            let mut iterator = PyObject::new(1, class.as_ptr());
             let list = list();
             let _callback_state = callback_state();
             DESTINATION.with(|v| v.set(list.as_ptr()));
@@ -363,7 +358,7 @@ mod native_lists {
                 [("iter", 0), ("hint", 0)]
             );
             assert_eq!(sequences::PyList_Size(list.as_ptr()), 0);
-            assert_eq!(iterator.ob_refcnt, 1);
+            assert_eq!(iterator.refcount.get(), 1);
             EVENTS.with(|v| v.borrow_mut().clear());
             HINT.with(|v| v.set(8));
             errors::PyErr_SetString(
@@ -391,7 +386,7 @@ mod native_lists {
                     ("next", 2)
                 ]
             );
-            assert_eq!(iterator.ob_refcnt, 1);
+            assert_eq!(iterator.refcount.get(), 1);
             DESTINATION.with(|v| v.set(ptr::null_mut()));
             VALUES.with(|v| v.borrow_mut().clear());
             ERROR.with(|v| v.set(ptr::null_mut()));
@@ -450,7 +445,7 @@ mod native_lists {
                 let mut actual = tags(list.as_ptr());
                 actual.sort_unstable();
                 assert_eq!(actual, [1, 2, 3, 4]);
-                assert_eq!((*extra.as_ptr()).ob_refcnt, 1);
+                assert_eq!((*extra.as_ptr()).refcount.get(), 1);
             }
             DESTINATION.with(|v| v.set(ptr::null_mut()));
             ERROR.with(|v| v.set(ptr::null_mut()));
@@ -789,10 +784,7 @@ fn test_tuple_setitem_null_value_clears_slot_and_releases_displaced_reference() 
     // CPython v3.12.13 Objects/tupleobject.c:110-127 uses Py_XSETREF:
     // NULL is a valid replacement, and the displaced reference is released.
     // The stack sentinel retains one owner; the second is stolen by the tuple.
-    let mut item = PyObject {
-        ob_refcnt: 2,
-        ob_type: &raw mut PyBaseObject_Type,
-    };
+    let mut item = PyObject::new(2, &raw mut PyBaseObject_Type);
     let tup = unsafe { OwnedPyObject::from_owned(sequences::PyTuple_New(1)) };
     assert!(!tup.as_ptr().is_null());
     unsafe { errors::PyErr_Clear() };
@@ -811,7 +803,8 @@ fn test_tuple_setitem_null_value_clears_slot_and_releases_displaced_reference() 
         &raw mut item
     );
     assert_eq!(
-        item.ob_refcnt, 2,
+        item.refcount.get(),
+        2,
         "SetItem steals without adding a reference"
     );
     assert_eq!(
@@ -821,12 +814,14 @@ fn test_tuple_setitem_null_value_clears_slot_and_releases_displaced_reference() 
     assert!(unsafe { sequences::PyTuple_GetItem(tup.as_ptr(), 0) }.is_null());
     assert!(unsafe { errors::PyErr_Occurred() }.is_null());
     assert_eq!(
-        item.ob_refcnt, 1,
+        item.refcount.get(),
+        1,
         "NULL replacement releases the old slot exactly once"
     );
     drop(tup);
     assert_eq!(
-        item.ob_refcnt, 1,
+        item.refcount.get(),
+        1,
         "tuple destruction must not release the cleared slot again"
     );
 }

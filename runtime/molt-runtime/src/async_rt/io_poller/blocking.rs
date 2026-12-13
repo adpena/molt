@@ -1,8 +1,9 @@
 use super::*;
+use molt_codegen_abi::IoEvents;
 
 pub(super) struct BlockingWaiter {
-    pub(super) events: u32,
-    pub(super) ready: Mutex<Option<u32>>,
+    pub(super) events: IoEvents,
+    pub(super) ready: Mutex<Option<IoEvents>>,
     pub(super) condvar: Condvar,
 }
 
@@ -64,11 +65,11 @@ impl BlockingWaiterList {
         std::mem::take(&mut self.order)
     }
 
-    pub(super) fn drain_ready(&mut self, ready_mask: u32) -> Vec<Arc<BlockingWaiter>> {
+    pub(super) fn drain_ready(&mut self, ready_mask: IoEvents) -> Vec<Arc<BlockingWaiter>> {
         let mut ready = Vec::new();
         let mut idx = 0usize;
         while idx < self.order.len() {
-            if (self.order[idx].events & ready_mask) != 0 {
+            if self.order[idx].events.intersects(ready_mask) {
                 if let Some(waiter) = self.pop_at(idx) {
                     ready.push(waiter);
                 }

@@ -60,11 +60,62 @@ unsafe extern "C" fn spec_method(_self: *mut PyObject, _args: *mut PyObject) -> 
 }
 
 // Slot ids (CPython 3.12 Include/typeslots.h).
-const PY_TP_DOC: c_int = 56;
-const PY_TP_METHODS: c_int = 64;
-const PY_TP_NEW: c_int = 65;
-const PY_TP_REPR: c_int = 66;
-const PY_NB_ADD: c_int = 7;
+
+#[test]
+fn fromspec_uses_last_layout_member_and_keeps_the_zero_offset_descriptor() {
+    use molt_cpython_abi::api::{mapping, refcount, typeobj};
+    let _abi_test = install_hooks();
+    let offset = std::mem::size_of::<PyObject>() as Py_ssize_t;
+    let member = |name: &CStr, offset| PyMemberDef {
+        name: name.as_ptr(),
+        type_: MemberType::PYSSIZET,
+        flags: MemberFlags::READONLY,
+        offset,
+        doc: ptr::null(),
+    };
+    let mut declarations = [
+        member(c"__dictoffset__", offset),
+        member(c"__dictoffset__", 0),
+        member(c"__weaklistoffset__", offset),
+        unsafe { std::mem::zeroed() },
+    ];
+    let mut slots = [
+        PyType_Slot {
+            slot: molt_cpython_abi::type_slots::Py_tp_members,
+            pfunc: declarations.as_mut_ptr().cast(),
+        },
+        PyType_Slot {
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
+            pfunc: ptr::null_mut(),
+        },
+    ];
+    let mut spec = PyType_Spec {
+        name: c"molt.LayoutMembers".as_ptr(),
+        basicsize: (offset + std::mem::size_of::<*mut PyObject>() as Py_ssize_t) as c_int,
+        itemsize: 0,
+        flags: PyType_Spec::flags_from_tp_flags(Py_TPFLAGS_BASETYPE),
+        slots: slots.as_mut_ptr(),
+    };
+    unsafe {
+        let owner = refcount::OwnedPyObject::from_owned(typeobj::PyType_FromSpec(&raw mut spec));
+        assert!(
+            !owner.as_ptr().is_null(),
+            "{:?}",
+            support::take_current_error_text()
+        );
+        let class = owner.as_ptr().cast::<PyTypeObject>();
+        assert_eq!((*class).tp_dictoffset, 0);
+        assert_eq!((*class).tp_weaklistoffset, offset);
+        assert!(
+            !mapping::PyDict_GetItemString((*class).tp_dict, c"__dictoffset__".as_ptr()).is_null()
+        );
+        assert!(
+            mapping::PyDict_GetItemString((*class).tp_dict, c"__weaklistoffset__".as_ptr())
+                .is_null()
+        );
+        assert_eq!(typeobj::molt_type_clear(owner.as_ptr()), 0);
+    }
+}
 
 #[test]
 fn fromspec_relative_members_are_normalized_before_descriptor_dispatch() {
@@ -73,27 +124,27 @@ fn fromspec_relative_members_are_normalized_before_descriptor_dispatch() {
     let mut declarations = [
         PyMemberDef {
             name: c"number".as_ptr(),
-            type_: 1, // T_INT
+            type_: MemberType::INT, // T_INT
             offset: 0,
-            flags: Py_RELATIVE_OFFSET,
+            flags: MemberFlags::RELATIVE_OFFSET,
             doc: ptr::null(),
         },
         PyMemberDef {
             name: c"inline_text".as_ptr(),
-            type_: 13, // T_STRING_INPLACE
+            type_: MemberType::STRING_INPLACE, // T_STRING_INPLACE
             offset: 8,
-            flags: Py_RELATIVE_OFFSET | 1, // READONLY survives normalization.
+            flags: MemberFlags::RELATIVE_OFFSET.with(MemberFlags::READONLY), // READONLY survives normalization.
             doc: ptr::null(),
         },
         unsafe { std::mem::zeroed() },
     ];
     let mut slots = [
         PyType_Slot {
-            slot: 72, // Py_tp_members
+            slot: molt_cpython_abi::type_slots::Py_tp_members,
             pfunc: declarations.as_mut_ptr().cast(),
         },
         PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         },
     ];
@@ -115,16 +166,19 @@ fn fromspec_relative_members_are_normalized_before_descriptor_dispatch() {
         let members = (*class).tp_members;
         assert!(!members.is_null());
         assert_ne!(members, declarations.as_mut_ptr());
-        assert_eq!((*members).flags, 0);
-        assert_eq!((*members.add(1)).flags, 1);
+        assert_eq!((*members).flags, MemberFlags::NONE);
+        assert_eq!((*members.add(1)).flags, MemberFlags::READONLY);
         let number_offset = (*members).offset;
         let text_offset = (*members.add(1)).offset;
         assert!(number_offset >= std::mem::size_of::<PyObject>() as isize);
         assert_eq!(text_offset - number_offset, 8);
         assert!((*class).tp_basicsize >= number_offset + 32);
-        assert_eq!(declarations[0].flags, Py_RELATIVE_OFFSET);
+        assert_eq!(declarations[0].flags, MemberFlags::RELATIVE_OFFSET);
         assert_eq!(declarations[0].offset, 0);
-        assert_eq!(declarations[1].flags, Py_RELATIVE_OFFSET | 1);
+        assert_eq!(
+            declarations[1].flags,
+            MemberFlags::RELATIVE_OFFSET.with(MemberFlags::READONLY)
+        );
         assert_eq!(declarations[1].offset, 8);
 
         let instance = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(class, 0));
@@ -229,27 +283,27 @@ fn fromspec_installs_all_slot_families() {
 
     let mut slots = [
         PyType_Slot {
-            slot: PY_TP_NEW,
+            slot: molt_cpython_abi::type_slots::Py_tp_new,
             pfunc: new_ptr,
         },
         PyType_Slot {
-            slot: PY_TP_REPR,
+            slot: molt_cpython_abi::type_slots::Py_tp_repr,
             pfunc: repr_ptr,
         },
         PyType_Slot {
-            slot: PY_NB_ADD,
+            slot: molt_cpython_abi::type_slots::Py_nb_add,
             pfunc: nb_add_ptr,
         },
         PyType_Slot {
-            slot: PY_TP_METHODS,
+            slot: molt_cpython_abi::type_slots::Py_tp_methods,
             pfunc: methods.as_mut_ptr().cast::<c_void>(),
         },
         PyType_Slot {
-            slot: PY_TP_DOC,
+            slot: molt_cpython_abi::type_slots::Py_tp_doc,
             pfunc: DOC.as_ptr() as *mut c_void,
         },
         PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         },
     ];
@@ -287,7 +341,10 @@ fn fromspec_installs_all_slot_families() {
             "Py_tp_new slot must install tp_new"
         );
         assert_eq!(
-            molt_cpython_abi::api::typeobj::PyType_GetSlot(tp, PY_TP_NEW),
+            molt_cpython_abi::api::typeobj::PyType_GetSlot(
+                tp,
+                molt_cpython_abi::type_slots::Py_tp_new
+            ),
             new_ptr,
             "PyType_GetSlot must read the same tp_new field FromSpec populated"
         );
@@ -299,7 +356,10 @@ fn fromspec_installs_all_slot_families() {
             "Py_tp_repr slot must install tp_repr"
         );
         assert_eq!(
-            molt_cpython_abi::api::typeobj::PyType_GetSlot(tp, PY_TP_REPR),
+            molt_cpython_abi::api::typeobj::PyType_GetSlot(
+                tp,
+                molt_cpython_abi::type_slots::Py_tp_repr
+            ),
             repr_ptr,
             "PyType_GetSlot must read direct function slots"
         );
@@ -309,20 +369,23 @@ fn fromspec_installs_all_slot_families() {
             !(*tp).tp_as_number.is_null(),
             "Py_nb_add slot must allocate tp_as_number"
         );
-        let num = (*tp).tp_as_number.cast::<PyNumberMethods>();
+        let num = (*tp).tp_as_number;
         assert_eq!(
-            (*num).nb_add,
-            nb_add_ptr,
+            (*num).nb_add.map(|f| f as *mut c_void),
+            Some(nb_add_ptr),
             "nb_add field must hold the supplied function"
         );
         assert_eq!(
-            molt_cpython_abi::api::typeobj::PyType_GetSlot(tp, PY_NB_ADD),
+            molt_cpython_abi::api::typeobj::PyType_GetSlot(
+                tp,
+                molt_cpython_abi::type_slots::Py_nb_add
+            ),
             nb_add_ptr,
             "PyType_GetSlot must read protocol sub-table slots"
         );
         // A sibling number field we never set stays null (no stray writes).
         assert!(
-            (*num).nb_subtract.is_null(),
+            (*num).nb_subtract.is_none(),
             "unset number fields must remain null"
         );
 
@@ -339,7 +402,10 @@ fn fromspec_installs_all_slot_families() {
             "tp_doc copy must equal the source string"
         );
         assert_eq!(
-            molt_cpython_abi::api::typeobj::PyType_GetSlot(tp, PY_TP_DOC),
+            molt_cpython_abi::api::typeobj::PyType_GetSlot(
+                tp,
+                molt_cpython_abi::type_slots::Py_tp_doc
+            ),
             (*tp).tp_doc.cast_mut().cast::<c_void>(),
             "PyType_GetSlot must return direct data slot pointers"
         );
@@ -368,7 +434,9 @@ fn getslot_invalid_id_fails_closed() {
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
 
-    let result = unsafe { molt_cpython_abi::api::typeobj::PyType_GetSlot(&mut ty, 9999) };
+    let result = unsafe {
+        molt_cpython_abi::api::typeobj::PyType_GetSlot(&mut ty, TypeSlotCode::from_abi(9999))
+    };
 
     assert!(result.is_null());
     assert!(!unsafe { molt_cpython_abi::api::errors::PyErr_Occurred() }.is_null());
@@ -388,11 +456,11 @@ fn fromspec_unknown_slot_fails_closed() {
 
     let mut slots = [
         PyType_Slot {
-            slot: 9999, // not a valid CPython 3.12 slot id
+            slot: TypeSlotCode::from_abi(9999), // Invalid foreign wire code
             pfunc: ptr::null_mut(),
         },
         PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         },
     ];
@@ -431,7 +499,7 @@ fn fromspec_unknown_slot_fails_closed() {
 fn fromspec_type_is_heaptype_with_inbounds_ht_module_and_name() {
     let _abi_test = install_hooks();
     let mut term = [PyType_Slot {
-        slot: 0,
+        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
         pfunc: ptr::null_mut(),
     }];
     let mut spec = PyType_Spec {

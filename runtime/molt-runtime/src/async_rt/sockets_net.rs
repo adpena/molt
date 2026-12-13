@@ -6,6 +6,7 @@
 use crate::BuiltinExc;
 use crate::PyToken;
 use crate::*;
+use molt_codegen_abi::IoEvents;
 
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
@@ -439,11 +440,11 @@ pub(crate) unsafe fn molt_socket_getaddrinfo_attached_body(
             }
             let host = match host_from_bits(_py, host_bits) {
                 Ok(val) => val,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let service = match service_from_bits(_py, port_bits) {
                 Ok(val) => val,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let family = to_i64(obj_from_bits(family_bits)).unwrap_or(0) as i32;
             let sock_type = to_i64(obj_from_bits(type_bits)).unwrap_or(0) as i32;
@@ -599,11 +600,11 @@ pub(crate) fn molt_socket_getaddrinfo_attached_body(
         }
         let host = match host_from_bits(_py, _host_bits) {
             Ok(val) => val,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let service = match service_from_bits(_py, _port_bits) {
             Ok(val) => val,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let family = to_i64(obj_from_bits(_family_bits)).unwrap_or(0) as i32;
         let sock_type = to_i64(obj_from_bits(_type_bits)).unwrap_or(0) as i32;
@@ -830,7 +831,7 @@ pub(crate) fn molt_socket_getaddrinfo_attached_body(
             }
             let sockaddr_bits = match decode_sockaddr(_py, &data[offset..offset + addr_len]) {
                 Ok(bits) => bits,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             offset += addr_len;
             let family_bits = MoltObject::from_int(family as i64).bits();
@@ -893,7 +894,7 @@ pub(crate) unsafe fn molt_socket_getnameinfo_attached_body(
             };
             let sockaddr = match sockaddr_from_bits(_py, addr_bits, family) {
                 Ok(addr) => addr,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let mut host_buf = vec![0u8; libc::NI_MAXHOST as usize + 1];
             let mut serv_buf = vec![0u8; getnameinfo_service_buffer_len()];
@@ -981,11 +982,11 @@ pub(crate) fn molt_socket_getnameinfo_attached_body(
             Ok(None) => {
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, "host cannot be None");
             }
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let port = match port_from_bits(_py, elems[1]) {
             Ok(val) => val,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let host_ptr = alloc_string(_py, host.as_bytes());
         if host_ptr.is_null() {
@@ -1451,7 +1452,7 @@ pub(crate) fn molt_socket_gethostbyname_ex_attached_body(
                     "host name cannot be None",
                 );
             }
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
 
         // Resolve the primary address first via gethostbyname.
@@ -1512,7 +1513,7 @@ pub(crate) fn molt_socket_gethostbyaddr_attached_body(
                     "host name cannot be None",
                 );
             }
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let parsed_host_ip = host.parse::<IpAddr>().ok();
         let mut resolved = host.clone();
@@ -1671,7 +1672,7 @@ pub(crate) fn molt_socket_getfqdn_attached_body(_py: &crate::PyToken<'_>, name_b
     crate::with_attached_entry_nopanic!(_py, _py, {
         let mut target = match host_from_bits(_py, name_bits) {
             Ok(value) => value.unwrap_or_default(),
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         if target.is_empty() || target == "0.0.0.0" {
             let hostname_bits = socket_gethostname_call(_py);
@@ -1795,11 +1796,11 @@ pub(crate) unsafe fn molt_socket_getservbyname_attached_body(
                         "service name cannot be None",
                     );
                 }
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let proto = match host_from_bits(_py, proto_bits) {
                 Ok(val) => val,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let name_cstr = CString::new(name).map_err(|_| ()).ok();
             if name_cstr.is_none() {
@@ -1847,11 +1848,11 @@ pub(crate) fn molt_socket_getservbyname_attached_body(
                     "service name cannot be None",
                 );
             }
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let proto = match host_from_bits(_py, _proto_bits) {
             Ok(val) => val,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let name_bytes = name.as_bytes();
         let proto_bytes = proto.as_ref().map(|val| val.as_bytes()).unwrap_or(&[]);
@@ -1896,7 +1897,7 @@ pub(crate) unsafe fn molt_socket_getservbyport_attached_body(
             };
             let proto = match host_from_bits(_py, proto_bits) {
                 Ok(val) => val,
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let proto_cstr = proto
                 .as_ref()
@@ -1937,7 +1938,7 @@ pub(crate) fn molt_socket_getservbyport_attached_body(
         };
         let proto = match host_from_bits(_py, _proto_bits) {
             Ok(val) => val,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let proto_bytes = proto.as_ref().map(|val| val.as_bytes()).unwrap_or(&[]);
         if proto_bytes.contains(&0) {
@@ -1997,7 +1998,7 @@ pub(crate) unsafe fn molt_socket_getprotobyname_attached_body(
                         "protocol name cannot be None",
                     );
                 }
-                Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+                Err(error) => return error.raise(_py),
             };
             let name_cstr = match CString::new(name.as_str()) {
                 Ok(cs) => cs,
@@ -2037,7 +2038,7 @@ pub(crate) fn molt_socket_getprotobyname_attached_body(
                     "protocol name cannot be None",
                 );
             }
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let key = name.to_ascii_lowercase();
         let proto = match key.as_str() {
@@ -2584,7 +2585,7 @@ pub(crate) unsafe fn molt_socket_sendfile_attached_body(
                         }
                         return raise_os_error::<u64>(_py, err, "sendfile");
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,
@@ -2682,7 +2683,7 @@ pub(crate) unsafe fn molt_socket_sendfile_attached_body(
                         }
                         return raise_os_error::<u64>(_py, err, "sendfile");
                     }
-                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IO_EVENT_WRITE) {
+                    if let Err(wait_err) = socket_wait_ready(_py, socket_ptr, IoEvents::WRITE) {
                         if wait_err.kind() == ErrorKind::TimedOut {
                             return raise_exception::<u64>(
                                 _py,

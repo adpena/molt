@@ -6,15 +6,18 @@
 //! to reasonable defaults.
 
 use crate::abi_types::{
-    _PyErr_StackItem, Py_False, Py_None, Py_TPFLAGS_HAVE_VECTORCALL, Py_True, Py_ssize_t,
-    PyCFunction, PyCFunctionObject, PyCodeObject, PyFrameObject, PyInterpreterState, PyMethodDef,
-    PyMethodObject, PyMutex, PyObject, PyThreadState, PyTypeObject, PyVarObject, PyVectorcallFunc,
+    CGilState, CIterSendStatus, LenFunc, PY_VECTORCALL_ARGUMENTS_OFFSET, Py_False, Py_None,
+    Py_TPFLAGS_DEFAULT, Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HAVE_VECTORCALL, Py_True, Py_ssize_t,
+    PyBaseObject_Type, PyCFunction, PyCFunctionObject, PyCodeObject, PyFrameObject, PyGcVisitProc,
+    PyInterpreterState, PyMethodDef, PyMethodObject, PyMutex, PyObject, PySeqIterObject,
+    PyThreadState, PyTypeObject, PyVarObject, PyVectorcallFunc,
 };
 use crate::api::callback::CallbackOperands;
 use crate::api::errors::raised_error_pending as exception_already_pending;
 use crate::api::refcount::OwnedPyObject;
 use crate::bridge::{GLOBAL_BRIDGE, resolved_molt_handle};
 use crate::hooks::{AttributeAccess, AttributeMutation, hooks_or_stubs};
+use molt_codegen_abi::NameId;
 use molt_lang_obj_model::{AttributeLookup, MoltObject};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -23,8 +26,6 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
-
-type VisitProc = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
 
 /// Molt handle bits for the singleton `None`. Used where an absent bound `self`
 /// is correctly represented as Python `None` (e.g. an unbound `PyCFunction`).
@@ -507,13 +508,9 @@ pub unsafe extern "C" fn PyObject_GetOptionalAttrString(
 /// a missing method and from errors raised by the eventual call.
 unsafe fn lookup_optional_special(
     o: *mut PyObject,
-    name: *const c_char,
+    name: NameId,
 ) -> Result<Option<crate::api::refcount::OwnedPyObject>, crate::ErrorIndicatorSet> {
-    if name.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return Err(crate::ErrorIndicatorSet);
-    }
-    let name = unsafe { crate::api::strings::PyUnicode_FromString(name) };
+    let name = unsafe { crate::api::strings::PyUnicode_FromString(name.as_c_str().as_ptr()) };
     if name.is_null() {
         return Err(crate::ErrorIndicatorSet);
     }
@@ -598,7 +595,7 @@ unsafe fn lookup_type_special_descriptor(
 /// Shared type-special lookup and no-argument call for numeric protocols.
 pub(crate) unsafe fn call_optional_special_noargs(
     o: *mut PyObject,
-    name: *const c_char,
+    name: NameId,
 ) -> Result<Option<*mut PyObject>, crate::ErrorIndicatorSet> {
     match unsafe { lookup_optional_special(o, name) }? {
         None => Ok(None),
@@ -965,7 +962,7 @@ pub unsafe extern "C" fn _PyObject_ClearManagedDict(o: *mut PyObject) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyObject_VisitManagedDict(
     o: *mut PyObject,
-    visit: Option<VisitProc>,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
     arg: *mut c_void,
 ) -> c_int {
     if o.is_null() {
@@ -1028,48 +1025,163 @@ pub unsafe extern "C" fn PyObject_ClearWeakRefs(o: *mut PyObject) {
     }
 }
 
-fn new_code_object(first_traceable: c_int) -> *mut PyCodeObject {
-    let obj = Box::new(PyCodeObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyBaseObject_Type,
-        },
-        _co_firsttraceable: first_traceable,
-    });
-    Box::into_raw(obj)
+fn code_result(object: crate::hooks::OwnedHandleResult) -> *mut PyCodeObject {
+    match object.decode() {
+        crate::hooks::DecodedHandleResult::Ok(bits) => {
+            unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) }.cast()
+        }
+        _ => {
+            unsafe { crate::bridge::ensure_result_error(c"could not create code metadata") };
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCode_Check(code: *mut PyObject) -> c_int {
+    c_int::from(!code.is_null() && GLOBAL_BRIDGE.has_code_layout(code))
+}
+
+unsafe fn code_field(
+    code: *mut PyCodeObject,
+    field: impl FnOnce(*mut PyCodeObject) -> *mut PyObject,
+) -> *mut PyObject {
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    if unsafe { PyCode_Check(code.cast()) } == 0 {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return ptr::null_mut();
+    }
+    unsafe { Py_XNewRef(field(code)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCode_GetCode(code: *mut PyCodeObject) -> *mut PyObject {
+    unsafe { code_field(code, |code| (*(*code)._co_cached)._co_code) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCode_GetVarnames(code: *mut PyCodeObject) -> *mut PyObject {
+    unsafe { code_field(code, |code| (*(*code)._co_cached)._co_varnames) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCode_GetCellvars(code: *mut PyCodeObject) -> *mut PyObject {
+    unsafe { code_field(code, |code| (*(*code)._co_cached)._co_cellvars) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCode_GetFreevars(code: *mut PyCodeObject) -> *mut PyObject {
+    unsafe { code_field(code, |code| (*(*code)._co_cached)._co_freevars) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyCode_GetFileName(code: *mut PyCodeObject) -> *mut PyObject {
+    unsafe { code_field(code, |code| (*code).co_filename) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyCode_NewEmpty(
-    _filename: *const c_char,
-    _funcname: *const c_char,
-    _firstlineno: c_int,
+    filename: *const c_char,
+    funcname: *const c_char,
+    firstlineno: c_int,
 ) -> *mut PyCodeObject {
-    new_code_object(0)
+    if filename.is_null() || funcname.is_null() {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return ptr::null_mut();
+    }
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let filename = unsafe { std::ffi::CStr::from_ptr(filename) }.to_bytes();
+    let name = unsafe { std::ffi::CStr::from_ptr(funcname) }.to_bytes();
+    let object = unsafe {
+        (crate::hooks::hooks_or_stubs().code_empty)(
+            filename.as_ptr(),
+            filename.len(),
+            name.as_ptr(),
+            name.len(),
+            firstlineno,
+        )
+    };
+    code_result(object)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyUnstable_Code_NewWithPosOnlyArgs(
-    _argcount: c_int,
-    _posonlyargcount: c_int,
-    _kwonlyargcount: c_int,
-    _nlocals: c_int,
-    _stacksize: c_int,
-    _flags: c_int,
-    _code: *mut PyObject,
-    _consts: *mut PyObject,
-    _names: *mut PyObject,
-    _varnames: *mut PyObject,
-    _freevars: *mut PyObject,
-    _cellvars: *mut PyObject,
-    _filename: *mut PyObject,
-    _name: *mut PyObject,
-    _qualname: *mut PyObject,
-    _firstlineno: c_int,
-    _linetable: *mut PyObject,
-    _exceptiontable: *mut PyObject,
+    argcount: c_int,
+    posonlyargcount: c_int,
+    kwonlyargcount: c_int,
+    nlocals: c_int,
+    stacksize: c_int,
+    flags: c_int,
+    code: *mut PyObject,
+    consts: *mut PyObject,
+    names: *mut PyObject,
+    varnames: *mut PyObject,
+    freevars: *mut PyObject,
+    cellvars: *mut PyObject,
+    filename: *mut PyObject,
+    name: *mut PyObject,
+    qualname: *mut PyObject,
+    firstlineno: c_int,
+    linetable: *mut PyObject,
+    exceptiontable: *mut PyObject,
 ) -> *mut PyCodeObject {
-    new_code_object(0)
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let mut metadata = [0; 11];
+    for (dest, object) in metadata.iter_mut().zip([
+        code,
+        consts,
+        names,
+        varnames,
+        freevars,
+        cellvars,
+        filename,
+        name,
+        qualname,
+        linetable,
+        exceptiontable,
+    ]) {
+        *dest = unsafe { crate::bridge::molt_capi_pyobj_to_handle(object) };
+        if *dest == 0 {
+            unsafe {
+                crate::bridge::ensure_result_error(c"code metadata requires owned Python objects")
+            };
+            return ptr::null_mut();
+        }
+    }
+    let [
+        bytecode,
+        consts,
+        names,
+        varnames,
+        freevars,
+        cellvars,
+        filename,
+        name,
+        qualname,
+        linetable,
+        exceptiontable,
+    ] = metadata;
+    let metadata = crate::hooks::CodeInspectionInput {
+        argcount,
+        posonlyargcount,
+        kwonlyargcount,
+        nlocals,
+        flags,
+        stacksize,
+        firstlineno,
+        bytecode,
+        consts,
+        names,
+        varnames,
+        freevars,
+        cellvars,
+        filename,
+        name,
+        qualname,
+        linetable,
+        exceptiontable,
+    };
+    code_result(unsafe { (crate::hooks::hooks_or_stubs().code_from_metadata)(&raw const metadata) })
 }
 
 #[unsafe(no_mangle)]
@@ -1081,7 +1193,7 @@ pub unsafe extern "C" fn PyUnstable_Object_IsUniquelyReferenced(obj: *mut PyObje
     if let Some(unique) = unsafe { GLOBAL_BRIDGE.managed_is_uniquely_referenced(obj) } {
         return c_int::from(unique);
     }
-    unsafe { ((*obj).ob_refcnt == 1) as c_int }
+    unsafe { ((*obj).refcount.get() == 1) as c_int }
 }
 
 #[unsafe(no_mangle)]
@@ -1115,10 +1227,10 @@ pub unsafe extern "C" fn PyUnstable_SetImmortal(obj: *mut PyObject) -> c_int {
     let promoted = match unsafe { GLOBAL_BRIDGE.managed_try_set_immortal(obj) } {
         Some(promoted) => promoted,
         None => unsafe {
-            if (*obj).ob_refcnt != 1 {
+            if (*obj).refcount.get() != 1 {
                 false
             } else {
-                (*obj).ob_refcnt = crate::abi_types::IMMORTAL_REFCNT;
+                (*obj).refcount.set(crate::abi_types::IMMORTAL_REFCNT);
                 true
             }
         },
@@ -1136,71 +1248,287 @@ pub unsafe extern "C" fn _Py_IsOwnedByCurrentThread(_obj: *mut PyObject) -> c_in
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyFrame_New(
-    _tstate: *mut PyThreadState,
-    _code: *mut PyCodeObject,
-    _globals: *mut PyObject,
-    _locals: *mut PyObject,
+    tstate: *mut PyThreadState,
+    code: *mut PyCodeObject,
+    globals: *mut PyObject,
+    locals: *mut PyObject,
 ) -> *mut PyFrameObject {
-    let obj = Box::new(PyFrameObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyBaseObject_Type,
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    if tstate.is_null() || code.is_null() || globals.is_null() {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return ptr::null_mut();
+    }
+    assert_current_thread_state(tstate, "PyFrame_New");
+    let code = unsafe { crate::bridge::molt_capi_pyobj_to_handle(code.cast()) };
+    let globals = unsafe { crate::bridge::molt_capi_pyobj_to_handle(globals) };
+    let locals_bits = unsafe { crate::bridge::molt_capi_pyobj_to_handle(locals) };
+    if code == 0 || globals == 0 || (!locals.is_null() && locals_bits == 0) {
+        unsafe { crate::bridge::ensure_result_error(c"invalid frame metadata operands") };
+        return ptr::null_mut();
+    }
+    let result = unsafe { (hooks_or_stubs().frame_create)(code, globals, locals_bits) };
+    frame_result(result).cast()
+}
+
+fn frame_result(result: crate::hooks::OwnedHandleResult) -> *mut PyObject {
+    match result.decode() {
+        crate::hooks::DecodedHandleResult::Ok(bits) => unsafe {
+            GLOBAL_BRIDGE.owned_handle_to_pyobj(bits)
         },
-        f_back: ptr::null_mut(),
-        f_code: _code,
-        f_globals: _globals,
-        f_locals: _locals,
-        f_lineno: 0,
-    });
-    Box::into_raw(obj)
+        crate::hooks::DecodedHandleResult::Missing => ptr::null_mut(),
+        crate::hooks::DecodedHandleResult::Error => {
+            unsafe { crate::bridge::ensure_result_error(c"could not inspect a frame") };
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_Check(frame: *mut PyObject) -> c_int {
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let Some(handle) = GLOBAL_BRIDGE.molt_handle_for_pyobj(frame) else {
+        return 0;
+    };
+    c_int::from(hooks_or_stubs().classify_heap.is_some_and(|classify| {
+        (unsafe { classify(handle.bits()) }) == crate::abi_types::MoltTypeTag::Frame
+    }))
+}
+
+unsafe fn frame_part(
+    frame: *mut PyFrameObject,
+    part: crate::hooks::FrameInspectionPart,
+) -> *mut PyObject {
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let handle = unsafe { crate::bridge::molt_capi_pyobj_to_handle(frame.cast()) };
+    if handle == 0 {
+        unsafe { crate::bridge::ensure_result_error(c"invalid frame operand") };
+        return ptr::null_mut();
+    }
+    frame_result(unsafe { (hooks_or_stubs().frame_inspection)(handle, part) })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyFrame_GetCode(frame: *mut PyFrameObject) -> *mut PyCodeObject {
-    if frame.is_null() {
-        return ptr::null_mut();
-    }
-    let code = unsafe { (*frame).f_code };
-    if code.is_null() {
-        return new_code_object(0);
-    }
-    unsafe { crate::api::refcount::Py_INCREF(code.cast::<PyObject>()) };
-    code
+    unsafe { frame_part(frame, crate::hooks::FrameInspectionPart::Code) }.cast()
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyFrame_GetBack(frame: *mut PyFrameObject) -> *mut PyFrameObject {
-    if frame.is_null() {
+    unsafe { frame_part(frame, crate::hooks::FrameInspectionPart::Back) }.cast()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetBuiltins(frame: *mut PyFrameObject) -> *mut PyObject {
+    unsafe { frame_part(frame, crate::hooks::FrameInspectionPart::Builtins) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetGlobals(frame: *mut PyFrameObject) -> *mut PyObject {
+    unsafe { frame_part(frame, crate::hooks::FrameInspectionPart::Globals) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetLocals(frame: *mut PyFrameObject) -> *mut PyObject {
+    unsafe { frame_part(frame, crate::hooks::FrameInspectionPart::Locals) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetGenerator(frame: *mut PyFrameObject) -> *mut PyObject {
+    unsafe { frame_part(frame, crate::hooks::FrameInspectionPart::Generator) }
+}
+
+unsafe fn frame_position(
+    frame: *mut PyFrameObject,
+    part: crate::hooks::FrameInspectionPart,
+) -> c_int {
+    let number = unsafe { OwnedPyObject::from_owned(frame_part(frame, part)) };
+    if number.as_ptr().is_null() {
+        return -1;
+    }
+    let value = unsafe { crate::api::numbers::PyLong_AsLong(number.as_ptr()) };
+    match c_int::try_from(value) {
+        Ok(value) => value,
+        Err(_) => {
+            unsafe {
+                crate::api::errors::PyErr_SetString(
+                    (&raw mut crate::abi_types::PyExc_OverflowError).cast(),
+                    c"frame position exceeds C int".as_ptr(),
+                );
+            }
+            -1
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetLineNumber(frame: *mut PyFrameObject) -> c_int {
+    unsafe { frame_position(frame, crate::hooks::FrameInspectionPart::Line) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetLasti(frame: *mut PyFrameObject) -> c_int {
+    unsafe { frame_position(frame, crate::hooks::FrameInspectionPart::LastInstruction) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetVar(
+    frame: *mut PyFrameObject,
+    name: *mut PyObject,
+) -> *mut PyObject {
+    unsafe {
+        if crate::api::strings::PyUnicode_Check(name) == 0 {
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_TypeError).cast(),
+                c"frame variable name must be str".as_ptr(),
+            );
+            return ptr::null_mut();
+        }
+        let locals = OwnedPyObject::from_owned(PyFrame_GetLocals(frame));
+        if locals.as_ptr().is_null() {
+            return ptr::null_mut();
+        }
+        let value = PyObject_GetItem(locals.as_ptr(), name);
+        if value.is_null()
+            && crate::api::errors::PyErr_ExceptionMatches(
+                (&raw mut crate::abi_types::PyExc_KeyError).cast(),
+            ) != 0
+        {
+            crate::api::errors::PyErr_Clear();
+            return crate::api::errors::PyErr_Format(
+                (&raw mut crate::abi_types::PyExc_NameError).cast(),
+                c"variable %R does not exist".as_ptr(),
+                name,
+            );
+        }
+        value
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyFrame_GetVarString(
+    frame: *mut PyFrameObject,
+    name: *const c_char,
+) -> *mut PyObject {
+    let name =
+        unsafe { OwnedPyObject::from_owned(crate::api::strings::PyUnicode_FromString(name)) };
+    if name.as_ptr().is_null() {
         return ptr::null_mut();
     }
-    let back = unsafe { (*frame).f_back };
-    if !back.is_null() {
-        unsafe { crate::api::refcount::Py_INCREF(back.cast::<PyObject>()) };
+    unsafe { PyFrame_GetVar(frame, name.as_ptr()) }
+}
+
+unsafe fn frame_from_thread(tstate: *mut PyThreadState) -> crate::hooks::OwnedHandleResult {
+    if let Some(identity) = frame_thread_identity(tstate) {
+        unsafe { (hooks_or_stubs().frame_from_thread)(tstate, identity) }
+    } else {
+        crate::hooks::OwnedHandleResult::missing()
     }
-    back
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyThreadState_GetFrame(tstate: *mut PyThreadState) -> *mut PyFrameObject {
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
     let _ = registered_thread_state(tstate, "PyThreadState_GetFrame");
-    // CPython's PyThreadState_GetFrame returns a NEW reference to the thread's
-    // currently-executing Python frame, or NULL when no frame is on the stack.
-    // Molt's cpython-abi PyThreadState carries no CPython-style frame stack
-    // (abi_types::PyThreadState has no frame field), so there is no real frame to
-    // hand back — the honest, CPython-legal answer is NULL ("no frame currently
-    // executing"). The former code fabricated a fresh empty PyFrameObject (NULL
-    // code/globals/locals, f_lineno=0) for any non-null tstate: HIDDEN_THEATER
-    // (M05) — a C extension walking the frame read fabricated zeros as the real
-    // execution frame (and PyFrame_GetCode then synthesized an empty code
-    // object). Fail closed with NULL, like the weakref sibling, never a synthetic
-    // frame that reads as genuine. `_tstate` is deliberately unused — there is no
-    // frame state to consult (not a dropped-arg fail-open).
-    ptr::null_mut()
+    frame_result(unsafe { frame_from_thread(tstate) }).cast()
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyTraceBack_Here(_frame: *mut PyFrameObject) -> c_int {
-    0
+pub unsafe extern "C" fn PyEval_GetFrame() -> *mut PyFrameObject {
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let Some(tstate) = existing_current_thread_state() else {
+        return ptr::null_mut();
+    };
+    match unsafe { frame_from_thread(tstate) }.decode() {
+        crate::hooks::DecodedHandleResult::Ok(bits) => {
+            let result = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits) };
+            unsafe { (hooks_or_stubs().dec_ref)(bits) };
+            result.cast()
+        }
+        crate::hooks::DecodedHandleResult::Missing => ptr::null_mut(),
+        crate::hooks::DecodedHandleResult::Error => {
+            unsafe { crate::bridge::ensure_result_error(c"could not inspect the current frame") };
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyTraceBack_Here(frame: *mut PyFrameObject) -> c_int {
+    use crate::api::errors::{
+        PyErr_BadInternalCall, PyErr_GetRaisedException, PyErr_SetRaisedException,
+        PyException_GetTraceback, PyException_SetTraceback, chain_owned_exception_context,
+    };
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let exception = unsafe { OwnedPyObject::from_owned(PyErr_GetRaisedException()) };
+    if exception.as_ptr().is_null() {
+        unsafe { PyErr_BadInternalCall() };
+        return -1;
+    }
+    let append = || unsafe {
+        let frame = crate::bridge::molt_capi_pyobj_to_handle(frame.cast());
+        if frame == 0 {
+            return false;
+        }
+        let previous = OwnedPyObject::from_owned(PyException_GetTraceback(exception.as_ptr()));
+        if exception_already_pending() {
+            return false;
+        }
+        let bits = crate::bridge::molt_capi_pyobj_to_handle(previous.as_ptr());
+        if bits == 0 && !previous.as_ptr().is_null() {
+            return false;
+        }
+        let result = (hooks_or_stubs().traceback_create)(frame, bits);
+        let crate::hooks::DecodedHandleResult::Ok(traceback) = result.decode() else {
+            return false;
+        };
+        let traceback = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback));
+        !traceback.as_ptr().is_null()
+            && PyException_SetTraceback(exception.as_ptr(), traceback.as_ptr()) == 0
+    };
+    if append() {
+        unsafe { PyErr_SetRaisedException(exception.into_ptr()) };
+        if exception_already_pending() {
+            return 0;
+        }
+        unsafe {
+            crate::bridge::ensure_result_error(c"could not restore the traceback's exception")
+        };
+        return -1;
+    }
+    unsafe {
+        crate::bridge::ensure_result_error(c"could not attach a traceback");
+        let failure = OwnedPyObject::from_owned(PyErr_GetRaisedException());
+        if !failure.as_ptr().is_null()
+            && chain_owned_exception_context(failure.as_ptr(), exception.into_ptr())
+        {
+            PyErr_SetRaisedException(failure.into_ptr());
+        }
+    }
+    -1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyTraceBack_Print(traceback: *mut PyObject, file: *mut PyObject) -> c_int {
+    if traceback.is_null() {
+        return 0;
+    }
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let traceback = unsafe { crate::bridge::molt_capi_pyobj_to_handle(traceback) };
+    if traceback == 0 {
+        unsafe { crate::bridge::ensure_result_error(c"invalid traceback output operands") };
+        return -1;
+    }
+    let Some(file) = (unsafe { GLOBAL_BRIDGE.molt_value_for_pyobj(file) }) else {
+        unsafe { crate::bridge::ensure_result_error(c"invalid traceback output file") };
+        return -1;
+    };
+    let hooks = hooks_or_stubs();
+    let status = unsafe { (hooks.traceback_print)(traceback, file) };
+    crate::api::errors::with_preserved_error(|| unsafe { (hooks.dec_ref)(file) });
+    if status != 0 {
+        unsafe { crate::bridge::ensure_result_error(c"could not write a traceback") };
+    }
+    status
 }
 
 #[unsafe(no_mangle)]
@@ -1422,30 +1750,25 @@ unsafe fn object_is_true_via_slots(o: *mut PyObject) -> c_int {
         return 1;
     }
     // `nb_bool` (inquiry: `int (*)(PyObject*)`).
-    let num = unsafe { (*tp).tp_as_number }.cast::<crate::abi_types::PyNumberMethods>();
-    if !num.is_null() {
-        let slot = unsafe { (*num).nb_bool };
-        if !slot.is_null() {
-            type Inquiry = unsafe extern "C" fn(*mut PyObject) -> c_int;
-            let f: Inquiry = unsafe { std::mem::transmute::<*mut c_void, Inquiry>(slot) };
-            let res = unsafe { f(o) };
-            return if res > 0 { 1 } else { res };
-        }
+    let num = unsafe { (*tp).tp_as_number };
+    if !num.is_null()
+        && let Some(inquiry) = unsafe { (*num).nb_bool }
+    {
+        let res = unsafe { inquiry(o) };
+        return if res > 0 { 1 } else { res };
     }
     // `mp_length`, then `sq_length` (lenfunc: `Py_ssize_t (*)(PyObject*)`).
-    let m = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-    if !m.is_null() {
-        let slot = unsafe { (*m).mp_length };
-        if !slot.is_null() {
-            return unsafe { len_slot_truthiness(o, slot) };
-        }
+    let m = unsafe { (*tp).tp_as_mapping };
+    if !m.is_null()
+        && let Some(slot) = unsafe { (*m).mp_length }
+    {
+        return unsafe { len_slot_truthiness(o, slot) };
     }
-    let seq = unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-    if !seq.is_null() {
-        let slot = unsafe { (*seq).sq_length };
-        if !slot.is_null() {
-            return unsafe { len_slot_truthiness(o, slot) };
-        }
+    let seq = unsafe { (*tp).tp_as_sequence };
+    if !seq.is_null()
+        && let Some(slot) = unsafe { (*seq).sq_length }
+    {
+        return unsafe { len_slot_truthiness(o, slot) };
     }
     // No `nb_bool`/`mp_length`/`sq_length`: CPython returns 1 (truthy default).
     1
@@ -1454,10 +1777,8 @@ unsafe fn object_is_true_via_slots(o: *mut PyObject) -> c_int {
 /// Call a `lenfunc` slot and fold its result to a truthiness `c_int`, exactly as
 /// CPython's `return (res > 0) ? 1 : Py_SAFE_DOWNCAST(res, Py_ssize_t, int);`
 /// (a negative `res` is the slot's error sentinel and is propagated).
-unsafe fn len_slot_truthiness(o: *mut PyObject, slot: *mut c_void) -> c_int {
-    type LenFunc = unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t;
-    let f: LenFunc = unsafe { std::mem::transmute::<*mut c_void, LenFunc>(slot) };
-    let res = unsafe { f(o) };
+unsafe fn len_slot_truthiness(o: *mut PyObject, slot: LenFunc) -> c_int {
+    let res = unsafe { slot(o) };
     if res > 0 { 1 } else { res as c_int }
 }
 
@@ -1479,8 +1800,7 @@ pub unsafe extern "C" fn PyObject_Print(
     // `str()` only when `Py_PRINT_RAW` (==1) is set; the prior code always used
     // `str`, so `PyObject_Print(o, fp, 0)` printed str(o) where CPython prints
     // repr(o).
-    const PY_PRINT_RAW: c_int = 1;
-    let rendered = if flags & PY_PRINT_RAW != 0 {
+    let rendered = if flags & crate::abi_types::C_PRINT_RAW != 0 {
         unsafe { crate::api::typeobj::PyObject_Str(o) }
     } else {
         unsafe { crate::api::typeobj::PyObject_Repr(o) }
@@ -1563,7 +1883,7 @@ pub unsafe extern "C" fn PyObject_Format(
             unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) }
         }
         crate::bridge::ResolvedPyObject::Foreign => {
-            match unsafe { lookup_optional_special(o, c"__format__".as_ptr()) } {
+            match unsafe { lookup_optional_special(o, NameId::DunderFormat) } {
                 Ok(Some(method)) => unsafe {
                     let method = method.into_ptr();
                     let result = PyObject_CallOneArg(method, spec);
@@ -1664,23 +1984,17 @@ pub unsafe extern "C" fn PyObject_Size(o: *mut PyObject) -> Py_ssize_t {
 unsafe fn foreign_object_size(o: *mut PyObject) -> Py_ssize_t {
     let tp = unsafe { (*o).ob_type };
     if !tp.is_null() {
-        let seq = unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-        if !seq.is_null() {
-            let slot = unsafe { (*seq).sq_length };
-            if !slot.is_null() {
-                type LenFunc = unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t;
-                let f: LenFunc = unsafe { std::mem::transmute::<*mut c_void, LenFunc>(slot) };
-                return unsafe { f(o) };
-            }
+        let seq = unsafe { (*tp).tp_as_sequence };
+        if !seq.is_null()
+            && let Some(length) = unsafe { (*seq).sq_length }
+        {
+            return unsafe { length(o) };
         }
-        let m = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-        if !m.is_null() {
-            let slot = unsafe { (*m).mp_length };
-            if !slot.is_null() {
-                type LenFunc = unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t;
-                let f: LenFunc = unsafe { std::mem::transmute::<*mut c_void, LenFunc>(slot) };
-                return unsafe { f(o) };
-            }
+        let m = unsafe { (*tp).tp_as_mapping };
+        if !m.is_null()
+            && let Some(length) = unsafe { (*m).mp_length }
+        {
+            return unsafe { length(o) };
         }
     }
     let message = format!("object of type '{}' has no len()", unsafe {
@@ -1724,10 +2038,10 @@ pub unsafe extern "C" fn PyObject_LengthHint(
         unsafe { errors::PyErr_BadInternalCall() };
         return -1;
     }
-    let sequence = unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-    let mapping = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-    let has_len = (!sequence.is_null() && !unsafe { (*sequence).sq_length }.is_null())
-        || (!mapping.is_null() && !unsafe { (*mapping).mp_length }.is_null());
+    let sequence = unsafe { (*tp).tp_as_sequence };
+    let mapping = unsafe { (*tp).tp_as_mapping };
+    let has_len = (!sequence.is_null() && unsafe { (*sequence).sq_length }.is_some())
+        || (!mapping.is_null() && unsafe { (*mapping).mp_length }.is_some());
     if has_len {
         let length = unsafe { PyObject_Size(o) };
         if length >= 0 {
@@ -1742,7 +2056,7 @@ pub unsafe extern "C" fn PyObject_LengthHint(
         }
         unsafe { errors::PyErr_Clear() };
     }
-    let method = match unsafe { lookup_optional_special(o, c"__length_hint__".as_ptr()) } {
+    let method = match unsafe { lookup_optional_special(o, NameId::DunderLengthHint) } {
         Ok(Some(method)) => method,
         Ok(None) => return defaultvalue,
         Err(crate::ErrorIndicatorSet) => return -1,
@@ -1872,18 +2186,15 @@ unsafe fn sequence_index_from_key(
         return Err(crate::ErrorIndicatorSet);
     }
     // Negative-index adjustment via sq_length (CPython PySequence_GetItem/SetItem).
-    if idx < 0 {
-        let sq_length = unsafe { (*seq).sq_length };
-        if !sq_length.is_null() {
-            type LenFunc = unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t;
-            let lf: LenFunc = unsafe { std::mem::transmute::<*mut c_void, LenFunc>(sq_length) };
-            let l = unsafe { lf(o) };
-            if l < 0 {
-                // sq_length raised — propagate its exception, not a synthetic one.
-                return Err(crate::ErrorIndicatorSet);
-            }
-            idx += l;
+    if idx < 0
+        && let Some(length) = unsafe { (*seq).sq_length }
+    {
+        let l = unsafe { length(o) };
+        if l < 0 {
+            // sq_length raised — propagate its exception, not a synthetic one.
+            return Err(crate::ErrorIndicatorSet);
         }
+        idx += l;
     }
     Ok(idx)
 }
@@ -1904,42 +2215,34 @@ unsafe fn foreign_get_item(o: *mut PyObject, key: *mut PyObject) -> *mut PyObjec
         return unsafe { item_type_error_obj(o, "PyObject_GetItem", message) };
     }
     // Mapping protocol first: mp_subscript(o, key).
-    let m = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-    if !m.is_null() {
-        let mp_subscript = unsafe { (*m).mp_subscript };
-        if !mp_subscript.is_null() {
-            type BinaryFunc = unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject;
-            let f: BinaryFunc =
-                unsafe { std::mem::transmute::<*mut c_void, BinaryFunc>(mp_subscript) };
-            let result = unsafe { f(o, key) };
-            return unsafe { finalize_item_slot_result(o, result, "PyObject_GetItem") };
-        }
+    let m = unsafe { (*tp).tp_as_mapping };
+    if !m.is_null()
+        && let Some(subscript) = unsafe { (*m).mp_subscript }
+    {
+        let result = unsafe { subscript(o, key) };
+        return unsafe { finalize_item_slot_result(o, result, "PyObject_GetItem") };
     }
     // Sequence protocol: sq_item(o, index).
-    let seq = unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-    if !seq.is_null() {
-        let sq_item = unsafe { (*seq).sq_item };
-        if !sq_item.is_null() {
-            let idx = match unsafe { sequence_index_from_key(o, key, seq) } {
-                Ok(i) => i,
-                Err(crate::ErrorIndicatorSet) => {
-                    // A pending exception (conversion / sq_length) is the real
-                    // error; otherwise the key is not index-like.
-                    if exception_already_pending() {
-                        return ptr::null_mut();
-                    }
-                    let message = format!("sequence index must be integer, not '{}'", unsafe {
-                        type_name_lossy(key)
-                    });
-                    return unsafe { item_type_error_obj(o, "PyObject_GetItem", message) };
+    let seq = unsafe { (*tp).tp_as_sequence };
+    if !seq.is_null()
+        && let Some(item) = unsafe { (*seq).sq_item }
+    {
+        let idx = match unsafe { sequence_index_from_key(o, key, seq) } {
+            Ok(i) => i,
+            Err(crate::ErrorIndicatorSet) => {
+                // A pending exception (conversion / sq_length) is the real
+                // error; otherwise the key is not index-like.
+                if exception_already_pending() {
+                    return ptr::null_mut();
                 }
-            };
-            type SsizeArgFunc = unsafe extern "C" fn(*mut PyObject, Py_ssize_t) -> *mut PyObject;
-            let f: SsizeArgFunc =
-                unsafe { std::mem::transmute::<*mut c_void, SsizeArgFunc>(sq_item) };
-            let result = unsafe { f(o, idx) };
-            return unsafe { finalize_item_slot_result(o, result, "PyObject_GetItem") };
-        }
+                let message = format!("sequence index must be integer, not '{}'", unsafe {
+                    type_name_lossy(key)
+                });
+                return unsafe { item_type_error_obj(o, "PyObject_GetItem", message) };
+            }
+        };
+        let result = unsafe { item(o, idx) };
+        return unsafe { finalize_item_slot_result(o, result, "PyObject_GetItem") };
     }
     // No mapping or sequence protocol: honest TypeError (CPython
     // "'%.200s' object is not subscriptable").
@@ -1963,42 +2266,32 @@ unsafe fn foreign_set_item(o: *mut PyObject, key: *mut PyObject, v: *mut PyObjec
         return unsafe { item_type_error_int(o, "PyObject_SetItem", message) };
     }
     // Mapping protocol first: mp_ass_subscript(o, key, v).
-    let m = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-    if !m.is_null() {
-        let mp_ass = unsafe { (*m).mp_ass_subscript };
-        if !mp_ass.is_null() {
-            type ObjObjArgProc =
-                unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int;
-            let f: ObjObjArgProc =
-                unsafe { std::mem::transmute::<*mut c_void, ObjObjArgProc>(mp_ass) };
-            let res = unsafe { f(o, key, v) };
-            return unsafe { finalize_item_ass_result(o, res, "PyObject_SetItem") };
-        }
+    let m = unsafe { (*tp).tp_as_mapping };
+    if !m.is_null()
+        && let Some(assign) = unsafe { (*m).mp_ass_subscript }
+    {
+        let res = unsafe { assign(o, key, v) };
+        return unsafe { finalize_item_ass_result(o, res, "PyObject_SetItem") };
     }
     // Sequence protocol: sq_ass_item(o, index, v).
-    let seq = unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-    if !seq.is_null() {
-        let sq_ass = unsafe { (*seq).sq_ass_item };
-        if !sq_ass.is_null() {
-            let idx = match unsafe { sequence_index_from_key(o, key, seq) } {
-                Ok(i) => i,
-                Err(crate::ErrorIndicatorSet) => {
-                    if exception_already_pending() {
-                        return -1;
-                    }
-                    let message = format!("sequence index must be integer, not '{}'", unsafe {
-                        type_name_lossy(key)
-                    });
-                    return unsafe { item_type_error_int(o, "PyObject_SetItem", message) };
+    let seq = unsafe { (*tp).tp_as_sequence };
+    if !seq.is_null()
+        && let Some(assign) = unsafe { (*seq).sq_ass_item }
+    {
+        let idx = match unsafe { sequence_index_from_key(o, key, seq) } {
+            Ok(i) => i,
+            Err(crate::ErrorIndicatorSet) => {
+                if exception_already_pending() {
+                    return -1;
                 }
-            };
-            type SsizeObjArgProc =
-                unsafe extern "C" fn(*mut PyObject, Py_ssize_t, *mut PyObject) -> c_int;
-            let f: SsizeObjArgProc =
-                unsafe { std::mem::transmute::<*mut c_void, SsizeObjArgProc>(sq_ass) };
-            let res = unsafe { f(o, idx, v) };
-            return unsafe { finalize_item_ass_result(o, res, "PyObject_SetItem") };
-        }
+                let message = format!("sequence index must be integer, not '{}'", unsafe {
+                    type_name_lossy(key)
+                });
+                return unsafe { item_type_error_int(o, "PyObject_SetItem", message) };
+            }
+        };
+        let res = unsafe { assign(o, idx, v) };
+        return unsafe { finalize_item_ass_result(o, res, "PyObject_SetItem") };
     }
     // No mapping or sequence assignment protocol: honest TypeError.
     let message = format!("'{}' object does not support item assignment", unsafe {
@@ -2120,41 +2413,31 @@ pub(crate) unsafe extern "C" fn molt_ass_subscript(
 unsafe fn foreign_del_item(o: *mut PyObject, key: *mut PyObject) -> c_int {
     let tp = unsafe { (*o).ob_type };
     if !tp.is_null() {
-        let m = unsafe { (*tp).tp_as_mapping }.cast::<crate::abi_types::PyMappingMethods>();
-        if !m.is_null() {
-            let mp_ass = unsafe { (*m).mp_ass_subscript };
-            if !mp_ass.is_null() {
-                type ObjObjArgProc =
-                    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int;
-                let f: ObjObjArgProc =
-                    unsafe { std::mem::transmute::<*mut c_void, ObjObjArgProc>(mp_ass) };
-                let res = unsafe { f(o, key, ptr::null_mut()) };
-                return unsafe { finalize_item_ass_result(o, res, "PyObject_DelItem") };
-            }
+        let m = unsafe { (*tp).tp_as_mapping };
+        if !m.is_null()
+            && let Some(assign) = unsafe { (*m).mp_ass_subscript }
+        {
+            let res = unsafe { assign(o, key, ptr::null_mut()) };
+            return unsafe { finalize_item_ass_result(o, res, "PyObject_DelItem") };
         }
-        let seq = unsafe { (*tp).tp_as_sequence }.cast::<crate::abi_types::PySequenceMethods>();
-        if !seq.is_null() {
-            let sq_ass = unsafe { (*seq).sq_ass_item };
-            if !sq_ass.is_null() {
-                let idx = match unsafe { sequence_index_from_key(o, key, seq) } {
-                    Ok(i) => i,
-                    Err(crate::ErrorIndicatorSet) => {
-                        if exception_already_pending() {
-                            return -1;
-                        }
-                        let message = format!("sequence index must be integer, not '{}'", unsafe {
-                            type_name_lossy(key)
-                        });
-                        return unsafe { item_type_error_int(o, "PyObject_DelItem", message) };
+        let seq = unsafe { (*tp).tp_as_sequence };
+        if !seq.is_null()
+            && let Some(assign) = unsafe { (*seq).sq_ass_item }
+        {
+            let idx = match unsafe { sequence_index_from_key(o, key, seq) } {
+                Ok(i) => i,
+                Err(crate::ErrorIndicatorSet) => {
+                    if exception_already_pending() {
+                        return -1;
                     }
-                };
-                type SsizeObjArgProc =
-                    unsafe extern "C" fn(*mut PyObject, Py_ssize_t, *mut PyObject) -> c_int;
-                let f: SsizeObjArgProc =
-                    unsafe { std::mem::transmute::<*mut c_void, SsizeObjArgProc>(sq_ass) };
-                let res = unsafe { f(o, idx, ptr::null_mut()) };
-                return unsafe { finalize_item_ass_result(o, res, "PyObject_DelItem") };
-            }
+                    let message = format!("sequence index must be integer, not '{}'", unsafe {
+                        type_name_lossy(key)
+                    });
+                    return unsafe { item_type_error_int(o, "PyObject_DelItem", message) };
+                }
+            };
+            let res = unsafe { assign(o, idx, ptr::null_mut()) };
+            return unsafe { finalize_item_ass_result(o, res, "PyObject_DelItem") };
         }
     }
     let message = format!("'{}' object doesn't support item deletion", unsafe {
@@ -2208,7 +2491,7 @@ pub unsafe extern "C" fn PyObject_GetIter(o: *mut PyObject) -> *mut PyObject {
         return ptr::null_mut();
     };
     if is_sequence {
-        return unsafe { PySeqIter_New(o) };
+        return unsafe { new_admitted_sequence_iterator(o) };
     }
     let message = format!("'{}' object is not iterable", unsafe { type_name_lossy(o) });
     let _ = unsafe { item_type_error_obj(o, "PyObject_GetIter", message) };
@@ -2241,7 +2524,7 @@ pub unsafe extern "C" fn PyIter_Next(iter: *mut PyObject) -> *mut PyObject {
     if GLOBAL_BRIDGE.molt_handle_for_pyobj(iter).is_some() {
         let mut result = ptr::null_mut();
         let status = unsafe { managed_iter_advance(iter, &raw mut result) };
-        if status == PYGEN_NEXT {
+        if status == CIterSendStatus::Next {
             return result;
         }
         // The normal completion payload belongs to Send; Next discards it.
@@ -2289,26 +2572,22 @@ pub(crate) unsafe fn native_iter_next_with_slot(
     result
 }
 
-const PYGEN_RETURN: c_int = 0;
-const PYGEN_ERROR: c_int = -1;
-const PYGEN_NEXT: c_int = 1;
-
 /// Adapt one runtime-owned iterator step for both Next and Send(None).
-unsafe fn managed_iter_advance(iter: *mut PyObject, result: *mut *mut PyObject) -> c_int {
+unsafe fn managed_iter_advance(iter: *mut PyObject, result: *mut *mut PyObject) -> CIterSendStatus {
     let Some(value) = (unsafe { crate::bridge::RuntimeValue::acquire(iter) }) else {
-        return PYGEN_ERROR;
+        return CIterSendStatus::Error;
     };
     let mut exhausted = 0;
     let step = unsafe { (hooks_or_stubs().iter_next)(value.bits(), &raw mut exhausted) };
     let value = unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(step) };
     if value.is_null() {
-        return PYGEN_ERROR;
+        return CIterSendStatus::Error;
     }
     unsafe { *result = value };
     if exhausted != 0 {
-        PYGEN_RETURN
+        CIterSendStatus::Return
     } else {
-        PYGEN_NEXT
+        CIterSendStatus::Next
     }
 }
 
@@ -2361,16 +2640,24 @@ unsafe fn fetch_stop_iteration_value(result: *mut *mut PyObject) -> c_int {
 }
 
 /// Send one value into a generator, coroutine, or iterator, matching CPython
-/// 3.12's dispatch and `StopIteration.value` transfer.
+/// 3.15's dispatch and `StopIteration.value` transfer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyIter_Send(
     iter: *mut PyObject,
     arg: *mut PyObject,
     result: *mut *mut PyObject,
 ) -> c_int {
+    (unsafe { iter_send(iter, arg, result) }) as c_int
+}
+
+unsafe fn iter_send(
+    iter: *mut PyObject,
+    arg: *mut PyObject,
+    result: *mut *mut PyObject,
+) -> CIterSendStatus {
     if iter.is_null() || arg.is_null() || result.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return PYGEN_ERROR;
+        return CIterSendStatus::Error;
     }
     unsafe { *result = ptr::null_mut() };
 
@@ -2383,36 +2670,28 @@ pub unsafe extern "C" fn PyIter_Send(
     let tp = unsafe { (*iter).ob_type };
     if tp.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
-        return PYGEN_ERROR;
+        return CIterSendStatus::Error;
     }
-    let async_methods = unsafe { (*tp).tp_as_async.cast::<crate::abi_types::PyAsyncMethods>() };
-    if !async_methods.is_null() {
-        let am_send = unsafe { (*async_methods).am_send };
-        if !am_send.is_null() {
-            let send: unsafe extern "C" fn(
-                *mut PyObject,
-                *mut PyObject,
-                *mut *mut PyObject,
-            ) -> c_int = unsafe { std::mem::transmute(am_send) };
-            let status = unsafe { send(iter, arg, result) };
-            if matches!(status, PYGEN_ERROR | PYGEN_RETURN | PYGEN_NEXT) {
-                return status;
-            }
-            unsafe {
-                crate::api::errors::PyErr_SetString(
-                    (&raw mut crate::abi_types::PyExc_SystemError).cast::<PyObject>(),
-                    c"am_send returned an invalid PySendResult".as_ptr(),
-                )
-            };
-            unsafe { *result = ptr::null_mut() };
-            return PYGEN_ERROR;
+    let async_methods = unsafe { (*tp).tp_as_async };
+    if let Some(send) = unsafe { async_methods.as_ref() }.and_then(|methods| methods.am_send) {
+        let raw_status = unsafe { send(iter, arg, result) };
+        if let Some(status) = CIterSendStatus::from_raw(raw_status) {
+            return status;
         }
+        unsafe {
+            *result = ptr::null_mut();
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_SystemError).cast::<PyObject>(),
+                c"am_send returned an invalid PySendResult".as_ptr(),
+            )
+        };
+        return CIterSendStatus::Error;
     }
 
     let yielded = if std::ptr::eq(arg, &raw mut Py_None) && unsafe { PyIter_Check(iter) } != 0 {
         let Some(iternext) = (unsafe { (*tp).tp_iternext }) else {
             unsafe { crate::api::errors::PyErr_BadInternalCall() };
-            return PYGEN_ERROR;
+            return CIterSendStatus::Error;
         };
         unsafe { iternext(iter) }
     } else {
@@ -2427,11 +2706,11 @@ pub unsafe extern "C" fn PyIter_Send(
     };
     unsafe { *result = yielded };
     if !yielded.is_null() {
-        PYGEN_NEXT
+        CIterSendStatus::Next
     } else if unsafe { fetch_stop_iteration_value(result) } == 0 {
-        PYGEN_RETURN
+        CIterSendStatus::Return
     } else {
-        PYGEN_ERROR
+        CIterSendStatus::Error
     }
 }
 
@@ -2449,17 +2728,6 @@ pub unsafe extern "C" fn PyObject_SelfIter(o: *mut PyObject) -> *mut PyObject {
     o
 }
 
-/// Index-based sequence-iterator instance (CPython `Objects/iterobject.c`
-/// `seqiterobject`): iterates `it_seq` via `PySequence_GetItem(it_seq, it_index)`
-/// regardless of whether the sequence defines `tp_iter`.
-#[repr(C)]
-struct MoltSeqIterObject {
-    ob_base: PyObject,
-    /// Strong reference to the underlying sequence; NULL once exhausted.
-    it_seq: *mut PyObject,
-    it_index: Py_ssize_t,
-}
-
 static mut MOLT_SEQITER_TYPE: PyTypeObject = unsafe { std::mem::zeroed() };
 static MOLT_SEQITER_TYPE_INIT: std::sync::Once = std::sync::Once::new();
 
@@ -2470,40 +2738,54 @@ pub(crate) fn sequence_iterator_type_shell() -> *mut PyTypeObject {
     &raw mut MOLT_SEQITER_TYPE
 }
 
-/// Lazily initialize and return the shared sequence-iterator type object. Only
-/// the `tp_iter`/`tp_iternext`/`tp_dealloc` slots are load-bearing; the type is
-/// consumed solely by `PyIter_Next` (which reads `tp_iternext`).
+/// Initialize the process-owned geometry and slots. Type namespace roots are
+/// initialized by readiness in the current runtime when requested.
 unsafe fn molt_seqiter_type() -> *mut PyTypeObject {
     MOLT_SEQITER_TYPE_INIT.call_once(|| {
         let t = &raw mut MOLT_SEQITER_TYPE;
         unsafe {
-            (*t).ob_base.ob_base.ob_refcnt = crate::abi_types::IMMORTAL_REFCNT;
+            (*t).ob_base
+                .ob_base
+                .refcount
+                .set(crate::abi_types::IMMORTAL_REFCNT);
             (*t).ob_base.ob_base.ob_type = &raw mut crate::abi_types::PyType_Type;
             (*t).tp_name = c"iterator".as_ptr();
-            (*t).tp_basicsize = std::mem::size_of::<MoltSeqIterObject>() as Py_ssize_t;
-            (*t).tp_iter = Some(molt_seqiter_self);
+            (*t).tp_basicsize = std::mem::size_of::<PySeqIterObject>() as Py_ssize_t;
+            (*t).tp_base = &raw mut PyBaseObject_Type;
+            (*t).tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC;
+            (*t).tp_iter = Some(PyObject_SelfIter);
             (*t).tp_iternext = Some(molt_seqiter_next);
             (*t).tp_dealloc = Some(molt_seqiter_dealloc);
+            (*t).tp_traverse = Some(molt_seqiter_traverse);
+            (*t).tp_clear = Some(molt_seqiter_clear);
+            (*t).tp_free = Some(crate::api::memory::PyObject_GC_Del);
         }
     });
     &raw mut MOLT_SEQITER_TYPE
 }
 
-unsafe extern "C" fn molt_seqiter_self(it: *mut PyObject) -> *mut PyObject {
-    unsafe { crate::api::refcount::Py_INCREF(it) };
-    it
-}
-
 unsafe extern "C" fn molt_seqiter_next(it: *mut PyObject) -> *mut PyObject {
-    let iter = it.cast::<MoltSeqIterObject>();
+    let iter = it.cast::<PySeqIterObject>();
     let seq = unsafe { (*iter).it_seq };
     if seq.is_null() {
         return ptr::null_mut(); // already exhausted
     }
     let idx = unsafe { (*iter).it_index };
-    let item = unsafe { crate::api::abstract_sequence::PySequence_GetItem(seq, idx) };
+    if idx == Py_ssize_t::MAX {
+        unsafe {
+            crate::api::errors::PyErr_SetString(
+                (&raw mut crate::abi_types::PyExc_OverflowError).cast(),
+                c"iter index too large".as_ptr(),
+            )
+        };
+        return ptr::null_mut();
+    }
+    // A sequence callback can reenter and exhaust this iterator. Keep the
+    // operand live across that callback, and preserve its raised exception.
+    let sequence = unsafe { crate::api::refcount::ProtectedPyObject::from_borrowed(seq) };
+    let item = unsafe { crate::api::abstract_sequence::PySequence_GetItem(sequence.as_ptr(), idx) };
     if !item.is_null() {
-        unsafe { (*iter).it_index = idx + 1 };
+        unsafe { (*iter).it_index = (*iter).it_index.saturating_add(1) };
         return item;
     }
     // End-of-iteration (IndexError/StopIteration) is cleared and drops the
@@ -2523,41 +2805,65 @@ unsafe extern "C" fn molt_seqiter_next(it: *mut PyObject) -> *mut PyObject {
     {
         unsafe {
             crate::api::errors::PyErr_Clear();
-            (*iter).it_seq = ptr::null_mut();
-            crate::api::refcount::Py_DECREF(seq);
+            molt_seqiter_clear(it);
         }
     }
     ptr::null_mut()
 }
 
+unsafe extern "C" fn molt_seqiter_traverse(
+    it: *mut PyObject,
+    visit: Option<PyGcVisitProc>,
+    arg: *mut c_void,
+) -> c_int {
+    let seq = unsafe { (*it.cast::<PySeqIterObject>()).it_seq };
+    match visit {
+        Some(visit) if !seq.is_null() => unsafe { visit(seq, arg) },
+        _ => 0,
+    }
+}
+
+unsafe extern "C" fn molt_seqiter_clear(it: *mut PyObject) -> c_int {
+    let iter = it.cast::<PySeqIterObject>();
+    let seq = unsafe { std::mem::replace(&mut (*iter).it_seq, ptr::null_mut()) };
+    unsafe { crate::api::refcount::Py_XDECREF(seq) };
+    0
+}
+
 unsafe extern "C" fn molt_seqiter_dealloc(it: *mut PyObject) {
-    let iter = it.cast::<MoltSeqIterObject>();
     unsafe {
-        crate::api::refcount::Py_XDECREF((*iter).it_seq);
-        drop(Box::from_raw(iter));
+        crate::api::memory::PyObject_GC_UnTrack(it.cast());
+        molt_seqiter_clear(it);
+        crate::api::memory::PyObject_GC_Del(it.cast());
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PySeqIter_New(seq: *mut PyObject) -> *mut PyObject {
-    // CPython `PySeqIter_New` raises on a NULL argument and otherwise builds a
-    // real index-based iterator (NOT `PyObject_GetIter`, which would dispatch
-    // `tp_iter` and return the prior silent NULL for a `tp_iter`-less sequence).
-    if seq.is_null() {
-        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+    match unsafe { crate::api::abstract_sequence::sequence_check(seq) } {
+        Some(true) => unsafe { new_admitted_sequence_iterator(seq) },
+        Some(false) => {
+            unsafe { crate::api::errors::PyErr_BadInternalCall() };
+            ptr::null_mut()
+        }
+        None => ptr::null_mut(),
+    }
+}
+
+unsafe fn new_admitted_sequence_iterator(seq: *mut PyObject) -> *mut PyObject {
+    let ty = unsafe { molt_seqiter_type() };
+    let object = unsafe { crate::api::memory::_PyObject_GC_New(ty) };
+    if object.is_null() {
         return ptr::null_mut();
     }
-    let ty = unsafe { molt_seqiter_type() };
-    let obj = Box::new(MoltSeqIterObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: ty,
-        },
-        it_seq: seq,
-        it_index: 0,
-    });
-    unsafe { crate::api::refcount::Py_INCREF(seq) };
-    Box::into_raw(obj).cast::<PyObject>()
+    let iter = object.cast::<PySeqIterObject>();
+    unsafe {
+        crate::api::refcount::Py_INCREF(seq);
+        (*iter).it_index = 0;
+        (*iter).it_seq = seq;
+        crate::api::memory::PyObject_GC_Track(object.cast());
+    }
+    object
 }
 
 // ─── Dir ──────────────────────────────────────────────────────────────────
@@ -3057,13 +3363,11 @@ pub unsafe extern "C" fn PyMapping_HasKeyStringWithError(
     rc
 }
 
-const PY_VECTORCALL_ARGUMENTS_OFFSET: usize = 1usize << (8 * std::mem::size_of::<usize>() - 1);
-
 pub(crate) fn vectorcall_nargs(nargsf: usize) -> isize {
     (nargsf & !PY_VECTORCALL_ARGUMENTS_OFFSET) as isize
 }
 
-unsafe fn tuple_from_vectorcall_args(args: *mut *mut PyObject, nargs: isize) -> *mut PyObject {
+unsafe fn tuple_from_vectorcall_args(args: *const *mut PyObject, nargs: isize) -> *mut PyObject {
     if nargs < 0 || (nargs > 0 && args.is_null()) {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
@@ -3088,13 +3392,57 @@ unsafe fn tuple_from_vectorcall_args(args: *mut *mut PyObject, nargs: isize) -> 
 /// wasm32 is only 4-byte aligned, so its pointer-sized `vectorcall` field can be
 /// under-aligned relative to `align_of::<*const ()>()` (the `bridge.rs`
 /// wasm32-alignment class). `read_unaligned` is correct on every target.
-unsafe fn vectorcall_function(callable: *mut PyObject) -> Option<PyVectorcallFunc> {
+unsafe fn vectorcall_function(callable: *mut PyObject) -> Option<AdmittedVectorcall> {
     unsafe { vectorcall_slot(callable, true) }
+}
+
+#[derive(Clone, Copy)]
+enum VectorcallCompletion {
+    Ingress,
+    Thunk,
+}
+
+#[derive(Clone, Copy)]
+struct AdmittedVectorcall {
+    entry: PyVectorcallFunc,
+    completion: VectorcallCompletion,
+}
+
+impl AdmittedVectorcall {
+    fn from_slot(entry: PyVectorcallFunc, expected: Option<PyVectorcallFunc>) -> Self {
+        // The physical type admits one internal thunk. A C extension can
+        // replace the public field, so guard that entry before transferring
+        // publication custody to the thunk.
+        let completion = if expected.is_some_and(|expected| std::ptr::fn_addr_eq(entry, expected)) {
+            VectorcallCompletion::Thunk
+        } else {
+            VectorcallCompletion::Ingress
+        };
+        Self { entry, completion }
+    }
+}
+
+fn declaring_vectorcall_thunk(tp: *mut PyTypeObject) -> Option<PyVectorcallFunc> {
+    use crate::abi_types::{PyCFunction_Type, PyCMethod_Type, PyMethod_Type, PyMethodDescr_Type};
+
+    if std::ptr::eq(tp, &raw const PyCFunction_Type) || std::ptr::eq(tp, &raw const PyCMethod_Type)
+    {
+        Some(molt_cfunction_vectorcall)
+    } else if std::ptr::eq(tp, &raw const PyMethod_Type) {
+        Some(molt_method_vectorcall)
+    } else if std::ptr::eq(tp, &raw const PyMethodDescr_Type) {
+        Some(crate::api::typeobj::method_descriptor_vectorcall)
+    } else {
+        None
+    }
 }
 
 /// Resolve storage once for both the flag-gated accessor and PyVectorcall_Call,
 /// whose documented tp_call entry deliberately does not require the flag.
-unsafe fn vectorcall_slot(callable: *mut PyObject, require_flag: bool) -> Option<PyVectorcallFunc> {
+unsafe fn vectorcall_slot(
+    callable: *mut PyObject,
+    require_flag: bool,
+) -> Option<AdmittedVectorcall> {
     if callable.is_null() {
         return None;
     }
@@ -3103,7 +3451,10 @@ unsafe fn vectorcall_slot(callable: *mut PyObject, require_flag: bool) -> Option
         &raw mut crate::abi_types::MoltManaged_Type,
     ) && let Some(function) = GLOBAL_BRIDGE.runtime_vectorcall(callable)
     {
-        return Some(function);
+        return Some(AdmittedVectorcall::from_slot(
+            function,
+            Some(molt_runtime_vectorcall),
+        ));
     }
     let tp = unsafe { (*callable).ob_type };
     if tp.is_null() {
@@ -3120,7 +3471,11 @@ unsafe fn vectorcall_slot(callable: *mut PyObject, require_flag: bool) -> Option
     // to `None` via the fn-pointer niche, which the callers treat as "no slot".
     let slot =
         unsafe { (callable as *const u8).add(offset as usize) }.cast::<Option<PyVectorcallFunc>>();
-    unsafe { ptr::read_unaligned(slot) }
+    let entry = unsafe { ptr::read_unaligned(slot) }?;
+    Some(AdmittedVectorcall::from_slot(
+        entry,
+        declaring_vectorcall_thunk(tp),
+    ))
 }
 
 /// CPython 3.12 `PyVectorcall_Function` (`Objects/call.c`): public accessor for a
@@ -3132,13 +3487,13 @@ unsafe fn vectorcall_slot(callable: *mut PyObject, require_flag: bool) -> Option
 pub unsafe extern "C" fn PyVectorcall_Function(
     callable: *mut PyObject,
 ) -> Option<PyVectorcallFunc> {
-    unsafe { vectorcall_function(callable) }
+    unsafe { vectorcall_function(callable) }.map(|target| target.entry)
 }
 
 /// Borrow a validated complete vectorcall span. The caller supplies its extent
 /// by contract; checked arithmetic prevents manufacturing an oversized slice.
 pub(crate) unsafe fn vectorcall_argument_span<'a>(
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> Option<&'a [*mut PyObject]> {
@@ -3165,18 +3520,14 @@ pub(crate) unsafe fn vectorcall_argument_span<'a>(
 /// keyword values. Runtime thunks own runtime publication; the CFunction thunk
 /// completes at its actual C callback so it can include hidden self/class roots.
 unsafe fn invoke_native_vectorcall(
-    func: PyVectorcallFunc,
+    target: AdmittedVectorcall,
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
-    if std::ptr::fn_addr_eq(func, molt_runtime_vectorcall as PyVectorcallFunc)
-        || std::ptr::fn_addr_eq(func, molt_cfunction_vectorcall as PyVectorcallFunc)
-        || std::ptr::fn_addr_eq(func, molt_method_vectorcall as PyVectorcallFunc)
-        || crate::api::typeobj::method_descriptor_completes_vectorcall(func)
-    {
-        let result = unsafe { func(callable, args, nargsf, kwnames) };
+    if matches!(target.completion, VectorcallCompletion::Thunk) {
+        let result = unsafe { (target.entry)(callable, args, nargsf, kwnames) };
         return unsafe { crate::api::errors::check_callable_result(result, "native callable") };
     }
     let Some(values) = (unsafe { vectorcall_argument_span(args, nargsf, kwnames) }) else {
@@ -3186,7 +3537,7 @@ unsafe fn invoke_native_vectorcall(
     else {
         return ptr::null_mut();
     };
-    let result = unsafe { func(callable, args, nargsf, kwnames) };
+    let result = unsafe { (target.entry)(callable, args, nargsf, kwnames) };
     unsafe { operands.complete_callable_result(result, "native callable") }
 }
 
@@ -3215,7 +3566,7 @@ impl Drop for VectorcallOwnedArgs {
 /// Flatten tuple/dict input into the canonical borrowed vectorcall carrier.
 /// Both generic calls and direct C-function tp_call slots use this adapter.
 unsafe fn vectorcall_call_with_tuple(
-    func: PyVectorcallFunc,
+    func: AdmittedVectorcall,
     callable: *mut PyObject,
     args_tuple: *mut PyObject,
     kwargs: *mut PyObject,
@@ -3227,7 +3578,7 @@ unsafe fn vectorcall_call_with_tuple(
 }
 
 unsafe fn vectorcall_with_kwargs_dict(
-    func: PyVectorcallFunc,
+    func: AdmittedVectorcall,
     callable: *mut PyObject,
     positional: &[*mut PyObject],
     nargsf: usize,
@@ -3244,13 +3595,7 @@ unsafe fn vectorcall_with_kwargs_dict(
     };
     if keywords == 0 {
         return unsafe {
-            invoke_native_vectorcall(
-                func,
-                callable,
-                positional.as_ptr().cast_mut(),
-                nargsf,
-                ptr::null_mut(),
-            )
+            invoke_native_vectorcall(func, callable, positional.as_ptr(), nargsf, ptr::null_mut())
         };
     }
     let mut packed = VectorcallOwnedArgs {
@@ -3310,7 +3655,7 @@ unsafe fn vectorcall_with_kwargs_dict(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyObject_Vectorcall(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3339,7 +3684,7 @@ pub unsafe extern "C" fn PyObject_Vectorcall(
 /// bridge-managed callables). Refcount-clean: temporaries are released here.
 unsafe fn vectorcall_tpcall_fallback(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3362,7 +3707,7 @@ unsafe fn vectorcall_tpcall_fallback(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyObject_Vectorcall(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3372,7 +3717,7 @@ pub unsafe extern "C" fn _PyObject_Vectorcall(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyObject_VectorcallDict(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwargs: *mut PyObject,
 ) -> *mut PyObject {
@@ -3439,7 +3784,7 @@ pub unsafe extern "C" fn PyVectorcall_Call(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyObject_VectorcallMethod(
     name: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3643,9 +3988,11 @@ pub unsafe extern "C" fn molt_cfunction_call(
         return ptr::null_mut();
     };
     if !convention.uses_tuple_arguments() {
-        return unsafe {
-            vectorcall_call_with_tuple(molt_cfunction_vectorcall, callable, args, kwargs)
+        let admitted = AdmittedVectorcall {
+            entry: molt_cfunction_vectorcall,
+            completion: VectorcallCompletion::Thunk,
         };
+        return unsafe { vectorcall_call_with_tuple(admitted, callable, args, kwargs) };
     }
     let self_ = unsafe { PyCFunction_GetSelf(callable) };
     let Some(operands) = (unsafe {
@@ -3672,7 +4019,7 @@ pub unsafe extern "C" fn molt_cfunction_call(
 /// convention adapter is not applicable: no PyMethodDef exists for this value.
 pub(crate) unsafe extern "C" fn molt_runtime_vectorcall(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3755,7 +4102,7 @@ pub(crate) unsafe extern "C" fn molt_runtime_vectorcall(
 
 pub unsafe extern "C" fn molt_cfunction_vectorcall(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3886,7 +4233,7 @@ pub unsafe extern "C" fn molt_cfunction_dealloc(op: *mut PyObject) {
 /// The underlying callable's public vector boundary owns native publication.
 pub(crate) unsafe extern "C" fn molt_method_vectorcall(
     callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -3906,7 +4253,7 @@ pub(crate) unsafe extern "C" fn molt_method_vectorcall(
     }
     let positional = vectorcall_nargs(nargsf) as usize;
     if nargsf & PY_VECTORCALL_ARGUMENTS_OFFSET != 0 {
-        let scratch = unsafe { args.sub(1) };
+        let scratch = unsafe { args.sub(1).cast_mut() };
         let saved = unsafe { *scratch };
         unsafe { *scratch = self_ };
         let result = unsafe { PyObject_Vectorcall(func, scratch, positional + 1, kwnames) };
@@ -4049,14 +4396,14 @@ pub unsafe extern "C" fn PyCMethod_New(
     }
 
     let func = PyCFunctionObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: if cls.is_null() {
+        ob_base: PyObject::new(
+            1,
+            if cls.is_null() {
                 &raw mut crate::abi_types::PyCFunction_Type
             } else {
                 &raw mut crate::abi_types::PyCMethod_Type
             },
-        },
+        ),
         m_ml: ml,
         m_self: self_,
         m_module: module,
@@ -4148,10 +4495,7 @@ pub unsafe extern "C" fn PyMethod_New(func: *mut PyObject, self_: *mut PyObject)
         crate::api::refcount::Py_XINCREF(self_);
     }
     let obj = Box::new(PyMethodObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyMethod_Type,
-        },
+        ob_base: PyObject::new(1, &raw mut crate::abi_types::PyMethod_Type),
         im_func: func,
         im_self: self_,
         im_weakreflist: ptr::null_mut(),
@@ -4249,16 +4593,19 @@ pub unsafe extern "C" fn PyCFunction_GetFlags(op: *mut PyObject) -> c_int {
     unsafe { (*(*func).m_ml).ml_flags }
 }
 
-pub const PY_GIL_STATE_LOCKED: c_int = 0;
-pub const PY_GIL_STATE_UNLOCKED: c_int = 1;
+static mut MOLT_INTERPRETER_STATE: c_int = 0;
 
-static mut MOLT_INTERPRETER_STATE: PyInterpreterState = PyInterpreterState { _molt_reserved: 0 };
+fn main_interpreter_token() -> *mut PyInterpreterState {
+    (&raw mut MOLT_INTERPRETER_STATE).cast()
+}
+
 static NEXT_THREAD_STATE_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ThreadStateRegistration {
     runtime_owner: usize,
     owner: std::thread::ThreadId,
     id: u64,
+    frame_record: Option<crate::hooks::ExecutionThreadAddress>,
 }
 
 static THREAD_STATE_REGISTRY: LazyLock<Mutex<HashMap<usize, ThreadStateRegistration>>> =
@@ -4292,15 +4639,12 @@ impl OwnedCError {
 struct ThreadStateRecord {
     runtime_owner: usize,
     state: PyThreadState,
-    id: u64,
-    attached: bool,
-    state_dict: *mut PyObject,
     current_error: Option<OwnedCError>,
     native_deallocation: crate::api::refcount::NativeDeallocationState,
     tearing_down: bool,
 }
 
-struct ThreadStateDropCustody(u64);
+struct ThreadStateDropCustody(Option<std::num::NonZeroU64>);
 
 struct ThreadStateDrainPhase;
 
@@ -4312,13 +4656,12 @@ impl ThreadStateDropCustody {
                 .expect("thread-state destruction requires its published origin")
                 .runtime_owner
         });
-        let token = unsafe { (hooks_or_stubs().thread_state_drop_enter)(runtime_owner as u64) };
-        #[cfg(test)]
-        if token == 0 {
-            return Self(0);
-        }
-        assert_ne!(
-            token, 0,
+        let token = std::num::NonZeroU64::new(unsafe {
+            (hooks_or_stubs().thread_state_drop_enter)(runtime_owner as u64)
+        });
+        #[cfg(not(test))]
+        assert!(
+            token.is_some(),
             "managed PyThreadState destruction requires live runtime/GIL custody"
         );
         Self(token)
@@ -4327,8 +4670,8 @@ impl ThreadStateDropCustody {
 
 impl Drop for ThreadStateDropCustody {
     fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe { (hooks_or_stubs().thread_state_drop_leave)(self.0) };
+        if let Some(token) = self.0 {
+            unsafe { (hooks_or_stubs().thread_state_drop_leave)(token.get()) };
         }
     }
 }
@@ -4340,10 +4683,13 @@ impl ThreadStateDrainPhase {
             let record = slot
                 .as_deref_mut()
                 .expect("draining a missing PyThreadState");
-            assert!(!record.attached, "draining an attached PyThreadState");
+            assert!(
+                !record.state.is_attached(),
+                "draining an attached PyThreadState"
+            );
             assert!(!record.tearing_down, "reentrant PyThreadState drain");
             record.tearing_down = true;
-            record.attached = true;
+            record.state.publish_attachment(true);
         });
         Self
     }
@@ -4354,7 +4700,7 @@ impl Drop for ThreadStateDrainPhase {
         let _ = MOLT_THREAD_STATE.try_with(|slot| {
             let mut slot = slot.borrow_mut();
             if let Some(record) = slot.as_deref_mut() {
-                record.attached = false;
+                record.state.publish_attachment(false);
                 record.tearing_down = false;
             }
         });
@@ -4362,6 +4708,11 @@ impl Drop for ThreadStateDrainPhase {
 }
 
 impl ThreadStateRecord {
+    fn replace_error(&mut self, error: Option<OwnedCError>) -> Option<OwnedCError> {
+        self.state.current_exception = error.as_ref().map_or(ptr::null_mut(), |error| error.value);
+        std::mem::replace(&mut self.current_error, error)
+    }
+
     fn new(runtime_owner: usize) -> Box<Self> {
         assert_ne!(runtime_owner, 0, "PyThreadState requires a runtime owner");
         let id = NEXT_THREAD_STATE_ID
@@ -4370,21 +4721,7 @@ impl ThreadStateRecord {
         assert_ne!(id, 0, "PyThreadState IDs must be nonzero");
         let mut record = Box::new(Self {
             runtime_owner,
-            state: PyThreadState {
-                interp: &raw mut MOLT_INTERPRETER_STATE,
-                current_exception: ptr::null_mut(),
-                exc_info: ptr::null_mut(),
-                exc_state: _PyErr_StackItem {
-                    exc_type: ptr::null_mut(),
-                    exc_value: ptr::null_mut(),
-                    exc_traceback: ptr::null_mut(),
-                    previous_item: ptr::null_mut(),
-                },
-                _molt_reserved: 0,
-            },
-            id,
-            attached: false,
-            state_dict: ptr::null_mut(),
+            state: PyThreadState::native_view(main_interpreter_token(), id),
             current_error: None,
             native_deallocation: crate::api::refcount::NativeDeallocationState::default(),
             tearing_down: false,
@@ -4397,6 +4734,9 @@ impl ThreadStateRecord {
                 runtime_owner,
                 owner: std::thread::current().id(),
                 id,
+                frame_record: crate::hooks::ExecutionThreadAddress::new(unsafe {
+                    (hooks_or_stubs().frame_thread_record)()
+                }),
             },
         );
         assert!(
@@ -4411,21 +4751,28 @@ impl ThreadStateRecord {
 impl Drop for ThreadStateRecord {
     fn drop(&mut self) {
         self.native_deallocation.assert_idle();
-        assert!(!self.attached, "dropping an attached PyThreadState");
+        assert!(
+            !self.state.is_attached(),
+            "dropping an attached PyThreadState"
+        );
         assert!(!self.tearing_down, "dropping a draining PyThreadState");
         assert!(
-            self.state_dict.is_null() && self.current_error.is_none(),
+            self.state.dict.is_null() && self.current_error.is_none(),
             "dropping PyThreadState before managed-edge drain completed"
         );
         let ptr = (&raw mut self.state) as usize;
-        let removed = THREAD_STATE_REGISTRY.lock().unwrap().remove(&ptr);
+        let removed = THREAD_STATE_REGISTRY
+            .lock()
+            .unwrap()
+            .remove(&ptr)
+            .expect("missing PyThreadState registration");
         assert_eq!(
-            removed,
-            Some(ThreadStateRegistration {
-                runtime_owner: self.runtime_owner,
-                owner: std::thread::current().id(),
-                id: self.id,
-            })
+            (removed.runtime_owner, removed.owner, removed.id),
+            (
+                self.runtime_owner,
+                std::thread::current().id(),
+                self.state.id
+            ),
         );
 
         let previous = RETAINED_THREAD_STATE_COUNT.fetch_sub(1, Ordering::AcqRel);
@@ -4529,7 +4876,7 @@ pub(crate) fn thread_state_dict_or_insert_with(
         let record = slot
             .as_deref_mut()
             .expect("thread-state dictionary used before runtime TLS lifetime preparation");
-        (!record.state_dict.is_null()).then_some(record.state_dict)
+        (!record.state.dict.is_null()).then_some(record.state.dict)
     });
     if let Some(existing) = existing {
         return existing;
@@ -4544,9 +4891,9 @@ pub(crate) fn thread_state_dict_or_insert_with(
         let record = slot
             .as_deref_mut()
             .expect("thread-state dictionary publish crossed lifetime preparation");
-        debug_assert!(record.state_dict.is_null());
-        record.state_dict = created;
-        record.state_dict
+        debug_assert!(record.state.dict.is_null());
+        record.state.dict = created;
+        record.state.dict
     })
 }
 
@@ -4556,7 +4903,7 @@ pub(crate) fn replace_thread_state_error(state: Option<OwnedCError>) -> Option<O
         let record = slot
             .as_deref_mut()
             .expect("C error state used before runtime TLS lifetime preparation");
-        std::mem::replace(&mut record.current_error, state)
+        record.replace_error(state)
     })
 }
 
@@ -4564,7 +4911,7 @@ pub(crate) fn take_thread_state_error() -> Option<OwnedCError> {
     MOLT_THREAD_STATE.with(|slot| {
         slot.borrow_mut()
             .as_deref_mut()
-            .and_then(|record| record.current_error.take())
+            .and_then(|record| record.replace_error(None))
     })
 }
 
@@ -4609,9 +4956,12 @@ fn retire_empty_current_thread_state() {
         let record = slot.as_deref().expect("destroying a missing PyThreadState");
         // Failed validation must leave the exact owner published for runtime
         // quarantine; never drop an invalid owned record under this borrow.
-        assert!(!record.attached, "destroying an attached PyThreadState");
+        assert!(
+            !record.state.is_attached(),
+            "destroying an attached PyThreadState"
+        );
         assert!(!record.tearing_down, "destroying a draining PyThreadState");
-        assert!(record.state_dict.is_null() && record.current_error.is_none());
+        assert!(record.state.dict.is_null() && record.current_error.is_none());
         record.native_deallocation.assert_idle();
         slot.take().expect("validated thread state disappeared")
     });
@@ -4624,7 +4974,7 @@ pub fn current_thread_state_has_managed_edges() -> bool {
     MOLT_THREAD_STATE.with(|slot| {
         slot.borrow()
             .as_deref()
-            .is_some_and(|record| !record.state_dict.is_null() || record.current_error.is_some())
+            .is_some_and(|record| !record.state.dict.is_null() || record.current_error.is_some())
     })
 }
 
@@ -4689,8 +5039,8 @@ fn drain_current_thread_state_managed_edges(
                 .as_deref_mut()
                 .expect("PyThreadState disappeared during managed-edge drain");
             (
-                std::mem::replace(&mut record.state_dict, ptr::null_mut()),
-                record.current_error.take(),
+                std::mem::replace(&mut record.state.dict, ptr::null_mut()),
+                record.replace_error(None),
             )
         });
         let empty = owned.0.is_null() && owned.1.is_none();
@@ -4718,7 +5068,7 @@ fn drain_current_thread_state_managed_edges(
         let record = slot
             .as_deref_mut()
             .expect("PyThreadState disappeared after managed-edge drain");
-        assert!(record.state_dict.is_null() && record.current_error.is_none());
+        assert!(record.state.dict.is_null() && record.current_error.is_none());
     });
     true
 }
@@ -5017,7 +5367,7 @@ unsafe extern "C" fn abi_test_foreign_execution_capture() -> crate::hooks::Forei
             thread_record: std::ptr::from_ref(record) as u64,
             runtime_identity: record.runtime_owner as u64,
             thread_state: std::ptr::from_ref(&record.state) as u64,
-            ensure_scope: record.id,
+            ensure_scope: record.state.id,
             ..ForeignExecutionSnapshot::UNAVAILABLE
         }
     })
@@ -5066,9 +5416,7 @@ impl AbiTestThreadStateTransaction {
         prepare_runtime_thread_state_lifetime();
         arm_runtime_thread_state_lifetime();
         assert!(
-            create_prepared_current_thread_state(
-                (&raw const MOLT_INTERPRETER_STATE).expose_provenance()
-            ),
+            create_prepared_current_thread_state(main_interpreter_token().expose_provenance()),
             "ABI unit-test PyThreadState publication must be exclusive"
         );
         install_abi_unit_test_native_gc_hooks();
@@ -5115,7 +5463,7 @@ fn current_thread_state_attached() -> bool {
     MOLT_THREAD_STATE.with(|slot| {
         slot.borrow()
             .as_deref()
-            .is_some_and(|record| record.attached)
+            .is_some_and(|record| record.state.is_attached())
     })
 }
 
@@ -5125,7 +5473,7 @@ fn set_current_thread_state_attached(attached: bool) {
         let record = slot
             .as_deref_mut()
             .expect("changing attachment before runtime TLS lifetime preparation");
-        record.attached = attached;
+        record.state.publish_attachment(attached);
     });
 }
 
@@ -5244,10 +5592,10 @@ pub fn borrow_runtime_execution_thread(runtime_owner: usize) -> BorrowedRuntimeT
             record.runtime_owner, runtime_owner,
             "callback crossed runtime ownership"
         );
-        if record.attached {
+        if record.state.is_attached() {
             BorrowedRuntimeThreadAttachment::Current
         } else if record.tearing_down || runtime_execution_thread_is_attached() {
-            record.attached = true;
+            record.state.publish_attachment(true);
             BorrowedRuntimeThreadAttachment::Resumed
         } else {
             BorrowedRuntimeThreadAttachment::Absent
@@ -5356,7 +5704,7 @@ impl RuntimeShutdownThreadState {
         let was_attached = runtime_execution_thread_is_attached();
         attach_runtime_execution_thread(runtime_owner);
         let owns_attachment = !was_attached && runtime_execution_thread_is_attached();
-        let id = MOLT_THREAD_STATE.with(|slot| slot.borrow().as_deref().unwrap().id);
+        let id = MOLT_THREAD_STATE.with(|slot| slot.borrow().as_deref().unwrap().state.id);
         Self {
             runtime_owner,
             id,
@@ -5372,10 +5720,10 @@ impl RuntimeShutdownThreadState {
                 return false;
             };
             if record.runtime_owner != self.runtime_owner
-                || record.id != self.id
-                || record.attached
+                || record.state.id != self.id
+                || record.state.is_attached()
                 || record.tearing_down
-                || !record.state_dict.is_null()
+                || !record.state.dict.is_null()
                 || record.current_error.is_some()
             {
                 return false;
@@ -5431,7 +5779,7 @@ impl Drop for RuntimeShutdownThreadState {
             .try_with(|slot| {
                 slot.try_borrow_mut().is_ok_and(|slot| {
                     slot.as_deref().is_some_and(|record| {
-                        record.runtime_owner == self.runtime_owner && record.id == self.id
+                        record.runtime_owner == self.runtime_owner && record.state.id == self.id
                     })
                 })
             })
@@ -5496,6 +5844,20 @@ fn registered_thread_state(tstate: *mut PyThreadState, operation: &str) -> Threa
         .get(&(tstate as usize))
         .copied()
         .unwrap_or_else(|| panic!("{operation} requires a live registered PyThreadState"))
+}
+
+/// The thread's frame-chain address borrows the live C registration. Consumers
+/// must hold runtime execution custody and revalidate after Python callbacks.
+pub fn frame_thread_identity(
+    tstate: *mut PyThreadState,
+) -> Option<crate::hooks::FrameThreadIdentity> {
+    let registry = THREAD_STATE_REGISTRY.lock().unwrap();
+    let registration = registry.get(&tstate.addr())?;
+    Some(crate::hooks::FrameThreadIdentity {
+        runtime: registration.runtime_owner as u64,
+        registration: registration.id,
+        record: registration.frame_record?,
+    })
 }
 
 fn assert_current_thread_state(tstate: *mut PyThreadState, operation: &str) {
@@ -5584,7 +5946,7 @@ pub unsafe extern "C" fn Py_IsInitialized() -> c_int {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyGILState_Ensure() -> c_int {
+pub unsafe extern "C" fn PyGILState_Ensure() -> CGilState {
     assert_runtime_initialized("PyGILState_Ensure");
     let state = unsafe { (hooks_or_stubs().gil_ensure)() };
     if !runtime_is_initialized() {
@@ -5599,7 +5961,11 @@ pub unsafe extern "C" fn PyGILState_Ensure() -> c_int {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyGILState_Release(state: c_int) {
+pub unsafe extern "C" fn PyGILState_Release(state: CGilState) {
+    assert!(
+        state.is_valid(),
+        "PyGILState_Release received an invalid state"
+    );
     assert!(
         current_thread_state_attached(),
         "PyGILState_Release requires an attached PyThreadState"
@@ -5615,25 +5981,55 @@ pub unsafe extern "C" fn PyGILState_Check() -> c_int {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyMutex_Lock(mutex: *mut PyMutex) {
-    if mutex.is_null() {
-        return;
-    }
-    let lock = unsafe { &*((&raw mut (*mutex)._bits).cast::<AtomicUsize>()) };
-    while lock
-        .compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
+    use parking_lot::lock_api::RawMutex as _;
+
+    if let Some(mutex) = unsafe { mutex.as_ref() }
+        && mutex.raw.try_lock().is_none()
     {
-        std::hint::spin_loop();
+        without_attached_gil(|| {
+            let _acquired = mutex.raw.lock();
+        });
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyMutex_Unlock(mutex: *mut PyMutex) {
-    if mutex.is_null() {
-        return;
+    use parking_lot::lock_api::RawMutex as _;
+
+    if let Some(mutex) = unsafe { mutex.as_ref() } {
+        if !mutex.raw.is_locked() {
+            unsafe {
+                crate::api::memory::Py_FatalError(c"unlocking an unlocked PyMutex".as_ptr());
+            }
+        }
+        // The C lock/unlock pair owns the acquired raw state. The pinned
+        // parking mutex's marker carries no state across that ABI.
+        unsafe { mutex.raw.unlock(Default::default()) };
     }
-    let lock = unsafe { &*((&raw mut (*mutex)._bits).cast::<AtomicUsize>()) };
-    lock.store(0, Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PyMutex_IsLocked(mutex: *mut PyMutex) -> c_int {
+    use parking_lot::lock_api::RawMutex as _;
+
+    c_int::from(unsafe { mutex.as_ref() }.is_some_and(|mutex| mutex.raw.is_locked()))
+}
+
+pub(crate) fn without_attached_gil<T>(blocked: impl FnOnce() -> T) -> T {
+    struct RestoreThread(*mut PyThreadState);
+
+    impl Drop for RestoreThread {
+        fn drop(&mut self) {
+            unsafe { PyEval_RestoreThread(self.0) }
+        }
+    }
+
+    let _restore = if unsafe { _PyThreadState_UncheckedGet() }.is_null() {
+        None
+    } else {
+        Some(RestoreThread(unsafe { PyEval_SaveThread() }))
+    };
+    blocked()
 }
 
 #[unsafe(no_mangle)]
@@ -5676,13 +6072,13 @@ pub unsafe extern "C" fn PyEval_RestoreThread(tstate: *mut PyThreadState) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyInterpreterState_Get() -> *mut PyInterpreterState {
     let _ = unsafe { PyThreadState_Get() };
-    &raw mut MOLT_INTERPRETER_STATE
+    main_interpreter_token()
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn PyInterpreterState_Main() -> *mut PyInterpreterState {
     assert_runtime_initialized("PyInterpreterState_Main");
-    &raw mut MOLT_INTERPRETER_STATE
+    main_interpreter_token()
 }
 
 #[unsafe(no_mangle)]
@@ -5691,7 +6087,7 @@ pub unsafe extern "C" fn PyThreadState_GetInterpreter(
 ) -> *mut PyInterpreterState {
     assert_runtime_initialized("PyThreadState_GetInterpreter");
     let _ = registered_thread_state(tstate, "PyThreadState_GetInterpreter");
-    &raw mut MOLT_INTERPRETER_STATE
+    main_interpreter_token()
 }
 
 #[unsafe(no_mangle)]
@@ -5704,7 +6100,8 @@ pub unsafe extern "C" fn PyThreadState_GetID(tstate: *mut PyThreadState) -> u64 
 pub unsafe extern "C" fn PyInterpreterState_GetID(interp: *mut PyInterpreterState) -> i64 {
     assert_runtime_initialized("PyInterpreterState_GetID");
     assert_eq!(
-        interp, &raw mut MOLT_INTERPRETER_STATE,
+        interp,
+        main_interpreter_token(),
         "PyInterpreterState_GetID requires the canonical interpreter"
     );
     0
@@ -5726,10 +6123,8 @@ pub unsafe extern "C" fn PyInterpreterState_GetIDFromThreadState(
 /// to the SAME canonical `None` handle as the molt-header `Py_None`, so
 /// `_Py_NoneStruct is None` holds across the header boundary (matrix L1 #3/#4).
 #[unsafe(no_mangle)]
-pub static mut _Py_NoneStruct: PyObject = PyObject {
-    ob_refcnt: crate::abi_types::IMMORTAL_REFCNT,
-    ob_type: &raw mut crate::abi_types::PyNone_Type,
-};
+pub static mut _Py_NoneStruct: PyObject =
+    PyObject::static_immortal(&raw mut crate::abi_types::PyNone_Type);
 
 /// `_Py_TrueStruct` — canonical CPython `True`, a real value-carrying
 /// `PyLongObject` (CPython v3.12.0 Objects/boolobject.c:
@@ -5786,7 +6181,7 @@ pub unsafe extern "C" fn PyObject_Bytes(o: *mut PyObject) -> *mut PyObject {
         let result = unsafe { (hooks_or_stubs().object_bytes)(value.bits(), true) };
         return unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) };
     }
-    match unsafe { call_optional_special_noargs(o, c"__bytes__".as_ptr()) } {
+    match unsafe { call_optional_special_noargs(o, NameId::DunderBytes) } {
         Err(crate::ErrorIndicatorSet) => return ptr::null_mut(),
         Ok(Some(result)) => {
             if unsafe { crate::api::strings::PyBytes_Check(result) } != 0 {
@@ -5855,10 +6250,16 @@ mod thread_state_tests {
             &raw mut (*first).exc_state
         });
 
+        // CPython's C readers see the atomic int state and the separate GIL flag.
+        let c_state = unsafe { (&raw const (*first).state).cast::<std::sync::atomic::AtomicI32>() };
         set_current_thread_state_attached(true);
         assert!(current_thread_state_attached());
+        assert_eq!(unsafe { (*c_state).load(Ordering::Relaxed) }, 1);
+        assert_eq!(unsafe { (*first).holds_gil }, 1);
         set_current_thread_state_attached(false);
         assert!(!current_thread_state_attached());
+        assert_eq!(unsafe { (*c_state).load(Ordering::Relaxed) }, 0);
+        assert_eq!(unsafe { (*first).holds_gil }, 0);
         assert_eq!(existing_current_thread_state(), Some(first));
     }
 
@@ -5936,14 +6337,8 @@ mod thread_state_tests {
     #[test]
     fn explicit_thread_state_destruction_releases_every_owned_python_edge() {
         let thread_state = AbiTestThreadStateTransaction::new();
-        let mut dict = Box::new(PyObject {
-            ob_refcnt: 2,
-            ob_type: ptr::null_mut(),
-        });
-        let mut error = Box::new(PyObject {
-            ob_refcnt: 4,
-            ob_type: ptr::null_mut(),
-        });
+        let mut dict = Box::new(PyObject::new(2, ptr::null_mut()));
+        let mut error = Box::new(PyObject::new(4, ptr::null_mut()));
         let dict_ptr = &raw mut *dict;
         let error_ptr = &raw mut *error;
 
@@ -5959,9 +6354,14 @@ mod thread_state_tests {
 
         drop(thread_state);
         assert!(existing_current_thread_state().is_none());
-        assert_eq!(dict.ob_refcnt, 1, "state dict owner must be released once");
         assert_eq!(
-            error.ob_refcnt, 1,
+            dict.refcount.get(),
+            1,
+            "state dict owner must be released once"
+        );
+        assert_eq!(
+            error.refcount.get(),
+            1,
             "the exact C error triple must release all three owned edges"
         );
     }
@@ -5969,10 +6369,7 @@ mod thread_state_tests {
     #[test]
     fn thread_state_drain_quiesces_runtime_cleanup_with_c_managed_edges() {
         let thread_state = AbiTestThreadStateTransaction::new();
-        let mut context_value = Box::new(PyObject {
-            ob_refcnt: 2,
-            ob_type: ptr::null_mut(),
-        });
+        let mut context_value = Box::new(PyObject::new(2, ptr::null_mut()));
         let context_ptr = &raw mut *context_value;
         assert_eq!(
             thread_state_dict_or_insert_with(|| context_ptr),
@@ -6001,7 +6398,8 @@ mod thread_state_tests {
             "a non-empty C pass must force another runtime TLS cleanup pass"
         );
         assert_eq!(
-            context_value.ob_refcnt, 1,
+            context_value.refcount.get(),
+            1,
             "the C dictionary edge must be released inside the shared drain"
         );
         drop(thread_state);
@@ -6083,10 +6481,7 @@ mod item_access_slot_tests {
 
     // Stand-in "looked-up value" the fake slots hand back. Contents irrelevant;
     // tests only check pointer identity.
-    static mut FAKE_ITEM_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
+    static mut FAKE_ITEM_RESULT: PyObject = PyObject::new(1, ptr::null_mut());
 
     unsafe extern "C" fn fake_mp_subscript(
         _o: *mut PyObject,
@@ -6104,18 +6499,12 @@ mod item_access_slot_tests {
         let _ = crate::capi_trace::take_last_silent_failure();
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut mapping: PyMappingMethods = unsafe { std::mem::zeroed() };
-        mapping.mp_subscript = fake_mp_subscript as *mut c_void;
+        mapping.mp_subscript = Some(fake_mp_subscript);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_mapping = (&raw mut mapping).cast::<c_void>();
+        ty.tp_as_mapping = &raw mut mapping;
         ty.tp_name = c"fake_mapping".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut key = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
+        let mut key = PyObject::new(1, ptr::null_mut());
         let result = unsafe { PyObject_GetItem(&raw mut obj, &raw mut key) };
         assert_eq!(result, &raw mut FAKE_ITEM_RESULT);
     }
@@ -6144,15 +6533,12 @@ mod item_access_slot_tests {
         // A native int `-1` key so `PyIndex_Check`/`PyNumber_AsSsize_t` resolve it.
         let key = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(MoltObject::from_int(-1).bits()) };
         let mut seq: PySequenceMethods = unsafe { std::mem::zeroed() };
-        seq.sq_item = fake_sq_item as *mut c_void;
-        seq.sq_length = fake_sq_length as *mut c_void;
+        seq.sq_item = Some(fake_sq_item);
+        seq.sq_length = Some(fake_sq_length);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_sequence = (&raw mut seq).cast::<c_void>();
+        ty.tp_as_sequence = &raw mut seq;
         ty.tp_name = c"fake_sequence".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
         let result = unsafe { PyObject_GetItem(&raw mut obj, key) };
         assert_eq!(result, &raw mut FAKE_ITEM_RESULT);
         assert_eq!(
@@ -6173,14 +6559,8 @@ mod item_access_slot_tests {
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_name = c"opaque".as_ptr();
         // tp_as_mapping and tp_as_sequence left NULL.
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut key = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
+        let mut key = PyObject::new(1, ptr::null_mut());
         let result = unsafe { PyObject_GetItem(&raw mut obj, &raw mut key) };
         assert!(result.is_null());
         let recorded = crate::capi_trace::take_last_silent_failure();
@@ -6218,22 +6598,13 @@ mod item_access_slot_tests {
         unsafe { crate::api::errors::PyErr_Clear() };
         SET_CALLS.store(0, Ordering::SeqCst);
         let mut mapping: PyMappingMethods = unsafe { std::mem::zeroed() };
-        mapping.mp_ass_subscript = fake_mp_ass_subscript as *mut c_void;
+        mapping.mp_ass_subscript = Some(fake_mp_ass_subscript);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_mapping = (&raw mut mapping).cast::<c_void>();
+        ty.tp_as_mapping = &raw mut mapping;
         ty.tp_name = c"fake_mapping".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut key = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
-        let mut val = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
+        let mut key = PyObject::new(1, ptr::null_mut());
+        let mut val = PyObject::new(1, ptr::null_mut());
         let rc = unsafe { PyObject_SetItem(&raw mut obj, &raw mut key, &raw mut val) };
         assert_eq!(rc, 0);
         assert_eq!(
@@ -6252,18 +6623,9 @@ mod item_access_slot_tests {
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_name = c"opaque".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut key = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
-        let mut val = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
+        let mut key = PyObject::new(1, ptr::null_mut());
+        let mut val = PyObject::new(1, ptr::null_mut());
         let rc = unsafe { PyObject_SetItem(&raw mut obj, &raw mut key, &raw mut val) };
         assert_eq!(rc, -1);
         let recorded = crate::capi_trace::take_last_silent_failure();
@@ -6290,16 +6652,17 @@ mod item_access_slot_tests {
     fn object_bytes_passthrough_preserves_bytes_identity() {
         // A stand-in bytes object: its type IS `PyBytes_Type`, so `PyBytes_Check`
         // succeeds and the fast path returns it with an incremented refcount.
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyBytes_Type,
-        };
+        let mut obj = PyObject::new(1, &raw mut crate::abi_types::PyBytes_Type);
         let result = unsafe { PyObject_Bytes(&raw mut obj) };
         assert_eq!(
             result, &raw mut obj,
             "PyObject_Bytes must return the same bytes object (passthrough)"
         );
-        assert_eq!(obj.ob_refcnt, 2, "passthrough must take a new reference");
+        assert_eq!(
+            obj.refcount.get(),
+            2,
+            "passthrough must take a new reference"
+        );
     }
 }
 
@@ -6333,7 +6696,15 @@ mod f3_divergence_tests {
         result: *mut *mut PyObject,
     ) -> c_int {
         unsafe { *result = Py_NewRef(arg) };
-        PYGEN_NEXT
+        CIterSendStatus::Next as c_int
+    }
+
+    unsafe extern "C" fn invalid_am_send(
+        _iter: *mut PyObject,
+        _arg: *mut PyObject,
+        _result: *mut *mut PyObject,
+    ) -> c_int {
+        42
     }
 
     unsafe extern "C" fn fake_stop_iteration(_iter: *mut PyObject) -> *mut PyObject {
@@ -6377,25 +6748,34 @@ mod f3_divergence_tests {
         let _thread_state = AbiTestThreadStateTransaction::new();
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut async_methods: PyAsyncMethods = unsafe { std::mem::zeroed() };
-        async_methods.am_send = fake_am_send as *mut c_void;
+        async_methods.am_send = Some(fake_am_send);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_async = (&raw mut async_methods).cast::<c_void>();
-        let mut iter = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut arg = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        ty.tp_as_async = &raw mut async_methods;
+        let mut iter = PyObject::new(1, &raw mut ty);
+        let mut arg = PyObject::new(1, ptr::null_mut());
         let mut result = ptr::null_mut();
         assert_eq!(
             unsafe { PyIter_Send(&raw mut iter, &raw mut arg, &raw mut result) },
-            PYGEN_NEXT
+            1
         );
         assert!(std::ptr::eq(result, &raw mut arg));
-        assert_eq!(arg.ob_refcnt, 2);
+        assert_eq!(arg.refcount.get(), 2);
         unsafe { crate::api::refcount::Py_DECREF(result) };
+        unsafe { (*ty.tp_as_async).am_send = Some(invalid_am_send) };
+        assert_eq!(
+            unsafe { PyIter_Send(&raw mut iter, &raw mut arg, &raw mut result) },
+            -1
+        );
+        assert!(result.is_null());
+        unsafe {
+            assert_ne!(
+                crate::api::errors::PyErr_ExceptionMatches(
+                    (&raw mut crate::abi_types::PyExc_SystemError).cast::<PyObject>()
+                ),
+                0,
+            );
+            crate::api::errors::PyErr_Clear();
+        }
     }
 
     #[test]
@@ -6405,14 +6785,11 @@ mod f3_divergence_tests {
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_iternext = Some(fake_stop_iteration);
-        let mut iter = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut iter = PyObject::new(1, &raw mut ty);
         let mut result = ptr::null_mut();
         assert_eq!(
             unsafe { PyIter_Send(&raw mut iter, &raw mut Py_None, &raw mut result,) },
-            PYGEN_RETURN
+            0
         );
         assert!(!result.is_null());
         assert_eq!(unsafe { crate::api::numbers::PyLong_AsLong(result) }, 42);
@@ -6427,23 +6804,14 @@ mod f3_divergence_tests {
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut method_type: PyTypeObject = unsafe { std::mem::zeroed() };
         method_type.tp_call = Some(send_method_call);
-        let mut method = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut method_type,
-        };
+        let mut method = PyObject::new(1, &raw mut method_type);
         let mut iter_type: PyTypeObject = unsafe { std::mem::zeroed() };
         iter_type.tp_getattr = Some(sendable_getattr);
         let mut iter = SendableTestObject {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut iter_type,
-            },
+            ob_base: PyObject::new(1, &raw mut iter_type),
             method: &raw mut method,
         };
-        let mut arg = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut arg = PyObject::new(1, ptr::null_mut());
         let mut result = ptr::null_mut();
         assert_eq!(
             unsafe {
@@ -6453,11 +6821,12 @@ mod f3_divergence_tests {
                     &raw mut result,
                 )
             },
-            PYGEN_NEXT
+            1
         );
         assert!(std::ptr::eq(result, &raw mut arg));
         assert_eq!(
-            method.ob_refcnt, 1,
+            method.refcount.get(),
+            1,
             "temporary bound method ref must be released"
         );
         unsafe { crate::api::refcount::Py_DECREF(result) };
@@ -6471,14 +6840,11 @@ mod f3_divergence_tests {
         let _thread_state = AbiTestThreadStateTransaction::new();
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut num: PyNumberMethods = unsafe { std::mem::zeroed() };
-        num.nb_bool = fake_nb_bool as *mut c_void;
+        num.nb_bool = Some(fake_nb_bool);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_number = (&raw mut num).cast::<c_void>();
+        ty.tp_as_number = &raw mut num;
         ty.tp_name = c"fake_bool".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
         NB_BOOL_RET.store(0, Ordering::SeqCst);
         assert_eq!(
             unsafe { PyObject_IsTrue(&raw mut obj) },
@@ -6501,14 +6867,11 @@ mod f3_divergence_tests {
         unsafe { crate::api::errors::PyErr_Clear() };
         // mp_length == 0 -> falsy.
         let mut mapping: PyMappingMethods = unsafe { std::mem::zeroed() };
-        mapping.mp_length = fake_len_zero as *mut c_void;
+        mapping.mp_length = Some(fake_len_zero);
         let mut ty_m: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty_m.tp_as_mapping = (&raw mut mapping).cast::<c_void>();
+        ty_m.tp_as_mapping = &raw mut mapping;
         ty_m.tp_name = c"fake_map".as_ptr();
-        let mut empty = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty_m,
-        };
+        let mut empty = PyObject::new(1, &raw mut ty_m);
         assert_eq!(
             unsafe { PyObject_IsTrue(&raw mut empty) },
             0,
@@ -6516,14 +6879,11 @@ mod f3_divergence_tests {
         );
         // sq_length == 3 -> truthy.
         let mut seq: PySequenceMethods = unsafe { std::mem::zeroed() };
-        seq.sq_length = fake_len_three as *mut c_void;
+        seq.sq_length = Some(fake_len_three);
         let mut ty_s: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty_s.tp_as_sequence = (&raw mut seq).cast::<c_void>();
+        ty_s.tp_as_sequence = &raw mut seq;
         ty_s.tp_name = c"fake_seq".as_ptr();
-        let mut full = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty_s,
-        };
+        let mut full = PyObject::new(1, &raw mut ty_s);
         assert_eq!(
             unsafe { PyObject_IsTrue(&raw mut full) },
             1,
@@ -6537,10 +6897,7 @@ mod f3_divergence_tests {
     fn is_true_no_slots_defaults_truthy() {
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_name = c"opaque".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
         assert_eq!(unsafe { PyObject_IsTrue(&raw mut obj) }, 1);
     }
 
@@ -6551,14 +6908,11 @@ mod f3_divergence_tests {
         let _thread_state = AbiTestThreadStateTransaction::new();
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut seq: PySequenceMethods = unsafe { std::mem::zeroed() };
-        seq.sq_length = fake_len_three as *mut c_void;
+        seq.sq_length = Some(fake_len_three);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_sequence = (&raw mut seq).cast::<c_void>();
+        ty.tp_as_sequence = &raw mut seq;
         ty.tp_name = c"fake_seq".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
         assert_eq!(unsafe { PyObject_Size(&raw mut obj) }, 3);
     }
 
@@ -6571,10 +6925,7 @@ mod f3_divergence_tests {
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_name = c"opaque".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
         assert_eq!(unsafe { PyObject_Size(&raw mut obj) }, -1);
         assert!(
             !unsafe { crate::api::errors::PyErr_Occurred() }.is_null(),
@@ -6621,14 +6972,8 @@ mod f3_divergence_tests {
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_getattro = Some(getattro_raises_memory);
         ty.tp_name = c"raiser".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut name = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyUnicode_Type,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
+        let mut name = PyObject::new(1, &raw mut crate::abi_types::PyUnicode_Type);
         let mut result: *mut PyObject = ptr::null_mut();
         let rc = unsafe { PyObject_GetOptionalAttr(&raw mut obj, &raw mut name, &raw mut result) };
         assert_eq!(rc, -1, "a MemoryError getter must propagate as -1, not 0");
@@ -6660,14 +7005,8 @@ mod f3_divergence_tests {
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_getattro = Some(getattro_raises_attribute);
         ty.tp_name = c"raiser".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
-        let mut name = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyUnicode_Type,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
+        let mut name = PyObject::new(1, &raw mut crate::abi_types::PyUnicode_Type);
         let mut result: *mut PyObject = ptr::null_mut();
         let rc = unsafe { PyObject_GetOptionalAttr(&raw mut obj, &raw mut name, &raw mut result) };
         assert_eq!(rc, 0, "an AttributeError getter means absent (0)");
@@ -6695,41 +7034,31 @@ mod f3_divergence_tests {
         );
     }
 
-    /// `PySeqIter_New(NULL)` raises (BadInternalCall) rather than returning a
-    /// silent NULL, and a real iterator object is produced for a non-NULL seq.
     #[test]
-    fn seqiter_new_null_raises_and_nonnull_builds_iterator() {
+    fn seqiter_rejects_nonsequences_and_protects_the_index_ceiling() {
         let _thread_state = AbiTestThreadStateTransaction::new();
         crate::bridge::molt_cpython_abi_init();
         unsafe { crate::api::errors::PyErr_Clear() };
         assert!(unsafe { PySeqIter_New(ptr::null_mut()) }.is_null());
-        assert!(
-            !unsafe { crate::api::errors::PyErr_Occurred() }.is_null(),
-            "PySeqIter_New(NULL) must set an exception"
-        );
+        assert!(!unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
         unsafe { crate::api::errors::PyErr_Clear() };
-        // A non-NULL seq yields a distinct iterator object whose tp_iternext is
-        // installed (PyIter_Check true) — not the seq itself.
-        let mut seq = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
+        let mut nonsequence = PyObject::new(1, &raw mut PyBaseObject_Type);
+        assert!(unsafe { PySeqIter_New(&raw mut nonsequence) }.is_null());
+        assert!(!unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
+        unsafe { crate::api::errors::PyErr_Clear() };
+
+        let mut iterator = PySeqIterObject {
+            ob_base: PyObject::new(1, ptr::null_mut()),
+            it_index: Py_ssize_t::MAX,
+            it_seq: &raw mut nonsequence,
         };
-        let it = unsafe { PySeqIter_New(&raw mut seq) };
-        assert!(!it.is_null());
-        assert!(
-            !std::ptr::eq(it, &raw mut seq),
-            "must be a NEW iterator object"
-        );
+        assert!(unsafe { molt_seqiter_next(&raw mut iterator.ob_base) }.is_null());
+        let overflow = (&raw mut crate::abi_types::PyExc_OverflowError).cast();
         assert_eq!(
-            unsafe { PyIter_Check(it) },
-            1,
-            "the sequence iterator must itself be an iterator"
+            unsafe { crate::api::errors::PyErr_ExceptionMatches(overflow) },
+            1
         );
-        assert_eq!(
-            seq.ob_refcnt, 2,
-            "the iterator holds a reference to the seq"
-        );
-        unsafe { crate::api::refcount::Py_DECREF(it) };
-        assert_eq!(seq.ob_refcnt, 1, "dealloc must release the seq reference");
+        assert_eq!(iterator.it_index, Py_ssize_t::MAX);
+        unsafe { crate::api::errors::PyErr_Clear() };
     }
 }

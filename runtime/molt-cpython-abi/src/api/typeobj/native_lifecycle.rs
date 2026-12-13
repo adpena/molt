@@ -1,6 +1,9 @@
 //! Native allocation, finalization and terminal release share one handshake.
 
-use crate::abi_types::{Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HEAPTYPE, PyObject, PyTypeObject};
+use crate::abi_types::{
+    MemberFlags, MemberType, Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HEAPTYPE, PyGcTraverseProc,
+    PyGcVisitProc, PyObject, PyTypeObject,
+};
 use crate::api::{memory, refcount};
 use std::ffi::c_void;
 use std::ptr;
@@ -172,10 +175,7 @@ pub(super) unsafe fn prepare_heap_defaults(tp: *mut PyTypeObject, managed: bool)
 }
 
 type Dealloc = unsafe extern "C" fn(*mut PyObject);
-type Traverse =
-    unsafe extern "C" fn(*mut PyObject, *mut c_void, *mut c_void) -> std::os::raw::c_int;
 type Clear = unsafe extern "C" fn(*mut PyObject) -> std::os::raw::c_int;
-type Visit = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> std::os::raw::c_int;
 
 /// Resolve the effective inherited storage callbacks behind default wrappers.
 /// Allocation admission and execution must inspect the same base authority.
@@ -184,7 +184,7 @@ pub(crate) unsafe fn gc_uses_managed_storage(type_: *mut PyTypeObject) -> bool {
         let mut traversal = type_;
         while (*traversal)
             .tp_traverse
-            .is_some_and(|slot| ptr::fn_addr_eq(slot, subtype_traverse as Traverse))
+            .is_some_and(|slot| ptr::fn_addr_eq(slot, subtype_traverse as PyGcTraverseProc))
         {
             traversal = (*traversal).tp_base;
             if traversal.is_null() {
@@ -193,7 +193,7 @@ pub(crate) unsafe fn gc_uses_managed_storage(type_: *mut PyTypeObject) -> bool {
         }
         if !traversal.is_null()
             && (*traversal).tp_traverse.is_some_and(|slot| {
-                ptr::fn_addr_eq(slot, memory::molt_managed_gc_traverse as Traverse)
+                ptr::fn_addr_eq(slot, memory::molt_managed_gc_traverse as PyGcTraverseProc)
             })
         {
             return true;
@@ -223,8 +223,11 @@ unsafe fn clear_members(type_: *mut PyTypeObject, object: *mut PyObject) {
         }
         for index in 0..(*type_).ob_base.ob_size {
             let member = &*members.offset(index);
-            if member.type_ == super::PY_T_OBJECT_EX && member.flags & super::PY_READONLY == 0 {
-                refcount::Py_CLEAR(object.cast::<u8>().offset(member.offset).cast());
+            if member.type_ == MemberType::OBJECT_EX
+                && !member.flags.contains(MemberFlags::READONLY)
+                && let Some(field) = super::member_address(object, member)
+            {
+                refcount::Py_CLEAR(field.cast());
             }
         }
     }
@@ -286,30 +289,27 @@ pub(crate) unsafe extern "C" fn subtype_dealloc(object: *mut PyObject) {
 
 pub(super) unsafe extern "C" fn subtype_traverse(
     object: *mut PyObject,
-    visit_raw: *mut c_void,
+    visit: Option<PyGcVisitProc>,
     arg: *mut c_void,
 ) -> std::os::raw::c_int {
-    if object.is_null() || visit_raw.is_null() {
+    let Some(visit) = visit.filter(|_| !object.is_null()) else {
         return 0;
-    }
+    };
     unsafe {
-        let visit: Visit = std::mem::transmute(visit_raw);
         let type_ = (*object).ob_type;
         let mut base = type_;
         while (*base)
             .tp_traverse
-            .is_some_and(|slot| ptr::fn_addr_eq(slot, subtype_traverse as Traverse))
+            .is_some_and(|slot| ptr::fn_addr_eq(slot, subtype_traverse as PyGcTraverseProc))
         {
             let members = (*base).tp_members;
             if !members.is_null() {
                 for index in 0..(*base).ob_base.ob_size {
                     let member = &*members.offset(index);
-                    if member.type_ == super::PY_T_OBJECT_EX {
-                        let edge = object
-                            .cast::<u8>()
-                            .offset(member.offset)
-                            .cast::<*mut PyObject>()
-                            .read();
+                    if member.type_ == MemberType::OBJECT_EX
+                        && let Some(field) = super::member_address(object, member)
+                    {
+                        let edge = field.cast::<*mut PyObject>().read();
                         if !edge.is_null() {
                             let rc = visit(edge, arg);
                             if rc != 0 {
@@ -343,7 +343,7 @@ pub(super) unsafe extern "C" fn subtype_traverse(
         }
         (*base)
             .tp_traverse
-            .map_or(0, |traverse| traverse(object, visit_raw, arg))
+            .map_or(0, |traverse| traverse(object, Some(visit), arg))
     }
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::TYPE_ID_OBJECT;
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};

@@ -1,28 +1,26 @@
 //! Managed C GC controls are projections of runtime membership/header state.
 use crate::BuiltinExc;
 use molt_cpython_abi::hooks::ManagedGcAction;
+use molt_cpython_abi::{NativeGcEdge, NativeGcEdgeWire};
 use std::os::raw::c_int;
 
 struct PinnedGcSnapshot<'a, 'py> {
     py: &'a crate::PyToken<'py>,
     owner: u64,
-    edges: Vec<molt_cpython_abi::NativeGcEdge>,
+    edges: Vec<NativeGcEdge>,
 }
 
 impl PinnedGcSnapshot<'_, '_> {
-    fn push(&mut self, edge: molt_cpython_abi::NativeGcEdge) -> bool {
+    fn push(&mut self, edge: NativeGcEdge) -> bool {
         if self.edges.try_reserve(1).is_err() {
             return false;
         }
         unsafe {
-            if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8 {
-                crate::inc_ref_bits(self.py, edge.value);
-            } else {
-                molt_cpython_abi::api::refcount::Py_INCREF(
-                    core::ptr::with_exposed_provenance_mut::<molt_cpython_abi::abi_types::PyObject>(
-                        usize::try_from(edge.value).unwrap_or_else(|_| std::process::abort()),
-                    ),
-                );
+            match edge {
+                NativeGcEdge::ManagedHandle(bits) => crate::inc_ref_bits(self.py, bits),
+                NativeGcEdge::NativePointer(ptr) => {
+                    molt_cpython_abi::api::refcount::Py_INCREF(ptr.as_ptr())
+                }
             }
         }
         self.edges.push(edge);
@@ -34,16 +32,11 @@ impl Drop for PinnedGcSnapshot<'_, '_> {
     fn drop(&mut self) {
         crate::object::foreign::retire_native_reference(|| unsafe {
             for edge in self.edges.drain(..) {
-                if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8 {
-                    crate::dec_ref_bits(self.py, edge.value);
-                } else {
-                    molt_cpython_abi::api::refcount::Py_DECREF(
-                        core::ptr::with_exposed_provenance_mut::<
-                            molt_cpython_abi::abi_types::PyObject,
-                        >(
-                            usize::try_from(edge.value).unwrap_or_else(|_| std::process::abort())
-                        ),
-                    );
+                match edge {
+                    NativeGcEdge::ManagedHandle(bits) => crate::dec_ref_bits(self.py, bits),
+                    NativeGcEdge::NativePointer(ptr) => {
+                        molt_cpython_abi::api::refcount::Py_DECREF(ptr.as_ptr())
+                    }
                 }
             }
             crate::dec_ref_bits(self.py, self.owner);
@@ -95,7 +88,7 @@ pub(super) unsafe extern "C" fn hook_managed_gc_traverse(
         // Pins protect this exact inventory if the visitor reenters or clears
         // the source; mirrored C holds were never added as independent edges.
         for &edge in &snapshot.edges {
-            let status = visit(edge, context);
+            let status = visit(NativeGcEdgeWire::encode(edge), context);
             if status != 0 {
                 return status;
             }

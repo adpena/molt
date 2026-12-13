@@ -18,7 +18,6 @@ mod support;
 use molt_cpython_abi::abi_types::{MoltTypeTag, PyMappingMethods, PyObject, PyTypeObject};
 use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 use molt_lang_obj_model::MoltObject;
-use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
 
@@ -31,7 +30,7 @@ unsafe extern "C" fn dict_get_item_miss(
 ) -> molt_cpython_abi::hooks::OwnedHandleResult {
     assert_eq!(
         unsafe { support::fake_runtime::classify_heap(dict) },
-        MoltTypeTag::Dict as u8
+        MoltTypeTag::Dict
     );
     let key = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(key) };
     unsafe {
@@ -98,10 +97,7 @@ fn get_item_native_dict_miss_raises_keyerror_with_key() {
 // ── Foreign mapping for (e): its mp_subscript returns FAKE_VALUE unless the
 //    MISS toggle is set, in which case it raises KeyError + returns NULL. ──
 
-static mut FAKE_VALUE: PyObject = PyObject {
-    ob_refcnt: 1,
-    ob_type: ptr::null_mut(),
-};
+static mut FAKE_VALUE: PyObject = PyObject::new(1, ptr::null_mut());
 
 static MISS_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -129,14 +125,11 @@ fn mapping_getitemstring_routes_foreign_mapping_through_getitem() {
     let _abi_test = init_hooks();
 
     let mut mapping: PyMappingMethods = unsafe { std::mem::zeroed() };
-    mapping.mp_subscript = foreign_map_subscript as *mut c_void;
+    mapping.mp_subscript = Some(foreign_map_subscript);
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-    ty.tp_as_mapping = (&raw mut mapping).cast::<c_void>();
+    ty.tp_as_mapping = &raw mut mapping;
     ty.tp_name = c"foreign_mapping".as_ptr();
-    let mut map = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut ty,
-    };
+    let mut map = PyObject::new(1, &raw mut ty);
     let map_ptr = &raw mut map;
     let name = c"anykey";
 
@@ -151,7 +144,8 @@ fn mapping_getitemstring_routes_foreign_mapping_through_getitem() {
         "PyMapping_GetItemString must dispatch the foreign mapping's mp_subscript"
     );
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(got) };
-    assert_eq!(unsafe { FAKE_VALUE.ob_refcnt }, 1);
+    let value = &raw const FAKE_VALUE;
+    assert_eq!(unsafe { (*value).refcount.get() }, 1);
 
     // Missing key: the mapping's KeyError must propagate (not a silent NULL).
     MISS_MODE.store(true, Ordering::SeqCst);

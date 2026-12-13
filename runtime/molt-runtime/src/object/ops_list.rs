@@ -21,14 +21,6 @@ pub(crate) fn list_storage_ptr(bits: u64) -> Option<*mut u8> {
     })
 }
 
-pub(crate) fn list_receiver<'a, 'py>(
-    py: &'a PyToken<'py>,
-    bits: u64,
-    method: &str,
-) -> Option<ListStorage<'a, 'py>> {
-    ListStorage::admit(py, bits, method)
-}
-
 #[derive(Clone, Copy)]
 struct SortItem {
     key_bits: u64,
@@ -236,7 +228,7 @@ pub(crate) fn list_append(
         return unsafe { crate::object::list_mutation::append(_py, ptr, val_bits) };
     }
     {
-        let Some(storage) = list_receiver(_py, list_bits, "append") else {
+        let Some(storage) = ListStorage::admit(_py, list_bits, NameId::Append) else {
             return false;
         };
         if storage.native().is_some() {
@@ -318,7 +310,7 @@ pub(crate) fn molt_list_pop_attached_body(
     index_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "pop") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::Pop) else {
             return MoltObject::none().bits();
         };
         let mut index = index_ssize_from_obj(py, index_bits);
@@ -347,7 +339,7 @@ pub(crate) fn molt_list_extend_attached_body(
     other_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(storage) = list_receiver(_py, list_bits, "extend") else {
+        let Some(storage) = ListStorage::admit(_py, list_bits, NameId::Extend) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -498,7 +490,7 @@ pub(crate) fn molt_list_insert_with_projection(
     item_ptr: *mut molt_cpython_abi::abi_types::PyObject,
 ) -> bool {
     crate::with_gil_entry_nopanic!(py, {
-        let Some(storage) = list_receiver(py, list_bits, "insert") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::Insert) else {
             return false;
         };
         let index = index_ssize_from_obj(py, index_bits);
@@ -553,7 +545,7 @@ pub(crate) fn molt_list_remove_attached_body(
     val_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "remove") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::Remove) else {
             return MoltObject::none().bits();
         };
         if !storage.promote() {
@@ -581,7 +573,7 @@ pub(crate) fn molt_list_remove_attached_body(
 
 pub(crate) fn molt_list_clear_attached_body(_py: &crate::PyToken<'_>, list_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(storage) = list_receiver(_py, list_bits, "clear") else {
+        let Some(storage) = ListStorage::admit(_py, list_bits, NameId::Clear) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -610,7 +602,7 @@ pub(crate) fn molt_list_init_method_attached_body(
     iterable_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if list_receiver(_py, list_bits, "__init__").is_none() {
+        if ListStorage::admit(_py, list_bits, NameId::DunderInit).is_none() {
             return MoltObject::none().bits();
         }
         let _ = molt_list_clear_attached_body(_py, list_bits);
@@ -630,7 +622,7 @@ pub(crate) fn molt_list_init_method_attached_body(
 
 pub(crate) fn molt_list_copy_attached_body(_py: &crate::PyToken<'_>, list_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(storage) = list_receiver(_py, list_bits, "copy") else {
+        let Some(storage) = ListStorage::admit(_py, list_bits, NameId::Copy) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -755,7 +747,7 @@ pub(crate) fn molt_list_reverse_slice_attached_body(
 }
 
 pub(crate) fn reverse_in_place(py: &PyToken<'_>, list_bits: u64) -> bool {
-    let Some(storage) = list_receiver(py, list_bits, "reverse") else {
+    let Some(storage) = ListStorage::admit(py, list_bits, NameId::Reverse) else {
         return false;
     };
     if !storage.promote() {
@@ -775,7 +767,7 @@ pub(crate) fn molt_list_sort_attached_body(
     reverse_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "sort") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::Sort) else {
             return MoltObject::none().bits();
         };
         let reverse = is_truthy(py, obj_from_bits(reverse_bits));
@@ -795,7 +787,7 @@ pub(crate) fn sort_in_place(
     key_bits: u64,
     reverse: bool,
 ) -> bool {
-    let Some(storage) = list_receiver(_py, list_bits, "sort") else {
+    let Some(storage) = ListStorage::admit(_py, list_bits, NameId::Sort) else {
         return false;
     };
     sort_storage(_py, storage, key_bits, reverse)
@@ -932,7 +924,7 @@ pub(crate) fn molt_list_add_method_attached_body(
     other_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(storage) = list_receiver(_py, list_bits, "__add__") else {
+        let Some(storage) = ListStorage::admit(_py, list_bits, NameId::DunderAdd) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() || super::list_storage::native_list(other_bits).is_some() {
@@ -990,10 +982,10 @@ fn list_repeat_method(
     mode: ListRepeatMode,
 ) -> u64 {
     let method = match mode {
-        ListRepeatMode::Copy => "__mul__",
-        ListRepeatMode::InPlace => "__imul__",
+        ListRepeatMode::Copy => NameId::DunderMul,
+        ListRepeatMode::InPlace => NameId::DunderImul,
     };
-    let Some(storage) = list_receiver(py, list_bits, method) else {
+    let Some(storage) = ListStorage::admit(py, list_bits, method) else {
         return MoltObject::none().bits();
     };
     // Explicit sequence descriptors use the repeat slot directly. Reflected
@@ -1036,7 +1028,7 @@ pub(crate) extern "C" fn list_iadd_slot(__context: u64, list_bits: u64, other_bi
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if list_receiver(py, list_bits, "__iadd__").is_none() {
+        if ListStorage::admit(py, list_bits, NameId::DunderIadd).is_none() {
             return MoltObject::none().bits();
         }
         let _ = molt_list_extend_attached_body(py, list_bits, other_bits);
@@ -1052,7 +1044,7 @@ pub(crate) extern "C" fn list_getitem_slot(__context: u64, list_bits: u64, key_b
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "__getitem__") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::DunderGetitem) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -1071,7 +1063,7 @@ pub(crate) extern "C" fn list_setitem_slot(
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "__setitem__") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::DunderSetitem) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -1089,7 +1081,7 @@ pub(crate) extern "C" fn list_delitem_slot(__context: u64, list_bits: u64, key_b
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "__delitem__") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::DunderDelitem) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -1105,7 +1097,7 @@ pub(crate) extern "C" fn list_iter_slot(__context: u64, list_bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if list_receiver(py, list_bits, "__iter__").is_none() {
+        if ListStorage::admit(py, list_bits, NameId::DunderIter).is_none() {
             return MoltObject::none().bits();
         }
         crate::object::ops_iter::builtin_iter_slot(__attached_py.attached_context(), list_bits)
@@ -1116,7 +1108,7 @@ pub(crate) extern "C" fn list_len_slot(__context: u64, list_bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "__len__") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::DunderLen) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -1133,7 +1125,7 @@ pub(crate) extern "C" fn list_contains_slot(__context: u64, list_bits: u64, item
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "__contains__") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::DunderContains) else {
             return MoltObject::none().bits();
         };
         if storage.native().is_some() {
@@ -1147,7 +1139,7 @@ pub(crate) extern "C" fn list_reversed_slot(__context: u64, list_bits: u64) -> u
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if list_receiver(py, list_bits, "__reversed__").is_none() {
+        if ListStorage::admit(py, list_bits, NameId::DunderReversed).is_none() {
             return MoltObject::none().bits();
         }
         crate::object::ops_iter::builtin_reversed_slot(__attached_py.attached_context(), list_bits)
@@ -1162,7 +1154,7 @@ pub(crate) fn molt_list_count_attached_body(
     val_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(storage) = list_receiver(py, list_bits, "count") else {
+        let Some(storage) = ListStorage::admit(py, list_bits, NameId::Count) else {
             return MoltObject::none().bits();
         };
         if !storage.promote() {
@@ -1193,7 +1185,7 @@ pub(crate) fn molt_list_index_range_attached_body(
     stop_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(storage) = list_receiver(_py, list_bits, "index") else {
+        let Some(storage) = ListStorage::admit(_py, list_bits, NameId::Index) else {
             return MoltObject::none().bits();
         };
         let missing = missing_bits(_py);
@@ -1288,7 +1280,7 @@ pub(crate) fn molt_tuple_count_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let Some(tuple) =
-            crate::object::tuple_storage::TupleStorage::admit(py, tuple_bits, "count")
+            crate::object::tuple_storage::TupleStorage::admit(py, tuple_bits, NameId::Count)
         else {
             return MoltObject::none().bits();
         };
@@ -1331,7 +1323,7 @@ pub(crate) fn molt_tuple_index_range_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let Some(tuple) =
-            crate::object::tuple_storage::TupleStorage::admit(py, tuple_bits, "index")
+            crate::object::tuple_storage::TupleStorage::admit(py, tuple_bits, NameId::Index)
         else {
             return MoltObject::none().bits();
         };

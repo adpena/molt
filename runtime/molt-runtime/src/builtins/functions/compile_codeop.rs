@@ -262,6 +262,7 @@ fn codeobj_from_filename_bits(_py: &crate::PyToken<'_>, filename_bits: u64) -> u
     let names_bits = MoltObject::from_ptr(names_ptr).bits();
     let code_ptr = alloc_code_obj(
         _py,
+        crate::object::layout::CodeScopeKind::Module,
         filename_bits,
         name_bits,
         1,
@@ -1151,6 +1152,7 @@ mod code_object_ownership_tests {
 
             let code_ptr = crate::alloc_code_obj(
                 _py,
+                crate::object::layout::CodeScopeKind::Function,
                 filename_bits,
                 name_bits,
                 17,
@@ -1212,6 +1214,7 @@ mod code_object_ownership_tests {
             let empty_names_bits = MoltObject::from_ptr(empty_names_ptr).bits();
             let code_ptr = crate::alloc_code_obj(
                 _py,
+                crate::object::layout::CodeScopeKind::Function,
                 filename_bits,
                 name_bits,
                 31,
@@ -1297,6 +1300,7 @@ mod code_object_ownership_tests {
             let empty_tuple_bits = MoltObject::from_ptr(empty_tuple_ptr).bits();
             let code_ptr = crate::alloc_code_obj(
                 _py,
+                crate::object::layout::CodeScopeKind::Function,
                 filename_bits,
                 name_bits,
                 23,

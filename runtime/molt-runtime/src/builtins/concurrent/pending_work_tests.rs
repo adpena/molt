@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::pending_work::PendingWorkKind;
+use molt_codegen_abi::PendingWorkKind;
 
 #[test]
 fn stopped_pool_publication_notifies_the_actual_execution_word() {
@@ -10,7 +10,7 @@ fn stopped_pool_publication_notifies_the_actual_execution_word() {
         let word =
             unsafe { &*crate::state::thread_state::current_word(&runtime.pending_work).word_ptr() };
         assert_ne!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement.mask(),
             0
         );
         // Stale worklist identities are real producer inputs too. The bounded
@@ -18,7 +18,7 @@ fn stopped_pool_publication_notifies_the_actual_execution_word() {
         crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(py);
         assert!(!concurrent_retirement_pending(&runtime.concurrent));
         assert_eq!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement.mask(),
             0
         );
     });
@@ -47,7 +47,7 @@ fn stopped_poll_retry_republishes_the_word_after_nested_service_clears_it() {
         let word =
             unsafe { &*crate::state::thread_state::current_word(&runtime.pending_work).word_ptr() };
         assert_ne!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PoolRetirement.mask(),
             0
         );
         crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(py);

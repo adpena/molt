@@ -48,7 +48,7 @@ const _: () = assert!(BUILTIN_BINDING_GUARD_ALL_MASK & (NAMESPACE_TRACKED | BUIL
 #[inline]
 unsafe fn namespace_state(dict: *mut u8) -> Option<u64> {
     unsafe {
-        if (*header_from_obj_ptr(dict)).aux_kind != crate::object::HEADER_AUX_KIND_STATE_INLINE
+        if (*header_from_obj_ptr(dict)).aux_kind != crate::object::HeaderAuxKind::StateInline
             || object_type_id(dict) != TYPE_ID_DICT
         {
             return None;

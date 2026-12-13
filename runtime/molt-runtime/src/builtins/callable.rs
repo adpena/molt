@@ -201,6 +201,7 @@ mod execution_kind_tests {
             ] {
                 let code = crate::alloc_code_obj(
                     py,
+                    crate::object::layout::CodeScopeKind::Function,
                     name_bits,
                     name_bits,
                     1,

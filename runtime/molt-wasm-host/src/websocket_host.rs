@@ -1,4 +1,5 @@
 use super::*;
+use molt_codegen_abi::IoEvents;
 
 impl WebSocketManager {
     pub(super) fn new() -> Self {
@@ -177,12 +178,12 @@ fn ws_drain_incoming(entry: &mut WebSocketEntry) -> Result<(), GuestErrno> {
     Ok(())
 }
 
-fn poll_ws_stream(stream: &TcpStream, events: u32) -> Result<u32, GuestErrno> {
+fn poll_ws_stream(stream: &TcpStream, events: IoEvents) -> Result<IoEvents, GuestErrno> {
     let mut poll_events: i16 = 0;
-    if (events & IO_EVENT_READ) != 0 {
+    if events.intersects(IoEvents::READ) {
         poll_events |= HOST_POLLIN;
     }
-    if (events & IO_EVENT_WRITE) != 0 {
+    if events.intersects(IoEvents::WRITE) {
         poll_events |= HOST_POLLOUT;
     }
     if poll_events == 0 {
@@ -201,22 +202,22 @@ fn poll_ws_stream(stream: &TcpStream, events: u32) -> Result<u32, GuestErrno> {
             return Err(last_socket_error());
         }
         if rc == 0 {
-            return Ok(0);
+            return Ok(IoEvents::NONE);
         }
         let revents = pfd.revents;
-        let mut ready = 0u32;
+        let mut ready = IoEvents::NONE;
         if (revents & HOST_POLLERR) != 0
             || (revents & HOST_POLLHUP) != 0
             || (revents & HOST_POLLNVAL) != 0
         {
-            ready |= IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE;
+            ready |= IoEvents::ALL;
             return Ok(ready);
         }
         if (revents & HOST_POLLIN) != 0 {
-            ready |= IO_EVENT_READ;
+            ready |= IoEvents::READ;
         }
         if (revents & HOST_POLLOUT) != 0 {
-            ready |= IO_EVENT_WRITE;
+            ready |= IoEvents::WRITE;
         }
         Ok(ready)
     }
@@ -233,22 +234,22 @@ fn poll_ws_stream(stream: &TcpStream, events: u32) -> Result<u32, GuestErrno> {
             return Err(last_socket_error());
         }
         if rc == 0 {
-            return Ok(0);
+            return Ok(IoEvents::NONE);
         }
         let revents = pfd.revents;
-        let mut ready = 0u32;
+        let mut ready = IoEvents::NONE;
         if (revents & HOST_POLLERR) != 0
             || (revents & HOST_POLLHUP) != 0
             || (revents & HOST_POLLNVAL) != 0
         {
-            ready |= IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE;
+            ready |= IoEvents::ALL;
             return Ok(ready);
         }
         if (revents & HOST_POLLIN) != 0 {
-            ready |= IO_EVENT_READ;
+            ready |= IoEvents::READ;
         }
         if (revents & HOST_POLLOUT) != 0 {
-            ready |= IO_EVENT_WRITE;
+            ready |= IoEvents::WRITE;
         }
         Ok(ready)
     }
@@ -408,38 +409,38 @@ pub(super) fn define_ws_host(
                 Err(errno) => return -errno,
             };
             if entry.closed {
-                return (IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE) as i32;
+                return IoEvents::ALL.bits() as i32;
             }
-            let events = events as u32;
-            let mut ready = 0u32;
-            if (events & IO_EVENT_READ) != 0 {
+            let events = IoEvents::from_bits(events as u32);
+            let mut ready = IoEvents::NONE;
+            if events.intersects(IoEvents::READ) {
                 if entry.queue.is_empty()
                     && let Err(errno) = ws_drain_incoming(entry)
                 {
                     return -errno;
                 }
                 if !entry.queue.is_empty() {
-                    ready |= IO_EVENT_READ;
+                    ready |= IoEvents::READ;
                 }
             }
-            if (events & IO_EVENT_WRITE) != 0 {
+            if events.intersects(IoEvents::WRITE) {
                 let stream_ref = match entry.socket.get_ref() {
                     MaybeTlsStream::Plain(stream) => stream,
                     MaybeTlsStream::Rustls(stream) => stream.get_ref(),
                     _ => return -GuestErrno::EIO,
                 };
-                let poll_ready = match poll_ws_stream(stream_ref, IO_EVENT_WRITE) {
+                let poll_ready = match poll_ws_stream(stream_ref, IoEvents::WRITE) {
                     Ok(mask) => mask,
                     Err(errno) => return -errno,
                 };
-                if (poll_ready & IO_EVENT_ERROR) != 0 {
-                    return (IO_EVENT_ERROR | IO_EVENT_READ | IO_EVENT_WRITE) as i32;
+                if poll_ready.intersects(IoEvents::ERROR) {
+                    return IoEvents::ALL.bits() as i32;
                 }
-                if (poll_ready & IO_EVENT_WRITE) != 0 {
-                    ready |= IO_EVENT_WRITE;
+                if poll_ready.intersects(IoEvents::WRITE) {
+                    ready |= IoEvents::WRITE;
                 }
             }
-            ready as i32
+            ready.bits() as i32
         },
     );
     let ws_close = Func::wrap(

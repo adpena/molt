@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 
 fn runpy_normalize_candidate(path: PathBuf) -> String {
     std::fs::canonicalize(&path)
@@ -424,7 +425,7 @@ pub(crate) fn molt_runpy_run_path_attached_body(
     init_globals_bits_value: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision("runpy.run_path", "fs.read", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(

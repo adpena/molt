@@ -63,12 +63,10 @@ impl UnicodeData {
     pub fn for_target_comparison(
         mut at_least: impl FnMut(i64, i64) -> bool,
     ) -> Option<&'static Self> {
-        for version in crate::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS
+        for &(major, minor) in crate::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS
             .iter()
             .rev()
         {
-            let (major, minor) = version.split_once('.')?;
-            let (major, minor) = (major.parse::<i64>().ok()?, minor.parse::<i64>().ok()?);
             if at_least(major, minor) {
                 if at_least(major, minor.checked_add(1)?) {
                     return None;
@@ -86,7 +84,7 @@ impl UnicodeData {
     pub fn ascii() -> &'static Self {
         Self::for_version({
             let version = crate::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION;
-            (version.0, version.1)
+            (version.major, version.minor)
         })
         .expect("generated default target has Unicode facts")
     }

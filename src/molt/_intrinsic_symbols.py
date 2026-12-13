@@ -816,9 +816,10 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_rlock_acquire_restore": ("molt_rlock_acquire_restore", 2),
     "molt_rlock_drop": ("molt_rlock_drop", 1),
     "molt_condition_new": ("molt_condition_new", 0),
-    "molt_condition_wait": ("molt_condition_wait", 2),
+    "molt_condition_register": ("molt_condition_register", 1),
+    "molt_condition_wait_registered": ("molt_condition_wait_registered", 2),
+    "molt_condition_cancel_wait": ("molt_condition_cancel_wait", 1),
     "molt_condition_notify": ("molt_condition_notify", 2),
-    "molt_condition_drop": ("molt_condition_drop", 1),
     "molt_event_new": ("molt_event_new", 0),
     "molt_event_set": ("molt_event_set", 1),
     "molt_event_clear": ("molt_event_clear", 1),
@@ -1585,6 +1586,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_csv_writer_new": ("molt_csv_writer_new", 6),
     "molt_csv_writer_writerow": ("molt_csv_writer_writerow", 3),
     "molt_csv_writer_writerows": ("molt_csv_writer_writerows", 3),
+    "molt_datetime_capi": ("molt_datetime_capi", 0),
     "molt_datetime_ctime": ("molt_datetime_ctime", 6),
     "molt_datetime_days_in_month": ("molt_datetime_days_in_month", 2),
     "molt_datetime_format_isodate": ("molt_datetime_format_isodate", 3),
@@ -2410,7 +2412,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0xd65b49638298061f
+INTRINSIC_MANIFEST_FINGERPRINT = 0xb105231d9d7acd2b
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

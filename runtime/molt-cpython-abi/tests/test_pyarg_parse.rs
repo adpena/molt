@@ -23,6 +23,7 @@
 
 mod support;
 
+use molt_cpython_abi::abi_types::{CLongSign, CLongTag};
 use molt_cpython_abi::abi_types::{PyObject, PyTypeObject};
 use molt_cpython_abi::api::refcount::OwnedPyObject;
 use std::ffi::{c_char, c_int, c_void};
@@ -32,7 +33,7 @@ fn install_hooks() -> support::AbiTestThreadStateTransaction {
     // Diagnostic assertions need the same owned string/class transport as values.
     support::fake_runtime::wire(&mut hooks);
     hooks.numeric_identity_new = Some(parse_numeric_identity);
-    hooks.target_python_at_least = numeric_target_at_least;
+    hooks.target_python_version = numeric_target_version;
     support::enter_runtime_class_abi_test(hooks)
 }
 
@@ -129,12 +130,9 @@ fn numeric_units_read_physical_values_without_runtime_adoption() {
     // A real foreign physical prefix has no adopted runtime identity. The
     // hook denial is per-thread because the binary installs one hook table.
     let mut integer = molt_cpython_abi::abi_types::PyLongObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut molt_cpython_abi::abi_types::PyLong_Type,
-        },
+        ob_base: PyObject::new(1, &raw mut molt_cpython_abi::abi_types::PyLong_Type),
         long_value: molt_cpython_abi::abi_types::PyLongValue {
-            lv_tag: 1 << 3,
+            lv_tag: CLongTag::new(CLongSign::Positive, 1).unwrap(),
             ob_digit: [1000],
         },
     };
@@ -155,7 +153,7 @@ fn numeric_units_read_physical_values_without_runtime_adoption() {
     assert!(unsafe { molt_cpython_abi::api::errors::PyErr_Occurred() }.is_null());
     assert_eq!(NUMERIC_ADOPTIONS.with(std::cell::Cell::get), 0);
     drop(args);
-    assert_eq!(integer.ob_base.ob_refcnt, 1);
+    assert_eq!(integer.ob_base.refcount.get(), 1);
 }
 
 #[test]
@@ -233,8 +231,9 @@ unsafe extern "C" fn parse_numeric_identity(
     }
 }
 
-unsafe extern "C" fn numeric_target_at_least(major: i64, minor: i64) -> bool {
-    NUMERIC_TARGET_VERSION.with(std::cell::Cell::get) >= (major, minor)
+unsafe extern "C" fn numeric_target_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    support::fixture_python_version(NUMERIC_TARGET_VERSION.with(std::cell::Cell::get))
 }
 unsafe extern "C" fn parse_index(_object: *mut PyObject) -> *mut PyObject {
     INDEX_CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -260,15 +259,12 @@ fn numeric_format_units_preserve_protocol_and_target_version_admission() {
     let _abi_test = install_hooks();
     let mut methods: Box<molt_cpython_abi::abi_types::PyNumberMethods> =
         Box::new(unsafe { std::mem::zeroed() });
-    methods.nb_index = parse_index as *mut c_void;
-    methods.nb_float = parse_float as *mut c_void;
+    methods.nb_index = Some(parse_index);
+    methods.nb_float = Some(parse_float);
     let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
     ty.tp_name = c"NumericArgument".as_ptr();
-    ty.tp_as_number = (&raw mut *methods).cast();
-    let mut object = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *ty,
-    });
+    ty.tp_as_number = &raw mut *methods;
+    let mut object = Box::new(PyObject::new(1, &raw mut *ty));
     let args = args_for_object(&raw mut *object);
     parse_numeric(&args, b'B', 77u8, u8::MAX, 1);
     parse_numeric(&args, b'H', 77u16, u16::MAX, 1);
@@ -322,7 +318,7 @@ fn numeric_format_units_preserve_protocol_and_target_version_admission() {
         );
     }
     drop(args);
-    assert_eq!(object.ob_refcnt, 1);
+    assert_eq!(object.refcount.get(), 1);
 }
 
 #[test]
@@ -447,7 +443,7 @@ fn pyarg_o_bang_does_not_clobber_type_header_and_fills_dest() {
     // overwrite with the argument pointer. Its tp_base is null, so an int is NOT
     // a subtype -> the parse must FAIL, but crucially must NOT touch this header.
     let mut sentinel_type = PyTypeObject_zeroed();
-    sentinel_type.ob_base.ob_base.ob_refcnt = 0x0DED_BEEF;
+    sentinel_type.ob_base.ob_base.refcount.set(0x0DED_BEEF);
     sentinel_type.tp_name = c"parse.Sentinel".as_ptr();
 
     let args = args_with(&[7]);
@@ -471,7 +467,8 @@ fn pyarg_o_bang_does_not_clobber_type_header_and_fills_dest() {
         "an O! type mismatch must raise TypeError"
     );
     assert_eq!(
-        sentinel_type.ob_base.ob_base.ob_refcnt, 0x0DED_BEEF,
+        sentinel_type.ob_base.ob_base.refcount.get(),
+        0x0DED_BEEF,
         "O! must NOT write through the type-object pointer (header clobber = UB)"
     );
     assert_eq!(
@@ -482,21 +479,10 @@ fn pyarg_o_bang_does_not_clobber_type_header_and_fills_dest() {
 
     // Positive case: expected type == PyLong_Type, arg is an int -> stored.
     let args = args_with(&[7]);
-    let refcnt_before = unsafe {
-        molt_cpython_abi::abi_types::PyLong_Type
-            .ob_base
-            .ob_base
-            .ob_refcnt
-    };
+    let long_type = &raw mut molt_cpython_abi::abi_types::PyLong_Type;
+    let refcnt_before = unsafe { (*long_type).ob_base.ob_base.refcount.get() };
     let mut dest2: *mut PyObject = std::ptr::null_mut();
-    let rc = unsafe {
-        PyArg_ParseTuple(
-            args.as_ptr(),
-            c"O!".as_ptr(),
-            &raw mut molt_cpython_abi::abi_types::PyLong_Type,
-            &raw mut dest2,
-        )
-    };
+    let rc = unsafe { PyArg_ParseTuple(args.as_ptr(), c"O!".as_ptr(), long_type, &raw mut dest2) };
     assert_eq!(rc, 1, "an int against PyLong_Type must satisfy O!");
     assert!(
         !dest2.is_null(),
@@ -508,12 +494,7 @@ fn pyarg_o_bang_does_not_clobber_type_header_and_fills_dest() {
         "the stored O! object is the int argument"
     );
     assert_eq!(
-        unsafe {
-            molt_cpython_abi::abi_types::PyLong_Type
-                .ob_base
-                .ob_base
-                .ob_refcnt
-        },
+        unsafe { (*long_type).ob_base.ob_base.refcount.get() },
         refcnt_before,
         "even on success O! must not touch the type-object header"
     );
@@ -695,26 +676,17 @@ fn converter_diagnostics_bound_type_bytes_and_distinguish_none_identity() {
     let unicode_name = std::ffi::CString::new(format!("{}Ω", "X".repeat(49))).unwrap();
     let mut unicode_type = Box::new(PyTypeObject_zeroed());
     unicode_type.tp_name = unicode_name.as_ptr();
-    let mut unicode_object = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *unicode_type,
-    });
+    let mut unicode_object = Box::new(PyObject::new(1, &raw mut *unicode_type));
     let function_name = std::ffi::CString::new(format!("k:{}Ω", "F".repeat(199))).unwrap();
     let wide_function_name = std::ffi::CString::new(format!("K:{}Ω", "F".repeat(199))).unwrap();
     let mut long_type = Box::new(PyTypeObject_zeroed());
     long_type.tp_name =
         c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_Type".as_ptr();
-    let mut long_object = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *long_type,
-    });
+    let mut long_object = Box::new(PyObject::new(1, &raw mut *long_type));
     // A class spelling of NoneType does not confer the identity of Py_None.
     let mut named_none_type = Box::new(PyTypeObject_zeroed());
     named_none_type.tp_name = c"NoneType".as_ptr();
-    let mut named_none = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *named_none_type,
-    });
+    let mut named_none = Box::new(PyObject::new(1, &raw mut *named_none_type));
     for (version, suffix) in [
         ((3, 12), "\u{fffd}"),
         ((3, 13), "\u{fffd}"),
@@ -803,9 +775,9 @@ fn converter_diagnostics_bound_type_bytes_and_distinguish_none_identity() {
             );
         }
     }
-    assert_eq!(unicode_object.ob_refcnt, 1);
-    assert_eq!(long_object.ob_refcnt, 1);
-    assert_eq!(named_none.ob_refcnt, 1);
+    assert_eq!(unicode_object.refcount.get(), 1);
+    assert_eq!(long_object.refcount.get(), 1);
+    assert_eq!(named_none.refcount.get(), 1);
 }
 
 #[test]
@@ -813,14 +785,11 @@ fn long_typename_converter_refusal_stops_at_admission_and_preserves_callback_err
     let _abi_test = install_hooks();
     let mut methods: Box<molt_cpython_abi::abi_types::PyNumberMethods> =
         Box::new(unsafe { std::mem::zeroed() });
-    methods.nb_index = parse_index as *mut c_void;
+    methods.nb_index = Some(parse_index);
     let mut ty = Box::new(PyTypeObject_zeroed());
     ty.tp_name = c"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_Type".as_ptr();
-    ty.tp_as_number = (&raw mut *methods).cast();
-    let mut object = Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *ty,
-    });
+    ty.tp_as_number = &raw mut *methods;
+    let mut object = Box::new(PyObject::new(1, &raw mut *ty));
     let direct = args_for_object(&raw mut *object);
     let nested = args_for_object(direct.as_ptr());
     for minor in [12, 13, 14] {
@@ -890,7 +859,7 @@ fn long_typename_converter_refusal_stops_at_admission_and_preserves_callback_err
     }
     drop(nested);
     drop(direct);
-    assert_eq!(object.ob_refcnt, 1);
+    assert_eq!(object.refcount.get(), 1);
 }
 
 // ── O& cleanup: a failed parse releases each converted resource once ───────

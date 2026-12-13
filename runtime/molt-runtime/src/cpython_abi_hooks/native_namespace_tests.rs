@@ -446,18 +446,18 @@ fn managed_type_projection_owns_one_mirrored_dictionary_edge() {
         let namespace = crate::class_dict_bits(class_ptr);
         let dictionary_view =
             molt_cpython_abi::bridge::GLOBAL_BRIDGE.handle_to_borrowed_pyobj(namespace);
-        let before = (*dictionary_view).ob_refcnt;
+        let before = (*dictionary_view).refcount.get();
         let view = molt_cpython_abi::bridge::GLOBAL_BRIDGE
             .handle_to_borrowed_pyobj(class)
             .cast::<PyTypeObject>();
         assert!(!view.is_null());
         assert_eq!((*view).tp_dict, dictionary_view);
-        assert_eq!((*dictionary_view).ob_refcnt, before + 1);
+        assert_eq!((*dictionary_view).refcount.get(), before + 1);
         assert!(!molt_cpython_abi::bridge::GLOBAL_BRIDGE.has_direct_c_refs(namespace));
         assert_eq!(typeobj::PyType_Ready(view), 0);
-        assert_eq!((*dictionary_view).ob_refcnt, before + 1);
+        assert_eq!((*dictionary_view).refcount.get(), before + 1);
         assert!(molt_cpython_abi::bridge::GLOBAL_BRIDGE.retire_runtime_type_views(&[class]));
-        assert_eq!((*dictionary_view).ob_refcnt, before);
+        assert_eq!((*dictionary_view).refcount.get(), before);
         assert!(
             molt_cpython_abi::bridge::GLOBAL_BRIDGE
                 .managed_handle_for_pyobj(view.cast())

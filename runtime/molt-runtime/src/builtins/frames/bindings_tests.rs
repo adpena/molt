@@ -3,13 +3,15 @@
 //! orders and invalid states.
 
 use crate::BuiltinExc;
+use crate::RuntimeName;
+use molt_codegen_abi::{FRAME_HOME_BITS_WORD, FRAME_HOME_WORDS};
 use molt_obj_model::MoltObject;
 
 use super::*;
 use crate::builtins::frames::{frame_stack_enter, frame_stack_pop};
 use crate::object::builders::{alloc_code_obj, alloc_tuple};
-use crate::state::runtime_state::PythonVersionInfo;
 use crate::{alloc_string, dict_get_in_place};
+use molt_obj_model::python_version::PythonVersionInfo;
 
 /// Allocate a string value. Tests that count a bound value's references pass
 /// text that is not identifier-like: `alloc_string` interns identifiers as
@@ -40,7 +42,19 @@ fn slot_code(py: &PyToken<'_>, varnames: &[&[u8]], cellvars: &[&[u8]]) -> u64 {
     let name = string(py, b"frame");
     let varnames_bits = names(py, varnames);
     let empty = names(py, &[]);
-    let code = alloc_code_obj(py, filename, name, 1, none, varnames_bits, empty, 0, 0, 0);
+    let code = alloc_code_obj(
+        py,
+        crate::object::layout::CodeScopeKind::Function,
+        filename,
+        name,
+        1,
+        none,
+        varnames_bits,
+        empty,
+        0,
+        0,
+        0,
+    );
     assert!(!code.is_null());
     let cellvars_bits = names(py, cellvars);
     assert!(unsafe { crate::code_publish_lexical_metadata(py, code, empty, cellvars_bits) });
@@ -53,12 +67,12 @@ fn slot_code(py: &PyToken<'_>, varnames: &[&[u8]], cellvars: &[&[u8]]) -> u64 {
 /// Run `body` with the runtime targeting Python 3.`minor`.
 fn with_target(py: &PyToken<'_>, minor: i64, body: impl FnOnce()) {
     let state = crate::runtime_state(py);
-    let saved = state.sys_version_info.lock().unwrap().clone();
+    let saved = *state.sys_version_info.lock().unwrap();
     *state.sys_version_info.lock().unwrap() = Some(PythonVersionInfo {
         major: 3,
         minor,
         micro: 0,
-        releaselevel: "final".to_string(),
+        releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
         serial: 0,
     });
     body();
@@ -95,7 +109,7 @@ fn enter_frame(py: &PyToken<'_>, code: u64, slots: usize) -> (*mut u64, usize) {
 unsafe fn set_home(homes: *mut u64, slot: usize, kind: i64, bits: u64) {
     unsafe {
         *homes.add(slot * FRAME_HOME_WORDS) = kind as u64;
-        *homes.add(slot * FRAME_HOME_WORDS + 1) = bits;
+        *homes.add(slot * FRAME_HOME_WORDS + FRAME_HOME_BITS_WORD) = bits;
     }
 }
 
@@ -111,7 +125,7 @@ fn home(homes: *mut u64, slot: usize) -> u64 {
 /// compiled store leaves it.
 unsafe fn bind(py: &PyToken<'_>, homes: *mut u64, slot: usize, value: u64) {
     inc_ref_bits(py, value);
-    unsafe { set_home(homes, slot, FRAME_HOME_PLAIN, value) };
+    unsafe { set_home(homes, slot, FrameHomeKind::Plain.code(), value) };
 }
 
 fn bound(py: &PyToken<'_>, payload: u64) -> Vec<(String, u64)> {
@@ -151,7 +165,7 @@ fn homes_are_a_stack_of_zeroed_words() {
         };
         let first = enter(plan(3, policy));
         let second = enter(plan(2, policy));
-        assert!(second.homes > first.homes + 3 * FRAME_HOME_WORDS * WORD);
+        assert!(second.homes > first.homes + 3 * molt_codegen_abi::FRAME_HOME_BYTES as usize);
         unsafe { *(second.homes as *mut u64) = 7 };
         frame_stack_pop(py);
         let again = enter(plan(2, policy));
@@ -273,9 +287,9 @@ fn compiled_home_reads_and_moves_follow_the_home_kind() {
         let (homes, _) = enter_frame(py, code, 4);
         unsafe {
             bind(py, homes, 0, value);
-            set_home(homes, 1, FRAME_HOME_RAW_INT, (-7_i64) as u64);
+            set_home(homes, 1, FrameHomeKind::RawInt.code(), (-7_i64) as u64);
             inc_ref_bits(py, cell);
-            set_home(homes, 3, FRAME_HOME_CELL, cell);
+            set_home(homes, 3, FrameHomeKind::Cell.code(), cell);
         }
         // A read borrows the home's binding.
         assert_eq!(
@@ -294,8 +308,11 @@ fn compiled_home_reads_and_moves_follow_the_home_kind() {
         ));
         // A raw integer is boxed into its home, so the read still borrows.
         let boxed = molt_frame_home_load_attached_body(py, home(homes, 1));
-        assert_eq!(unsafe { home_kind(homes, 1) }, FRAME_HOME_PLAIN);
-        assert_eq!(unsafe { *homes.add(FRAME_HOME_WORDS + 1) }, boxed);
+        assert_eq!(unsafe { home_kind(homes, 1) }, FrameHomeKind::Plain.code());
+        assert_eq!(
+            unsafe { *homes.add(FRAME_HOME_WORDS + FRAME_HOME_BITS_WORD) },
+            boxed
+        );
         assert_eq!(crate::to_i64(obj_from_bits(boxed)), Some(-7));
         // A cell home holds no plain binding.
         assert!(is_missing_bits(
@@ -306,7 +323,10 @@ fn compiled_home_reads_and_moves_follow_the_home_kind() {
         // A move leaves the home unbound and hands its reference over.
         let taken = molt_frame_home_take_attached_body(py, home(homes, 0));
         assert_eq!(taken, value);
-        assert_eq!(unsafe { home_kind(homes, 0) }, FRAME_HOME_UNBOUND);
+        assert_eq!(
+            unsafe { home_kind(homes, 0) },
+            FrameHomeKind::Unbound.code()
+        );
         assert_eq!(refs(value), 3, "moved, neither retained nor released");
         dec_ref_bits(py, taken);
         let taken_cell = molt_frame_home_take_attached_body(py, home(homes, 3));
@@ -360,7 +380,7 @@ fn argument_zero_is_read_from_the_first_home_when_asked() {
         let cell = MoltObject::from_ptr(crate::object::cells::alloc_cell(py, first)).bits();
         unsafe {
             dec_ref_bits(py, second);
-            set_home(homes, 0, FRAME_HOME_CELL, cell);
+            set_home(homes, 0, FrameHomeKind::Cell.code(), cell);
         }
         assert_eq!(frame_argument_zero(py), Ok(Some(first)));
         dec_ref_bits(py, first);
@@ -383,7 +403,7 @@ fn raw_home_observers_share_the_persistent_binding_identity() {
                     let code = slot_code(py, &[b"number"], &[]);
                     let key = string(py, b"number");
                     let (homes, index) = enter_frame(py, code, 1);
-                    unsafe { set_home(homes, 0, FRAME_HOME_RAW_INT, 1 << 50) };
+                    unsafe { set_home(homes, 0, FrameHomeKind::RawInt.code(), 1 << 50) };
                     let payload = frame_bindings_observe(py, index).expect("payload");
                     inc_ref_bits(py, payload);
                     if first_observer == 3 {
@@ -415,20 +435,23 @@ fn raw_home_observers_share_the_persistent_binding_identity() {
                         assert_eq!(refs(held), 3, "items retain their own reference");
                     }
                     if first_observer != 3 {
-                        assert_eq!(unsafe { home_kind(homes, 0) }, FRAME_HOME_PLAIN);
+                        assert_eq!(unsafe { home_kind(homes, 0) }, FrameHomeKind::Plain.code());
                         assert_eq!(molt_frame_home_load_attached_body(py, home(homes, 0)), held);
                         let argument = frame_argument_zero(py).unwrap().unwrap();
                         assert_eq!(argument, held);
                         dec_ref_bits(py, argument);
                         let moved = molt_frame_home_take_attached_body(py, home(homes, 0));
                         assert_eq!(moved, held, "take moves the same identity");
-                        assert_eq!(unsafe { home_kind(homes, 0) }, FRAME_HOME_UNBOUND);
+                        assert_eq!(
+                            unsafe { home_kind(homes, 0) },
+                            FrameHomeKind::Unbound.code()
+                        );
                         assert_eq!(
                             refs(held),
                             2,
                             "take moves, rather than retains, the home owner"
                         );
-                        unsafe { set_home(homes, 0, FRAME_HOME_PLAIN, moved) };
+                        unsafe { set_home(homes, 0, FrameHomeKind::Plain.code(), moved) };
                     }
                     let snapshot = frame_bindings_snapshot(py, payload).unwrap();
                     assert_eq!(
@@ -488,14 +511,15 @@ fn raw_home_publication_failure_preserves_storage_and_first_error() {
         for observer in 0..6 {
             let code = slot_code(py, &[b"number"], &[]);
             let (homes, index) = enter_frame(py, code, 1);
-            unsafe { set_home(homes, 0, FRAME_HOME_RAW_INT, 1 << 50) };
+            unsafe { set_home(homes, 0, FrameHomeKind::RawInt.code(), 1 << 50) };
             let payload = frame_bindings_observe(py, index).unwrap();
             inc_ref_bits(py, payload);
             if observer == 5 {
                 frame_stack_pop(py);
             }
             let ptr = frame_bindings_ptr(py, payload).unwrap();
-            let pair = unsafe { pair_words(ptr) }.unwrap();
+            let pair = unsafe { binding_homes(ptr) }.unwrap();
+            let words = pair.cast::<[u64; 2]>();
             set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
                 max_allocations: Some(0),
                 ..Default::default()
@@ -518,8 +542,8 @@ fn raw_home_publication_failure_preserves_storage_and_first_error() {
             drop(budget);
             assert!(exception_pending(py));
             assert_eq!(
-                unsafe { (*pair as i64, *pair.add(1)) },
-                (FRAME_HOME_RAW_INT, 1 << 50)
+                unsafe { words.read() },
+                [FrameHomeKind::RawInt.code() as u64, 1 << 50]
             );
             let before = crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
             assert!(
@@ -530,8 +554,8 @@ fn raw_home_publication_failure_preserves_storage_and_first_error() {
             assert_eq!(before, after);
             let boxed = unsafe { plain_home_value(py, pair) }.unwrap();
             assert_eq!(
-                unsafe { (*pair as i64, *pair.add(1)) },
-                (FRAME_HOME_PLAIN, boxed)
+                unsafe { words.read() },
+                [FrameHomeKind::Plain.code() as u64, boxed]
             );
             assert_eq!(
                 refs(boxed),
@@ -560,7 +584,7 @@ fn an_observer_takes_over_the_bindings_of_an_exiting_frame() {
             unsafe {
                 bind(py, homes, 0, first);
                 // A full-range raw integer is boxed only when observed.
-                set_home(homes, 1, FRAME_HOME_RAW_INT, (1_i64 << 50) as u64);
+                set_home(homes, 1, FrameHomeKind::RawInt.code(), (1_i64 << 50) as u64);
             }
             let payload = frame_bindings_observe(py, index).expect("payload");
             assert_ne!(payload, 0);
@@ -604,7 +628,7 @@ fn an_unshared_exit_releases_every_binding_its_homes_own() {
         unsafe {
             bind(py, homes, 0, value);
             // The home holds the frame's reference to its cell.
-            set_home(homes, 1, FRAME_HOME_CELL, cell);
+            set_home(homes, 1, FrameHomeKind::Cell.code(), cell);
         }
         // Observed, but only the entry holds the payload.
         assert_ne!(frame_bindings_observe(py, index).expect("payload"), 0);
@@ -698,12 +722,12 @@ fn invalid_homes_are_reported_never_empty() {
         let (homes, index) = enter_frame(py, code, 2);
         let payload = frame_bindings_observe(py, index).expect("payload");
         // A cell home must hold a cell.
-        unsafe { set_home(homes, 1, FRAME_HOME_CELL, value) };
+        unsafe { set_home(homes, 1, FrameHomeKind::Cell.code(), value) };
         assert!(frame_bindings_items(py, payload).is_err());
         dec_ref_bits(py, take_pending(py));
         // An unknown storage kind is a codegen defect.
         unsafe {
-            set_home(homes, 1, FRAME_HOME_UNBOUND, 0);
+            set_home(homes, 1, FrameHomeKind::Unbound.code(), 0);
             set_home(homes, 0, 9, value);
         }
         assert!(frame_bindings_items(py, payload).is_err());
@@ -711,9 +735,9 @@ fn invalid_homes_are_reported_never_empty() {
         // A cell home shows the cell's contents.
         let cell = MoltObject::from_ptr(crate::object::cells::alloc_cell(py, value)).bits();
         unsafe {
-            set_home(homes, 0, FRAME_HOME_UNBOUND, 0);
+            set_home(homes, 0, FrameHomeKind::Unbound.code(), 0);
             inc_ref_bits(py, cell);
-            set_home(homes, 1, FRAME_HOME_CELL, cell);
+            set_home(homes, 1, FrameHomeKind::Cell.code(), cell);
         }
         assert_eq!(bound(py, payload), [("shared".to_string(), value)]);
         frame_stack_pop(py);
@@ -777,7 +801,7 @@ fn a_proxy_write_replaces_the_binding_its_home_owns() {
             let payload = frame_bindings_observe(py, index).expect("payload");
             let x = string(py, b"x");
             frame_bindings_write(py, payload, x, Some(written)).expect("write");
-            assert_eq!(unsafe { home_kind(homes, 0) }, FRAME_HOME_PLAIN);
+            assert_eq!(unsafe { home_kind(homes, 0) }, FrameHomeKind::Plain.code());
             assert_eq!(refs(written), 2, "the home owns what it was given");
             assert_eq!(refs(original), 1, "3.13 releases what the write displaced");
             // A compiled read after the write sees it.
@@ -869,7 +893,7 @@ fn a_proxy_writes_cells_retired_frames_and_extra_locals() {
             unsafe {
                 bind(py, homes, 0, original);
                 inc_ref_bits(py, cell);
-                set_home(homes, 1, FRAME_HOME_CELL, cell);
+                set_home(homes, 1, FrameHomeKind::Cell.code(), cell);
             }
             let payload = frame_bindings_observe(py, index).expect("payload");
             inc_ref_bits(py, payload);
@@ -928,7 +952,7 @@ fn locals_identity_follows_the_target_version() {
                 let payload = frame_bindings_observe(py, index).expect("payload");
                 let first = frame_bindings_locals(py, payload).expect("locals");
                 // `del dropped` in the running frame: its home releases it.
-                unsafe { set_home(homes, 1, FRAME_HOME_UNBOUND, 0) };
+                unsafe { set_home(homes, 1, FrameHomeKind::Unbound.code(), 0) };
                 dec_ref_bits(py, dropped);
                 let second = frame_bindings_locals(py, payload).expect("locals");
                 let key = string(py, b"dropped");

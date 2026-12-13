@@ -502,7 +502,7 @@ extern "C" fn c_api_test_finalizing_pin_probe(__context: u64, self_bits: u64) ->
         let c_baseline = if view.is_null() {
             0
         } else {
-            unsafe { (*view).ob_refcnt.max(0) as usize }
+            unsafe { (*view).refcount.get().max(0) as usize }
         };
         FINALIZER_PIN_PROBE_C_BASELINE.store(c_baseline, Ordering::SeqCst);
         if c_baseline == 1 {
@@ -513,7 +513,7 @@ extern "C" fn c_api_test_finalizing_pin_probe(__context: u64, self_bits: u64) ->
                 molt_cpython_abi::api::refcount::Py_INCREF(view);
                 molt_cpython_abi::api::refcount::Py_DECREF(view);
             }
-            if unsafe { (*view).ob_refcnt.max(0) as usize } == c_baseline
+            if unsafe { (*view).refcount.get().max(0) as usize } == c_baseline
                 && molt_cpython_abi::bridge::GLOBAL_BRIDGE.has_finalizing_pin(self_bits)
             {
                 status |= BALANCED_C_CUSTODY;
@@ -571,14 +571,14 @@ extern "C" fn c_api_test_gc_clear_observes_published_empty(__context: u64, _self
             match crate::object::object_type_id(ptr) {
                 crate::TYPE_ID_DICT => {
                     crate::builtins::containers::dict_keys(ptr) == crate::object::dict_keys::empty()
-                        && crate::builtins::containers::dict_storage(ptr).live == 0
-                        && crate::builtins::containers::dict_storage(ptr).usable == 0
+                        && (*crate::builtins::containers::dict_storage_ptr(ptr)).live == 0
+                        && (*crate::builtins::containers::dict_storage_ptr(ptr)).usable == 0
                 }
                 crate::TYPE_ID_SET | crate::TYPE_ID_FROZENSET => {
                     (*crate::builtins::containers::set_entries_ptr(ptr)).is_empty()
                         && (*crate::builtins::containers::set_table_ptr(ptr)).is_empty()
-                        && crate::builtins::containers::set_storage(ptr).live == 0
-                        && crate::builtins::containers::set_storage(ptr).fill == 0
+                        && (*crate::builtins::containers::set_storage_ptr(ptr)).live == 0
+                        && (*crate::builtins::containers::set_storage_ptr(ptr)).fill == 0
                 }
                 _ => false,
             }
@@ -621,14 +621,14 @@ fn exercise_finalizing_pin_terminal_entry(c_last: bool) {
             let view =
                 unsafe { molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(inst_bits) };
             assert!(!view.is_null());
-            assert_eq!(unsafe { (*view).ob_refcnt }, 1);
+            assert_eq!(unsafe { (*view).refcount.get() }, 1);
             unsafe { molt_cpython_abi::api::refcount::Py_DECREF(view) };
         } else {
             let view = unsafe {
                 molt_cpython_abi::bridge::GLOBAL_BRIDGE.handle_to_borrowed_pyobj(inst_bits)
             };
             assert!(!view.is_null());
-            assert_eq!(unsafe { (*view).ob_refcnt }, 1);
+            assert_eq!(unsafe { (*view).refcount.get() }, 1);
             dec_ref_bits(_py, inst_bits);
         }
 

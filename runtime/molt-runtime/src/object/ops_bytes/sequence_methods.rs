@@ -1177,12 +1177,8 @@ fn bytearray_partition_protocol(
             Ok(buffer) => buffer,
             Err(error) => return error.raise(py, "a bytes-like object is required"),
         };
-        match unsafe {
-            crate::object::memoryview::collect_bytes_from_descriptor(
-                py,
-                &crate::cpython_abi_hooks::abi_buffer_view_from_runtime(*buffer.view()),
-            )
-        } {
+        match unsafe { crate::object::memoryview::collect_bytes_from_descriptor(py, buffer.view()) }
+        {
             Some(bytes) => bytes,
             None => return MoltObject::none().bits(),
         }

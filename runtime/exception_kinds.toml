@@ -15,7 +15,7 @@
 #   bases         zero (the root), one or two builtin row names
 #   layout_root   the ExceptionLayoutRoot this row introduces (default: inherited)
 #   str_slot      the ExceptionStrSlot this row declares (default: inherited)
-#   declares_repr the row declares __repr__ (default false)
+#   repr_slot     the ExceptionReprSlot this row declares (default: inherited)
 #   module        the class __module__ (default "builtins"); another module makes
 #                 the class a heap type that is not bound in builtins
 #   builtin_binding  bound in the builtins namespace (default: module == "builtins")
@@ -58,28 +58,45 @@
 schema_version = 1
 
 [payload]
+py_ssize_missing = -1
 # The managed prefix ends at the layout tag. Each kind's typed tail starts
 # immediately after it, excluding aliases of the common message field.
 words = [
   "msg", "cause", "context", "suppress", "trace", "args", "dict",
   "args_payload", "notes", "layout_kind",
 ]
+owned_edges = ["msg", "dict", "args", "args_payload", "notes", "trace", "cause", "context"]
+
+[attribute_operations]
+typed_base = 256
+base = [
+  { field = "Dictionary", tag = 1 },
+  { field = "Args", tag = 2 },
+  { field = "Traceback", tag = 3 },
+  { field = "Context", tag = 4 },
+  { field = "Cause", tag = 5 },
+  { field = "SuppressContext", tag = 6 },
+]
 
 [[layout]]
 kind = "Base"
+c_record = "PyBaseExceptionObject"
 roots = ["Base"]
 members = []
 
 [[layout]]
 kind = "Group"
+c_record = "PyBaseExceptionGroupObject"
 roots = ["BaseExceptionGroup"]
 members = [
-  { field = "GroupMessage", tag = 0, name = "message", storage = "message", writable = false, deletable = false, keyword = false, missing = "none" },
-  { field = "GroupExceptions", tag = 1, name = "exceptions", storage = "object", writable = false, deletable = false, keyword = false, missing = "none" },
+  { field = "GroupMessage", tag = 0, name = "message", c_field = "msg", storage = "message", writable = false, deletable = false, keyword = false, missing = "none" },
+  { field = "GroupExceptions", tag = 1, name = "exceptions", c_field = "excs", storage = "object", writable = false, deletable = false, keyword = false, missing = "none" },
+  { field = "GroupExceptionsRepr", tag = 30, c_field = "excs_str", storage = "object", writable = false, deletable = false, keyword = false, missing = "none" },
 ]
 
 [[layout]]
 kind = "Syntax"
+c_record = "PySyntaxErrorObject"
 roots = ["SyntaxError"]
 members = [
   { field = "SyntaxMessage", tag = 2, name = "msg", storage = "message", writable = true, deletable = true, keyword = false, missing = "none" },
@@ -90,10 +107,12 @@ members = [
   { field = "SyntaxEndOffset", tag = 7, name = "end_offset", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
   { field = "SyntaxText", tag = 8, name = "text", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
   { field = "SyntaxPrintFileAndLine", tag = 9, name = "print_file_and_line", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
+  { field = "SyntaxMetadata", tag = 31, name = "_metadata", c_field = "metadata", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
 ]
 
 [[layout]]
 kind = "Import"
+c_record = "PyImportErrorObject"
 roots = ["ImportError"]
 members = [
   { field = "ImportMessage", tag = 10, name = "msg", storage = "message", writable = true, deletable = true, keyword = false, missing = "none" },
@@ -104,6 +123,7 @@ members = [
 
 [[layout]]
 kind = "Unicode"
+c_record = "PyUnicodeErrorObject"
 roots = ["UnicodeDecodeError", "UnicodeEncodeError", "UnicodeTranslateError"]
 members = [
   { field = "UnicodeEncoding", tag = 14, name = "encoding", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
@@ -115,6 +135,7 @@ members = [
 
 [[layout]]
 kind = "SystemExit"
+c_record = "PySystemExitObject"
 roots = ["SystemExit"]
 members = [
   { field = "SystemExitCode", tag = 19, name = "code", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
@@ -122,18 +143,20 @@ members = [
 
 [[layout]]
 kind = "OSError"
+c_record = "PyOSErrorObject"
 roots = ["OSError"]
 members = [
-  { field = "OSErrorErrno", tag = 20, name = "errno", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
+  { field = "OSErrorErrno", tag = 20, name = "errno", c_field = "myerrno", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
   { field = "OSErrorStrError", tag = 21, name = "strerror", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
   { field = "OSErrorFilename", tag = 22, name = "filename", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
   { field = "OSErrorFilename2", tag = 23, name = "filename2", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
   { field = "OSErrorWinError", tag = 24, name = "winerror", storage = "object", writable = true, deletable = true, keyword = false, missing = "none", windows_only = true },
-  { field = "OSErrorCharactersWritten", tag = 25, name = "characters_written", storage = "py_ssize", writable = true, deletable = true, keyword = false, missing = "attribute_error" },
+  { field = "OSErrorCharactersWritten", tag = 25, name = "characters_written", c_field = "written", storage = "py_ssize", writable = true, deletable = true, keyword = false, missing = "attribute_error" },
 ]
 
 [[layout]]
 kind = "StopIteration"
+c_record = "PyStopIterationObject"
 roots = ["StopIteration"]
 members = [
   { field = "StopIterationValue", tag = 26, name = "value", storage = "object", writable = true, deletable = true, keyword = false, missing = "none" },
@@ -141,6 +164,7 @@ members = [
 
 [[layout]]
 kind = "NameError"
+c_record = "PyNameErrorObject"
 roots = ["NameError"]
 members = [
   { field = "NameErrorName", tag = 27, name = "name", storage = "object", writable = true, deletable = true, keyword = true, missing = "none" },
@@ -148,6 +172,7 @@ members = [
 
 [[layout]]
 kind = "AttributeError"
+c_record = "PyAttributeErrorObject"
 roots = ["AttributeError"]
 members = [
   { field = "AttributeErrorObject", tag = 28, name = "obj", storage = "object", writable = true, deletable = true, keyword = true, missing = "none" },
@@ -158,13 +183,14 @@ members = [
 name = "BaseException"
 bases = []
 str_slot = "Base"
-declares_repr = true
+repr_slot = "Base"
 
 [[builtin]]
 name = "BaseExceptionGroup"
 bases = ["BaseException"]
 layout_root = "BaseExceptionGroup"
 str_slot = "Group"
+repr_slot = "Group"
 
 [[builtin]]
 name = "Exception"

@@ -119,7 +119,7 @@ pub(crate) extern "C" fn raw_io_base_read(__context: u64, self_bits: u64, size_b
                 return error;
             }
         }
-        let result = unsafe { bytes(py, &bytearray_vec_ref(pointer)[..count]) };
+        let result = unsafe { bytes(py, &bytearray_bytes(pointer)[..count]) };
         if obj_from_bits(result).is_none() {
             return result;
         }

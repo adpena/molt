@@ -18,8 +18,8 @@ Values round-trip, and each runtime loads the other's bytes into equal values.
 Heap sharing is preserved for str, bytes, tuple, list, dict, set, frozenset and
 slice. Non-cached int, float and complex occurrences are separate unflagged
 records, including heap carriers of those scalar types. Incoming references
-to scalars yield their values. Integers in [-5, 256] use FLAG_REF and value-keyed
-references, matching CPython's immortal small integers. This intentional
+to scalars yield their values. The generated CPython 3.15 small-integer range
+[-5, 1024] uses FLAG_REF and value-keyed references. This intentional
 compatibility deviation is recorded in the stdlib compatibility surface.
 
 Exact-byte proof uses graphs with non-cached scalars unshared in CPython and
@@ -32,8 +32,8 @@ retain payloads; canonicalization is a wire policy, not a storage necessity.
 
 ## Sources and existing mechanisms
 
-The admitted target authority is `src/molt/target_python_policy.py`: 3.12,
-3.13 and 3.14. This design read these references (the live pins are in
+The admitted target authority is `src/molt/target_python_policy.py`. This design
+uses these references (the live pins are in
 `config/cpython_regrtest_sources.toml`):
 
 | Target | Tag | Commit | Default format |
@@ -41,10 +41,12 @@ The admitted target authority is `src/molt/target_python_policy.py`: 3.12,
 | 3.12 | v3.12.15 | e848e4b09ca4bc67c0041c9ce7526dae471d4c36 | 4 |
 | 3.13 | v3.13.17 | 64e080d38154391ff2d2caa1161c298bb7cd8f30 | 4 |
 | 3.14 | v3.14.9 | ead82c07db1f111d613926ed1b6667411d768125 | 5 |
+| 3.15 | v3.15.2 | 5e58eaad7c58df58dfa8ea549c87996e01dd1077 | 6 |
 
 Sources: [3.12 marshal.c](https://github.com/python/cpython/blob/e848e4b09ca4bc67c0041c9ce7526dae471d4c36/Python/marshal.c),
 [3.13 marshal.c](https://github.com/python/cpython/blob/64e080d38154391ff2d2caa1161c298bb7cd8f30/Python/marshal.c),
 [3.14 marshal.c](https://github.com/python/cpython/blob/ead82c07db1f111d613926ed1b6667411d768125/Python/marshal.c),
+[3.15 marshal.c](https://raw.githubusercontent.com/python/cpython/v3.15.2/Python/marshal.c)
 and `Lib/test/test_marshal.py` at those commits. `w_object`, `w_ref`,
 `w_complex_object`, `r_object`, `r_string` and `marshal_load_impl` own the wire
 and file semantics. Implement those semantics against Molt's runtime model;
@@ -160,8 +162,13 @@ Target 3.14 checks set size after callbacks, following its iterator-based source
 * Slice `:` writes only when both target >=3.14 and version >=5; otherwise
   writing raises the existing unmarshallable-object ValueError. The reader
   accepts it only on target >=3.14. Other tags are accepted regardless of writer
-  version. Target facts come from `runtime_target_python_info`, never the build host. 3.15 and its
-  frozendict format are outside the admitted target set.
+  version. Target facts come from `runtime_target_python_info`. CPython 3.15
+  adds the frozendict record in format 6. Its reader path raises a diagnostic
+  until Molt has a managed frozendict producer.
+
+`runtime/runtime_abi.toml` owns the tag bytes, reference bit, long digit
+geometry and default version ranks. The Rust reader and writer use those
+generated wire types.
 
 All lengths/IDs use checked conversions, checked reservations and typed
 MemoryError paths. Depth counts each record, including refs: Windows 1000,

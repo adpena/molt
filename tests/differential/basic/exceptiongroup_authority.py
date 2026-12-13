@@ -52,6 +52,8 @@ print("tuple identity", eg.exceptions is items, eg.args[1] is items)
 listed = [ValueError("a")]
 eg = ExceptionGroup("m", listed)
 print("list copy", type(eg.exceptions).__name__, eg.exceptions is listed, eg.args[1] is listed)
+listed[:] = [TypeError("changed")]
+print("list repr", repr(eg), BaseException.__repr__(eg))
 
 
 class TupleSub(tuple):
@@ -93,6 +95,10 @@ class Seq:
         log.append(f"item{index}")
         return self.values[index]
 
+    def __repr__(self):
+        log.append("repr")
+        return f"Seq({self.values!r})"
+
 
 for label, source in [
     ("list subclass", LoggedList([ValueError(1), TypeError(2)])),
@@ -102,6 +108,12 @@ for label, source in [
     log.clear()
     eg = ExceptionGroup("m", source)
     print(label, log, [repr(e) for e in eg.exceptions])
+
+source = Seq([ValueError("saved")])
+eg = ExceptionGroup("m", source)
+source.values[:] = [TypeError("changed")]
+log.clear()
+print("sequence repr", repr(eg), log)
 
 # Class selection and nesting.
 print("base narrows", type(BaseExceptionGroup("m", [ValueError(1)])).__name__)

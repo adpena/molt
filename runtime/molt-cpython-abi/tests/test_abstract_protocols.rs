@@ -137,16 +137,13 @@ fn file_descriptor_fileno_preserves_type_width_errors_and_return_ownership() {
     use molt_cpython_abi::api::numbers;
     let _transaction = install();
     let mut kind: PyTypeObject = unsafe { std::mem::zeroed() };
-    kind.ob_base.ob_base.ob_refcnt = 1;
+    kind.ob_base.ob_base.refcount.set(1);
     kind.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     kind.tp_name = c"DescriptorReceiver".as_ptr();
     kind.tp_basicsize = std::mem::size_of::<DescriptorReceiver>() as isize;
     kind.tp_getattro = Some(descriptor_getattr);
     let mut receiver = DescriptorReceiver {
-        base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut kind,
-        },
+        base: PyObject::new(1, &raw mut kind),
         method: std::ptr::null_mut(),
         lookup_error: std::ptr::null_mut(),
     };
@@ -176,12 +173,12 @@ fn file_descriptor_fileno_preserves_type_width_errors_and_return_ownership() {
         };
         assert!(!method.as_ptr().is_null());
         receiver.method = method.as_ptr();
-        let before = unsafe { (*value.as_ptr()).ob_refcnt };
+        let before = unsafe { (*value.as_ptr()).refcount.get() };
         assert_eq!(
             unsafe { object::PyObject_AsFileDescriptor(&raw mut receiver.base) },
             expected
         );
-        assert_eq!(unsafe { (*value.as_ptr()).ob_refcnt }, before);
+        assert_eq!(unsafe { (*value.as_ptr()).refcount.get() }, before);
         if error.is_null() {
             assert!(unsafe { errors::PyErr_Occurred() }.is_null());
         } else {
@@ -193,16 +190,13 @@ fn file_descriptor_fileno_preserves_type_width_errors_and_return_ownership() {
     // A fileno result may not use __index__, even when that protocol would
     // produce an in-range descriptor. PyLong_AsLong alone over-admits this.
     let mut index_methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-    index_methods.nb_index = descriptor_index_only as *mut std::ffi::c_void;
+    index_methods.nb_index = Some(descriptor_index_only);
     let mut index_kind: PyTypeObject = unsafe { std::mem::zeroed() };
-    index_kind.ob_base.ob_base.ob_refcnt = 1;
+    index_kind.ob_base.ob_base.refcount.set(1);
     index_kind.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     index_kind.tp_name = c"IndexOnly".as_ptr();
-    index_kind.tp_as_number = (&raw mut index_methods).cast();
-    let mut index_only = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut index_kind,
-    };
+    index_kind.tp_as_number = &raw mut index_methods;
+    let mut index_only = PyObject::new(1, &raw mut index_kind);
     {
         let method = unsafe {
             OwnedPyObject::from_owned(object::PyCFunction_New(
@@ -219,7 +213,7 @@ fn file_descriptor_fileno_preserves_type_width_errors_and_return_ownership() {
         assert_type_error();
         receiver.method = std::ptr::null_mut();
     }
-    assert_eq!(index_only.ob_refcnt, 1);
+    assert_eq!(index_only.refcount.get(), 1);
     for (lookup_error, expected) in [
         (std::ptr::null_mut(), (&raw mut PyExc_TypeError).cast()),
         (

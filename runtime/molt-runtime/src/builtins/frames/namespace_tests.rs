@@ -2,6 +2,7 @@
 use super::locals_proxy::molt_frame_f_locals_get_attached_body;
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::dict_set_in_place;
 use crate::object::layout::{
     code_set_frame_slot_id, function_builtins_bits, function_globals_bits, function_set_code_bits,
@@ -31,8 +32,10 @@ fn bind_code_target(py: &PyToken<'_>, code: u64, target: u64) {
 fn class_frame_keeps_its_mapping_and_pre_base_builtins_without_function_bindings() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, outer_code) = super::tests::alloc_test_code(py);
-        let (_, class_code) = super::tests::alloc_test_code(py);
+        let (_, outer_code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
+        let (_, class_code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::ClassBody);
         let globals = dict(py);
         let original = dict(py);
         let replacement = dict(py);
@@ -47,12 +50,6 @@ fn class_frame_keeps_its_mapping_and_pre_base_builtins_without_function_bindings
         let captured = molt_class_body_builtins_attached_body(py, globals);
         unsafe {
             assert!(dict_set_in_place(py, globals_ptr, key, replacement));
-        }
-        unsafe {
-            crate::object::layout::code_set_scope_kind(
-                obj_from_bits(class_code).as_ptr().unwrap(),
-                crate::object::layout::CodeScopeKind::ClassBody,
-            );
         }
         crate::test_support::publish_test_code_slot(py, class_code, globals);
         crate::molt_class_frame_enter_attached_body(py, class_code, globals, captured);
@@ -120,21 +117,22 @@ fn locals_identity_and_snapshot_contents_follow_runtime_target_version() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
-        let saved_version = state.sys_version_info.lock().unwrap().clone();
+        let saved_version = *state.sys_version_info.lock().unwrap();
         for minor in [12, 13, 14, 15] {
             *state.sys_version_info.lock().unwrap() =
-                Some(crate::state::runtime_state::PythonVersionInfo {
+                Some(molt_obj_model::python_version::PythonVersionInfo {
                     major: 3,
                     minor,
                     micro: 0,
-                    releaselevel: "final".to_string(),
+                    releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                     serial: 0,
                 });
             for module in [false, true] {
-                let name = if module {
-                    b"<module>".as_slice()
+                use crate::object::layout::CodeScopeKind;
+                let (scope, name) = if module {
+                    (CodeScopeKind::Module, b"<module>".as_slice())
                 } else {
-                    b"optimized".as_slice()
+                    (CodeScopeKind::Function, b"optimized".as_slice())
                 };
                 let name = MoltObject::from_ptr(crate::alloc_string(py, name)).bits();
                 let empty = MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits();
@@ -150,6 +148,7 @@ fn locals_identity_and_snapshot_contents_follow_runtime_target_version() {
                 .bits();
                 let code = MoltObject::from_ptr(crate::alloc_code_obj(
                     py,
+                    scope,
                     name,
                     name,
                     1,
@@ -195,7 +194,7 @@ fn locals_identity_and_snapshot_contents_follow_runtime_target_version() {
                     .expect("frame homes address fits the target");
                     assert!(!homes.is_null());
                     unsafe {
-                        *homes = molt_codegen_abi::FRAME_HOME_PLAIN as u64;
+                        *homes = molt_codegen_abi::FrameHomeKind::Plain.code() as u64;
                         *homes.add(1) = MoltObject::from_int(1).bits();
                     }
                     homes
@@ -442,8 +441,10 @@ fn clear_expected_exception(py: &PyToken<'_>, name: crate::BuiltinExc) {
 fn compiled_slots_hold_atomic_owned_pairs_and_release_after_detachment() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, first_code) = super::tests::alloc_test_code(py);
-        let (_, second_code) = super::tests::alloc_test_code(py);
+        let (_, first_code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
+        let (_, second_code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let first_globals = dict(py);
         let second_globals = dict(py);
         let slot = CompiledCodeSlot::default();
@@ -483,8 +484,10 @@ fn compiled_slots_hold_atomic_owned_pairs_and_release_after_detachment() {
 fn invocation_handoff_is_keyed_nested_single_use_and_restored_when_unconsumed() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (first_ptr, first_code) = super::tests::alloc_test_code(py);
-        let (second_ptr, second_code) = super::tests::alloc_test_code(py);
+        let (first_ptr, first_code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
+        let (second_ptr, second_code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         unsafe {
             code_set_frame_slot_id(first_ptr, 0);
             code_set_frame_slot_id(second_ptr, 1);
@@ -564,7 +567,8 @@ extern "C" fn namespace_probe(__context: u64) -> u64 {
 fn object_and_typed_invocation_share_one_frame_and_preserve_rebound_namespace() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let lexical = dict(py);
         let rebound = dict(py);
         crate::molt_code_slot_set_attached_body(py, 0, code, lexical);
@@ -615,7 +619,8 @@ fn object_and_typed_invocation_share_one_frame_and_preserve_rebound_namespace() 
 fn function_type_code_slot_and_invocation_preserve_dict_subclass_identity() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let (globals, globals_class) = dict_subclass_instance(py);
         let builtins = dict(py);
         let builtins_name = MoltObject::from_ptr(crate::alloc_string(py, b"__builtins__")).bits();
@@ -671,7 +676,8 @@ fn function_type_code_slot_and_invocation_preserve_dict_subclass_identity() {
 fn captured_builtins_values_survive_suspension_and_lookup_never_falls_back() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let builtins_name = MoltObject::from_ptr(crate::alloc_string(py, b"__builtins__")).bits();
         let missing_name =
             MoltObject::from_ptr(crate::alloc_string(py, b"captured_missing")).bits();
@@ -703,8 +709,8 @@ fn captured_builtins_values_survive_suspension_and_lookup_never_falls_back() {
             let task = crate::task_new_for_pending_invocation(
                 py,
                 1,
-                crate::GEN_CONTROL_SIZE as u64,
-                crate::TASK_KIND_FUTURE,
+                molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
+                molt_codegen_abi::TASK_KIND_FUTURE,
             );
             let task_ptr = obj_from_bits(task).as_ptr().expect("suspended task");
             assert!(unsafe {
@@ -783,7 +789,8 @@ fn captured_builtins_module_normalizes_to_its_namespace() {
 fn lazy_traceback_keeps_namespaces_and_locals_after_live_frame_retirement() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let globals = dict(py);
         let locals = dict(py);
         let builtins = dict(py);
@@ -839,12 +846,16 @@ fn runtime_native_tasks_never_fabricate_python_frames() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         for kind in [
-            crate::TASK_KIND_GENERATOR,
-            crate::TASK_KIND_COROUTINE,
-            crate::TASK_KIND_FUTURE,
+            molt_codegen_abi::TASK_KIND_GENERATOR,
+            molt_codegen_abi::TASK_KIND_COROUTINE,
+            molt_codegen_abi::TASK_KIND_FUTURE,
         ] {
-            let task =
-                crate::task_new_for_pending_invocation(py, 0, crate::GEN_CONTROL_SIZE as u64, kind);
+            let task = crate::task_new_for_pending_invocation(
+                py,
+                0,
+                molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
+                kind,
+            );
             let ptr = obj_from_bits(task).as_ptr().unwrap();
             assert_eq!(
                 unsafe { suspended_frame_bits(py, ptr) },
@@ -862,7 +873,8 @@ fn frame_materialization_denial_never_looks_like_an_absent_frame() {
 
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let globals = dict(py);
         let locals = dict(py);
         let builtins = dict(py);
@@ -932,8 +944,10 @@ fn frame_materialization_denial_never_looks_like_an_absent_frame() {
 fn invocation_retains_exact_code_when_a_later_definition_replaces_the_slot() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, original) = super::tests::alloc_test_code(py);
-        let (_, replacement) = super::tests::alloc_test_code(py);
+        let (_, original) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
+        let (_, replacement) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         bind_code_target(py, replacement, 103);
         let globals = dict(py);
         crate::molt_code_slot_set_attached_body(py, 0, original, globals);
@@ -975,7 +989,8 @@ fn set_builtins(py: &PyToken<'_>, globals: u64, builtins: u64) {
 fn failed_task_allocation_releases_acquired_context_without_consuming_invocation() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (code_ptr, code) = super::tests::alloc_test_code(py);
+        let (code_ptr, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         unsafe {
             code_set_frame_slot_id(code_ptr, 0);
         }
@@ -988,9 +1003,9 @@ fn failed_task_allocation_releases_acquired_context_without_consuming_invocation
         // one more builtins edge. A handoff owns none.
         let baseline = [2, 2, 3];
         for kind in [
-            crate::TASK_KIND_FUTURE,
-            crate::TASK_KIND_COROUTINE,
-            crate::TASK_KIND_GENERATOR,
+            molt_codegen_abi::TASK_KIND_FUTURE,
+            molt_codegen_abi::TASK_KIND_COROUTINE,
+            molt_codegen_abi::TASK_KIND_GENERATOR,
         ] {
             let invocation = FrameInvocationGuard::for_function(py, function);
             // Exceeds every supported address space or overflows the header addition;
@@ -1024,7 +1039,8 @@ fn failed_task_allocation_releases_acquired_context_without_consuming_invocation
 fn handed_namespace_without_globals_fails_the_entry_that_takes_it() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (ptr, code) = super::tests::alloc_test_code(py);
+        let (ptr, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         unsafe {
             code_set_frame_slot_id(ptr, 0);
         }
@@ -1056,7 +1072,8 @@ fn handed_namespace_without_globals_fails_the_entry_that_takes_it() {
 fn frame_entry_result_disposal_preserves_direct_and_invoked_code_owners() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let globals = dict(py);
         crate::molt_code_slot_set_attached_body(py, 0, code, globals);
         let function = super::tests::alloc_invoked_function(py, code, 107, globals);
@@ -1098,7 +1115,8 @@ fn frame_entry_result_disposal_preserves_direct_and_invoked_code_owners() {
 fn compiled_code_slot_identity_cannot_be_reassigned() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let globals = dict(py);
         crate::molt_code_slot_set_attached_body(py, 0, code, globals);
         crate::molt_code_slot_set_attached_body(py, 1, code, globals);
@@ -1238,7 +1256,10 @@ mod task_allocation_refusal {
     fn both_task_producers_own_one_allocation_and_roll_back_on_refusal() {
         let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
         crate::with_gil_entry_nopanic!(py, {
-            let (code_ptr, code_bits) = crate::builtins::frames::tests::alloc_test_code(py);
+            let (code_ptr, code_bits) = crate::builtins::frames::tests::alloc_test_code(
+                py,
+                crate::object::layout::CodeScopeKind::Function,
+            );
             let code = ExceptionValue::adopt(py, code_bits);
             unsafe { code_set_frame_slot_id(code_ptr, 0) };
             const TARGET: u64 = 105;
@@ -1292,7 +1313,12 @@ mod task_allocation_refusal {
             ];
             let suspended = ExceptionValue::adopt(
                 py,
-                crate::task_new_for_pending_invocation(py, 0, 0, crate::TASK_KIND_FUTURE),
+                crate::task_new_for_pending_invocation(
+                    py,
+                    0,
+                    0,
+                    molt_codegen_abi::TASK_KIND_FUTURE,
+                ),
             );
             let suspended_task = obj_from_bits(suspended.bits())
                 .as_ptr()
@@ -1323,7 +1349,7 @@ mod task_allocation_refusal {
                             py,
                             TARGET,
                             0,
-                            crate::TASK_KIND_FUTURE,
+                            molt_codegen_abi::TASK_KIND_FUTURE,
                         )
                     }
                 };

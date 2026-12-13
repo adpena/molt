@@ -242,7 +242,7 @@ fn default_filters<'a, 'py>(py: &'a PyToken<'py>) -> Option<ExceptionValue<'a, '
         (
             b"default",
             crate::BuiltinExc::DeprecationWarning,
-            Some(b"__main__"),
+            Some(crate::NameId::DunderMain.as_c_str().to_bytes()),
         ),
         (b"ignore", crate::BuiltinExc::DeprecationWarning, None),
         (
@@ -668,8 +668,11 @@ fn warning_location<'a, 'py>(
             registry: none(),
         });
     };
-    let name_key = owned_name(py, b"__name__")?;
-    let module = match unsafe { dict_get_in_place(py, dict, name_key.bits()) }.ok()? {
+    let name_key = NameId::DunderName.bits(py);
+    if name_key == 0 {
+        return None;
+    }
+    let module = match unsafe { dict_get_in_place(py, dict, name_key) }.ok()? {
         Some(bits)
             if obj_from_bits(bits).is_none()
                 || obj_from_bits(bits)
@@ -680,8 +683,11 @@ fn warning_location<'a, 'py>(
         }
         _ => owned_str(py, "<string>")?,
     };
-    let registry_key = owned_name(py, b"__warningregistry__")?;
-    let registry = match unsafe { dict_get_in_place(py, dict, registry_key.bits()) }.ok()? {
+    let registry_key = NameId::DunderWarningregistry.bits(py);
+    if registry_key == 0 {
+        return None;
+    }
+    let registry = match unsafe { dict_get_in_place(py, dict, registry_key) }.ok()? {
         Some(bits) => ExceptionValue::pin(py, bits),
         None => {
             let ptr = alloc_dict_with_pairs(py, &[]);
@@ -689,7 +695,7 @@ fn warning_location<'a, 'py>(
                 return None;
             }
             let registry = ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits());
-            if !unsafe { dict_set_in_place(py, dict, registry_key.bits(), registry.bits()) } {
+            if !unsafe { dict_set_in_place(py, dict, registry_key, registry.bits()) } {
                 return None;
             }
             registry
@@ -1674,6 +1680,7 @@ mod tests {
         let empty = ExceptionValue::adopt(py, MoltObject::from_ptr(alloc_tuple(py, &[])).bits());
         let code = alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             filename.bits(),
             name.bits(),
             line,

@@ -23,10 +23,8 @@
 
 use crate::boxed_word::generate_unbox_inline_int;
 use crate::global_slot::SlotBuilder;
+use crate::object_layout_generated::ModuleReadyWord;
 use crate::word::WordComparison;
-
-/// Bytes per ready word: row `id`'s word sits at `block + 8 * id`.
-pub const MODULE_READY_WORD_SHIFT: u32 = 3;
 
 /// Backend spelling for a closed import, beyond the slot read's primitives.
 pub trait ReadyBuilder: SlotBuilder {
@@ -46,10 +44,10 @@ pub fn generate_module_import_closed<B: ReadyBuilder>(
     cold: impl FnOnce(&mut B, B::Word) -> B::Word,
 ) -> B::Word {
     let index = generate_unbox_inline_int(b, id);
-    let offset = b.shift_left(index, MODULE_READY_WORD_SHIFT);
+    let offset = b.shift_left(index, ModuleReadyWord::SHIFT);
     let address = b.add(block, offset);
     let word = b.load_acquire(address, 0);
-    let zero = b.constant(0);
+    let zero = b.constant(ModuleReadyWord::EMPTY_BITS);
     let ready = b.compare(WordComparison::NotEqual, word, zero);
     b.choose(
         ready,

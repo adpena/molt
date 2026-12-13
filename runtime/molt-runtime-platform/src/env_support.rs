@@ -530,30 +530,60 @@ pub fn os_name_str() -> &'static str {
     }
 }
 
-pub fn sys_platform_str() -> &'static str {
+/// The compiled Python target. The published spelling is a projection of this fact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PythonPlatform {
+    Wasi,
+    Windows,
+    Macos,
+    Linux,
+    Android,
+    FreeBsd,
+    Unknown,
+}
+
+impl PythonPlatform {
+    pub const fn is_windows(self) -> bool {
+        matches!(self, Self::Windows)
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Wasi => "wasi",
+            Self::Windows => "win32",
+            Self::Macos => "darwin",
+            Self::Linux => "linux",
+            Self::Android => "android",
+            Self::FreeBsd => "freebsd",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+pub const fn sys_platform() -> PythonPlatform {
     #[cfg(target_arch = "wasm32")]
     {
-        "wasi"
+        PythonPlatform::Wasi
     }
     #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
     {
-        "win32"
+        PythonPlatform::Windows
     }
     #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
     {
-        "darwin"
+        PythonPlatform::Macos
     }
     #[cfg(all(not(target_arch = "wasm32"), target_os = "linux"))]
     {
-        "linux"
+        PythonPlatform::Linux
     }
     #[cfg(all(not(target_arch = "wasm32"), target_os = "android"))]
     {
-        "android"
+        PythonPlatform::Android
     }
     #[cfg(all(not(target_arch = "wasm32"), target_os = "freebsd"))]
     {
-        "freebsd"
+        PythonPlatform::FreeBsd
     }
     #[cfg(all(
         not(target_arch = "wasm32"),
@@ -566,8 +596,12 @@ pub fn sys_platform_str() -> &'static str {
         ))
     ))]
     {
-        "unknown"
+        PythonPlatform::Unknown
     }
+}
+
+pub const fn sys_platform_str() -> &'static str {
+    sys_platform().label()
 }
 
 #[cfg(test)]

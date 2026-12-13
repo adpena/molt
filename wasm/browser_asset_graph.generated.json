@@ -227,7 +227,7 @@
       "reference_facts": [],
       "references": [],
       "role": "shared",
-      "sha256": "daad5ade8334afcf45782a2f722048bcbd54d75a9bee1dd2e56ef4d84dccbe87",
+      "sha256": "95f49aabc0a052f3d1b834eee1802ef4c61d52a03363d889e2b9a55fdfa7b989",
       "source_type": "script"
     },
     "host_capabilities_generated.js": {
@@ -445,7 +445,7 @@
         "wasm_abi_generated.json"
       ],
       "role": "node",
-      "sha256": "df540be110d1e03bbb2bd2b321f26cb38282b6db914de250bea172b84c28a5f1",
+      "sha256": "c91e8901837d7dfaf57b3fd2443beb4b86c60d3a96296a0b69e56a3ee1642147",
       "source_type": "script"
     },
     "runtime_lifecycle.js": {
@@ -473,7 +473,7 @@
       "reference_facts": [],
       "references": [],
       "role": "shared",
-      "sha256": "17b4677496fab04f030baec49eddcab804d31a7478446c659625a09b2d5192b9",
+      "sha256": "2873f0217ecede6e264d86499f2c23d3d14493e02c9e9aa7a547601a0de3814a",
       "source_type": "script"
     },
     "synthetic_errno_generated.js": {
@@ -518,7 +518,7 @@
       "reference_facts": [],
       "references": [],
       "role": "node",
-      "sha256": "8aa5a674587d3c5f4349826a4a7628a8264a422aa086d4cd5644d07919ba2639",
+      "sha256": "0bd8b53134aa5fc5b685015751ed8906ec9674fc54a29fc292b2574918ca718c",
       "source_type": "data"
     }
   },

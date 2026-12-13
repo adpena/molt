@@ -3,6 +3,7 @@
 #[cold]
 pub fn resolve_symbol_with(symbol: &str) -> Option<*const ()> {
     match symbol {
+        "molt_datetime_capi" => Some(crate::datetime::molt_datetime_capi as *const ()),
         "molt_datetime_ctime" => Some(crate::datetime::molt_datetime_ctime as *const ()),
         "molt_datetime_days_in_month" => {
             Some(crate::datetime::molt_datetime_days_in_month as *const ())

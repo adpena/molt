@@ -46,7 +46,6 @@ enum Event {
 
 struct Machine {
     words: HashMap<u64, u64>,
-    header_u32: HashMap<u64, u32>,
     locals: Vec<u64>,
     events: Vec<Event>,
     bailed: bool,
@@ -58,19 +57,15 @@ impl Machine {
     fn new() -> Self {
         let mut machine = Self {
             words: HashMap::new(),
-            header_u32: HashMap::new(),
             locals: Vec::new(),
             events: Vec::new(),
             bailed: false,
         };
-        machine.header_u32.insert(
-            OBJECT.wrapping_add_signed(HEADER_SIZE_CLASS_OFFSET.into()),
-            method_site_header_shape(SIZE_CLASS) as u32,
-        );
+        machine.write_header(HeaderAuxKind::ClassInline);
         // The class word carries an ownership tag in its low bits.
         machine.write(
             OBJECT,
-            crate::HEADER_AUX_OFFSET,
+            crate::inline_aux_payload_offset(true),
             boxed(CLASS) | crate::HEADER_CLASS_WORD_BORROWED,
         );
         machine.write(OBJECT, DICT_AT as i32, crate::box_none_bits() as u64);
@@ -98,6 +93,16 @@ impl Machine {
         );
         machine.write(LIMIT_AT, 0, 1000);
         machine
+    }
+
+    fn write_header(&mut self, kind: HeaderAuxKind) {
+        let shape =
+            ((u64::from(kind.code())) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT) | u64::from(SIZE_CLASS);
+        self.write(
+            OBJECT,
+            HEADER_FLAGS_OFFSET,
+            (shape << HEADER_FLAGS_SIZE_CLASS_SHIFT) | u64::from(crate::HEADER_FLAG_GC_HEAD),
+        );
     }
 
     fn write(&mut self, address: u64, offset: i32, value: u64) {
@@ -199,12 +204,7 @@ impl FrameBuilder for Machine {
         if self.bailed {
             return 0;
         }
-        u64::from(
-            self.header_u32
-                .get(&pointer.wrapping_add_signed(offset.into()))
-                .copied()
-                .expect("generated code read the header of a non-object"),
-        )
+        u64::from(self.read(pointer, offset) as u32)
     }
     fn add(&mut self, left: u64, right: u64) -> u64 {
         left.wrapping_add(right)
@@ -296,20 +296,21 @@ fn every_changed_identity_takes_the_runtime_load() {
             m.write(CLASS, CLASS_LAYOUT_VERSION_OFFSET, VERSION + 1);
         }),
         ("__class__ was assigned", |m| {
-            m.write(OBJECT, crate::HEADER_AUX_OFFSET, boxed(0x9_0000));
+            m.write(
+                OBJECT,
+                crate::inline_aux_payload_offset(true),
+                boxed(0x9_0000),
+            );
         }),
         ("the class moved to a sidecar", |m| {
-            m.header_u32.insert(
-                OBJECT.wrapping_add_signed(HEADER_SIZE_CLASS_OFFSET.into()),
-                ((u32::from(crate::HEADER_AUX_KIND_SIDECAR)) << 16) | u32::from(SIZE_CLASS),
-            );
+            m.write_header(HeaderAuxKind::Sidecar);
         }),
         ("the record is empty", |m| {
             m.write(RECORD, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
         }),
         ("an empty record meets a classless header", |m| {
             m.write(RECORD, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
-            m.write(OBJECT, crate::HEADER_AUX_OFFSET, 0);
+            m.write(OBJECT, crate::inline_aux_payload_offset(true), 0);
         }),
     ];
     for (case, mutate) in cases {

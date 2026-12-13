@@ -58,11 +58,11 @@ fn token_payload(py: &crate::PyToken<'_>, table: &TokenTable) -> Option<u64> {
     let all = token_allocation(py, crate::alloc_list(py, &exports))?;
     let mut keys = Vec::with_capacity(3);
     for (name, value) in [
-        ("tok_name", tok_name.bits()),
-        ("EXACT_TOKEN_TYPES", exact.bits()),
-        ("__all__", all.bits()),
+        (crate::NameId::TokName, tok_name.bits()),
+        (crate::NameId::ExactTokenTypes, exact.bits()),
+        (crate::NameId::DunderAll, all.bits()),
     ] {
-        let key = token_allocation(py, crate::alloc_string(py, name.as_bytes()))?;
+        let key = ExceptionValue::adopt(py, name.owned_bits(py)?);
         pairs.extend_from_slice(&[key.bits(), value]);
         keys.push(key);
     }

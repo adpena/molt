@@ -42,6 +42,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from molt import _wasm_abi_generated as wire  # noqa: E402
 from molt.cli import module_registry as authority  # noqa: E402
 from molt.cli.models import _FrontendIntegrationState  # noqa: E402
 from molt.cli.output import fail  # noqa: E402
@@ -158,7 +159,7 @@ def test_module_registry_projection_digests(tmp_path: Path) -> None:
         "schema mismatch" in issue for issue in check_registry_json_payload(old_schema)
     )
     changed_location = json.loads(json.dumps(json_payload))
-    changed_location["rows"][0]["flags"] ^= authority.MODULE_FLAG_HAS_LOCATION
+    changed_location["rows"][0]["flags"] ^= wire.MODULE_FLAG_HAS_LOCATION
     assert any(
         "registry_digest mismatch" in issue
         for issue in check_registry_json_payload(changed_location)
@@ -200,7 +201,7 @@ def test_module_registry_projection_digests(tmp_path: Path) -> None:
 
 def test_module_registry_json_checker_rejects_malformed_rows() -> None:
     payload = {
-        "schema": authority.MODULE_REGISTRY_SCHEMA_VERSION,
+        "schema": wire.MODULE_REGISTRY_SCHEMA_VERSION,
         "registry_digest": "not-the-real-digest",
         "rows": [
             "not-a-row",
@@ -244,7 +245,7 @@ def test_module_registry_json_checker_requires_flags_and_admits_all_known_bits()
         "flags must be a required integer byte" in issue
         for issue in check_registry_json_payload(payload)
     )
-    for flags in range(authority.MODULE_FLAG_KNOWN_MASK + 1):
+    for flags in range(wire.MODULE_FLAG_KNOWN_MASK + 1):
         payload["rows"][0]["flags"] = flags
         assert not any(
             "flags must be a required integer byte" in issue
@@ -289,7 +290,7 @@ def test_runtime_builtin_projection_requires_body_even_with_valid_digest(missing
 def test_module_registry_catalog_keeps_runtime_layout_ownership() -> None:
     registry = _sample_registry()
     payload = registry.backend_ir_payload({"demo": 3})
-    assert payload["schema"] == authority.MODULE_REGISTRY_SCHEMA_VERSION
+    assert payload["schema"] == wire.MODULE_REGISTRY_SCHEMA_VERSION
     assert payload["roots_fingerprint"] == authority.RUNTIME_ROOTS_FINGERPRINT
     assert payload["manifest_fingerprint"] == authority.INTRINSIC_MANIFEST_FINGERPRINT
     assert [row.name for row in payload["catalog_rows"]] == [
@@ -298,14 +299,14 @@ def test_module_registry_catalog_keeps_runtime_layout_ownership() -> None:
     rows = {row.name: row for row in payload["catalog_rows"]}
     assert rows["demo"].static_cells == 3
     assert rows["demo"].origin == "/app/demo.py"
-    assert rows["ext._native"].kind == authority.MODULE_KIND_EXTENSION
+    assert rows["ext._native"].kind == wire.MODULE_KIND_EXTENSION
     assert rows["ext._native"].static_cells is None
     assert rows["lazy_row"].init_symbol is None
     assert rows["pkg.sub"].parent == registry.id_of("pkg")
     assert rows["os.path"].alias_target == registry.id_of("pkg.sub")
     assert rows["sys"].runtime_root == authority.RUNTIME_ROOTS.index("sys")
-    assert rows["pkg"].flags & authority.MODULE_FLAG_PACKAGE
-    assert rows["pkg"].flags & authority.MODULE_FLAG_HAS_LOCATION
+    assert rows["pkg"].flags & wire.MODULE_FLAG_PACKAGE
+    assert rows["pkg"].flags & wire.MODULE_FLAG_HAS_LOCATION
     assert "blob" not in payload and "relocs" not in payload
 
 
@@ -509,7 +510,7 @@ def test_fixed_flag_is_the_redirect_fact_per_row() -> None:
     ]
     registry = build_module_registry(entries)
     fixed = {
-        row.name: bool(row.flags & authority.MODULE_FLAG_FIXED) for row in registry.rows
+        row.name: bool(row.flags & wire.MODULE_FLAG_FIXED) for row in registry.rows
     }
     assert fixed == {"pkg": False, "pkg.sub": False, "pkgx": True}
     payload = registry.registry_json_payload()
@@ -517,38 +518,28 @@ def test_fixed_flag_is_the_redirect_fact_per_row() -> None:
 
 
 def test_module_registry_schema_authority_is_synchronized() -> None:
-    reader = MODULE_TABLE_RS.read_text(encoding="utf-8")
     abi_layout = (
-        MODULE_TABLE_RS.parents[3] / "molt-codegen-abi/src/module_registry.rs"
+        MODULE_TABLE_RS.parents[3] / "molt-codegen-abi/src/object_layout_generated.rs"
     ).read_text(encoding="utf-8")
     assert _rust_const(abi_layout, "MODULE_REGISTRY_SCHEMA_VERSION") == str(
-        authority.MODULE_REGISTRY_SCHEMA_VERSION
+        wire.MODULE_REGISTRY_SCHEMA_VERSION
     )
     assert (
         _rust_const(abi_layout, "MODULE_REGISTRY_MAGIC")
         == 'u64::from_le_bytes(*b"MOLTMOD8")'
     )
-    assert _rust_const(reader, "MODULE_FLAG_FIXED") == "0x20"
-    assert authority.MODULE_FLAG_FIXED == 0x20
-    assert _rust_const(reader, "NO_RUNTIME_ROOT") == "0xFF"
-    assert _rust_const(reader, "NO_MODULE_ID") == "u32::MAX"
-    assert authority.NO_MODULE_ID == 0xFFFF_FFFF
-    assert _rust_const(reader, "MODULE_FLAG_PACKAGE") == "0x02"
-    assert authority.MODULE_FLAG_PACKAGE == 0x02
-    assert _rust_const(abi_layout, "MODULE_FLAG_HAS_BODY") == "0x04"
-    assert authority.MODULE_FLAG_HAS_BODY == 0x04
-    assert _rust_const(reader, "MODULE_FLAG_HAS_LOCATION") == "0x08"
-    assert authority.MODULE_FLAG_STDLIB_PROVIDER == 0x10
-    assert _rust_const(reader, "MODULE_FLAG_STDLIB_PROVIDER") == "0x10"
-    assert authority.MODULE_FLAG_HAS_LOCATION == 0x08
-    for kind_name, code in (
-        ("MODULE_KIND_SOURCE", authority.MODULE_KIND_SOURCE),
-        ("MODULE_KIND_EXTENSION", authority.MODULE_KIND_EXTENSION),
-        ("MODULE_KIND_ALIAS", authority.MODULE_KIND_ALIAS),
-        ("MODULE_KIND_NAMESPACE_PARENT", authority.MODULE_KIND_NAMESPACE_PARENT),
-        ("MODULE_KIND_RUNTIME_BUILTIN", authority.MODULE_KIND_RUNTIME_BUILTIN),
-    ):
-        assert _rust_const(abi_layout, kind_name) == str(code)
+    assert int(_rust_const(abi_layout, "NO_RUNTIME_ROOT"), 0) == 0xFF
+    assert int(_rust_const(abi_layout, "NO_MODULE_ID"), 0) == wire.NO_MODULE_ID
+    assert wire.NO_MODULE_ID == 0xFFFF_FFFF
+    assert tuple(wire.MODULE_KIND_CODES.values()) == (0, 1, 2, 3, 4)
+    assert (
+        wire.MODULE_FLAG_REINIT_RESURRECT,
+        wire.MODULE_FLAG_PACKAGE,
+        wire.MODULE_FLAG_HAS_BODY,
+        wire.MODULE_FLAG_HAS_LOCATION,
+        wire.MODULE_FLAG_STDLIB_PROVIDER,
+        wire.MODULE_FLAG_FIXED,
+    ) == (0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
 
 
 def test_module_registry_file_provenance_uses_existing_namespace_plan() -> None:
@@ -577,13 +568,11 @@ def test_module_registry_file_provenance_uses_existing_namespace_plan() -> None:
         import_redirects=NO_IMPORT_REDIRECTS,
     )
     for name in ("entry", "__main__", "sys"):
-        assert registry.row_of(name).flags & authority.MODULE_FLAG_HAS_LOCATION
+        assert registry.row_of(name).flags & wire.MODULE_FLAG_HAS_LOCATION
     namespace = registry.row_of("namespace")
     assert namespace.kind == "namespace_parent"
     # No writer redirects any row of this program, so every row is Fixed.
-    assert (
-        namespace.flags == authority.MODULE_FLAG_PACKAGE | authority.MODULE_FLAG_FIXED
-    )
+    assert namespace.flags == wire.MODULE_FLAG_PACKAGE | wire.MODULE_FLAG_FIXED
     assert namespace.origin == namespace.init_symbol == ""
     assert namespace.portions == ("/virtual/namespace", "/other/namespace")
     assert registry.ensure_lane_id("namespace") is None
@@ -625,15 +614,13 @@ def test_registry_provider_role_comes_from_resolved_source_not_module_or_path_sp
             import_redirects=NO_IMPORT_REDIRECTS,
         )
         assert (
-            bool(
-                registry.row_of("msilib").flags & authority.MODULE_FLAG_STDLIB_PROVIDER
-            )
+            bool(registry.row_of("msilib").flags & wire.MODULE_FLAG_STDLIB_PROVIDER)
             is expected
         )
         # Only the fixed program-entry body is a direct-file capability.
         # The named catalog row above keeps its actual provider policy.
         assert not (
-            registry.row_of("__main__").flags & authority.MODULE_FLAG_STDLIB_PROVIDER
+            registry.row_of("__main__").flags & wire.MODULE_FLAG_STDLIB_PROVIDER
         )
         assert (
             registry.row_of("__main__").init_symbol
@@ -657,8 +644,8 @@ def test_source_provider_flag_is_required_closed_boolean_and_digest_fact() -> No
     user = build_module_registry([base])
     stdlib = build_module_registry([replace(base, is_stdlib_provider=True)])
     assert user.digest != stdlib.digest
-    assert not user.row_of("msilib").flags & authority.MODULE_FLAG_STDLIB_PROVIDER
-    assert stdlib.row_of("msilib").flags & authority.MODULE_FLAG_STDLIB_PROVIDER
+    assert not user.row_of("msilib").flags & wire.MODULE_FLAG_STDLIB_PROVIDER
+    assert stdlib.row_of("msilib").flags & wire.MODULE_FLAG_STDLIB_PROVIDER
     for invalid in (None, 0, 1, "stdlib"):
         with pytest.raises(TypeError, match="is_stdlib_provider"):
             replace(base, is_stdlib_provider=invalid)
@@ -880,8 +867,8 @@ def test_init_reachable_only_via_table(tmp_path: Path) -> None:
     demo_row = registry.row_of("demo")
     main_row = registry.row_of("__main__")
     assert demo_row is not None and main_row is not None
-    assert demo_row.flags & authority.MODULE_FLAG_HAS_LOCATION
-    assert main_row.flags & authority.MODULE_FLAG_HAS_LOCATION
+    assert demo_row.flags & wire.MODULE_FLAG_HAS_LOCATION
+    assert main_row.flags & wire.MODULE_FLAG_HAS_LOCATION
     assert main_row.init_symbol == demo_row.init_symbol
 
 
@@ -940,7 +927,7 @@ def test_runtime_builtin_initializers_do_not_require_explicit_import_roots(
     for name in ("builtins", "sys"):
         row = registry.row_of(name)
         assert row is not None and row.kind == "runtime_builtin"
-        assert row.flags & authority.MODULE_FLAG_HAS_BODY
+        assert row.flags & wire.MODULE_FLAG_HAS_BODY
         assert registry.ensure_lane_id(name) == row.id
         symbol = compiled_symbols.module_init_symbol(name)
         assert row.init_symbol == symbol
@@ -948,10 +935,10 @@ def test_runtime_builtin_initializers_do_not_require_explicit_import_roots(
         packed_row = payload["catalog_rows"][row.id]
         assert packed_row.name == row.name
         assert packed_row.init_symbol == symbol
-        assert packed_row.kind == authority.MODULE_KIND_RUNTIME_BUILTIN
+        assert packed_row.kind == wire.MODULE_KIND_RUNTIME_BUILTIN
     unrelated = registry.row_of("unrelated")
     assert unrelated is not None and unrelated.kind == "source"
-    assert not unrelated.flags & authority.MODULE_FLAG_HAS_BODY
+    assert not unrelated.flags & wire.MODULE_FLAG_HAS_BODY
     assert registry.ensure_lane_id("unrelated") is None
     assert prepared.required_link_features == frozenset({"stdlib_regex"})
 

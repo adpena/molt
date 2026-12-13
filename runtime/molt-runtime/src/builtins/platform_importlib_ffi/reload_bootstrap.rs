@@ -171,7 +171,7 @@ pub(crate) fn molt_importlib_namespace_paths_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.namespace_paths",
             "fs.read",

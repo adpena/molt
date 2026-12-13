@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::test_machine::{Event, Machine};
-use crate::{HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, TYPE_ID_LIST, TYPE_ID_STRING};
+use crate::{HEADER_AUX_KIND_OFFSET, TYPE_ID_LIST, TYPE_ID_STRING};
 
 const OBJECT: u64 = 0x1_0000;
 const VALUE: u64 = 0x2_0000;
@@ -31,10 +31,15 @@ impl Machine {
         self.write_bytes(
             address,
             crate::HEADER_SIZE_CLASS_OFFSET,
-            u64::from(HEADER_AUX_KIND_CLASS_INLINE) << 16,
+            u64::from(HeaderAuxKind::ClassInline.code()) << crate::HEADER_SIZE_CLASS_AUX_KIND_SHIFT,
             4,
         );
-        self.write_bytes(address, HEADER_AUX_OFFSET, class, 8);
+        self.write_bytes(
+            address,
+            crate::inline_aux_payload_offset(flags & crate::HEADER_FLAG_GC_HEAD != 0),
+            class,
+            8,
+        );
         self.write_bytes(address, OFFSET, field, 8);
     }
 
@@ -174,7 +179,7 @@ fn every_word_the_inline_slot_does_not_own_takes_the_runtime() {
             m.write_bytes(
                 VALUE,
                 HEADER_AUX_KIND_OFFSET,
-                HEADER_AUX_KIND_SIDECAR.into(),
+                HeaderAuxKind::Sidecar.code().into(),
                 2,
             );
         }),

@@ -239,10 +239,10 @@ impl NativeObjectCache {
         };
         fields.insert(
             "effective_codegen".into(),
-            molt_backend::SimpleBackend::object_codegen_identity(
+            serde_json::to_value(molt_backend::SimpleBackend::object_codegen_identity(
                 std::sync::Arc::clone(environment),
                 target,
-            ),
+            ))?,
         );
         // Every object key binds this identity, so two builds that print
         // different lines here share no object; the line makes such a miss

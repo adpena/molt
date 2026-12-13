@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 #[cfg(test)]
 use crate::dynamic_attr_name_bits;
 use crate::object::ops_compare::{CompareBoolOutcome, compare_object_eq_bool};
@@ -1326,19 +1327,49 @@ pub(crate) fn molt_abc_bootstrap_attached_body(_py: &crate::PyToken<'_>) -> u64 
 // Protocol intrinsics – structural protocol checks for Molt AOT compilation
 // ---------------------------------------------------------------------------
 
-/// Collect the set of structural member names from a protocol class.
-///
-/// Walks the class `__dict__` and `__annotations__` to extract the names of
-/// attributes that constitute the protocol's structural contract.  Returns a
-/// frozen set of attribute name strings.
-/// Collect structural members from a single class's own annotations and dict,
-/// without walking the MRO.  Used as a building block by the full collector.
+/// Runtime and compiler metadata cannot become a structural requirement.
+fn protocol_excludes_member(name: &[u8]) -> bool {
+    use crate::NameId;
+    matches!(
+        NameId::from_bytes(name),
+        Some(
+            NameId::DunderDict
+                | NameId::DunderWeakref
+                | NameId::DunderModule
+                | NameId::DunderDoc
+                | NameId::DunderAnnotations
+                | NameId::DunderAnnotate
+                | NameId::DunderAnnotateFunc
+                | NameId::DunderAnnotationsCache
+                | NameId::PrivateIsProtocol
+                | NameId::PrivateIsRuntimeProtocol
+                | NameId::DunderProtocolAttrs
+                | NameId::DunderClassGetitem
+                | NameId::DunderInit
+                | NameId::DunderNew
+                | NameId::DunderSubclasshook
+                | NameId::DunderInitSubclass
+                | NameId::DunderAbstractmethods
+                | NameId::DunderClassdictcell
+                | NameId::DunderMro
+                | NameId::DunderBases
+                | NameId::DunderFirstlineno
+                | NameId::DunderStaticAttributes
+                | NameId::DunderQualname
+                | NameId::DunderSlots
+                | NameId::DunderTypeParams
+        )
+    )
+}
+
+/// Collect structural members from a single class's own annotations and dict.
 fn protocol_collect_own_members(
     _py: &crate::PyToken<'_>,
     cls_bits: u64,
     members_bits: u64,
-    ignored: &[&[u8]],
 ) -> Result<(), u64> {
+    use crate::object::ops_format::with_string_bytes;
+
     // Collect names from __annotations__
     let ann_bits = get_attr_default(
         _py,
@@ -1353,11 +1384,10 @@ fn protocol_collect_own_members(
         let keys_bits = crate::molt_dict_keys_attached_body(_py, ann_bits);
         if !exception_pending(_py) && !obj_from_bits(keys_bits).is_none() {
             for_each_iter_value(_py, keys_bits, |name_bits| {
-                let name_str = crate::string_obj_to_owned(obj_from_bits(name_bits));
-                let skip = match &name_str {
-                    Some(s) => ignored.contains(&s.as_bytes()),
-                    None => false,
-                };
+                let skip = unsafe {
+                    with_string_bytes(obj_from_bits(name_bits), protocol_excludes_member)
+                }
+                .unwrap_or(false);
                 if !skip {
                     set_add(_py, members_bits, name_bits)?;
                 }
@@ -1391,14 +1421,11 @@ fn protocol_collect_own_members(
                     if pair.len() < 2 {
                         continue;
                     }
-                    let name_str = crate::string_obj_to_owned(obj_from_bits(pair[0]));
-                    let skip = match &name_str {
-                        Some(s) => {
-                            let b = s.as_bytes();
-                            ignored.contains(&b) || (b.starts_with(b"_") && !b.starts_with(b"__"))
-                        }
-                        None => false,
-                    };
+                    let skip = with_string_bytes(obj_from_bits(pair[0]), |name| {
+                        protocol_excludes_member(name)
+                            || (name.starts_with(b"_") && !name.starts_with(b"__"))
+                    })
+                    .unwrap_or(false);
                     if !skip {
                         set_add(_py, members_bits, pair[0])?;
                     }
@@ -1418,42 +1445,8 @@ fn protocol_collect_structural_members(
         return Err(MoltObject::none().bits());
     }
 
-    // Attributes to ignore – internal / dunder bookkeeping that is never part
-    // of the structural contract.
-    let ignored: &[&[u8]] = &[
-        b"__dict__",
-        b"__weakref__",
-        b"__module__",
-        b"__doc__",
-        b"__annotations__",
-        b"__annotate__",
-        // CPython 3.14 typing._SPECIAL_NAMES: these visible type namespace
-        // entries are annotation machinery, never Protocol requirements.
-        b"__annotate_func__",
-        b"__annotations_cache__",
-        b"_is_protocol",
-        b"_is_runtime_protocol",
-        b"__protocol_attrs__",
-        b"__class_getitem__",
-        b"__init__",
-        b"__new__",
-        b"__subclasshook__",
-        b"__init_subclass__",
-        b"__abstractmethods__",
-        // Internal class attributes that are never part of the structural
-        // contract — these are set by the compiler or runtime on every class.
-        b"__classdictcell__",
-        b"__mro__",
-        b"__bases__",
-        b"__firstlineno__",
-        b"__static_attributes__",
-        b"__qualname__",
-        b"__slots__",
-        b"__type_params__",
-    ];
-
     // Collect own members from the protocol class itself.
-    protocol_collect_own_members(_py, proto_bits, members_bits, ignored)?;
+    protocol_collect_own_members(_py, proto_bits, members_bits)?;
 
     // Walk the MRO and merge structural members from parent protocol classes.
     // This is essential for protocol inheritance: if NamedDrawable inherits from
@@ -1498,7 +1491,7 @@ fn protocol_collect_structural_members(
         } else {
             // Parent protocol hasn't been initialized yet; collect its own
             // members inline.
-            protocol_collect_own_members(_py, base_bits, members_bits, ignored)?;
+            protocol_collect_own_members(_py, base_bits, members_bits)?;
         }
     }
 

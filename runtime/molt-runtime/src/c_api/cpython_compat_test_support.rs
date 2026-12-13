@@ -1235,7 +1235,9 @@ pub extern "C" fn PyDict_Update(a: u64, b: u64) -> i32 {
 /// `PyList_Insert(list, index, item)` — insert item at index. Returns 0 on success, -1 on error.
 pub extern "C" fn PyList_Insert(list: u64, index: isize, item: u64) -> i32 {
     crate::with_gil_entry_nopanic!(py, {
-        let Some(storage) = crate::object::ops_list::list_receiver(py, list, "insert") else {
+        let Some(storage) =
+            crate::object::list_storage::ListStorage::admit(py, list, crate::NameId::Insert)
+        else {
             return -1;
         };
         if !storage.promote() {

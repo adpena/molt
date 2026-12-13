@@ -78,8 +78,30 @@ pub(crate) struct FrameLayout {
     pub(crate) homes: Option<u64>,
 }
 
+pub(crate) enum FrameLayoutError {
+    ConflictingEntries,
+    MissingHomeIndex,
+    NegativeHomeIndex(i64),
+    ExtentExceedsEntry,
+}
+
+impl FrameLayoutError {
+    pub(crate) fn diagnostic(self, name: &str) -> String {
+        match self {
+            Self::ConflictingEntries => {
+                format!("{name}: frame entries declare incompatible record layouts")
+            }
+            Self::MissingHomeIndex => format!("{name}: a frame home needs its slot index"),
+            Self::NegativeHomeIndex(slot) => format!("{name}: negative frame home slot {slot}"),
+            Self::ExtentExceedsEntry => {
+                format!("{name}: compiled frame addresses more homes than its entry declares")
+            }
+        }
+    }
+}
+
 impl FrameLayout {
-    pub(crate) fn for_function(func: &TirFunction) -> Result<Self, String> {
+    pub(crate) fn for_function(func: &TirFunction) -> Result<Self, FrameLayoutError> {
         let mut entry = FrameEntry::Absent;
         let mut homes: Option<u64> = None;
         for op in func.blocks().flat_map(|block| &block.ops) {
@@ -91,10 +113,7 @@ impl FrameLayout {
                         _ => FrameEntry::RuntimeLinked,
                     };
                     if entry != FrameEntry::Absent && entry != declared {
-                        return Err(format!(
-                            "{}: frame entries declare incompatible record layouts",
-                            func.name
-                        ));
+                        return Err(FrameLayoutError::ConflictingEntries);
                     }
                     entry = declared;
                 }
@@ -107,10 +126,10 @@ impl FrameLayout {
                     | OpKind::FrameHomeClear,
                 ) => {
                     let Some(slot) = op.frame_home_index() else {
-                        return Err(format!("{}: a frame home needs its slot index", func.name));
+                        return Err(FrameLayoutError::MissingHomeIndex);
                     };
                     let slot = u64::try_from(slot)
-                        .map_err(|_| format!("{}: negative frame home slot {slot}", func.name))?;
+                        .map_err(|_| FrameLayoutError::NegativeHomeIndex(slot))?;
                     homes = Some(homes.unwrap_or(0).max(slot + 1));
                 }
                 _ => {}
@@ -122,10 +141,7 @@ impl FrameLayout {
         if let FrameEntry::Inline(FrameEntryKind::Synchronous(shape)) = entry
             && homes.is_some_and(|used| used > u64::from(shape.homes))
         {
-            return Err(format!(
-                "{}: compiled frame addresses more homes than its entry declares",
-                func.name
-            ));
+            return Err(FrameLayoutError::ExtentExceedsEntry);
         }
         Ok(Self { entry, homes })
     }
@@ -339,7 +355,7 @@ enum PreviousHome {
 fn write_home<B: super::CodegenBuilder>(
     b: &mut B,
     home: B::Word,
-    kind: i64,
+    kind: molt_codegen_abi::FrameHomeKind,
     bits: B::Word,
     boxed_view: bool,
     previous: PreviousHome,
@@ -354,7 +370,7 @@ fn write_home<B: super::CodegenBuilder>(
             b.load_word(addr, abi::FRAME_HOME_BITS_OFFSET),
         )),
     };
-    let tag = b.constant(kind as u64);
+    let tag = b.constant(kind.code() as u64);
     b.store_word(addr, abi::FRAME_HOME_KIND_OFFSET, tag);
     b.store_word(addr, abi::FRAME_HOME_BITS_OFFSET, bits);
     let view = if boxed_view {
@@ -363,7 +379,7 @@ fn write_home<B: super::CodegenBuilder>(
             fits,
             |b| {
                 let boxed = abi::boxed_word::generate_box_inline_int(b, bits);
-                let plain = b.constant(abi::FRAME_HOME_PLAIN as u64);
+                let plain = b.constant(abi::FrameHomeKind::Plain.code() as u64);
                 b.store_word(addr, abi::FRAME_HOME_BITS_OFFSET, boxed);
                 b.store_word(addr, abi::FRAME_HOME_KIND_OFFSET, plain);
                 boxed
@@ -524,7 +540,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
             OpKind::FrameHomeLoad => {
                 let address = b.word_to_address(home);
                 let tag = b.load_word(address, abi::FRAME_HOME_KIND_OFFSET);
-                let plain = b.constant(abi::FRAME_HOME_PLAIN as u64);
+                let plain = b.constant(abi::FrameHomeKind::Plain.code() as u64);
                 let fast = b.compare(abi::word::WordComparison::Equal, tag, plain);
                 let bits = b.choose(
                     fast,
@@ -544,7 +560,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
             }
             OpKind::FrameHomeClear => {
                 let zero = b.constant(0);
-                write_home(b, home, abi::FRAME_HOME_UNBOUND, zero, false, previous);
+                write_home(b, home, abi::FrameHomeKind::Unbound, zero, false, previous);
             }
             _ => {
                 let Some(&input) = op.operands.first() else {
@@ -556,17 +572,18 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                 let held = operands.held(input);
                 let (tag, bits) = match (kind, held) {
                     (OpKind::FrameHomeStore, HeldCarrier::RawI64) => {
-                        (abi::FRAME_HOME_RAW_INT, b.expect_word(value))
+                        (abi::FrameHomeKind::RawInt, b.expect_word(value))
                     }
                     (OpKind::FrameHomeCell, _) => {
-                        (abi::FRAME_HOME_CELL, operands.boxed_word(b, input))
+                        (abi::FrameHomeKind::Cell, operands.boxed_word(b, input))
                     }
-                    (OpKind::FrameHomePrivateCell, _) => {
-                        (abi::FRAME_HOME_PRIVATE_CELL, operands.boxed_word(b, input))
-                    }
-                    _ => (abi::FRAME_HOME_PLAIN, operands.boxed_word(b, input)),
+                    (OpKind::FrameHomePrivateCell, _) => (
+                        abi::FrameHomeKind::PrivateCell,
+                        operands.boxed_word(b, input),
+                    ),
+                    _ => (abi::FrameHomeKind::Plain, operands.boxed_word(b, input)),
                 };
-                let boxed = tag == abi::FRAME_HOME_RAW_INT
+                let boxed = tag == abi::FrameHomeKind::RawInt
                     && op
                         .results
                         .first()

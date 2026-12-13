@@ -3,7 +3,7 @@
 use crate::BuiltinExc;
 use crate::*;
 
-fn module_receiver(py: &PyToken<'_>, bits: u64, method: &str) -> Option<*mut u8> {
+fn module_receiver(py: &PyToken<'_>, bits: u64, method: NameId) -> Option<*mut u8> {
     if let Some(ptr) = obj_from_bits(bits).as_ptr()
         && unsafe { object_type_id(ptr) } == TYPE_ID_MODULE
     {
@@ -13,7 +13,8 @@ fn module_receiver(py: &PyToken<'_>, bits: u64, method: &str) -> Option<*mut u8>
         py,
         BuiltinExc::TypeError,
         &format!(
-            "descriptor '{method}' requires a 'module' object but received a '{}'",
+            "descriptor '{}' requires a 'module' object but received a '{}'",
+            method.as_str(),
             type_name(py, obj_from_bits(bits))
         ),
     )
@@ -25,10 +26,13 @@ pub(crate) fn molt_module_getattribute_attached_body(
     name: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(ptr) = module_receiver(py, module, "__getattribute__") else {
+        let Some(ptr) = module_receiver(py, module, NameId::DunderGetattribute) else {
             return MoltObject::none().bits();
         };
-        if string_obj_to_owned(obj_from_bits(name)).is_none() {
+        if !obj_from_bits(name)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) } == TYPE_ID_STRING)
+        {
             return crate::builtins::attr::raise_attr_name_type_error(py, name);
         }
         match unsafe { crate::builtins::attr::module_attr_lookup(py, ptr, name).into_result() } {
@@ -156,7 +160,7 @@ pub(crate) fn molt_module_setattr_attached_body(
     value: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        if module_receiver(py, module, "__setattr__").is_none() {
+        if module_receiver(py, module, NameId::DunderSetattr).is_none() {
             return MoltObject::none().bits();
         }
         let _ = crate::builtins::attributes::generic_set_attr_name(module, name, value);
@@ -170,7 +174,7 @@ pub(crate) fn molt_module_delattr_attached_body(
     name: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        if module_receiver(py, module, "__delattr__").is_none() {
+        if module_receiver(py, module, NameId::DunderDelattr).is_none() {
             return MoltObject::none().bits();
         }
         let _ = crate::builtins::attributes::generic_del_attr_name(module, name);
@@ -180,7 +184,7 @@ pub(crate) fn molt_module_delattr_attached_body(
 
 pub(crate) fn molt_module_dir_attached_body(_py: &crate::PyToken<'_>, module: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(ptr) = module_receiver(py, module, "__dir__") else {
+        let Some(ptr) = module_receiver(py, module, NameId::DunderDir) else {
             return MoltObject::none().bits();
         };
         let dictionary = unsafe { module_dict_bits(ptr) };
@@ -246,7 +250,7 @@ pub(crate) fn molt_module_dir_attached_body(_py: &crate::PyToken<'_>, module: u6
 
 pub(crate) fn molt_module_repr_attached_body(_py: &crate::PyToken<'_>, module: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(ptr) = module_receiver(py, module, "__repr__") else {
+        let Some(ptr) = module_receiver(py, module, NameId::DunderRepr) else {
             return MoltObject::none().bits();
         };
         let text = unsafe { crate::object::ops_format::format_module_default(py, ptr) };

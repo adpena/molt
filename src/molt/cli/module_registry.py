@@ -11,36 +11,29 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple, TypedDict
+from typing import NamedTuple, TypedDict
 
 from molt._intrinsic_symbols import (
     INTRINSIC_MANIFEST_FINGERPRINT,
     RUNTIME_ROOTS,
     RUNTIME_ROOTS_FINGERPRINT,
 )
+from molt._wasm_abi_generated import (
+    MODULE_FLAG_FIXED,
+    MODULE_FLAG_HAS_BODY,
+    MODULE_FLAG_HAS_LOCATION,
+    MODULE_FLAG_KNOWN_MASK,
+    MODULE_FLAG_PACKAGE,
+    MODULE_FLAG_REINIT_RESURRECT,
+    MODULE_FLAG_STDLIB_PROVIDER,
+    MODULE_KIND_CODES,
+    MODULE_REGISTRY_SCHEMA_VERSION,
+    NO_MODULE_ID,
+    ModuleRegistryKind,
+)
 
-MODULE_REGISTRY_SCHEMA_VERSION = 8
 MODULE_REGISTRY_BLOB_SYMBOL = "molt_module_registry_blob"
 MODULE_READY_SYMBOL = "molt_module_ready"
-NO_MODULE_ID = 0xFFFF_FFFF
-
-MODULE_KIND_SOURCE = 0
-MODULE_KIND_EXTENSION = 1
-MODULE_KIND_ALIAS = 2
-MODULE_KIND_NAMESPACE_PARENT = 3
-MODULE_KIND_RUNTIME_BUILTIN = 4
-
-ModuleRegistryKind = Literal[
-    "source", "extension", "alias", "namespace_parent", "runtime_builtin"
-]
-
-_KIND_CODES: Mapping[ModuleRegistryKind, int] = {
-    "source": MODULE_KIND_SOURCE,
-    "extension": MODULE_KIND_EXTENSION,
-    "alias": MODULE_KIND_ALIAS,
-    "namespace_parent": MODULE_KIND_NAMESPACE_PARENT,
-    "runtime_builtin": MODULE_KIND_RUNTIME_BUILTIN,
-}
 
 
 # Reinit policy after `del sys.modules[name]` (design §4.3 / parity row 5.8):
@@ -89,25 +82,6 @@ def _optional_row_index(
     return value
 
 
-MODULE_FLAG_REINIT_RESURRECT = 0x01
-MODULE_FLAG_PACKAGE = 0x02
-MODULE_FLAG_HAS_BODY = 0x04
-MODULE_FLAG_HAS_LOCATION = 0x08
-MODULE_FLAG_STDLIB_PROVIDER = 0x10
-# No code in the program can change what ``import name`` yields
-# (``ImportRedirects.redirect(name)`` is empty; bedrock §13 D1, M4). Only a
-# Fixed row's ready word is ever set.
-MODULE_FLAG_FIXED = 0x20
-MODULE_FLAG_KNOWN_MASK = (
-    MODULE_FLAG_REINIT_RESURRECT
-    | MODULE_FLAG_PACKAGE
-    | MODULE_FLAG_HAS_BODY
-    | MODULE_FLAG_HAS_LOCATION
-    | MODULE_FLAG_STDLIB_PROVIDER
-    | MODULE_FLAG_FIXED
-)
-
-
 # Modules whose registry kind is RuntimeBuiltin: the runtime itself
 # participates in their construction (sys populates argv/stdio during
 # publication).  They still initialize through MODULE_INIT_TABLE.
@@ -142,7 +116,7 @@ class ModuleRegistryEntry:
                 f"module registry entry '{self.name}' globals must be strictly "
                 "sorted non-dunder names"
             )
-        if self.kind not in _KIND_CODES:
+        if self.kind not in MODULE_KIND_CODES:
             raise ValueError(
                 f"module registry entry '{self.name}' has unknown kind '{self.kind}'"
             )
@@ -460,7 +434,7 @@ def build_module_registry(
                 id=idx,
                 name=name,
                 kind=entry.kind,
-                kind_code=_KIND_CODES[entry.kind],
+                kind_code=MODULE_KIND_CODES[entry.kind],
                 parent=parent,
                 alias_target=alias_target,
                 init_symbol=entry.init_symbol,

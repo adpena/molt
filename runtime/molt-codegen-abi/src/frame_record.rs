@@ -25,10 +25,10 @@ use crate::inline_refcount::RefcountOperation;
 use crate::thread_record::RecordWordBuilder;
 use crate::word::{WordBuilder, WordComparison};
 use crate::{
-    CODE_FRAME_SLOT_OFFSET, FRAME_HOME_BITS_OFFSET, FRAME_HOME_BYTES, FRAME_HOME_HOLDS_REFERENCE,
-    FRAME_HOME_KIND_OFFSET, FRAME_HOME_SHIFT, FRAME_LOCATION_ABSENT, FRAME_RECORD_HEADER_BYTES,
-    FRAME_RECORD_STATEFUL, FUNCTION_CODE_OFFSET, FrameHeaderField, HEADER_AUX_OFFSET,
-    HEADER_TYPE_ID_OFFSET, SIDECAR_FRAME_RECORD_BASE_OFFSET, THREAD_RECORD_ARENA_LIMIT_OFFSET,
+    CODE_FRAME_SLOT_BIAS, CodePayloadSlot, FRAME_HOME_BITS_OFFSET, FRAME_HOME_BYTES,
+    FRAME_HOME_HOLDS_REFERENCE, FRAME_HOME_KIND_OFFSET, FRAME_HOME_SHIFT, FRAME_LOCATION_ABSENT,
+    FRAME_RECORD_HEADER_BYTES, FRAME_RECORD_STATEFUL, FrameHeaderField, FunctionPayloadSlot,
+    HEADER_TYPE_ID_OFFSET, STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD, THREAD_RECORD_ARENA_LIMIT_OFFSET,
     THREAD_RECORD_ARENA_TOP_OFFSET, THREAD_RECORD_FRAME_TOP_OFFSET,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET, TYPE_ID_FUNCTION,
 };
@@ -219,13 +219,13 @@ fn checked_callable<B: FrameBuilder>(b: &mut B, function: B::Word, code_slot: B:
     let type_id = b.load_header_u32(function_ptr, HEADER_TYPE_ID_OFFSET);
     let is_function = compare_immediate(b, Equal, type_id, u64::from(TYPE_ID_FUNCTION));
     b.require(is_function);
-    let code = b.load_word(function_ptr, FUNCTION_CODE_OFFSET);
+    let code = b.load_word(function_ptr, FunctionPayloadSlot::Code.byte_offset());
     let has_code = generate_has_tag(b, code, BoxTag::Ptr);
     b.require(has_code);
     let code_ptr = crate::boxed_word::generate_ptr_payload(b, code);
     // The code stores its slot id plus one.
-    let owner = b.load_word(code_ptr, CODE_FRAME_SLOT_OFFSET);
-    let expected = b.add_immediate(code_slot, 1);
+    let owner = b.load_word(code_ptr, CodePayloadSlot::FrameSlot.byte_offset());
+    let expected = b.add_immediate(code_slot, CODE_FRAME_SLOT_BIAS as i64);
     let owns_slot = b.compare(Equal, owner, expected);
     b.require(owns_slot);
 
@@ -377,19 +377,19 @@ pub fn generate_frame_push<B: FrameBuilder>(
 
 fn generate_unbound_homes<B: FrameBuilder>(b: &mut B, base: B::Word, homes: HomeCount<B::Word>) {
     let zero = b.constant(0);
+    let unbound = b.constant(crate::FrameHomeKind::Unbound.code() as u64);
     match homes {
         HomeCount::Constant(count) => {
             for slot in 0..count {
                 let offset = (i64::from(slot) * FRAME_HOME_BYTES) as i32;
-                b.store_word(base, offset + FRAME_HOME_KIND_OFFSET, zero);
+                b.store_word(base, offset + FRAME_HOME_KIND_OFFSET, unbound);
                 b.store_word(base, offset + FRAME_HOME_BITS_OFFSET, zero);
             }
         }
         HomeCount::Dynamic(count) => b.counted_loop(count, false, |b, index| {
             let offset = b.shift_left(index, FRAME_HOME_SHIFT);
             let home = b.add(base, offset);
-            let zero = b.constant(0);
-            b.store_word(home, FRAME_HOME_KIND_OFFSET, zero);
+            b.store_word(home, FRAME_HOME_KIND_OFFSET, unbound);
             b.store_word(home, FRAME_HOME_BITS_OFFSET, zero);
         }),
     }
@@ -477,8 +477,8 @@ pub fn generate_frame_pop<B: FrameBuilder>(
 /// suspensions, so a resume writes two words.
 ///
 /// Requires: `thread` is this invocation's thread record; `payload` is the
-/// poll's task payload address, a task `molt_task_new` built (its header's aux
-/// word is its sidecar); `code_slot` is the poll's code slot. Runs once per
+/// poll's task payload address. The task constructor coallocates its record
+/// before the GC head. `code_slot` is the poll's code slot. Runs once per
 /// resume, before any frame operation.
 ///
 /// Ensures: the result local holds the base of the record linked as the
@@ -495,8 +495,7 @@ pub fn generate_stateful_frame_link<B: FrameBuilder>(
     let result = b.local();
     b.attempt(
         |b| {
-            let sidecar = b.load_word(payload, HEADER_AUX_OFFSET);
-            let base = b.add_immediate(sidecar, i64::from(SIDECAR_FRAME_RECORD_BASE_OFFSET));
+            let base = b.add_immediate(payload, i64::from(STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD));
             let flags = b.load_word(base, FrameHeaderField::Flags.offset());
             let initialized =
                 compare_immediate(b, WordComparison::Equal, flags, FRAME_RECORD_STATEFUL);

@@ -27,7 +27,7 @@ unsafe extern "C" fn runtime_clear_pending_exception() {
 }
 
 unsafe extern "C" fn runtime_with_saved_pending_exception(
-    callback: unsafe extern "C" fn(*mut std::ffi::c_void) -> std::os::raw::c_int,
+    callback: molt_cpython_abi::hooks::SavedExceptionCallback,
     context: *mut std::ffi::c_void,
 ) {
     let incoming = RUNTIME_PENDING.with(|pending| pending.replace(false));

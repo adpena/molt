@@ -2,6 +2,7 @@
 //! Protocol provenance and the explicit scalar policy: docs/design/marshal.md.
 
 use crate::*;
+use molt_codegen_abi::{MarshalLongDigit, MarshalTag, MarshalVersion};
 use molt_runtime_core::OwnedRuntimeValue;
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
@@ -17,77 +18,6 @@ type Value<'py> = OwnedRuntimeValue<'py>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct RefId(usize);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-enum Tag {
-    Null = b'0',
-    None = b'N',
-    False = b'F',
-    True = b'T',
-    StopIteration = b'S',
-    Ellipsis = b'.',
-    Int = b'i',
-    Int64 = b'I',
-    Long = b'l',
-    Float = b'f',
-    BinaryFloat = b'g',
-    Complex = b'x',
-    BinaryComplex = b'y',
-    Bytes = b's',
-    Unicode = b'u',
-    Interned = b't',
-    Ascii = b'a',
-    AsciiInterned = b'A',
-    ShortAscii = b'z',
-    ShortAsciiInterned = b'Z',
-    Tuple = b'(',
-    SmallTuple = b')',
-    List = b'[',
-    Dict = b'{',
-    Set = b'<',
-    FrozenSet = b'>',
-    Ref = b'r',
-    Slice = b':',
-    Code = b'c',
-}
-
-impl Tag {
-    fn decode(byte: u8) -> Option<Self> {
-        Some(match byte {
-            b'0' => Self::Null,
-            b'N' => Self::None,
-            b'F' => Self::False,
-            b'T' => Self::True,
-            b'S' => Self::StopIteration,
-            b'.' => Self::Ellipsis,
-            b'i' => Self::Int,
-            b'I' => Self::Int64,
-            b'l' => Self::Long,
-            b'f' => Self::Float,
-            b'g' => Self::BinaryFloat,
-            b'x' => Self::Complex,
-            b'y' => Self::BinaryComplex,
-            b's' => Self::Bytes,
-            b'u' => Self::Unicode,
-            b't' => Self::Interned,
-            b'a' => Self::Ascii,
-            b'A' => Self::AsciiInterned,
-            b'z' => Self::ShortAscii,
-            b'Z' => Self::ShortAsciiInterned,
-            b'(' => Self::Tuple,
-            b')' => Self::SmallTuple,
-            b'[' => Self::List,
-            b'{' => Self::Dict,
-            b'<' => Self::Set,
-            b'>' => Self::FrozenSet,
-            b'r' => Self::Ref,
-            b':' => Self::Slice,
-            b'c' => Self::Code,
-            _ => return None,
-        })
-    }
-}
 
 fn fail<T>(py: &PyToken<'_>, kind: BuiltinExc, message: &str) -> Result<T> {
     raise_exception::<()>(py, kind, message);
@@ -202,7 +132,8 @@ fn loads<'a>(py: &'a PyToken<'_>, bits: u64) -> Result<Value<'a>> {
 
 pub(crate) fn molt_marshal_version_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        MoltObject::from_int(if target_minor(py) >= 14 { 5 } else { 4 }).bits()
+        MoltObject::from_int(MarshalVersion::default_for_python_minor(target_minor(py)) as i64)
+            .bits()
     })
 }
 

@@ -2,6 +2,7 @@
 
 use super::native_test_fixture::NativeType;
 use crate::BuiltinExc;
+use molt_codegen_abi::CPYTHON_LONG_DIGIT_BITS;
 use molt_cpython_abi::abi_types::*;
 use molt_cpython_abi::api::refcount::OwnedPyObject;
 use molt_cpython_abi::api::{errors, numbers, object, refcount, sequences, strings, typeobj};
@@ -117,10 +118,7 @@ unsafe extern "C" fn failing_constructor(
     if CONSTRUCTOR_RETURNS_NONE.load(Ordering::SeqCst) {
         let result_type = CONSTRUCTOR_RESULT_TYPE.load(Ordering::SeqCst);
         if !result_type.is_null() {
-            return Box::into_raw(Box::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: result_type,
-            }));
+            return Box::into_raw(Box::new(PyObject::new(1, result_type)));
         }
         return unsafe { object::Py_NewRef(&raw mut Py_None) };
     }
@@ -212,7 +210,7 @@ unsafe extern "C" fn payload_drop(value: *mut PyObject) {
     let class = INGRESS_CLASS.load(Ordering::SeqCst);
     if !class.is_null() {
         INGRESS_CLASS_REFS.store(
-            unsafe { (*class).ob_base.ob_base.ob_refcnt } as usize,
+            unsafe { (*class).ob_base.ob_base.refcount.get() } as usize,
             Ordering::SeqCst,
         );
     }
@@ -352,9 +350,7 @@ fn c_error_ingress_preserves_native_identity_and_api_specific_context() {
             drop(context);
             drop(raised);
 
-            let trace_class = crate::builtin_classes(py).traceback;
-            let trace_class = crate::obj_from_bits(trace_class).as_ptr().unwrap();
-            let traceback_bits = crate::alloc_instance_for_class(py, trace_class);
+            let traceback_bits = super::native_test_fixture::traceback_bits(py);
             let traceback_owner =
                 OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback_bits));
             let traceback = traceback_owner.as_ptr();
@@ -468,10 +464,7 @@ fn c_error_normalization_transfers_constructor_failure_and_rejects_invalid_class
         assert_eq!(raised.value, failure);
         drop(raised);
 
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+        let trace_bits = super::native_test_fixture::traceback_bits(py);
         let traceback = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
         let mut normalized = errors::OwnedCError {
             exc_type: object::Py_NewRef(class_ptr),
@@ -526,10 +519,10 @@ fn c_error_normalization_transfers_constructor_failure_and_rejects_invalid_class
         CONSTRUCTOR_RETURNS_NONE.store(false, Ordering::SeqCst);
         DROP_OBSERVES.store(true, Ordering::SeqCst);
         for explicit in [false, true] {
-            let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *invalid_result,
-            })));
+            let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+                1,
+                &raw mut *invalid_result,
+            ))));
             let drops = DROPS.load(Ordering::SeqCst);
             let raised = if explicit {
                 let mut raised = errors::OwnedCError {
@@ -672,15 +665,15 @@ fn c_error_setstring_owns_borrowed_inputs_through_replacement() {
         let mut class = NativeType::subtype(&raw mut PyExc_ValueError, c"BorrowedInputException");
         assert_eq!(class.ready(), 0);
         let class_ptr = &raw mut *class;
-        let class_refs = class.ob_base.ob_base.ob_refcnt;
+        let class_refs = class.ob_base.ob_base.refcount.get();
         let mut payload_type =
             NativeType::subtype(&raw mut PyBaseObject_Type, c"ReplacementFinalizer");
         payload_type.tp_dealloc = Some(payload_drop);
         assert_eq!(payload_type.ready(), 0);
-        let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *payload_type,
-        })));
+        let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+            1,
+            &raw mut *payload_type,
+        ))));
         let previous = exception(class_ptr, &[payload.as_ptr()]);
         drop(payload);
         errors::PyErr_SetRaisedException(previous.into_ptr());
@@ -723,7 +716,7 @@ fn c_error_setstring_owns_borrowed_inputs_through_replacement() {
             "message borrowed from old error"
         );
         drop(replaced);
-        assert_eq!(class.ob_base.ob_base.ob_refcnt, class_refs);
+        assert_eq!(class.ob_base.ob_base.refcount.get(), class_refs);
         assert!(errors::PyErr_Occurred().is_null());
     });
 }
@@ -847,7 +840,7 @@ fn c_error_bootstrap_admits_type_only_before_constructor_allocation() {
             // This test deliberately precedes readiness and allocation hooks.
             // Declare only the class identity; no inherited slots or READY flag.
             let mut class: PyTypeObject = std::mem::zeroed();
-            class.ob_base.ob_base.ob_refcnt = 1;
+            class.ob_base.ob_base.refcount.set(1);
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_name = c"BootstrapException".as_ptr();
             class.tp_base = &raw mut PyExc_ValueError;
@@ -902,7 +895,7 @@ fn c_error_bootstrap_admits_type_only_before_constructor_allocation() {
                 drop(raised);
                 assert!(errors::PyErr_Occurred().is_null());
             }
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
         }
         println!("bootstrap normalization admission verified");
         return;
@@ -977,10 +970,10 @@ fn declaring_slots_own_foreign_arguments_and_distinguish_null_fields() {
         payload_type.tp_str = Some(payload_str);
         payload_type.tp_dealloc = Some(payload_drop);
         assert_eq!(payload_type.ready(), 0);
-        let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *payload_type,
-        })));
+        let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+            1,
+            &raw mut *payload_type,
+        ))));
         let error_owner = exception(&raw mut PyExc_ValueError, &[payload.as_ptr()]);
         let error = error_owner.as_ptr();
         drop(payload);
@@ -996,10 +989,10 @@ fn declaring_slots_own_foreign_arguments_and_distinguish_null_fields() {
         let failure = failure_owner.as_ptr();
         FAILURE.store(failure, Ordering::SeqCst);
         DROP_OBSERVES.store(true, Ordering::SeqCst);
-        let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *payload_type,
-        })));
+        let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+            1,
+            &raw mut *payload_type,
+        ))));
         let error_owner = exception(&raw mut PyExc_ValueError, &[payload.as_ptr()]);
         let error = error_owner.as_ptr();
         drop(payload);
@@ -1099,7 +1092,7 @@ unsafe fn raised_exception_transfer_cases(py: &crate::PyToken<'_>) {
         refcount::Py_INCREF(value);
         errors::PyErr_SetRaisedException(value);
         let occurred = errors::PyErr_Occurred();
-        let refs = (*value).ob_refcnt;
+        let refs = (*value).refcount.get();
         let raised = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
         assert_eq!(occurred, (&raw mut PyExc_LookupError).cast());
         assert_eq!(refs, 2, "SetRaisedException steals its reference");
@@ -1111,7 +1104,7 @@ unsafe fn raised_exception_transfer_cases(py: &crate::PyToken<'_>) {
         assert!(errors::PyErr_Occurred().is_null());
         let empty = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
         assert!(empty.as_ptr().is_null());
-        assert_eq!((*value).ob_refcnt, 2);
+        assert_eq!((*value).refcount.get(), 2);
         let preserved_traceback =
             OwnedPyObject::from_owned(errors::PyException_GetTraceback(raised.as_ptr()));
         assert_eq!(preserved_traceback.as_ptr(), traceback);
@@ -1133,18 +1126,15 @@ unsafe fn raised_exception_transfer_cases(py: &crate::PyToken<'_>) {
         });
         DROP_OBSERVES.store(true, Ordering::SeqCst);
         let drops_before = DROPS.load(Ordering::SeqCst);
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+        let trace_bits = super::native_test_fixture::traceback_bits(py);
         let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
         assert!(!trace.as_ptr().is_null());
         for runtime_old in [false, true] {
             for clear in [false, true] {
-                let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut *payload_type,
-                })));
+                let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+                    1,
+                    &raw mut *payload_type,
+                ))));
                 let old = exception(&raw mut PyExc_ValueError, &[payload.as_ptr()]);
                 drop(payload);
                 // Readiness and construction are fixture setup, not part of the
@@ -1282,10 +1272,10 @@ unsafe extern "C" fn text_mapping_item(
     key: *mut PyObject,
 ) -> *mut PyObject {
     assert_eq!(unsafe { borrowed_raw(key) }, b"key\xed\xa0\x80\0");
-    Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: TEXT_PAYLOAD_TYPE.load(Ordering::SeqCst),
-    }))
+    Box::into_raw(Box::new(PyObject::new(
+        1,
+        TEXT_PAYLOAD_TYPE.load(Ordering::SeqCst),
+    )))
 }
 
 unsafe extern "C" fn unicode_reason_str(_value: *mut PyObject) -> *mut PyObject {
@@ -1324,10 +1314,10 @@ unsafe fn python_text_transport_cases() {
         payload_type.tp_dealloc = Some(text_payload_drop);
         assert_eq!(payload_type.ready(), 0);
         TEXT_PAYLOAD_TYPE.store(&raw mut *payload_type, Ordering::SeqCst);
-        let payload_owner = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *payload_type,
-        })));
+        let payload_owner = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+            1,
+            &raw mut *payload_type,
+        ))));
         let payload = payload_owner.as_ptr();
 
         let value_owner = exception(&raw mut PyExc_ValueError, &[payload]);
@@ -1397,14 +1387,8 @@ unsafe fn python_text_transport_cases() {
         let unicode_owner = exception(&raw mut PyExc_UnicodeEncodeError, &[]);
         let unicode = unicode_owner.as_ptr();
         let fields = unicode.cast::<PyUnicodeErrorObject>();
-        (*fields).reason = Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *reason_type,
-        }));
-        (*fields).encoding = Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *encoding_type,
-        }));
+        (*fields).reason = Box::into_raw(Box::new(PyObject::new(1, &raw mut *reason_type)));
+        (*fields).encoding = Box::into_raw(Box::new(PyObject::new(1, &raw mut *encoding_type)));
         (*fields).object = raw_fixture(b"\xed\xa0\x80\xed\xb0\x80");
         (*fields).start = 0;
         (*fields).end = 1;
@@ -1488,10 +1472,10 @@ unsafe fn python_text_transport_cases() {
         drop(separator);
 
         let mut mapping_slots: PyMappingMethods = std::mem::zeroed();
-        mapping_slots.mp_subscript = text_mapping_item as *mut std::ffi::c_void;
+        mapping_slots.mp_subscript = Some(text_mapping_item);
         let mut mapping_type =
             NativeType::subtype(&raw mut PyBaseObject_Type, c"PythonTextMapping");
-        mapping_type.tp_as_mapping = (&raw mut mapping_slots).cast();
+        mapping_type.tp_as_mapping = &raw mut mapping_slots;
         assert_eq!(mapping_type.ready(), 0);
         assert!(
             mapping_type.tp_dealloc.is_some(),
@@ -1654,11 +1638,12 @@ unsafe fn percent_raw_long(class: *mut PyTypeObject, digits: &[u32]) -> OwnedPyO
             return result;
         }
         let integer = result.as_ptr().cast::<PyLongObject>();
-        (*integer).long_value.lv_tag = if digits.is_empty() {
-            1
+        let sign = if digits.is_empty() {
+            CLongSign::Zero
         } else {
-            digits.len() << 3
+            CLongSign::Positive
         };
+        (*integer).long_value.lv_tag = CLongTag::new(sign, digits.len()).unwrap();
         let tail = (&raw mut (*integer).long_value.ob_digit).cast::<u32>();
         for (index, digit) in digits.iter().enumerate() {
             tail.add(index).write(*digit);
@@ -1964,11 +1949,11 @@ fn unicode_percent_format_capi_preserves_native_conversion_and_tuple_protocols()
     let _execution = crate::concurrency::RuntimeExecutionGuard::enter();
     crate::concurrency::gil::with_gil(|py| unsafe {
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_int = percent_int as *const () as *mut _;
-        slots.nb_index = percent_index as *const () as *mut _;
-        slots.nb_float = percent_float as *const () as *mut _;
+        slots.nb_int = Some(percent_int);
+        slots.nb_index = Some(percent_index);
+        slots.nb_float = Some(percent_float);
         let mut integer_type = NativeType::subtype(&raw mut PyLong_Type, c"percent.NativeInteger");
-        integer_type.tp_as_number = (&raw mut slots).cast();
+        integer_type.tp_as_number = &raw mut slots;
         assert_eq!(integer_type.ready(), 0);
         let integer = percent_raw_long(&raw mut *integer_type, &[17]);
         assert!(!integer.as_ptr().is_null());
@@ -1994,10 +1979,10 @@ fn unicode_percent_format_capi_preserves_native_conversion_and_tuple_protocols()
         assert_eq!(PERCENT_INDEX_CALLS.load(Ordering::SeqCst), 0);
 
         let mut float_slots: PyNumberMethods = std::mem::zeroed();
-        float_slots.nb_int = percent_int as *const () as *mut _;
-        float_slots.nb_float = percent_float as *const () as *mut _;
+        float_slots.nb_int = Some(percent_int);
+        float_slots.nb_float = Some(percent_float);
         let mut float_type = NativeType::subtype(&raw mut PyFloat_Type, c"percent.NativeFloat");
-        float_type.tp_as_number = (&raw mut float_slots).cast();
+        float_type.tp_as_number = &raw mut float_slots;
         assert_eq!(float_type.ready(), 0);
         let float =
             OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *float_type, 0));
@@ -2014,12 +1999,12 @@ fn unicode_percent_format_capi_preserves_native_conversion_and_tuple_protocols()
         assert_eq!(PERCENT_INT_CALLS.load(Ordering::SeqCst), 1);
 
         let mut protocol_slots: PyNumberMethods = std::mem::zeroed();
-        protocol_slots.nb_int = percent_int as *const () as *mut _;
-        protocol_slots.nb_index = percent_index as *const () as *mut _;
-        protocol_slots.nb_float = percent_float as *const () as *mut _;
+        protocol_slots.nb_int = Some(percent_int);
+        protocol_slots.nb_index = Some(percent_index);
+        protocol_slots.nb_float = Some(percent_float);
         let mut protocol_type =
             NativeType::subtype(&raw mut PyBaseObject_Type, c"percent.Protocol");
-        protocol_type.tp_as_number = (&raw mut protocol_slots).cast();
+        protocol_type.tp_as_number = &raw mut protocol_slots;
         assert_eq!(protocol_type.ready(), 0);
         let value =
             OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *protocol_type, 0));
@@ -2071,9 +2056,9 @@ fn unicode_percent_format_capi_preserves_native_conversion_and_tuple_protocols()
         PERCENT_RESULT_TYPE.store(ptr::null_mut(), Ordering::SeqCst);
 
         let mut tuple_slots: PySequenceMethods = std::mem::zeroed();
-        tuple_slots.sq_length = percent_tuple_len as *const () as *mut _;
+        tuple_slots.sq_length = Some(percent_tuple_len);
         let mut tuple_type = NativeType::subtype(&raw mut PyTuple_Type, c"percent.NativeTuple");
-        tuple_type.tp_as_sequence = (&raw mut tuple_slots).cast();
+        tuple_type.tp_as_sequence = &raw mut tuple_slots;
         assert_eq!(tuple_type.ready(), 0);
         let args = percent_tuple(
             &[one.as_ptr(), integer.as_ptr()],
@@ -2175,7 +2160,7 @@ fn diagnostic_type_names_use_current_heap_qualname_and_module() {
     crate::concurrency::gil::with_gil(|py| unsafe {
         let py = &py;
         let mut slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         }];
         let mut spec = PyType_Spec {
@@ -2643,10 +2628,10 @@ fn managed_numeric_callbacks_accept_native_owners_and_preserve_public_identity()
             OwnedPyObject::from_owned(GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(producer.bits()));
         assert!(!producer_view.as_ptr().is_null());
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_int = percent_int as *const () as *mut _;
-        slots.nb_index = percent_index as *const () as *mut _;
+        slots.nb_int = Some(percent_int);
+        slots.nb_index = Some(percent_index);
         let mut subtype = NativeType::subtype(&raw mut PyLong_Type, c"percent.NativeInteger");
-        subtype.tp_as_number = (&raw mut slots).cast();
+        subtype.tp_as_number = &raw mut slots;
         assert_eq!(subtype.ready(), 0);
         let exact = percent_raw_long(&raw mut PyLong_Type, &[5000]);
         let subclass = percent_raw_long(&raw mut *subtype, &[5000]);
@@ -2753,9 +2738,9 @@ fn managed_numeric_callbacks_accept_native_owners_and_preserve_public_identity()
         );
         assert!(!float_producer_view.as_ptr().is_null());
         let mut float_slots: PyNumberMethods = std::mem::zeroed();
-        float_slots.nb_float = percent_float as *const () as *mut _;
+        float_slots.nb_float = Some(percent_float);
         let mut float_type = NativeType::subtype(&raw mut PyFloat_Type, c"percent.NativeFloat");
-        float_type.tp_as_number = (&raw mut float_slots).cast();
+        float_type.tp_as_number = &raw mut float_slots;
         assert_eq!(float_type.ready(), 0);
         for (class, is_exact) in [(&raw mut PyFloat_Type, true), (&raw mut *float_type, false)] {
             let native = OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(class, 0));
@@ -2814,7 +2799,7 @@ fn managed_numeric_callbacks_accept_native_owners_and_preserve_public_identity()
                 ),
             );
             let parts =
-                numeric::complex_ref(numeric::complex_ptr_from_bits(complex.bits()).unwrap());
+                numeric::complex_parts(numeric::complex_ptr_from_bits(complex.bits()).unwrap());
             assert_eq!((parts.re, parts.im), (4.25, 0.0));
             let (_float_class, managed_subclass) = percent_managed_protocol(
                 py,
@@ -3066,10 +3051,7 @@ fn native_numeric_retirement_completes_error_transport_and_keeps_shielding_expli
         PERCENT_MANAGED_FACTORY_TYPE.store(&raw mut *returned, Ordering::SeqCst);
         PERCENT_MANAGED_FACTORY_KIND.store(0, Ordering::SeqCst);
         let failure = exception(&raw mut PyExc_LookupError, &[]);
-        let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-            .as_ptr()
-            .unwrap();
-        let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+        let trace_bits = super::native_test_fixture::traceback_bits(py);
         let traceback = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
         assert!(!traceback.as_ptr().is_null());
         assert_eq!(
@@ -3117,10 +3099,10 @@ fn native_numeric_retirement_completes_error_transport_and_keeps_shielding_expli
         // A raw C index result is a separate owned temporary from a foreign
         // wrapper, and must cross the same native retirement completion boundary.
         let mut slots: PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = percent_index as *const () as *mut _;
+        slots.nb_index = Some(percent_index);
         let mut producer_type =
             NativeType::subtype(&raw mut PyBaseObject_Type, c"percent.RetirementProducer");
-        producer_type.tp_as_number = (&raw mut slots).cast();
+        producer_type.tp_as_number = &raw mut slots;
         assert_eq!(producer_type.ready(), 0);
         let producer =
             OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *producer_type, 0));
@@ -3175,7 +3157,8 @@ unsafe extern "C" fn percent_bound_call(
             } else if PERCENT_BOUND_RESULT_KIND.load(Ordering::SeqCst) == 1 {
                 let result = percent_raw_long(class, &[1]);
                 if !result.as_ptr().is_null() {
-                    (*result.as_ptr().cast::<PyLongObject>()).long_value.lv_tag |= 2;
+                    (*result.as_ptr().cast::<PyLongObject>()).long_value.lv_tag =
+                        CLongTag::new(CLongSign::Negative, 1).unwrap();
                 }
                 result.into_ptr()
             } else {
@@ -3272,7 +3255,7 @@ unsafe fn percent_bound_class(
             pfunc: typeobj::PyType_GenericNew as *const () as *mut std::ffi::c_void,
         },
         PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         },
     ];
@@ -3397,10 +3380,10 @@ fn native_bound_callable_retirement_preserves_error_identity_and_validation_orde
         negative_type.tp_dealloc = Some(percent_bound_result_drop);
         assert_eq!(negative_type.ready(), 0);
         let mut index_slots: PyNumberMethods = std::mem::zeroed();
-        index_slots.nb_index = percent_bound_index as *const () as *mut _;
+        index_slots.nb_index = Some(percent_bound_index);
         let mut index_source_type =
             NativeType::subtype(&raw mut PyBaseObject_Type, c"percent.LengthIndexSource");
-        index_source_type.tp_as_number = (&raw mut index_slots).cast();
+        index_source_type.tp_as_number = &raw mut index_slots;
         index_source_type.tp_dealloc = Some(percent_bound_result_drop);
         assert_eq!(index_source_type.ready(), 0);
         let mut index_result_type =
@@ -3855,10 +3838,10 @@ fn native_exception_field_publication_restores_error_before_displaced_retirement
         payload_type.tp_dealloc = Some(payload_drop);
         assert_eq!(unsafe { payload_type.ready() }, 0);
         unsafe {
-            let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *payload_type,
-            })));
+            let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+                1,
+                &raw mut *payload_type,
+            ))));
             let target = exception(&raw mut PyExc_ValueError, &[payload.as_ptr()]);
             drop(payload);
             let replacement_ptr = crate::object::builders::alloc_tuple(py, &[]);
@@ -4058,10 +4041,7 @@ fn dictionary_typed_lookup_distinguishes_prior_errors_from_native_hash_failures(
             let prior_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(prior.bits());
             assert!(!prior_view.is_null());
             let failure = exception(&raw mut PyExc_LookupError, &[]);
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
-            let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let trace_bits = super::native_test_fixture::traceback_bits(py);
             let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
             assert!(!trace.as_ptr().is_null());
             FAILURE.store(failure.as_ptr(), Ordering::SeqCst);
@@ -4284,17 +4264,14 @@ fn fallible_c_preparation_retires_runtime_prior_under_the_selected_native_failur
                 DROP_OBSERVES.store(false, Ordering::SeqCst);
                 errors::PyErr_Clear();
             });
-            let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *payload_type,
-            })));
+            let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+                1,
+                &raw mut *payload_type,
+            ))));
             let prior = exception(&raw mut PyExc_ValueError, &[payload.as_ptr()]);
             drop(payload);
             let selected = exception(&raw mut PyExc_LookupError, &[]);
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
-            let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let trace_bits = super::native_test_fixture::traceback_bits(py);
             let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
             assert!(!trace.as_ptr().is_null());
             assert_eq!(
@@ -4458,13 +4435,10 @@ fn normalization_failure_note_uses_base_descriptor_and_preserves_original_failur
             let override_callable =
                 OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *override_type, 0));
             assert!(!input.as_ptr().is_null() && !override_callable.as_ptr().is_null());
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
-            let trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let trace_bits = super::native_test_fixture::traceback_bits(py);
             let trace = OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(trace_bits));
             assert!(!trace.as_ptr().is_null());
-            let updated_trace_bits = crate::alloc_instance_for_class(py, trace_class);
+            let updated_trace_bits = super::native_test_fixture::traceback_bits(py);
             let updated_trace =
                 OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(updated_trace_bits));
             assert!(!updated_trace.as_ptr().is_null());
@@ -4627,10 +4601,10 @@ fn failed_cold_publication_retires_consumed_roots_after_selecting_the_failure() 
                 assert!(!prior_ptr.is_null());
                 let _prior =
                     ExceptionValue::adopt(py, crate::MoltObject::from_ptr(prior_ptr).bits());
-                let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut *payload_type,
-                })));
+                let payload = OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject::new(
+                    1,
+                    &raw mut *payload_type,
+                ))));
                 let payload_bits = GLOBAL_BRIDGE
                     .molt_value_for_pyobj(payload.as_ptr())
                     .expect("foreign payload");
@@ -4705,15 +4679,18 @@ mod decimal_output_limits {
 
     unsafe fn raw_integer(class: *mut PyTypeObject, value: &BigInt) -> OwnedPyObject {
         let mut magnitude = value.magnitude().clone();
-        let mask = BigUint::from((1u32 << 30) - 1);
+        let mask = BigUint::from((1u32 << CPYTHON_LONG_DIGIT_BITS) - 1);
         let mut digits = Vec::new();
         while !magnitude.is_zero() {
             digits.push((&magnitude & &mask).to_u32().unwrap());
-            magnitude >>= 30usize;
+            magnitude >>= CPYTHON_LONG_DIGIT_BITS;
         }
         let result = unsafe { percent_raw_long(class, &digits) };
         if !result.as_ptr().is_null() && value.sign() == Sign::Minus {
-            unsafe { (*result.as_ptr().cast::<PyLongObject>()).long_value.lv_tag |= 2 };
+            unsafe {
+                (*result.as_ptr().cast::<PyLongObject>()).long_value.lv_tag =
+                    CLongTag::new(CLongSign::Negative, digits.len()).unwrap();
+            };
         }
         result
     }
@@ -4899,16 +4876,16 @@ mod decimal_output_limits {
         crate::concurrency::gil::with_gil(|_py| unsafe {
             SCALAR_CONVERSIONS.store(0, Ordering::SeqCst);
             let mut integer_slots: PyNumberMethods = std::mem::zeroed();
-            integer_slots.nb_int = forbidden_scalar_conversion as *const () as *mut _;
-            integer_slots.nb_index = forbidden_scalar_conversion as *const () as *mut _;
-            integer_slots.nb_float = integer_float_presentation as *const () as *mut _;
+            integer_slots.nb_int = Some(forbidden_scalar_conversion);
+            integer_slots.nb_index = Some(forbidden_scalar_conversion);
+            integer_slots.nb_float = Some(integer_float_presentation);
             let mut integer_type = NativeType::subtype(&raw mut PyLong_Type, c"RenderingInteger");
-            integer_type.tp_as_number = (&raw mut integer_slots).cast();
+            integer_type.tp_as_number = &raw mut integer_slots;
             assert_eq!(integer_type.ready(), 0);
             let mut float_slots: PyNumberMethods = std::mem::zeroed();
-            float_slots.nb_float = forbidden_scalar_conversion as *const () as *mut _;
+            float_slots.nb_float = Some(forbidden_scalar_conversion);
             let mut float_type = NativeType::subtype(&raw mut PyFloat_Type, c"RenderingFloat");
-            float_type.tp_as_number = (&raw mut float_slots).cast();
+            float_type.tp_as_number = &raw mut float_slots;
             assert_eq!(float_type.ready(), 0);
             let mut complex_type =
                 NativeType::subtype(&raw mut PyComplex_Type, c"RenderingComplex");
@@ -5182,7 +5159,7 @@ mod decimal_output_limits {
                 drop(instance);
                 MANAGED_SCALAR_REPRS.store(0, Ordering::SeqCst);
                 MANAGED_SCALAR_CONVERSIONS.store(0, Ordering::SeqCst);
-                let receiver_refs = (*view.as_ptr()).ob_refcnt;
+                let receiver_refs = (*view.as_ptr()).refcount.get();
                 let public_result =
                     OwnedPyObject::from_owned(typeobj::PyObject_Repr(view.as_ptr()));
                 assert!(
@@ -5200,7 +5177,7 @@ mod decimal_output_limits {
                 assert_eq!(borrowed_raw(base_result.as_ptr()), expected);
                 assert_eq!(MANAGED_SCALAR_REPRS.load(Ordering::SeqCst), 1);
                 assert_eq!(MANAGED_SCALAR_CONVERSIONS.load(Ordering::SeqCst), 0);
-                assert_eq!((*view.as_ptr()).ob_refcnt, receiver_refs);
+                assert_eq!((*view.as_ptr()).refcount.get(), receiver_refs);
                 assert_eq!(
                     GLOBAL_BRIDGE
                         .molt_handle_for_pyobj(view.as_ptr())
@@ -5308,11 +5285,11 @@ mod decimal_output_limits {
             let _restore =
                 LimitRestore(py, crate::builtins::sys_ext::current_int_max_str_digits(py));
             let mut methods: PyNumberMethods = std::mem::zeroed();
-            methods.nb_int = decimal_from_callback as *const () as *mut _;
+            methods.nb_int = Some(decimal_from_callback);
             let mut source =
                 NativeType::subtype(&raw mut PyBaseObject_Type, c"DecimalPolicyCallback");
             source.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
-            source.tp_as_number = (&raw mut methods).cast();
+            source.tp_as_number = &raw mut methods;
             assert_eq!(source.ready(), 0);
             let value =
                 OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *source, 0));
@@ -5492,10 +5469,10 @@ fn native_comparison_truth_status_preserves_prior_and_distinguishes_same_instanc
             let prior_view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(prior.bits());
             assert!(!prior_view.is_null());
             let mut number_slots: PyNumberMethods = std::mem::zeroed();
-            number_slots.nb_bool = completion_truth as *const () as *mut _;
+            number_slots.nb_bool = Some(completion_truth);
             let mut truth_type =
                 NativeType::subtype(&raw mut PyBaseObject_Type, c"NativeCompletionTruth");
-            truth_type.tp_as_number = (&raw mut number_slots).cast();
+            truth_type.tp_as_number = &raw mut number_slots;
             assert_eq!(truth_type.ready(), 0);
             let truth =
                 OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(&raw mut *truth_type, 0));

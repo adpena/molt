@@ -90,7 +90,7 @@ fn cfunction_descriptor_stores_and_retrieves_in_type_dict() {
         },
     ];
     let mut tp = support::StaticType::new();
-    tp.ob_base.ob_base.ob_refcnt = 1;
+    tp.ob_base.ob_base.refcount.set(1);
     tp.tp_name = c"scalar".as_ptr();
     tp.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
     tp.tp_methods = methods.as_mut_ptr();
@@ -109,10 +109,7 @@ fn cfunction_descriptor_stores_and_retrieves_in_type_dict() {
     let descriptor = found.cast::<PyMethodDescrObject>();
     assert_eq!(unsafe { (*descriptor).d_method }, methods.as_mut_ptr());
     assert_eq!(unsafe { (*descriptor).d_common.d_type }, tp.as_ptr());
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: tp.as_ptr(),
-    };
+    let mut receiver = PyObject::new(1, tp.as_ptr());
     unsafe {
         let get = (*(*found).ob_type)
             .tp_descr_get
@@ -138,7 +135,8 @@ fn cfunction_descriptor_stores_and_retrieves_in_type_dict() {
         );
         molt_cpython_abi::api::refcount::Py_DECREF(bound);
         assert_eq!(
-            receiver.ob_refcnt, 1,
+            receiver.refcount.get(),
+            1,
             "bound callable releases its receiver"
         );
         molt_cpython_abi::api::refcount::Py_DECREF(key);
@@ -175,7 +173,7 @@ fn runtime_backed_callable_views_own_member_edges_until_runtime_retirement() {
                 &raw mut PyCMethod_Type,
             ),
         ] {
-            let before = edges.map(|edge| (*edge).ob_refcnt);
+            let before = edges.map(|edge| (*edge).refcount.get());
             let mut ml = PyMethodDef {
                 ml_flags: flags,
                 ..method_def(b"owned\0")
@@ -190,7 +188,7 @@ fn runtime_backed_callable_views_own_member_edges_until_runtime_retirement() {
             assert_eq!((*function).ob_type, expected_type);
             let adopted = [1, 1, isize::from(!defining_class.is_null())];
             for ((edge, before), adopted) in edges.iter().zip(before).zip(adopted) {
-                assert_eq!((**edge).ob_refcnt, before + adopted);
+                assert_eq!((**edge).refcount.get(), before + adopted);
             }
             let bits = bridge
                 .molt_handle_for_pyobj(function)
@@ -207,15 +205,13 @@ fn runtime_backed_callable_views_own_member_edges_until_runtime_retirement() {
             bridge.visit_physical_owned_edges_for_gc(bits, &mut |edge| gc_edges.push(edge));
             assert_eq!(gc_edges.len(), 1);
             assert_eq!(
-                gc_edges[0].kind,
-                molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8
-            );
-            assert_eq!(
-                gc_edges[0].value,
-                bridge.molt_handle_for_pyobj(module).unwrap().bits()
+                gc_edges[0],
+                molt_cpython_abi::NativeGcEdge::ManagedHandle(
+                    bridge.molt_handle_for_pyobj(module).unwrap().bits(),
+                ),
             );
             for ((edge, before), adopted) in edges.iter().zip(before).zip(adopted) {
-                assert_eq!((**edge).ob_refcnt, before + adopted);
+                assert_eq!((**edge).refcount.get(), before + adopted);
             }
             // Runtime terminal retirement is the only release of member edges.
             drop(
@@ -228,7 +224,7 @@ fn runtime_backed_callable_views_own_member_edges_until_runtime_retirement() {
             assert!(gc_edges.is_empty());
             for (edge, before) in edges.iter().zip(before) {
                 assert_eq!(
-                    (**edge).ob_refcnt,
+                    (**edge).refcount.get(),
                     before,
                     "member edge released exactly once"
                 );

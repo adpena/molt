@@ -216,7 +216,7 @@ unsafe fn native_class(
         pfunc: typeobj::PyType_GenericNew as *const () as *mut std::ffi::c_void,
     });
     declarations.push(PyType_Slot {
-        slot: 0,
+        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
         pfunc: ptr::null_mut(),
     });
     let mut specification = PyType_Spec {
@@ -360,7 +360,7 @@ fn native_slot_mutation_publishes_all_aliases_and_descendants_before_retirement(
 
             // The actual displaced foreign value reenters the real C consumer.
             let mut retired_type: PyTypeObject = std::mem::zeroed();
-            retired_type.ob_base.ob_base.ob_refcnt = 1;
+            retired_type.ob_base.ob_base.refcount.set(1);
             retired_type.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             retired_type.tp_name = c"RetiredMutationValue".as_ptr();
             retired_type.tp_flags = Py_TPFLAGS_READY;
@@ -493,18 +493,18 @@ fn exercise_watcher_alias_admission(preexisting_method: bool) {
             // slot publication awaits this watcher. A native declaration and
             // its physical descendants still inherit native3 in both cases;
             // a preexisting canonical dispatcher must not enter their MRO.
-            alias_sequence.sq_length = length_three as *const () as *mut std::ffi::c_void;
+            alias_sequence.sq_length = Some(length_three);
             let mut child_sequence: PySequenceMethods = std::mem::zeroed();
             let mut alias = NativeType::<PyTypeObject>::subtype(
                 &raw mut PyBaseObject_Type,
                 c"mutation.LateSlotAlias",
             );
             alias.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
-            alias.tp_as_sequence = (&raw mut alias_sequence).cast();
+            alias.tp_as_sequence = &raw mut alias_sequence;
             let alias_pointer = &raw mut *alias;
             let mut child =
                 NativeType::<PyTypeObject>::subtype(alias_pointer, c"mutation.LateSlotAliasChild");
-            child.tp_as_sequence = (&raw mut child_sequence).cast();
+            child.tp_as_sequence = &raw mut child_sequence;
             let child_pointer = &raw mut *child;
             assert_ne!(alias.tp_as_sequence, child.tp_as_sequence);
             LATE_ALIAS_TYPES.with(|types| types.set([alias_pointer.addr(), child_pointer.addr()]));
@@ -596,13 +596,13 @@ fn managed_slot_mutation_preserves_root_rebound_during_slot_lookup() {
                 native_error_description()
             );
             let mut sequence: PySequenceMethods = std::mem::zeroed();
-            sequence.sq_length = length_three as *const () as *mut std::ffi::c_void;
+            sequence.sq_length = Some(length_three);
             let mut alias = NativeType::<PyTypeObject>::subtype(
                 &raw mut PyBaseObject_Type,
                 c"mutation.LookupReboundAlias",
             );
             alias.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
-            alias.tp_as_sequence = (&raw mut sequence).cast();
+            alias.tp_as_sequence = &raw mut sequence;
             let alias_pointer = &raw mut *alias;
             GLOBAL_BRIDGE
                 .bind_static_pyobj_to_runtime_handle(alias_pointer.cast(), original_class, false)
@@ -989,7 +989,7 @@ fn managed_base_mutation_publishes_native_descendants_before_retirement() {
             // A native value retired from the managed namespace observes both
             // descendant slot publication and invalidation through real C APIs.
             let mut retired_type: PyTypeObject = std::mem::zeroed();
-            retired_type.ob_base.ob_base.ob_refcnt = 1;
+            retired_type.ob_base.ob_base.refcount.set(1);
             retired_type.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             retired_type.tp_name = c"RetiredManagedMutationValue".as_ptr();
             retired_type.tp_flags = Py_TPFLAGS_READY;
@@ -1407,8 +1407,8 @@ fn power_c_api_and_source_share_versioned_reflection_and_binary_python_ipow() {
                         for c_api in [false, true] {
                             POWER_PROTOCOL_EVENTS.with(|events| events.borrow_mut().clear());
                             let before = (
-                                (*left_view.as_ptr()).ob_refcnt,
-                                (*right_view.as_ptr()).ob_refcnt,
+                                (*left_view.as_ptr()).refcount.get(),
+                                (*right_view.as_ptr()).refcount.get(),
                             );
                             if c_api {
                                 let modulo = if modulo == modulus {
@@ -1466,8 +1466,8 @@ fn power_c_api_and_source_share_versioned_reflection_and_binary_python_ipow() {
                             );
                             assert_eq!(
                                 (
-                                    (*left_view.as_ptr()).ob_refcnt,
-                                    (*right_view.as_ptr()).ob_refcnt
+                                    (*left_view.as_ptr()).refcount.get(),
+                                    (*right_view.as_ptr()).refcount.get()
                                 ),
                                 before
                             );
@@ -1607,7 +1607,10 @@ fn complete_number_c_api_modes_invoke_real_methods_and_transfer_owned_results() 
         assert!(!view.as_ptr().is_null() && !rhs.as_ptr().is_null());
         for (_, _, normal, inplace) in operations {
             for (operation, expected) in [(normal, 23), (inplace, 71)] {
-                let before = ((*view.as_ptr()).ob_refcnt, (*rhs.as_ptr()).ob_refcnt);
+                let before = (
+                    (*view.as_ptr()).refcount.get(),
+                    (*rhs.as_ptr()).refcount.get(),
+                );
                 let output = OwnedPyObject::from_owned(operation(view.as_ptr(), rhs.as_ptr()));
                 assert!(!output.as_ptr().is_null());
                 assert_eq!(sequences::PyList_CheckExact(output.as_ptr()), 1);
@@ -1617,13 +1620,16 @@ fn complete_number_c_api_modes_invoke_real_methods_and_transfer_owned_results() 
                     expected
                 );
                 assert_eq!(
-                    (*output.as_ptr()).ob_refcnt,
+                    (*output.as_ptr()).refcount.get(),
                     1,
                     "one returned C edge owns the fresh result"
                 );
                 drop(output);
                 assert_eq!(
-                    ((*view.as_ptr()).ob_refcnt, (*rhs.as_ptr()).ob_refcnt),
+                    (
+                        (*view.as_ptr()).refcount.get(),
+                        (*rhs.as_ptr()).refcount.get()
+                    ),
                     before
                 );
                 assert!(errors::PyErr_Occurred().is_null());

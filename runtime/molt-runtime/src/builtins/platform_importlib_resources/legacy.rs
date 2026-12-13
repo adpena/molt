@@ -98,7 +98,7 @@ pub(crate) fn molt_importlib_resources_reader_resource_path_from_roots_attached_
     resource_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.reader.resource_path_from_roots",
             "fs.read",
@@ -139,7 +139,7 @@ pub(crate) fn molt_importlib_resources_reader_open_resource_bytes_from_roots_att
     resource_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.reader.open_resource_bytes_from_roots",
             "fs.read",
@@ -185,7 +185,7 @@ pub(crate) fn molt_importlib_resources_reader_is_resource_from_roots_attached_bo
     resource_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.reader.is_resource_from_roots",
             "fs.read",
@@ -220,7 +220,7 @@ pub(crate) fn molt_importlib_resources_reader_contents_from_roots_attached_body(
     roots_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.resources.reader.contents_from_roots",
             "fs.read",

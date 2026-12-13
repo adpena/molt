@@ -94,12 +94,12 @@ fn canonical_abi_views_preserve_runtime_immortality_on_both_crossings() {
                         GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits)
                     };
                     assert!(!view.is_null());
-                    let refs = (*view).ob_refcnt;
+                    let refs = (*view).refcount.get();
                     assert!(molt_cpython_abi::abi_types::is_immortal_refcnt(refs));
                     Py_INCREF(view);
                     Py_DECREF(view);
                     crate::dec_ref_bits(py, bits);
-                    assert_eq!((*view).ob_refcnt, refs);
+                    assert_eq!((*view).refcount.get(), refs);
                     assert_canonical(bits);
                     assert_eq!(GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits), view);
                 }
@@ -464,9 +464,8 @@ fn atomic_owners_remain_exact_during_custody_publication() {
         type_id: TYPE_ID_BYTES,
         ref_count: MoltRefCount::new(7),
         flags: MoltFlags::new(0),
-        size_class: molt_codegen_abi::NO_SIZE_CLASS,
-        aux_kind: HEADER_AUX_KIND_NONE,
-        aux: MoltAuxWord::new(0),
+        size_class: 0,
+        aux_kind: HeaderAuxKind::None,
     });
     let barrier = Arc::new(Barrier::new(3));
     let mut workers = Vec::new();

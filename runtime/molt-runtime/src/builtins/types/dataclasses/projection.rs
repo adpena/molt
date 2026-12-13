@@ -1,6 +1,7 @@
 use super::field_runtime::dc_getattr_default_bits;
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::seq_access::{locked_len, pin_item};
 
 fn dataclasses_class_bits(_py: &PyToken<'_>, obj_bits: u64) -> u64 {

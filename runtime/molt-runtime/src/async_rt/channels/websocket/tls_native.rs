@@ -1,6 +1,7 @@
 #![cfg(molt_has_net_io)]
 
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
@@ -397,7 +398,7 @@ fn tls_addresses_from_result(
         }
         let socket_address =
             crate::async_rt::sockets::sockaddr_from_bits(py, row[4], numeric_family)
-                .map_err(|message| tls_resolver_protocol_error(py, &message))?
+                .map_err(|error| tls_resolver_protocol_error(py, &error.to_string()))?
                 .as_socket()
                 .ok_or_else(|| {
                     tls_resolver_protocol_error(py, "TLS resolver returned a non-IP address")
