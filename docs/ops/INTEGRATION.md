@@ -656,7 +656,10 @@ Before each commit, `tools/consumer_gate.py run -- PATHS` selects the plan's
 gate key permits reuse. The consumer receipt itself cannot prove a commit gate.
 A full landing runs missing selected gates and postsubmit runs the library
 tests again. A test deferred to another execution cell remains owed at landing
-and cannot prove a cohort containing it.
+and cannot prove a cohort containing it. The change's own tests (changed tests
+and tests that name a changed script) run first, then the importers, both
+without `slow` cases. Selected reader gates, which build at landing scale,
+run only at landing: on 2026-12-13 they held one consumer gate for 11 min 29 s.
 
 Post-submit farm execution joins its selection to the collected passing landing
 receipt for the same commit, tree, host cell and controller. The controller
