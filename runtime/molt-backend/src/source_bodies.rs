@@ -954,22 +954,7 @@ impl<'t> Emitter<'t> {
         let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
         match self.tree.node(id) {
             Node::Expr { value } => {
-                let tree = self.tree;
-                if self.class_namespace.is_none()
-                    && self.inline_slots.is_empty()
-                    && let Some(module) = self.module.clone()
-                    && let Some(name) = molt_discovery::namespace_summary::module_literal_delete(
-                        tree,
-                        id,
-                        self.source.target(),
-                    )
-                {
-                    // The namespace summary admits this statement as the
-                    // tolerant delete it equals; a real `dict.pop` would miss
-                    // a global that lives in a static module cell.
-                    let key = self.string(name);
-                    self.emit_effect(OpKind::ModuleDelGlobalIfPresent, [module, key], Some(pos));
-                } else if let Some((receiver, pairs)) = self.dictionary_update(*value) {
+                if let Some((receiver, pairs)) = self.dictionary_update(*value) {
                     let dict = self.captured_expression(receiver)?;
                     let pairs = self.captured_expression(pairs)?;
                     self.emit_effect(OpKind::DictUpdate, [dict.name, pairs.name], Some(pos));

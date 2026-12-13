@@ -469,16 +469,6 @@ pub fn own_namespace_literal_delete(tree: &Tree, statement: NodeId) -> Option<&s
     literal_string(tree, Some(args[0]))
 }
 
-/// HF-844: the global that a module-scope `globals().pop("name", <constant>)`
-/// statement deletes when `globals` is the builtin. Every frontend lowers the
-/// statement as that tolerant delete, which is the premise on which this
-/// summary admits it without a namespace reach.
-pub fn module_literal_delete(tree: &Tree, statement: NodeId, target: TargetMinor) -> Option<&str> {
-    let name = own_namespace_literal_delete(tree, statement)?;
-    let execution = lexical::module_annotation_execution(tree, target);
-    (!module_binds_name(tree, "globals", execution)).then_some(name)
-}
-
 /// `module_binds_name`.
 fn module_binds_name(tree: &Tree, name: &str, annotation_execution: AnnotationExecution) -> bool {
     let Node::Module { body } = tree.node(Tree::ROOT) else {
