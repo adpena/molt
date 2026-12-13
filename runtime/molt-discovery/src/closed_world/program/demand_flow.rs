@@ -41,6 +41,9 @@ pub(super) enum Use {
     Select(usize),
     /// A live class inherits from each origin.
     Base,
+    /// A `getattr` with an unproved name may select each origin's builtins
+    /// environment into the element source.
+    BuiltinsEnvironment(ModuleId, SourceKey),
 }
 #[derive(Default)]
 pub(super) struct CallableFlow {
