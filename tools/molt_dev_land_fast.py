@@ -899,17 +899,23 @@ def cmd_land_direct(args: argparse.Namespace) -> int:
     if receipt is not None and receipt.get("base") == base:
         _ok(f"consumer receipt for tree {tree[:12]} on {git.short(base)}")
     else:
-        # The stack's own gate judges the stack: a pinned controller holds
-        # main's tools and no tests, and its plan validation reads its own
-        # root (2026-12-13: 2,293 missing targets on the first real use).
-        from molt.dx import bind_repo_src_pythonpath
+        # The stack's own gate judges the stack, in the checkout's own
+        # environment: a pinned controller holds main's tools, no tests and
+        # no dev tools, and its plan validation reads its own root
+        # (2026-12-13: 2,293 missing targets, then no ruff).
+        from molt.dx import RunContext
+        from tools.molt_dev_controller import _uv_executable
 
-        env = dict(os.environ)
-        bind_repo_src_pythonpath(repo, env)
         paths = consumer_gate.changed_paths(repo, tree, base=base)
-        gate = [sys.executable, "-B", str(repo / "tools" / "consumer_gate.py")]
+        gate = [
+            _uv_executable(),
+            *("run", "--no-project", "python", "-B", "tools/venv_exec.py"),
+            *("python", "tools/consumer_gate.py", "run", "--base", base),
+        ]
         if drv._COMMANDS.run(
-            [*gate, "run", "--base", base, "--", *paths], cwd=repo, env=env
+            [*gate, "--", *paths],
+            cwd=repo,
+            env=RunContext(repo).canonical_env(os.environ),
         ).returncode:
             raise CandidateFailure("land --direct: the consumer gate failed")
     _step(
