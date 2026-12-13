@@ -1220,7 +1220,6 @@ pub enum RuntimeFn {
     GetAttrNameDefault,
     GetAttrObject,
     GetAttrObjectIc,
-    GetAttrSpecial,
     GetAwaitable,
     Getargv,
     GetattrBuiltin,
@@ -4093,7 +4092,6 @@ impl RuntimeFn {
         Self::GetAttrNameDefault,
         Self::GetAttrObject,
         Self::GetAttrObjectIc,
-        Self::GetAttrSpecial,
         Self::GetAwaitable,
         Self::Getargv,
         Self::GetattrBuiltin,
@@ -5877,7 +5875,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2869;
+    pub const COUNT: usize = 2868;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -23981,20 +23979,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         context: RuntimeExecutionContext::Attached,
         params: 4,
         param_types: PARAMS_WAWW,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: None,
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_get_attr_special",
-        linker_symbol: "molt_get_attr_special__molt_context_66fa900595616b00",
-        context: RuntimeExecutionContext::Attached,
-        params: 3,
-        param_types: PARAMS_WAW,
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
@@ -53760,7 +53744,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "5e652e79510eabf69fa7e63f15646a4c9734603a071fc92d75d3e0a263c19aed";
+    "f290a7a0ba3c99fae6a00f7cc885fde2ba657d030ed9864d1cf547bee775838c";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

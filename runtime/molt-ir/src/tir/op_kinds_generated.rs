@@ -509,8 +509,6 @@ pub enum OpKind {
     GetAttrName,
     #[serde(rename = "get_attr_name_default")]
     GetAttrNameDefault,
-    #[serde(rename = "get_attr_special_obj")]
-    GetAttrSpecialObj,
     #[serde(rename = "get_item")]
     GetItem,
     #[serde(rename = "get_iter")]
@@ -1287,7 +1285,6 @@ impl OpKind {
         Self::GetAttrGenericPtr,
         Self::GetAttrName,
         Self::GetAttrNameDefault,
-        Self::GetAttrSpecialObj,
         Self::GetItem,
         Self::GetIter,
         Self::Getframe,
@@ -1801,7 +1798,6 @@ impl OpKind {
             Self::GetAttrGenericPtr => "get_attr_generic_ptr",
             Self::GetAttrName => "get_attr_name",
             Self::GetAttrNameDefault => "get_attr_name_default",
-            Self::GetAttrSpecialObj => "get_attr_special_obj",
             Self::GetItem => "get_item",
             Self::GetIter => "get_iter",
             Self::Getframe => "getframe",
@@ -2326,7 +2322,6 @@ impl std::str::FromStr for OpKind {
             "get_attr_generic_ptr" => Ok(Self::GetAttrGenericPtr),
             "get_attr_name" => Ok(Self::GetAttrName),
             "get_attr_name_default" => Ok(Self::GetAttrNameDefault),
-            "get_attr_special_obj" => Ok(Self::GetAttrSpecialObj),
             "get_item" => Ok(Self::GetItem),
             "get_iter" => Ok(Self::GetIter),
             "getframe" => Ok(Self::Getframe),
@@ -2863,7 +2858,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -3470,7 +3464,6 @@ pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
         | OpKind::GenSend
         | OpKind::GenThrow
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::Getframe
         | OpKind::HasAttrName
         | OpKind::Id
@@ -4351,7 +4344,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -4875,7 +4867,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -5394,7 +5385,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -5912,7 +5902,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -6429,7 +6418,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -6950,7 +6938,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -7468,7 +7455,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -7988,7 +7974,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -8506,7 +8491,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -9025,7 +9009,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -9540,7 +9523,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -10062,7 +10044,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -10581,7 +10562,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -11096,7 +11076,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -11617,7 +11596,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -12140,7 +12118,6 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -12662,7 +12639,6 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -13176,7 +13152,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -13695,7 +13670,6 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -14222,7 +14196,6 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -14736,7 +14709,6 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -15259,7 +15231,6 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -15943,7 +15914,6 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -16489,7 +16459,6 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -17139,7 +17108,6 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::GenClose
         | OpKind::GenSend
         | OpKind::GenThrow
-        | OpKind::GetAttrSpecialObj
         | OpKind::GuardBool
         | OpKind::GuardFloat
         | OpKind::GuardInt
@@ -17849,7 +17817,6 @@ impl OpKind {
             | OpKind::GenThrow
             | OpKind::GetAttr
             | OpKind::GetAttrGenericPtr
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -18378,7 +18345,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -18900,7 +18866,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -19418,7 +19383,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -19938,7 +19902,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -20397,7 +20360,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::GenSend
         | OpKind::GenThrow
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::Getframe
         | OpKind::Goto
@@ -21288,7 +21250,6 @@ impl OpKind {
             | OpKind::GenThrow
             | OpKind::GetAttr
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -21804,7 +21765,6 @@ pub const fn numeric_immediate_for_kind_table(
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -22503,7 +22463,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::GenSend
         | OpKind::GenThrow
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::Getframe
         | OpKind::HasAttrName
         | OpKind::Id
@@ -22857,7 +22816,6 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -23369,7 +23327,6 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -23890,7 +23847,6 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -24399,7 +24355,6 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -24920,7 +24875,6 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -25434,7 +25388,6 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -25952,7 +25905,6 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -26847,7 +26799,6 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -27369,7 +27320,6 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -27882,7 +27832,6 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -28400,7 +28349,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -28917,7 +28865,6 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -29424,7 +29371,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -29951,7 +29897,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -30470,7 +30415,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -30987,7 +30931,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -31505,7 +31448,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -32023,7 +31965,6 @@ impl OpKind {
             | OpKind::GetAttrGenericPtr
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
-            | OpKind::GetAttrSpecialObj
             | OpKind::GetItem
             | OpKind::GetIter
             | OpKind::Getframe
@@ -46724,7 +46665,6 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -47233,7 +47173,6 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -47751,7 +47690,6 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -48275,7 +48213,6 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -48969,7 +48906,6 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -49485,7 +49421,6 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe
@@ -50007,7 +49942,6 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
-        | OpKind::GetAttrSpecialObj
         | OpKind::GetItem
         | OpKind::GetIter
         | OpKind::Getframe

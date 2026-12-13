@@ -84,42 +84,6 @@ fn getattr_default_result_and_default_temporary_are_independent_owned_roots() {
 }
 
 #[test]
-fn special_attribute_result_is_an_independent_owned_root() {
-    let mut func = TirFunction::new(
-        "special_attr_owned_result".into(),
-        vec![TirType::DynBox],
-        TirType::None,
-        molt_ir::FunctionReturnAbi::Void,
-    );
-    let receiver = ValueId(0);
-    let result = func.fresh_value();
-    func.value_types.insert(result, TirType::DynBox);
-    let entry = func.entry_block;
-    {
-        let block = func.block_mut(entry);
-        block.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::GetAttrSpecialObj,
-            vec![receiver],
-            vec![result],
-        ));
-        block.ops.push(marker());
-        block.terminator = Terminator::Return { values: vec![] };
-    }
-
-    let mut am = AnalysisManager::new();
-    run(&Default::default(), &mut func, &mut am);
-
-    let dropped: Vec<ValueId> = func
-        .block(entry)
-        .ops
-        .iter()
-        .filter(|op| op.opcode == OpCode::DecRef)
-        .map(|op| op.operands[0])
-        .collect();
-    assert_eq!(dropped.iter().filter(|&&value| value == result).count(), 1);
-}
-
-#[test]
 fn finalizer_sensitive_container_releases_at_return_boundary() {
     let mut func = TirFunction::new(
         "finalizer_scope".into(),

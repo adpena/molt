@@ -265,14 +265,12 @@ FrontendOpKind = Literal[
     'GETATTR_GENERIC_PTR',
     'GETATTR_NAME',
     'GETATTR_NAME_DEFAULT',
-    'GETATTR_SPECIAL_OBJ',
     'GETFRAME',
     'GET_ATTR',
     'GET_ATTR_GENERIC_OBJ',
     'GET_ATTR_GENERIC_PTR',
     'GET_ATTR_NAME',
     'GET_ATTR_NAME_DEFAULT',
-    'GET_ATTR_SPECIAL_OBJ',
     'GET_ITEM',
     'GET_ITER',
     'GLOBAL_SLOT_GET',
@@ -799,7 +797,6 @@ WireOpKind = Literal[
     'get_attr_generic_ptr',
     'get_attr_name',
     'get_attr_name_default',
-    'get_attr_special_obj',
     'get_item',
     'get_iter',
     'getframe',
@@ -1308,14 +1305,12 @@ class FrontendKinds:
     GETATTR_GENERIC_PTR: Final = 'GETATTR_GENERIC_PTR'
     GETATTR_NAME: Final = 'GETATTR_NAME'
     GETATTR_NAME_DEFAULT: Final = 'GETATTR_NAME_DEFAULT'
-    GETATTR_SPECIAL_OBJ: Final = 'GETATTR_SPECIAL_OBJ'
     GETFRAME: Final = 'GETFRAME'
     GET_ATTR: Final = 'GET_ATTR'
     GET_ATTR_GENERIC_OBJ: Final = 'GET_ATTR_GENERIC_OBJ'
     GET_ATTR_GENERIC_PTR: Final = 'GET_ATTR_GENERIC_PTR'
     GET_ATTR_NAME: Final = 'GET_ATTR_NAME'
     GET_ATTR_NAME_DEFAULT: Final = 'GET_ATTR_NAME_DEFAULT'
-    GET_ATTR_SPECIAL_OBJ: Final = 'GET_ATTR_SPECIAL_OBJ'
     GET_ITEM: Final = 'GET_ITEM'
     GET_ITER: Final = 'GET_ITER'
     GLOBAL_SLOT_GET: Final = 'GLOBAL_SLOT_GET'
@@ -1842,7 +1837,6 @@ class WireKinds:
     GET_ATTR_GENERIC_PTR: Final = 'get_attr_generic_ptr'
     GET_ATTR_NAME: Final = 'get_attr_name'
     GET_ATTR_NAME_DEFAULT: Final = 'get_attr_name_default'
-    GET_ATTR_SPECIAL_OBJ: Final = 'get_attr_special_obj'
     GET_ITEM: Final = 'get_item'
     GET_ITER: Final = 'get_iter'
     GETFRAME: Final = 'getframe'
@@ -2351,7 +2345,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'GET_ATTR_GENERIC_PTR': 'get_attr_generic_ptr',
     'GET_ATTR_NAME': 'get_attr_name',
     'GET_ATTR_NAME_DEFAULT': 'get_attr_name_default',
-    'GET_ATTR_SPECIAL_OBJ': 'get_attr_special_obj',
     'GET_ITEM': 'get_item',
     'GET_ITER': 'get_iter',
     'GLOBAL_SLOT_GET': 'global_slot_get',
@@ -2879,7 +2872,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "get_attr_generic_ptr",
         "get_attr_name",
         "get_attr_name_default",
-        "get_attr_special_obj",
         "get_item",
         "get_iter",
         "getframe",
@@ -3389,14 +3381,12 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "GETATTR_GENERIC_PTR",
         "GETATTR_NAME",
         "GETATTR_NAME_DEFAULT",
-        "GETATTR_SPECIAL_OBJ",
         "GETFRAME",
         "GET_ATTR",
         "GET_ATTR_GENERIC_OBJ",
         "GET_ATTR_GENERIC_PTR",
         "GET_ATTR_NAME",
         "GET_ATTR_NAME_DEFAULT",
-        "GET_ATTR_SPECIAL_OBJ",
         "GET_ITEM",
         "GET_ITER",
         "GLOBAL_SLOT_GET",
@@ -4328,7 +4318,6 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "GETATTR_GENERIC_PTR": True,
     "GETATTR_NAME": True,
     "GETATTR_NAME_DEFAULT": True,
-    "GETATTR_SPECIAL_OBJ": True,
     "GET_ATTR": True,
     "GET_ATTR_GENERIC_OBJ": True,
     "GET_ATTR_GENERIC_PTR": True,
@@ -5537,7 +5526,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "gen_send",
         "gen_throw",
         "get_attr_name_default",
-        "get_attr_special_obj",
         "getframe",
         "has_attr_name",
         "id",

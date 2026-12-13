@@ -2454,11 +2454,6 @@ return_contract = "owned_object"
 type = 19
 
 [[import]]
-name = "get_attr_special"
-return_contract = "owned_object"
-type = 14
-
-[[import]]
 name = "getattr_builtin"
 type = 4
 runtime_name = "molt_getattr_builtin"

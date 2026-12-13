@@ -954,7 +954,6 @@ classifier_owned_value = [
     "gen_send",
     "gen_throw",
     "get_attr_name_default",
-    "get_attr_special_obj",
     "getframe",
     "has_attr_name",
     "id",
@@ -6296,10 +6295,6 @@ kind = "GETATTR_NAME_DEFAULT"
 reason = "frontend-internal: serializes to wire `get_attr_name_default` (attribute fetch with a default, returned when the attribute is absent)"
 
 [[frontend_raising_kind]]
-kind = "GETATTR_SPECIAL_OBJ"
-reason = "frontend-internal: serializes to wire `get_attr_special_obj` (dunder/special attribute fetch; raises AttributeError)"
-
-[[frontend_raising_kind]]
 kind = "GUARDED_GETATTR"
 reason = "frontend-internal: serializes to a guarded_field_get / get_attr_generic_* wire kind (LoadAttr family, may_throw); raises AttributeError"
 
@@ -6580,11 +6575,6 @@ reason = "lookup may invoke __getattribute__, descriptors, or __getattr__ callba
 kind = "GETATTR_NAME_DEFAULT"
 effect = "writes_heap"
 reason = "lookup with default may invoke __getattribute__, descriptors, or __getattr__ callbacks"
-
-[[frontend_effect_kind]]
-kind = "GETATTR_SPECIAL_OBJ"
-effect = "writes_heap"
-reason = "special-method lookup may invoke observable attribute machinery"
 
 [[frontend_effect_kind]]
 kind = "GUARDED_GETATTR"

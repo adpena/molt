@@ -1675,7 +1675,6 @@ macro_rules! attached_symbol {
     ("molt_get_attr_object") => { "molt_get_attr_object__molt_context_66fa900595616b00" };
     ("molt_get_attr_object_ic") => { "molt_get_attr_object_ic__molt_context_66fa900595616b00" };
     ("molt_get_attr_ptr") => { "molt_get_attr_ptr__molt_context_66fa900595616b00" };
-    ("molt_get_attr_special") => { "molt_get_attr_special__molt_context_66fa900595616b00" };
     ("molt_get_awaitable") => { "molt_get_awaitable__molt_context_66fa900595616b00" };
     ("molt_getargv") => { "molt_getargv__molt_context_66fa900595616b00" };
     ("molt_getattr_builtin") => { "molt_getattr_builtin__molt_context_66fa900595616b00" };

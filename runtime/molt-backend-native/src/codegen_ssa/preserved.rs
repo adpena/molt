@@ -11,7 +11,7 @@ use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use super::builder::CodegenBuilder;
 use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
-use super::object::{class_definition_slot, raw_name_pointer};
+use super::object::class_definition_slot;
 use super::value_table::HeldCarrier;
 use crate::tir::ops::{OpPayload, TirOp};
 
@@ -268,33 +268,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                     ResultCustody::Unowned,
                     kind.as_str(),
                     "guard_layout",
-                );
-                true
-            }
-            // A special attribute (`__class__`, `__name__`) by its
-            // compile-time name; one owned reference on success.
-            OpKind::GetAttrSpecialObj => {
-                let Some(&object) = op.operands.first() else {
-                    return false;
-                };
-                let Some(name) = op.name(self.func.names()) else {
-                    return false;
-                };
-                let (pointer, len) = raw_name_pointer(b, name);
-                let len = b.word_value(len);
-                let callee = b.runtime_callee(RuntimeFn::GetAttrSpecial);
-                self.runtime_call(
-                    b,
-                    op,
-                    CallTarget::Callee(callee),
-                    &[
-                        RuntimeArg::Operand(object),
-                        RuntimeArg::Word(pointer),
-                        RuntimeArg::Word(len),
-                    ],
-                    ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
-                    kind.as_str(),
-                    "get_attr_special_obj",
                 );
                 true
             }

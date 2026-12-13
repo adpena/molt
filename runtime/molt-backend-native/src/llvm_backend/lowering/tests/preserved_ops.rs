@@ -121,13 +121,6 @@ fn lower_preserved_passthrough_class_routes_to_runtime() {
         ),
         (OpKind::GenThrow, 2, true, None, "molt_generator_throw"),
         (OpKind::GenClose, 1, true, None, "molt_generator_close"),
-        (
-            OpKind::GetAttrSpecialObj,
-            1,
-            true,
-            Some("__class__"),
-            "molt_get_attr_special",
-        ),
         (OpKind::Borrow, 1, true, None, "__molt_inline_retain"),
         (OpKind::BindingAlias, 1, true, None, "__molt_inline_retain"),
         (OpKind::Release, 1, true, None, "__molt_inline_release"),
@@ -1268,26 +1261,6 @@ fn marked_finally_observer_loads_the_work_word_and_selects_the_passive_or_cold_p
     );
     assert!(
         ir.contains_execution("async_poll_cold") && ir.contains_execution("async_poll_fast"),
-        "{ir}"
-    );
-}
-
-#[test]
-fn lower_special_get_attr_trusts_runtime_owned_result() {
-    let ctx = Context::create();
-    let backend = make_backend(&ctx);
-    let ir = lower_preserved_kind_ir(
-        &backend,
-        OpKind::GetAttrSpecialObj,
-        1,
-        true,
-        Some("__class__"),
-    )
-    .expect("special getattr must lower");
-    assert!(ir.contains_execution("molt_get_attr_special"), "{ir}");
-    assert!(!ir.contains_execution("get_attr_special_inc_ref"), "{ir}");
-    assert!(
-        !ir.contains_execution("call void @__molt_inline_retain"),
         "{ir}"
     );
 }

@@ -1425,58 +1425,6 @@ unsafe fn get_attr_object_site_uncached(
     }
 }
 
-/// # Safety
-/// Dereferences `attr_name_ptr`. Caller must ensure it points to valid UTF-8
-/// of length `attr_name_len_bits`.
-pub(crate) unsafe fn molt_get_attr_special_attached_body(
-    _py: &crate::PyToken<'_>,
-    obj_bits: u64,
-    attr_name_ptr: *const u8,
-    attr_name_len_bits: u64,
-) -> u64 {
-    unsafe {
-        crate::with_attached_entry_nopanic!(_py, _py, {
-            let Some(attr_name_len) = usize_from_bits(attr_name_len_bits) else {
-                return raise_exception::<u64>(
-                    _py,
-                    BuiltinExc::OverflowError,
-                    "attribute name is too large",
-                );
-            };
-            let obj = obj_from_bits(obj_bits);
-            let slice = std::slice::from_raw_parts(attr_name_ptr, attr_name_len);
-            let attr_name = std::str::from_utf8(slice).unwrap_or("<attr>");
-            let Some(obj_ptr) = maybe_ptr_from_bits(obj_bits) else {
-                return attr_error_with_obj(_py, type_name(_py, obj), attr_name, obj_bits);
-            };
-            let name_ptr = alloc_string(_py, slice);
-            if name_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            let name_bits = MoltObject::from_ptr(name_ptr).bits();
-            let class_bits = object_class_bits(obj_ptr);
-            let class_ptr = obj_from_bits(class_bits).as_ptr();
-            let res = if let Some(class_ptr) = class_ptr {
-                if object_type_id(class_ptr) == TYPE_ID_TYPE {
-                    class_attr_lookup(_py, class_ptr, class_ptr, Some(obj_ptr), name_bits)
-                        .into_result()
-                } else {
-                    Ok(None)
-                }
-            } else {
-                Ok(None)
-            };
-            dec_ref_bits(_py, name_bits);
-            match res {
-                Ok(Some(value)) => return value,
-                Err(()) => return MoltObject::none().bits(),
-                Ok(None) => {}
-            }
-            attr_error(_py, type_name(_py, obj), attr_name)
-        })
-    }
-}
-
 /// Native methods delegate only their public metadata to their implementation;
 /// private binder dictionaries and annotation slots never enter public lookup.
 unsafe fn native_callable_attr(
@@ -1777,7 +1725,7 @@ mod tests {
                     "get",
                     "__missing_boxed_attribute__",
                     crate::BuiltinExc::AttributeError,
-                    8,
+                    7,
                 ),
                 ("set", "__name__", crate::BuiltinExc::TypeError, 5),
                 (
@@ -1820,16 +1768,10 @@ mod tests {
                                 name.len() as u64,
                                 MoltObject::from_int(91).bits(),
                             ),
-                            ("get", 5) => super::molt_get_attr_special_attached_body(
-                                _py,
-                                class_bits,
-                                name.as_ptr(),
-                                name.len() as u64,
-                            ),
-                            ("get", 6) => crate::molt_object_getattribute_attached_body(
+                            ("get", 5) => crate::molt_object_getattribute_attached_body(
                                 _py, class_bits, name_bits,
                             ),
-                            ("get", 7) => crate::molt_type_getattribute_attached_body(
+                            ("get", 6) => crate::molt_type_getattribute_attached_body(
                                 _py, class_bits, name_bits,
                             ),
                             ("set", 0) => super::molt_set_attr_name_attached_body(
