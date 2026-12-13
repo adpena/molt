@@ -64,9 +64,12 @@ owns the current work and evidence.
   See [build early cutoff](docs/design/build_early_cutoff.md) and
   [performance measurement](tools/PERF_AUTHORITY.md#finding-the-limiter).
 - **Make builds disposable.** Budget each physical volume before admitting
-  overlapping runs. Keep reusable outputs in bounded, content-addressed
+  overlapping runs. Prefer hosts that sustain the floor through scratch
+  growth, then compare projected CPU and memory shares. Keep reusable
+  outputs in bounded, content-addressed
   stores. Release each run's workspace and test outputs after its last
-  reader closes, including recovery after interruption. Qualify restored
+  reader closes, including recovery after interruption. Use replaced compiler
+  partitions first and stop exhaustive unit lookup at the admission floor. Qualify restored
   builds against warm and cold runs before retiring warm farm targets.
   See the [storage design](docs/design/storage_authority.md#disposable-builders-no-resident-state-on-a-farm-host-2026-12-11)
   and HF-1047 and HF-1113–1115 in the findings ledger. Keep shared Cargo
@@ -123,6 +126,13 @@ buffer kernels, behind the gate in
 [spec 0513](docs/spec/areas/perf/0513_GPU_PARALLELISM_AND_MLIR.md#when-mlir-is-relevant-owner-question-2026-12-06).
 
 ### Guardrails
+
+- Farm jobs carry the planner's resource and target effects into placement.
+  Place against live leases and bound overtaking in both queues. Share owned
+  build stores and retire each builder's private state with its run.
+  Extend the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
+  to heavy compiler builds and the full landing budget. Recheck disk room
+  for overlapping builds when the next numbered slot opens.
 
 - No import-system redesign lands unless the `test_importlib` cell and the
   import finding tests stay green.

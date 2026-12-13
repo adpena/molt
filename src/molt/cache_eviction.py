@@ -485,8 +485,13 @@ def _shared_stdlib_generations(cache_root: Path) -> Generator[CacheEntry]:
 
 
 def _collect_entries(
-    cache_root: Path, *, environ: Mapping[str, str] | None = None
+    cache_root: Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    sized: bool = True,
 ) -> list[CacheEntry]:
+    """Every evictable entry. ``sized=False`` skips the payload walks: a
+    shortfall reclaim measures free space instead of summing entry bytes."""
     cache_root = cache_root.resolve(strict=False)
     entries: list[CacheEntry] = []
     protected = protected_cache_roots(cache_root, environ=environ)
@@ -518,7 +523,7 @@ def _collect_entries(
         entries.append(
             CacheEntry(
                 path,
-                _entry_size_bytes(path)
+                (_entry_size_bytes(path) if sized else 0)
                 + sum(row.st_size for _, row in observed_companions),
                 metadata,
                 lock,
@@ -604,6 +609,8 @@ def _collect_entries(
         if child.name == SHARED_STDLIB_CACHE_DIRECTORY:
             entries.extend(
                 replace(entry, size_bytes=_entry_size_bytes(entry.path))
+                if sized
+                else entry
                 for entry in _shared_stdlib_generations(cache_root)
             )
             continue
@@ -1065,7 +1072,7 @@ def _eviction_order(entry: CacheEntry) -> tuple[float, str]:
     return entry.mtime, normalized_path
 
 
-def reclaim_shared_stdlib(
+def reclaim_shortfall(
     cache_root: Path,
     *,
     free_bytes: int,
@@ -1073,35 +1080,39 @@ def reclaim_shared_stdlib(
     measure_free: Callable[[Path], int],
     environ: Mapping[str, str],
 ) -> int:
-    """Retire idle archive generations during an admitted disk shortfall."""
-    protected = protected_cache_roots(cache_root, environ=environ)
-    if (
-        cache_root in protected
-        or cache_root / SHARED_STDLIB_CACHE_DIRECTORY in protected
-    ):
-        return free_bytes
+    """Retire compile-cache entries by last use during a measured shortfall.
+
+    Every family the pruner owns takes part, oldest use first, on the cache
+    root's own volume. Nothing is sized: free space is measured after each
+    removal, and the sweep stops once ``required_free_bytes`` is free or the
+    entries run out. A removal that measures no gain does not stop it: every
+    entry is on the measured volume, and a concurrent build can take the
+    freed blocks. Entry locks, reader grace and generation checks stay with
+    ``_remove_entry``. A busy prune lock skips: its holder is already
+    evicting. Returns free bytes.
+    """
     lock_path = shared_cache_lock_path(cache_root, "prune")
     handle = _try_acquire_file_lock(lock_path)
     if handle is None:
         return free_bytes
     try:
         with _file_lock_owned_operation(handle, expected_lock_path=lock_path):
-            cutoff = time.time()
+            device = cache_root.stat().st_dev
             entries = sorted(
-                _shared_stdlib_generations(cache_root), key=_eviction_order
+                (
+                    entry
+                    for entry in _collect_entries(
+                        cache_root, environ=environ, sized=False
+                    )
+                    if entry.metadata.st_dev == device
+                ),
+                key=_eviction_order,
             )
             for entry in entries:
-                if (
-                    free_bytes >= required_free_bytes
-                    or cutoff - entry.mtime < entry.minimum_idle_seconds
-                ):
+                if free_bytes >= required_free_bytes:
                     break
-                if _remove_entry(entry, False) != "removed":
-                    continue
-                measured = measure_free(cache_root)
-                if measured <= free_bytes:
-                    return measured
-                free_bytes = measured
+                if _remove_entry(entry, False) == "removed":
+                    free_bytes = measure_free(cache_root)
     finally:
         _release_file_lock(handle)
     return free_bytes

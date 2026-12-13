@@ -1707,7 +1707,10 @@ The design extends `molt.checkout_state`; it adds no second authority.
    retire first; `lane retire --abandon` writes a verified bundle. The idle
    rule names; it does not retire by force, because a forced retirement of
    another agent's idle worktree would stop that agent's work. Related moves,
-   such as pin refreshes, go as one stack in one lane.
+   such as pin refreshes, go as one stack in one lane. This host-wide
+   worktree bound is separate from the per-worker cap on open Changes,
+   which [change custody](../landing_queue.md#4a-change-custody-branches-workspaces-and-archives-hf-1129)
+   owns.
 6. **Failures say why, briefly** (HF-437). An incident the stream names
    (an RSS trip, timeout, signal or guard failure) gets its own record file
    (`incidents/` beside the guard's profile log), and the stream names it in

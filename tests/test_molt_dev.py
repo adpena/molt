@@ -1077,7 +1077,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         "foreign_cells",
         lambda self, host_os=None: frozenset({"portability.macos"}),
     )
-    monkeypatch.setattr(trunk_landing, "host_os", lambda _repo, _host: "linux")
     monkeypatch.setattr(
         molt_dev_policy,
         "select_landing_gates",
@@ -1108,13 +1107,12 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         commit: str,
         gates: Sequence[SelectedGate],
         *,
-        host: str,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
         superseded: Callable[[], bool] | None = None,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
-        sent.append((commit, [gate.command for gate in gates], host))
+        sent.append((commit, [gate.command for gate in gates], purpose))
         remote_started.set()
         return trunk_landing.RemoteRun(
             [(1.0, "echo neutral")], logs, farm_failure, (1,)
@@ -1145,7 +1143,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         return ()
 
     monkeypatch.setattr(queue, "_run_postsubmit_local_share", run_local)
-    monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
     git = SimpleNamespace(repo=tmp_path)
     if local_stop == "unclean":
         with pytest.raises(GateFailure, match="Primary cleanup unresolved") as caught:
@@ -1160,7 +1158,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         assert failed.value.failed_gates == (neutral.record(),)
     else:
         assert queue._run_postsubmit_gates(git, "c" * 40, None, output) == ()
-    assert sent == [("c" * 40, ["echo neutral", "echo needs-tool"], "molt-gate")]
+    assert sent == [("c" * 40, ["echo neutral", "echo needs-tool"], "postsubmit")]
     expected = [((mac_only,), output)]
     if local_stop != "unclean":
         expected.append(
@@ -3156,6 +3154,22 @@ def test_cleanup_refuses_dirty_tracked(drv, origin_and_clone, tmp_path):
     assert wt.exists()
 
 
+def test_cleanup_refuses_an_untracked_file_it_would_destroy(
+    drv: ModuleType, origin_and_clone: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Cleanup passed --force to `git worktree remove` whenever any untracked
+    or ignored file remained, so 111 trees retired on 2026-12-12 lost such
+    files unread. An untracked file now refuses."""
+    _origin, main = origin_and_clone
+    wt = _worktree_off(main, "wt_untracked")
+    (wt / "notes.txt").write_text("only copy\n", encoding="utf-8")
+    rc = molt_dev_retire.cleanup_worktree(
+        drv.Git(wt), wt, "origin/main", drv.DEFAULT_IGNORE_GLOBS, force_sha=None
+    )
+    assert rc == EXIT_FAIL
+    assert (wt / "notes.txt").exists()
+
+
 def test_molt_dev_default_ignore_globs_use_dirty_tree_policy_authority(drv):
     assert drv.DEFAULT_IGNORE_GLOBS is dirty_tree_policy.DEFAULT_DIRTY_TREE_IGNORE_GLOBS
 
@@ -4659,7 +4673,7 @@ def test_development_gate_groups_release_their_host_share(
         work = (
             host_capacity.HostWorkClass.TRY_RUN
             if mode == "try-run"
-            else host_capacity.HostWorkClass.DEVELOPMENT
+            else host_capacity.HostWorkClass.POSTSUBMIT
         )
         assert requests == [
             (work, host_capacity.Demand(1, 3 << 30, 1)),
@@ -5336,6 +5350,7 @@ def test_a_farm_landing_is_sent_cheapest_first_from_collected_receipts(
         ),
         encoding="utf-8",
     )
+    monkeypatch.setattr(trunk_landing, "place_run", lambda *_: ("molt-gate", {}))
     monkeypatch.setattr(dx, "artifact_root", lambda _repo: tmp_path)
     monkeypatch.setattr(trunk_loop, "checked", lambda *_a, **_k: "2" * 40)
     sent: list[list[str]] = []
@@ -5350,7 +5365,6 @@ def test_a_farm_landing_is_sent_cheapest_first_from_collected_receipts(
             tmp_path,
             "1" * 40,
             [gate("slow"), gate("fast")],
-            host="molt-gate",
             config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
             purpose=trunk_landing.FarmPurpose.LANDING,
         )
@@ -9403,20 +9417,20 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert _land_fast(drv, lane, "--subject", "Land the fast lane") == EXIT_OK
 
     landed = _remote_main(work)
-    assert _git(lane, "rev-parse", "HEAD").stdout.strip() == landed
-    tested = _git(lane, "rev-parse", f"{landed}^").stdout.strip()
+    assert not lane.exists()  # the landing retired its own checkout
+    tested = _git(work, "rev-parse", f"{landed}^").stdout.strip()
     # The tested commit merges main into the lane; the landing commit is empty.
-    assert _git(lane, "rev-parse", f"{tested}^2").stdout.strip() == late
+    assert _git(work, "rev-parse", f"{tested}^2").stdout.strip() == late
     assert (
-        _git(lane, "rev-parse", f"{landed}^{{tree}}").stdout
-        == _git(lane, "rev-parse", f"{tested}^{{tree}}").stdout
+        _git(work, "rev-parse", f"{landed}^{{tree}}").stdout
+        == _git(work, "rev-parse", f"{tested}^{{tree}}").stdout
     )
     assert sorted(counter.read_text(encoding="utf-8").split()) == (
         ["batch", "static", "try"] if red_main else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        drv._git_common_directory(work),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=late,
     )
     assert receipt is not None
@@ -9427,7 +9441,7 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert receipt["waived"] == (
         [] if red_main else [f"echo batch >> {shlex.quote(str(counter))}"]
     )
-    message = _git(lane, "log", "-1", "--format=%B", landed).stdout
+    message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
     assert ("Waived to postsubmit: echo batch >>" in message) is not red_main
     assert message.rstrip().endswith(
@@ -9482,7 +9496,7 @@ def test_land_fast_carries_only_exact_consumer_statics(
         ["try"] if exact else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane), tree=tree, base=base
+        drv._git_common_directory(work), tree=tree, base=base
     )
     assert receipt is not None
     assert {gate["phase"] for gate in receipt["gates"]} == (
@@ -9493,7 +9507,7 @@ def test_land_fast_carries_only_exact_consumer_statics(
 def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
-    """MOLT_LANDING_GATE_HOST sends the try run to the farm; the static gates,
+    """The scheduler sends the try run to the farm; the static gates,
     the merge, the receipt and the push stay on the Mac."""
     from tools import landing_receipt, trunk_landing
     from tools.molt_dev_gates import display
@@ -9504,7 +9518,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     _publish_policy(work, _try_run_policy(counter, try_gate=try_gate))
     lane = work.parent / "lane-farm"
     _lane(work, "farm", {"a.py": "a = 1\n"})
-    monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
     logs = tmp_path / "farm-logs"
     logs.mkdir()
     sent: list[tuple[str, ...]] = []
@@ -9514,11 +9528,9 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         commit: str,
         gates: Sequence[SelectedGate],
         *,
-        host: str,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
-        assert host == "molt-gate"
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
         sent.extend(display(gate.command) for gate in gates)
         (logs / "gate-001.stdout.log").write_text("ok\n", encoding="utf-8")
@@ -9527,7 +9539,6 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         )
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
-    monkeypatch.setattr(trunk_landing, "host_os", lambda repo, host: "linux")
     base = _git(work, "rev-parse", "HEAD").stdout.strip()
     assert _land_fast(drv, lane, "--subject", "Land the farm lane") == EXIT_OK
 
@@ -9536,8 +9547,8 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     assert sent == [try_gate]
     landed = _remote_main(work)
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        drv._git_common_directory(work),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=base,
     )
     assert receipt is not None
@@ -9559,7 +9570,7 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     _publish_policy(work, _try_run_policy(counter, try_gate=try_gate))
     lane = work.parent / "lane-farm-split"
     _lane(work, "farm-split", {"a.py": "a = 1\n"})
-    monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
     sent: list[object] = []
 
     def remote(
@@ -9567,7 +9578,6 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
         commit: str,
         gates: Sequence[SelectedGate],
         *,
-        host: str,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
@@ -9579,7 +9589,7 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     # host's own admission keeps the real rule.
     farm_foreign = frozenset({"farm-foreign"})
     real_foreign, real_runs_on = GateConfig.foreign_cells, GateConfig.runs_on
-    monkeypatch.setattr(trunk_landing, "host_os", lambda repo, host: "farm-os")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "farm-os")
     monkeypatch.setattr(
         GateConfig,
         "foreign_cells",
@@ -9603,8 +9613,8 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     assert counter.read_text(encoding="utf-8").split() == ["static", "try"]
     landed = _remote_main(work)
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        drv._git_common_directory(work),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=base,
     )
     assert receipt is not None
@@ -9781,7 +9791,7 @@ def test_land_fast_retests_when_main_moves_before_publication(
     assert counter.read_text(encoding="utf-8").split().count("try") == 2
     landed = _remote_main(work)
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
-    assert _git(lane, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+    assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for the gate")
@@ -9826,7 +9836,7 @@ def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
     assert counter.read_text(encoding="utf-8").split().count("try") == 1
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
     landed = _remote_main(work)
-    assert _git(lane, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+    assert _git(work, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 
 def _moving_try_gate(
@@ -9878,13 +9888,13 @@ def test_land_fast_carries_try_gates_a_pathless_main_move_cannot_affect(
     assert runs.count("try") == 1
     assert runs.count("static") == 2
     landed = _remote_main(work)
-    message = _git(lane, "log", "-1", "--format=%B", landed).stdout
+    message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert f"Carried from base {first_base[:12]}" in message
-    tested = _git(lane, "rev-parse", f"{landed}^").stdout.strip()
+    tested = _git(work, "rev-parse", f"{landed}^").stdout.strip()
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
-        tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
-        base=_git(lane, "rev-parse", f"{tested}^2").stdout.strip(),
+        drv._git_common_directory(work),
+        tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
+        base=_git(work, "rev-parse", f"{tested}^2").stdout.strip(),
     )
     assert receipt is not None
     carried = [gate for gate in receipt["gates"] if "carried_from_base" in gate]
@@ -9988,7 +9998,7 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
     assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_OK
 
     assert sorted(counter.read_text(encoding="utf-8").split()) == ["static", "try"]
-    assert _remote_main(work) == _git(lane, "rev-parse", "HEAD").stdout.strip()
+    assert _remote_main(work) != base and not lane.exists()
     # --no-push and --subject belong to land --fast alone.
     args = drv.build_parser().parse_args(
         ["land", "--repo", str(lane), "--candidate-controller", "--no-push"]
@@ -10948,6 +10958,8 @@ def test_queue_status_bounds_result_bodies_and_live_inventory(
             row["request"]["id"],
         ),
     )
+    # The fixture's repo is no checkout: the custody counts say why.
+    assert set(report.pop("custody")) == {"unavailable"}
     assert report == {
         "pending": [waiting.id],
         "plan": [[waiting.id]],
@@ -12107,13 +12119,12 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         commit: str,
         gates: Sequence[SelectedGate],
         *,
-        host: str,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         (gate,) = gates
         assert isinstance(gate.command, tuple)
-        sent.append((gate.command, gate.toolchains, commit, host))
+        sent.append((gate.command, gate.toolchains, commit, purpose))
         if fails:
             raise CandidateFailure("remote landing gate failed: exit 1")
         return trunk_landing.RemoteRun(
@@ -12121,12 +12132,11 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         )
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
     rc = trunk_landing.exec_remote(
         [
             "--repo",
             str(REPO_ROOT),
-            "--host",
-            "molt-gate",
             "--toolchain",
             "python",
             "--",
@@ -12136,11 +12146,11 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         ]
     )
     assert sent == [
-        (("python", "tests/molt_diff.py", "a b.py"), ("python",), "c" * 40, "molt-gate")
+        (("python", "tests/molt_diff.py", "a b.py"), ("python",), "c" * 40, "exec")
     ]
     output = capsys.readouterr()
     if fails:
-        assert rc == 1 and "command failed on molt-gate" in output.err
+        assert rc == 1 and "command failed at" in output.err
     else:
         assert rc == 0 and f"logs: {tmp_path}" in output.out
 
@@ -12557,68 +12567,14 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         trunk_landing.admit_result(receipt, request, config=_gate_config())
 
 
-@pytest.mark.parametrize(
-    ("explicit", "probe_rc", "inventory", "expected"),
-    [
-        ("local", 0, "default", None),
-        ("other-host", 0, "default", "other-host"),
-        ("", 0, "default", "farm-a"),
-        ("", 255, "default", None),
-        ("", 0, "none", None),
-        ("", 0, "missing", None),
-    ],
-)
-def test_gates_run_on_the_default_farm_host_unless_named_or_unreachable(
+def test_farm_placement_uses_live_resources_before_stable_ties(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    explicit: str,
-    probe_rc: int,
-    inventory: str,
-    expected: str | None,
 ) -> None:
-    """Remote execution is the default: unset, a landing's gates go to the
-    inventory host that takes landings if it answers an SSH probe;
-    MOLT_LANDING_GATE_HOST names another host or `local`; no inventory or no
-    host for the purpose runs here."""
-    import subprocess
-
-    from molt import process_guard
     from tools import trunk_landing
-    from tools.cross_run import FarmPurpose
-
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    if inventory != "missing":
-        flag = 'gate_purposes = ["landing"]\n' if inventory == "default" else ""
-        (tools / "cross_hosts.toml").write_text(
-            '[[host]]\nname = "farm-a"\nhostname = "farm-a.example"\n'
-            'user = "u"\ntarget = "x86_64-unknown-linux-gnu"\nos = "linux"\n' + flag,
-            encoding="utf-8",
-        )
-    probes: list[list[str]] = []
-
-    def probe(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        probes.append(argv)
-        return subprocess.CompletedProcess(argv, probe_rc, b"", b"")
-
-    monkeypatch.setattr(process_guard, "run_completed_command", probe)
-    trunk_landing._default_gate_host.cache_clear()
-    env = {trunk_landing.HOST_SETTING: explicit} if explicit else {}
-    assert trunk_landing.gate_host(tmp_path, FarmPurpose.LANDING, env) == expected
-    assert bool(probes) == (not explicit and inventory == "default")
-    if probes:
-        assert probes[0][0] == "ssh" and "u@farm-a.example" in probes[0]
-    # A purpose no host takes runs here, unprobed.
-    trunk_landing._default_gate_host.cache_clear()
-    probes.clear()
-    if not explicit:
-        assert trunk_landing.gate_host(tmp_path, FarmPurpose.EXEC, {}) is None
-        assert not probes
-
-
-def test_two_hosts_for_one_farm_purpose_are_refused(tmp_path: Path) -> None:
-    from tools import trunk_landing
-    from tools.cross_run import FarmPurpose
+    from tools.cross_run import FarmPurpose, HostOS
+    from tools.molt_dev_policy import SelectedGate
+    from dataclasses import replace
 
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -12627,11 +12583,68 @@ def test_two_hosts_for_one_farm_purpose_are_refused(tmp_path: Path) -> None:
         '"x86_64-unknown-linux-gnu"\nos = "linux"\ngate_purposes = ["exec"]\n'
     )
     (tools / "cross_hosts.toml").write_text(
-        host.format("a") + host.format("b"), encoding="utf-8"
+        host.format("b") + host.format("a"), encoding="utf-8"
     )
-    trunk_landing._default_gate_host.cache_clear()
-    with pytest.raises(ValueError, match="more than one host takes exec runs: a, b"):
-        trunk_landing.gate_host(tmp_path, FarmPurpose.EXEC, {})
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.EXEC) is HostOS.LINUX
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is None
+    room = trunk_landing.FarmState(50 << 30, 8, 100, 32 << 30, 24 << 30, (), 0)
+    states = {"a": room, "b": room}
+    monkeypatch.setattr(trunk_landing, "farm_state", lambda h: states[h.name])
+    cargo = SelectedGate(("cargo", "check"), ("cargo",))
+    python = SelectedGate(("python", "-V"), ("python",))
+
+    def pick(gate: SelectedGate) -> str:
+        return trunk_landing.place_run(tmp_path, FarmPurpose.EXEC, [gate])[0]
+
+    assert pick(cargo) == "a"
+    states["a"] = replace(room, busy_slots=(0,), queued=1)
+    assert pick(cargo) == "b"
+    assert pick(python) == "a"
+    # b95c8829 cleared the floor on an idle slot, then a nested Cargo
+    # check ran out of space. A queued host can absorb the same scratch.
+    from molt.disk_capacity import minimum_headroom_bytes, scratch_budget_bytes
+
+    floor = minimum_headroom_bytes({})
+    scratch = scratch_budget_bytes({})
+    states["a"] = replace(room, free_bytes=floor + scratch - 1)
+    states["b"] = replace(room, busy_slots=(0,), queued=1)
+    assert pick(cargo) == "b"
+    assert pick(python) == "a"
+    states["a"] = replace(room, free_bytes=floor + scratch)
+    assert pick(cargo) == "a"
+    states["b"] = room
+    states["a"] = replace(room, free_bytes=10 << 30)
+    assert pick(cargo) == "b"
+    assert pick(python) == "a"
+    states["a"] = replace(room, available_bytes=1 << 30)
+    assert pick(python) == "b"
+    # Live leases have committed the capacity even before their peak.
+    from molt.host_capacity import Lease
+
+    states["a"] = replace(room, leases=(Lease(room.cpus, 1 << 30, None),))
+    assert pick(python) == "b"
+    states["a"] = replace(room, leases=(Lease(1, 25 << 30, None),))
+    assert pick(cargo) == "b"
+    assert pick(python) == "b"
+    # Both requests fit either host, but the larger one consumes a much
+    # higher share on the CPU-rich host. The light one still benefits there.
+    states["a"] = replace(room, cpus=24, memory_bytes=24 << 30)
+    states["b"] = replace(
+        room, cpus=12, memory_bytes=48 << 30, available_bytes=48 << 30
+    )
+    assert pick(cargo) == "b"
+    assert pick(python) == "a"
+    states["b"] = room
+    candidates = trunk_landing._pinned_hosts(tools / "cross_hosts.toml")
+    candidates[1].gate_purposes += (FarmPurpose.POSTSUBMIT,)
+    states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))
+    assert pick(python) == "b"
+    states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))
+    assert pick(python) == "b"
+    states["a"] = room
+    assert pick(python) == "a"
 
 
 def test_a_lima_host_routes_through_lima_ssh_config(
@@ -12838,6 +12851,7 @@ def test_the_executor_defers_gates_the_host_refused(tmp_path: Path) -> None:
 def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monkeypatch):
     from tools import trunk_landing, trunk_loop
 
+    monkeypatch.setattr(trunk_landing, "place_run", lambda *_: ("molt-gate", {}))
     monkeypatch.setattr(trunk_loop, "checked", lambda *_a, **_k: "2" * 40)
 
     def failed(*_a, **_k):
@@ -12851,7 +12865,6 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
             tmp_path,
             "1" * 40,
             [],
-            host="molt-gate",
             config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
             purpose=trunk_landing.FarmPurpose.LANDING,
         )
@@ -12872,7 +12885,6 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
             tmp_path,
             "1" * 40,
             [],
-            host="molt-gate",
             config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
             purpose=trunk_landing.FarmPurpose.LANDING,
         )
@@ -12888,7 +12900,7 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
     _, work = origin_and_clone
     commit = _commit_integration_policy(work, ["echo selected-on-mac"])
     upstream = _git(work, "rev-parse", "origin/main").stdout.strip()
-    monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
+    monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
     seen = []
 
     def remote(
@@ -12896,13 +12908,12 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
         selected: str,
         gates: Sequence[SelectedGate],
         *,
-        host: str,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
-        assert repo == work and selected == commit and host == "molt-gate"
+        assert repo == work and selected == commit
         assert [gate.command for gate in gates] == ["echo selected-on-mac"]
-        seen.append(host)
+        seen.append(purpose)
         if farm_failure:
             raise DriverError("farm unavailable")
         return trunk_landing.RemoteRun([(1.0, "echo selected-on-mac")], work, None)
@@ -12920,7 +12931,7 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
     else:
         assert drv.cmd_integrate(_integrate_ns(drv, repo=str(work))) == EXIT_OK
         expected = commit
-    assert seen == ["molt-gate"]
+    assert seen == [trunk_landing.FarmPurpose.LANDING]
     assert (
         _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
         == expected
@@ -15076,6 +15087,9 @@ try:
 finally:
     os.close(temporary_fd)
 temporary_bytes = (selected_temp / "selected-child").read_bytes()
+# Cleanup refuses an untracked file it would destroy; the probe's own
+# temporary output goes before the retirement it exercises.
+(selected_temp / "selected-child").unlink()
 # Check repository association only after the original environment context is
 # restored; this is the same existing identity owner used by command dispatch.
 common = actual._git_common_directory(repo)
@@ -18062,6 +18076,7 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
         attempts.append(path)
         raise HostUnreachable(reason)
 
+    monkeypatch.setattr(trunk_landing, "place_run", lambda *_: ("molt-linux", {}))
     monkeypatch.setattr(trunk_loop, "checked", lambda _argv: "2" * 40)
     monkeypatch.setattr(trunk_loop, "start", lambda *_args, **_kwargs: record)
     monkeypatch.setattr(trunk_loop, "collect", collect)
@@ -18080,7 +18095,6 @@ def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
             tmp_path,
             "1" * 40,
             [],
-            host="molt-linux",
             config=_gate_config(),
             purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
             superseded=lambda: stop == "superseded",

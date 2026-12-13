@@ -22,6 +22,10 @@ from collections.abc import Callable, Mapping, Generator
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tools.molt_dev import Git
 
 from tools.dirty_tree_policy import (
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
@@ -57,6 +61,78 @@ def _is_retired_copy(repo: Path) -> bool:
     return repo.name.startswith(".") and _RETIRED_MARKER in repo.name
 
 
+# Ignored output that tools regenerate from source: removing it loses nothing.
+# Each name is a directory a build or tool cache writes inside a checkout; the
+# storage authority's regenerable checkout classes (custody_layout) add their
+# own roots. Anything else ignored, and every untracked file, is a survivor.
+REBUILDABLE_IGNORED_DIRS = frozenset(
+    {
+        "target",
+        "__pycache__",
+        ".bytecode",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".hypothesis",
+        ".lake",
+        "node_modules",
+        ".molt_cache",
+        ".venv",
+        ".molt-venv",
+    }
+)
+_SURVIVOR_REPORT_LIMIT = 40
+
+
+def _regenerable_checkout_roots() -> tuple[str, ...]:
+    import typing
+
+    from molt.custody_layout import Regenerable, StorageClass, storage_rule
+
+    roots = []
+    for kind in typing.get_args(StorageClass):
+        rule = storage_rule(kind)
+        if rule.volume == "checkout" and isinstance(rule.retention, Regenerable):
+            if rule.relative:
+                roots.append("/".join(rule.relative) + "/")
+    return tuple(roots)
+
+
+def untracked_survivors(git: Git) -> list[str]:
+    """Untracked and ignored paths a removal would destroy that no tool rebuilds.
+
+    One `git status` reads both; Git collapses an ignored or untracked
+    directory to one entry, so the read stays bounded by the tree's top-level
+    shape, not by its file count.
+    """
+    out = git._run(
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=traditional",
+            "--untracked-files=normal",
+        ]
+    ).stdout
+    roots = _regenerable_checkout_roots()
+    survivors = []
+    for entry in filter(None, out.split("\0")):
+        code, path = entry[:2], entry[3:]
+        if code not in ("!!", "??"):
+            continue
+        if code == "!!" and (
+            path.startswith(roots)
+            or any(
+                part in REBUILDABLE_IGNORED_DIRS
+                or part.startswith((".molt_cache", ".uv-cache"))
+                for part in path.split("/")
+            )
+        ):
+            continue
+        survivors.append(f"{code} {path}")
+    return survivors
+
+
 def cleanup_worktree(
     git,
     repo: Path,
@@ -71,16 +147,27 @@ def cleanup_worktree(
       * a commit of upstream_ref..HEAD is not represented on upstream
         (`landing_representation`): merges require actual ancestry; ordinary
         commits also admit Change-Id or patch-id, OR
-      * tracked staged/unstaged (non-ignored) changes exist.
-    --force (force_sha set) overrides BOTH, but only when force_sha names the
+      * tracked staged/unstaged (non-ignored) changes exist, OR
+      * an untracked file, or an ignored path that is not a rebuildable
+        output (`untracked_survivors`), exists; the survivors are printed.
+    --force (force_sha set) overrides all three, but only when force_sha names the
     exact HEAD being abandoned (so an abandon is deliberate + auditable).
     """
     drv = _driver()
     head = git.head_sha()
     unpushed = list(landing_representation(git, head, upstream_ref).unrepresented)
     dirty = drv._tracked_dirty(git, ignore_globs)
+    survivors = untracked_survivors(git)
 
-    if unpushed or dirty:
+    if survivors:
+        shown = survivors[:_SURVIVOR_REPORT_LIMIT]
+        more = len(survivors) - len(shown)
+        _warn(
+            f"{len(survivors)} untracked or ignored path(s) no tool rebuilds:\n  "
+            + "\n  ".join(shown)
+            + (f"\n  ... and {more} more" if more else "")
+        )
+    if unpushed or dirty or survivors:
         reasons: list[str] = []
         if unpushed:
             reasons.append(
@@ -91,6 +178,10 @@ def cleanup_worktree(
             reasons.append(
                 f"{len(dirty)} tracked change(s): "
                 + ", ".join(f"{xy} {p}" for xy, p in dirty)
+            )
+        if survivors:
+            reasons.append(
+                f"{len(survivors)} untracked or ignored path(s) listed above"
             )
         if force_sha is None:
             _fail(
@@ -133,13 +224,11 @@ def cleanup_worktree(
         os.chdir(main_repo)
     with prepare_checkout_retirement(checkout) as finish_retirement:
         remove_args = ["worktree", "remove"]
-        # `git worktree remove` refuses (without --force) on ANY modified/untracked
-        # file, including the ignored-set churn (e.g. legacy/keyed wasm sha sidecars) our OWN
-        # safety policy already cleared. Our policy is the authority: if we got here
-        # with residual churn that is purely ignored/untracked, OR the operator
-        # passed --force, tell git to proceed. We never reach here with non-ignored
-        # tracked changes (those are refused above), so this --force can only be
-        # waving through churn we already deemed safe.
+        # `git worktree remove` refuses (without --force) on ANY modified,
+        # untracked or ignored file. Our policy is the authority: without the
+        # operator's --force we reach here only when every remaining path is a
+        # rebuildable ignored output (`untracked_survivors` found none else),
+        # so this --force waves through only output a tool rebuilds.
         has_residual_churn = bool(git.status_porcelain())
         if force_sha is not None or has_residual_churn:
             remove_args.append("--force")
@@ -213,6 +302,97 @@ def cleanup_worktree(
         _ok(f"removed worktree {repo}")
         finish_retirement()
         return EXIT_OK
+
+
+def _checked_out_branches(git: Git) -> dict[str, Path]:
+    """Each branch ref a registered worktree has checked out, and its path."""
+    out = git._run(["worktree", "list", "--porcelain", "-z"]).stdout
+    held: dict[str, Path] = {}
+    path: Path | None = None
+    for field in out.split("\0"):
+        if field.startswith("worktree "):
+            path = Path(field.removeprefix("worktree "))
+        elif field.startswith("branch ") and path is not None:
+            held[field.removeprefix("branch ")] = path
+    return held
+
+
+def retire_landed_branches(
+    git: Git,
+    upstream_ref: str,
+    ignore_globs: tuple[str, ...],
+    *,
+    source: str | None,
+    keep: tuple[str, ...] = (),
+    sweep: bool = True,
+) -> list[str]:
+    """Delete what a confirmed landing left behind; return what stayed and why.
+
+    The source branch goes when its every commit is represented on upstream,
+    together with the worktree that has it checked out (through
+    `cleanup_worktree`, which refuses dirty or unrepresented work). Then every
+    other local branch whose tip is an ancestor of upstream goes. Managed
+    `lane/` branches retire through `lane retire`, which also closes their
+    record; `keep` names refs that must stay (the local upstream branch).
+    A branch another worktree still has checked out stays and is reported.
+    Nothing is deleted silently and no failure is swallowed. The returned
+    list names only why the source stayed; sweep leftovers are warnings.
+    """
+    kept: list[str] = []
+    held = _checked_out_branches(git)
+    main = _driver()._main_worktree(git)
+    # Ref edits run from the surviving main checkout: the source's own
+    # worktree may be the one this step removes.
+    ref_git = git if main is None else _driver().Git(main)
+    if source and not source.startswith("lane/"):
+        ref = f"refs/heads/{source}"
+        found = git._run(["rev-parse", "--verify", "--quiet", ref], check=False)
+        tip = found.stdout.strip() if found.returncode == 0 else None
+        if tip and not landing_representation(git, tip, upstream_ref).landed:
+            kept.append(f"{source}: commits not on {upstream_ref}")
+        elif tip:
+            worktree = held.get(ref)
+            if worktree is not None and main is not None and worktree != main:
+                rc = cleanup_worktree(
+                    _driver().Git(worktree),
+                    worktree,
+                    upstream_ref,
+                    ignore_globs,
+                    force_sha=None,
+                )
+                if rc == EXIT_OK:
+                    held.pop(ref)
+            if ref in held:
+                kept.append(f"{source}: checked out in {held[ref]}")
+            else:
+                ref_git._run(["update-ref", "-d", ref, tip])
+                _ok(f"deleted landed branch {source} ({ref_git.short(tip)})")
+    for reason in kept:
+        _warn(f"kept after landing: {reason}")
+    if not sweep:
+        return kept
+    merged = ref_git._run(
+        [
+            "for-each-ref",
+            f"--merged={upstream_ref}",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+        ]
+    ).stdout.split("\n")
+    deleted = 0
+    for line in filter(None, merged):
+        ref, tip = line.split(" ")
+        name = ref.removeprefix("refs/heads/")
+        if ref in keep or name.startswith("lane/"):
+            continue
+        if ref in held:
+            _warn(f"kept {name}: on {upstream_ref} but checked out in {held[ref]}")
+            continue
+        ref_git._run(["update-ref", "-d", ref, tip])
+        deleted += 1
+    if deleted:
+        _ok(f"deleted {deleted} local branch(es) already on {upstream_ref}")
+    return kept
 
 
 def release_slot(git, repo: Path, upstream_ref: str) -> int:

@@ -913,7 +913,7 @@ def _run_postsubmit_shares(
         GateCancellation,
     )
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import RemoteGateSuperseded, gate_host, host_os
+    from tools.trunk_landing import RemoteGateSuperseded, farm_platform
 
     red: list[CandidateFailure] = []
     checked_at = 0.0  # last check of ``moved``
@@ -929,10 +929,10 @@ def _run_postsubmit_shares(
 
     run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
     repo = git.repo
-    host = gate_host(repo, FarmPurpose.POSTSUBMIT)
+    host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     if not host:
         return run_local(git, head, gates, policy, config, output)
-    foreign = config.foreign_cells(host_os(repo, host))
+    foreign = config.foreign_cells(host)
     remote = [gate for gate in gates if config.runs_on(gate, foreign)]
     if not remote:
         return run_local(git, head, gates, policy, config, output)
@@ -1121,7 +1121,7 @@ def _run_postsubmit_farm_share(
 
     The same routing as the try run (docs/design/trunk_loop.md): a gate bound
     only to this host's portability cells stays here; every other gate runs on
-    ``MOLT_LANDING_GATE_HOST`` with keep-going, so one run still reports all of
+    the selected Linux worker with keep-going, so one run still reports all of
     main's failures. The farm's gate logs and JUnit are copied to
     ``output/farm``, an evidence root every postsubmit reader inventories.
     """
@@ -1133,7 +1133,6 @@ def _run_postsubmit_farm_share(
         repo,
         head,
         gates,
-        host=host,
         config=config,
         purpose=FarmPurpose.POSTSUBMIT,
         superseded=superseded,
@@ -2693,12 +2692,26 @@ def _after_landing(
     except provisioning.ProvisioningError as exc:
         _warn(f"managed hooks not refreshed after the landing: {exc}")
     follow_main(_driver().Git(sandbox), remote=args.remote, branch=args.branch)
-    from tools import molt_dev_lanes
+    from tools import molt_dev_lanes, molt_dev_retire
 
+    sandbox_git = _driver().Git(sandbox)
+    upstream = f"{args.remote}/{args.branch}"
+    ignore_globs = tuple(_driver().DEFAULT_IGNORE_GLOBS)
     for request in requests:
         status = LandingStatus.LANDED
-        detail = "published; unmanaged checkout retained"
-        if (request.branch or "").startswith("lane/"):
+        detail = "published; landed branch and checkout retired"
+        if not (request.branch or "").startswith("lane/"):
+            kept = molt_dev_retire.retire_landed_branches(
+                sandbox_git,
+                upstream,
+                ignore_globs,
+                source=request.branch,
+                sweep=False,
+            )
+            if kept:
+                status = LandingStatus.LANDED_RETIREMENT_FAILED
+                detail = f"source landed in {landed}; kept: " + "; ".join(kept)
+        else:
             slug = request.branch.removeprefix("lane/")
             kept = molt_dev_lanes.retire_landed_lane(
                 sandbox,
@@ -2719,6 +2732,13 @@ def _after_landing(
                 )
                 _warn(detail)
         record_result(paths, request, status=status, landed=landed, detail=detail)
+    molt_dev_retire.retire_landed_branches(
+        sandbox_git,
+        upstream,
+        ignore_globs,
+        source=None,
+        keep=(f"refs/heads/{args.branch}",),
+    )
     return True
 
 
@@ -2865,6 +2885,39 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
     )
 
 
+# Ref namespaces with an owner that reads and retires them. Every other ref
+# is custody debt that `queue status` counts (target zero).
+_OWNED_REF_PREFIXES = (
+    "refs/heads/",
+    "refs/remotes/",
+    "refs/tags/",
+    "refs/stash",
+    LAST_GREEN_REF,
+)
+
+
+def custody_counts(repo: Path) -> dict[str, object]:
+    """Branches, worktrees and unowned refs: one ref read, one worktree read."""
+    git = _driver().Git(repo)
+    listed = git._run(["for-each-ref", "--format=%(refname)"], check=False)
+    if listed.returncode != 0:
+        return {
+            "unavailable": (listed.stderr.strip().splitlines() or ["git failed"])[0]
+        }
+    refs = listed.stdout.split()
+    unowned: dict[str, int] = {}
+    for ref in refs:
+        if not ref.startswith(_OWNED_REF_PREFIXES):
+            namespace = "/".join(ref.split("/")[:2])
+            unowned[namespace] = unowned.get(namespace, 0) + 1
+    return {
+        "branches": sum(ref.startswith("refs/heads/") for ref in refs),
+        "worktrees": len(git.worktree_paths()),
+        "unowned_refs": sum(unowned.values()),
+        "unowned_refs_by_namespace": unowned,
+    }
+
+
 def cmd_queue_status(args: argparse.Namespace) -> int:
 
     if args.recent < 0:
@@ -2882,6 +2935,7 @@ def cmd_queue_status(args: argparse.Namespace) -> int:
         "recent": recorded_results(paths, limit=args.recent),
         "postsubmit": postsubmit_results(paths, limit=args.recent),
         "instructions": _latest_instruction_verdict(Path(args.repo).resolve()),
+        "custody": custody_counts(Path(args.repo).resolve()),
     }
     if hold := PostsubmitHold.read(paths):
         report["postsubmit_hold"] = hold.record()

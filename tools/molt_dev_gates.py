@@ -60,7 +60,7 @@ if TYPE_CHECKING:
         CapacityShortfall,
         DiskCapacityProbe,
     )
-    from molt.host_capacity import Demand, HostBudget, Lease
+    from molt.host_capacity import Demand, HostBudget, HostWorkClass, Lease
     from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ToolchainPolicy
 
@@ -412,6 +412,7 @@ class GateRuntime:
     cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
+    work_class: HostWorkClass | None = None
     measured_memory: Mapping[SelectedGate, GateMemoryObservation] = field(
         default_factory=dict
     )
@@ -1226,16 +1227,22 @@ def _run_selected_phases(
                     # A gate whose tests do not collect cannot run them.
                     failures.append(failure)
                     ordered.remove(selection)
-    light = [
-        (ordinal, gate)
-        for ordinal, gate in ordered
-        if gate_resource_class(gate) == GATE_RESOURCE_CLASS
-    ]
-    heavy = [
-        (ordinal, gate)
-        for ordinal, gate in ordered
-        if gate_resource_class(gate) != GATE_RESOURCE_CLASS
-    ]
+    # A standalone farm exec has no parent integration grant. Even a
+    # static command must take its CPU and RAM share when it can run
+    # alongside all numbered targets. Preserve the plan's static ordering
+    # for the mixed landing and postsubmit blocks.
+    standalone = (
+        not runtime.integration
+        and runtime.mode is LandingMode.PRESUBMIT
+        and runtime.try_run is None
+    )
+    light = []
+    heavy = []
+    for ordinal, gate in ordered:
+        if not standalone and gate_resource_class(gate) == GATE_RESOURCE_CLASS:
+            light.append((ordinal, gate))
+        else:
+            heavy.append((ordinal, gate))
     if len(heavy) > 1:
         history = recorded_gate_history(
             runtime.receipt_path.parent.glob("*.heavy.json")
@@ -1400,7 +1407,12 @@ def _run_heavy_batches(
                 if demand is None
                 else host_capacity.HostWorkClass.TRY_RUN
                 if try_run
-                else host_capacity.HostWorkClass.DEVELOPMENT
+                else runtime.work_class
+                or (
+                    host_capacity.HostWorkClass.POSTSUBMIT
+                    if postsubmit
+                    else host_capacity.HostWorkClass.DEVELOPMENT
+                )
             ),
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,

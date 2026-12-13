@@ -19,7 +19,7 @@ the rule into MECHANISM:
                   first. Non-destructive ops and ops in isolated worktrees /
                   plumbing-index mode pass straight through (fail-open).
   * `check`    -- classify only; exit 3 if the op would be blocked.
-  * `snapshot` -- capture WT+index to refs/wip-guard/<ts> (never mutates the WT).
+  * `snapshot` -- capture WT+index as a stash entry (never mutates the WT).
   * `watch`    -- always-on recovery net: snapshot every N seconds so nothing
                   uncommitted is ever more than N seconds from recovery,
                   regardless of who runs what.
@@ -173,9 +173,11 @@ def snapshot(label: str = "auto") -> tuple[str, str] | None:
     sha = r.stdout.strip()
     if not sha:
         return None  # clean tree -- nothing to snapshot
-    ref = f"refs/wip-guard/{int(time.time())}-{label}"
-    _git(["update-ref", ref, sha])
-    return ref, sha
+    # The stash list is Git's own visible place for this; a hidden ref
+    # namespace was never read back or retired.
+    message = f"git-guard {int(time.time())}-{label}"
+    _git(["stash", "store", "-m", message, sha])
+    return message, sha
 
 
 SAFE_ALTERNATIVE = (
@@ -233,21 +235,14 @@ def cmd_snapshot(label: str) -> int:
 
 
 def cmd_list() -> int:
-    r = _git(
-        [
-            "for-each-ref",
-            "--sort=-refname",
-            "--format=%(refname) %(objectname:short)",
-            "refs/wip-guard/",
-        ]
-    )
+    r = _git(["stash", "list", "--grep=git-guard", "--format=%gd %h %gs"])
     sys.stdout.write(r.stdout or "(no recovery snapshots)\n")
     return 0
 
 
 def cmd_watch(interval: int) -> int:
     sys.stderr.write(
-        f"[git-guard] recovery watch every {interval}s -> refs/wip-guard/*\n"
+        f"[git-guard] recovery watch every {interval}s -> git stash list\n"
     )
     last = None
     while True:
@@ -269,7 +264,7 @@ def main(argv: list[str]) -> int:
     pr.add_argument("git_args", nargs=argparse.REMAINDER)
     pc = sub.add_parser("check", help="classify only (exit 3 if blocked)")
     pc.add_argument("git_args", nargs=argparse.REMAINDER)
-    ps = sub.add_parser("snapshot", help="save WT+index -> refs/wip-guard/<ts>")
+    ps = sub.add_parser("snapshot", help="save WT+index as a stash entry")
     ps.add_argument("--label", default="manual")
     sub.add_parser("list", help="list recovery snapshots")
     pw = sub.add_parser("watch", help="always-on recovery snapshots")
