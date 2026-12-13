@@ -75,6 +75,7 @@ from tools.driver_errors import (
     CandidateFailure,
     DriverError,
     GateFailure,
+    GateStopped,
     PublicationRace,
     PublicationUnconfirmed,
     RebaseConflict,
@@ -2533,8 +2534,7 @@ def _sandbox_git(sandbox: Path, git: Git, upstream: str) -> Git:
 
 def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
     """Land one batch; True transfers unfinished retirement to published main."""
-    from tools.molt_dev_land_fast import FastStage, StopReason
-    from tools.trunk_landing import RemoteGateStopped
+    from tools.molt_dev_land_fast import FastStage
 
     drv = _driver()
     git.fetch(args.remote, args.branch)
@@ -2628,7 +2628,7 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
         _fail(f"{request.id} failed: {exc}")
         retire_batch_plan(paths, batch)
         return False
-    except RemoteGateStopped as exc:
+    except GateStopped as exc:
         # Preserve an infrastructure outcome for each selected request and
         # keep serving the rest of the queue.
         for request in candidate.included:
@@ -2637,7 +2637,7 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
                 request,
                 status=LandingStatus.STOPPED,
                 detail=str(exc),
-                stop=(FastStage.PRECHECK, StopReason.REFUSED),
+                stop=(FastStage.PRECHECK, exc.reason),
             )
             _fail(f"{request.id} stopped: {exc}")
         retire_batch_plan(paths, batch)

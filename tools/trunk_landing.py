@@ -29,7 +29,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, HostOS, parse_inventory  # noqa: E402
-from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
+from tools.driver_errors import CandidateFailure, DriverError, GateStopped  # noqa: E402
 from tools.molt_dev_gates import GateMemoryObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
@@ -465,10 +465,6 @@ def request_digest(request: dict) -> str:
     ).hexdigest()
 
 
-class RemoteGateStopped(DriverError):
-    """Farm admission refused or the run closed without deciding the candidate."""
-
-
 class CollectedLanding(TypedDict):
     run_id: str
     host: dict
@@ -602,7 +598,7 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
             f"remote landing receipt has an unknown status: {receipt.get('status')!r}"
         ) from exc
     if status is TerminalStatus.INFRASTRUCTURE:
-        raise RemoteGateStopped(
+        raise GateStopped(
             f"remote landing infrastructure stopped: {receipt.get('error')}"
         )
     if receipt.get("source_tree_state") != SourceTreeState.CLEAN:
@@ -763,9 +759,7 @@ def _remote_run(
             superseded=superseded,
         )
     except DiskCapacityError as exc:
-        raise RemoteGateStopped(
-            f"remote landing capacity refused on {host}: {exc}"
-        ) from exc
+        raise GateStopped(f"remote landing capacity refused on {host}: {exc}") from exc
     except DriverError:
         raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -945,7 +939,7 @@ def _run_remote(
         raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
     except trunk_loop.WorkerVanished as exc:
         if purpose is FarmPurpose.POSTSUBMIT:
-            raise RemoteGateStopped(f"{exc}; record {record_path}") from exc
+            raise GateStopped(f"{exc}; record {record_path}") from exc
         raise
     except trunk_loop.RunCancelled as exc:
         trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
@@ -967,7 +961,7 @@ def _run_remote(
         # carries holds the first; the cell's run.log, when present, the second.
         log = result.parent / "worker.log"
         run_log = result.parent / "run.log"
-        raise RemoteGateStopped(
+        raise GateStopped(
             "remote landing published no receipt: "
             + (
                 terminal_exception(run_log, include_exit=True)

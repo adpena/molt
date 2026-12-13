@@ -283,6 +283,17 @@ the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test
 it could have run in seconds.
 
+Once the failed landing receipt is durable and gate custody is closed,
+unproved obligations stop the selected requests. Use the same terminal
+result as a closed farm refusal. Record `red_main` for missing red replay
+evidence and `incomplete` for other missing evidence. Do not publish,
+bisect or blame a lane for that outcome. Serve the next request. An
+unresolved child or receipt write failure still interrupts the runner.
+
+On 12 December candidates 67806c1470 and 00310a262f had the same tree.
+A failed replay previously left both requests pending. Enrolling their
+repair ran the same pair again while the repair waited behind it.
+
 Red receipts list every commit since the previous green as suspect. Restoration
 commands walk first parents newest first, using `git revert --no-edit -m 1` for
 merges, so lane commits are not reverted twice. Before the first green exists,

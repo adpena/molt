@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -32,6 +33,25 @@ class DriverError(Exception):
 
 # The landing queue attributes a failure to a candidate only when the
 # candidate caused it; these name the outcomes it must tell apart.
+class StopReason(StrEnum):
+    """Why a landing stopped: the candidate, a refusal, or a run that
+    could not finish."""
+
+    CANDIDATE = "candidate"  # a check the change's own commits decide
+    REFUSED = "refused"  # any other DriverError: a guard, Git, the host
+    INCOMPLETE = "incomplete"  # the try run did not run every gate
+    RED_MAIN = "red_main"  # main's post-submit failures did not all run
+    MAIN_MOVED = "main_moved"  # main moved during every attempt
+
+
+class GateStopped(DriverError):
+    """Closed gate work that cannot establish a candidate verdict."""
+
+    def __init__(self, message: str, *, reason: StopReason = StopReason.REFUSED):
+        super().__init__(message)
+        self.reason = reason
+
+
 class CandidateFailure(DriverError):
     """The candidate failed a check that its own commits decide."""
 
