@@ -106,14 +106,19 @@ pub(super) fn close(
         reached
             .mappings
             .extend(program.demand().mapping_writes.iter().cloned());
+        // A replayed site can name a module this answer no longer reads.
+        // The stage's slots only grow, so they name every module a reached
+        // site came from.
+        let slots: BTreeMap<ModuleId, &str> = sources
+            .values()
+            .map(|source| (source.input.id, source.input.name.as_str()))
+            .collect();
         for mutation in &reached.mappings {
-            let writer = program
-                .source(mutation.writer)
+            let writer = *slots
+                .get(&mutation.writer)
                 .ok_or("missing mapping writer")?;
             let target = match mutation.target {
-                MappingOwner::Globals(id) => {
-                    program.source(id).ok_or("missing mapping owner")?.name()
-                }
+                MappingOwner::Globals(id) => *slots.get(&id).ok_or("missing mapping owner")?,
                 MappingOwner::Builtins => BUILTINS_MODULE_NAME,
             };
             let row = WriteRow {
@@ -128,7 +133,7 @@ pub(super) fn close(
                 initialized: Vec::new(),
                 borrowed_if: Vec::new(),
             };
-            writes.add((writer.name(), &mutation.writer), &row, resolve);
+            writes.add((writer, &mutation.writer), &row, resolve);
         }
         for source in sources.values() {
             let input = &source.input;
