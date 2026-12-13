@@ -857,7 +857,6 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   (`logs/importlib_transaction_fromlist_star_regression_diff.log`,
   `logs/importlib_transaction_fromlist_star_regression_diff_results.jsonl`).
   The package-context proof is
-  `tests/test_native_import_package_context_regressions.py`,
   `tests/differential/basic/import_dunder_package_context.py`,
   `logs/import_dunder_package_context_diff.log`, and
   `logs/import_dunder_package_context_diff_results.jsonl`.

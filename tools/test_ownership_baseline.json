@@ -18,7 +18,6 @@
   "tests/test_gpu_turboquant.py",
   "tests/test_https_urlopen.py",
   "tests/test_native_import_bootstrap_regressions.py",
-  "tests/test_native_import_package_context_regressions.py",
   "tests/test_tinygrad_import_shim.py",
   "tests/test_tinygrad_scaled_dot_product_attention.py",
   "tests/test_wasm_browser_db_host.py",
