@@ -27013,6 +27013,9 @@ def test_warm_module_products_reuse_serialized_ir(
         for row in warm_frontend["worker_timings"]
         if row["mode"] != "rust_module_initializer"
     }
+    lowering = warm_frontend["source_lowering"]
+    assert lowering["cached_modules"] == cache["hits"]
+    assert lowering.get("python_modules_visited", 0) == 0
     assert modes <= {"serial_cache_hit", "parallel_cache_hit"}
     assert ("parallel_cache_hit" if workers else "serial_cache_hit") in modes
 
