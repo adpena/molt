@@ -950,11 +950,17 @@ def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
 
     free = disk_capacity.minimum_headroom_bytes({}) + (1 if above_floor else -1)
     goal = disk_capacity.reclaim_target_bytes({})
-    monkeypatch.setattr(
-        disk_capacity,
-        "_default_measure_free_bytes",
-        lambda _: free if old.exists() else goal,
-    )
+
+    def measure(path: Path) -> int:
+        # Only the farm custody root is short. The checkout's toolchain root
+        # lies on whatever volume the test host puts it.
+        low = old.exists() and path.resolve().is_relative_to(tmp_path.resolve())
+        return free if low else goal
+
+    # A Darwin test host would otherwise admit the low raw measurement through
+    # its own important-usage estimate, which a Linux farm host never takes.
+    for measurement in ("_default_measure_free_bytes", "_darwin_important_usage_bytes"):
+        monkeypatch.setattr(disk_capacity, measurement, measure)
     trunk_loop.require_worker_capacity(
         host, trunk_loop._REPO_ROOT, tmp_path, target, {}
     )
