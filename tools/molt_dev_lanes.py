@@ -596,6 +596,64 @@ def work_in_progress_refusal(repo: Path, *, now: float) -> str | None:
     return "\n".join(lines)
 
 
+#: A worker holds at most this many open lanes; the integrator is exempt
+#: (docs/design/landing_queue.md section 4a, "Limits and creation gate").
+OPEN_CHANGE_CAP = 2
+INTEGRATOR_OWNER = "integrator"
+
+
+def _owned_open_lanes(git: molt_dev.Git, main: Path, owner: str) -> list[str]:
+    """The ``lane/`` branches whose active record names ``owner``.
+
+    One ref listing; only records of existing lane branches are read, so the
+    cost follows the slot count, not the 800-odd closed records.
+    """
+    from tools import coordination_records
+
+    listed = git._run(
+        ["for-each-ref", "--format=%(refname:strip=2)", f"refs/heads/{LANE_BRANCH_PREFIX}"]
+    ).stdout.split()
+    held = []
+    for branch in listed:
+        try:
+            record = json.loads(
+                _record_path(main, branch.removeprefix(LANE_BRANCH_PREFIX)).read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("agent") == owner
+            and record.get("status") in coordination_records.ACTIVE_STATUSES
+        ):
+            held.append(branch)
+    return held
+
+
+def open_change_refusal(held: list[str], owner: str, *, separate: bool) -> str | None:
+    """Why ``owner`` may not open another lane, or None.
+
+    Small fixes land together in one batch (AGENTS.md), so a second lane
+    needs ``--separate``; a worker never holds more than the cap.
+    """
+    if not held:
+        return None
+    if owner != INTEGRATOR_OWNER and len(held) >= OPEN_CHANGE_CAP:
+        return (
+            f"{owner} holds {len(held)} open lanes ({', '.join(held)}), the cap of "
+            f"{OPEN_CHANGE_CAP}: land or retire one first"
+        )
+    if not separate:
+        return (
+            f"{owner} holds {', '.join(held)}: small fixes land together in one "
+            "batch, so commit this fix there. Pass --separate only for a change "
+            "that must land alone"
+        )
+    return None
+
+
 @contextmanager
 def _lane_slug_lock(repo: Path, slug: str, *, wait_s: float = 0.0) -> Generator[None]:
     """Serialize a slug's start, dispatch and retirement.
@@ -911,6 +969,12 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # A pinned claim must name the controller this process runs from; the
     # record keeps which driver started the lane.
     controller = molt_dev_controller.integration_controller(args)
+    owner = args.owner or os.environ.get("MOLT_AGENT_ID")
+    if not owner:
+        raise DriverError(
+            "lane start needs --owner (or MOLT_AGENT_ID): every lane has an owner "
+            f"and a worker holds at most {OPEN_CHANGE_CAP}"
+        )
     slug = lane_slug(args.slug)
     branch = lane_branch(slug)
     repo = Path(args.repo).resolve()
@@ -960,6 +1024,11 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 f"{_record_path(main, slug)} is an active record without its branch; "
                 "close it before reusing the slug"
             )
+        refusal = open_change_refusal(
+            _owned_open_lanes(git, main, owner), owner, separate=args.separate
+        )
+        if refusal is not None:
+            raise DriverError(refusal)
         refusal = work_in_progress_refusal(repo, now=time.time())
         if refusal is not None:
             # Landed work may hold the slots; retire it before refusing.
@@ -1021,6 +1090,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 source_root=worktree,
                 task=lane_task(slug),
                 lane=branch,
+                agent=owner,
                 extra={
                     "lane": {
                         "slug": slug,
@@ -1756,6 +1826,17 @@ def add_lane_arguments(
     start.add_argument("slug")
     start.add_argument(
         "--base", help="base ref (default: the fetched <remote>/<branch>)"
+    )
+    start.add_argument(
+        "--owner",
+        help=f"who owns the lane (default: MOLT_AGENT_ID); '{INTEGRATOR_OWNER}' "
+        f"is exempt from the cap of {OPEN_CHANGE_CAP} open lanes",
+    )
+    start.add_argument(
+        "--separate",
+        action="store_true",
+        help="open a second lane for a change that must land alone; by default "
+        "an owner's next fix joins the lane it already holds",
     )
     _add_dispatch_arguments(start)
     start.add_argument(

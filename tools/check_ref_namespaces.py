@@ -23,8 +23,6 @@ ALLOWED = (
     "refs/heads",
     "refs/remotes/",
     "refs/tags/",
-    # Git's own stash list (git_guard snapshots; counted by queue status).
-    "refs/stash",
     "refs/molt/last-green",
     # Read only: the hosted CI merge ref GitHub publishes for a pull request.
     "refs/pull/",

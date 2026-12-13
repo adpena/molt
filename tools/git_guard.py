@@ -19,11 +19,11 @@ the rule into MECHANISM:
                   first. Non-destructive ops and ops in isolated worktrees /
                   plumbing-index mode pass straight through (fail-open).
   * `check`    -- classify only; exit 3 if the op would be blocked.
-  * `snapshot` -- capture WT+index as a stash entry (never mutates the WT).
-  * `watch`    -- always-on recovery net: snapshot every N seconds so nothing
-                  uncommitted is ever more than N seconds from recovery,
-                  regardless of who runs what.
-  * `list`     -- show recovery snapshots.
+
+A snapshot is an unreferenced `git stash create` commit. The guard prints its
+id and writes no ref, so Git's own gc ends it after gc.pruneExpire (two weeks
+by default). Stash entries that the guard once stored had no reader and no
+end, and they piled up (2026-12-13).
 
 Safe alternatives the guard points you to:
   * Need a clean tree for a build or cherry-pick trial? Use an ISOLATED
@@ -39,7 +39,6 @@ import argparse
 import os
 import subprocess
 import sys
-import time
 
 from pathlib import Path
 
@@ -165,19 +164,14 @@ def classify(argv: list[str]) -> str | None:
     return None
 
 
-def snapshot(label: str = "auto") -> tuple[str, str] | None:
-    """Capture WT+index into a recovery ref WITHOUT mutating the working tree.
-    `git stash create` builds stash commit objects but leaves WT/index/HEAD
-    untouched, so it is safe to run at any time and against a live index."""
-    r = _git(["stash", "create", f"git-guard {label}"])
-    sha = r.stdout.strip()
-    if not sha:
-        return None  # clean tree -- nothing to snapshot
-    # The stash list is Git's own visible place for this; a hidden ref
-    # namespace was never read back or retired.
-    message = f"git-guard {int(time.time())}-{label}"
-    _git(["stash", "store", "-m", message, sha])
-    return message, sha
+def snapshot(label: str) -> str | None:
+    """Capture WT+index as an unreferenced commit; return its id, or None.
+
+    `git stash create` leaves WT/index/HEAD untouched. No ref holds the commit,
+    so gc ends it after gc.pruneExpire; recover with `git stash apply <id>`.
+    """
+    sha = _git(["stash", "create", f"git-guard {label}"]).stdout.strip()
+    return sha or None
 
 
 SAFE_ALTERNATIVE = (
@@ -187,7 +181,6 @@ SAFE_ALTERNATIVE = (
     "  * stage/commit without touching the WT -> temp-index plumbing:\n"
     "      GIT_INDEX_FILE=<tmp> git read-tree origin/main; git update-index ...;\n"
     "      tree=$(git write-tree); commit-tree; push\n"
-    "  * a recovery snapshot of the current WT exists via: git_guard.py snapshot\n"
 )
 
 
@@ -196,7 +189,9 @@ def cmd_run(git_args: list[str], override: bool) -> int:
     if danger and is_shared_checkout():
         snap = snapshot(label=f"pre-{danger}")
         snaptxt = (
-            f"recovery snapshot: {snap[0]}" if snap else "(working tree already clean)"
+            f"recovery snapshot: git stash apply {snap} (unreferenced; gc ends it)"
+            if snap
+            else "(working tree already clean)"
         )
         if not override:
             sys.stderr.write(
@@ -225,38 +220,6 @@ def cmd_check(git_args: list[str]) -> int:
     return 0
 
 
-def cmd_snapshot(label: str) -> int:
-    snap = snapshot(label=label or "manual")
-    if snap:
-        print(f"{snap[0]} -> {snap[1]}")
-    else:
-        print("(clean tree -- nothing to snapshot)")
-    return 0
-
-
-def cmd_list() -> int:
-    r = _git(["stash", "list", "--grep=git-guard", "--format=%gd %h %gs"])
-    sys.stdout.write(r.stdout or "(no recovery snapshots)\n")
-    return 0
-
-
-def cmd_watch(interval: int) -> int:
-    sys.stderr.write(
-        f"[git-guard] recovery watch every {interval}s -> git stash list\n"
-    )
-    last = None
-    while True:
-        try:
-            snap = snapshot(label="watch")
-            if snap and snap[1] != last:
-                last = snap[1]
-                sys.stderr.write(f"[git-guard] snapshot {snap[0]}\n")
-                sys.stderr.flush()
-        except Exception as exc:  # never let the net die on a transient git error
-            sys.stderr.write(f"[git-guard] watch tick error (continuing): {exc}\n")
-        time.sleep(interval)
-
-
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="git_guard", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -264,11 +227,6 @@ def main(argv: list[str]) -> int:
     pr.add_argument("git_args", nargs=argparse.REMAINDER)
     pc = sub.add_parser("check", help="classify only (exit 3 if blocked)")
     pc.add_argument("git_args", nargs=argparse.REMAINDER)
-    ps = sub.add_parser("snapshot", help="save WT+index as a stash entry")
-    ps.add_argument("--label", default="manual")
-    sub.add_parser("list", help="list recovery snapshots")
-    pw = sub.add_parser("watch", help="always-on recovery snapshots")
-    pw.add_argument("--interval", type=int, default=90)
     args = p.parse_args(argv)
 
     def _strip_dashdash(xs: list[str]) -> list[str]:
@@ -281,12 +239,6 @@ def main(argv: list[str]) -> int:
         )
     if args.cmd == "check":
         return cmd_check(_strip_dashdash(args.git_args))
-    if args.cmd == "snapshot":
-        return cmd_snapshot(args.label)
-    if args.cmd == "list":
-        return cmd_list()
-    if args.cmd == "watch":
-        return cmd_watch(args.interval)
     return 2
 
 

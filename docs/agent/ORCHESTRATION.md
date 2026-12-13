@@ -205,9 +205,10 @@ only inside an ISOLATED worktree or plumbing-index mode (`GIT_INDEX_FILE`).
   shared checkout.
 - Route any unavoidable destructive op through `python tools/git_guard.py run --
   <git args>` (refuses on the shared checkout, snapshots first).
-- An always-on recovery net (`git_guard.py watch`) snapshots WT+index to
-  the stash list; recover via `git_guard.py list` + `git stash apply <sha>`
-  in a worktree. This is defense-in-depth, NOT a license to run destructive git.
+- Before an override the guard prints an unreferenced snapshot id; recover
+  with `git stash apply <id>` in a worktree before gc ends it (about two
+  weeks). It writes no stash entry. This is defense-in-depth, NOT a license
+  to run destructive git.
 
 ## God-file and god-crate decomposition (operator P0)
 

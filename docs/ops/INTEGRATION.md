@@ -1100,13 +1100,15 @@ wall time.
 These are the per-session conventions every agent follows; the driver assumes
 them and the doc records them so they are canonical, not tribal.
 
-- **One lane per change, from `origin/main`.** Each parallel agent works in
-  its own lane:
+- **One lane per owner, from `origin/main`.** Each parallel agent works in
+  its own lane, and its small fixes land together on it in one batch:
   ```bash
-  uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py lane start <slug> --rows HF-n
+  uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py lane start <slug> --owner <agent> --rows HF-n
   ```
-  It prints the worktree path. Retire the lane with `lane retire <slug>`
-  once it lands.
+  It prints the worktree path. A second lane needs `--separate`; a worker
+  never holds more than two (`docs/design/landing_queue.md` section 4a).
+  The landing retires the lane, and every landing's sweep retires merged
+  lanes.
 - **DX env before any build.** Export the RunContext facts at the start of a
   shell before build/test/bench work so artifact roots, cache roots, temp roots,
   daemon socket paths, and Python path all come from the same authority:

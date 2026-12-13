@@ -2737,7 +2737,11 @@ def _after_landing(
         upstream,
         ignore_globs,
         source=None,
-        keep=(f"refs/heads/{args.branch}",),
+        # This batch's own sources already retired above, or said why not.
+        keep=(
+            f"refs/heads/{args.branch}",
+            *(f"refs/heads/{request.branch}" for request in requests if request.branch),
+        ),
     )
     return True
 
@@ -2891,7 +2895,6 @@ _OWNED_REF_PREFIXES = (
     "refs/heads/",
     "refs/remotes/",
     "refs/tags/",
-    "refs/stash",
     LAST_GREEN_REF,
 )
 

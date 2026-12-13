@@ -858,18 +858,23 @@ def _retire_landed(
     repo: Path, lane: str, args: argparse.Namespace, *, tip: str
 ) -> None:
     """End the lane this landing published, as the queue runner does: the
-    landing is a managed lane's terminal event on every route."""
-    if not lane.startswith("lane/"):
-        from tools import molt_dev_retire
+    landing is a managed lane's terminal event on every route. The sweep
+    then retires every other branch and lane the landing carried."""
+    from tools import molt_dev_retire
 
-        drv = _driver()
+    drv = _driver()
+
+    def sweep(source: str | None) -> None:
         molt_dev_retire.retire_landed_branches(
             drv.Git(repo),
             f"{args.remote}/{args.branch}",
             tuple(drv.DEFAULT_IGNORE_GLOBS),
-            source=lane,
+            source=source,
             keep=(f"refs/heads/{args.branch}",),
         )
+
+    if not lane.startswith("lane/"):
+        sweep(lane)
         return
     from tools.molt_dev_lanes import retire_landed_lane
 
@@ -882,6 +887,7 @@ def _retire_landed(
         tip=tip,
         worktree=repo,
     )
+    sweep(None)
     if kept is None:
         _ok(f"retired {lane}")
         return
