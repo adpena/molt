@@ -157,6 +157,57 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
 }
 
 #[test]
+fn failed_call_defers_pending_callback_through_both_exception_observers() {
+    use crate::builtins::exceptions::{
+        molt_async_work_poll_and_exception_last_pending_attached_body,
+        molt_async_work_poll_and_exception_pending_attached_body,
+        molt_exception_last_pending_attached_body,
+    };
+    use molt_cpython_abi::api::{errors::PyErr_Clear, pending_calls::Py_AddPendingCall};
+    use std::sync::atomic::AtomicUsize;
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn clear_error(_: *mut std::ffi::c_void) -> i32 {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { PyErr_Clear() };
+        0
+    }
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    crate::with_gil_entry_nopanic!(py, {
+        CALLS.store(0, Ordering::Relaxed);
+        let work = &crate::runtime_state(py).pending_work;
+        let pending_calls = PendingWorkKind::PendingCalls as u32;
+        assert_eq!(
+            unsafe { Py_AddPendingCall(Some(clear_error), std::ptr::null_mut()) },
+            0
+        );
+        crate::object::ops_sys::molt_raise_recursion_error_attached_body(py);
+        let original = molt_exception_last_pending_attached_body(py);
+        assert!(crate::MoltObject::from_bits(original).as_ptr().is_some());
+
+        assert_eq!(
+            molt_async_work_poll_and_exception_pending_attached_body(py),
+            1
+        );
+        let observed = molt_async_work_poll_and_exception_last_pending_attached_body(py);
+        assert_eq!(observed, original);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        assert_ne!(work.0.load(Ordering::Relaxed) & pending_calls, 0);
+
+        crate::clear_exception(py);
+        crate::dec_ref_bits(py, observed);
+        crate::dec_ref_bits(py, original);
+        assert_eq!(
+            molt_async_work_poll_and_exception_pending_attached_body(py),
+            0
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(work.0.load(Ordering::Relaxed) & pending_calls, 0);
+    });
+}
+
+#[test]
 fn interrupt_publication_reaches_inline_gate_before_exception_is_raised() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     crate::with_gil_entry_nopanic!(py, {
