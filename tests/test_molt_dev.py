@@ -7135,6 +7135,7 @@ def test_lane_start_and_retire_run_through_mains_controller_by_default(
     _, work = driver_origin_and_clone
     env = dict(os.environ)
     env.pop("MOLT_RUST_COMPILER_CACHE", None)
+    env["MOLT_AGENT_ID"] = "controller-test"  # every lane has an owner
 
     def lane(*argv: str):
         result = run_guarded_test_process(
