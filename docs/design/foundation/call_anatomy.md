@@ -1855,6 +1855,54 @@ either meaning tests the type id first, and both crates assert the pairing. The 
 generated-object ABI facts (revision 14). A whole-program proof that no code can give a class's
 instances a dictionary will delete the test (option A, later).
 
+**Option A: closed field reads (design, 2026-11-30).** A proven read still pays four tests and
+a miss path: a pointer receiver, `TYPE_ID_OBJECT`, no instance dictionary, and a slot that is
+not the missing word. Because the miss can raise `AttributeError`, the read is an exception
+source, and frame home placement must make every home current before it. On
+`bench_descriptor_property` (LLVM 46.5 instructions per iteration, Cranelift 63.2, C 3.7) the
+loop makes no runtime call, but about 8 instructions are the receiver tests and about 17 are
+the exception check and the eager home and location stores the read forces
+(`opt_explorer facts`: "write at BeforeOp(load_attr) runs every iteration"). Two whole-program
+facts remove all of it. Both extend design 78's field facts (section 3.3) in the type-flow
+authority; neither is a new analysis.
+
+- **Closed layout, `ClassShape::Frozen` by proof (design 68, 3.2).** No code in the closed
+  program can give an instance of exact class `C` a dictionary: every attribute store on a `C`
+  instance is a fixed-offset store to a field of `C`'s layout, no named or computed store or
+  delete can reach a `C` instance, and no `__dict__`, `vars()` or other reflection reaches one.
+  Design 68's `Stable(g) -> Guarded` exists for programs that can change; a closed program that
+  cannot is `Frozen` without `__slots__`.
+- **Definite initialization of field `f` of `C`.** Every path through `C`'s resolved initializer
+  stores `f` before it returns (a must-assign data flow over the initializer's TIR), and no
+  delete of `f` reaches a `C` instance. A read on an instance the constructor returned then
+  never finds the missing word.
+
+A read with an exact receiver and both facts carries one proof. `field_slot` lowers it to the
+inline load and its retain, with no receiver tests and no miss path, and its effects are
+nothrow, so `check_exception_elim` drops its check and frame home placement keeps the homes
+lazy. A read that lacks either fact keeps today's guarded site, and the build diagnostic names
+the writer or path that refused it. Prevalence (CPython 3.12 Lib, AST count): 1,092 `@property`
+definitions, 1,419 classes with `__init__`; instance field reads are the common case of
+object-oriented code, which is why this precedes narrower cells (AGENTS.md census rule, HF-1024).
+
+Implementation (2026-11-30; status 2026-12-13: not on main, and HF-1029 holds its code
+shape). The frontend's whole-program demands record every name a plain
+store writes on each class's instances (`PythonSourceDemands.instance_store_names`, carried on
+`ResolvedInitializer.instance_stores`). Lowering stamps `exact_layout_closed` on the class
+definition when each name is a layout field; the initializer row already refuses every other
+writer (a computed name, `setattr`, a `__dict__` read or replacement, an escape to code the
+analysis cannot follow). Type flow (`type_flow/fields.rs`) proves definite initialization with
+a forward must-analysis over the resolved initializer: the offsets stored on `self` on every
+path before it returns and before any other use of `self`, which freezes the set (code that use
+runs may read any field). A delete of the field's name or offset anywhere refuses it. A read with
+all facts carries `closed_field_proof`; effects read it as nothrow and callback-free, and the
+walker selects `generate_closed_field_get` (`molt_codegen_abi::field_slot`) on Cranelift and
+LLVM. The report (`MOLT_INLINE_STATS=1`) ends each `[field_facts]` line with `closed read` or
+`guarded read: <reason>`. Differential: `tests/differential/basic/closed_field_reads.py`.
+Open: an initializer that calls `super().__init__(...)` uses `self` first, so the base's
+fields are not definitely stored for a subclass; a summary of a resolved base initializer's
+definite stores, applied at that call, lifts it.
+
 Deleted with the backend copies: the Cranelift store-mode projection (`TypedSlotStoreMode`,
 `ScalarRepresentationPlan::typed_slot_store_modes`, the `molt_profile_struct_field_store` call
 on compiled stores) and `emit_header_flags_load`. Measured (release, macOS arm64, instructions

@@ -641,12 +641,6 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
         "bounded git metadata/status probe for landing-safety diagnostics",
     ),
     AllowedRawSubprocessUse(
-        "tools/linear_workspace.py",
-        "_git_run",
-        "run",
-        "bounded git workspace metadata/mutation helper outside benchmark/test lanes",
-    ),
-    AllowedRawSubprocessUse(
         "src/molt/process_model.py",
         "sample_processes_posix",
         "run",

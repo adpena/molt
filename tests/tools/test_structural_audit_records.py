@@ -151,12 +151,15 @@ def test_scratch_records_keep_test_modules_apart(tmp_path: Path) -> None:
         records.publish()
 
 
-def test_command_replays_the_real_tree_audit(tmp_path: Path) -> None:
+def test_command_replays_its_audit(tmp_path: Path) -> None:
+    # The real-tree audit is the structural_audit.py gate; a small checkout
+    # proves the command publishes records and replays them unchanged.
+    root = _checkout(tmp_path / "checkout")
     env = {**os.environ, "MOLT_CACHE": str(tmp_path / "cache")}
 
     def audit() -> str:
         return run_guarded_test_process(
-            [sys.executable, str(AUDIT), "--json"],
+            [sys.executable, str(AUDIT), "--json", "--root", str(root)],
             cwd=ROOT,
             env=env,
             check=True,
