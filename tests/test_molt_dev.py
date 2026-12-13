@@ -1145,6 +1145,10 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
 
     monkeypatch.setattr(queue, "_run_postsubmit_local_share", run_local)
     monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    # The fake farm admits at once (molt_dev_precheck._farm_wait).
+    monkeypatch.setattr(
+        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+    )
     git = SimpleNamespace(repo=tmp_path)
     if local_stop == "unclean":
         with pytest.raises(GateFailure, match="Primary cleanup unresolved") as caught:
@@ -9518,6 +9522,10 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     lane = work.parent / "lane-farm"
     _lane(work, "farm", {"a.py": "a = 1\n"})
     monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    # The fake farm admits at once (molt_dev_precheck._farm_wait).
+    monkeypatch.setattr(
+        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+    )
     logs = tmp_path / "farm-logs"
     logs.mkdir()
     sent: list[tuple[str, ...]] = []
@@ -9570,6 +9578,10 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     lane = work.parent / "lane-farm-split"
     _lane(work, "farm-split", {"a.py": "a = 1\n"})
     monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    # The fake farm admits at once (molt_dev_precheck._farm_wait).
+    monkeypatch.setattr(
+        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+    )
     sent: list[object] = []
 
     def remote(
@@ -9589,6 +9601,10 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
     farm_foreign = frozenset({"farm-foreign"})
     real_foreign, real_runs_on = GateConfig.foreign_cells, GateConfig.runs_on
     monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "farm-os")
+    # The fake farm admits at once (molt_dev_precheck._farm_wait).
+    monkeypatch.setattr(
+        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+    )
     monkeypatch.setattr(
         GateConfig,
         "foreign_cells",
@@ -12129,6 +12145,10 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
     monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    # The fake farm admits at once (molt_dev_precheck._farm_wait).
+    monkeypatch.setattr(
+        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+    )
     rc = trunk_landing.exec_remote(
         [
             "--repo",
@@ -12674,6 +12694,35 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "b"
     states["a"] = room
     assert pick(python) == "a"
+    # Placement charges the busy slots' declared growth as the worker does.
+    # Precheck 59d5116e queued 2,368 s behind a post-submit charged its cold
+    # 20 GiB; charged its measured growth, it overlaps.
+    host = replace(
+        trunk_landing._pinned_hosts(tools / "cross_hosts.toml")[0], max_workers=2
+    )
+    demand = FarmDemand.from_gates([cargo])
+
+    def blocked(declared: int, measured: int | None) -> int:
+        busy = replace(
+            room,
+            free_bytes=44_876_029_952,
+            busy_slots=(0,),
+            declared=(declared,),
+            measured=measured,
+        )
+        score = trunk_landing.placement_score(
+            host,
+            busy,
+            overlap_floor=demand.overlap_floor(host, {}, measured),
+            floor=floor,
+            scratch=scratch,
+            memory=0,
+            cpus=1,
+        )
+        return score[3]
+
+    assert blocked(20 << 30, None) == 1
+    assert blocked(2_165_084_160, 2_165_084_160) == 0
 
 
 def test_a_lima_host_routes_through_lima_ssh_config(
@@ -12930,6 +12979,10 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
     commit = _commit_integration_policy(work, ["echo selected-on-mac"])
     upstream = _git(work, "rev-parse", "origin/main").stdout.strip()
     monkeypatch.setattr(trunk_landing, "farm_platform", lambda *_: "linux")
+    # The fake farm admits at once (molt_dev_precheck._farm_wait).
+    monkeypatch.setattr(
+        trunk_landing, "place_run", lambda *_: ("f", {"candidates": {"f": {}}})
+    )
     seen = []
 
     def remote(

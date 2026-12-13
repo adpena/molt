@@ -18,13 +18,8 @@ def test_native_bootstrap_definition_has_one_typed_authority() -> None:
     )
     owners = [
         path.relative_to(RUNTIME).as_posix()
-        for crate in (
-            "molt-runtime-core",
-            "molt-runtime",
-            "molt-cext-discovery",
-            "molt-wasm-host",
-        )
-        for path in sorted((RUNTIME / crate).rglob("*.rs"))
+        # Every crate can define it, so every crate's sources are searched.
+        for path in sorted(RUNTIME.glob("*/src/**/*.rs"))
         if definition.search(path.read_text(encoding="utf-8"))
     ]
     assert owners == ["molt-runtime-core/src/app_bootstrap.rs"]

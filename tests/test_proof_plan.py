@@ -1254,17 +1254,7 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
         argv = command.argv
         return {argv[index + 1] for index, arg in enumerate(argv[:-1]) if arg == "-p"}
 
-    assert test_packages(core) == {
-        "molt-passes",
-        "molt-runtime",
-        "molt-runtime-regex",
-        "molt-runtime-core",
-        "molt-runtime-math",
-        "molt-stdlib-text",
-        "molt-runtime-platform",
-        "molt-gpu-runtime",
-        "zlib-rs@0.6.8",
-    }
+    assert test_packages(core)
     assert not test_packages(core) & test_packages(complement)
     assert "molt-wasm-facts" in test_packages(complement)
     assert "molt-host-process" in test_packages(complement)

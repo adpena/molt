@@ -485,29 +485,6 @@ def selected_reader_gates(
     return selected, covered
 
 
-def _run_selected_reader_gates(
-    root: Path, head: str, base: str, gates: tuple[SelectedGate, ...]
-) -> list[str]:
-    from tools.driver_errors import DriverError
-    from tools.molt_dev import Git
-    from tools.molt_dev_gates import display
-    from tools.molt_dev_precheck import precheck_landing
-
-    outcome = precheck_landing(
-        Git(root),
-        root,
-        head=head,
-        upstream=base,
-        session_id="consumer-gate",
-        keep_going=True,
-        run_only=gates,
-    )
-    absent = [display(gate.command) for gate in gates if gate not in outcome.passed]
-    if absent:
-        raise DriverError("selected reader gates did not pass: " + ", ".join(absent))
-    return [display(gate.command) for gate in gates]
-
-
 @dataclass(frozen=True, slots=True)
 class ImporterNeeds:
     """What the plan's owners of each test file need beyond a bare session.
@@ -667,6 +644,99 @@ def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
     )
 
 
+def format_failures(root: Path, changed: Sequence[str]) -> list[str]:
+    """The landing's own formatters (the plan's ``repair``), checking only the
+    changed files: an unformatted file fails here, not in a later landing."""
+    present = [path for path in changed if (root / path).is_file()]
+    python = [path for path in present if path.endswith((".py", ".pyi"))]
+    rust = [path for path in present if path.endswith(".rs")]
+    commands = []
+    if python:
+        commands.append(
+            [sys.executable, "-m", "ruff", "format", "--check", "--force-exclude"]
+            + python
+        )
+    if rust:
+        commands.append([sys.executable, "tools/check_rustfmt.py", *rust])
+    environment = proof_child_environment(os.environ)
+    return [
+        shlex.join(command)
+        for command in commands
+        if _COMMANDS.run(command, cwd=root, env=environment).returncode != 0
+    ]
+
+
+def owned_tests(graph: DependencyGraph, changed: Sequence[str]) -> list[str]:
+    """The tests a change owns outright: a changed test, and a test that
+    names a changed script by path, which is that script's reader rather
+    than a data reader. A suite reached only by import stays an importer."""
+    from tools.test_dependency_graph import is_test_file
+
+    tests = set(graph.tests)
+    scripts = {
+        path for path in changed if path.endswith(".py") and not is_test_file(path)
+    }
+    own = {path for path in changed if path in tests}
+    own |= {test for test in tests if graph.inputs[test].files & scripts}
+    return sorted(own)
+
+
+def first_checks(
+    root: Path,
+    changed: Sequence[str],
+    *,
+    graph: DependencyGraph,
+    config: GateConfig | None,
+    own: bool = True,
+) -> tuple[str | None, list[str]]:
+    """The change's cheapest proofs, before any build or farm: the formatters,
+    then its own tests (2026-12-13: a 7.4 s failure surfaced after 46 minutes
+    of landing). Like importers they skip `slow` cases, which the landing
+    runs. ``own=False`` (a bypass or a caller's own pytest session) checks
+    format only. Return the failure, if any, and the own tests that ran,
+    which the importer run then skips."""
+    from tools.molt_dev_policy import pytest_needs_backend
+    from tools.proof_plan import local_pytest_argv
+
+    started = time.monotonic()
+    if failed := format_failures(root, changed):
+        return (
+            "consumer-gate: unformatted changed files (`python tools/molt_dev.py "
+            "fix` repairs them):\n" + "\n".join(f"  {command}" for command in failed),
+            [],
+        )
+    print(f"consumer-gate: format checked in {time.monotonic() - started:.1f} s")
+    if not own:
+        return None, []
+    builds = importer_needs(root, config).builds
+    owned = [
+        test
+        for test in owned_tests(graph, changed)
+        if test not in builds and not pytest_needs_backend(graph, [test])
+    ]
+    if not owned:
+        return None, []
+    started = time.monotonic()
+    command = local_pytest_argv(
+        owned,
+        ("--skip-slow",),
+        memory_units=config.pytest_memory_units if config else None,
+    )
+    print(
+        f"consumer-gate: {len(owned)} own test file(s) first: " + " ".join(owned),
+        flush=True,
+    )
+    if _COMMANDS.run(
+        [sys.executable, *command[1:]],
+        cwd=root,
+        env=proof_child_environment(os.environ),
+        timeout=IMPORTER_RUN_TIMEOUT_S,
+    ).returncode:
+        return "consumer-gate: the change's own tests failed", owned
+    print(f"consumer-gate: own tests passed in {time.monotonic() - started:.0f} s")
+    return None, owned
+
+
 def presubmit_pytest_argv(
     root: Path, tests: Sequence[str], config: GateConfig | None = None
 ) -> list[str]:
@@ -709,7 +779,7 @@ def run(
     hour.
     """
     from tools.driver_errors import DriverError
-    from tools.molt_dev_gates import display, gate_dependency_closure
+    from tools.molt_dev_gates import display
     from tools.test_dependency_graph import git_blob_reader, load_graph
 
     stack_base = base != "HEAD"
@@ -758,6 +828,26 @@ def run(
         )
         if error := main_controller_plan_error(root, main):
             return refuse(f"consumer-gate: {error}", failed_static_gates=[error])
+    # A changed module selects the tests that reach the definitions it
+    # changes, not every test below a conftest that uses one of its functions.
+    # Selection already loaded this exact Git tree. A partial checkout still
+    # needs its own live reads, including changes outside the commit.
+    graph = (
+        config.dependency_graph()
+        if exact and config is not None and config.dependency_graph is not None
+        else load_graph(root)
+    )
+    needs = importer_needs(root, config)
+    build_owners = needs.builds
+    failure, owned = first_checks(
+        root,
+        changed,
+        graph=graph,
+        config=config,
+        own=pytest_args is None and bypass_importers is None,
+    )
+    if failure is not None:
+        return refuse(failure, failed_tests=owned)
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
     failed = run_static_gates(root, statics)
     if failed:
@@ -773,58 +863,33 @@ def run(
             + "\n".join(f"  {command}" for command in failed),
             failed_commit_gates=failed,
         )
-    # A changed module selects the tests that reach the definitions it
-    # changes, not every test below a conftest that uses one of its functions.
-    # Selection already loaded this exact Git tree. A partial checkout still
-    # needs its own live reads, including changes outside the commit.
-    graph = (
-        config.dependency_graph()
-        if exact and config is not None and config.dependency_graph is not None
-        else load_graph(root)
-    )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
-    needs = importer_needs(root, config)
-    build_owners = needs.builds
     landing_built = {
         test: build_owners[test] for test in readers.importers if test in build_owners
     }
     data_readers = readers.data_readers
-    reader_gates: list[str] = []
     deferred_readers: list[str] = []
     required, covered = selected_reader_gates(
         root, selected, (*data_readers, *build_owners)
     )
     if required:
-        mandatory = frozenset(
-            target for targets in required.values() for target in targets
+        # A selected reader gate builds or runs at landing scale (a WASM
+        # runtime pair, multi-file groups): 2026-12-13 a consumer gate ran
+        # them for 11 min 29 s before a commit. The landing runs them.
+        deferred_readers = sorted(
+            {target for targets in required.values() for target in targets}
         )
         data_readers = tuple(target for target in data_readers if target not in covered)
-        head, head_tree = _git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
-        if exact and bypass_importers is None and head_tree == tree:
-            # Static and commit gates already passed. Keep the selected
-            # tests and the remaining producers in landing order.
-            pending = tuple(
-                gate
-                for gate in gate_dependency_closure(
-                    selected, required.keys(), repo=root
-                )
-                if not gate.static and not gate.commit
-            )
-            try:
-                reader_gates = _run_selected_reader_gates(root, head, base, pending)
-            except DriverError as exc:
-                return refuse(
-                    f"consumer-gate: selected reader gates failed: {exc}",
-                    failed_tests=sorted(mandatory),
-                )
-        else:
-            deferred_readers = sorted(mandatory)
-            print(
-                "consumer-gate: selected readers await the exact landing: "
-                + ", ".join(deferred_readers),
-                flush=True,
-            )
-    run_now = [test for test in readers.importers if test not in landing_built]
+        print(
+            "consumer-gate: selected readers run at landing: "
+            + ", ".join(deferred_readers),
+            flush=True,
+        )
+    run_now = [
+        test
+        for test in readers.importers
+        if test not in landing_built and test not in owned
+    ]
     bypassed: list[str] = []
     if bypass_importers is not None:
         own_tests = [
@@ -1145,7 +1210,6 @@ def run(
             test: list(deps) for test, deps in landing_built.items()
         },
         "data_readers": list(data_readers),
-        "reader_gates": reader_gates,
         "landing_readers": deferred_readers,
         # Tests that failed beside the suite's load and passed alone (Chromium's
         # retry rule); tests/ owners replace their wall-clock waits.

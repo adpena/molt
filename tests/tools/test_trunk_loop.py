@@ -543,7 +543,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=30,
         )
     except FileLockTimeout as exc:
-        assert "2 trunk worker slot(s)" in str(exc)
+        assert "among 2" in str(exc)
     else:
         raise AssertionError("a third run took a slot two runs hold")
     from molt.file_locks import _try_acquire_file_lock
@@ -582,8 +582,11 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(first.lock)
     # WSL admitted placement alongside postsubmit. A free lower slot
     # did not mean their two Cargo builds could both retain the floor.
+    # A run short of room reclaims once, then refuses with the numbers;
+    # it never waits (2026-12-13: a precheck waited 2,368 s).
     available = trunk_loop.disk_usage(tmp_path).free
-    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+    reclaims: list[int] = []
+    with pytest.raises(FileLockTimeout, match="farm admission refused"):
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
@@ -591,7 +594,9 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=29,
             overlap_floor=available + 1024**4,
             growth_bytes=0,
+            reclaim=reclaims.append,
         )
+    assert len(reclaims) == 1 and reclaims[0] >= available + 1024**4
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
@@ -643,7 +648,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     )
     # Its declared growth is charged before Cargo writes any of it, so a
     # second build cannot overlap on free space the first will consume.
-    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+    with pytest.raises(FileLockTimeout, match="farm admission refused"):
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
@@ -652,6 +657,43 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             overlap_floor=1,
             growth_bytes=0,
         )
+    # Precheck 59d5116e (2026-12-13): 44,876,029,952 bytes free beside a
+    # post-submit. Charged the cold 20 GiB, the precheck needed 48.3 GB.
+    # Charged the measured 2,165,084,160, both builds fit.
+    headroom = 25 * 1024**3
+    free = 44_876_029_952
+    monkeypatch.setattr(
+        trunk_loop, "disk_usage", lambda _path: SimpleNamespace(free=free)
+    )
+    assert lone.index is not None
+    trunk_loop._slot_growth_path(locks[lone.index]).write_text(
+        str(20 * 1024**3), encoding="ascii"
+    )
+    with pytest.raises(FileLockTimeout, match="farm admission refused"):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            purpose=cross_run.FarmPurpose.PRECHECK,
+            arrival_ns=52,
+            overlap_floor=headroom + 20 * 1024**3,
+            growth_bytes=20 * 1024**3,
+        )
+    trunk_loop.record_run_growth(tmp_path, free + 2_165_084_160)
+    measured = trunk_loop.measured_run_growth(tmp_path)
+    assert measured == 2_165_084_160
+    trunk_loop._slot_growth_path(locks[lone.index]).write_text(
+        str(measured), encoding="ascii"
+    )
+    beside = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.PRECHECK,
+        arrival_ns=53,
+        overlap_floor=headroom + measured,
+        growth_bytes=measured,
+    )
+    assert beside.index not in (None, lone.index)
+    _release_file_lock(beside.lock)
     _release_file_lock(lone.lock)
 
 
