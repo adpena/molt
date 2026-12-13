@@ -3573,9 +3573,9 @@ def test_extension_metadata_materializes_meson_cross_and_python_pc(
     assert payload["data"]["paths"]["python_pc"] == str(
         out_dir / "pkgconfig" / "python3.pc"
     )
-    assert "Version: 3.12" in (out_dir / "pkgconfig" / "python3.pc").read_text(
-        encoding="utf-8"
-    )
+    assert f"Version: {CPYTHON_ABI_PYTHON}" in (
+        out_dir / "pkgconfig" / "python3.pc"
+    ).read_text(encoding="utf-8")
     assert "wasm32" in (out_dir / "meson.cross").read_text(encoding="utf-8")
     assert (out_dir / "source-extension-target-metadata.json").is_file()
 
