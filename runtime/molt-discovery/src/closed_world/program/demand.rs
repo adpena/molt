@@ -14,8 +14,9 @@ use super::{
     OwnerQueryError, ProgramInputError, ProgramModule, ProgramScanCache, ReachedProgram,
 };
 use crate::SourceKey;
-use crate::catalog_generated::DemandProtocol;
-use crate::catalog_generated::{DemandPhase, ElementProtocol};
+use crate::catalog_generated::{
+    DemandPhase, DemandProtocol, ElementProtocol, IMPORT_CALLABLE_IDENTITIES,
+};
 use crate::closed_world::partitions::{ParameterClass, UNMATCHED_ARGUMENT};
 use crate::closed_world::premise::{CallbackWritable, PolicyReads};
 use crate::closed_world::scan::{Declaration, FunctionKind, ImportedMember, UnitScan};
@@ -422,6 +423,8 @@ struct SourceDemands {
     /// initializer enters this solve. Demand grows only by adding modules.
     published: HashMap<ModuleId, HashMap<Name, usize>>,
     sites: Vec<Site>,
+    /// A reached call and the conditional import transfer selected by its callee.
+    imports: Vec<(usize, usize)>,
     /// A newly reached import sink wakes only sites that call it.
     callers: HashMap<Callable, BTreeSet<(usize, Binding)>>,
     refinements: Vec<(Callable, usize, Binding)>,
@@ -477,6 +480,19 @@ impl SourceDemands {
         }
         if let Some(function) = &scan.function {
             self.enter(module, function.owner);
+            let result = Value::Returned((module, function.owner));
+            for &source in &function.returned {
+                self.flow
+                    .register(Value::Source(module, source), Use::Forward(result));
+            }
+        }
+        for &(source, identities) in &scan.callables {
+            for &identity in IMPORT_CALLABLE_IDENTITIES {
+                if identities.intersects(identity.mask()) {
+                    self.flow
+                        .produce(Value::Source(module, source), Origin::Import(identity));
+                }
+            }
         }
         // Track exposures with the same origin queue as the callable
         // graph. A plain field store is attributable to the method. A
@@ -845,6 +861,10 @@ impl SourceDemands {
                 arguments: Vec::new(),
             },
         ));
+        self.flow.register(
+            Value::Returned((module, declaration.owner)),
+            Use::Forward(Value::Source(caller, site.owner)),
+        );
         let Some(operands) = direct_operands(site, declaration, binding) else {
             // An unbound operand may reach any formal.
             self.operands.extend(
@@ -1087,6 +1107,28 @@ impl SourceDemands {
             }
             for (origin, usage) in effects.drain(..) {
                 match origin {
+                    Origin::Import(identity) => {
+                        let Use::Invoke(index) = usage else {
+                            continue;
+                        };
+                        let site = &self.sites[index];
+                        let owner = site.call().owner;
+                        for (row, transfer) in site.scan.call_imports.iter().enumerate() {
+                            if transfer.site.source != owner
+                                || !transfer.identities.intersects(identity.mask())
+                            {
+                                continue;
+                            }
+                            self.imports.push((index, row));
+                            let result = Value::Source(site.module, owner);
+                            for &source in &transfer.returned_sources {
+                                self.flow.register(
+                                    Value::Source(site.module, source),
+                                    Use::Forward(result),
+                                );
+                            }
+                        }
+                    }
                     Origin::Mapping(..) => {}
                     Origin::Callable(key) => self.apply(&members, key, usage),
                     Origin::BoundMethod(key) => {
@@ -1494,6 +1536,21 @@ impl SourceDemands {
     /// `a`, `from m import x` the submodule `m.x` and the member `x` that
     /// `m`'s namespace selects.
     fn bind_aliases(&mut self, members: &Members<'_, '_>) {
+        // The requested modules and the value returned by the call can
+        // differ (e.g. __import__ of a child can return its parent).
+        for &(index, row) in &self.imports {
+            let site = &self.sites[index];
+            let target = Value::Source(site.module, site.call().owner);
+            for base in &site.scan.call_imports[row].returned_modules {
+                if let Some(provider) = self
+                    .names
+                    .find(base)
+                    .and_then(|name| members.by_name.get(&name))
+                {
+                    self.flow.publish(target, members.root(*provider));
+                }
+            }
+        }
         for (&id, module) in members.graph {
             for unit in module.reached_units() {
                 for binding in &unit.scan().bindings {
@@ -2044,9 +2101,16 @@ impl ProgramScanCache {
         let mut scanned = BTreeSet::new();
         loop {
             program.initialize(modules, &mut |module| self.evaluate(module));
+            let before = demands.imports.len();
             demands.collect(&program.discovered, modules, &program.publications);
+            for &(index, row) in &demands.imports[before..] {
+                let site = &demands.sites[index];
+                let importer = site.module;
+                let transfer = &site.scan.call_imports[row];
+                program.admit_indirect(importer, &transfer.site.plan.modules);
+            }
             let next: Vec<_> = demands.scheduled.difference(&scanned).cloned().collect();
-            if next.is_empty() {
+            if next.is_empty() && before == demands.imports.len() {
                 break;
             }
             for (id, owner) in next {

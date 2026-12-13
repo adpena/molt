@@ -849,6 +849,9 @@ pub struct ModuleDiscovery {
     pub contextual_calls: BTreeMap<NodeId, ContextualCallDiscovery>,
     /// Bodies reached by a program demand outside their initializer.
     pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
+    /// An indirect importer can require runtime machinery even if no
+    /// module name was statically bound at the call.
+    indirect: Option<BTreeMap<String, SourceAdmission>>,
 }
 
 impl ModuleDiscovery {
@@ -860,11 +863,28 @@ impl ModuleDiscovery {
             .chain(self.demanded.values())
     }
 
+    pub fn uses_runtime_import_protocol(&self) -> bool {
+        self.indirect.is_some()
+            || self
+                .reached_units()
+                .any(|unit| unit.scan.uses_runtime_import_protocol)
+    }
+
+    pub fn candidates(&self) -> impl Iterator<Item = (&str, SourceAdmission)> + '_ {
+        self.reached_units()
+            .flat_map(UnitDiscovery::candidates)
+            .chain(
+                self.indirect
+                    .iter()
+                    .flatten()
+                    .map(|(name, admission)| (name.as_str(), *admission)),
+            )
+    }
+
     /// The admitted providers the reached units import, including those a
     /// contextual call's proven arguments select.
     pub fn providers(&self) -> BTreeSet<ModuleId> {
-        self.reached_units()
-            .flat_map(UnitDiscovery::candidates)
+        self.candidates()
             .filter_map(|(_, admission)| admission.dependency())
             .collect()
     }
@@ -1390,6 +1410,27 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         self.schedule_import(importer, name)
     }
 
+    /// Only a matching callable origin turns a conditional request into a
+    /// provider dependency. Keep those reads out of the reusable local scan.
+    fn admit_indirect(&mut self, importer: ModuleId, names: &[String]) {
+        let mut admitted = self
+            .discovered
+            .get_mut(&importer)
+            .expect("reached importer")
+            .indirect
+            .take()
+            .unwrap_or_default();
+        for name in names {
+            if !admitted.contains_key(name) {
+                admitted.insert(name.clone(), self.admit_import(importer, name));
+            }
+        }
+        self.discovered
+            .get_mut(&importer)
+            .expect("reached importer")
+            .indirect = Some(admitted);
+    }
+
     fn admit(
         &mut self,
         importer: ModuleId,
@@ -1485,6 +1526,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                     owners,
                     contextual_calls,
                     demanded: BTreeMap::new(),
+                    indirect: None,
                 },
             );
         }

@@ -57,11 +57,7 @@ impl ReachedWrites {
                 .demand()
                 .modules
                 .get(&input.id)
-                .is_some_and(|module| {
-                    module
-                        .reached_units()
-                        .any(|unit| unit.scan().uses_runtime_import_protocol)
-                })
+                .is_some_and(|module| module.uses_runtime_import_protocol())
                 || self.rows.get(&input.id).is_some_and(|seen| {
                     input
                         .namespace

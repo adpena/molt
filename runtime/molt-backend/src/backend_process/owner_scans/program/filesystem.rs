@@ -1731,9 +1731,7 @@ fn needs_spawn(program: &SettledProgram) -> bool {
         program
             .source(id)
             .is_some_and(|source| is_spawn_family(source.name()))
-            || module
-                .reached_units()
-                .any(|unit| unit.candidates().any(|(name, _)| is_spawn_family(name)))
+            || module.candidates().any(|(name, _)| is_spawn_family(name))
     })
 }
 
