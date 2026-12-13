@@ -243,9 +243,9 @@ fn weakref_richcompare(
     let right = crate::object::weakref::weakref_peek_owned(_py, other_bits);
     let result = if let (Some(left), Some(right)) = (left, right) {
         let operation = if is_ne {
-            molt_obj_model::sequence_compare::RichCompareOp::Ne
+            molt_scalar::comparison::RichCompareOp::Ne
         } else {
-            molt_obj_model::sequence_compare::RichCompareOp::Eq
+            molt_scalar::comparison::RichCompareOp::Eq
         };
         match crate::object::ops_compare::rich_compare_value(
             _py,

@@ -1416,7 +1416,7 @@ unsafe fn pending_buffer_error() -> String {
 
 #[test]
 fn native_buffer_formats_preserve_typed_assignment_comparison_and_retirement() {
-    use molt_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     crate::concurrency::gil::with_gil(|py| unsafe {
         let mut class = super::native_test_fixture::NativeType::<PyTypeObject>::subtype(

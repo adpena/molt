@@ -102,9 +102,9 @@ impl NameId {
     }
 }
 
-impl From<molt_obj_model::sequence_compare::RichCompareOp> for NameId {
-    fn from(op: molt_obj_model::sequence_compare::RichCompareOp) -> Self {
-        use molt_obj_model::sequence_compare::RichCompareOp;
+impl From<molt_scalar::comparison::RichCompareOp> for NameId {
+    fn from(op: molt_scalar::comparison::RichCompareOp) -> Self {
+        use molt_scalar::comparison::RichCompareOp;
         match op {
             RichCompareOp::Lt => NameId::DunderLt,
             RichCompareOp::Le => NameId::DunderLe,

@@ -104,8 +104,8 @@ fn fold_constant_cond_branch_true() {
     let mut func = TirFunction::new(
         "test".into(),
         vec![],
-        TirType::None,
-        molt_ir::FunctionReturnAbi::Void,
+        TirType::I64,
+        molt_ir::FunctionReturnAbi::Value,
     );
     let then_id = func.fresh_block();
     let else_id = func.fresh_block();
@@ -125,28 +125,28 @@ fn fold_constant_cond_branch_true() {
         };
     }
 
-    // Add stub blocks so iteration doesn't miss them.
-    func.insert_block(TirBlock {
-        id: then_id,
-        args: vec![],
-        ops: vec![],
-        terminator: Terminator::Return { values: vec![] },
-    });
-    func.insert_block(TirBlock {
-        id: else_id,
-        args: vec![],
-        ops: vec![],
-        terminator: Terminator::Return { values: vec![] },
-    });
-
-    let stats = run(&Default::default(), &mut func);
-    let entry = func.block(func.entry_block);
-    match &entry.terminator {
-        Terminator::Branch { target, .. } => {
-            assert_eq!(*target, then_id);
-        }
-        other => panic!("expected Branch, got {:?}", other),
+    // Two void exits made the wrong branch observationally identical.
+    for (id, value) in [(then_id, 1), (else_id, 0)] {
+        let result = func.fresh_value();
+        func.value_types.insert(result, TirType::I64);
+        func.insert_block(TirBlock {
+            id,
+            args: vec![],
+            ops: vec![TirOp::const_int(value, result)],
+            terminator: Terminator::Return {
+                values: vec![result],
+            },
+        });
     }
+    let inputs = [vec![]];
+    let before =
+        crate::tir::semantics::reference::Observations::new(&func, &inputs, "1 if True else 0");
+    let stats = run(&Default::default(), &mut func);
+    before.check("sccp", &func);
+    assert!(matches!(
+        func.block(func.entry_block).terminator,
+        Terminator::Branch { .. }
+    ));
     assert!(stats.ops_removed > 0);
 }
 
@@ -1098,7 +1098,7 @@ fn lattice_immutable_tuple_identity_is_recursive_not_allocation_based() {
     let (ConstVal::Tuple(left_storage), ConstVal::Tuple(same_storage)) = (&left, &same) else {
         unreachable!();
     };
-    assert!(!Arc::ptr_eq(left_storage, same_storage));
+    assert!(!std::sync::Arc::ptr_eq(left_storage, same_storage));
     assert_eq!(left, same);
     assert_eq!(left, left.clone());
     assert_ne!(left, nested(-0.0, 0x7ff8_0000_0000_0001));

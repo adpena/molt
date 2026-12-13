@@ -1,6 +1,6 @@
 use crate::ir::OpIR;
 use crate::tir::op_kinds_generated::{
-    MethodLookupRule, ProofKind, opcode_method_lookup_rule_table,
+    MethodLookupRule, ProofKind, opcode_canonical_kind_table, opcode_method_lookup_rule_table,
 };
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
@@ -105,9 +105,7 @@ fn lower_op(
         OpCode::SplicedFrameSlot | OpCode::SplicedFrameObserved => Some(OpIR {
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            ..OpIR::new(
-                molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table(op.opcode).unwrap(),
-            )
+            ..OpIR::new(opcode_canonical_kind_table(op.opcode).unwrap())
         }),
         OpCode::FrameSetLocation => Some(OpIR {
             value: op.published_location(),
@@ -158,105 +156,53 @@ fn lower_op(
             ..OpIR::new(molt_ir::OpKind::ConstNone)
         }),
 
-        // Arithmetic.
-        OpCode::Add => Some(operand_op(molt_ir::OpKind::Add, op, out_var, value_names)),
-        OpCode::Sub => Some(operand_op(molt_ir::OpKind::Sub, op, out_var, value_names)),
-        OpCode::Mul => Some(operand_op(molt_ir::OpKind::Mul, op, out_var, value_names)),
-        OpCode::InplaceAdd => Some(operand_op(
-            molt_ir::OpKind::InplaceAdd,
+        // Ordinary operand results take their exact wire identity from the
+        // registry. Checked results additionally transport the overflow bit.
+        OpCode::Add
+        | OpCode::Sub
+        | OpCode::Mul
+        | OpCode::InplaceAdd
+        | OpCode::InplaceSub
+        | OpCode::InplaceMul
+        | OpCode::Div
+        | OpCode::FloorDiv
+        | OpCode::Mod
+        | OpCode::Pow
+        | OpCode::Neg
+        | OpCode::Pos
+        | OpCode::Eq
+        | OpCode::Ne
+        | OpCode::Lt
+        | OpCode::Le
+        | OpCode::Gt
+        | OpCode::Ge
+        | OpCode::Is
+        | OpCode::IsNot
+        | OpCode::In
+        | OpCode::NotIn
+        | OpCode::BitAnd
+        | OpCode::BitOr
+        | OpCode::BitXor
+        | OpCode::BitNot
+        | OpCode::And
+        | OpCode::Or
+        | OpCode::Not
+        | OpCode::Bool => Some(operand_op(
+            opcode_canonical_kind_table(op.opcode).expect("scalar wire operation"),
             op,
             out_var,
             value_names,
         )),
-        OpCode::InplaceSub => Some(operand_op(
-            molt_ir::OpKind::InplaceSub,
-            op,
-            out_var,
-            value_names,
-        )),
-        OpCode::InplaceMul => Some(operand_op(
-            molt_ir::OpKind::InplaceMul,
-            op,
-            out_var,
-            value_names,
-        )),
-        OpCode::Div => Some(operand_op(molt_ir::OpKind::Div, op, out_var, value_names)),
-        // Canonical wire spelling is `floordiv` (the frontend emission); see the
-        // op-kind registry (op_kinds.toml). Emitting the canonical here makes the
-        // SimpleIR↔TIR round-trip idempotent (`kind_to_opcode(molt_ir::OpKind::Floordiv)` ->
-        // OpCode::FloorDiv) and routes through the same `"floordiv"` dispatch arm
-        // every backend already has — closing the floordiv/floor_div schism.
-        OpCode::FloorDiv => Some(operand_op(
-            molt_ir::OpKind::Floordiv,
-            op,
-            out_var,
-            value_names,
-        )),
-        OpCode::Mod => Some(operand_op(molt_ir::OpKind::Mod, op, out_var, value_names)),
-        OpCode::Pow => Some(operand_op(molt_ir::OpKind::Pow, op, out_var, value_names)),
-        OpCode::Neg => Some(operand_op(molt_ir::OpKind::Neg, op, out_var, value_names)),
-        OpCode::Pos => Some(operand_op(molt_ir::OpKind::Pos, op, out_var, value_names)),
-
-        // Checked arithmetic: two output vars, mirroring IterNextUnboxed —
-        // `var` = results[0] (wrapping sum), `out` = results[1] (overflow
-        // flag). The module phase re-lifts every function from SimpleIR, so
-        // this op MUST round-trip (ssa.rs maps "checked_add" back to
-        // OpCode::CheckedAdd with the same var/out → results order); without
-        // the pair it would fall to the Copy fallback and silently vanish.
-        OpCode::CheckedAdd => {
+        OpCode::CheckedAdd | OpCode::CheckedMul => {
             let mut simple = OpIR {
-                kind: molt_ir::OpKind::CheckedAdd,
                 args: Some(operand_args(op, value_names)),
-                ..OpIR::new(molt_ir::OpKind::CheckedAdd)
+                ..OpIR::new(opcode_canonical_kind_table(op.opcode).expect("checked wire operation"))
             };
             assign_multi_result_transport(&mut simple, op, value_names);
             Some(simple)
         }
-        // CheckedMul mirrors CheckedAdd exactly: `var` = results[0] (wrapping
-        // product), `out` = results[1] (overflow flag). Same round-trip
-        // requirement — ssa.rs maps "checked_mul" back to OpCode::CheckedMul.
-        OpCode::CheckedMul => {
-            let mut simple = OpIR {
-                kind: molt_ir::OpKind::CheckedMul,
-                args: Some(operand_args(op, value_names)),
-                ..OpIR::new(molt_ir::OpKind::CheckedMul)
-            };
-            assign_multi_result_transport(&mut simple, op, value_names);
-            Some(simple)
-        }
-
-        // Comparison.
-        OpCode::Eq => Some(operand_op(molt_ir::OpKind::Eq, op, out_var, value_names)),
-        OpCode::Ne => Some(operand_op(molt_ir::OpKind::Ne, op, out_var, value_names)),
-        OpCode::Lt => Some(operand_op(molt_ir::OpKind::Lt, op, out_var, value_names)),
-        OpCode::Le => Some(operand_op(molt_ir::OpKind::Le, op, out_var, value_names)),
-        OpCode::Gt => Some(operand_op(molt_ir::OpKind::Gt, op, out_var, value_names)),
-        OpCode::Ge => Some(operand_op(molt_ir::OpKind::Ge, op, out_var, value_names)),
-        OpCode::Is => Some(operand_op(molt_ir::OpKind::Is, op, out_var, value_names)),
-        OpCode::IsNot => Some(operand_op(molt_ir::OpKind::IsNot, op, out_var, value_names)),
-        OpCode::In => Some(operand_op(molt_ir::OpKind::In, op, out_var, value_names)),
-        OpCode::NotIn => Some(operand_op(molt_ir::OpKind::NotIn, op, out_var, value_names)),
-
-        // Bitwise.
-        OpCode::BitAnd => Some(operand_op(
-            molt_ir::OpKind::BitAnd,
-            op,
-            out_var,
-            value_names,
-        )),
-        OpCode::BitOr => Some(operand_op(molt_ir::OpKind::BitOr, op, out_var, value_names)),
-        OpCode::BitXor => Some(operand_op(
-            molt_ir::OpKind::BitXor,
-            op,
-            out_var,
-            value_names,
-        )),
-        OpCode::BitNot => Some(operand_op(
-            molt_ir::OpKind::BitNot,
-            op,
-            out_var,
-            value_names,
-        )),
+        // The SimpleIR producer spells shifts as Lshift/Rshift. These are
+        // distinct from the canonical Shl/Shr op kinds.
         OpCode::Shl => Some(operand_op(
             molt_ir::OpKind::Lshift,
             op,
@@ -269,12 +215,6 @@ fn lower_op(
             out_var,
             value_names,
         )),
-
-        // Boolean.
-        OpCode::And => Some(operand_op(molt_ir::OpKind::And, op, out_var, value_names)),
-        OpCode::Or => Some(operand_op(molt_ir::OpKind::Or, op, out_var, value_names)),
-        OpCode::Not => Some(operand_op(molt_ir::OpKind::Not, op, out_var, value_names)),
-        OpCode::Bool => Some(operand_op(molt_ir::OpKind::Bool, op, out_var, value_names)),
 
         // Memory.
         OpCode::LoadAttr | OpCode::StoreAttr => {

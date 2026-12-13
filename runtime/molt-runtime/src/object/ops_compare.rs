@@ -4,7 +4,7 @@
 use crate::BuiltinExc;
 use crate::*;
 use molt_obj_model::MoltObject;
-use molt_obj_model::sequence_compare::RichCompareOp;
+use molt_scalar::comparison::RichCompareOp;
 use std::cmp::Ordering;
 
 pub(crate) mod builtin_families;
@@ -141,9 +141,7 @@ fn compare_builtin_equality_value(
     match compare_numbers_outcome(lhs, rhs) {
         CompareOutcome::Ordered(ordering) => return comparison_order_to_value(ordering, op),
         CompareOutcome::Unordered => {
-            return CompareValueOutcome::Value(
-                MoltObject::from_bool(op == RichCompareOp::Ne).bits(),
-            );
+            return CompareValueOutcome::Value(MoltObject::from_bool(op.test_partial(None)).bits());
         }
         CompareOutcome::Error => return CompareValueOutcome::Error,
         CompareOutcome::NotComparable => {}
@@ -272,9 +270,11 @@ impl SequenceComparison {
             && (crate::object::list_storage::native_list(left).is_some()
                 || crate::object::list_storage::native_list(right).is_some())
         {
-            let Some(list) =
-                crate::object::list_storage::ListStorage::admit(py, left, op.method_name())
-            else {
+            let Some(list) = crate::object::list_storage::ListStorage::admit(
+                py,
+                left,
+                crate::NameId::from(op).as_str(),
+            ) else {
                 return MoltObject::none().bits();
             };
             return list.compare(right, op);
@@ -283,9 +283,11 @@ impl SequenceComparison {
             && (crate::object::tuple_storage::native_tuple(left).is_some()
                 || crate::object::tuple_storage::native_tuple(right).is_some())
         {
-            let Some(tuple) =
-                crate::object::tuple_storage::TupleStorage::admit(py, left, op.method_name())
-            else {
+            let Some(tuple) = crate::object::tuple_storage::TupleStorage::admit(
+                py,
+                left,
+                crate::NameId::from(op).as_str(),
+            ) else {
                 return MoltObject::none().bits();
             };
             return tuple.compare(right, op);
@@ -303,7 +305,7 @@ impl SequenceComparison {
                 BuiltinExc::TypeError,
                 &format!(
                     "descriptor '{}' requires a '{}' object but received a '{}'",
-                    op.method_name(),
+                    crate::NameId::from(op).as_str(),
                     expected,
                     type_name(py, obj_from_bits(left)),
                 ),
@@ -536,7 +538,7 @@ fn method_compare(py: &PyToken<'_>, left: u64, right: u64, op: RichCompareOp) ->
             BuiltinExc::TypeError,
             &format!(
                 "descriptor '{}' requires a 'method' object but received a '{}'",
-                op.method_name(),
+                crate::NameId::from(op).as_str(),
                 type_name(py, obj_from_bits(left)),
             ),
         );
@@ -786,9 +788,9 @@ fn compare_builtin_value(
     }
     match compare_numbers_outcome(lhs, rhs) {
         CompareOutcome::Ordered(ordering) => comparison_order_to_value(ordering, rich_order(op)),
-        CompareOutcome::Unordered => {
-            CompareValueOutcome::Value(MoltObject::from_bool(false).bits())
-        }
+        CompareOutcome::Unordered => CompareValueOutcome::Value(
+            MoltObject::from_bool(rich_order(op).test_partial(None)).bits(),
+        ),
         CompareOutcome::Error => CompareValueOutcome::Error,
         CompareOutcome::NotComparable => compare_builtin_storage(_py, lhs, rhs, rich_order(op)),
     }

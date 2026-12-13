@@ -14,6 +14,7 @@ use molt_ir::code_slots::ProgramSlotKind;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 use molt_ir::native_callable_abi::NativeCallableMachineType;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+pub(crate) use molt_ir::tir::op_semantics::{CheckedBinary, RichCompareOp};
 
 /// The machine shape of a backend value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,42 +34,13 @@ pub(crate) enum MachineKind {
     Address,
 }
 
-/// A comparison of two floats. Every ordered comparison is false when either
-/// operand is NaN.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FloatComparison {
-    OrderedEqual,
-    /// True when the operands differ or either is NaN (`nan != nan`,
-    /// `bool(nan)`).
-    UnorderedOrNotEqual,
-    OrderedLess,
-    OrderedLessOrEqual,
-    OrderedGreater,
-    OrderedGreaterOrEqual,
-}
-
-/// A comparison of two words as signed integers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum IntComparison {
-    Equal,
-    NotEqual,
-    SignedLess,
-    SignedLessOrEqual,
-    SignedGreater,
-    SignedGreaterOrEqual,
-}
-
 /// A two-operand machine integer instruction. Arithmetic wraps; a shift
 /// count outside `[0, 63]` and a zero divisor are undefined, so the walker
 /// proves them first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntBinary {
-    Add,
-    Sub,
-    Mul,
-    And,
-    Or,
-    Xor,
+    Arithmetic(molt_ir::tir::op_semantics::Arithmetic),
+    Bitwise(molt_ir::tir::op_semantics::Bitwise),
     ShiftLeft,
     ShiftRightArithmetic,
     /// The shift that fills with zeros.
@@ -79,20 +51,10 @@ pub(crate) enum IntBinary {
     SignedRemainder,
 }
 
-/// A machine integer instruction that also answers whether the signed
-/// result overflowed 64 bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CheckedBinary {
-    Add,
-    Mul,
-}
-
 /// A two-operand IEEE float instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FloatBinary {
-    Add,
-    Sub,
-    Mul,
+    Arithmetic(molt_ir::tir::op_semantics::Arithmetic),
     Divide,
     /// The remainder with the dividend's sign (C `fmod`).
     Remainder,
@@ -268,9 +230,10 @@ pub(crate) trait CodegenBuilder: BranchBuilder {
         right: Self::Word,
         no_signed_wrap: bool,
     ) -> Self::Word;
+    /// Compare signed words. Unsigned addresses use WordBuilder.
     fn int_compare(
         &mut self,
-        comparison: IntComparison,
+        comparison: RichCompareOp,
         left: Self::Word,
         right: Self::Word,
     ) -> Self::Predicate;
@@ -311,9 +274,10 @@ pub(crate) trait CodegenBuilder: BranchBuilder {
     fn float_sqrt(&mut self, value: Self::Value) -> Self::Value;
     fn float_negate(&mut self, value: Self::Value) -> Self::Value;
     fn float_constant(&mut self, value: f64) -> Self::Value;
+    /// Compare IEEE operands. Only Ne accepts an unordered pair.
     fn float_compare(
         &mut self,
-        comparison: FloatComparison,
+        comparison: RichCompareOp,
         left: Self::Value,
         right: Self::Value,
     ) -> Self::Predicate;

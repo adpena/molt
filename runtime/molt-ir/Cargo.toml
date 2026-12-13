@@ -7,8 +7,8 @@ rust-version.workspace = true
 license = "Apache-2.0"
 
 # Leaf IR vocabulary and SimpleIR transport for the compiler crate graph
-# decomposition. Its only workspace dependency owns the lossless Python text
-# primitive shared by the parser and standalone Rust output.
+# decomposition. Its leaf dependencies own Python identities, exact scalar
+# operations and lossless text shared with discovery and standalone output.
 
 [package.metadata.molt]
 # Files outside this crate that its build reads, relative to this crate as
@@ -23,6 +23,7 @@ build-inputs = [
 ]
 
 [dependencies]
+molt-scalar = { path = "../molt-scalar" }
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 molt-python-identity = { path = "../molt-python-identity" }
 molt-python-text = { path = "../molt-python-text" }

@@ -1161,6 +1161,30 @@ in an operation body over a small set of TIR primitives. For `ConstBool`, the de
 the typed boolean immediate to its result. Verification reads the same signature, folding
 reads the same body, and backend builders choose the instruction for the primitive.
 
+[Executable TIR](foundation/25_op_kind_registry.md#executing-the-definition-hf-1069-hf-1075-hf-1080)
+connects editable functions, execution and validation in one dependency
+chain. Arithmetic, integral bitwise operations and rich comparisons now
+reach test execution across the SimpleIR round trip and the two target
+plans. The C API and the compiler share the comparison identity through
+the layout-independent leaf. The oracle now uses the operation registry's
+value identity when replaying SSA moves. A reduced witness must reproduce
+the first wrong result at the same typed pipeline position. Batching many
+observations in one program amortizes the measured compiler rebuild for
+each backend. The next cost to remove is that rebuild on unaffected edits.
+Keep the compiled-function comparison independent of the operation body
+when extending to guards, runtime effects and emitted instructions. Carry
+the verified borrow into the production phase transitions (HF-1077) when
+the pass manager can name each invalidated invariant. A mutating pass must
+return evidence for its output phase before that phase's consumers run.
+Use the same transfer function on constants and intervals in the lattice
+solver (HF-1076). Keep reachability and sparse edge scheduling in the
+solver, and expose its converged result as a typed query. The test-only
+borrow and the shared arithmetic transfers are partial implementations.
+Neither the whole-program solver nor the typed pass sequence has landed.
+The 1,000× target still requires matched product builds. Measure function
+validation separately from rebuilding its test binary and from compiling
+a product.
+
 Purity: each rule row is a function of (node, its module's symbol table, tables), plus the settled
 import provider for `Import` rows and the module slot table for global routes, both per-module
 inputs. Ids are keyed by symbol-table block, never by a global counter; constants intern in a
