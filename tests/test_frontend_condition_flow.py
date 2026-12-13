@@ -525,9 +525,17 @@ def test_conditional_walrus_retains_unbound_guard(body: str, phi: bool) -> None:
 
 @pytest.mark.parametrize("phi", [False, True])
 def test_conditional_walrus_joins_local_type_hint(phi: bool) -> None:
-    ops = _poll_ops(
-        "async def f(flag):\n    x = 1\n    flag and (x := 'text')\n    return x\n",
+    # Keep x in a synchronous local home. The enclosing cell supplies the
+    # unknown predicate, so the visitor has to merge both types of x.
+    ops = _ops(
+        "def factory(flag):\n"
+        "    def f():\n"
+        "        x = 1\n"
+        "        flag and (x := 'text')\n"
+        "        return x\n"
+        "    return f\n",
         phi=phi,
+        function_name="py.condition_flow.f",
     )
     loads = [
         op
@@ -731,21 +739,17 @@ def test_sync_body_preserves_evaluation_and_only_emits_normal_successors(
             + indent(body, "    ")
             + "except ValueError:\n    effect('caught')\n"
         )
-    function = (
-        "def probe("
-        + ("self, " if method else "")
-        + "effect):\n"
-        + indent(body + "effect('successor')\n", "    ")
+    # reachable_statement_prefix consumes binding completions for synchronous
+    # closures. Capture the effect in both the function and the method.
+    function = ("def probe(self):\n" if method else "def probe():\n") + indent(
+        body + "effect('successor')\n", "    "
     )
-    source = "class Owner:\n" + indent(function, "    ") if method else function
-    generator = SimpleTIRGenerator(module_name="condition_flow", enable_phi=False)
-    generator.visit(generator.prepare_source(source))
-    (ops,) = [
-        body["ops"]
-        for body in generator.to_json()["functions"]
-        if body["name"].endswith(".probe")
-    ]
-    strings = {op["s_value"] for op in ops if op["kind"] == "const_str"}
+    definition = "class Owner:\n" + indent(function, "    ") if method else function
+    source = "def factory(effect):\n" + indent(definition, "    ")
+    source += "    return Owner\n" if method else "    return probe\n"
+    symbol = "Owner_probe" if method else "probe"
+    ops = _ops(source, phi=False, function_name=f"py.condition_flow.{symbol}")
+    strings = {op.args[0] for op in ops if op.kind == "CONST_STR"}
     assert {"evaluated", "raised"} <= strings
     assert ("caught" in strings) is caught
     assert ("successor" in strings) is caught
