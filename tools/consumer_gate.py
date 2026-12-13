@@ -667,6 +667,106 @@ def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
     )
 
 
+def format_failures(root: Path, changed: Sequence[str]) -> list[str]:
+    """The landing's own formatters (the plan's ``repair``), checking only the
+    changed files: an unformatted file fails here, not in a later landing."""
+    present = [path for path in changed if (root / path).is_file()]
+    python = [path for path in present if path.endswith((".py", ".pyi"))]
+    rust = [path for path in present if path.endswith(".rs")]
+    commands = []
+    if python:
+        commands.append(
+            [sys.executable, "-m", "ruff", "format", "--check", "--force-exclude"]
+            + python
+        )
+    if rust:
+        commands.append([sys.executable, "tools/check_rustfmt.py", *rust])
+    environment = proof_child_environment(os.environ)
+    return [
+        shlex.join(command)
+        for command in commands
+        if _COMMANDS.run(command, cwd=root, env=environment).returncode != 0
+    ]
+
+
+def owned_tests(graph: DependencyGraph, changed: Sequence[str]) -> list[str]:
+    """The tests a change owns outright, slow cases included.
+
+    A changed test runs itself. A test that names a changed script by path
+    runs it, so it is that script's reader, not a data reader. An apparatus
+    suite whose owned path changed is the apparatus's own proof.
+    """
+    from tools.dirty_tree_policy import is_ignored
+    from tools.test_dependency_graph import is_test_file
+
+    tests = set(graph.tests)
+    scripts = {
+        path for path in changed if path.endswith(".py") and not is_test_file(path)
+    }
+    own = {path for path in changed if path in tests}
+    own |= {test for test in tests if graph.inputs[test].files & scripts}
+    own |= {
+        test
+        for test, owns in graph.apparatus_suites().items()
+        if test in tests and any(is_ignored(path, owns) for path in changed)
+    }
+    return sorted(own)
+
+
+def first_checks(
+    root: Path,
+    changed: Sequence[str],
+    *,
+    graph: DependencyGraph,
+    config: GateConfig | None,
+    own: bool = True,
+) -> tuple[str | None, list[str]]:
+    """The change's cheapest proofs, before any build or farm: the formatters,
+    then its own tests with their slow cases (2026-12-13: a 7.4 s failure
+    surfaced after 46 minutes of landing). ``own=False`` (a bypass or a
+    caller's own pytest session) checks format only. Return the failure, if
+    any, and the own tests that ran, which the importer run then skips."""
+    from tools.molt_dev_policy import pytest_needs_backend
+    from tools.proof_plan import local_pytest_argv
+
+    started = time.monotonic()
+    if failed := format_failures(root, changed):
+        return (
+            "consumer-gate: unformatted changed files (`python tools/molt_dev.py "
+            "fix` repairs them):\n" + "\n".join(f"  {command}" for command in failed),
+            [],
+        )
+    print(f"consumer-gate: format checked in {time.monotonic() - started:.1f} s")
+    if not own:
+        return None, []
+    builds = importer_needs(root, config).builds
+    owned = [
+        test
+        for test in owned_tests(graph, changed)
+        if test not in builds and not pytest_needs_backend(graph, [test])
+    ]
+    if not owned:
+        return None, []
+    started = time.monotonic()
+    command = local_pytest_argv(
+        owned, (), memory_units=config.pytest_memory_units if config else None
+    )
+    print(
+        f"consumer-gate: {len(owned)} own test file(s) first, slow included: "
+        + " ".join(owned),
+        flush=True,
+    )
+    if _COMMANDS.run(
+        [sys.executable, *command[1:]],
+        cwd=root,
+        env=proof_child_environment(os.environ),
+        timeout=IMPORTER_RUN_TIMEOUT_S,
+    ).returncode:
+        return "consumer-gate: the change's own tests failed", owned
+    print(f"consumer-gate: own tests passed in {time.monotonic() - started:.0f} s")
+    return None, owned
+
+
 def presubmit_pytest_argv(
     root: Path, tests: Sequence[str], config: GateConfig | None = None
 ) -> list[str]:
@@ -758,6 +858,26 @@ def run(
         )
         if error := main_controller_plan_error(root, main):
             return refuse(f"consumer-gate: {error}", failed_static_gates=[error])
+    # A changed module selects the tests that reach the definitions it
+    # changes, not every test below a conftest that uses one of its functions.
+    # Selection already loaded this exact Git tree. A partial checkout still
+    # needs its own live reads, including changes outside the commit.
+    graph = (
+        config.dependency_graph()
+        if exact and config is not None and config.dependency_graph is not None
+        else load_graph(root)
+    )
+    needs = importer_needs(root, config)
+    build_owners = needs.builds
+    failure, owned = first_checks(
+        root,
+        changed,
+        graph=graph,
+        config=config,
+        own=pytest_args is None and bypass_importers is None,
+    )
+    if failure is not None:
+        return refuse(failure, failed_tests=owned)
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
     failed = run_static_gates(root, statics)
     if failed:
@@ -773,18 +893,7 @@ def run(
             + "\n".join(f"  {command}" for command in failed),
             failed_commit_gates=failed,
         )
-    # A changed module selects the tests that reach the definitions it
-    # changes, not every test below a conftest that uses one of its functions.
-    # Selection already loaded this exact Git tree. A partial checkout still
-    # needs its own live reads, including changes outside the commit.
-    graph = (
-        config.dependency_graph()
-        if exact and config is not None and config.dependency_graph is not None
-        else load_graph(root)
-    )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
-    needs = importer_needs(root, config)
-    build_owners = needs.builds
     landing_built = {
         test: build_owners[test] for test in readers.importers if test in build_owners
     }
@@ -824,7 +933,11 @@ def run(
                 + ", ".join(deferred_readers),
                 flush=True,
             )
-    run_now = [test for test in readers.importers if test not in landing_built]
+    run_now = [
+        test
+        for test in readers.importers
+        if test not in landing_built and test not in owned
+    ]
     bypassed: list[str] = []
     if bypass_importers is not None:
         own_tests = [
