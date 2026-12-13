@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -404,7 +405,12 @@ def render_rust_header(data: dict) -> str:
     layout = data["object_header"]
     size, alignment, offsets, widths = _header_layout(data)
 
+    # Generated code tests flag bits that no other object fact names, such as
+    # the refcount-custody bits; this digest binds every header bit position.
+    canonical = json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()
+    fingerprint = int.from_bytes(hashlib.sha256(canonical).digest()[:8], "big")
     lines = [
+        f"pub const HEADER_LAYOUT_FINGERPRINT: u64 = 0x{fingerprint:016x};",
         f"pub const HEADER_SIZE_BYTES: i32 = {size};",
         f"pub const HEADER_ALLOC_ALIGN_BYTES: usize = {alignment};",
     ]

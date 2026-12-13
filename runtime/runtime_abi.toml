@@ -1726,8 +1726,8 @@ object_tag = 0x41
 type_tag = 0x54
 
 [generated_object_identity]
-revision = 80
-fingerprint = "ab0f156cf9d92aba"
+revision = 81
+fingerprint = "e37d197b5aeed189"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

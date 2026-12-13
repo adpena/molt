@@ -34,6 +34,7 @@ pub const QNAN_TAG_PTR_I64: i64 = (QNAN | TAG_PTR) as i64;
 pub const TAG_PENDING: u64 = 0x0005000000000000;
 pub const QNAN_TAG_PENDING_I64: i64 = (QNAN | TAG_PENDING) as i64;
 
+pub const HEADER_LAYOUT_FINGERPRINT: u64 = 0xa426937b3c7f208c;
 pub const HEADER_SIZE_BYTES: i32 = 16;
 pub const HEADER_ALLOC_ALIGN_BYTES: usize = 8;
 pub const HEADER_TYPE_ID_OFFSET: i32 = -16;
@@ -7382,13 +7383,13 @@ const _: () = {
     );
 };
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xab0f156cf9d92aba;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 80;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xe37d197b5aeed189;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 81;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_ab0f156cf9d92aba_", $mode, "_v80")
+        concat!("molt_generated_object_abi_e37d197b5aeed189_", $mode, "_v81")
     };
 }

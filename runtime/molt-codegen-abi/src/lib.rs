@@ -345,10 +345,11 @@ pub struct GeneratedObjectAbiFacts {
     pub cell_payload_abi: u64,
     pub builtin_type_tags_abi: u64,
     pub class_shaped_storage_abi: u64,
+    pub header_layout_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 109] {
+    pub const fn words(self) -> [u64; 110] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -459,6 +460,7 @@ impl GeneratedObjectAbiFacts {
             self.cell_payload_abi,
             self.builtin_type_tags_abi,
             self.class_shaped_storage_abi,
+            self.header_layout_fingerprint,
         ]
     }
 
@@ -592,6 +594,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     cell_payload_abi: CELL_PAYLOAD_ABI,
     builtin_type_tags_abi: BUILTIN_TYPE_TAGS_ABI,
     class_shaped_storage_abi: CLASS_SHAPED_STORAGE_ABI,
+    header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
 };
 
 /// The runtime callable identity scheme that generated code embeds (HF-881):
@@ -652,6 +655,8 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// binds the exception prefix, layout tags and typed member positions.
 /// Revision 28 binds the allocation bins and the packed lifecycle plan.
 /// Revision 29 binds GC membership geometry and the head encoding.
+/// Revision 81 binds every object-header bit position, including the
+/// refcount-custody flags that no other word names, one appended word.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",
