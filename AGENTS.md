@@ -98,6 +98,11 @@ consumers. Change the source or generator and regenerate projections together.
 - **Registration.** Every registration needs a proven producer, including test filters
   in the selected crate and features. Retire consumers with the last producer.
   `tools/op_kinds/census.py` owns op-kind proof.
+- **No special cases.** Refuse a fix keyed on one name, one syntactic shape or one program,
+  for correctness as for speed. Name the general mechanism and the fact it carries. The only
+  partial form is that mechanism with fewer sources wired. An open class stays red with a
+  ledger row. Never close it with a case, a tolerance or a workaround. The Python pipeline's
+  behaviour is evidence, not specification. Distill its contract and never port its cases.
 - **Lifetime.** Nothing is created without its end. Every piece of state (bytes, refs,
   branches, worktrees, tests, rows, records) gets an owner, a bound and an ending event when
   it is created. The writer enforces the bound. Never police what is left over with floors,
