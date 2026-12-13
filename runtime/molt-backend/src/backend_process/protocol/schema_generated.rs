@@ -1345,6 +1345,125 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) filesystem: Option<ProgramFilesystemResult>,
 }
 
+/// One operation kind total.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageKindCount {
+    pub(crate) kind: String,
+    pub(crate) count: u64,
+}
+
+/// One function's operation and location counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageFunctionCount {
+    pub(crate) function: String,
+    pub(crate) ops: u64,
+    pub(crate) source_site_ops: u64,
+}
+
+/// One source line's operations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageLineCount {
+    pub(crate) source_file: String,
+    pub(crate) line: u64,
+    pub(crate) ops: u64,
+}
+
+/// Events in one ownership category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageCategoryCount {
+    pub(crate) category: String,
+    pub(crate) events: u64,
+}
+
+/// Events of one operation kind and category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageCategoryKind {
+    pub(crate) category_kind: String,
+    pub(crate) events: u64,
+}
+
+/// One source line's events in one category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageCategoryLine {
+    pub(crate) source_file: String,
+    pub(crate) line: u64,
+    pub(crate) category: String,
+    pub(crate) events: u64,
+}
+
+/// Counts over the ordered compiler input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageOperationCounts {
+    pub(crate) function_count: u64,
+    pub(crate) op_count: u64,
+    pub(crate) call_op_count: u64,
+    pub(crate) op_kind_count: u64,
+    pub(crate) op_kind_top: Vec<ImageKindCount>,
+    pub(crate) top_functions_by_ops: Vec<ImageFunctionCount>,
+    pub(crate) function_order_hash: String,
+}
+
+/// Operation locations before linking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageSites {
+    pub(crate) attributed_op_count: u64,
+    pub(crate) unattributed_op_count: u64,
+    pub(crate) function_count_with_source: u64,
+    pub(crate) line_count: u64,
+    pub(crate) explicit_source_line_count: u64,
+    pub(crate) line_marker_fallback_count: u64,
+    pub(crate) source_site_digest: String,
+    pub(crate) top_source_lines_by_ops: Vec<ImageLineCount>,
+}
+
+/// Allocation and ownership diagnostics before linking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageOwnership {
+    pub(crate) event_count: u64,
+    pub(crate) source_attributed_event_count: u64,
+    pub(crate) unattributed_event_count: u64,
+    pub(crate) events_by_category: Vec<ImageCategoryCount>,
+    pub(crate) top_category_kinds: Vec<ImageCategoryKind>,
+    pub(crate) top_source_lines_by_events: Vec<ImageCategoryLine>,
+    pub(crate) allocation_ownership_digest: String,
+}
+
+/// An ordered fold of exact symbolic body observations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageObservation {
+    pub(crate) backend_ir: ImageOperationCounts,
+    pub(crate) source_sites: ImageSites,
+    pub(crate) allocation_ownership: ImageOwnership,
+    pub(crate) observed_bodies: u64,
+    pub(crate) reused_bodies: u64,
+}
+
+/// Inspect symbolic bodies by digest without consuming the link selection. Supply a partial lease only for requested positions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageRequest {
+    pub(crate) digests: String,
+    pub(crate) ir_path: Option<String>,
+}
+
+/// A completed observation or the outstanding positions for this order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageResponse {
+    pub(crate) missing_functions: Vec<u32>,
+    pub(crate) observation: Option<ImageObservation>,
+}
+
 /// Admit the finalized program for pre-link policy and hold it for compilation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

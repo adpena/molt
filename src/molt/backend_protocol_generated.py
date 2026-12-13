@@ -1358,6 +1358,135 @@ class ProgramRevisionResponse(
     filesystem: ProgramFilesystemResult | None
 
 
+class ImageKindCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One operation kind total."""
+
+    kind: str
+    count: int
+
+
+class ImageFunctionCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One function's operation and location counts."""
+
+    function: str
+    ops: int
+    source_site_ops: int
+
+
+class ImageLineCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source line's operations."""
+
+    source_file: str
+    line: int
+    ops: int
+
+
+class ImageCategoryCount(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Events in one ownership category."""
+
+    category: str
+    events: int
+
+
+class ImageCategoryKind(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Events of one operation kind and category."""
+
+    category_kind: str
+    events: int
+
+
+class ImageCategoryLine(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One source line's events in one category."""
+
+    source_file: str
+    line: int
+    category: str
+    events: int
+
+
+class ImageOperationCounts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Counts over the ordered compiler input."""
+
+    function_count: int
+    op_count: int
+    call_op_count: int
+    op_kind_count: int
+    op_kind_top: tuple[ImageKindCount, ...]
+    top_functions_by_ops: tuple[ImageFunctionCount, ...]
+    function_order_hash: str
+
+
+class ImageSites(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """Operation locations before linking."""
+
+    attributed_op_count: int
+    unattributed_op_count: int
+    function_count_with_source: int
+    line_count: int
+    explicit_source_line_count: int
+    line_marker_fallback_count: int
+    source_site_digest: str
+    top_source_lines_by_ops: tuple[ImageLineCount, ...]
+
+
+class ImageOwnership(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Allocation and ownership diagnostics before linking."""
+
+    event_count: int
+    source_attributed_event_count: int
+    unattributed_event_count: int
+    events_by_category: tuple[ImageCategoryCount, ...]
+    top_category_kinds: tuple[ImageCategoryKind, ...]
+    top_source_lines_by_events: tuple[ImageCategoryLine, ...]
+    allocation_ownership_digest: str
+
+
+class ImageObservation(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An ordered fold of exact symbolic body observations."""
+
+    backend_ir: ImageOperationCounts
+    source_sites: ImageSites
+    allocation_ownership: ImageOwnership
+    observed_bodies: int
+    reused_bodies: int
+
+
+class ImageRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Inspect symbolic bodies by digest without consuming the link selection. Supply a partial lease only for requested positions."""
+
+    digests: str
+    ir_path: str | None
+
+
+class ImageResponse(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A completed observation or the outstanding positions for this order."""
+
+    missing_functions: tuple[int, ...]
+    observation: ImageObservation | None
+
+
 class LinkPrepareRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):

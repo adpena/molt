@@ -30,6 +30,7 @@ fn response(error: Option<String>, pong: bool) -> DaemonResponse {
         syntax_facts: None,
         owner_scans: None,
         program_revision: None,
+        image: None,
         link_prepare: None,
     }
 }
@@ -64,6 +65,7 @@ pub(super) fn serve_protocol_syntax_facts(
 struct StdioSession {
     resources: super::BackendResources,
     owners: OwnerSession,
+    images: super::image::Observations,
     #[cfg(feature = "native-backend")]
     prepared: super::prepared_link::PreparedLinkSession,
 }
@@ -167,6 +169,18 @@ fn handle_answer(
     }
     if request.ping.unwrap_or(false) {
         return (response(None, true), None);
+    }
+    if request.image.is_some() {
+        return (
+            match session.images.observe(&mut session.owners, &request) {
+                Ok(report) => DaemonResponse {
+                    image: Some(report),
+                    ..response(None, false)
+                },
+                Err(error) => response(Some(error), false),
+            },
+            None,
+        );
     }
     #[cfg(feature = "native-backend")]
     if let Some(link) = &request.link_release {

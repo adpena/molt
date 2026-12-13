@@ -6779,21 +6779,12 @@ def test_retired_fresh_result_prefix_configuration_is_rejected(tmp_path):
 
 
 def test_owned_builtin_lookup_is_not_an_allocation_or_name_alias() -> None:
-    from molt.compiler_analysis.backend_ir import backend_ir_allocation_categories
-
     data = _gen().load_table()
     py = _load_generated_py()
     assert "builtin_func" in data["classifier_owned_value"]
     assert "builtin_func" not in data["classifier_owned_alias"]
     assert "builtin_func" not in data["classifier_no_heap_move"]
     assert "Copy" not in data["escape_alloc_site_opcodes"]
-    for name in (None, "len", "molt_len"):
-        op = {"kind": "builtin_func", "s_value": "molt_len", "out": "result"}
-        if name is not None:
-            op.update(builtin_name=name, args=["name"])
-        categories = backend_ir_allocation_categories(op)
-        assert "owned_value_root" in categories
-        assert "heap_alloc_root" not in categories
     assert "builtin_func" in py.BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS
     for acquired in (
         "builtin_func",

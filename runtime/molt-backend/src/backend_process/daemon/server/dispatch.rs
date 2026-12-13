@@ -79,6 +79,18 @@ fn handle_versioned_request(
         )
     };
 
+    if req.image.is_some() {
+        let _slot = state.compile_slot();
+        return match state.images.observe(owners, &req) {
+            Ok(report) => {
+                let mut response =
+                    daemon_jobs_response(Vec::new(), include_health.then(|| state.health()));
+                response.image = Some(report);
+                (response, RequestActivity::Work)
+            }
+            Err(error) => refuse(error),
+        };
+    }
     if let Some(request) = &req.link_release {
         if req.jobs.is_some()
             || req.link_prepare.is_some()

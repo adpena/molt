@@ -7,6 +7,7 @@ import re
 from tools.generator_io import rustfmt_source
 
 from . import render_wire as _wire
+from .render_python import binary_image_facts
 from .frontend_effects import frame_location_kinds
 from .primitive_effects import render_primitive_effects_rs
 from .registration import (
@@ -225,6 +226,37 @@ def _render_proof_kinds(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_image_facts(data: dict) -> str:
+    categories = binary_image_facts(data)
+    fields = "".join(f"pub {field}: bool,\n" for field in categories)
+    aliases = {
+        alias: row["canonical"]
+        for row in data.get("kind", [])
+        for alias in row.get("aliases", [])
+    }
+
+    def facts(kind: str) -> str:
+        canonical = aliases.get(kind, kind)
+        fields = ", ".join(
+            f"{field}: {str(canonical in kinds).lower()}"
+            for field, kinds in categories.items()
+        )
+        name = _wire.kind_ref(canonical) if canonical != kind else "kind"
+        return f"BinaryImageFacts {{ canonical: {name}, {fields} }}"
+
+    return (
+        "#[derive(Clone, Copy)]\npub struct BinaryImageFacts {\n"
+        f"pub canonical: OpKind,\n{fields}}}\n"
+        + _wire.fact(
+            data,
+            "binary_image_facts",
+            "BinaryImageFacts",
+            {kind: facts(kind) for kind in registered_simpleir_kinds(data)},
+            "unreachable!()",
+        )
+    )
+
+
 def _render_rs_unformatted(data: dict) -> str:
     opcodes = data["opcode"]
     kinds = data.get("kind", [])
@@ -232,6 +264,7 @@ def _render_rs_unformatted(data: dict) -> str:
     out: list[str] = [_RS_HEADER]
 
     out.append(_wire.render_enum(data))
+    out.append(_render_image_facts(data))
     # Keep Ruff in discovery. The exhaustive match expands where the
     # frontend and IR types meet, using the same rows as the Python emitter.
     lowering = frontend_wire_kinds(data)

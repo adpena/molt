@@ -3,6 +3,7 @@ mod config;
 #[cfg(molt_backend_daemon)]
 mod daemon;
 mod emit;
+mod image;
 mod input;
 mod io_limits;
 mod memory_guard;

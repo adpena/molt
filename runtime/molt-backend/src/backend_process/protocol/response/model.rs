@@ -79,6 +79,8 @@ pub(crate) struct DaemonResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) program_revision: Option<super::super::schema_generated::ProgramRevisionResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<super::super::schema_generated::ImageResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) link_prepare: Option<super::super::schema_generated::LinkPrepareResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) owner_scans: Option<super::super::schema_generated::OwnerScansResponse>,

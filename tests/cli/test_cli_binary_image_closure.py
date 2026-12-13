@@ -15,24 +15,45 @@ from molt.cli import binary_image_analysis as cli_binary_image_analysis
 from molt.cli import module_resolution as cli_module_resolution
 from molt.cli.cache_keys import FunctionDigests
 from molt.cli import function_records
-from molt.compiler_analysis.backend_ir import backend_ir_binary_image_analysis_payload
-from molt.compiler_analysis.backend_ir import backend_ir_allocation_categories
+from molt.cli.syntax_facts import SyntaxFactsError
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
-def test_image_capture_events_use_shared_positive_local_operand_facts() -> None:
-    for kind in ["add", "index", "get_attr_name", "future_callback"]:
-        assert "heap_exposure" in backend_ir_allocation_categories(
-            {"kind": kind, "args": ["obj"]}
-        )
+def test_image_capture_events_use_shared_positive_local_operand_facts(
+    tmp_path: Path,
+) -> None:
+    def observe(ops):
+        function = {
+            "name": "events",
+            "return_abi": "void",
+            "params": [],
+            "execution_context": "inherited",
+            "ops": ops,
+        }
+        return cli_backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
+            project_root=tmp_path,
+            ir={"functions": [function]},
+            function_digests=FunctionDigests(),
+        ).payload["allocation_ownership"]["events_by_category"]
+
+    for kind in ["add", "index", "get_attr_name"]:
+        assert "heap_exposure" in observe([{"kind": kind, "args": ["obj"]}])
     for kind in ["inc_ref", "release", "copy", "is"]:
-        assert "heap_exposure" not in backend_ir_allocation_categories(
-            {"kind": kind, "args": ["obj"]}
-        )
-    assert "heap_exposure" not in backend_ir_allocation_categories(
-        {"kind": "call", "args": []}
+        assert "heap_exposure" not in observe([{"kind": kind, "args": ["obj"]}])
+    assert "heap_exposure" not in observe(
+        [{"kind": "call", "s_value": "callee", "args": []}]
     )
+    for name in (None, "len", "molt_len"):
+        op = {"kind": "builtin_func", "s_value": "molt_len", "out": "result"}
+        if name is not None:
+            op.update(builtin_name=name, args=["name"])
+        categories = observe([op])
+        assert "owned_value_root" in categories
+        assert "heap_alloc_root" not in categories
+    # The transport refuses an unregistered kind before any local-only proof.
+    with pytest.raises(SyntaxFactsError, match="future_callback"):
+        observe([{"kind": "future_callback", "args": ["obj"]}])
 
 
 def _resolve_entry(
@@ -138,37 +159,44 @@ def test_project_config_rejects_ambiguous_entry_selectors(tmp_path: Path) -> Non
 def test_backend_ir_and_artifact_analysis_attach_to_same_contract(
     tmp_path: Path,
 ) -> None:
-    ir_payload = backend_ir_binary_image_analysis_payload(
-        {
-            "functions": [
-                {
-                    "name": "app__run",
-                    "source_file": "app.py",
-                    "ops": [
-                        {
-                            "kind": "const",
-                            "source_line": 3,
-                            "col_offset": 11,
-                            "end_col_offset": 12,
-                        },
-                        {
-                            "kind": "call",
-                            "s_value": "helper__value",
-                            "args": ["input"],
-                            "source_line": 4,
-                        },
-                        {
-                            "kind": "object_new_bound",
-                            "source_line": 5,
-                            "defines_del": True,
-                        },
-                        {"kind": "borrow", "source_line": 6},
-                        {"kind": "release", "source_line": 7},
-                        {"kind": "stack_alloc", "source_line": 8},
-                    ],
-                }
-            ]
-        }
+    ir_payload = (
+        cli_backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
+            project_root=tmp_path,
+            function_digests=FunctionDigests(),
+            ir={
+                "functions": [
+                    {
+                        "name": "app__run",
+                        "return_abi": "void",
+                        "params": [],
+                        "execution_context": "inherited",
+                        "source_file": "app.py",
+                        "ops": [
+                            {
+                                "kind": "const",
+                                "source_line": 3,
+                                "col_offset": 11,
+                                "end_col_offset": 12,
+                            },
+                            {
+                                "kind": "call",
+                                "s_value": "helper__value",
+                                "args": ["input"],
+                                "source_line": 4,
+                            },
+                            {
+                                "kind": "object_new_bound",
+                                "source_line": 5,
+                                "defines_del": True,
+                            },
+                            {"kind": "borrow", "source_line": 6},
+                            {"kind": "release", "source_line": 7},
+                            {"kind": "stack_alloc", "source_line": 8},
+                        ],
+                    }
+                ]
+            },
+        ).payload
     )
     binary = tmp_path / "app_molt"
     obj = tmp_path / "app.o"
@@ -236,10 +264,13 @@ def test_backend_ir_analysis_cache_reuses_identical_ir_payload(
         "functions": [
             {
                 "name": "app__run",
+                "return_abi": "void",
+                "params": [],
+                "execution_context": "inherited",
                 "source_file": "app.py",
                 "ops": [
                     {"kind": "const", "source_line": 3},
-                    {"kind": "call", "source_line": 4},
+                    {"kind": "call", "source_line": 4, "s_value": "callee"},
                     {"kind": "object_new_bound", "source_line": 5},
                 ],
             }
@@ -264,7 +295,9 @@ def test_backend_ir_analysis_cache_reuses_identical_ir_payload(
         cli_backend_ir_analysis_cache, "stable_payload_hash", bounded_hash
     )
     monkeypatch.delenv("MOLT_VERIFY_FUNCTION_DIGESTS", raising=False)
-    _, seeds = function_records.encode_lowering_record(b"", ir["functions"])
+    _, seeds = function_records.encode_lowering_record(
+        b"", ir["functions"], wire_owners={"app__run"}
+    )
     owner = FunctionDigests(seeds)
 
     def unexpected_encode(_function):
@@ -301,10 +334,15 @@ def test_backend_ir_analysis_cache_preserves_order_source_and_header_inputs(
     monkeypatch.setenv("MOLT_BUILD_STATE_DIR", str(tmp_path / "state"))
     first = {
         "name": "first",
+        "params": [],
+        "return_abi": "void",
+        "execution_context": "inherited",
         "source_file": "app.py",
-        "ops": [{"kind": "call", "args": ["value"], "source_line": 3}],
+        "ops": [
+            {"kind": "call", "s_value": "callee", "args": ["value"], "source_line": 3}
+        ],
     }
-    second = {"name": "second", "ops": []}
+    second = {"name": "second", "params": [], "return_abi": "void", "ops": []}
     variants = [
         {"functions": [first, second]},
         {"functions": [second, first]},

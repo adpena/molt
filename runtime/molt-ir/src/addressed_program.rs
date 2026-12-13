@@ -899,6 +899,12 @@ impl AddressedProgram {
         &self.digests
     }
 
+    /// Borrow an admitted, still symbolic body for a read-only observation.
+    /// It stays available for the link's independent choice of fragments.
+    pub fn symbolic_body(&self, digest: &FunctionDigest) -> Option<&FunctionIR> {
+        self.shipped.get(digest).map(|body| body.function.as_ref())
+    }
+
     pub fn ships(&self, digest: &FunctionDigest) -> bool {
         self.shipped.contains_key(digest)
     }

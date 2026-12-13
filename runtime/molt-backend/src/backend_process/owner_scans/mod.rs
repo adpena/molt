@@ -280,6 +280,7 @@ impl SourceRevisions {
 /// the source generations it uses, and replaces a changed path atomically.
 #[derive(Default)]
 pub(super) struct OwnerSession {
+    pub(super) image_request: Option<super::image::Pending>,
     syntax_parallelism: Option<usize>,
     operation: Option<u64>,
     program: program::ProgramState,
@@ -442,6 +443,19 @@ impl OwnerSession {
             self.held_initializers.remove(&module);
         }
         Ok(fragments)
+    }
+
+    pub(super) fn symbolic_body(&self, digest: &FunctionDigest) -> Option<&molt_ir::FunctionIR> {
+        self.held_application
+            .as_ref()
+            .and_then(|program| program.symbolic_body(digest))
+            .or_else(|| {
+                let module = self.initializer_owners.get(digest)?;
+                self.held_initializers
+                    .get(module)?
+                    .program
+                    .symbolic_body(digest)
+            })
     }
 
     pub(super) fn begin(&mut self, operation: u64) {

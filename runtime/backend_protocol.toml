@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 47
+version = 48
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -1223,6 +1223,125 @@ fields = [
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
   { name = "lowering", type = "ProgramLoweringResult?" },
   { name = "filesystem", type = "ProgramFilesystemResult?" },
+]
+
+[[struct]]
+name = "ImageKindCount"
+doc = "One operation kind total."
+fields = [
+  { name = "kind", type = "str" },
+  { name = "count", type = "u64" },
+]
+
+[[struct]]
+name = "ImageFunctionCount"
+doc = "One function's operation and location counts."
+fields = [
+  { name = "function", type = "str" },
+  { name = "ops", type = "u64" },
+  { name = "source_site_ops", type = "u64" },
+]
+
+[[struct]]
+name = "ImageLineCount"
+doc = "One source line's operations."
+fields = [
+  { name = "source_file", type = "str" },
+  { name = "line", type = "u64" },
+  { name = "ops", type = "u64" },
+]
+
+[[struct]]
+name = "ImageCategoryCount"
+doc = "Events in one ownership category."
+fields = [
+  { name = "category", type = "str" },
+  { name = "events", type = "u64" },
+]
+
+[[struct]]
+name = "ImageCategoryKind"
+doc = "Events of one operation kind and category."
+fields = [
+  { name = "category_kind", type = "str" },
+  { name = "events", type = "u64" },
+]
+
+[[struct]]
+name = "ImageCategoryLine"
+doc = "One source line's events in one category."
+fields = [
+  { name = "source_file", type = "str" },
+  { name = "line", type = "u64" },
+  { name = "category", type = "str" },
+  { name = "events", type = "u64" },
+]
+
+[[struct]]
+name = "ImageOperationCounts"
+doc = "Counts over the ordered compiler input."
+fields = [
+  { name = "function_count", type = "u64" },
+  { name = "op_count", type = "u64" },
+  { name = "call_op_count", type = "u64" },
+  { name = "op_kind_count", type = "u64" },
+  { name = "op_kind_top", type = "[ImageKindCount]" },
+  { name = "top_functions_by_ops", type = "[ImageFunctionCount]" },
+  { name = "function_order_hash", type = "str" },
+]
+
+[[struct]]
+name = "ImageSites"
+doc = "Operation locations before linking."
+fields = [
+  { name = "attributed_op_count", type = "u64" },
+  { name = "unattributed_op_count", type = "u64" },
+  { name = "function_count_with_source", type = "u64" },
+  { name = "line_count", type = "u64" },
+  { name = "explicit_source_line_count", type = "u64" },
+  { name = "line_marker_fallback_count", type = "u64" },
+  { name = "source_site_digest", type = "str" },
+  { name = "top_source_lines_by_ops", type = "[ImageLineCount]" },
+]
+
+[[struct]]
+name = "ImageOwnership"
+doc = "Allocation and ownership diagnostics before linking."
+fields = [
+  { name = "event_count", type = "u64" },
+  { name = "source_attributed_event_count", type = "u64" },
+  { name = "unattributed_event_count", type = "u64" },
+  { name = "events_by_category", type = "[ImageCategoryCount]" },
+  { name = "top_category_kinds", type = "[ImageCategoryKind]" },
+  { name = "top_source_lines_by_events", type = "[ImageCategoryLine]" },
+  { name = "allocation_ownership_digest", type = "str" },
+]
+
+[[struct]]
+name = "ImageObservation"
+doc = "An ordered fold of exact symbolic body observations."
+fields = [
+  { name = "backend_ir", type = "ImageOperationCounts" },
+  { name = "source_sites", type = "ImageSites" },
+  { name = "allocation_ownership", type = "ImageOwnership" },
+  { name = "observed_bodies", type = "u64" },
+  { name = "reused_bodies", type = "u64" },
+]
+
+[[struct]]
+name = "ImageRequest"
+doc = "Inspect symbolic bodies by digest without consuming the link selection. Supply a partial lease only for requested positions."
+fields = [
+  { name = "digests", type = "str" },
+  { name = "ir_path", type = "str?" },
+]
+
+[[struct]]
+name = "ImageResponse"
+doc = "A completed observation or the outstanding positions for this order."
+fields = [
+  { name = "missing_functions", type = "[u32]" },
+  { name = "observation", type = "ImageObservation?" },
 ]
 
 [[struct]]

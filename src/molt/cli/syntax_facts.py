@@ -61,6 +61,9 @@ from molt.backend_protocol_generated import (
     ProgramFilesystemInputs,
     ProgramSourceAssessment,
     ProgramUndiagnosedSource,
+    ImageObservation,
+    ImageRequest,
+    ImageResponse,
     LinkPrepareRequest,
     LinkPrepareResponse,
     LinkReleaseRequest,
@@ -93,6 +96,7 @@ if TYPE_CHECKING:
 
     from molt.backend_daemon_custody import BackendDaemonIdentity
     from molt.backend_executable_names import CodegenBackend
+    from molt.cli.backend_ir_transport import BackendIrProgram
     from molt.cli.rust_cpu_policy import RustCpuPolicy
     from molt.compiler_analysis.python_source_keys import (
         PythonSourceKey,
@@ -119,6 +123,7 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
     syntax_facts: SyntaxFactsResponse | None = None
     owner_scans: OwnerScansResponse | None = None
     program_revision: ProgramRevisionResponse | None = None
+    image: ImageResponse | None = None
     link_prepare: LinkPrepareResponse | None = None
 
 
@@ -210,6 +215,12 @@ class _CompilerHost:
             self._held_link_supported = response.pong and response.held_link
         return self._held_link_supported
 
+    def image(self, request: ImageRequest) -> ImageResponse:
+        response, _, _ = self._exchange("image", request)
+        if response.image is None:
+            raise SyntaxFactsError("the compiler omitted its body observations")
+        return response.image
+
     def prepare_link(self, request: LinkPrepareRequest) -> LinkPrepareResponse:
         response, _, _ = self._exchange("link_prepare", request)
         if response.link_prepare is None:
@@ -229,6 +240,7 @@ class _CompilerHost:
         request: SyntaxFactsRequest
         | OwnerScansRequest
         | ProgramRevisionRequest
+        | ImageRequest
         | LinkPrepareRequest
         | LinkReleaseRequest,
     ) -> tuple[_Response, int, int]:
@@ -248,7 +260,9 @@ class _CompilerHost:
         response, received = self._exchange_line(line)
         if (
             self.program_head is not None
-            and not isinstance(request, (LinkPrepareRequest, LinkReleaseRequest))
+            and not isinstance(
+                request, (ImageRequest, LinkPrepareRequest, LinkReleaseRequest)
+            )
             and request.operation is not None
             and request.operation != self.program_head[0]
         ):
@@ -1084,6 +1098,44 @@ class SyntaxFactsTable:
                 started = time.perf_counter()
             assessments.extend(assess(row) for row in selection.undiagnosed)
             self.stats.assessment_rounds += 1
+
+    def observe_image(
+        self, project_root: Path, program: BackendIrProgram
+    ) -> ImageObservation:
+        """The same compiler holds symbolic bodies for this observation and the link."""
+        from molt.cli.backend_execution import _write_backend_ir_lease
+
+        if self._resolved is None:
+            self._resolved = self._producer()
+        request = ImageRequest(digests=program.digest_hex(), ir_path=None)
+        with _producer_host(self._resolved) as host:
+            reply = host.image(request)
+        if reply.missing_functions:
+            if reply.observation is not None:
+                raise SyntaxFactsError("incomplete image has an observation")
+            # Encoding can itself ask the host for an exact body. Hold no
+            # producer lock while the writer runs and fence the connection.
+            lease = _write_backend_ir_lease(
+                project_root, program, shipped=reply.missing_functions
+            )
+            try:
+                with _producer_host(self._resolved) as current:
+                    if current is not host:
+                        raise SyntaxFactsError(
+                            "the image issuer changed during observation"
+                        )
+                    reply = current.image(
+                        msgspec.structs.replace(request, ir_path=str(lease.path))
+                    )
+            finally:
+                lease.path.unlink(missing_ok=True)
+        if (
+            reply.observation is None
+            or reply.missing_functions
+            or reply.observation.backend_ir.function_count != len(program)
+        ):
+            raise SyntaxFactsError("the compiler did not observe the selected program")
+        return reply.observation
 
     def publication_store(self) -> Path:
         if self._resolved is None:

@@ -3131,6 +3131,761 @@ impl OpKind {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct BinaryImageFacts {
+    pub canonical: OpKind,
+    pub heap_alloc_root: bool,
+    pub owned_value_root: bool,
+    pub stack_alloc_root: bool,
+    pub ref_retain: bool,
+    pub ref_release: bool,
+    pub local_only_operand: bool,
+}
+#[inline]
+pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
+    match kind {
+        OpKind::MAnd
+        | OpKind::Add
+        | OpKind::All
+        | OpKind::AllocClass
+        | OpKind::AllocClassStatic
+        | OpKind::AllocClassTrusted
+        | OpKind::AllocInstance
+        | OpKind::Any
+        | OpKind::AsyncForEnd
+        | OpKind::AsyncForStart
+        | OpKind::Band
+        | OpKind::BinopAdd
+        | OpKind::BinopMod
+        | OpKind::BinopMul
+        | OpKind::BinopPow
+        | OpKind::BinopSub
+        | OpKind::BitAnd
+        | OpKind::BitNot
+        | OpKind::BitOr
+        | OpKind::BitXor
+        | OpKind::Bool
+        | OpKind::Bor
+        | OpKind::BrIf
+        | OpKind::BranchFalse
+        | OpKind::BranchTrue
+        | OpKind::BuildSlice
+        | OpKind::BuiltinAbs
+        | OpKind::BuiltinAll
+        | OpKind::BuiltinAny
+        | OpKind::BuiltinFloat
+        | OpKind::BuiltinInt
+        | OpKind::BuiltinLen
+        | OpKind::BuiltinRange
+        | OpKind::BuiltinReversed
+        | OpKind::BuiltinSorted
+        | OpKind::BuiltinStr
+        | OpKind::BuiltinSum
+        | OpKind::Bxor
+        | OpKind::Call
+        | OpKind::CallBuiltin
+        | OpKind::CallClassCandidate
+        | OpKind::CallLoadedMethod
+        | OpKind::CallMethod
+        | OpKind::CallargsPushMethodReceiver
+        | OpKind::Cast
+        | OpKind::CastFloat
+        | OpKind::CastInt
+        | OpKind::CastStr
+        | OpKind::CheckedAdd
+        | OpKind::CheckedMul
+        | OpKind::ClassLayoutFieldCount
+        | OpKind::ClassLayoutSlotCount
+        | OpKind::ClosureLoad
+        | OpKind::ClosureStore
+        | OpKind::CmpEq
+        | OpKind::CmpGe
+        | OpKind::CmpGt
+        | OpKind::CmpLe
+        | OpKind::CmpLt
+        | OpKind::CmpNe
+        | OpKind::Const
+        | OpKind::ConstBigint
+        | OpKind::ConstBool
+        | OpKind::ConstBytes
+        | OpKind::ConstEllipsis
+        | OpKind::ConstFloat
+        | OpKind::ConstNone
+        | OpKind::ConstNotImplemented
+        | OpKind::ConstStr
+        | OpKind::DelAttr
+        | OpKind::DelIndex
+        | OpKind::Div
+        | OpKind::DropInserted
+        | OpKind::Else
+        | OpKind::EndIf
+        | OpKind::Eq
+        | OpKind::ExceptEnd
+        | OpKind::ExceptStart
+        | OpKind::ExceptionRegionDropsInserted
+        | OpKind::FinallyEnd
+        | OpKind::FinallyStart
+        | OpKind::Float
+        | OpKind::Floordiv
+        | OpKind::ForIter
+        | OpKind::ForIterEnd
+        | OpKind::ForIterStart
+        | OpKind::ForRange
+        | OpKind::FormatString
+        | OpKind::FrameContextSet
+        | OpKind::FrameHomeCell
+        | OpKind::FrameHomeClear
+        | OpKind::FrameHomeLoad
+        | OpKind::FrameHomePrivateCell
+        | OpKind::FrameHomeStore
+        | OpKind::FrameSetLocation
+        | OpKind::FunctionClosureBits
+        | OpKind::Ge
+        | OpKind::GetAttr
+        | OpKind::GetItem
+        | OpKind::GetIter
+        | OpKind::GlobalSlotGet
+        | OpKind::Goto
+        | OpKind::GpuThreadId
+        | OpKind::Gt
+        | OpKind::GuardBool
+        | OpKind::GuardFloat
+        | OpKind::GuardInt
+        | OpKind::GuardLayout
+        | OpKind::GuardNone
+        | OpKind::GuardStr
+        | OpKind::If
+        | OpKind::IfNot
+        | OpKind::ImportFrom
+        | OpKind::In
+        | OpKind::Index
+        | OpKind::InitInstance
+        | OpKind::InplaceAdd
+        | OpKind::InplaceMul
+        | OpKind::InplaceSub
+        | OpKind::InstanceGetField
+        | OpKind::InstanceHasField
+        | OpKind::InstanceSetField
+        | OpKind::Int
+        | OpKind::IsPending
+        | OpKind::IterNext
+        | OpKind::IterNextUnboxed
+        | OpKind::IterNextUnpack2
+        | OpKind::Jump
+        | OpKind::Label
+        | OpKind::Le
+        | OpKind::Line
+        | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
+        | OpKind::LoadSuperMethod
+        | OpKind::LoopBreak
+        | OpKind::LoopBreakIfException
+        | OpKind::LoopBreakIfFalse
+        | OpKind::LoopBreakIfTrue
+        | OpKind::LoopContinue
+        | OpKind::LoopEnd
+        | OpKind::LoopIndexEnd
+        | OpKind::LoopIndexNext
+        | OpKind::LoopIndexStart
+        | OpKind::LoopStart
+        | OpKind::Lt
+        | OpKind::Missing
+        | OpKind::Mod
+        | OpKind::Mod_
+        | OpKind::ModuleCacheDel
+        | OpKind::ModuleCacheGet
+        | OpKind::ModuleCacheSet
+        | OpKind::ModuleDelGlobal
+        | OpKind::ModuleDelGlobalIfPresent
+        | OpKind::ModuleGetAttr
+        | OpKind::ModuleGetGlobal
+        | OpKind::ModuleGetName
+        | OpKind::ModuleImportClosed
+        | OpKind::ModuleImportFrom
+        | OpKind::ModuleLoadCached
+        | OpKind::ModuleSetAttr
+        | OpKind::ModuleSlot
+        | OpKind::Modulo
+        | OpKind::Mul
+        | OpKind::Ne
+        | OpKind::Neg
+        | OpKind::Nop
+        | OpKind::Not
+        | OpKind::NotIn
+        | OpKind::OrdAt
+        | OpKind::Phi
+        | OpKind::Pos
+        | OpKind::Pow
+        | OpKind::PrintNewline
+        | OpKind::Raise
+        | OpKind::RaiseFrom
+        | OpKind::Range
+        | OpKind::Reraise
+        | OpKind::Ret
+        | OpKind::RetVoid
+        | OpKind::Reversed
+        | OpKind::SetAttr
+        | OpKind::SetClear
+        | OpKind::SetItem
+        | OpKind::Shl
+        | OpKind::Shr
+        | OpKind::Sorted
+        | OpKind::SplicedFrameObserved
+        | OpKind::SplicedFrameSlot
+        | OpKind::StateLabel
+        | OpKind::StateSet
+        | OpKind::StateSwitch
+        | OpKind::StateTransition
+        | OpKind::StateYield
+        | OpKind::StaticCellBase
+        | OpKind::StaticCellLoad
+        | OpKind::StaticCellSet
+        | OpKind::StoreFast
+        | OpKind::StoreIndex
+        | OpKind::StoreSubscript
+        | OpKind::Str
+        | OpKind::StringSplitFieldEqAtBounds
+        | OpKind::StringSplitFieldOrdAtBounds
+        | OpKind::StringSplitFieldSpan
+        | OpKind::Sub
+        | OpKind::Subscript
+        | OpKind::Sum
+        | OpKind::TaskWait
+        | OpKind::TraceEnterSlot
+        | OpKind::TraceExit
+        | OpKind::TrueDiv
+        | OpKind::UnaryInvert
+        | OpKind::UnaryNot
+        | OpKind::UnpackSequence
+        | OpKind::UnpackStar
+        | OpKind::Unreachable
+        | OpKind::WarnStderr
+        | OpKind::Widen
+        | OpKind::Yield
+        | OpKind::YieldFrom
+        | OpKind::Zip => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Abs
+        | OpKind::Aiter
+        | OpKind::Anext
+        | OpKind::AsciiFromObj
+        | OpKind::AsyncgenNew
+        | OpKind::BoundMethodNew
+        | OpKind::BuiltinFunc
+        | OpKind::BuiltinType
+        | OpKind::BytearrayCount
+        | OpKind::BytearrayCountSlice
+        | OpKind::BytearrayEndswith
+        | OpKind::BytearrayEndswithSlice
+        | OpKind::BytearrayFillRange
+        | OpKind::BytearrayFind
+        | OpKind::BytearrayFindSlice
+        | OpKind::BytearrayFromObj
+        | OpKind::BytearrayFromStr
+        | OpKind::BytearrayReplace
+        | OpKind::BytearraySplit
+        | OpKind::BytearraySplitMax
+        | OpKind::BytearrayStartswith
+        | OpKind::BytearrayStartswithSlice
+        | OpKind::BytesCount
+        | OpKind::BytesCountSlice
+        | OpKind::BytesEndswith
+        | OpKind::BytesEndswithSlice
+        | OpKind::BytesFind
+        | OpKind::BytesFindSlice
+        | OpKind::BytesFromObj
+        | OpKind::BytesFromStr
+        | OpKind::BytesReplace
+        | OpKind::BytesSplit
+        | OpKind::BytesSplitMax
+        | OpKind::BytesStartswith
+        | OpKind::BytesStartswithSlice
+        | OpKind::CallAsync
+        | OpKind::CallargsExpandKwstar
+        | OpKind::CallargsExpandStar
+        | OpKind::CallargsNew
+        | OpKind::CallargsPushKw
+        | OpKind::CallargsPushPos
+        | OpKind::Chr
+        | OpKind::ClassSetDefinition
+        | OpKind::ClassmethodNew
+        | OpKind::CodeNew
+        | OpKind::CodeSlotSet
+        | OpKind::CodeSlotsInit
+        | OpKind::ComplexFromObj
+        | OpKind::Contains
+        | OpKind::DictClear
+        | OpKind::DictCopy
+        | OpKind::DictFromObj
+        | OpKind::DictGet
+        | OpKind::DictItems
+        | OpKind::DictKeys
+        | OpKind::DictPop
+        | OpKind::DictPopitem
+        | OpKind::DictSet
+        | OpKind::DictSetdefault
+        | OpKind::DictSetdefaultEmptyList
+        | OpKind::DictStrIntInc
+        | OpKind::DictUnpack
+        | OpKind::DictUpdate
+        | OpKind::DictUpdateKwstar
+        | OpKind::DictUpdateMissing
+        | OpKind::DictValues
+        | OpKind::Enumerate
+        | OpKind::ExceptionActive
+        | OpKind::ExceptionClass
+        | OpKind::ExceptionClear
+        | OpKind::ExceptionContextSet
+        | OpKind::ExceptionCurrent
+        | OpKind::ExceptionFinallyPendingObserver
+        | OpKind::ExceptionLast
+        | OpKind::ExceptionLastPending
+        | OpKind::ExceptionMatchBuiltin
+        | OpKind::ExceptionPop
+        | OpKind::ExceptionPush
+        | OpKind::ExceptionSetLast
+        | OpKind::ExceptionStackClear
+        | OpKind::ExceptionStackDepth
+        | OpKind::ExceptionStackEnter
+        | OpKind::ExceptionStackExit
+        | OpKind::ExceptionStackSetDepth
+        | OpKind::ExceptiongroupCombine
+        | OpKind::ExceptiongroupMatch
+        | OpKind::FloatFromObj
+        | OpKind::FrameHomeTake
+        | OpKind::FrameLocals
+        | OpKind::FrameLocalsSet
+        | OpKind::FrozensetAdd
+        | OpKind::FuncNew
+        | OpKind::FuncNewClosure
+        | OpKind::FunctionInitCompiled
+        | OpKind::GenClose
+        | OpKind::GenSend
+        | OpKind::GenThrow
+        | OpKind::GetAttrNameDefault
+        | OpKind::GetAttrSpecialObj
+        | OpKind::Getframe
+        | OpKind::HasAttrName
+        | OpKind::Id
+        | OpKind::InplaceBitAnd
+        | OpKind::InplaceBitOr
+        | OpKind::InplaceBitXor
+        | OpKind::InplaceDiv
+        | OpKind::InplaceFloordiv
+        | OpKind::InplaceLshift
+        | OpKind::InplaceMatmul
+        | OpKind::InplaceMod
+        | OpKind::InplacePow
+        | OpKind::InplaceRshift
+        | OpKind::IntFromObj
+        | OpKind::IntFromStrOfObj
+        | OpKind::Invert
+        | OpKind::IsBoundMethod
+        | OpKind::IsCallable
+        | OpKind::IsGenerator
+        | OpKind::IsNativeAwaitable
+        | OpKind::Isinstance
+        | OpKind::Issubclass
+        | OpKind::Iter
+        | OpKind::Len
+        | OpKind::ListAppend
+        | OpKind::ListClear
+        | OpKind::ListCopy
+        | OpKind::ListCount
+        | OpKind::ListExtend
+        | OpKind::ListFillNew
+        | OpKind::ListFromRange
+        | OpKind::ListIndex
+        | OpKind::ListIndexRange
+        | OpKind::ListInsert
+        | OpKind::ListIntNew
+        | OpKind::ListPop
+        | OpKind::ListRemove
+        | OpKind::ListReverse
+        | OpKind::ListReverseSlice
+        | OpKind::Matmul
+        | OpKind::ModuleImportStar
+        | OpKind::ModuleNew
+        | OpKind::NamespaceCodeCompiled
+        | OpKind::ObjectNew
+        | OpKind::OperatorIndex
+        | OpKind::Ord
+        | OpKind::PowMod
+        | OpKind::PropertyNew
+        | OpKind::ReprFromObj
+        | OpKind::Round
+        | OpKind::SetAdd
+        | OpKind::SetDifferenceUpdate
+        | OpKind::SetDiscard
+        | OpKind::SetIntersectionUpdate
+        | OpKind::SetPop
+        | OpKind::SetRemove
+        | OpKind::SetSymdiffUpdate
+        | OpKind::SetUpdate
+        | OpKind::Slice
+        | OpKind::StatefulLocalsRegister
+        | OpKind::StaticmethodNew
+        | OpKind::StrFromObj
+        | OpKind::StringCapitalize
+        | OpKind::StringCount
+        | OpKind::StringCountSlice
+        | OpKind::StringEndswith
+        | OpKind::StringEndswithSlice
+        | OpKind::StringFind
+        | OpKind::StringFindSlice
+        | OpKind::StringFormat
+        | OpKind::StringJoin
+        | OpKind::StringLower
+        | OpKind::StringLstrip
+        | OpKind::StringReplace
+        | OpKind::StringRstrip
+        | OpKind::StringSplit
+        | OpKind::StringSplitField
+        | OpKind::StringSplitFieldEq
+        | OpKind::StringSplitFieldLen
+        | OpKind::StringSplitFieldToInt
+        | OpKind::StringSplitMax
+        | OpKind::StringSplitSepDictInc
+        | OpKind::StringSplitValidate
+        | OpKind::StringSplitWsDictInc
+        | OpKind::StringStartswith
+        | OpKind::StringStartswithSlice
+        | OpKind::StringStrip
+        | OpKind::StringUpper
+        | OpKind::Trunc
+        | OpKind::TupleCount
+        | OpKind::TupleFromList
+        | OpKind::TupleIndex
+        | OpKind::TypeOf
+        | OpKind::VecMax
+        | OpKind::VecMin
+        | OpKind::VecProd
+        | OpKind::VecSum => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: true,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Alloc
+        | OpKind::AllocTask
+        | OpKind::BuildDict
+        | OpKind::BuildList
+        | OpKind::BuildSet
+        | OpKind::BuildTuple
+        | OpKind::ObjectNewBound => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: true,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::And | OpKind::BindingAlias | OpKind::Box | OpKind::Or | OpKind::Unbox => {
+            BinaryImageFacts {
+                canonical: kind,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: true,
+                ref_release: false,
+                local_only_operand: false,
+            }
+        }
+        OpKind::AsyncWorkPending
+        | OpKind::CheckException
+        | OpKind::Copy
+        | OpKind::ExceptionPending
+        | OpKind::FunctionDefaultsVersion
+        | OpKind::IdentityAlias
+        | OpKind::Is
+        | OpKind::IsNot
+        | OpKind::StateBlockEnd
+        | OpKind::StateBlockStart
+        | OpKind::TryEnd
+        | OpKind::TryStart => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::AsyncWorkPoll => BinaryImageFacts {
+            canonical: OpKind::CheckException,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::BinopFloorDiv | OpKind::FloorDiv => BinaryImageFacts {
+            canonical: OpKind::Floordiv,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Borrow => BinaryImageFacts {
+            canonical: OpKind::IncRef,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::BoxFromRawInt => BinaryImageFacts {
+            canonical: OpKind::Box,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::BuiltinBool | OpKind::CastBool => BinaryImageFacts {
+            canonical: OpKind::Bool,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::BuiltinPrint | OpKind::Print | OpKind::RangeNew => BinaryImageFacts {
+            canonical: OpKind::CallBuiltin,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::CallBind
+        | OpKind::CallFunc
+        | OpKind::CallFunction
+        | OpKind::CallGuarded
+        | OpKind::CallIndirect
+        | OpKind::CallInternal
+        | OpKind::CallKeywords
+        | OpKind::InvokeFfi => BinaryImageFacts {
+            canonical: OpKind::Call,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::ClassDef
+        | OpKind::DictNew
+        | OpKind::ExceptionNew
+        | OpKind::ExceptionNewBuiltin
+        | OpKind::ExceptionNewBuiltinEmpty
+        | OpKind::ExceptionNewBuiltinOne
+        | OpKind::ExceptionNewFromClass
+        | OpKind::FrozensetNew
+        | OpKind::ListNew
+        | OpKind::SetNew
+        | OpKind::SliceNew
+        | OpKind::TupleNew => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: true,
+            owned_value_root: true,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::ConstInt | OpKind::LoadConst => BinaryImageFacts {
+            canonical: OpKind::Const,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::CopyVar | OpKind::LoadVar | OpKind::StoreVar => BinaryImageFacts {
+            canonical: OpKind::Copy,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::DecRef | OpKind::DelBoundary | OpKind::DeleteVar | OpKind::Free => {
+            BinaryImageFacts {
+                canonical: kind,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: false,
+                ref_release: true,
+                local_only_operand: true,
+            }
+        }
+        OpKind::DelAttrGenericObj | OpKind::DelAttrGenericPtr | OpKind::DelAttrName => {
+            BinaryImageFacts {
+                canonical: OpKind::DelAttr,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: false,
+                ref_release: false,
+                local_only_operand: false,
+            }
+        }
+        OpKind::ExceptionFieldGet
+        | OpKind::GetAttrGenericObj
+        | OpKind::GetAttrGenericPtr
+        | OpKind::GetAttrName
+        | OpKind::GuardedFieldGet
+        | OpKind::GuardedLoad
+        | OpKind::Load
+        | OpKind::LoadAttr => BinaryImageFacts {
+            canonical: OpKind::GetAttr,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::GpuBarrier | OpKind::GpuBlockDim | OpKind::GpuBlockId | OpKind::GpuGridDim => {
+            BinaryImageFacts {
+                canonical: OpKind::GpuThreadId,
+                heap_alloc_root: false,
+                owned_value_root: false,
+                stack_alloc_root: false,
+                ref_retain: false,
+                ref_release: false,
+                local_only_operand: false,
+            }
+        }
+        OpKind::GuardedFieldSet
+        | OpKind::SetAttrGenericObj
+        | OpKind::SetAttrGenericPtr
+        | OpKind::SetAttrName
+        | OpKind::Store
+        | OpKind::StoreAttr => BinaryImageFacts {
+            canonical: OpKind::SetAttr,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::IncRef => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: true,
+        },
+        OpKind::IndexSet => BinaryImageFacts {
+            canonical: OpKind::StoreIndex,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Lshift => BinaryImageFacts {
+            canonical: OpKind::Shl,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::Release => BinaryImageFacts {
+            canonical: OpKind::DecRef,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: true,
+            local_only_operand: true,
+        },
+        OpKind::Rshift => BinaryImageFacts {
+            canonical: OpKind::Shr,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::StackAlloc => BinaryImageFacts {
+            canonical: kind,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: true,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::StringEq => BinaryImageFacts {
+            canonical: OpKind::Eq,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::UnaryNeg => BinaryImageFacts {
+            canonical: OpKind::Neg,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::UnaryPos => BinaryImageFacts {
+            canonical: OpKind::Pos,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: false,
+            ref_release: false,
+            local_only_operand: false,
+        },
+        OpKind::UnboxToRawInt => BinaryImageFacts {
+            canonical: OpKind::Unbox,
+            heap_alloc_root: false,
+            owned_value_root: false,
+            stack_alloc_root: false,
+            ref_retain: true,
+            ref_release: false,
+            local_only_operand: false,
+        },
+    }
+}
+
 /// Ordinary and in-place operations for a source binary operator.
 #[macro_export]
 macro_rules! binary_operator_kinds {
