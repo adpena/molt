@@ -748,14 +748,35 @@ def test_sealed_tar_retains_one_exact_root_and_rejects_appended_or_substituted_b
     admitted = execution_root.write_payload(
         root, "app/program", b"guest artifact", executable=True
     )
+    alias = execution_root.write_payload(
+        root, "bin/program", b"guest artifact", executable=True
+    )
+    data = execution_root.write_payload(
+        root, "app/program-data", b"guest artifact", executable=False
+    )
     archive = tmp_path / "root.tar"
-    seal = execution_root.seal_root(root, archive, expected_files=[admitted])
+    seal = execution_root.seal_root(root, archive, expected_files=[admitted, alias, data])
     execution_root.validate_sealed_tar(archive, root, expected_archive=seal["archive"])
     assert seal["archive"]["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     # Receiver transport changes host writability, not executable identity.
     (root / "app/program").chmod(0o755)
     execution_root.validate_sealed_tar(archive, root, expected_archive=seal["archive"])
     original = archive.read_bytes()
+    with tarfile.open(archive) as handle:
+        link = handle.getmember("bin/program")
+        assert link.islnk() and link.linkname == "app/program"
+        assert handle.getmember("app/program-data").isfile()
+        extracted = handle.extractfile(link)
+        assert extracted is not None and extracted.read() == b"guest artifact"
+    link.linkname = "app/program-data"
+    header = link.tobuf(tarfile.PAX_FORMAT)
+    archive.write_bytes(
+        original[:link.offset] + header + original[link.offset + len(header) :]
+    )
+    with pytest.raises(ValueError, match="closure differs"):
+        execution_root.validate_sealed_tar(
+            archive, root, expected_archive=execution_root.file_identity(archive)
+        )
     archive.write_bytes(original + b"concealed trailing content")
     with pytest.raises(ValueError, match="trailing"):
         execution_root.validate_sealed_tar(
@@ -2534,7 +2555,7 @@ def test_compilation_runtime_projection_receiver_independently_rejects_drift(
         projection=projection,
     )
     compilation = {
-        "schema": "molt.installed-compilation.v5",
+        "schema": "molt.installed-compilation.v6",
         "execution": projection.to_dict(),
         "root": sealed,
         "supervisor_generation": {},
@@ -3288,6 +3309,9 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
         execution_root.write_payload(
             root, "sdk/input", b"one shared SDK", executable=False
         )
+        execution_root.write_payload(
+            root, "lib64/ld-linux-x86-64.so.2", b"captured loader", executable=True
+        )
         return execution_root.root_inventory(root)
 
     def select(compiler, *, kind, key, retention_store):
@@ -3313,7 +3337,11 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
             name,
             lambda *a, **k: pytest.fail("prehydrated proof input"),
         )
-    monkeypatch.setattr(execution_root, "support_payloads", lambda *a, **k: ({}, []))
+    monkeypatch.setattr(
+        execution_root,
+        "support_payloads",
+        lambda *a, **k: pytest.fail("standalone providers entered the compile root"),
+    )
     supervisor = tmp_path / "supervisor"
     supervisor.write_bytes(b"supervisor")
     generation = {
@@ -3335,34 +3363,40 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
             {"cell": native.id if shared_runtime else wasm.id},
         ),
     ]
-    args = dict(
-        evidence=tmp_path / "evidence",
-        compiler=compiler,
-        launcher=["/installed/bin/molt"],
-        python_executable=Path("/python/bin/python"),
-        python_captures=[{}],
-        toolchain_capture={},
-        cas_root=tmp_path / "cas",
-        native_link_inputs={native.id: (tmp_path / "native-inputs.tar", {}, {})},
-        environment={
-            "MOLT_HOME": "/installed-home",
-            "MOLT_TARGET_ROOT": "/read-only-host-cache/target-root",
-            "PATH": "/sdk/bin",
-            "WASI_SDK_PATH": "/sdk/wasi",
-            "MOLT_MEMORY_GUARD_TOKEN": "foreign-token",
-        },
-        cells=cells,
-        python_minor="3.12",
-        projection=projection,
-        archive_cache=tmp_path / "archives",
-        supervisor=supervisor,
-        generation=generation,
-    )
+    evidence = tmp_path / "evidence"
+    launcher = ["/installed/bin/molt"]
+    python_executable = Path("/python/bin/python")
+    native_inputs = {native.id: (tmp_path / "native-inputs.tar", {}, {})}
     if shared_runtime:
-        args["native_link_inputs"][second.id] = args["native_link_inputs"][native.id]
+        native_inputs[second.id] = native_inputs[native.id]
+
+    def prepare() -> dict[str, object]:
+        return consumer_replay.prepare_compilation(
+            evidence=evidence,
+            compiler=compiler,
+            launcher=launcher,
+            python_executable=python_executable,
+            python_captures=[{}],
+            toolchain_capture={},
+            cas_root=tmp_path / "cas",
+            native_link_inputs=native_inputs,
+            environment={
+                "MOLT_HOME": "/installed-home",
+                "MOLT_TARGET_ROOT": "/read-only-host-cache/target-root",
+                "PATH": "/sdk/bin",
+                "WASI_SDK_PATH": "/sdk/wasi",
+                "MOLT_MEMORY_GUARD_TOKEN": "foreign-token",
+            },
+            cells=cells,
+            python_minor="3.12",
+            projection=projection,
+            supervisor=supervisor,
+            generation=generation,
+        )
+
     if duplicate:
         with pytest.raises(ValueError, match="no applicable"):
-            consumer_replay.prepare_compilation(**args)
+            prepare()
         assert not staged
         return
     monkeypatch.setattr(
@@ -3371,9 +3405,9 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
     monkeypatch.setattr(
         execution_root, "stage_compilation_driver_inputs", lambda *args, **kwargs: []
     )
-    prepared = consumer_replay.prepare_compilation(**args)
+    prepared = prepare()
     assert staged == ["inputs"]
-    assert prepared["schema"] == "molt.installed-compilation.v5"
+    assert prepared["schema"] == "molt.installed-compilation.v6"
     assert prepared["origins"] == []
     assert prepared["cache_seed"] == []
     assert [row["id"] for row in prepared["cells"]] == [native.id, second.id]
@@ -3381,7 +3415,8 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
         assert (
             prepared["cells"][0]["runtime_cell"] == prepared["cells"][1]["runtime_cell"]
         )
-    root = args["evidence"] / "rootfs"
+    root = evidence / "rootfs"
+    assert (root / "lib64/ld-linux-x86-64.so.2").read_bytes() == b"captured loader"
     assert (
         len([row for row in prepared["root"]["files"] if row["path"] == "sdk/input"])
         == 1
@@ -3426,7 +3461,7 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
         assert "--capture-link-inputs" in config["command"]
     assert policies[0]["nonce"] != policies[1]["nonce"]
     execution_root.validate_sealed_tar(
-        args["evidence"] / "rootfs.tar",
+        evidence / "rootfs.tar",
         root,
         expected_archive=prepared["root"]["archive"],
         projection=projection,
@@ -3469,8 +3504,8 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
                 compilation=prepared,
                 lanes=(native, second),
                 python_minor="3.12",
-                launcher=args["launcher"],
-                controller_python=args["python_executable"],
+                launcher=launcher,
+                controller_python=python_executable,
             )
     else:
         consumer_replay._validate_compilation_plan(
@@ -3478,8 +3513,8 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
             compilation=prepared,
             lanes=(native, second),
             python_minor="3.12",
-            launcher=args["launcher"],
-            controller_python=args["python_executable"],
+            launcher=launcher,
+            controller_python=python_executable,
         )
 
 
@@ -3595,7 +3630,6 @@ def test_retained_compilation_replays_export_before_accepting_summary(
             "compiler",
             "compiler_source_root",
             "environment_contract",
-            "providers",
             "root",
             "supervisor_generation",
             "origins",
@@ -3605,7 +3639,7 @@ def test_retained_compilation_replays_export_before_accepting_summary(
         )
     }
     compilation.update(
-        schema="molt.installed-compilation.v5",
+        schema="molt.installed-compilation.v6",
         origins=[],
         cache_seed=[],
         execution=args["projection"].to_dict(),
@@ -3657,15 +3691,24 @@ def test_retained_compilation_replays_export_before_accepting_summary(
 
 
 @pytest.mark.parametrize(
-    "defect", [None, "conflicting-root-input", "buffer-substitution", "forged-summary"]
+    ("defect", "worker_family"),
+    [
+        (None, None),
+        (None, "stdlib"),
+        ("conflicting-root-input", None),
+        ("buffer-substitution", None),
+        ("forged-summary", None),
+    ],
 )
-def test_compilation_native_resources_come_from_captured_buffers(tmp_path, defect):
-    _compilation_export_fixture(tmp_path, "native")
+def test_compilation_native_resources_come_from_captured_buffers(
+    tmp_path: Path, defect: str | None, worker_family: str | None
+) -> None:
+    _compilation_export_fixture(tmp_path, "native", worker_family=worker_family)
     source = tmp_path / "export"
     report = source / "program.molt-link-inputs.tar"
     observation = json.loads(
         (source / "program.molt-link-inputs.json").read_text(encoding="utf-8")
-    )["link"]
+    )
     root = tmp_path / "rootfs"
     root.mkdir()
     crt = "usr/lib/molt-capture-fixture-crt.o"
@@ -3680,9 +3723,9 @@ def test_compilation_native_resources_come_from_captured_buffers(tmp_path, defec
         raw[offset] ^= 1
         report.write_bytes(raw)
     elif defect == "forged-summary":
-        next(row for row in observation["inputs"] if row["archive_path"] == crt)[
-            "sha256"
-        ] = "0" * 64
+        next(
+            row for row in observation["link"]["inputs"] if row["archive_path"] == crt
+        )["sha256"] = "0" * 64
     kwargs = dict(root=root, reproducer=report, observation=observation)
     if defect:
         with pytest.raises(ValueError):
@@ -3696,6 +3739,7 @@ def test_compilation_native_resources_come_from_captured_buffers(tmp_path, defec
         assert (root / crt).read_bytes() == b"CRT input from the linker buffer"
         assert not (root / "work/object").exists()
         assert not (root / "installed/runtime").exists()
+        assert not (root / "work/stdlib.a").exists()
         projection = cross_run.SealedExecutionProjection.compilation(
             memory_max_bytes=512 * 1024 * 1024,
             workspace_max_bytes=128 * 1024 * 1024,
@@ -3892,7 +3936,7 @@ def test_compilation_staging_rejects_foreign_host_before_writing(tmp_path, proje
     if projection == "link":
         observation = json.loads(
             (source / "program.molt-link-inputs.json").read_text(encoding="utf-8")
-        )["link"]
+        )
         with pytest.raises(ValueError, match="Linux host coordinate"):
             execution_root.stage_compilation_link_inputs(
                 root,

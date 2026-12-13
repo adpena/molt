@@ -439,26 +439,50 @@ def run_static_gates(
 
 def selected_reader_gates(
     root: Path, gates: Sequence[SelectedGate], readers: Sequence[str]
-) -> dict[SelectedGate, tuple[str, ...]]:
-    """Keep the landing's commands, tools and selectors for these readers."""
+) -> tuple[dict[SelectedGate, tuple[str, ...]], set[str]]:
+    """Find landing gates that overlap readers and readers fully selected by them."""
     if not readers:
-        return {}
-    from tools.proof_command_argv import pytest_arguments, pytest_run_selections
+        return {}, set()
+    from molt.pytest_memory_guard_bootstrap import PytestTarget
+    from tools.proof_command_argv import pytest_arguments, pytest_run_selection
+
+    def contains_node(parent: str | None, child: str | None) -> bool:
+        return parent is None or (
+            child is not None
+            and (child == parent or child.startswith((parent + "::", parent + "[")))
+        )
 
     selected = {}
+    covered: set[str] = set()
+    reader_targets = {reader: PytestTarget.from_argument(reader) for reader in readers}
     for gate in gates:
         if not gate.pytest:
             continue
         arguments = pytest_arguments(gate.argv, root=root)
         if arguments is None:
             continue
-        targets = frozenset(pytest_run_selections(arguments, root=root))
-        remaining = tuple(
-            target for target in readers if target.partition("::")[0] in targets
-        )
-        if remaining:
-            selected[gate] = remaining
-    return selected
+        targets: dict[str, set[str | None]] = {}
+        selection = pytest_run_selection(arguments, root=root)
+        for target in selection.targets:
+            targets.setdefault(target.path, set()).add(target.node)
+        overlapping = []
+        for reader, subject in reader_targets.items():
+            nodes = targets.get(subject.path)
+            if not nodes:
+                continue
+            includes_target = any(contains_node(node, subject.node) for node in nodes)
+            if not includes_target and not any(
+                contains_node(subject.node, node) for node in nodes
+            ):
+                continue
+            if includes_target and not selection.filters_cases:
+                covered.add(reader)
+            # An overlapping gate still runs with its selectors and producers.
+            # A filtered command cannot certify the entire reader obligation.
+            overlapping.append(reader)
+        if overlapping:
+            selected[gate] = tuple(overlapping)
+    return selected, covered
 
 
 def _run_selected_reader_gates(
@@ -767,14 +791,14 @@ def run(
     data_readers = readers.data_readers
     reader_gates: list[str] = []
     deferred_readers: list[str] = []
-    required = selected_reader_gates(root, selected, (*data_readers, *build_owners))
+    required, covered = selected_reader_gates(
+        root, selected, (*data_readers, *build_owners)
+    )
     if required:
         mandatory = frozenset(
             target for targets in required.values() for target in targets
         )
-        data_readers = tuple(
-            target for target in data_readers if target not in mandatory
-        )
+        data_readers = tuple(target for target in data_readers if target not in covered)
         head, head_tree = _git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
         if exact and bypass_importers is None and head_tree == tree:
             # Static and commit gates already passed. Keep the selected

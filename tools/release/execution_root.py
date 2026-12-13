@@ -8,7 +8,7 @@ the explicit compilation projection stages its captured frontend inputs.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from molt.compiler_distribution import InstalledCompiler
     from tools.proof_queue_pkg.custody_cas import FileRef
 
-ROOT_SCHEMA = "molt.release-execution-root.v2"
+ROOT_SCHEMA = "molt.release-execution-root.v3"
 _MAX_MEMBER = 256 * 1024 * 1024
 _MAX_ARCHIVE_MEMBERS = 65536
 _EMPTY_DIRECTORIES = ("app", "dev", "etc", "proc", "sys", "tmp", "evidence", "policies")
@@ -401,32 +401,24 @@ def seal_root(
     if root_inventory(root) != rows:
         raise ValueError("execution-root differs from admitted payloads before sealing")
     by_path = {row["path"]: row for row in rows}
+    directories = {
+        path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_dir()
+    }
     with tarfile.open(archive, "x", format=tarfile.PAX_FORMAT) as handle:
-        for path in sorted(
-            root.rglob("*"), key=lambda path: path.relative_to(root).as_posix()
-        ):
-            name = path.relative_to(root).as_posix()
-            info = tarfile.TarInfo(name)
-            info.uid = info.gid = info.mtime = 0
-            if path.is_dir():
-                info.type, info.mode = tarfile.DIRTYPE, 0o555
+        for info in _sealed_tar_members(by_path, directories):
+            if not info.isfile():
                 handle.addfile(info)
-            else:
-                row = by_path[name]
-                with open_stable_regular_file(
-                    path, label="sealed root member"
-                ) as opened:
-                    identity = stable_regular_file_handle_identity(
-                        opened,
-                        label="sealed root member",
-                        max_bytes=max(1, row["size"]),
-                    )
-                    if (identity.size, identity.sha256) != (row["size"], row["sha256"]):
-                        raise ValueError(
-                            "sealed root member differs from admitted payload"
-                        )
-                    info.mode, info.size = row["mode"], identity.size
-                    handle.addfile(info, opened.stream)
+                continue
+            row = by_path[info.name]
+            with open_stable_regular_file(
+                root / info.name, label="sealed root member"
+            ) as opened:
+                identity = stable_regular_file_handle_identity(
+                    opened, label="sealed root member", max_bytes=max(1, info.size)
+                )
+                if (identity.size, identity.sha256) != (info.size, row["sha256"]):
+                    raise ValueError("sealed root member differs from admitted payload")
+                handle.addfile(info, opened.stream)
     if root_inventory(root) != rows:
         raise ValueError("execution-root changed while sealing")
     return {
@@ -661,20 +653,13 @@ def _validate_sealed_tar_handle(
     if len(expected) > _MAX_ARCHIVE_MEMBERS:
         raise ValueError("sealed root archive has too many members")
     opened.stream.seek(0)
-    for name in sorted(set(expected) | directories):
-        info = tarfile.TarInfo(name)
-        info.uid = info.gid = info.mtime = 0
-        if name in directories:
-            info.type, info.mode = tarfile.DIRTYPE, 0o555
-        else:
-            row = expected[name]
-            info.mode, info.size = row["mode"], row["size"]
+    for info in _sealed_tar_members(expected, directories):
         header = info.tobuf(tarfile.PAX_FORMAT, "utf-8", "surrogateescape")
         if opened.stream.read(len(header)) != header:
             raise ValueError(
                 "sealed root archive has hidden metadata or its file/directory closure differs"
             )
-        if name in directories:
+        if not info.isfile():
             continue
         remaining = info.size
         digest = hashlib.sha256()
@@ -684,7 +669,7 @@ def _validate_sealed_tar_handle(
                 raise ValueError("sealed root archive payload is incomplete")
             remaining -= len(block)
             digest.update(block)
-        if digest.hexdigest() != expected[name]["sha256"]:
+        if digest.hexdigest() != expected[info.name]["sha256"]:
             raise ValueError("sealed root archive payload differs from retained root")
         padding = (-info.size) % 512
         if opened.stream.read(padding) != bytes(padding):
@@ -696,6 +681,27 @@ def _validate_sealed_tar_handle(
     padding = opened.stream.read(expected_trailer + 1)
     if len(padding) != expected_trailer or any(padding):
         raise ValueError("sealed root archive has noncanonical trailing data")
+
+
+def _sealed_tar_members(
+    files: dict[str, dict[str, Any]], directories: set[str]
+) -> Iterator[tarfile.TarInfo]:
+    """Pack identical read-only files once, with only canonical backward links."""
+    first_path: dict[tuple[str, int, int], str] = {}
+    for name in sorted(set(files) | directories):
+        info = tarfile.TarInfo(name)
+        info.uid = info.gid = info.mtime = 0
+        if name in directories:
+            info.type, info.mode = tarfile.DIRTYPE, 0o555
+        else:
+            row = RootResource.from_record(files[name])
+            info.mode = row.mode
+            primary = first_path.setdefault((row.sha256, row.size, row.mode), name)
+            if primary == name:
+                info.size = row.size
+            else:
+                info.type, info.linkname = tarfile.LNKTYPE, primary
+        yield info
 
 
 def compilation_runtime_inventory(
@@ -953,25 +959,24 @@ def stage_compilation_link_inputs(
 ) -> list[dict[str, Any]]:
     """Retain preflight native linker inputs missing from the replay OS root.
 
-    CRT objects, linker scripts and archives come from LLD's exact input buffers,
-    not guessed sysroot walks or selected-path hashes. Compiler output/runtime
-    have their own fresh producers and are excluded here. These bytes prepare a
-    new closed compile; only its subsequent report proves actual consumption.
+    LLD's exact input buffers supply CRT objects, linker scripts and archives.
+    Compiler output, runtime and the optional stdlib archive have their own
+    producers and are excluded. The closed compile reports the bytes it consumed.
     """
     from contextlib import contextmanager
     from molt.cli.link_input_observation import (
+        SCHEMA as LINK_SCHEMA,
         LinkInputObservation,
         capture_link_inputs,
+        validate_compilation_input_observation,
     )
 
-    declared = LinkInputObservation.from_record(observation)
-    if declared.dialect != "elf-gnu" or set(dict(declared.roles)) != {
-        "compiler_output",
-        "runtime",
-    }:
+    link = validate_compilation_input_observation(observation)["link"]
+    if link["schema"] != LINK_SCHEMA:
         raise ValueError(
-            "compilation native resources require an exact native linker observation"
+            "compilation native resources require a native linker observation"
         )
+    declared = LinkInputObservation.from_record(link)
     # A foreign retained record is valid raw evidence, but cannot select a
     # host image for this Linux-only execution root.
     linux_root_relative_path(declared.linker_path)

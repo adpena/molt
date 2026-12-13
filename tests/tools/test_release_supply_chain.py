@@ -1923,6 +1923,8 @@ def consumer_transport_boundary(monkeypatch):
 
 
 def _transport_resource_root():
+    from tools.release.execution_root import ROOT_SCHEMA
+
     # Literal fixture buffer and its independent hash own the transport seam.
     rows = [
         {
@@ -1934,7 +1936,7 @@ def _transport_resource_root():
         }
     ]
     return {
-        "schema": "molt.release-execution-root.v2",
+        "schema": ROOT_SCHEMA,
         "files": rows,
         "files_sha256": canonical_json_sha256(rows),
         "archive": {

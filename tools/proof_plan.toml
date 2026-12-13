@@ -5166,6 +5166,35 @@ pytest = [
 # --- Cargo dependency selection and source-identity owners --------------
 
 [[rule]]
+name = "backend-source-path-admission"
+toolchains = ["python"]
+commit = true
+precheck = true
+description = "Check the feature-aware backend build input set when a shared ABI input changes."
+globs = [
+  "runtime/molt-codegen-abi/src/inline_int_generated.rs",
+  "runtime/molt-ir/Cargo.toml",
+]
+gates = [
+  "python -m pytest -q -n 0 tests/cli/test_runtime_source_closure.py::test_backend_source_paths_are_feature_aware",
+]
+
+[[rule]]
+name = "worker-llvm-admission"
+toolchains = ["python", "ld.lld"]
+commit = true
+precheck = true
+description = "Check that a worker's admitted LLVM toolchain matches the CI projection."
+globs = [
+  "src/molt/cli/setup_readiness.py",
+  "tools/toolchain_env.py",
+  "tools/trunk_loop.py",
+]
+gates = [
+  "python -m pytest -q -n 0 tests/tools/test_toolchain_env.py::test_llvm_projection_matches_what_ci_exports",
+]
+
+[[rule]]
 name = "cargo-source-closure"
 toolchains = ["python", "uv"]
 description = "Canonical Cargo source-identity projection and its independent closure oracles."
@@ -5651,6 +5680,7 @@ modes = ["presubmit"]
 precheck = true
 description = "Check the full ratchet when TIR classification, its baseline or its audit changes."
 globs = [
+  "runtime/molt-ir/src/call_binding.rs",
   "runtime/molt-ir/src/tir/ops.rs",
   "runtime/molt-ir/src/tir/verify.rs",
   "tools/structural_audit.py",
@@ -6887,6 +6917,20 @@ globs = [
 gates = []
 pytest = [
   "tests/test_gen_native_callable_abi.py",
+]
+
+[[rule]]
+name = "native-callable-lowering-projection"
+toolchains = ["python"]
+commit = true
+precheck = true
+description = "Check the native callable ABI projection before a lowering edit can land."
+globs = [
+  "runtime/molt-backend-native/src/codegen_ssa/native.rs",
+  "runtime/molt-backend-native/src/codegen_ssa/native_tests.rs",
+]
+gates = [
+  "python -m pytest -q -n 0 tests/test_gen_native_callable_abi.py",
 ]
 
 # --- Native launch ABI authority -----------------------------------------

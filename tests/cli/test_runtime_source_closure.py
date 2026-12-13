@@ -531,3 +531,74 @@ def test_document_projection_preserves_canonical_serialized_contract() -> None:
             {"name": "leaf", "version": "2.0.0", "dependencies": []},
         ],
     }
+
+
+def test_backend_source_paths_are_feature_aware() -> None:
+    from molt.cli import cache_fingerprints
+
+    root = Path(__file__).resolve().parents[2]
+    native_paths = {
+        path.relative_to(root).as_posix()
+        for path in cache_fingerprints._backend_source_paths(root, ())
+    }
+    llvm_paths = {
+        path.relative_to(root).as_posix()
+        for path in cache_fingerprints._backend_source_paths(root, ("llvm",))
+    }
+
+    common = {
+        "runtime/molt-backend",
+        "runtime/molt-artifact-publish",
+        "runtime/molt-host-process",
+        "runtime/molt-ir",
+        "runtime/molt-passes",
+        "runtime/molt-tir",
+        "Cargo.toml",
+        # Cargo.lock is a separately admitted compiler dependency projection.
+        "src/molt/backend_cache_layout.json",
+        "src/molt/backend_environment.json",
+        "src/molt/backend_daemon_protocol_version.txt",
+        # The host-process build script embeds the shared process policy.
+        "src/molt/host_process_policy.json",
+        # Declared shared inputs for generated output and artifact publication.
+        "runtime/build_support/out_file.rs",
+        "runtime/build_support/windows_file_identity.rs",
+        # molt-ir reads the generated inline integer bounds from the ABI
+        # crate's source as a declared shared input (runtime/molt-ir/Cargo.toml).
+        "runtime/molt-codegen-abi/src/inline_int_generated.rs",
+        # molt-ir shares exact scalar operations with the runtime, and
+        # molt-passes reads the generated numeric error policy as a declared
+        # shared input (runtime/molt-passes/Cargo.toml).
+        "runtime/molt-scalar",
+        "runtime/molt-runtime-core/src/numeric_error_policy_generated.rs",
+        # Maintained [patch.crates-io] sources: molt-backend always links
+        # `object`, and the lock closure is conservative over features.
+        "vendor/rust/cranelift-object",
+        "vendor/rust/object",
+        "vendor/rust/regalloc2",
+        # The syntax facts producer (HF-938 R2), its per-target Unicode name
+        # tables and the maintained Unicode-names repair it links.
+        "runtime/molt-discovery",
+        "runtime/molt-obj-model",
+        "vendor/rust/ruff_unicode_names2",
+        # Shared source text and codec representation used by discovery and IR.
+        "runtime/molt-python-codec",
+        "runtime/molt-python-identity",
+        "runtime/molt-python-text",
+        "runtime/molt-text-storage",
+        # molt-discovery's recorded-corpus tests read gzip fixtures through
+        # flate2's maintained zlib-rs backend; the lock closure is
+        # conservative over dev-dependencies as it is over features.
+        "vendor/rust/zlib-rs",
+    }
+    codegen_abi = {
+        "runtime/molt-codegen-abi",
+    }
+    native_leaf = {
+        "runtime/molt-backend-native",
+    }
+
+    assert native_paths == common | native_leaf | codegen_abi
+    assert llvm_paths == common | native_leaf | codegen_abi | {"runtime/molt-llvm-link"}
+    assert "runtime/molt-llvm-link" not in native_paths
+    assert "runtime/molt-wasm-facts" not in (native_paths | llvm_paths)

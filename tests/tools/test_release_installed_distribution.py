@@ -1034,7 +1034,6 @@ def test_installed_guest_owner_uses_only_sealed_compilation_products(
         portable_bundle=portable_bundle,
         selected_lanes=lanes,
         compilation_evidence=evidence,
-        archive_cache=tmp_path / "archives",
         supervisor=tmp_path / "supervisor",
         generation={},
         projection=verify_consumer.SealedExecutionProjection.compilation(

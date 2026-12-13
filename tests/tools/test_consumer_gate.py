@@ -94,6 +94,25 @@ def test_discovery_consumes_the_required_target_table(
     assert test in readers.importers
 
 
+def test_sealed_transport_edits_select_both_release_consumers() -> None:
+    from tools.test_dependency_graph import cached_graph, git_blob_reader
+
+    root = consumer_gate.ROOT
+    graph = cached_graph(root)
+    readers = graph.direct_readers(
+        [
+            "tools/release/consumer_replay.py",
+            "tools/release/execution_root.py",
+            "tools/release/verify_consumer.py",
+        ],
+        before=git_blob_reader(root, "9c36e17a0046c70d1396c476a157fbef8f4560d8"),
+    )
+    assert {
+        "tests/tools/test_release_sealed_replay.py",
+        "tests/tools/test_release_installed_distribution.py",
+    } <= set(readers.importers)
+
+
 @pytest.mark.parametrize(("base", "tip", "test"), _RECEIPT_SELECTION_CONTROLS)
 def test_consumer_receipt_changes_run_the_encoding_control(
     base: str, tip: str, test: str
@@ -180,6 +199,7 @@ def test_changed_rust_structural_ratchet_selects_and_rejects_regressions(
     "path",
     [
         "tools/structural_audit_baseline.json",
+        "runtime/molt-ir/src/call_binding.rs",
         "runtime/molt-ir/src/tir/ops.rs",
         "runtime/molt-ir/src/tir/verify.rs",
     ],
@@ -224,7 +244,11 @@ def _graph(monkeypatch, importers: tuple[str, ...]) -> list[list[str]]:
             seen.append(list(changed))
             return DirectReaders(importers=importers, data_readers=())
 
-    monkeypatch.setattr(test_dependency_graph, "load_graph", lambda root: Graph())
+    graph = Graph()
+    monkeypatch.setattr(test_dependency_graph, "load_graph", lambda root: graph)
+    monkeypatch.setattr(
+        test_dependency_graph, "cached_graph", lambda root, *, commit: graph
+    )
     return seen
 
 
@@ -763,7 +787,7 @@ def test_wasm_signature_reader_keeps_its_producer_when_the_reader_is_cheaper(
     plan = root / "tools/proof_plan.toml"
     config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
     gates, _ = config.select(changed)
-    readers = consumer_gate.selected_reader_gates(
+    readers, _ = consumer_gate.selected_reader_gates(
         root, gates, tuple(consumer_gate.importer_needs(root, config).builds)
     )
     (reader,) = [gate for gate, targets in readers.items() if test in targets]
@@ -813,8 +837,11 @@ def test_cargo_layout_change_selects_split_runtime_bootstrap(
     )
 
 
+@pytest.mark.parametrize(
+    "filters", [(), ("-k", "reads_source"), ("-m", "not slow"), ("--skip-slow",)]
+)
 def test_selected_data_reader_keeps_its_landing_command_and_producers(
-    repo: Path,
+    repo: Path, filters: tuple[str, ...]
 ) -> None:
     from tools.molt_dev_gates import gate_dependency_closure
     from tools.molt_dev_policy import with_backend_prebuild
@@ -840,16 +867,19 @@ def test_selected_data_reader_keeps_its_landing_command_and_producers(
 
     producer = SelectedGate(("cargo", "build"), ("cargo",))
     test = SelectedGate(
-        ("python", "-m", "pytest", "-k", "reads_source", "tests/test_lib.py"),
+        ("python", "-m", "pytest", *filters, "tests/test_lib.py"),
         ("python", "cargo"),
         pytest=True,
         cargo_target_access=CargoTargetAccess.SHARED,
     )
     unrelated = SelectedGate(("cargo", "check"), ("cargo",))
     gates = with_backend_prebuild([producer, test, unrelated])
-    required = consumer_gate.selected_reader_gates(repo, gates, readers.data_readers)
+    required, covered = consumer_gate.selected_reader_gates(
+        repo, gates, readers.data_readers
+    )
 
     assert tuple(required) == (test,)
+    assert covered == (set() if filters else set(readers.data_readers))
     assert gate_dependency_closure(gates, required.keys(), repo=repo) == (
         gates[0],
         producer,
@@ -858,6 +888,21 @@ def test_selected_data_reader_keeps_its_landing_command_and_producers(
 
 
 _SELECTION_CONTROLS = (
+    (
+        "1565dedce2",
+        "50673ad2a0",
+        "tests/cli/test_runtime_source_closure.py::test_backend_source_paths_are_feature_aware",
+        True,
+        False,
+    ),
+    (
+        "276e114cb1",
+        "1d28b13c8f",
+        "tests/tools/test_toolchain_env.py::test_llvm_projection_matches_what_ci_exports",
+        True,
+        False,
+    ),
+    ("c1d9a4b905", "910dc3acca", "tests/test_gen_native_callable_abi.py", False, False),
     (
         "8222069538",
         "6a529e6163",
@@ -1013,6 +1058,73 @@ def test_landing_selects_static_checks_that_a_verdict_exposed(
     assert command.format(base=upstream) in {
         display(gate.command) for gate in gates if gate.static
     }
+
+
+def test_node_gate_keeps_unselected_data_readers_in_the_receipt(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import test_dependency_graph
+
+    test_file = "tests/test_lib.py"
+    enclosing = test_file + "::test_value"
+    admitted = enclosing + "[value]"
+    outstanding = test_file + "::test_other"
+    (repo / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n"
+        'addopts = "-p molt.pytest_memory_guard_config_plugin -p molt.pytest_capacity_plugin"\n',
+        encoding="utf-8",
+    )
+    (repo / test_file).write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', [True, False], ids=['value', 'other'])\n"
+        "def test_value(value):\n    assert value\n"
+        "def test_other():\n    raise AssertionError('postsubmit')\n",
+        encoding="utf-8",
+    )
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    _commit_all(repo, "add a second data reader")
+    gate = SelectedGate(
+        ("python", "-m", "pytest", "-p", "no:cacheprovider", admitted),
+        (),
+        pytest=True,
+    )
+    required, covered = consumer_gate.selected_reader_gates(repo, [gate], [enclosing])
+    assert required == {gate: (enclosing,)}
+    assert covered == set()
+
+    class Graph:
+        def direct_readers(
+            self, changed: list[str], *, before: object
+        ) -> DirectReaders:
+            return DirectReaders((), (test_file, enclosing, admitted, outstanding))
+
+    def run_gates(
+        root: Path, head: str, base: str, gates: tuple[SelectedGate, ...]
+    ) -> list[str]:
+        assert gates == (gate,)
+        command = gate.command
+        assert isinstance(command, tuple)
+        run_guarded_test_process(
+            [consumer_gate.sys.executable, *command[1:]], cwd=root, check=True
+        )
+        return [" ".join(command)]
+
+    graph = Graph()
+    monkeypatch.setattr(test_dependency_graph, "load_graph", lambda root: graph)
+    monkeypatch.setattr(
+        test_dependency_graph, "cached_graph", lambda root, *, commit: graph
+    )
+    monkeypatch.setattr(
+        consumer_gate, "_selected", lambda root, tree, base: ((gate,), None)
+    )
+    monkeypatch.setattr(consumer_gate, "_run_selected_reader_gates", run_gates)
+    assert consumer_gate.run(repo, [test_file], base=base, pytest_args=None) == 0
+    tree = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+    receipt = json.loads(
+        consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
+    )
+    assert receipt["reader_gates"] == [" ".join(gate.command)]
+    assert receipt["data_readers"] == [test_file, enclosing, outstanding]
 
 
 def _pytest_gate(*args: str) -> SelectedGate:

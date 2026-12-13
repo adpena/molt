@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 460 |
-| Local path rules | 35 | 99 |
-| Unique local commands | 73 | 92 |
+| Local path rules | 35 | 102 |
+| Unique local commands | 73 | 95 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -382,6 +382,8 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `dev-tooling` | 20 | 0 |
 | `checkout-maintenance` | 17 | 0 |
 | `process-forwarding-custody` | 11 | 0 |
+| `backend-source-path-admission` | 2 | 1 |
+| `worker-llvm-admission` | 3 | 1 |
 | `cargo-source-closure` | 3 | 0 |
 | `committed-gate-policy` | 1 | 0 |
 | `managed-git-hooks` | 12 | 0 |
@@ -399,7 +401,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `structural-ratchet-changed` | 6 | 1 |
-| `structural-baseline-validation` | 4 | 1 |
+| `structural-baseline-validation` | 5 | 1 |
 | `rust-closed-domains` | 3 | 1 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |
@@ -449,6 +451,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `builtin-binding-guard-authority` | 9 | 1 |
 | `wasm-optimizer-policy` | 6 | 1 |
 | `native-callable-abi` | 22 | 0 |
+| `native-callable-lowering-projection` | 2 | 1 |
 | `native-launch-abi` | 9 | 1 |
 | `runtime-regex` | 16 | 2 |
 | `stringprep-leaf` | 2 | 1 |
