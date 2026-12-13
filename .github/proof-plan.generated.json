@@ -844,7 +844,6 @@
         "drivers/falcon/browser_webgpu/*.js",
         "drivers/cloudflare/thin_adapter/verify.py",
         "demos/tinygrad/examples/falcon_ocr.py",
-        "tests/fixtures/falcon_ocr/**",
         "tools/gen_browser_asset_graph.py",
         "drivers/_shared/artifacts.py",
         "vendor/rust/regalloc2/**",
@@ -858,7 +857,6 @@
         "tests/test_wasm_browser_embed.py/**",
         "tests/test_driver_cloudflare_verify.py/**",
         "tests/test_driver_cloudflare_worker.py/**",
-        "tests/test_falcon_ocr_prompt_contract.py/**",
         "tests/test_wasm_control_flow.py/**",
         "tests/test_wasm_determinism.py/**",
         "tests/test_wasm_longdouble_printf_link.py/**",
@@ -869,7 +867,6 @@
         "tests/test_wasm_size_tracking.py/**",
         "tests/test_wasm_vfs_e2e.py/**",
         "tests/test_wasm_runtime_heavy_regressions.py/**",
-        "tests/test_falcon_driver_scaffold.py/**",
         "tests/test_wasm_freestanding.py/**",
         "tests/test_finally_pending_observer_parity.py/**",
         "tests/molt_diff.py/**",
@@ -4554,8 +4551,7 @@
         "tests/test_wasm_split_runtime.py::test_split_runtime_size_record_is_content_addressed_evidence",
         "tests/test_wasm_browser_embed.py::test_browser_embed_keeps_raw_wasi_and_molt_error_domains_separate",
         "tests/test_driver_cloudflare_verify.py",
-        "tests/test_driver_cloudflare_worker.py",
-        "tests/test_falcon_ocr_prompt_contract.py"
+        "tests/test_driver_cloudflare_worker.py"
       ],
       "resource_class": "python-tests",
       "tiers": [
@@ -4792,135 +4788,6 @@
         "wasm.build.backend"
       ],
       "family": "wasm",
-      "id": "wasm.integration.host-exports.tinygrad-dtype",
-      "pytest": [
-        "tests/test_wasm_split_runtime.py::test_linked_host_export_imports_tinygrad_dtype_class"
-      ],
-      "resource_class": "compiler-build-resource",
-      "tiers": [
-        "pr",
-        "main"
-      ],
-      "timeout_budget": "cold",
-      "timeout_env": [
-        "MOLT_CARGO_TIMEOUT",
-        "MOLT_WASM_TEST_TIMEOUT_SEC"
-      ],
-      "timeout_seconds": 1200,
-      "toolchains": [
-        "python",
-        "uv",
-        "node",
-        "rustc",
-        "cargo",
-        "ld.lld",
-        "wasm-ld",
-        "wasm-tools",
-        "wasi-clang",
-        "wasm-opt"
-      ]
-    },
-    {
-      "argv": [
-        "python3",
-        "tools/venv_exec.py",
-        "python3",
-        "-m",
-        "pytest",
-        "-q"
-      ],
-      "cache_domain": "cargo-workspace",
-      "cell": "linux-x86_64-py312-wasm-dev",
-      "dependencies": [
-        "wasm.build.backend"
-      ],
-      "family": "wasm",
-      "id": "wasm.integration.host-exports.tinygrad-tensor",
-      "pytest": [
-        "tests/test_wasm_split_runtime.py::test_linked_host_export_imports_tinygrad_tensor_module"
-      ],
-      "resource_class": "compiler-build-resource",
-      "tiers": [
-        "pr",
-        "main"
-      ],
-      "timeout_budget": "cold",
-      "timeout_env": [
-        "MOLT_CARGO_TIMEOUT",
-        "MOLT_WASM_TEST_TIMEOUT_SEC"
-      ],
-      "timeout_seconds": 1200,
-      "toolchains": [
-        "python",
-        "uv",
-        "node",
-        "rustc",
-        "cargo",
-        "ld.lld",
-        "wasm-ld",
-        "wasm-tools",
-        "wasi-clang",
-        "wasm-opt"
-      ]
-    },
-    {
-      "argv": [
-        "python3",
-        "tools/venv_exec.py",
-        "python3",
-        "-m",
-        "pytest",
-        "-q"
-      ],
-      "cache_domain": "cargo-workspace",
-      "cell": "linux-x86_64-py312-wasm-dev",
-      "dependencies": [
-        "wasm.build.backend"
-      ],
-      "family": "wasm",
-      "id": "wasm.integration.host-exports.tensor-row-ops",
-      "pytest": [
-        "tests/test_wasm_split_runtime.py::test_linked_host_export_tensor_row_ops_accept_equivalent_float_dtype"
-      ],
-      "resource_class": "compiler-build-resource",
-      "tiers": [
-        "pr",
-        "main"
-      ],
-      "timeout_budget": "cold",
-      "timeout_env": [
-        "MOLT_CARGO_TIMEOUT",
-        "MOLT_WASM_TEST_TIMEOUT_SEC"
-      ],
-      "timeout_seconds": 1200,
-      "toolchains": [
-        "python",
-        "uv",
-        "node",
-        "rustc",
-        "cargo",
-        "ld.lld",
-        "wasm-ld",
-        "wasm-tools",
-        "wasi-clang",
-        "wasm-opt"
-      ]
-    },
-    {
-      "argv": [
-        "python3",
-        "tools/venv_exec.py",
-        "python3",
-        "-m",
-        "pytest",
-        "-q"
-      ],
-      "cache_domain": "cargo-workspace",
-      "cell": "linux-x86_64-py312-wasm-dev",
-      "dependencies": [
-        "wasm.build.backend"
-      ],
-      "family": "wasm",
       "id": "wasm.integration.host-exports.gpu-bytes-ownership",
       "pytest": [
         "tests/test_wasm_split_runtime.py::test_split_runtime_host_export_bytes_survive_raw_temp_cleanup"
@@ -4947,51 +4814,6 @@
         "wasm-tools",
         "wasi-clang",
         "wasm-opt"
-      ]
-    },
-    {
-      "argv": [
-        "python3",
-        "tools/venv_exec.py",
-        "python3",
-        "-m",
-        "pytest",
-        "-q"
-      ],
-      "cache_domain": "cargo-workspace",
-      "cell": "linux-x86_64-py312-wasm-release",
-      "dependencies": [
-        "wasm.build.backend"
-      ],
-      "family": "wasm",
-      "id": "wasm.integration.host-exports.falcon-driver",
-      "pytest": [
-        "tests/test_wasm_split_runtime.py::test_linked_falcon_ocr_wasm_driver_runs_stub_generation",
-        "tests/test_falcon_driver_scaffold.py"
-      ],
-      "resource_class": "compiler-build-resource",
-      "tiers": [
-        "pr",
-        "main"
-      ],
-      "timeout_budget": "cold",
-      "timeout_env": [
-        "MOLT_CARGO_TIMEOUT",
-        "MOLT_WASM_TEST_TIMEOUT_SEC"
-      ],
-      "timeout_seconds": 1200,
-      "toolchains": [
-        "python",
-        "uv",
-        "node",
-        "rustc",
-        "cargo",
-        "ld.lld",
-        "wasm-ld",
-        "wasm-tools",
-        "wasi-clang",
-        "wasm-opt",
-        "browser-acorn"
       ]
     },
     {
@@ -6166,8 +5988,6 @@
         "tests/cloudflare/test_live_verifier.py",
         "tests/determinism/test_entropy_audit.py",
         "tests/e2e/test_binary_size.py",
-        "tests/e2e/test_falcon_ocr_micro.py",
-        "tests/e2e/test_falcon_ocr_parity.py",
         "tests/e2e/test_gpu_quality.py",
         "tests/fuzz/test_fuzz_smoke.py",
         "tests/gpu/dflash/test_dflash_fidelity.py",
@@ -6182,7 +6002,6 @@
         "tests/property/test_math_intrinsics.py",
         "tests/property/test_string_intrinsics.py",
         "tests/property/test_strings.py",
-        "tests/reference/falcon/test_reference_scaffold.py",
         "tests/test_abc_private_module_surface.py",
         "tests/test_abc_public_module_surface.py",
         "tests/test_agent_contract_budget.py",
@@ -6297,7 +6116,6 @@
         "tests/test_msgpack.py",
         "tests/test_multibytecodec_private_module_surface.py",
         "tests/test_multiprocessing_private_module_surface.py",
-        "tests/test_mxfp_quant.py",
         "tests/test_native_async_protocol.py",
         "tests/test_native_async_shutdown_refcount.py",
         "tests/test_native_bytes.py",
@@ -6309,14 +6127,11 @@
         "tests/test_op_kind_semantic_aliases.py",
         "tests/test_opcode_metadata_private_module_surface.py",
         "tests/test_opcode_private_module_surface.py",
-        "tests/test_openpilot_demo.py",
         "tests/test_operator_private_module_surface.py",
-        "tests/test_paddleocr_no_host_deps.py",
         "tests/test_paddleocr_paths.py",
         "tests/test_pickle_private_module_surface.py",
         "tests/test_platform_toolchain.py",
         "tests/test_posixsubprocess_private_module_surface.py",
-        "tests/test_prefix_cache.py",
         "tests/test_private_intrinsic_helper_surface_batch_d.py",
         "tests/test_process_guard.py",
         "tests/test_process_guard_common.py",
@@ -6410,13 +6225,6 @@
         "tests/test_theorem_to_test_fixture.py",
         "tests/test_thread_private_module_surface.py",
         "tests/test_threading_local_private_module_surface.py",
-        "tests/test_tinygrad_onnx_interpreter_ops.py",
-        "tests/test_tinygrad_onnx_public_interpreter.py",
-        "tests/test_tinygrad_paddleocr_decode.py",
-        "tests/test_tinygrad_stdlib_tensor_reductions.py",
-        "tests/test_tinygrad_stdlib_typed_runtime.py",
-        "tests/test_tinygrad_tensor_axis0_contract.py",
-        "tests/test_tinygrad_tokenizer_contract.py",
         "tests/test_tkinter_live_smoke.py",
         "tests/test_tkinter_phase0_wrappers.py",
         "tests/test_tokenize_private_module_surface.py",
@@ -6486,8 +6294,6 @@
         "tests/cloudflare/test_live_verifier.py",
         "tests/determinism/test_entropy_audit.py",
         "tests/e2e/test_binary_size.py",
-        "tests/e2e/test_falcon_ocr_micro.py",
-        "tests/e2e/test_falcon_ocr_parity.py",
         "tests/e2e/test_gpu_quality.py",
         "tests/fuzz/test_fuzz_smoke.py",
         "tests/gpu/dflash/test_dflash_fidelity.py",
@@ -6502,7 +6308,6 @@
         "tests/property/test_math_intrinsics.py",
         "tests/property/test_string_intrinsics.py",
         "tests/property/test_strings.py",
-        "tests/reference/falcon/test_reference_scaffold.py",
         "tests/test_abc_private_module_surface.py",
         "tests/test_abc_public_module_surface.py",
         "tests/test_agent_contract_budget.py",
@@ -6617,7 +6422,6 @@
         "tests/test_msgpack.py",
         "tests/test_multibytecodec_private_module_surface.py",
         "tests/test_multiprocessing_private_module_surface.py",
-        "tests/test_mxfp_quant.py",
         "tests/test_native_async_protocol.py",
         "tests/test_native_async_shutdown_refcount.py",
         "tests/test_native_bytes.py",
@@ -6629,14 +6433,11 @@
         "tests/test_op_kind_semantic_aliases.py",
         "tests/test_opcode_metadata_private_module_surface.py",
         "tests/test_opcode_private_module_surface.py",
-        "tests/test_openpilot_demo.py",
         "tests/test_operator_private_module_surface.py",
-        "tests/test_paddleocr_no_host_deps.py",
         "tests/test_paddleocr_paths.py",
         "tests/test_pickle_private_module_surface.py",
         "tests/test_platform_toolchain.py",
         "tests/test_posixsubprocess_private_module_surface.py",
-        "tests/test_prefix_cache.py",
         "tests/test_private_intrinsic_helper_surface_batch_d.py",
         "tests/test_process_guard.py",
         "tests/test_process_guard_common.py",
@@ -6730,13 +6531,6 @@
         "tests/test_theorem_to_test_fixture.py",
         "tests/test_thread_private_module_surface.py",
         "tests/test_threading_local_private_module_surface.py",
-        "tests/test_tinygrad_onnx_interpreter_ops.py",
-        "tests/test_tinygrad_onnx_public_interpreter.py",
-        "tests/test_tinygrad_paddleocr_decode.py",
-        "tests/test_tinygrad_stdlib_tensor_reductions.py",
-        "tests/test_tinygrad_stdlib_typed_runtime.py",
-        "tests/test_tinygrad_tensor_axis0_contract.py",
-        "tests/test_tinygrad_tokenizer_contract.py",
         "tests/test_tkinter_live_smoke.py",
         "tests/test_tkinter_phase0_wrappers.py",
         "tests/test_tokenize_private_module_surface.py",
@@ -6823,7 +6617,6 @@
         "tests/test_wasm_string_ops.py",
         "tests/test_wasm_thread_exception_path.py",
         "tests/test_wasm_time_basic.py",
-        "tests/test_wasm_tinygrad_import_shim.py",
         "tests/test_wasm_tuple_return_fnptr.py"
       ],
       "pytest_worker_memory_gb": 4.0,
@@ -6887,7 +6680,6 @@
         "tests/test_wasm_string_ops.py",
         "tests/test_wasm_thread_exception_path.py",
         "tests/test_wasm_time_basic.py",
-        "tests/test_wasm_tinygrad_import_shim.py",
         "tests/test_wasm_tuple_return_fnptr.py"
       ],
       "pytest_worker_memory_gb": 4.0,
@@ -9352,12 +9144,12 @@
       "wasm": {
         "budget_seconds": 19980,
         "critical_path_seconds": 2400,
-        "headroom_seconds": 600,
+        "headroom_seconds": 5400,
         "job_reserve_seconds": 180,
-        "projected_makespan_seconds": 19200,
-        "required_job_seconds": 19380,
+        "projected_makespan_seconds": 14400,
+        "required_job_seconds": 14580,
         "resource_capacity_floor_seconds": {
-          "compiler-build-resource": 19200,
+          "compiler-build-resource": 14400,
           "python-tests": 420,
           "wasm-runtime": 450
         }
@@ -9775,7 +9567,6 @@
       "local.backend-protocol-schema-authority.pytest": "shared",
       "local.backend-source-path-admission.0": "none",
       "local.browser-loader-deployment.pytest": "none",
-      "local.browser-loader-deployment.pytest-select-0": "none",
       "local.browser-simd.pytest": "shared",
       "local.build-early-cutoff.pytest-select-0": "shared",
       "local.build-output-identity.pytest": "shared",
@@ -9890,9 +9681,6 @@
       "local.table-drift.pytest": "none",
       "local.target-python-extension-release-identity.pytest": "none",
       "local.target-python-parity-lane-coverage.0": "none",
-      "local.tinygrad-op-contract.0": "none",
-      "local.tinygrad-op-contract.1": "none",
-      "local.tinygrad-op-contract.pytest": "none",
       "local.tir-midend.0": "shared",
       "local.tir-midend.1": "shared",
       "local.typed-facts-gate.pytest": "none",
@@ -9949,8 +9737,7 @@
       "local.backend-protocol-schema-authority.0": "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
       "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_gen_backend_protocol.py tests/cli/test_link_preparation.py tests/cli/test_syntax_facts.py",
       "local.backend-source-path-admission.0": "python -m pytest -q -n 0 tests/cli/test_runtime_source_closure.py::test_backend_source_paths_are_feature_aware",
-      "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py tests/test_falcon_ocr_prompt_contract.py",
-      "local.browser-loader-deployment.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)' tests/test_falcon_driver_scaffold.py",
+      "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py",
       "local.browser-simd.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/tools/test_build_browser_simd.py tests/e2e/test_simd_differential.py tests/test_browser_compute_backend_semantics.py",
       "local.build-early-cutoff.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/test_build_record.py tests/cli/test_build_early_cutoff.py tests/cli/test_compiler_source_root.py tests/test_tool_releases.py tests/cli/test_cli_import_collection.py::test_source_content_sha256_reuses_persistent_hash_after_process_cache_clear tests/cli/test_cli_import_collection.py::test_source_content_sha256_rehashes_preserved_mtime_content_change tests/cli/test_cli_import_collection.py::test_source_hash_cache_ignores_device_renumbering tests/cli/test_cli_import_collection.py::test_source_hash_cache_rehashes_suspicious_or_changed_metadata tests/cli/test_cli_import_collection.py::test_new_source_hash_namespace_starts_cold",
       "local.build-output-identity.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_cli_build_identity.py tests/cli/test_cli_build_output_layout_authority.py tests/cli/test_cli_frontend_pipeline_authority.py",
@@ -10065,9 +9852,6 @@
       "local.table-drift.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_table_drift_gate.py tests/tools/test_gen_token_metadata.py tests/tools/test_gen_stdlib_module_union_memory_guard.py tests/test_compat_multibackend_oracle.py tests/test_molt_diff_memory_guard.py tests/test_molt_diff_expected_failures.py tests/test_molt_diff_scheduling.py tests/test_target_python_oracle.py tests/cli/test_cli_target_python.py tests/cli/test_backend_initialization_contract.py tests/cli/test_cli_cache_fingerprint.py",
       "local.target-python-extension-release-identity.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_source_extension_set_registry.py tests/cli/test_source_extension_producer.py",
       "local.target-python-parity-lane-coverage.0": "python -m pytest -q -n 0 tests/tools/test_proof_queue.py::test_r6_target_version_lanes_cover_every_supported_target_python",
-      "local.tinygrad-op-contract.0": "python tools/check_tinygrad_pin.py --check",
-      "local.tinygrad-op-contract.1": "python tools/gen_gpu_op_contract.py --check",
-      "local.tinygrad-op-contract.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_gen_gpu_op_contract.py",
       "local.tir-midend.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-targets --all-features",
       "local.tir-midend.1": "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-features --no-fail-fast",
       "local.typed-facts-gate.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_check_typed_facts.py",
@@ -10079,17 +9863,7 @@
       "local.wasm-split-runtime-bootstrap.0": "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main",
       "local.worker-llvm-admission.0": "python -m pytest -q -n 0 tests/tools/test_toolchain_env.py::test_llvm_projection_matches_what_ci_exports"
     },
-    "pinned_assets": {
-      "local.tinygrad-op-contract.0": [
-        "tinygrad-oracle"
-      ],
-      "local.tinygrad-op-contract.1": [
-        "tinygrad-oracle"
-      ],
-      "local.tinygrad-op-contract.pytest": [
-        "tinygrad-oracle"
-      ]
-    },
+    "pinned_assets": {},
     "repair": [
       "python tools/encoding_gate.py --fix",
       "python -m ruff format .",
@@ -10103,8 +9877,7 @@
     "rules": [
       {
         "command_ids": [
-          "local.browser-loader-deployment.pytest",
-          "local.browser-loader-deployment.pytest-select-0"
+          "local.browser-loader-deployment.pytest"
         ],
         "description": "Retained browser asset closures, Falcon execution manifests and initialization ownership.",
         "gates": [],
@@ -10116,28 +9889,16 @@
           "drivers/falcon/browser_webgpu/deploy.py",
           "drivers/falcon/browser_webgpu/browser.js",
           "drivers/cloudflare/thin_adapter/verify.py",
-          "tests/test_falcon_driver_scaffold.py",
           "tests/test_driver_cloudflare_verify.py",
           "tests/test_driver_cloudflare_worker.py",
-          "tests/test_falcon_ocr_prompt_contract.py",
-          "demos/tinygrad/examples/falcon_ocr.py",
-          "tests/fixtures/falcon_ocr/**"
+          "demos/tinygrad/examples/falcon_ocr.py"
         ],
         "name": "browser-loader-deployment",
         "pytest": [
           "tests/test_driver_layout.py",
           "tests/test_browser_asset_closure.py",
           "tests/test_driver_cloudflare_verify.py",
-          "tests/test_driver_cloudflare_worker.py",
-          "tests/test_falcon_ocr_prompt_contract.py"
-        ],
-        "pytest_select": [
-          {
-            "k": "not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)",
-            "targets": [
-              "tests/test_falcon_driver_scaffold.py"
-            ]
-          }
+          "tests/test_driver_cloudflare_worker.py"
         ],
         "toolchains": [
           "python",
@@ -10674,42 +10435,6 @@
         "toolchains": [
           "python",
           "rustfmt"
-        ]
-      },
-      {
-        "command_ids": [
-          "local.tinygrad-op-contract.0",
-          "local.tinygrad-op-contract.1",
-          "local.tinygrad-op-contract.pytest"
-        ],
-        "description": "tinygrad ML op-contract FACT: pin freshness + generated op_contract.toml sync (doc 67 Phase 0/1).",
-        "gates": [
-          "python tools/check_tinygrad_pin.py --check",
-          "python tools/gen_gpu_op_contract.py --check"
-        ],
-        "globs": [
-          "tools/check_tinygrad_pin.py",
-          "tools/gen_gpu_op_contract.py",
-          "docs/spec/tinygrad_pin.md",
-          "runtime/molt-gpu/op_contract.toml",
-          "runtime/molt-gpu/src/ops.rs",
-          "tests/test_gen_gpu_op_contract.py",
-          "bench/friends/repos/tinygrad_off_the_shelf/pyproject.toml",
-          "bench/friends/repos/tinygrad_off_the_shelf/tinygrad/uop/__init__.py",
-          "bench/friends/repos/tinygrad_off_the_shelf/tinygrad/renderer/cstyle.py"
-        ],
-        "name": "tinygrad-op-contract",
-        "pinned_assets": [
-          "tinygrad-oracle"
-        ],
-        "plan_entities": [
-          "pinned_asset"
-        ],
-        "pytest": [
-          "tests/test_gen_gpu_op_contract.py"
-        ],
-        "toolchains": [
-          "python"
         ]
       },
       {
@@ -13893,12 +13618,6 @@
         "node",
         "browser-acorn"
       ],
-      "local.browser-loader-deployment.pytest-select-0": [
-        "python",
-        "uv",
-        "node",
-        "browser-acorn"
-      ],
       "local.browser-simd.pytest": [
         "python",
         "rustc",
@@ -14512,15 +14231,6 @@
       "local.target-python-parity-lane-coverage.0": [
         "python"
       ],
-      "local.tinygrad-op-contract.0": [
-        "python"
-      ],
-      "local.tinygrad-op-contract.1": [
-        "python"
-      ],
-      "local.tinygrad-op-contract.pytest": [
-        "python"
-      ],
       "local.tir-midend.0": [
         "python",
         "rustc",
@@ -14618,16 +14328,6 @@
       "id": "linux-x86_64-py312-wasm-dev",
       "os": "linux",
       "profile": "dev-fast",
-      "python": "3.12",
-      "runner": "ubuntu-latest",
-      "target": "wasm32-wasip1"
-    },
-    {
-      "arch": "x86_64",
-      "backend": "wasm",
-      "id": "linux-x86_64-py312-wasm-release",
-      "os": "linux",
-      "profile": "wasm-release",
       "python": "3.12",
       "runner": "ubuntu-latest",
       "target": "wasm32-wasip1"
@@ -14862,14 +14562,7 @@
       "target": "x86_64-unknown-linux-gnu"
     }
   ],
-  "pinned_assets": [
-    {
-      "name": "tinygrad-oracle",
-      "owner": "linux-x86_64-py312-repository-policy",
-      "path": "bench/friends/repos/tinygrad_off_the_shelf",
-      "pin_document": "docs/spec/tinygrad_pin.md"
-    }
-  ],
+  "pinned_assets": [],
   "receipt_schema": "molt.proof-receipt.v4",
   "scheduled_families": [
     {

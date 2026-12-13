@@ -142,10 +142,13 @@ def _release_lima_reservation(path: Path, record: Mapping[str, object]) -> None:
 
 
 def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None:
-    """Recover an interrupted release without sweeping historical runs.
+    """Release each reservation whose run has ended, from its run record.
 
     Run states have no exits from closure. The same durable publication that
     permits normal release is enough even if a later retirement is pending.
+    A launched run whose collector is gone is polled once: a vanished worker
+    becomes terminal and releases; a live worker keeps its hold. Five holds
+    outlived their collectors as `launched`, one for 2 h (2026-12-13).
     """
     for commit, owner in backing.lima_runs():
         path = runs / commit / host / "runs" / owner / "run.json"
@@ -153,7 +156,7 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
             record = json.loads(path.read_bytes())
         except (OSError, ValueError):
             continue
-        if (
+        if not (
             isinstance(record, dict)
             and record.get("schema") == SCHEMA
             and record.get("run_id") == owner
@@ -163,8 +166,15 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
             and record["host"].get("name") == host
             and record.get("lima_backing_device") == backing.device
             and isinstance(record.get("state"), str)
-            and record["state"] in _TERMINAL_RUN_STATES
         ):
+            continue
+        if record["state"] == RunState.LAUNCHED and collector_alive(path) is False:
+            try:
+                collect(path, wait=False)
+            except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
+                print(f"trunk-loop: hold {owner}: {exc}", file=sys.stderr)
+            record = json.loads(path.read_bytes())
+        if record["state"] in _TERMINAL_RUN_STATES:
             _release_lima_reservation(path, record)
 
 
@@ -3387,7 +3397,12 @@ def reclaim_farm_scratch(
     ):
         return free
 
-    if reclaim_retired_paths(container, retirement_scope="scratch"):
+    def skip(failed: Exception) -> None:
+        print(f"farm reclaim: kept {failed}", file=sys.stderr, flush=True)
+
+    if reclaim_retired_paths(
+        container, retirement_scope="scratch", skip_failed_leaf=skip
+    ):
         free = measure(custody)
         if free >= required_free_bytes:
             return free

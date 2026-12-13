@@ -2187,7 +2187,7 @@ def test_scratch_probe_text_filter_skips_tmp_names(tmp_path: Path):
 def test_scratch_probe_ignores_sets_other_names_and_lookalikes(tmp_path: Path):
     body = (
         "import os\n"
-        "ARTIFACT_ROOT_ENV = 'MOLT_FALCON_OCR_ARTIFACT_ROOT'\n"
+        "ARTIFACT_ROOT_ENV = 'MOLT_EXAMPLE_ARTIFACT_ROOT'\n"
         "env['MOLT_EXT_ROOT'] = '/x'\n"
         "env.pop('MOLT_EXT_ROOT', None)\n"
         "keys = ('MOLT_EXT_ROOT', 'TMPDIR')\n"

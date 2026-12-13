@@ -198,7 +198,8 @@ The CI changes in this lane:
 
 - D4: the Falcon driver command builds release with `wasm-release` and Binaryen `Oz`, but sits in the
   `dev-fast` cell whose other commands build dev. It moves to a new cell
-  `linux-x86_64-py312-wasm-release` (profile `wasm-release`).
+  `linux-x86_64-py312-wasm-release` (profile `wasm-release`). 2026-12-07: the Falcon driver
+  command and this cell retired with the Falcon OCR tests (HF-615).
 - Experimental backends leave every presubmit and postsubmit tier. Deleted: `luau.compile.*`,
   `rust.clippy.backend-luau-only`, `rust.clippy.backend-rust-only`, the `backend-luau` and
   `backend-rust` landing rules, the `lune` toolchain and its CI provisioning, and the Luau and
@@ -271,8 +272,8 @@ a claim change.
 - Release evidence and authority: a 0.x index without H0 succeeds; a 1.x index without H0 is refused;
   release notes come from the ledger at the source revision.
 - Known issues: rendering from a fixture ledger groups and orders rows as stated.
-- Proof plan: a command whose argv selects an excluded backend is refused; the Falcon driver command
-  runs in `linux-x86_64-py312-wasm-release`.
+- Proof plan: a command whose argv selects an excluded backend is refused. (The Falcon driver command
+  and its `linux-x86_64-py312-wasm-release` cell retired on 2026-12-07, HF-615.)
 - Owning suites: `tests/tools/test_release_supply_chain.py`, `tests/tools/test_public_contract_gate.py`,
   the release-gate tests, `tests/test_proof_plan.py`, the ledger tool tests.
 

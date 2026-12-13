@@ -2,8 +2,7 @@
 
 This corpus makes the EXISTING-but-untested DFlash contract guards executable
 and gated. It exercises the real typed refusals in
-``src/molt/gpu/dflash/{contracts,adapters}.py`` and the mislabel guard in
-``demos/tinygrad/dflash.py`` so that the constitutional invariant —
+``src/molt/gpu/dflash/{contracts,adapters}.py`` so that the invariant —
 "generic speculative decoding mislabeled DFlash is UNEXPRESSIBLE"
 (CLAUDE.md "Top Priority: Tinygrad + DFlash Fidelity") — is held by a RED gate,
 not by prose.
@@ -27,8 +26,6 @@ No build / no cargo: the guards under test are pure Python.
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
 
 import pytest
 
@@ -887,52 +884,3 @@ def test_no_adapter_no_name_returns_none_not_generic_runtime():
         tokenizer_id="test://tokenizer/no-default",
     )
     assert result is None
-
-
-# === (c) tinygrad.dflash import must fail closed, pointing at molt.gpu.dflash ===
-# Exercises demos/tinygrad/dflash.py. SPEC.md F6.
-#
-# A bare `import tinygrad.dflash` under host pytest would resolve `tinygrad` to
-# whatever tinygrad is installed in the host environment (the upstream package),
-# whose missing `dflash` submodule raises a *generic* ModuleNotFoundError — that
-# would test the wrong thing. To exercise MOLT's fail-closed guard file
-# directly, load the actual molt stdlib source by path (the same
-# spec_from_file_location mechanism the repo's tinygrad_stdlib_loader uses) and
-# assert the molt ImportError it raises at module load.
-
-_MOLT_TINYGRAD_DFLASH = (
-    Path(__file__).resolve().parents[3] / "demos" / "tinygrad" / "dflash.py"
-)
-
-
-def _load_molt_tinygrad_dflash_guard():
-    """Execute molt's tinygrad/dflash.py guard module from source.
-
-    Returns nothing on success path (there is none — the module raises at import
-    by design); the caller wraps this in pytest.raises.
-    """
-    assert _MOLT_TINYGRAD_DFLASH.exists(), (
-        f"molt tinygrad.dflash guard missing at {_MOLT_TINYGRAD_DFLASH}"
-    )
-    spec = importlib.util.spec_from_file_location(
-        "molt_stdlib_tinygrad_dflash_probe", _MOLT_TINYGRAD_DFLASH
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    # Executing the module body triggers the module-level raise ImportError.
-    spec.loader.exec_module(module)
-
-
-def test_tinygrad_dflash_guard_raises_importerror():
-    with pytest.raises(ImportError) as excinfo:
-        _load_molt_tinygrad_dflash_guard()
-    message = str(excinfo.value)
-    # The fail-closed message must (1) say it's unavailable, (2) explain DFlash
-    # needs a target-conditioned block-diffusion drafter/verifier, (3) point at
-    # the paper-faithful molt.gpu.dflash contract, and (4) name
-    # tinygrad.speculative as the *generic* alternative. Each substring guards a
-    # distinct fidelity claim; dropping any is a fidelity regression.
-    assert "tinygrad.dflash is not available" in message
-    assert "target-conditioned block-diffusion" in message
-    assert "molt.gpu.dflash" in message
-    assert "tinygrad.speculative" in message

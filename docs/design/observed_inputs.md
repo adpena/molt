@@ -195,8 +195,8 @@ key as regenerable projections, splitting ignored parents to preserve unknown
 siblings. Verified regenerable assets never become lane evidence. A missing verified donor defers; an
 older verified in-checkout generation migrates into the store and becomes a link;
 changed or unpinned entries block migration and remain in their owner's custody. An
-existing destination with changed content fails. `docs/spec/tinygrad_pin.md`
-owns the tinygrad commit, rather than a version-only provisioning check.
+existing destination with changed content fails. Each asset's pin document
+owns its commit, rather than a version-only provisioning check.
 Execution preparation owns the single full content scan; payload discovery
 does not repeat it for a store link. A corrupt external tree still fails admission.
 

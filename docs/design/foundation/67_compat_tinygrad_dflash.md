@@ -1,6 +1,12 @@
 > 2026-11-21 status: the Luau and Rust-source targets and the direct WASM backend named in this
 > design are deleted. Shipped backends are Cranelift and LLVM; WASM builds through LLVM wasm32.
 > Current authorities: `docs/design/foundation/call_anatomy.md` and `78_whole_program_type_flow.md`.
+>
+> 2026-12-13 status (owner ruling, HF-615): the tinygrad oracle is retired. The pin
+> (`docs/spec/tinygrad_pin.md`, `tools/check_tinygrad_pin.py`), the `gpu_op_contract` fact
+> (`runtime/molt-gpu/op_contract.toml`, `tools/gen_gpu_op_contract.py`), the test oracle loader,
+> the reference clone and the tinygrad substitute tests are deleted. Phases 0 and 1 and the
+> oracle sections below are history. Upstream tinygrad must compile through package custody.
 
 <!--
 arc: TINYGRAD + DFLASH FIDELITY (CLAUDE.md "Top Priority", turn-blocking)

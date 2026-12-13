@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 459 |
-| Local path rules | 35 | 103 |
-| Unique local commands | 73 | 96 |
+| Local path rules | 35 | 102 |
+| Unique local commands | 73 | 94 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -49,7 +49,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `repository_policy` | pre-push, pr, main | yes | `github-job` | 60 min | 2520 s | 120 s | 960 s | `repository-policy` | none | `docs-gates` needs none | 35 |
 | `repository_tests` | pre-push, pr, main | yes | `github-job` | 40 min | 1800 s | 120 s | 480 s | `repository-tests` | none | `repository-tests` needs `classify-changes` | 207 |
 | `repository_dev_tests` | pre-push, pr, main | yes | `github-job` | 30 min | 900 s | 120 s | 780 s | `repository-tests` | none | `repository-dev-tests` needs `classify-changes` | 5 |
-| `wasm` | pre-push, pr, main | yes | `github-job` | 333 min | 19200 s | 180 s | 600 s | `compiler-build-resource` | none | `wasm-validation` needs `classify-changes` | 59 |
+| `wasm` | pre-push, pr, main | yes | `github-job` | 333 min | 14400 s | 180 s | 5400 s | `compiler-build-resource` | none | `wasm-validation` needs `classify-changes` | 56 |
 | `python_static` | pre-push, pr, main | yes | `github-job` | 16 min | 900 s | 60 s | 0 s | `python-static` | none | `python-static` needs `classify-changes` | 10 |
 | `python_unit` | pre-push, pr, main | yes | `github-matrix` | 43 min | 2400 s per cell | 60 s | 120 s | `python-tests` | none | `python-unit` needs `classify-changes` | 11 |
 | `python_unit_collection` | pr, main | yes | `github-matrix` | 24 min | 1320 s per cell | 60 s | 60 s | `python-tests` | none | `python-unit-collection` needs `classify-changes` | 11 |
@@ -87,7 +87,6 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-py312-repository-policy` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `repository` | `host` | `policy` |
 | `linux-x86_64-py312-repository-tests` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `repository` | `host` | `test` |
 | `linux-x86_64-py312-wasm-dev` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `wasm` | `wasm32-wasip1` | `dev-fast` |
-| `linux-x86_64-py312-wasm-release` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `wasm` | `wasm32-wasip1` | `wasm-release` |
 | `linux-x86_64-py312-static` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `static` |
 | `linux-x86_64-py312-unit` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python-tooling` | `host` | `test` |
 | `macos-arm64-py312-unit` | `xcode-27` | `macos` | `aarch64` | `3.12` | `python-tooling` | `host` | `test` |
@@ -270,11 +269,7 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 | `wasm.integration.split-runtime` | `wasm` | `linux-x86_64-py312-wasm-dev` | `warm` | 300 s | `compiler-build-resource` | 2 |
 | `wasm.integration.host-exports.gpu-kernel` | `wasm` | `linux-x86_64-py312-wasm-dev` | `cold` | 1200 s | `compiler-build-resource` | 1 |
 | `wasm.integration.host-boundaries` | `wasm` | `linux-x86_64-py312-wasm-dev` | `cold` | 1200 s | `compiler-build-resource` | 3 |
-| `wasm.integration.host-exports.tinygrad-dtype` | `wasm` | `linux-x86_64-py312-wasm-dev` | `cold` | 1200 s | `compiler-build-resource` | 1 |
-| `wasm.integration.host-exports.tinygrad-tensor` | `wasm` | `linux-x86_64-py312-wasm-dev` | `cold` | 1200 s | `compiler-build-resource` | 1 |
-| `wasm.integration.host-exports.tensor-row-ops` | `wasm` | `linux-x86_64-py312-wasm-dev` | `cold` | 1200 s | `compiler-build-resource` | 1 |
 | `wasm.integration.host-exports.gpu-bytes-ownership` | `wasm` | `linux-x86_64-py312-wasm-dev` | `cold` | 1200 s | `compiler-build-resource` | 1 |
-| `wasm.integration.host-exports.falcon-driver` | `wasm` | `linux-x86_64-py312-wasm-release` | `cold` | 1200 s | `compiler-build-resource` | 1 |
 | `wasm.test.freestanding-e2e` | `wasm` | `linux-x86_64-py312-wasm-dev` | `integration` | 600 s | `compiler-build-resource` | 3 |
 | `wasm.test.finally-pending-observer-parity.native` | `wasm` | `linux-x86_64-py312-wasm-dev` | `integration` | 600 s | `compiler-build-resource` | 1 |
 | `wasm.test.finally-pending-observer-parity.wasm` | `wasm` | `linux-x86_64-py312-wasm-dev` | `integration` | 600 s | `compiler-build-resource` | 3 |
@@ -358,7 +353,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 
 | Rule | Input globs | Commands |
 |---|---:|---:|
-| `browser-loader-deployment` | 13 | 0 |
+| `browser-loader-deployment` | 10 | 0 |
 | `frontend-python` | 1 | 3 |
 | `finding-ids-static` | 1 | 1 |
 | `python-source-dependencies` | 16 | 0 |
@@ -373,7 +368,6 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
 | `op-field-table` | 4 | 0 |
-| `tinygrad-op-contract` | 9 | 2 |
 | `intrinsic-registry` | 22 | 0 |
 | `source-extension-package-sets` | 44 | 0 |
 | `source-extension-proof-policy` | 58 | 0 |

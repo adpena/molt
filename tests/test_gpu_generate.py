@@ -688,35 +688,6 @@ def test_conditioned_decode_rejects_invalid_dflash_conditioning_refresh():
         assert "DFlashConditioning" in str(exc)
 
 
-def test_tinygrad_dflash_import_fails_closed_with_provenance(tmp_path: Path) -> None:
-    root = Path(__file__).resolve().parents[1]
-    probe = tmp_path / "tinygrad_dflash_import_probe.py"
-    probe.write_text(
-        "import importlib.util\n"
-        "try:\n"
-        f"    spec = importlib.util.spec_from_file_location('tinygrad.dflash', {str(root / 'demos' / 'tinygrad' / 'dflash.py')!r})\n"
-        "    module = importlib.util.module_from_spec(spec)\n"
-        "    spec.loader.exec_module(module)\n"
-        "    raise AssertionError('tinygrad.dflash import should fail closed')\n"
-        "except ImportError as exc:\n"
-        "    print(str(exc))\n",
-        encoding="utf-8",
-    )
-    run = run_native_test_process(
-        [sys.executable, str(probe)],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert "target-conditioned block-diffusion" in run.stdout
-    assert "molt.gpu.dflash" in run.stdout
-    assert "tinygrad.speculative" in run.stdout
-
-
 def test_conditioned_speculative_decode_compiles_in_native_molt(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     probe = tmp_path / "gpu_speculative_conditioned_native.py"

@@ -3688,16 +3688,6 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "developer",
       "default": "",
-      "kind": "path",
-      "name": "MOLT_FALCON_OCR_ARTIFACT_ROOT",
-      "output_neutral": false,
-      "owner": "tests/helpers/falcon_ocr_paths.py",
-      "summary": "Falcon OCR experiment checkout that holds the weights (weights/model.safetensors, weights/config.json, weights/tokenizer.json) and the helper modules the OCR tests load; these are external artifacts with no default location, so a test that needs one skips while this is unset.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "",
       "kind": "string",
       "name": "MOLT_FM_CMD",
       "output_neutral": false,

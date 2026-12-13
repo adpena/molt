@@ -128,7 +128,7 @@ here so the algorithm cannot be declared done without satisfying it.
   drafter-only KV.
 - **Checkable assertion (algorithm):** a KV-state assertion on the reference
   drafter — the post-injection KV tensors equal the target-derived KV at the
-  injected positions (bit/ULP-bounded per `docs/spec/tinygrad_pin.md` policy).
+  injected positions (bit/ULP-bounded).
 - **Contract anchor (today):** `DFlashConditioning` requires non-`None`
   `target_kv`; re-checked by `require_dflash_conditioning`.
 - **Status:** contract: GATED. algorithm: PENDING Phase 5a.
@@ -325,7 +325,7 @@ typed error, by `tests/gpu/dflash/test_dflash_fidelity.py`:
   (the drafter actually using it) is the Phase 5a obligation, checked by the
   future `tests/gpu/dflash/reference/` model. Phase 5a is build-heavy (compiled
   reference binary via `molt build`, run under `tools/safe_run.py`) and depends on
-  the `gpu_op_contract` primitives (doc 67 Phase 1, LANDED).
+  the Molt GPU primitives in `runtime/molt-gpu/src/ops.rs`.
 
 ## The gate
 
