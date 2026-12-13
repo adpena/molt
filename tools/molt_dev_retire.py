@@ -125,9 +125,7 @@ def cleanup_worktree(
                 + ", ".join(f"{xy} {p}" for xy, p in dirty)
             )
         if survivors:
-            reasons.append(
-                f"{len(survivors)} untracked path(s) listed above"
-            )
+            reasons.append(f"{len(survivors)} untracked path(s) listed above")
         if force_sha is None:
             _fail(
                 "REFUSING worktree cleanup (hazard 3): "
