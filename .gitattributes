@@ -326,6 +326,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/runtime/molt-runtime/src/attached_exports_generated/call/bind/method_site.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/call/dispatch.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/concurrency/isolates.rs" merge=binary
+"/runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/condition.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/native.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/native/queue.rs" merge=binary
 "/runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/wasm.rs" merge=binary

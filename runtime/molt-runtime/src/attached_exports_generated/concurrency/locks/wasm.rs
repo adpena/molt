@@ -135,50 +135,6 @@ pub unsafe extern "C" fn molt_rlock_drop(__context: u64, handle_bits: u64) -> u6
     unsafe { molt_rlock_drop_attached_body(_py, handle_bits) }
 }
 #[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_condition_new__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_condition_new(__context: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_condition_new);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_condition_new_attached_body(_py) }
-}
-#[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_condition_wait__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_condition_wait(
-    __context: u64,
-    handle_bits: u64,
-    timeout_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_condition_wait);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_condition_wait_attached_body(_py, handle_bits, timeout_bits) }
-}
-#[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_condition_notify__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_condition_notify(
-    __context: u64,
-    handle_bits: u64,
-    count_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_condition_notify);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_condition_notify_attached_body(_py, handle_bits, count_bits) }
-}
-#[cfg(target_arch = "wasm32")]
-#[unsafe(export_name = "molt_condition_drop__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_condition_drop(__context: u64, handle_bits: u64) -> u64 {
-    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_condition_drop);
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    unsafe { molt_condition_drop_attached_body(_py, handle_bits) }
-}
-#[cfg(target_arch = "wasm32")]
 #[unsafe(export_name = "molt_event_new__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_event_new(__context: u64) -> u64 {

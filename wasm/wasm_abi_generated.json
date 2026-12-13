@@ -5658,9 +5658,9 @@
       "context": "Attached",
       "physical_symbol": "molt_concurrent_wait__molt_context_66fa900595616b00"
     },
-    "molt_condition_drop": {
+    "molt_condition_cancel_wait": {
       "context": "Attached",
-      "physical_symbol": "molt_condition_drop__molt_context_66fa900595616b00"
+      "physical_symbol": "molt_condition_cancel_wait__molt_context_66fa900595616b00"
     },
     "molt_condition_new": {
       "context": "Attached",
@@ -5670,9 +5670,13 @@
       "context": "Attached",
       "physical_symbol": "molt_condition_notify__molt_context_66fa900595616b00"
     },
-    "molt_condition_wait": {
+    "molt_condition_register": {
       "context": "Attached",
-      "physical_symbol": "molt_condition_wait__molt_context_66fa900595616b00"
+      "physical_symbol": "molt_condition_register__molt_context_66fa900595616b00"
+    },
+    "molt_condition_wait_registered": {
+      "context": "Attached",
+      "physical_symbol": "molt_condition_wait_registered__molt_context_66fa900595616b00"
     },
     "molt_configparser_add_section": {
       "context": "Attached",
@@ -19042,10 +19046,11 @@
     "concurrent_threadpool_shutdown": "molt_concurrent_threadpool_shutdown__molt_context_66fa900595616b00",
     "concurrent_threadpool_submit": "molt_concurrent_threadpool_submit__molt_context_66fa900595616b00",
     "concurrent_wait": "molt_concurrent_wait__molt_context_66fa900595616b00",
-    "condition_drop": "molt_condition_drop__molt_context_66fa900595616b00",
+    "condition_cancel_wait": "molt_condition_cancel_wait__molt_context_66fa900595616b00",
     "condition_new": "molt_condition_new__molt_context_66fa900595616b00",
     "condition_notify": "molt_condition_notify__molt_context_66fa900595616b00",
-    "condition_wait": "molt_condition_wait__molt_context_66fa900595616b00",
+    "condition_register": "molt_condition_register__molt_context_66fa900595616b00",
+    "condition_wait_registered": "molt_condition_wait_registered__molt_context_66fa900595616b00",
     "configparser_add_section": "molt_configparser_add_section__molt_context_66fa900595616b00",
     "configparser_defaults": "molt_configparser_defaults__molt_context_66fa900595616b00",
     "configparser_drop": "molt_configparser_drop__molt_context_66fa900595616b00",
@@ -21747,10 +21752,11 @@
     "molt_concurrent_threadpool_shutdown__molt_context_66fa900595616b00": "molt_concurrent_threadpool_shutdown__molt_context_66fa900595616b00",
     "molt_concurrent_threadpool_submit__molt_context_66fa900595616b00": "molt_concurrent_threadpool_submit__molt_context_66fa900595616b00",
     "molt_concurrent_wait__molt_context_66fa900595616b00": "molt_concurrent_wait__molt_context_66fa900595616b00",
-    "molt_condition_drop__molt_context_66fa900595616b00": "molt_condition_drop__molt_context_66fa900595616b00",
+    "molt_condition_cancel_wait__molt_context_66fa900595616b00": "molt_condition_cancel_wait__molt_context_66fa900595616b00",
     "molt_condition_new__molt_context_66fa900595616b00": "molt_condition_new__molt_context_66fa900595616b00",
     "molt_condition_notify__molt_context_66fa900595616b00": "molt_condition_notify__molt_context_66fa900595616b00",
-    "molt_condition_wait__molt_context_66fa900595616b00": "molt_condition_wait__molt_context_66fa900595616b00",
+    "molt_condition_register__molt_context_66fa900595616b00": "molt_condition_register__molt_context_66fa900595616b00",
+    "molt_condition_wait_registered__molt_context_66fa900595616b00": "molt_condition_wait_registered__molt_context_66fa900595616b00",
     "molt_configparser_add_section__molt_context_66fa900595616b00": "molt_configparser_add_section__molt_context_66fa900595616b00",
     "molt_configparser_defaults__molt_context_66fa900595616b00": "molt_configparser_defaults__molt_context_66fa900595616b00",
     "molt_configparser_drop__molt_context_66fa900595616b00": "molt_configparser_drop__molt_context_66fa900595616b00",
