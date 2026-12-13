@@ -510,6 +510,7 @@ def require_build_capacity(
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
     placement: Iterable[Path] = (),
+    committed_bytes: int = 0,
 ) -> DiskCapacityReceipt:
     """Require capacity on each output volume, preserving raw hot headroom.
 
@@ -523,6 +524,7 @@ def require_build_capacity(
         env=env,
         artifact_root=artifact_root,
         measure_free_bytes=measure_free_bytes,
+        committed_bytes=committed_bytes,
     )
     if isinstance(result, DiskCapacityReceipt):
         return result
@@ -548,6 +550,7 @@ def admit_build_capacity(
     env: Mapping[str, str] | None = None,
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
+    committed_bytes: int = 0,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """Measure; on a shortfall reclaim that root, then measure again.
 
@@ -562,6 +565,7 @@ def admit_build_capacity(
         env=env,
         artifact_root=artifact_root,
         measure_free_bytes=measure_free_bytes,
+        committed_bytes=committed_bytes,
     )
     if isinstance(error, DiskCapacityReceipt):
         return error
@@ -677,6 +681,7 @@ def build_capacity_shortfall(
     env: Mapping[str, str] | None = None,
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
+    committed_bytes: int = 0,
 ) -> DiskCapacityReceipt | DiskCapacityError:
     """The one build-capacity predicate: the receipt, or the rejection.
 
@@ -686,7 +691,7 @@ def build_capacity_shortfall(
     try:
         return _require_capacity(
             paths,
-            required_bytes=minimum_headroom_bytes(env),
+            required_bytes=minimum_headroom_bytes(env) + committed_bytes,
             purpose="build",
             remedy=_BUILD_REMEDY,
             measure_free_bytes=measure_free_bytes,
@@ -841,19 +846,34 @@ class BuildVolume:
         )
 
     @contextmanager
-    def local_cargo(self) -> Generator[None]:
+    def local_cargo(self) -> Generator[int]:
+        """Hold Lima admission off; yield the bytes Lima runs reserved.
+
+        Cargo admits above the floor plus those bounds. Refusing while any
+        run held one failed 107 unrelated local build tests (2026-12-13).
+        """
         from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
         handle = _try_acquire_file_lock(self._lock, shared=True)
         if handle is None:
             raise self._busy("Lima backing admission")
         try:
-            if (held := next(self._reservations(), None)) is not None:
-                # Cargo has no declared growth bound for this device.
-                raise self._busy(f"Lima run {held.stem}")
-            yield
+            yield self._committed_bytes()
         finally:
             _release_file_lock(handle)
+
+    def _committed_bytes(self) -> int:
+        committed = 0
+        for active in self._reservations():
+            try:
+                reserved = int(active.read_bytes())
+            except FileNotFoundError:
+                # A proved-closed run can release while this admission reads.
+                continue
+            if reserved <= 0:
+                raise self._busy(f"an invalid Lima reservation at {active}")
+            committed += reserved
+        return committed
 
     def lima_room(
         self,
@@ -864,20 +884,10 @@ class BuildVolume:
         measure_free_bytes: FreeSpaceMeasurement | None = None,
     ) -> DiskCapacityReceipt:
         """Advisory for placement. Repeat under the reservation lock to admit."""
-        committed = 0
-        for active in self._reservations():
-            try:
-                reserved = int(active.read_bytes())
-                if reserved <= 0:
-                    raise self._busy(f"an invalid Lima reservation at {active}")
-                committed += reserved
-            except FileNotFoundError:
-                # A proved-closed run can release while this admission reads.
-                continue
         return require_storage_capacity(
             (path,),
             kind=kind,
-            additional_bytes=committed + growth_bytes,
+            additional_bytes=self._committed_bytes() + growth_bytes,
             measure_free_bytes=measure_free_bytes,
         )
 
@@ -923,10 +933,12 @@ def guarded_cargo_volumes(
     cwd: str | os.PathLike[str] | None,
     environment: Mapping[str, str],
 ) -> Generator[None]:
-    """Keep local Cargo's devices reserved through guard-owned closure."""
-    if sys.platform != "darwin":
-        yield
-        return
+    """Admit each compiling Cargo child at its spawn, on every host.
+
+    A gate's own Cargo effect is unknown until it runs one, so the child, not
+    the gate's toolchain list, pays the build floor (HF-1047 (1)). On Darwin
+    the child also holds its devices against Lima admission until it closes.
+    """
     from molt.cargo_execution_policy import cargo_compiles, cargo_output_paths
 
     with ExitStack() as stack:
@@ -937,9 +949,16 @@ def guarded_cargo_volumes(
             scratch = Path(environment.get("TMPDIR") or gettempdir())
             outputs = cargo_output_paths(command, cwd=root, env=environment)
             paths = (*outputs, root / scratch)
-            for volume in sorted({BuildVolume.at(path) for path in paths}):
-                stack.enter_context(volume.local_cargo())
-            require_build_capacity(outputs, env=environment)
+            volumes = (
+                sorted({BuildVolume.at(path) for path in paths})
+                if sys.platform == "darwin"
+                else ()
+            )
+            # The largest commitment covers each volume's own.
+            held = [stack.enter_context(volume.local_cargo()) for volume in volumes]
+            require_build_capacity(
+                outputs, env=environment, committed_bytes=max(held, default=0)
+            )
         yield
 
 

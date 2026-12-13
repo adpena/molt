@@ -3139,6 +3139,51 @@ def discard_lima_free_blocks(custody: Path) -> None:
         )
 
 
+def _empty_idle_compile_caches(
+    host: cross_run.Host,
+    custody: Path,
+    env: Mapping[str, str],
+    held_slot_fd: int | None,
+    measure: Callable[[Path], int],
+) -> int:
+    """Owner rule (2026-12-10): near the floor with no build running, empty
+    the kache store and the compile cache. Every other worker slot stays
+    locked while they go, so no build starts against a half-removed cache.
+    """
+    from molt.custody_layout import storage_rule
+    from molt.default_paths import _default_molt_cache, hot_path
+    from molt.dx import configured_artifact_root
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+    from molt.file_publication import durable_remove_path
+
+    assert host.checkout is not None
+    checkout = Path(host.checkout)
+    held = []
+    try:
+        for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):
+            if not lock.exists() or (
+                held_slot_fd is not None
+                and os.path.samestat(os.fstat(held_slot_fd), lock.lstat())
+            ):
+                continue
+            if (handle := _try_acquire_file_lock(lock, create=False)) is None:
+                print(f"{host.name}: compile caches kept: slot {slot} is building")
+                return measure(custody)
+            held.append(handle)
+        artifact = configured_artifact_root(env, relative_to=checkout)
+        caches = [_default_molt_cache(environ=env, cwd=checkout)]
+        if artifact is not None:
+            caches.append(hot_path(artifact, *storage_rule("kache").relative))
+        for cache in caches:
+            if cache.is_dir() and cache.stat().st_dev == custody.stat().st_dev:
+                durable_remove_path(cache)
+                print(f"{host.name}: emptied idle compile cache {cache}")
+        return measure(custody)
+    finally:
+        for handle in held:
+            _release_file_lock(handle)
+
+
 def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
     """Discover occupied or ended slots from their persistent lock files."""
     yield 0, stage / "trunk-worker.lock"
@@ -3471,6 +3516,10 @@ def collect_farm_targets(
             free = reclaim_farm_scratch(
                 host, custody, free, required_free_bytes, measure
             )
+            if free < required_free_bytes:
+                free = _empty_idle_compile_caches(
+                    host, custody, env, held_slot_fd, measure
+                )
         if free < required_free_bytes:
             candidates = []
             for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):

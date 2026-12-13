@@ -355,9 +355,9 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
     if closure == "cancelled":
         trunk_loop.transition(record, trunk_loop.RunState.LAUNCHED)
         trunk_loop._write_run_record(record_path, record)
-    with pytest.raises(DiskCapacityError, match=first):
-        with volume.local_cargo():
-            pytest.fail("Cargo started on the reserved Lima device")
+    with volume.local_cargo() as committed:
+        # Local Cargo admits above the Lima run's bound instead of refusing.
+        assert committed == 20 * gib
     trunk_loop._release_terminal_holds(volume, tmp_path, "lima")
     with pytest.raises(DiskCapacityError) as excess:
         reserve(second)
