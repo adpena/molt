@@ -44,7 +44,10 @@ def test_bootstrap_snapshots_execution_and_record_operands_once(
         str(Path(__file__).resolve().parents[2] / "packaging/bootstrap.py")
     )["main"]
     assert isinstance(main, FunctionType)
-    root = tmp_path.resolve()
+    # The installed environment lives outside the immutable release bundle.
+    root = tmp_path.resolve() / "bundle"
+    root.mkdir()
+    home = root.parent / "home"
     compiler_args = ("build", "original.py", "--emit", "native")
     argv = ["molt", str(root), *compiler_args]
 
@@ -55,7 +58,7 @@ def test_bootstrap_snapshots_execution_and_record_operands_once(
         assert actual_root == root
         if mutation_stage == "release":
             mutate()
-        return root / "home", "release-identity"
+        return home, "release-identity"
 
     def prepare_environment(
         uv: str,
@@ -68,7 +71,7 @@ def test_bootstrap_snapshots_execution_and_record_operands_once(
         assert not install
         if mutation_stage == "environment":
             mutate()
-        return root / "python"
+        return environment / "python"
 
     def cwd() -> str:
         if mutation_stage == "encoding":

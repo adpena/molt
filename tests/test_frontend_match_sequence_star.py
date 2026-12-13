@@ -3,7 +3,6 @@
 import textwrap
 
 from molt.frontend import SimpleTIRGenerator
-from molt.frontend._types import MoltValue
 
 import pytest
 
@@ -35,47 +34,43 @@ def test_unnamed_sequence_star_rechecks_live_length_and_skips_wildcards() -> Non
         """
     )
     expected = {
-        "shrinking": ["LEN", "INDEX", "LEN", "INDEX", "LEN", "INDEX"],
+        "shrinking": ["len", "index", "len", "index", "len", "index"],
         "only_star": [],
-        "all_stars": ["LEN"],
-        "fixed_wildcards": ["LEN"],
+        "all_stars": ["len"],
+        "fixed_wildcards": ["len"],
     }
-    operations = {"LEN", "INDEX", "SLICE", "UNPACK_SEQUENCE", "UNPACK_EX"}
+    operations = {"len", "index", "slice", "unpack_sequence", "unpack_ex"}
     for minor in (12, 13, 14, 15):
         gen = SimpleTIRGenerator(target_python=(3, minor))
         gen.visit(gen.prepare_source(source))
+        bodies = {
+            body["name"].rsplit(".", 1)[-1]: body["ops"]
+            for body in gen.to_json()["functions"]
+        }
         actual = {
-            name.rsplit(".", 1)[-1]: [
-                op.kind for op in function["ops"] if op.kind in operations
-            ]
-            for name, function in gen.funcs_map.items()
-            if name.rsplit(".", 1)[-1] in expected
+            name: [op["kind"] for op in bodies[name] if op["kind"] in operations]
+            for name in expected
         }
         assert actual == expected, (minor, actual)
 
-        # A fresh LEN whose result is discarded would also satisfy the op
-        # order. Require each kept suffix to use its own length in the index.
-        shrinking = next(
-            function["ops"]
-            for name, function in gen.funcs_map.items()
-            if name.rsplit(".", 1)[-1] == "shrinking"
-        )
-        length_ops = [op for op in shrinking if op.kind == "LEN"]
-        index_ops = [op for op in shrinking if op.kind == "INDEX"]
+        # Each suffix index must depend on its own fresh length. A discarded
+        # length operation alone would also satisfy the order above.
+        shrinking = bodies["shrinking"]
+        lengths = [op["out"] for op in shrinking if op["kind"] == "len"]
+        indices = [op["args"][1] for op in shrinking if op["kind"] == "index"]
         producers = {
-            op.result.name: op for op in shrinking if op.kind in {"ADD", "SUB"}
+            op["out"]: op["args"] for op in shrinking if op["kind"] in {"add", "sub"}
         }
 
-        def length_inputs(value: MoltValue) -> set[str]:
-            op = producers.get(value.name)
-            if op is None:
-                return {value.name} & {item.result.name for item in length_ops}
-            return set().union(*(length_inputs(arg) for arg in op.args))
+        def length_inputs(value: str) -> set[str]:
+            if value not in producers:
+                return {value} & set(lengths)
+            return set().union(*(length_inputs(arg) for arg in producers[value]))
 
-        assert [length_inputs(op.args[1]) for op in index_ops] == [
+        assert [length_inputs(index) for index in indices] == [
             set(),
-            {length_ops[1].result.name},
-            {length_ops[2].result.name},
+            {lengths[1]},
+            {lengths[2]},
         ]
 
 
