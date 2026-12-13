@@ -51,6 +51,9 @@ def _section_perf(out: io.StringIO) -> None:
     out.write(
         "PERF: generated code uses the relevant stage in docs/design/foundation/call_anatomy.md. "
         "Compiler latency uses docs/design/rust_compiler_pipeline.md and the active ledger row.\n"
+        "DESIGNS: before a storage, farm, landing or gate fix, read its owner and build its next "
+        "slice: docs/design/storage_authority.md, docs/design/landing_queue.md, "
+        "docs/design/presubmit_test_strategy.md. A brief names the section it builds.\n"
     )
 
 
