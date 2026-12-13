@@ -602,13 +602,29 @@ both pass and then cross the floor together. A record counts only while
 its slot lock is held, so it dies with the run and needs no expiry. A
 held slot without a readable record charges an unknown amount and
 permits no overlap. Overlap needs the floor plus the newcomer's growth
-beyond the charged total. Otherwise take a slot only with all slots
-idle. Release the probes before provisioning. A lone writer can still
+beyond the charged total. A free slot short of that room reclaims once
+(`collect_farm_targets`: farm scratch, compile caches, the product-store
+budget, idle slot targets), then runs or refuses with the numbers. It never
+waits for room: on 13 December precheck 59d5116e waited 2,368 s of a
+2,768 s landing for a 48,318,382,080 byte floor beside a post-submit
+charged its cold 21,474,836,480 bytes. Placement applies the same room rule
+(`trunk_loop.overlap_room`) to the declared growth it reads in the same
+probe. Release the probes before provisioning. A lone writer can still
 reach the collector, even below the build minimum. Command-free recovery
 and target-free Linux work still need no numbered slot, and their
 scratch is not charged here. `formal/quint/molt_farm_admission.qnt`
 models two writers with delayed growth and checks that overlapping
 writers keep the floor once declared growth is written.
+
+A building run's growth is the largest of the host's last eight measured
+building runs, each the free bytes the run took from admission to its end
+(`trunk-worker.measured-growth`). With no measurement it is the inventory's
+cold `proof_build_gb`. Emptying the compile caches deletes the record, since
+the next build is cold. That run's two Cargo gates took 2,165,084,160 and
+2,022,952,960 bytes; the cold charge was ten times that. The measurement is
+end minus admission, not a peak. A concurrent peer's writes inflate it and a
+concurrent reclaim deflates it. Each Cargo child's own launch admission
+still requires the build minimum.
 
 This guest accounting is separate from the Lima backing reservation
 (`BuildVolume.reserve_lima`). That one charges the Mac's APFS container,

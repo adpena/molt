@@ -12697,6 +12697,35 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "b"
     states["a"] = room
     assert pick(python) == "a"
+    # Placement charges the busy slots' declared growth as the worker does.
+    # Precheck 59d5116e queued 2,368 s behind a post-submit charged its cold
+    # 20 GiB; charged its measured growth, it overlaps.
+    host = replace(
+        trunk_landing._pinned_hosts(tools / "cross_hosts.toml")[0], max_workers=2
+    )
+    demand = FarmDemand.from_gates([cargo])
+
+    def blocked(declared: int, measured: int | None) -> int:
+        busy = replace(
+            room,
+            free_bytes=44_876_029_952,
+            busy_slots=(0,),
+            declared=(declared,),
+            measured=measured,
+        )
+        score = trunk_landing.placement_score(
+            host,
+            busy,
+            overlap_floor=demand.overlap_floor(host, {}, measured),
+            floor=floor,
+            scratch=scratch,
+            memory=0,
+            cpus=1,
+        )
+        return score[3]
+
+    assert blocked(20 << 30, None) == 1
+    assert blocked(2_165_084_160, 2_165_084_160) == 0
 
 
 def test_a_lima_host_routes_through_lima_ssh_config(
