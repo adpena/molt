@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ import pytest
 from tests.process_guard_common import HUNG_CHILD_SOURCE, run_guarded_test_process
 
 from tools import nightly_shard_profile, nightly_sharding
+
+PassingRuns = tuple[Path, dict, Callable[[str, Path], Path]]
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
@@ -122,6 +125,25 @@ def _plan(root: Path, *, runtime_manifest: Path | None = None) -> dict:
     )
 
 
+@pytest.fixture(scope="module")
+def passing_runs(tmp_path_factory: pytest.TempPathFactory) -> PassingRuns:
+    """One plan and one passing run per program, shared read-only by the
+    aggregate contract tests; a test that alters evidence alters its own copy."""
+    base = tmp_path_factory.mktemp("nightly")
+    root = _repo(base)
+    plan = _plan(root)
+    runs: dict[str, Path] = {}
+
+    def evidence(program: str, destination: Path) -> Path:
+        if program not in runs:
+            runs[program] = base / f"evidence-{program}"
+            with pytest.MonkeyPatch.context() as patch:
+                _run_program(root, plan, runs[program], program, patch)
+        return Path(shutil.copytree(runs[program], destination))
+
+    return root, plan, evidence
+
+
 def test_runtime_plan_is_deterministic_lpt_and_digest_bound(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     runtime_manifest = root / "proof-results/runtime-manifest.json"
@@ -155,10 +177,10 @@ def test_runtime_plan_is_deterministic_lpt_and_digest_bound(tmp_path: Path) -> N
 
 
 def test_transported_plan_envelope_does_not_require_external_cpython_tree(
-    tmp_path: Path,
+    tmp_path: Path, passing_runs: PassingRuns
 ) -> None:
-    root = _repo(tmp_path)
-    plan = _plan(root)
+    shared, plan, _ = passing_runs
+    root = Path(shutil.copytree(shared, tmp_path / "repo"))
     shutil.rmtree(root / "third_party/cpython")
 
     nightly_sharding.validate_plan_envelope(plan, root)
@@ -407,12 +429,10 @@ def test_failed_shard_preserves_evidence_and_aggregate_owns_verdict(
 
 
 def test_aggregate_requires_exact_digest_and_corpus_closure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, passing_runs: PassingRuns
 ) -> None:
-    root = _repo(tmp_path)
-    plan = _plan(root)
-    evidence = tmp_path / "evidence"
-    _run_program(root, plan, evidence, "differential", monkeypatch)
+    root, plan, run = passing_runs
+    evidence = run("differential", tmp_path / "evidence")
 
     aggregate = nightly_sharding.aggregate(
         plan, root=root, program="differential", evidence_root=evidence
@@ -437,12 +457,10 @@ def test_aggregate_requires_exact_digest_and_corpus_closure(
 
 
 def test_aggregate_rejects_nonfinite_item_duration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, passing_runs: PassingRuns
 ) -> None:
-    root = _repo(tmp_path)
-    plan = _plan(root)
-    evidence = tmp_path / "evidence"
-    _run_program(root, plan, evidence, "conformance", monkeypatch)
+    root, plan, run = passing_runs
+    evidence = run("conformance", tmp_path / "evidence")
     aggregate = nightly_sharding.aggregate(
         plan, root=root, program="conformance", evidence_root=evidence
     )
@@ -453,12 +471,10 @@ def test_aggregate_rejects_nonfinite_item_duration(
 
 
 def test_regrtest_aggregate_requires_digest_bound_artifact_custody(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, passing_runs: PassingRuns
 ) -> None:
-    root = _repo(tmp_path)
-    plan = _plan(root)
-    evidence = tmp_path / "evidence"
-    _run_program(root, plan, evidence, "regrtest", monkeypatch)
+    root, plan, run = passing_runs
+    evidence = run("regrtest", tmp_path / "evidence")
     aggregate = nightly_sharding.aggregate(
         plan, root=root, program="regrtest", evidence_root=evidence
     )
@@ -924,12 +940,10 @@ def test_shard_deadline_is_the_proof_plan_budget_less_its_overhead(
 
 
 def test_missing_shard_evidence_is_a_named_failure_not_a_contract_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, passing_runs: PassingRuns
 ) -> None:
-    root = _repo(tmp_path)
-    plan = _plan(root)
-    evidence = tmp_path / "evidence"
-    _run_program(root, plan, evidence, "conformance", monkeypatch)
+    root, plan, run = passing_runs
+    evidence = run("conformance", tmp_path / "evidence")
     for suffix in ("raw.json", "checkpoint.json"):
         (evidence / f"shard-02.{suffix}").replace(tmp_path / f"moved-{suffix}")
 
@@ -954,12 +968,10 @@ def test_missing_shard_evidence_is_a_named_failure_not_a_contract_error(
 
 
 def test_aggregate_contract_names_each_broken_field(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, passing_runs: PassingRuns
 ) -> None:
-    root = _repo(tmp_path)
-    plan = _plan(root)
-    evidence = tmp_path / "evidence"
-    _run_program(root, plan, evidence, "conformance", monkeypatch)
+    root, plan, run = passing_runs
+    evidence = run("conformance", tmp_path / "evidence")
     aggregate = nightly_sharding.aggregate(
         plan, root=root, program="conformance", evidence_root=evidence
     )

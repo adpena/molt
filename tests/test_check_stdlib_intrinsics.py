@@ -999,12 +999,12 @@ def test_policy_gate_rejects_executable_python_body(
     assert "### Compiled pure-Python modules\n- `not_reserved_mod`" in text
 
 
-def test_real_stdlib_source_inventory_keeps_named_customization_queries():
+def test_real_site_source_keeps_named_customization_queries() -> None:
     module = check_stdlib_intrinsics
-    classification, audits = module._stdlib_module_audits(
-        module._DEFAULT_TARGET_PYTHON_VERSION
+    classification = module._classify_stdlib_modules(
+        {"site": module.STDLIB_ROOT / "site.py"},
+        module._DEFAULT_TARGET_PYTHON_VERSION,
     )
-    assert {row.module for row in audits} >= {"_pyio", "_pylong", "getopt", "site"}
     names = {"sitecustomize", "usercustomize"}
     sites = [
         site

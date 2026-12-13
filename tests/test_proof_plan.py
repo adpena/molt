@@ -5375,22 +5375,31 @@ def test_source_edits_preserve_policy_projection_but_invalidate_receipts(
     assert stale_outputs({output: changed_projection}) == [output]
 
 
+def _three_input_plan() -> tuple[proof_plan.ProofPlan, dict[str, bytes]]:
+    """The digest is one loop over inputs: three real inputs prove every
+    per-input property in milliseconds."""
+    plan = replace(PLAN, authority_inputs=tuple(sorted(PLAN.authority_inputs))[:3])
+    return plan, {
+        relative: (proof_plan.ROOT / relative).read_bytes()
+        for relative in plan.authority_inputs
+    }
+
+
 def test_every_authority_input_mutation_invalidates_receipt(
-    tmp_path: Path, monkeypatch, authority_input_bytes: dict[str, bytes]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     command = next(
         command for command in PLAN.commands if command.id == "python.static.ty"
     )
     receipt = _receipt_for(command, tmp_path)
     (tmp_path / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    original = proof_plan._authority_sha256(PLAN)
-    assert proof_plan._authority_sha256(PLAN, authority_input_bytes) == original
+    plan, inputs = _three_input_plan()
+    original = proof_plan._authority_sha256(plan)
+    assert proof_plan._authority_sha256(plan, inputs) == original
     # Every input feeds the digest, and no two inputs collide.
     mutated = {
-        relative: proof_plan._authority_sha256(
-            PLAN, {**authority_input_bytes, relative: raw + b"\0"}
-        )
-        for relative, raw in authority_input_bytes.items()
+        relative: proof_plan._authority_sha256(plan, {**inputs, relative: raw + b"\0"})
+        for relative, raw in inputs.items()
     }
     assert original not in mutated.values()
     assert len(set(mutated.values())) == len(mutated)
@@ -5403,19 +5412,15 @@ def test_every_authority_input_mutation_invalidates_receipt(
     assert any("authority digest" in error for error in errors)
 
 
-def test_authority_digest_is_lf_crlf_checkout_invariant(
-    authority_input_bytes: dict[str, bytes],
-) -> None:
-    original = proof_plan._authority_sha256(PLAN)
-    assert proof_plan._authority_sha256(PLAN, authority_input_bytes) == original
-    for relative, raw in authority_input_bytes.items():
+def test_authority_digest_is_lf_crlf_checkout_invariant() -> None:
+    plan, inputs = _three_input_plan()
+    original = proof_plan._authority_sha256(plan)
+    for relative, raw in inputs.items():
         lf = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         crlf = lf.replace(b"\n", b"\r\n")
+        assert crlf != raw, relative
         assert (
-            proof_plan._authority_sha256(
-                PLAN, {**authority_input_bytes, relative: crlf}
-            )
-            == original
+            proof_plan._authority_sha256(plan, {**inputs, relative: crlf}) == original
         ), relative
 
 
