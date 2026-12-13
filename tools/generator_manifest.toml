@@ -853,25 +853,6 @@ closed_domains = []
 discovery_only = false
 
 [[generator]]
-tool = "tools/gen_gpu_op_contract.py"
-outputs = ["runtime/molt-gpu/op_contract.toml"]
-source = "runtime/molt-gpu/src/ops.rs + pinned tinygrad 0.13.0 AST + tools/generator_io.py"
-check_mode = true
-toolchains = []
-check_command = "tools/gen_gpu_op_contract.py --check"
-# Reconciles against a PINNED off-the-shelf tinygrad checkout under
-# bench/friends/repos/tinygrad_off_the_shelf/ which is untracked/absent in a
-# vanilla CI checkout; --check there fails with "pinned source missing". The
-# tinygrad-fidelity contract (CLAUDE.md top priority) is gated by the sync test
-# where the pinned source is present, not by docs-gates CI.
-ci_checkable = false
-ci_skip_reason = "reconciles against the untracked pinned tinygrad checkout (bench/friends/repos/tinygrad_off_the_shelf/), absent in a vanilla CI checkout"
-idempotent = true
-sync_test = "tests/test_gen_gpu_op_contract.py"
-closed_domains = []
-discovery_only = false
-
-[[generator]]
 tool = "tools/gen_stringprep_tables.py"
 outputs = ["runtime/molt-runtime-stringprep/src/tables.rs"]
 source = "stringprep (CPython oracle module) + tools/generator_io.py"

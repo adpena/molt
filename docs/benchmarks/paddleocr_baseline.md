@@ -130,6 +130,6 @@ PaddleOCR driver compiled successfully to WASM via molt:
 ## Provenance
 
 - ONNX Runtime timing/op inventory: `tests/e2e/paddleocr_onnx_inventory.py`.
-- Weight parser counts and dtype/data integrity checks: `tests/e2e/test_paddleocr_weights.py`.
+- Weight parser counts and dtype/data integrity checks: `tests/e2e/test_paddleocr_weights.py` (deleted with the tinygrad substitute tests, HF-615).
 - PaddleOCR architecture and graph-op expectations: `demos/tinygrad/paddleocr.py`.
 - Linked-WASM execution trace: `logs/falcon_ocr_wasm_run_trace.err`.

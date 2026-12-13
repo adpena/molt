@@ -857,8 +857,7 @@ def _remove_molt_stdlib_top_level_root() -> bool:
 _MOLT_STDLIB_ROOT_LEAK = (
     "{owner} left {root} on sys.path; Molt's stdlib then shadows CPython's "
     "for the rest of the process. Load Molt stdlib files by path "
-    "(tests/stdlib_intrinsic_registry.py, tests/helpers/tinygrad_stdlib_loader.py) "
-    "or in a child interpreter."
+    "(tests/stdlib_intrinsic_registry.py) or in a child interpreter."
 )
 
 
