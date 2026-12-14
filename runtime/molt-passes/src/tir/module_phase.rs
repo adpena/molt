@@ -167,6 +167,32 @@ pub fn bind_module_calls(
     binding
 }
 
+/// Boundaries that can change execution, in contrast to analysis-only
+/// milestones such as building the call graph. A repeated optimization
+/// is identified by the document row it changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModuleBoundary {
+    Input,
+    CallBinding,
+    TypeFlow,
+    ReleaseObservability,
+    TeeReaders,
+    FrameElision,
+    Inliner,
+    GeneratorFusion,
+    ModuleSlotPromotion,
+    Reoptimize(FunctionId),
+    ReadyAwait,
+    FinalizeDrops,
+}
+
+pub(super) struct ModuleInputs<'a> {
+    pub environment: &'a BackendEnvironment,
+    pub tti: &'a TargetInfo,
+    pub non_inlinable: &'a molt_ir::deterministic_hash::HashSet<String>,
+    pub linkage: Option<&'a molt_ir::linkage_abi::FunctionSignatures>,
+}
+
 /// Transform `module`; return what changed and the rows it appended.
 ///
 /// `tti` is the unified cost model (Tier-0 S2): the single source of truth for
@@ -184,9 +210,37 @@ pub fn run_module_pipeline(
     tti: &TargetInfo,
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
+    cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
+    finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
+) -> ModulePhaseOutcome {
+    run_module_observed(
+        ModuleInputs {
+            environment,
+            tti,
+            non_inlinable,
+            linkage,
+        },
+        module,
+        cell_registry,
+        finalization_cache,
+        |_, _| {},
+    )
+}
+
+pub(super) fn run_module_observed(
+    inputs: ModuleInputs<'_>,
+    module: &mut TirModule,
     mut cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     mut finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
+    mut observe: impl FnMut(ModuleBoundary, &TirModule),
 ) -> ModulePhaseOutcome {
+    let ModuleInputs {
+        environment,
+        tti,
+        non_inlinable,
+        linkage,
+    } = inputs;
+    observe(ModuleBoundary::Input, module);
     let audit_start = Instant::now();
     emit_module_stage_audit(
         environment,
@@ -215,6 +269,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "call_binding");
+    observe(ModuleBoundary::CallBinding, module);
 
     // Whole-program type flow (design 78, slice 3): specialize each proven
     // call's callee per exact argument context before the call graph, so the
@@ -236,6 +291,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "type_flow");
+    observe(ModuleBoundary::TypeFlow, module);
     if report_type_flow {
         let mut text = format!(
             "[type-flow] module '{}': {} context(s), {} clone(s), {} site(s) specialized, {} result(s) typed, {} integer result(s) bounded\n",
@@ -263,6 +319,7 @@ pub fn run_module_pipeline(
         cell_registry.as_deref(),
         &flow.class_fields,
     );
+    observe(ModuleBoundary::ReleaseObservability, module);
     if report_type_flow {
         let mut text = format!(
             "[release_observability] module '{}': {} planned allocation(s) release unobservably\n",
@@ -281,6 +338,7 @@ pub fn run_module_pipeline(
     // A `next` of a proven tee reader steps inline (call_anatomy.md 4.5a,
     // "Tee readers"); the proof reads the whole program's static cells.
     let (tee_steps, tee_written) = super::passes::tee_readers::mark(module);
+    observe(ModuleBoundary::TeeReaders, module);
     if report_type_flow && tee_steps > 0 {
         eprintln!(
             "[tee_readers] module '{}': {tee_steps} next site(s) step inline",
@@ -320,6 +378,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "frame_elision");
+    observe(ModuleBoundary::FrameElision, module);
 
     let call_graph = CallGraph::build(module);
     emit_module_stage_audit(
@@ -383,6 +442,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "inliner");
+    observe(ModuleBoundary::Inliner, module);
     // Observability (mirrors TIR_OPT_STATS): the per-module inliner outcome, so
     // an unexpectedly-inert activation is visible instead of silently zero.
     if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
@@ -409,6 +469,7 @@ pub fn run_module_pipeline(
         &call_graph,
         tti,
     );
+    observe(ModuleBoundary::GeneratorFusion, module);
     emit_module_stage_audit(
         environment,
         "after-generator-fusion",
@@ -436,6 +497,7 @@ pub fn run_module_pipeline(
     // phis and the backends receive fully-refined bodies.
     let (promo_stats, promo_changed) =
         super::passes::module_slot_promotion::run_module_slot_promotion(environment, module);
+    observe(ModuleBoundary::ModuleSlotPromotion, module);
     emit_module_stage_audit(
         environment,
         "after-module-slot-promotion",
@@ -461,6 +523,7 @@ pub fn run_module_pipeline(
         for id in &promo_changed {
             let index = body_indices[id.index()].expect("promotion has a function body");
             let _ = super::passes::reoptimize(environment, &mut module.functions[index], tti);
+            observe(ModuleBoundary::Reoptimize(*id), module);
         }
     }
     emit_module_stage_audit(
@@ -510,6 +573,7 @@ pub fn run_module_pipeline(
         audit_start.elapsed().as_millis(),
     );
     changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
+    observe(ModuleBoundary::ReadyAwait, module);
     if let Some(cache) = finalization_cache.as_deref_mut() {
         cache.record_preterminal_writes(changed_functions.iter().copied());
     }
@@ -520,6 +584,7 @@ pub fn run_module_pipeline(
         linkage,
         finalization_cache,
     );
+    observe(ModuleBoundary::FinalizeDrops, module);
     emit_module_stage_audit(
         environment,
         "after-drop-finalize",
@@ -725,14 +790,23 @@ mod tests {
 
         let mut m = module(vec![a, b]);
         let tti = TargetInfo::native_release_fast();
-        let changed = run_module_pipeline(
-            &Default::default(),
+        let entry = m.ids[0];
+        let changed = run_module_observed(
+            ModuleInputs {
+                environment: &Default::default(),
+                tti: &tti,
+                non_inlinable: &Default::default(),
+                linkage: None,
+            },
             &mut m,
-            &tti,
-            &molt_ir::deterministic_hash::HashSet::default(),
             None,
             None,
-            None,
+            |point, current| {
+                use crate::tir::semantics::reference::{Outcome, execute};
+                let result =
+                    execute(current, entry, &[], 4096).unwrap_or_else(|e| panic!("{point:?}: {e}"));
+                assert_eq!(result, Outcome::Return(vec![]), "{point:?}");
+            },
         )
         .changed;
         // Inlining changes a; terminal ownership markers change both a and b.
