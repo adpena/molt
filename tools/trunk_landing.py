@@ -7,6 +7,7 @@ The ordinary landing executor owns gate guards, admission and failure classifica
 from __future__ import annotations
 
 import argparse
+import contextlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 import shlex
@@ -980,40 +981,42 @@ def _run_remote(
         collected_landing = _find_collected_landing(evidence)
         if collected_landing is not None:
             request["collected_landing"] = collected_landing
-    args = argparse.Namespace(
-        inventory=inventory,
-        placement=placement,
-        host=host,
-        commit=commit,
-        cell=["landing"],
-    )
-    record_path = trunk_loop.start(args, landing=request, repo=repo)
-    try:
-        rc = trunk_loop.collect(record_path, inventory=inventory, superseded=superseded)
-    except trunk_loop.RunSuperseded as exc:
-        # The collector's lease is released before it closes its own run.
-        # A disconnected caller leaves the detached worker available to collect.
-        if not _cancel_abandoned(record_path, str(exc)):
-            raise RemoteGateClosureUnproven(record_path, str(exc)) from exc
-        trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
-        raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
-    except trunk_loop.WorkerVanished as exc:
-        if purpose is FarmPurpose.POSTSUBMIT:
-            raise GateStopped(f"{exc}; record {record_path}") from exc
-        raise
-    except trunk_loop.RunCancelled as exc:
-        trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
-        raise RemoteGateCancelled(f"{exc}; record {record_path}") from exc
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        if purpose is FarmPurpose.POSTSUBMIT:
-            raise RemoteGateClosureUnproven(
-                record_path, trunk_loop.failure_text(exc)
-            ) from exc
-        raise
+    with contextlib.ExitStack() as owner:
+        args = argparse.Namespace(
+            inventory=inventory,
+            inventory_path=inventory_path,
+            owner=owner,
+            placement=placement,
+            host=host,
+            commit=commit,
+            cell=["landing"],
+        )
+        record_path = trunk_loop.start(args, landing=request, repo=repo)
+        try:
+            rc = trunk_loop.collect(
+                record_path, inventory=inventory, superseded=superseded
+            )
+        except trunk_loop.RunSuperseded as exc:
+            # The collector's lease is released before it closes its own run.
+            # A disconnected caller leaves the detached worker available to collect.
+            if not _cancel_abandoned(record_path, str(exc)):
+                raise RemoteGateClosureUnproven(record_path, str(exc)) from exc
+            raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
+        except trunk_loop.WorkerVanished as exc:
+            if purpose is FarmPurpose.POSTSUBMIT:
+                raise GateStopped(f"{exc}; record {record_path}") from exc
+            raise
+        except trunk_loop.RunCancelled as exc:
+            raise RemoteGateCancelled(f"{exc}; record {record_path}") from exc
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            if purpose is FarmPurpose.POSTSUBMIT:
+                raise RemoteGateClosureUnproven(
+                    record_path, trunk_loop.failure_text(exc)
+                ) from exc
+            raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")
-    trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
         # No receipt: the worker failed before the landing cell (provision,
@@ -1051,10 +1054,8 @@ def _run_remote(
     )
     if bool(rc) != (failure is not None):
         raise DriverError(f"remote terminal and gate receipt disagree: {record_path}")
-    # Mac custody still protects the merge/push boundary after collection.
-    from tools import molt_dev
-
-    molt_dev._assert_integration_source(molt_dev.Git(repo), commit)
+    # The verified result belongs to the admitted commit and tree.
+    # Only the publisher needs to compare the live source with that commit.
     return RemoteRun(
         [(float(seconds), str(command)) for seconds, command in receipt["seconds"]],
         result.parent,
@@ -1283,8 +1284,8 @@ def exec_remote(argv: Sequence[str]) -> int:
     A lane offloads a heavy sweep (a differential family, a crate test cell)
     from a saturated development host: the command runs through the same
     staged-source landing executor a remote landing uses, so the farm runs
-    exactly the checkout's HEAD, the receipt is checked the same way, and the
-    checkout must not move while it runs. Nothing is published.
+    the selected commit. Moving the caller's checkout cannot invalidate the
+    staged worker's receipt. Nothing is published.
     """
     from tools import trunk_loop
 

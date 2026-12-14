@@ -968,8 +968,7 @@ def test_wsl_capacity_credits_the_images_own_slack(
 def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A landing whose collector lease is free is cancelled. Postsubmit and
-    detached measurements remain collectable. A launched run is collected
+    """Losing a collector leaves all proof results collectable. A launched run is collected
     once without waiting ORPHANED_RUN_AGE after its launch, and left
     alone before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
@@ -1017,7 +1016,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"c0ffee/farm/runs/{run_id}/run.json", encoding="utf-8")
     collected: list[str] = []
-    cancelled: list[str] = []
     retired: list[str] = []
     leases = {
         ("leased", trunk_loop.COLLECTOR_LEASE): True,
@@ -1029,13 +1027,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         ("starting", trunk_loop.STARTER_LEASE): True,
         ("launching", trunk_loop.STARTER_LEASE): False,
     }
-
-    def cancel(record_path: Path, *, reason: str) -> str:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        cancelled.append(record["run_id"])
-        record["state"] = "cancelled"
-        record_path.write_text(json.dumps(record), encoding="utf-8")
-        return "cancelled"
 
     def collect(record_path: Path, *, wait: bool) -> int:
         assert wait is False
@@ -1056,7 +1047,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
 
     monkeypatch.setattr(dx, "artifact_root", lambda repo: tmp_path)
     monkeypatch.setattr(trunk_loop, "collect", collect)
-    monkeypatch.setattr(trunk_loop, "_cancel_leased", cancel)
     monkeypatch.setattr(
         trunk_loop,
         "collector_alive",
@@ -1071,9 +1061,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
 
     assert collected == ["old"]
-    assert cancelled == ["orphan"]
+    assert json.loads((runs / "orphan" / "run.json").read_text())["state"] == "launched"
     assert not attached.with_name(trunk_loop.CANCEL_REQUEST).exists()
-    assert sorted(retired) == ["done", "old", "orphan", "stillborn"]
+    assert sorted(retired) == ["done", "old", "stillborn"]
     stillborn = json.loads((runs / "stillborn" / "run.json").read_text("utf-8"))
     assert stillborn["state"] == "abandoned"
     for kept in ("starting", "launching"):

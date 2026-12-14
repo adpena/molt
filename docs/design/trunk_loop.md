@@ -178,9 +178,14 @@ purpose and selected gate inputs. Routing, launch, collection and retirement
 use the admitted inventory. Admission names any missing capability. Each
 transition has one owner.
 
-After the terminal record and archive are durable, the farm gate delegates
-retirement of that exact run to the detached supervisor. The supervisor
-records its log and exit status under the run's `retirement` directory.
+Before launching a remote gate the requester arms its detached retirement
+supervisor. It holds the starter lease through collection. On release, even
+after SIGKILL, the supervisor collects any outstanding result and retires the
+stage after durable transfer. It records its log and exit status under the
+run's `retirement` directory. The staged commit, tree and request digest bind
+the result. Only publication checks that the local source is still current.
+On 2026-12-14 local edits caused the driver to reject a successful 3,509.946184 s
+measurement at 4fefcea0c8 after transfer.
 The run's collector lease excludes archive transfers and retirement from
 each other. Failed or abandoned cleanup remains in the run record for
 `trunk_loop retire --host HOST` to retry outside the landing path.

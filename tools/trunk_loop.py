@@ -1649,10 +1649,13 @@ def start(
 
         require_scratch_capacity((run_root,), artifact_root=artifact)
     run_root.mkdir(parents=True, exist_ok=False)
-    # The starter holds this lease until the launch is recorded; the OS frees
-    # it when the starter exits by any path, so the sweep can close a run
-    # whose starter died before any launch (`retire_terminal_runs`).
-    with collector_lease(run_root / "run.json", lease=STARTER_LEASE):
+    # A synchronous caller holds the starter lease through collection.
+    # Releasing it by any exit path hands the run to its detached owner.
+    with contextlib.ExitStack() as starter:
+        owner = getattr(args, "owner", None)
+        (owner if owner is not None else starter).enter_context(
+            collector_lease(run_root / "run.json", lease=STARTER_LEASE)
+        )
         record = {
             "schema": SCHEMA,
             "commit": subject,
@@ -1730,6 +1733,10 @@ def start(
                 repo,
                 landing,
             )
+            if owner is not None:
+                # A worker may start only once its independent collector is
+                # armed. OS lease release transfers custody even on SIGKILL.
+                start_retirement(record_path, inventory_path=args.inventory_path)
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
             transition(
@@ -1986,7 +1993,7 @@ class NoDescription(RuntimeError):
 
 COLLECTOR_LEASE = "collector.lock"
 CANCEL_REQUEST = "cancel.json"
-# Held by `start` from the record's first write until the launch is recorded.
+# Held through launch and, for a landing, until its caller leaves collection.
 STARTER_LEASE = "starter.lock"
 
 
@@ -3031,9 +3038,8 @@ def retire_terminal_runs(
 
     Only open runs are read (``OPEN_RUNS``). ``orphans`` also resolves
     live-state runs whose owner is gone; gate requests leave those to their
-    collectors. A landing without its collector has no publisher, so the sweep cancels
-    it to free the worker slot. Postsubmit and detached measurements stay
-    available for collection. ORPHANED_RUN_AGE after its launch, any start
+    collectors. Losing the caller never cancels a proof. The detached owner
+    collects the immutable result. ORPHANED_RUN_AGE after launch, any start
     polls a launched run once without waiting. A preparing run whose
     starter lease is free and that never tried a launch lost its starter
     before any worker could exist: the sweep abandons it. Every terminal
@@ -3075,18 +3081,8 @@ def retire_terminal_runs(
         if state == RunState.LAUNCHED:
             launched = datetime.fromisoformat(record["launch_attempted_at"])
             ended = now > launched + ORPHANED_RUN_AGE
-            request = record.get("landing")
             try:
-                if (
-                    orphans
-                    and alive is False
-                    and request is not None
-                    and authorities().FarmPurpose(request["purpose"])
-                    is not authorities().FarmPurpose.POSTSUBMIT
-                ):
-                    with collector_lease(record_path):
-                        _cancel_leased(record_path, reason="its collector exited")
-                elif alive is not True and ended:
+                if alive is not True and ended:
                     collect(record_path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(
@@ -3094,23 +3090,7 @@ def retire_terminal_runs(
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
         elif orphans and state == RunState.PREPARING and alive is False:
-            # The starter writes the record before the OS frees its lease, so
-            # this read is its last word.
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-            if (
-                record["state"] == RunState.PREPARING
-                and "launch_attempted_at" not in record
-            ):
-                # Its starter died before any launch: no worker can exist.
-                transition(
-                    record,
-                    RunState.ABANDONED,
-                    abandoned={
-                        "observed_at": now.isoformat(),
-                        "error": "its starter exited before any launch",
-                    },
-                )
-                _write_run_record(record_path, record)
+            record = _after_starter(record_path, now)
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
         except ValueError:
@@ -3137,30 +3117,51 @@ def retire_record(
 
 
 def start_retirement(record_path: Path, *, inventory_path: Path) -> None:
-    """Hand one terminal run to the existing detached supervisor."""
+    """Arm the existing detached supervisor before a worker can start."""
     from tools.detached_execution import launch_detached, python_command
-    from tools.driver_errors import DriverError
 
-    state = record_path.parent / "retirement"
-    try:
-        launch_detached(
-            state,
-            python_command(
-                str(Path(__file__).resolve()),
-                "retire",
-                "--record",
-                str(record_path),
-                "--inventory",
-                str(inventory_path),
-            ),
-            cwd=record_path.parent,
-            environment=os.environ,
+    launch_detached(
+        record_path.parent / "retirement",
+        python_command(
+            str(Path(__file__).resolve()),
+            "retire",
+            "--after-collector",
+            "--record",
+            str(record_path),
+            "--inventory",
+            str(inventory_path),
+        ),
+        cwd=record_path.parent,
+        environment=os.environ,
+    )
+
+
+def _after_starter(record_path: Path, now: datetime) -> dict:
+    """Read the starter's last word once its OS lease has closed."""
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    if record["state"] == RunState.PREPARING and "launch_attempted_at" not in record:
+        transition(
+            record,
+            RunState.ABANDONED,
+            abandoned={
+                "observed_at": now.isoformat(),
+                "error": "its starter exited before any launch",
+            },
         )
-    except (DriverError, OSError, RuntimeError, ValueError) as exc:
-        print(
-            f"trunk-loop: retirement not started for {record_path}: {exc}",
-            file=sys.stderr,
-        )
+        _write_run_record(record_path, record)
+    return record
+
+
+def finish_collection(
+    record_path: Path, inventory: tuple[cross_run.Host, ...] | None
+) -> None:
+    """Wait for the initiating process to release custody, then finish its work."""
+    while collector_alive(record_path, lease=STARTER_LEASE):
+        time.sleep(2)
+    record = _after_starter(record_path, datetime.now(UTC))
+    if record["state"] not in _TERMINAL_RUN_STATES:
+        with contextlib.suppress(RunCancelled, WorkerVanished):
+            collect(record_path, inventory=inventory)
 
 
 def slot_cargo_target(custody_root: Path, slot: int) -> Path:
@@ -4724,6 +4725,7 @@ def main(argv: list[str] | None = None) -> int:
     retirement_subject.add_argument("--host")
     retirement_subject.add_argument("--record", type=Path)
     retire.add_argument("--inventory", type=Path)
+    retire.add_argument("--after-collector", action="store_true")
     stop = sub.add_parser(
         "cancel", help="stop a launched run's worker tree and close it as cancelled"
     )
@@ -4762,6 +4764,8 @@ def main(argv: list[str] | None = None) -> int:
                 else tuple(authorities().parse_inventory(args.inventory))
             )
             if args.record is not None:
+                if args.after_collector:
+                    finish_collection(args.record, inventory)
                 status = retire_record(args.record, inventory=inventory)
                 print(f"trunk-loop: {args.record} {status}")
                 return 0 if status is RemoteRetirement.RETIRED else 1
