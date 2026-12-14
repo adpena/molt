@@ -454,6 +454,9 @@ struct SourceDemands {
     descriptors: HashMap<Callable, (Binding, Vec<Callable>)>,
     /// The descriptors that hold each function.
     held: HashMap<Callable, Vec<Callable>>,
+    /// Functions a `property` holds. An attribute load or store on an
+    /// instance calls them with no call site, as a protocol calls a dunder.
+    accessors: HashSet<Callable>,
     /// The calls dispatched by each member name (`UnitScan::member_calls`).
     member_sites: HashMap<Name, Vec<usize>>,
     /// The live classes that define each member name. A class going live
@@ -593,6 +596,11 @@ impl SourceDemands {
                             Use::BuiltinsEnvironment(module, element.source),
                         );
                     }
+                    continue;
+                }
+                ElementProtocol::Property => {
+                    self.accessors
+                        .extend(element.origins.iter().map(|&origin| (module, origin)));
                     continue;
                 }
                 ElementProtocol::ClassMethod => Binding::Class,
@@ -1765,7 +1773,13 @@ impl SourceDemands {
                     self.flow
                         .produce(Value::Source(module, receiver), Origin::Instance(origin));
                 }
-                if class.open || class.implicit.contains(&definition) {
+                // A live class's instances reach its dunders through
+                // protocols and its property accessors through attribute
+                // access: implicit call edges with no call site.
+                if class.open
+                    || class.implicit.contains(&definition)
+                    || self.accessors.contains(&(module, definition))
+                {
                     self.scheduled.insert((
                         module,
                         DemandOwner {
