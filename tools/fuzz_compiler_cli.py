@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
+from tools.compat.backends import normalize_targets
 from tools.fuzz_compiler_compile_only import CompileOnlyFuzzer
 from tools.fuzz_compiler_driver import (
     run_generate_only,
@@ -217,6 +218,12 @@ def main() -> int:
         default="safe",
         help="Fuzzing mode (default: safe)",
     )
+    parser.add_argument(
+        "--target",
+        action="append",
+        default=[],
+        help="Safe-mode differential targets, as in molt_diff (e.g. native,llvm,wasm).",
+    )
     parser.add_argument("--count", "-n", type=int, default=100)
     parser.add_argument("--seed", "-s", type=int, default=None)
     parser.add_argument("--output-dir", "--out-dir", "-o", type=str, default=None)
@@ -240,6 +247,12 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    if args.target and (args.mode != "safe" or args.generate_only):
+        parser.error("--target requires a safe-mode comparison")
+    try:
+        targets = tuple(normalize_targets(args.target))
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.seed is None:
         args.seed = int(time.time()) % (2**31)
         _log(f"Using auto-generated seed: {args.seed}")
@@ -277,6 +290,7 @@ def main() -> int:
         started = time.monotonic()
         oracle = resolve_fuzz_oracle()
         summary = run_safe_fuzzer(
+            targets=targets,
             oracle=oracle,
             count=args.count,
             seed=args.seed,
@@ -287,11 +301,11 @@ def main() -> int:
         )
         elapsed = time.monotonic() - started
         _print_summary(summary, "safe")
-        compared = summary.passed + summary.mismatches
+        compared = summary.passed + summary.mismatches + summary.molt_run_errors
         distinct = {
             result.failure_identity
             for result in summary.failures
-            if result.status == "mismatch"
+            if result.status in {"mismatch", "molt_run_error"}
         }
         if elapsed > 0:
             _log(
@@ -318,6 +332,7 @@ def main() -> int:
                         continue
                     original_lines = len(r.source.splitlines())
                     shrunk = _shrink_program(
+                        targets=targets,
                         oracle=oracle,
                         result=r,
                         profile=args.build_profile,

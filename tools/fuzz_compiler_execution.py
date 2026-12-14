@@ -79,6 +79,41 @@ def run_guest(
     return result.stdout, result.child_stderr or "", result.returncode
 
 
+def run_fuzz_targets(
+    source_path: str,
+    oracle: tuple[str, ...],
+    profile: str,
+    timeout: float,
+    targets: tuple[str, ...],
+) -> dict[str, BackendResult]:
+    """Use the corpus adapters, compiler selection and per-target deadlines."""
+    from tests import molt_diff
+    from tools.compat.backends import BackendAvailability, ItemBudget, TimeoutPolicy
+
+    if not targets:
+        raise ValueError("no comparison targets")
+    policy = TimeoutPolicy(timeout, tuple((name, timeout, timeout) for name in targets))
+    budget = ItemBudget.start(policy, targets, cpython=False)
+    context = molt_diff._backend_execution_context(
+        source_path, oracle, profile, None, budget=budget
+    )
+    results: dict[str, BackendResult] = {}
+    for name in targets:
+        result = molt_diff._run_backend_for_diff(
+            backend=name, file_path=source_path, context=context
+        )
+        if isinstance(result, BackendAvailability):
+            raise RuntimeError(f"{name} unavailable: {result.reason}")
+        if (
+            result.infrastructure_failure
+            or result.resource_failure
+            or result.guard_signal
+        ):
+            raise RuntimeError(f"{name} did not complete: {result.stderr}")
+        results[name] = result
+    return results
+
+
 def compile_molt(
     source_path: str,
     profile: str,

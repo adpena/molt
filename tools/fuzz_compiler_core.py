@@ -6,10 +6,10 @@ from pathlib import Path
 from random import Random
 
 from tools.compat.comparison import Outputs, compare_outputs
-from tools.fuzz_compiler_execution import compile_molt, run_guest
+from tools.fuzz_compiler_execution import compile_molt, run_fuzz_targets, run_guest
 from tools.fuzz_compiler_reject import RejectProgramGenerator
 from tools.fuzz_compiler_reporting import _log
-from tools.fuzz_compiler_safe import SafeProgramGenerator
+from tools.fuzz_compiler_safe import generated_source
 from tools.fuzz_compiler_types import FuzzResult
 
 # ---------------------------------------------------------------------------
@@ -21,19 +21,19 @@ def fuzz_one_safe(
     oracle: tuple[str, ...],
     program_id: int,
     seed: int,
-    rng: Random,
+    targets: tuple[str, ...],
     profile: str,
     timeout: float,
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
 ) -> FuzzResult:
-    gen = SafeProgramGenerator(rng, max_depth=3, max_stmts=15)
     return evaluate_safe_source(
         oracle=oracle,
         program_id=program_id,
         seed=seed,
-        source=gen.generate(),
+        source=generated_source(seed),
+        targets=targets,
         profile=profile,
         timeout=timeout,
         env=env,
@@ -43,6 +43,7 @@ def fuzz_one_safe(
 
 
 def evaluate_safe_source(
+    targets: tuple[str, ...],
     oracle: tuple[str, ...],
     program_id: int,
     seed: int,
@@ -91,46 +92,38 @@ def evaluate_safe_source(
                 elapsed_sec=time.monotonic() - t0,
             )
 
-        binary, build_error = compile_molt(source_path, profile, timeout, env)
-        if binary is None:
-            return FuzzResult(
-                program_id=program_id,
-                seed=seed,
-                source=source,
-                status="build_error",
-                cpython_stdout=cp_stdout,
-                cpython_stderr=cp_stderr,
-                error_detail=build_error,
-                elapsed_sec=time.monotonic() - t0,
+        results = run_fuzz_targets(source_path, oracle, profile, timeout, targets)
+        reference = Outputs(cp_stdout, cp_stderr, cp_rc)
+        observations: list[tuple[str, Outputs]] = []
+        differences: list[str] = []
+        incomplete: list[str] = []
+        first = None
+        for name, result in results.items():
+            if result.timed_out or result.build_failed or result.stdout is None:
+                incomplete.append(f"{name}: {result.detail or result.stderr}")
+                continue
+            actual = Outputs(
+                result.stdout, result.child_stderr or "", result.returncode
             )
-
-        molt_stdout, molt_stderr, molt_rc = run_guest([binary], timeout, env)
-
-        if molt_rc is None:
-            return FuzzResult(
-                program_id=program_id,
-                seed=seed,
-                source=source,
-                status="timeout",
-                cpython_stdout=cp_stdout,
-                cpython_stderr=cp_stderr,
-                molt_stdout=molt_stdout,
-                molt_stderr=molt_stderr,
-                error_detail="Molt binary execution timed out",
-                elapsed_sec=time.monotonic() - t0,
+            observations.append((name, actual))
+            verdict = compare_outputs(reference, actual, stderr_mode="exact")
+            if not verdict.equal:
+                if first is None:
+                    first = actual
+                differences.append(
+                    f"{name}: {verdict.detail} (exit {actual.returncode})"
+                )
+        if incomplete:
+            status = (
+                "timeout"
+                if any(r.timed_out for r in results.values())
+                else "build_error"
             )
-
-        verdict = compare_outputs(
-            Outputs(cp_stdout, cp_stderr, cp_rc),
-            Outputs(molt_stdout, molt_stderr, molt_rc),
-            stderr_mode="exact",
-        )
-        if not verdict.exit_ok:
-            status = "molt_run_error"
-            detail = f"Molt binary exited with rc={molt_rc}"
+        elif first is None:
+            status = "pass"
         else:
-            status = "pass" if verdict.equal else "mismatch"
-            detail = verdict.detail
+            status = "mismatch" if first.returncode == cp_rc else "molt_run_error"
+        displayed = first or (observations[0][1] if observations else None)
         return FuzzResult(
             program_id=program_id,
             seed=seed,
@@ -138,9 +131,10 @@ def evaluate_safe_source(
             status=status,
             cpython_stdout=cp_stdout,
             cpython_stderr=cp_stderr,
-            molt_stdout=molt_stdout,
-            molt_stderr=molt_stderr,
-            error_detail=detail,
+            molt_stdout=(displayed.stdout or "") if displayed else "",
+            molt_stderr=displayed.stderr if displayed else "",
+            observations=tuple(observations),
+            error_detail="\n".join(differences + incomplete),
             elapsed_sec=time.monotonic() - t0,
         )
     finally:

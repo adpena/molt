@@ -27,6 +27,7 @@ def _shrink_program(
     timeout: float,
     env: dict[str, str],
     tmpdir: str,
+    targets: tuple[str, ...] = ("native",),
 ) -> FuzzResult:
     """Keep the last actual execution reproducing the original observations."""
     best = result
@@ -35,6 +36,7 @@ def _shrink_program(
         if not _validate_syntax(candidate):
             return None
         probe_result = evaluate_safe_source(
+            targets=targets,
             oracle=oracle,
             program_id=result.program_id,
             seed=result.seed,

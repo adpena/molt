@@ -1416,3 +1416,8 @@ class SafeProgramGenerator:
             sections.append(f"print({summary_args})")
 
         return "\n".join(sections) + "\n"
+
+
+def generated_source(seed: int) -> str:
+    """The same seed denotes the same program in campaigns and saved corpora."""
+    return SafeProgramGenerator(Random(seed), max_depth=3, max_stmts=15).generate()

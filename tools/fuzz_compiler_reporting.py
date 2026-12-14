@@ -34,6 +34,15 @@ def _save_failure(result: FuzzResult, output_dir: Path) -> Path:
         "=== Molt stderr ===",
         result.molt_stderr,
     ]
+    for name, output in result.observations:
+        report_lines.extend(
+            [
+                f"=== {name} (exit {output.returncode}) stdout ===",
+                output.stdout or "",
+                f"=== {name} stderr ===",
+                output.stderr,
+            ]
+        )
     if result.error_detail:
         report_lines.extend(["", "=== Error Detail ===", result.error_detail])
     report_file.write_bytes("\n".join(report_lines).encode("utf-8", "surrogateescape"))

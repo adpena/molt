@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from tools.compat.comparison import Outputs
+
 # ---------------------------------------------------------------------------
 # Type tags
 # ---------------------------------------------------------------------------
@@ -53,11 +55,14 @@ class FuzzResult:
     error_detail: str = ""
     elapsed_sec: float = 0.0
 
+    observations: tuple[tuple[str, Outputs], ...] = ()
+
     @property
-    def failure_identity(self) -> tuple[str, ...]:
+    def failure_identity(self) -> tuple[object, ...]:
         """Preserve both observations when reducing or counting a disagreement."""
         return (
             self.status,
+            self.observations,
             self.error_detail,
             self.cpython_stdout,
             self.cpython_stderr,
