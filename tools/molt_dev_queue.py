@@ -112,6 +112,10 @@ RESULT_DAYS = 30
 LAST_GREEN_REF = "refs/molt/last-green"
 # v2 names each failure as a typed `MainFailure` record (`failures`).
 POSTSUBMIT_SCHEMA = "molt.postsubmit-result.v2"
+# One slot: the landing that discharged the newest red verdict. Each repair
+# replaces it; only the newest decisive verdict is ever read.
+POSTSUBMIT_REPAIR_SCHEMA = "molt.postsubmit-repair.v1"
+POSTSUBMIT_REPAIR = "postsubmit-repair.json"
 # `land --wait` watches for the queue's result record. Each look costs two
 # stats and a lock probe, so the wait starts short and doubles to one second:
 # a landing that takes two seconds is seen within a second of landing, and a
@@ -312,14 +316,68 @@ def postsubmit_results(
 
 
 def _last_decisive_red(paths: QueuePaths) -> dict[str, Any] | None:
+    """The newest decisive verdict if it is red and no landing repaired it.
+
+    A verdict is a fact about its commit. A landing that ran and passed every
+    failure it names, then reached main, discharges it
+    (``record_red_repair``); the repair's own post-submit decides what is
+    next. On 2026-12-13 a stale red verdict held every landing for up to
+    90 minutes after its repair was on main.
+    """
     newest = postsubmit_results(
         paths,
         limit=1,
         statuses=DECISIVE_POSTSUBMIT,
     )
-    if newest and PostsubmitStatus(newest[0]["status"]) is PostsubmitStatus.RED:
-        return newest[0]
-    return None
+    if not newest or PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.RED:
+        return None
+    repair = paths.evidence / POSTSUBMIT_REPAIR
+    if repair.is_file():
+        record = read_exact(repair, max_bytes=4096, label="postsubmit repair")
+        if (
+            record.get("schema") == POSTSUBMIT_REPAIR_SCHEMA
+            and record.get("commit") == newest[0]["commit"]
+        ):
+            return None
+    return newest[0]
+
+
+class RedVerdict(NamedTuple):
+    """The red main verdict a landing tested against."""
+
+    commit: str
+    failures: tuple[MainFailure, ...]
+
+
+def main_red_verdict(paths: QueuePaths) -> RedVerdict | None:
+    record = _last_decisive_red(paths)
+    if record is None:
+        return None
+    return RedVerdict(str(record["commit"]), record_failures(record))
+
+
+def record_red_repair(
+    paths: QueuePaths, verdict: RedVerdict | None, *, repair: str
+) -> None:
+    """Discharge ``verdict``: ``repair`` ran and passed each of its failures
+    and is on main. A verdict that names no failure proves nothing, so it
+    stays owed. Failures an incomplete verdict never found are no verdict;
+    the repair's own post-submit finds them."""
+    if verdict is None or not verdict.failures:
+        return
+    write_exact(
+        paths.evidence / POSTSUBMIT_REPAIR,
+        {
+            "schema": POSTSUBMIT_REPAIR_SCHEMA,
+            "commit": verdict.commit,
+            "repair": repair,
+            "failures": len(verdict.failures),
+        },
+    )
+    _ok(
+        f"red verdict at {verdict.commit[:10]} discharged by {repair[:10]}, "
+        f"which passed its {len(verdict.failures)} failure(s)"
+    )
 
 
 def record_failures(record: Mapping[str, Any]) -> tuple[MainFailure, ...]:
