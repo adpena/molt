@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from molt.cli.python_import_resolution import LocalPythonModuleResolver
     from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
 
-from molt._python_release_generated import CPYTHON_C_MODULES
+from molt._python_release_generated import CPYTHON_C_MODULES, STDLIB_ABSENT_BY_TARGET
 from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
 from molt.backend_protocol_generated import StdlibMember
 from molt.cli import module_source as _module_source
@@ -929,6 +929,8 @@ class _ModuleResolutionCache:
         from molt.uv_environment import managed_stdlib_root
 
         release = target_release_request(self.target_python).selector
+        if module in STDLIB_ABSENT_BY_TARGET[self.target_python.short]:
+            return None
         if module not in CPYTHON_SOURCE_MODULES[release]:
             return self._python_resolver([root]).source_for_module(module)
         if self._managed_lib is None:
@@ -1038,6 +1040,11 @@ class _ModuleResolutionCache:
                 if alias_locations:
                     return alias_locations
         if module_name.startswith("molt.stdlib."):
+            if (
+                module_name.removeprefix("molt.stdlib.")
+                in STDLIB_ABSENT_BY_TARGET[self.target_python.short]
+            ):
+                return ()
             return self._python_resolver([stdlib_root]).package_locations(
                 module_name[len("molt.stdlib.") :]
             )
@@ -1479,6 +1486,10 @@ def _roots_for_module(
     stdlib_allowlist: AbstractSet[str],
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
 ) -> list[Path]:
+    # A release difference removes only the SDK candidate. User sources and
+    # explicitly mapped roots still resolve under normal Python precedence.
+    if module_name in STDLIB_ABSENT_BY_TARGET[target_python.short]:
+        return [root for root in roots if root != stdlib_root]
     if _is_stdlib_module(module_name, stdlib_allowlist):
         if module_name == "test.tokenizedata" or module_name.startswith(
             "test.tokenizedata."

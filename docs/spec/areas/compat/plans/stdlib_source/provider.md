@@ -427,3 +427,8 @@ The integrator approved the exact Tier 2 source rows and Windows `ntpath`
 ownership on November 21. The review directed the empty-operand identity fix
 to the shared string and bytes concatenation authority. Retire the old join
 fast path after a matching or improved A/B measurement.
+
+### Release membership
+
+For pin r, the SDK exclusions are the union of all pinned header and Lib module sets minus the set for r. Compute that difference once during generation. A missing SDK candidate removes only the SDK root, preserving project search and explicit aliases. Testing overlay file existence alone admits deleted packages.
+The [CPython path finder](https://github.com/python/cpython/blob/main/Lib/importlib/_bootstrap_external.py) (PSF-2.0) and [import execution study](https://arxiv.org/abs/2609.14791) informed the distinction between availability and execution. The [PLDI saturation talk](https://www.youtube.com/watch?v=cJ7ldLgQJ0E) on GraalVM (GPL-2.0 with Classpath exception) motivates bounding the domain. No code was copied.

@@ -389,6 +389,25 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
         rows.append("            " + _format_tuple(names, indent=16))
         rows.append("        ),")
     rows.extend(("    }", ")", ""))
+    # The SDK is installed as a union. Project only its version differences,
+    # including retired submodules of surviving packages.
+    available = {}
+    for version, snapshot in snapshots.items():
+        data = version_data(snapshot)
+        available[version] = set(data.modules).union(data.py_modules)
+    union = set().union(*available.values())
+    rows.extend(
+        (
+            "STDLIB_ABSENT_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
+            "    {",
+        )
+    )
+    for version in sorted(available, key=_version_key):
+        names = tuple(sorted(union - available[version]))
+        rows.append(f"        {json.dumps(version)}: frozenset(")
+        rows.append("            " + _format_tuple(names, indent=16))
+        rows.append("        ),")
+    rows.extend(("    }", ")", ""))
     return "\n".join(rows)
 
 
