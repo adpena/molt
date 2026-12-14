@@ -1020,3 +1020,21 @@ fn full_deopt_symbolic_len_index_not_marked_safe() {
     );
     assert_eq!(stats.values_changed, 0);
 }
+
+#[test]
+fn dump_fixture_texts() {
+    let text = |f: &TirFunction| {
+        crate::tir::serialize::print_function_text(f, &Default::default())
+            .unwrap()
+            .replace('\n', " ")
+    };
+    for (name, (mut f, _, _, _)) in [
+        ("bce_range_in_bounds", build_range_loop_func(5, 5, false)),
+        ("bce_range_negative", build_range_loop_func(5, 5, true)),
+        ("bce_range_too_small", build_range_loop_func(3, 5, false)),
+    ] {
+        println!("FIXTURE> {name} {}", text(&f));
+        let fired = run_bce(&mut f).total_changes() > 0;
+        println!("AFTER> {name} {fired} {}", text(&f));
+    }
+}

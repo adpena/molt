@@ -614,3 +614,21 @@ fn no_devirt_when_a_second_step_reads_the_iterator() {
     let stats = run(&mut func);
     assert_eq!(stats.values_changed, 0, "a shared iterator keeps its steps");
 }
+
+#[test]
+fn dump_fixture_texts() {
+    let text = |f: &TirFunction| {
+        crate::tir::serialize::print_function_text(f, &Default::default())
+            .unwrap()
+            .replace('\n', " ")
+    };
+    for (name, mut f) in [
+        ("range_one_arg", build_range_for_loop(&[10])),
+        ("range_negative_step", build_range_for_loop(&[10, 0, -1])),
+        ("range_zero_step", build_range_for_loop(&[0, 10, 0])),
+    ] {
+        println!("FIXTURE> {name} {}", text(&f));
+        let fired = run(&mut f).total_changes() > 0;
+        println!("AFTER> {name} {fired} {}", text(&f));
+    }
+}
