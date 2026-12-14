@@ -290,15 +290,17 @@ Health reporting keeps the most recent decisive verdict. Cancelled and
 inconclusive attempts stay visible in the receipt list while an earlier red
 continues to select its failures for a repair landing: its failing tests as
 one try-run pytest gate, and each failed gate as itself. `land --fast` pushes
-on a red main only when its precheck ran and passed every failure. It refuses
+on a red main only when its precheck passed every failed gate and every
+still-present failing test. It refuses
 before any gate when this host cannot run one of them. A verdict that turns
 red while the gates run adds failures: `land --fast` then runs only those, on
 the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test
 it could have run in seconds.
 
-A verdict is a fact about its commit, not about main. A landing that ran and
-passed every failure a red verdict names, then reached main, records the
+Collection on the candidate determines which historical tests still exist.
+It cannot tell which commit removed a case. A landing that verified all live
+obligations and reached main records the
 discharge in the evidence store's one `postsubmit-repair.json` slot. Health
 readers then treat main as no longer red until the next decisive verdict.
 That verdict comes from the repair's own post-submit or a later one. A

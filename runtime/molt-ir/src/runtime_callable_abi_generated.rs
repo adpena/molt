@@ -1698,6 +1698,41 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_be_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_encode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_le_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_be_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_encode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_le_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_7_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codecs_utf_8_encode",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -16136,6 +16171,34 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_codecs_stream_reader_readline" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_stream_reader_readline__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_16_be_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_be_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_16_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_16_le_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_le_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_32_be_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_be_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_32_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_32_le_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_le_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_7_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_7_encode__molt_context_66fa900595616b00",
         },
         "molt_codecs_utf_8_encode" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

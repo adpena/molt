@@ -679,7 +679,9 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
 
 
 def test_a_red_test_the_candidate_removed_is_retired_not_selected(
-    drv: ModuleType, origin_and_clone: tuple[Path, Path]
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Collection decides removal. A deleted parameter case is removed (the
     source parser kept it, and pytest exited 5 on a red main, 2026-12-14); a
@@ -688,19 +690,18 @@ def test_a_red_test_the_candidate_removed_is_retired_not_selected(
 
     _, work = origin_and_clone
     _commit_file(work, "tests/test_gone.py", "def test_gone():\n    pass\n", "a")
+    module = "tests/test_kept.py"
+    source = "import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_param(x):\n    pass\n"
+    _commit_file(work, module, source, "both cases")
     _git(work, "rm", "-q", "tests/test_gone.py")
     _git(work, "commit", "-q", "--no-verify", "-m", "b")
-    _commit_file(
-        work,
-        "tests/test_kept.py",
-        "import pytest\n\n@pytest.mark.parametrize('x', [1])\n"
-        "def test_param(x):\n    pass\n",
-        "c",
-    )
-    head = _commit_file(work, "tests/test_broken.py", "import missing_module_x\n", "d")
+    _commit_file(work, module, source.replace("[1, 2]", "[1]"), "remove case")
+    _commit_file(work, "tests/test_broken.py", "import missing_module_x\n", "d")
+    head = _commit_file(work, "README.md", "unrelated\n", "e")
     kept = ["tests/test_kept.py::test_param[1]", "tests/test_broken.py::test_any"]
     removed = ["tests/test_gone.py::test_gone", "tests/test_kept.py::test_param[2]"]
     assert live_red_tests(drv.Git(work), head, [*removed, *kept]) == tuple(kept)
+    assert "resolved by removal" not in capsys.readouterr().out
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(

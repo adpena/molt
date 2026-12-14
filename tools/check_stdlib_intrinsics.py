@@ -7,6 +7,7 @@ import json
 import re
 import runpy
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -264,13 +265,28 @@ def _module_entry(path: Path) -> tuple[str, str]:
     return ".".join((*rel.parts[:-1], path.stem)), "module"
 
 
-def _module_name(path: Path) -> str:
-    rel = path.relative_to(STDLIB_ROOT)
-    if rel.name == "__init__.py":
-        if len(rel.parts) == 1:
-            return "molt.stdlib"
-        return ".".join(rel.parts[:-1])
-    return ".".join((*rel.parts[:-1], rel.stem))
+def _provider_sources(target: TargetPythonVersion) -> Iterator[tuple[Path, Path]]:
+    """Yield SDK-relative identities and the actual bytes selected for the audit."""
+    from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
+    from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
+    from molt.python_interpreter import target_release_request
+
+    for path in sorted(STDLIB_ROOT.rglob("*.py")):
+        if not path.name.startswith("."):
+            yield path, path
+    # A standalone source tree has no claim on the compiler SDK's cohort.
+    if STDLIB_ROOT.resolve() != _stdlib_root_path():
+        return
+    resolver = _ModuleResolutionCache(target_python=target)
+    release = target_release_request(target).selector
+    for module in sorted(CPYTHON_SOURCE_MODULES[release]):
+        logical = STDLIB_ROOT.joinpath(*module.split(".")).with_suffix(".py")
+        if logical.exists():
+            raise RuntimeError(f"multiple stdlib providers for {module}")
+        source = resolver._stdlib_source(module, STDLIB_ROOT)
+        if source is None:
+            raise RuntimeError(f"missing pinned provider for {module} on {release}")
+        yield logical, source
 
 
 RATCHET_FIELDS = ("max_intrinsic_partial", "max_stub")
@@ -779,10 +795,8 @@ def _stdlib_module_audits(
     """One source fact inventory shared by status and dependency consumers."""
     module_paths: dict[str, Path] = {}
     progress_marker_modules: set[str] = set()
-    for path in sorted(STDLIB_ROOT.rglob("*.py")):
-        if path.name.startswith("."):
-            continue
-        module = _module_name(path)
+    for logical, path in _provider_sources(target_python):
+        module, _ = _module_entry(logical)
         module_paths[module] = path
         if STDLIB_PROGRESS_MARKER_RE.search(path.read_text(encoding="utf-8")):
             progress_marker_modules.add(module)
@@ -840,11 +854,10 @@ def _run_audit(args: argparse.Namespace) -> int:
     module_packages: dict[str, Path] = {}
     progress_marker_modules: set[str] = set()
 
-    for path in sorted(STDLIB_ROOT.rglob("*.py")):
-        if path.name.startswith("."):
-            continue
+    target_python = _parse_target_python_version(args.target_python)
+    for logical, path in _provider_sources(target_python):
         errors, intrinsic_names, has_stdlib_progress_marker = _scan_file(path)
-        module = _module_name(path)
+        module, module_kind = _module_entry(logical)
         if has_stdlib_progress_marker:
             progress_marker_modules.add(module)
         if errors:
@@ -852,18 +865,17 @@ def _run_audit(args: argparse.Namespace) -> int:
         for name in intrinsic_names:
             if name not in manifest_intrinsics:
                 missing_intrinsics.append((_display_path(path), name))
-        top_level = _top_level_entry(path)
+        top_level = _top_level_entry(logical)
         if top_level is not None:
             name, kind = top_level
             if kind == "module":
                 top_level_files.setdefault(name, path)
             else:
                 top_level_packages.setdefault(name, path)
-        module_name, module_kind = _module_entry(path)
         if module_kind == "module":
-            module_files.setdefault(module_name, path)
+            module_files.setdefault(module, path)
         else:
-            module_packages.setdefault(module_name, path)
+            module_packages.setdefault(module, path)
         module_paths[module] = path
 
     # moltlib shares the runtime/compiler boundary, not the CPython stdlib
@@ -878,7 +890,7 @@ def _run_audit(args: argparse.Namespace) -> int:
             failures.append((path, errors))
 
     intrinsic_classification = classify_stdlib_module_statuses(
-        module_paths, target_python=_parse_target_python_version(args.target_python)
+        module_paths, target_python=target_python
     )
     unresolved_intrinsic_imports = intrinsic_classification.unresolved_imports_payload()
     if unresolved_intrinsic_imports:

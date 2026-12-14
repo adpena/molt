@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -125,6 +125,7 @@ pub struct SearchPlan {
     packages: BTreeMap<ModuleName, (RootOrder, SearchExtent)>,
     orders: Vec<Vec<PathBuf>>,
     aliases: Vec<(ModuleName, PathBuf)>,
+    withheld: BTreeSet<ModuleName>,
     entry_excluded_root: Option<PathBuf>,
 }
 
@@ -135,8 +136,19 @@ impl SearchPlan {
             packages: BTreeMap::new(),
             orders: Vec::new(),
             aliases: Vec::new(),
+            withheld: BTreeSet::new(),
             entry_excluded_root: None,
         }
+    }
+
+    /// Names that resolve to nothing, with their descendants, whatever alias
+    /// or package rule would otherwise supply them.
+    pub fn withhold_packages(&mut self, names: impl IntoIterator<Item = ModuleName>) {
+        self.withheld.extend(names);
+    }
+
+    pub fn withheld_packages(&self) -> impl Iterator<Item = &ModuleName> {
+        self.withheld.iter()
     }
 
     pub fn default_roots(&self) -> &[PathBuf] {
@@ -468,6 +480,7 @@ impl FilesystemResolver {
                     (name.as_str(), search)
                 })
                 .collect(),
+            withheld: plan.withheld.iter().map(ModuleName::as_str).collect(),
         }
     }
 
@@ -485,6 +498,7 @@ pub struct PlannedSearch<'db> {
     packages: BTreeMap<&'db str, (RootOrder, SearchExtent)>,
     orders: Vec<FilesystemSearch<'db>>,
     aliases: BTreeMap<&'db str, FilesystemSearch<'db>>,
+    withheld: BTreeSet<&'db str>,
 }
 
 impl PlannedSearch<'_> {
@@ -508,6 +522,9 @@ impl PlannedSearch<'_> {
     }
 
     pub fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
+        if package_prefixes(name).any(|prefix| self.withheld.contains(prefix)) {
+            return Ok(FilesystemProvider::Absent);
+        }
         let alias = self.resolve_alias(name)?;
         if matches!(alias, FilesystemProvider::Source { .. }) {
             return Ok(alias);

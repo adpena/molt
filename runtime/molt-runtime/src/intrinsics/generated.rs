@@ -2620,6 +2620,62 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_stream_reader_readline),
     },
     IntrinsicSpec {
+        name: "molt_codecs_utf_16_be_encode",
+        symbol: "molt_codecs_utf_16_be_encode",
+        arity: 2,
+        defaults: &[IntrinsicDefaultValue::None],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf16BeEncode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_16_be_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_utf_16_encode",
+        symbol: "molt_codecs_utf_16_encode",
+        arity: 3,
+        defaults: &[IntrinsicDefaultValue::None, IntrinsicDefaultValue::Int(0)],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf16Encode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_16_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_utf_16_le_encode",
+        symbol: "molt_codecs_utf_16_le_encode",
+        arity: 2,
+        defaults: &[IntrinsicDefaultValue::None],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf16LeEncode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_16_le_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_utf_32_be_encode",
+        symbol: "molt_codecs_utf_32_be_encode",
+        arity: 2,
+        defaults: &[IntrinsicDefaultValue::None],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf32BeEncode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_32_be_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_utf_32_encode",
+        symbol: "molt_codecs_utf_32_encode",
+        arity: 3,
+        defaults: &[IntrinsicDefaultValue::None, IntrinsicDefaultValue::Int(0)],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf32Encode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_32_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_utf_32_le_encode",
+        symbol: "molt_codecs_utf_32_le_encode",
+        arity: 2,
+        defaults: &[IntrinsicDefaultValue::None],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf32LeEncode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_32_le_encode),
+    },
+    IntrinsicSpec {
+        name: "molt_codecs_utf_7_encode",
+        symbol: "molt_codecs_utf_7_encode",
+        arity: 2,
+        defaults: &[IntrinsicDefaultValue::None],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf7Encode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_7_encode),
+    },
+    IntrinsicSpec {
         name: "molt_codecs_utf_8_encode",
         symbol: "molt_codecs_utf_8_encode",
         arity: 2,
@@ -18949,4 +19005,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x652382372e6bece0;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xcfbf0fe13e9188d2;

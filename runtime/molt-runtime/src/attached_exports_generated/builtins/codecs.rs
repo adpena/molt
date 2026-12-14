@@ -49,6 +49,20 @@ pub unsafe extern "C" fn molt_codecs_encode(
         with_consumed_bits,
     )
 }
+#[unsafe(export_name = "molt_codecs_utf_7_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_7_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_7_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_7_encode_attached_body(_py, obj_bits, errors_bits)
+}
 #[unsafe(export_name = "molt_codecs_utf_8_encode__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_codecs_utf_8_encode(
@@ -62,6 +76,92 @@ pub unsafe extern "C" fn molt_codecs_utf_8_encode(
     let _py: &crate::PyToken<'_> =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_codecs_utf_8_encode_attached_body(_py, obj_bits, errors_bits)
+}
+#[unsafe(export_name = "molt_codecs_utf_16_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_16_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+    byteorder_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_16_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_16_encode_attached_body(_py, obj_bits, errors_bits, byteorder_bits)
+}
+#[unsafe(export_name = "molt_codecs_utf_16_le_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_16_le_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_16_le_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_16_le_encode_attached_body(_py, obj_bits, errors_bits)
+}
+#[unsafe(export_name = "molt_codecs_utf_16_be_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_16_be_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_16_be_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_16_be_encode_attached_body(_py, obj_bits, errors_bits)
+}
+#[unsafe(export_name = "molt_codecs_utf_32_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_32_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+    byteorder_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_32_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_32_encode_attached_body(_py, obj_bits, errors_bits, byteorder_bits)
+}
+#[unsafe(export_name = "molt_codecs_utf_32_le_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_32_le_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_32_le_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_32_le_encode_attached_body(_py, obj_bits, errors_bits)
+}
+#[unsafe(export_name = "molt_codecs_utf_32_be_encode__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_codecs_utf_32_be_encode(
+    __context: u64,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_codecs_utf_32_be_encode,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_codecs_utf_32_be_encode_attached_body(_py, obj_bits, errors_bits)
 }
 #[unsafe(export_name = "molt_codecs_lookup_name__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

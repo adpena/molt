@@ -911,6 +911,13 @@ macro_rules! attached_symbol {
     ("molt_codecs_stream_reader_new") => { "molt_codecs_stream_reader_new__molt_context_66fa900595616b00" };
     ("molt_codecs_stream_reader_read") => { "molt_codecs_stream_reader_read__molt_context_66fa900595616b00" };
     ("molt_codecs_stream_reader_readline") => { "molt_codecs_stream_reader_readline__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_16_be_encode") => { "molt_codecs_utf_16_be_encode__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_16_encode") => { "molt_codecs_utf_16_encode__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_16_le_encode") => { "molt_codecs_utf_16_le_encode__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_32_be_encode") => { "molt_codecs_utf_32_be_encode__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_32_encode") => { "molt_codecs_utf_32_encode__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_32_le_encode") => { "molt_codecs_utf_32_le_encode__molt_context_66fa900595616b00" };
+    ("molt_codecs_utf_7_encode") => { "molt_codecs_utf_7_encode__molt_context_66fa900595616b00" };
     ("molt_codecs_utf_8_encode") => { "molt_codecs_utf_8_encode__molt_context_66fa900595616b00" };
     ("molt_codeop_compile") => { "molt_codeop_compile__molt_context_66fa900595616b00" };
     ("molt_codeop_compile_command") => { "molt_codeop_compile_command__molt_context_66fa900595616b00" };

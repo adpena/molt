@@ -1083,37 +1083,7 @@ fn optional_string_arg_from_bits(
     }
 }
 
-const REMOVED_STDLIB_MODULES_313: [&str; 20] = [
-    "aifc",
-    "audioop",
-    "cgi",
-    "cgitb",
-    "chunk",
-    "crypt",
-    "imghdr",
-    "mailcap",
-    "msilib",
-    "nis",
-    "nntplib",
-    "ossaudiodev",
-    "pipes",
-    "sndhdr",
-    "spwd",
-    "sunau",
-    "telnetlib",
-    "tkinter.tix",
-    "uu",
-    "xdrlib",
-];
-
-fn removed_stdlib_313_missing_name(resolved: &str) -> Option<&'static str> {
-    REMOVED_STDLIB_MODULES_313.iter().copied().find(|&module| {
-        resolved == module
-            || resolved
-                .strip_prefix(module)
-                .is_some_and(|tail| tail.starts_with('.'))
-    })
-}
+include!("stdlib_roots_generated.rs");
 
 /// Provider absence permits another resolver; a declared execution dependency
 /// failure does not. The rule table assigns provenance, never error text.
@@ -1128,12 +1098,15 @@ pub(crate) fn known_import_absence(
     resolved: &str,
 ) -> Option<KnownImportAbsence> {
     let target_minor = runtime_target_minor(_py);
-    if target_minor >= 13
-        && let Some(missing_name) = removed_stdlib_313_missing_name(resolved)
-    {
-        return Some(KnownImportAbsence::Provider(missing_name.to_string()));
+    // A selected SDK body can also be reached through a registry alias.
+    let root = resolved.split_once('.').map_or(resolved, |(root, _)| root);
+    if absent_stdlib_root(target_minor, root) {
+        return Some(KnownImportAbsence::Provider(root.to_owned()));
     }
     match resolved {
+        "tkinter.tix" if target_minor >= 13 => {
+            Some(KnownImportAbsence::Provider(resolved.to_string()))
+        }
         "asyncio.graph" if target_minor < 14 => {
             Some(KnownImportAbsence::Provider(resolved.to_string()))
         }
@@ -1143,22 +1116,10 @@ pub(crate) fn known_import_absence(
         "_android_support" if !cfg!(target_os = "android") => {
             Some(KnownImportAbsence::Provider(resolved.to_string()))
         }
-        "_remote_debugging" if target_minor < 13 => {
-            Some(KnownImportAbsence::Provider(resolved.to_string()))
-        }
-        "_interpchannels" if target_minor < 13 => {
-            Some(KnownImportAbsence::Provider(resolved.to_string()))
-        }
-        "_opcode_metadata" if target_minor < 14 => {
-            Some(KnownImportAbsence::Provider(resolved.to_string()))
-        }
         "importlib.metadata.diagnose" if target_minor < 13 => {
             Some(KnownImportAbsence::Provider(resolved.to_string()))
         }
         "importlib.resources._functional" => {
-            Some(KnownImportAbsence::Provider(resolved.to_string()))
-        }
-        "encodings._win_cp_codecs" if !cfg!(target_os = "windows") => {
             Some(KnownImportAbsence::Provider(resolved.to_string()))
         }
         "multiprocessing.popen_spawn_win32" if !cfg!(target_os = "windows") => {

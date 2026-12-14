@@ -1,5 +1,6 @@
 use crate::BuiltinExc;
 use crate::object::ops::DecodeTextError as OpsDecodeTextError;
+use crate::object::ops_encoding::{EncodingKind, encode_text_kind, encode_utf7};
 use crate::*;
 use molt_stdlib_text::codec_registry::PYTHON_ENCODING_ALIASES;
 
@@ -177,7 +178,28 @@ pub(crate) fn molt_codecs_encode_attached_body(
             None => return MoltObject::none().bits(),
         };
 
-        encode_codec(_py, obj_bits, &encoding, &errors, with_consumed)
+        let Some(kind) = crate::object::ops::normalize_encoding(&encoding) else {
+            return crate::object::ops::EncodeError::UnknownEncoding(encoding).raise(_py, obj_bits);
+        };
+        encode_codec(_py, obj_bits, "encode", with_consumed, |bytes| {
+            encode_text_kind(bytes, kind, Some(&errors))
+        })
+    })
+}
+
+pub(crate) fn molt_codecs_utf_7_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf7Encode.as_str(),
+            |bytes, _| Ok(encode_utf7(bytes)),
+        )
     })
 }
 
@@ -187,49 +209,182 @@ pub(crate) fn molt_codecs_utf_8_encode_attached_body(
     errors_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let value = obj_from_bits(errors_bits);
-        if value.is_none() {
-            return encode_codec(_py, obj_bits, "utf-8", "strict", true);
-        }
-        let Some(errors) = string_obj_to_owned(value) else {
-            let name = class_name_for_error(type_of_bits(_py, errors_bits));
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                &format!("utf_8_encode() argument 2 must be str or None, not {name}"),
-            );
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf8Encode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, EncodingKind::Utf8, errors),
+        )
+    })
+}
+
+pub(crate) fn molt_codecs_utf_16_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+    byteorder_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(order) = crate::builtins::numbers::index_c_int_from_obj(_py, byteorder_bits)
+        else {
+            return MoltObject::none().bits();
         };
-        encode_codec(_py, obj_bits, "utf-8", &errors, true)
+        let kind = match order.cmp(&0) {
+            std::cmp::Ordering::Less => EncodingKind::Utf16LE,
+            std::cmp::Ordering::Greater => EncodingKind::Utf16BE,
+            std::cmp::Ordering::Equal => EncodingKind::Utf16,
+        };
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf16Encode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, kind, errors),
+        )
+    })
+}
+
+pub(crate) fn molt_codecs_utf_16_le_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf16LeEncode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, EncodingKind::Utf16LE, errors),
+        )
+    })
+}
+
+pub(crate) fn molt_codecs_utf_16_be_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf16BeEncode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, EncodingKind::Utf16BE, errors),
+        )
+    })
+}
+
+pub(crate) fn molt_codecs_utf_32_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+    byteorder_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let Some(order) = crate::builtins::numbers::index_c_int_from_obj(_py, byteorder_bits)
+        else {
+            return MoltObject::none().bits();
+        };
+        let kind = match order.cmp(&0) {
+            std::cmp::Ordering::Less => EncodingKind::Utf32LE,
+            std::cmp::Ordering::Greater => EncodingKind::Utf32BE,
+            std::cmp::Ordering::Equal => EncodingKind::Utf32,
+        };
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf32Encode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, kind, errors),
+        )
+    })
+}
+
+pub(crate) fn molt_codecs_utf_32_le_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf32LeEncode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, EncodingKind::Utf32LE, errors),
+        )
+    })
+}
+
+pub(crate) fn molt_codecs_utf_32_be_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        encode_utf(
+            _py,
+            obj_bits,
+            errors_bits,
+            crate::NameId::Utf32BeEncode.as_str(),
+            |bytes, errors| encode_text_kind(bytes, EncodingKind::Utf32BE, errors),
+        )
+    })
+}
+
+fn encode_utf(
+    py: &PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+    name: &str,
+    encode: impl FnOnce(&[u8], Option<&str>) -> Result<Vec<u8>, crate::object::ops::EncodeError>,
+) -> u64 {
+    let value = obj_from_bits(errors_bits);
+    let errors = if value.is_none() {
+        None
+    } else if let Some(text) = string_obj_to_owned(value) {
+        if text.contains('\0') {
+            return raise_exception::<_>(py, BuiltinExc::ValueError, "embedded null character");
+        }
+        Some(text)
+    } else {
+        let ty = class_name_for_error(type_of_bits(py, errors_bits));
+        return raise_exception::<_>(
+            py,
+            BuiltinExc::TypeError,
+            &format!("{name}() argument 2 must be str or None, not {ty}"),
+        );
+    };
+    encode_codec(py, obj_bits, name, true, |bytes| {
+        encode(bytes, errors.as_deref())
     })
 }
 
 fn encode_codec(
     _py: &PyToken<'_>,
     obj_bits: u64,
-    encoding: &str,
-    errors: &str,
+    name: &str,
     with_consumed: bool,
+    encode: impl FnOnce(&[u8]) -> Result<Vec<u8>, crate::object::ops::EncodeError>,
 ) -> u64 {
-    if let Err(error) = encode_string_with_errors(&[], encoding, Some(errors)) {
-        return error.raise(_py, obj_bits);
-    }
-
     let obj = obj_from_bits(obj_bits);
-    let Some(ptr) = obj.as_ptr() else {
-        return raise_exception::<_>(
-            _py,
-            BuiltinExc::TypeError,
-            "utf_8_encode() argument 1 must be str, not None",
-        );
-    };
     unsafe {
-        if object_type_id(ptr) != TYPE_ID_STRING {
-            let type_name = type_name(_py, obj);
-            let msg = format!("utf_8_encode() argument 1 must be str, not {type_name}");
-            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-        }
+        let Some(ptr) = obj
+            .as_ptr()
+            .filter(|&ptr| object_type_id(ptr) == TYPE_ID_STRING)
+        else {
+            let ty = class_name_for_error(type_of_bits(_py, obj_bits));
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                &format!("{name}() argument 1 must be str, not {ty}"),
+            );
+        };
         let bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
-        let out = match encode_string_with_errors(bytes, encoding, Some(errors)) {
+        let out = match encode(bytes) {
             Ok(bytes) => bytes,
             Err(error) => return error.raise(_py, obj_bits),
         };

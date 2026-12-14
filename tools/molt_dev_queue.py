@@ -318,8 +318,8 @@ def postsubmit_results(
 def _last_decisive_red(paths: QueuePaths) -> dict[str, Any] | None:
     """The newest decisive verdict if it is red and no landing repaired it.
 
-    A verdict is a fact about its commit. A landing that ran and passed every
-    failure it names, then reached main, discharges it
+    A verdict is a fact about its commit. A landing that passed every live
+    obligation, then reached main, discharges it
     (``record_red_repair``); the repair's own post-submit decides what is
     next. On 2026-12-13 a stale red verdict held every landing for up to
     90 minutes after its repair was on main.
@@ -359,8 +359,10 @@ def main_red_verdict(paths: QueuePaths) -> RedVerdict | None:
 def record_red_repair(
     paths: QueuePaths, verdict: RedVerdict | None, *, repair: str
 ) -> None:
-    """Discharge ``verdict``: ``repair`` ran and passed each of its failures
-    and is on main. A verdict that names no failure proves nothing, so it
+    """Record where all live obligations were verified on main.
+
+    Absent tests may already have disappeared before this landing.
+    A verdict that names no failure proves nothing, so it
     stays owed. Failures an incomplete verdict never found are no verdict;
     the repair's own post-submit finds them."""
     if verdict is None or not verdict.failures:
@@ -374,10 +376,7 @@ def record_red_repair(
             "failures": len(verdict.failures),
         },
     )
-    _ok(
-        f"red verdict at {verdict.commit[:10]} discharged by {repair[:10]}, "
-        f"which passed its {len(verdict.failures)} failure(s)"
-    )
+    _ok(f"red verdict at {verdict.commit[:10]} discharged at {repair[:10]}")
 
 
 def record_failures(record: Mapping[str, Any]) -> tuple[MainFailure, ...]:

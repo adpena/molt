@@ -427,3 +427,13 @@ The integrator approved the exact Tier 2 source rows and Windows `ntpath`
 ownership on November 21. The review directed the empty-operand identity fix
 to the shared string and bytes concatenation authority. Retire the old join
 fast path after a matching or improved A/B measurement.
+
+### Release membership
+
+For pin r, the SDK exclusions are the union of pinned stdlib root names minus the roots for r. A surviving package can publish a child without a separate file, as collections publishes abc. Compute that difference once during generation. A missing SDK candidate removes only the SDK root, preserving project search and explicit aliases. Testing overlay file existence alone admits deleted packages.
+The [CPython path finder](https://github.com/python/cpython/blob/main/Lib/importlib/_bootstrap_external.py) (PSF-2.0) and [import execution study](https://arxiv.org/abs/2609.14791) informed the distinction between availability and execution. The [PLDI saturation talk](https://www.youtube.com/watch?v=cJ7ldLgQJ0E) on GraalVM (GPL-2.0 with Classpath exception) motivates bounding the domain. No code was copied.
+
+The UTF entry points share the typed encoder and count source code points. UTF-7 emits six-bit groups from UTF-16 units, leaving 0, 2 or 4 bits after each unit. A trailing direct byte decides shift termination. Fixed codecs bypass alias search and a second validation encode.
+[CPython Unicode API](https://github.com/python/cpython/blob/main/Include/unicodeobject.h) and [multibyte codec](https://github.com/python/cpython/blob/main/Modules/cjkcodecs/multibytecodec.c) (PSF-2.0) define byte order and shared type identity. [SIMD transcoding](https://arxiv.org/abs/2109.10433) and [Meneide’s talk](https://www.youtube.com/watch?v=RnVWON7JmQ0) inform the unit boundary. We retained the existing string storage and avoided a UTF-16 staging buffer. No performance claim.
+
+A pinned ordinary child is admissible only if normal resolution selected its SDK parent. Registry aliases use the same generated release difference after selecting the provider role. A user-owned body may share the spelling of a removed module. Runtime imports declared by an admitted source must point to other verified members of the same release.

@@ -57,6 +57,75 @@ binding two-job, 6/24/48 GiB limits, timeouts and isolated spinning-loop procedu
 8. **Imports resolve at compile time.** A module object exists at run time only where the program
    reflects on it; module namespaces are static cells.
 
+### Package source ownership (HF-1166, 2026-12-14)
+
+Of 36 Python root packages in the 3.15.2 inventory, 35 have SDK overlay
+initializers. Only one matches the target bytes. Two match earlier pins and 32
+have unknown provenance. Four of 54 packages including subpackages lack an
+overlay initializer, two match the target and 48 differ. These counts describe
+initializers. Individual children can have different providers.
+
+Compare the overlay at c153e2e4d5 with each available pinned Lib initializer.
+SHA-256 decides equality. Nearest minimizes line insertions plus deletions
+(two lengths minus twice the longest common subsequence). List all ties.
+A nearby release does not establish provenance. Missing files have no distance.
+Exclude the local 3.12.16 ctypes and ensurepip copies from the distance
+calculation because their bytes differ from the pinned hashes.
+
+| Package | Initializer state | Nearest verified release | Edits |
+| --- | --- | --- | ---: |
+| `_pyrepl` | modified or unknown | 3.13.18, 3.14.10, 3.15.2 | 63 |
+| `asyncio` | modified or unknown | 3.12.16, 3.13.18 | 1716 |
+| `collections` | modified or unknown | 3.12.16 | 1652 |
+| `compression` | modified or unknown | 3.14.10, 3.15.2 | 7 |
+| `concurrent` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 9 |
+| `ctypes` | modified or unknown | 3.13.18 | 740 |
+| `curses` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 111 |
+| `dbm` | modified or unknown | 3.12.16 | 193 |
+| `email` | modified or unknown | 3.12.16, 3.13.18 | 43 |
+| `encodings` | modified or unknown | 3.12.16 | 91 |
+| `ensurepip` | modified or unknown | 3.13.18, 3.14.10 | 271 |
+| `html` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 308 |
+| `http` | modified or unknown | 3.12.16 | 264 |
+| `idlelib` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 80 |
+| `importlib` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 130 |
+| `json` | modified or unknown | 3.12.16 | 616 |
+| `logging` | modified or unknown | 3.12.16 | 2945 |
+| `multiprocessing` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 287 |
+| `pathlib` | modified or unknown | 3.13.18 | 842 |
+| `profiling` | no overlay | — | — |
+| `pydoc_data` | same | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 0 |
+| `re` | modified or unknown | 3.12.16 | 922 |
+| `sqlite3` | modified or unknown | 3.14.10, 3.15.2 | 85 |
+| `string` | modified or unknown | 3.15.2 | 404 |
+| `sysconfig` | modified or unknown | 3.15.2 | 402 |
+| `tkinter` | modified or unknown | 3.12.16 | 6015 |
+| `tomllib` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 673 |
+| `turtledemo` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 42 |
+| `unittest` | older | 3.12.16 | 0 |
+| `urllib` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 6 |
+| `venv` | modified or unknown | 3.12.16 | 615 |
+| `wsgiref` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 25 |
+| `xml` | older | 3.12.16, 3.13.18, 3.14.10 | 0 |
+| `xmlrpc` | modified or unknown | 3.12.16, 3.13.18, 3.14.10, 3.15.2 | 7 |
+| `zipfile` | modified or unknown | 3.12.16 | 2699 |
+| `zoneinfo` | modified or unknown | 3.12.16 | 100 |
+
+The nearest data dependencies are **json**, **re** and **logging**. Both flagship app drivers import
+json directly. SQLGlot's helper imports re and logging, and its parser imports
+re. No Python file in these three 3.15.2 package trees declares a lazy import.
+Check transitive admission separately. This census does not reorder the blocker-first sequence below. The next family is socket, select and selectors. HF-1164 blocks http.server and
+unittest.runner, including any cohort that requires their lazy declarations.
+
+The 3.15.2 audit across 952 providers, before (62bbc7be56) and after
+admitting 17 further encodings, gives 39 → 39 intrinsic-backed, 164 → 163
+intrinsic-partial, 347 → 349 Python-compiled and 376 → 375 stubs. Intrinsic
+support stays at 26. Audit verified sources alongside overlays. Of the 1,298
+deleted encoding-file lines, 72 were the Punycode rewrite, 21 the generated
+code-page stub and 1,205 copies matching 3.12.16 after stripping docstrings,
+splitting grouped imports and comparing normalized syntax. These are file
+counts by origin, without attributing all upstream lines to local authors.
+
 ### Discovery and summaries (HF-938; owner approval 2026-11-20)
 
 **Measured problem** (2026-11-20, macOS arm64, fresh cache, `import os, sys, json, re,

@@ -797,7 +797,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                 )
             # Stop the line: on a red main only a landing that runs and passes
-            # every red test and failed gate (a fix, a revert, or work on a
+            # every live red test and failed gate (a fix, a revert, or work on a
             # since-repaired main) is pushed. The try run selected every red
             # failure known when it started (molt_dev_policy.select_landing_gates);
             # a verdict that turned red during the gates adds failures, and only
@@ -862,8 +862,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                     "or a revert that runs them, then land this."
                     + controller_repair_hint(git, base, head, controller),
                 )
-            if red:
-                _ok(f"main was red; this landing passed all {len(red)} failure(s)")
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,
