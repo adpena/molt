@@ -1550,6 +1550,94 @@ pub(crate) fn molt_string_replace_attached_body(
     })
 }
 
+/// The Python codec registry owns codecs outside the primitive table.
+/// Lookup and execution can run Python. No storage borrow crosses either call.
+fn registered_text_encode(
+    py: &PyToken<'_>,
+    input: u64,
+    encoding: u64,
+    errors: u64,
+    unknown: crate::object::ops::EncodeError,
+) -> u64 {
+    use crate::builtins::exceptions::ExceptionValue;
+    use crate::builtins::modules::{ModuleImportOutcome, module_import_attempt};
+    let none = MoltObject::none().bits();
+    // Loading the package installs its search function. A program can also
+    // have registered a codec directly without an encodings package.
+    let mut registry = None;
+    for module in [NameId::Encodings, NameId::Codecs] {
+        let Some(bits) = module.owned_bits(py) else {
+            return none;
+        };
+        let name = ExceptionValue::adopt(py, bits);
+        match module_import_attempt(name.bits()) {
+            Ok(ModuleImportOutcome::Imported(bits)) => {
+                let value = ExceptionValue::adopt(py, bits);
+                if module == NameId::Codecs {
+                    registry = Some(value);
+                }
+            }
+            Ok(ModuleImportOutcome::Missing { .. }) => {}
+            Err(error) => return error,
+        }
+    }
+    let Some(registry) = registry else {
+        return unknown.raise(py, input);
+    };
+    let Some(bits) = NameId::GetEncoder.owned_bits(py) else {
+        return none;
+    };
+    let name = ExceptionValue::adopt(py, bits);
+    let lookup = ExceptionValue::adopt(
+        py,
+        molt_getattr_builtin_attached_body(py, registry.bits(), name.bits(), missing_bits(py)),
+    );
+    if exception_pending(py) {
+        return none;
+    }
+    let encoder = ExceptionValue::adopt(py, unsafe { call_callable1(py, lookup.bits(), encoding) });
+    if exception_pending(py) {
+        return none;
+    }
+    let result = ExceptionValue::adopt(py, unsafe {
+        if errors == missing_bits(py) {
+            call_callable1(py, encoder.bits(), input)
+        } else {
+            call_callable2(py, encoder.bits(), input, errors)
+        }
+    });
+    if exception_pending(py) {
+        return none;
+    }
+    let first = obj_from_bits(result.bits())
+        .as_ptr()
+        .and_then(|ptr| unsafe {
+            crate::object::seq_access::with_immutable_tuple_slice(ptr, |items| match items {
+                [value, _] => Some(*value),
+                _ => None,
+            })
+            .flatten()
+        });
+    let Some(value) = first else {
+        return raise_exception::<_>(
+            py,
+            BuiltinExc::TypeError,
+            "encoder must return a tuple (object, integer)",
+        );
+    };
+    if !obj_from_bits(value)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_BYTES })
+    {
+        return raise_exception::<_>(
+            py,
+            BuiltinExc::TypeError,
+            "encoder did not return a bytes object",
+        );
+    }
+    ExceptionValue::pin(py, value).into_bits()
+}
+
 pub(crate) fn molt_string_encode_attached_body(
     _py: &crate::PyToken<'_>,
     hay_bits: u64,
@@ -1577,6 +1665,15 @@ pub(crate) fn molt_string_encode_attached_body(
             let bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
             let out = match encode_string_with_errors(bytes, &encoding, Some(&errors)) {
                 Ok(bytes) => bytes,
+                Err(error @ crate::object::ops::EncodeError::UnknownEncoding(_)) => {
+                    return registered_text_encode(
+                        _py,
+                        hay_bits,
+                        encoding_bits,
+                        errors_bits,
+                        error,
+                    );
+                }
                 Err(error) => return error.raise(_py, hay_bits),
             };
             let ptr = alloc_bytes(_py, &out);

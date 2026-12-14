@@ -86,6 +86,13 @@
         "sha256": "c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b",
         "git_object": "58de1033c13b76048f543617c2b6901e7848005b"
       },
+      "encodings/idna.py": {
+        "sha256": "9ca58e82d12b171f25d57239ad237dae5c44214a70f2f4f39358c2759b8b9013",
+        "git_object": "5396047a7fb0b870d1632df8d5836a4fbe5986cf",
+        "runtime_imports": [
+          "encodings.punycode"
+        ]
+      },
       "encodings/iso2022_jp.py": {
         "sha256": "461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77",
         "git_object": "ab0406069356e4dfd7cfcc4a981535c40c9c5574"
@@ -276,7 +283,10 @@
       },
       "http/client.py": {
         "sha256": "c2c0694155837d72fc710a4138e5d1e53ae1a652b117a2e23a5b1b0db527a0f9",
-        "git_object": "3a9eb406d62021476b7e7b07533e11bff5e5666d"
+        "git_object": "3a9eb406d62021476b7e7b07533e11bff5e5666d",
+        "runtime_imports": [
+          "encodings.idna"
+        ]
       }
     }
   },
@@ -366,6 +376,13 @@
       "encodings/hp_roman8.py": {
         "sha256": "c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b",
         "git_object": "58de1033c13b76048f543617c2b6901e7848005b"
+      },
+      "encodings/idna.py": {
+        "sha256": "ea8d7f01422af0ad138e4bf58d4ae63112f3ceb68833c486d6c4d18252610fd8",
+        "git_object": "0c90b4c9fe18fad8e2fa6f0dbb7ae39edb0726a3",
+        "runtime_imports": [
+          "encodings.punycode"
+        ]
       },
       "encodings/iso2022_jp.py": {
         "sha256": "461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77",
@@ -557,7 +574,10 @@
       },
       "http/client.py": {
         "sha256": "d12e0060428b8389389db2244f9e1bd7fccae1450d43f74bce91b782498c300a",
-        "git_object": "2214ffbbbf077d52f40e424bd84008f9d9c0537e"
+        "git_object": "2214ffbbbf077d52f40e424bd84008f9d9c0537e",
+        "runtime_imports": [
+          "encodings.idna"
+        ]
       }
     }
   },
@@ -651,6 +671,13 @@
       "encodings/hp_roman8.py": {
         "sha256": "c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b",
         "git_object": "58de1033c13b76048f543617c2b6901e7848005b"
+      },
+      "encodings/idna.py": {
+        "sha256": "ea8d7f01422af0ad138e4bf58d4ae63112f3ceb68833c486d6c4d18252610fd8",
+        "git_object": "0c90b4c9fe18fad8e2fa6f0dbb7ae39edb0726a3",
+        "runtime_imports": [
+          "encodings.punycode"
+        ]
       },
       "encodings/iso2022_jp.py": {
         "sha256": "461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77",
@@ -842,7 +869,10 @@
       },
       "http/client.py": {
         "sha256": "426efb3157421094db809b674002f15d53f6916a4b4049293a3c431552310790",
-        "git_object": "82122be02a163707e11f06bae330304955aaa640"
+        "git_object": "82122be02a163707e11f06bae330304955aaa640",
+        "runtime_imports": [
+          "encodings.idna"
+        ]
       }
     }
   },
@@ -936,6 +966,13 @@
       "encodings/hp_roman8.py": {
         "sha256": "c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b",
         "git_object": "58de1033c13b76048f543617c2b6901e7848005b"
+      },
+      "encodings/idna.py": {
+        "sha256": "1d8da56341692e2258d1f0ee67d223ad19344aefabed9f8ca2dcfcfa4a24326e",
+        "git_object": "d31ee07ab45b76df294ab089429a081b29c57de0",
+        "runtime_imports": [
+          "encodings.punycode"
+        ]
       },
       "encodings/iso2022_jp.py": {
         "sha256": "461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77",
@@ -1127,7 +1164,10 @@
       },
       "http/client.py": {
         "sha256": "f4506633b5fe4fe06add63d9e32ab5e6e7cda84ec1df365da7faa5c1315fdbc5",
-        "git_object": "3fdf3a36f180ef2fa2b973bfe0c8576aec253444"
+        "git_object": "3fdf3a36f180ef2fa2b973bfe0c8576aec253444",
+        "runtime_imports": [
+          "encodings.idna"
+        ]
       }
     }
   }

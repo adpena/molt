@@ -23,6 +23,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.cp874",
             "encodings.cp875",
             "encodings.hp_roman8",
+            "encodings.idna",
             "encodings.iso2022_jp",
             "encodings.iso2022_jp_1",
             "encodings.iso2022_jp_2",
@@ -96,6 +97,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.cp874",
             "encodings.cp875",
             "encodings.hp_roman8",
+            "encodings.idna",
             "encodings.iso2022_jp",
             "encodings.iso2022_jp_1",
             "encodings.iso2022_jp_2",
@@ -170,6 +172,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.cp874",
             "encodings.cp875",
             "encodings.hp_roman8",
+            "encodings.idna",
             "encodings.iso2022_jp",
             "encodings.iso2022_jp_1",
             "encodings.iso2022_jp_2",
@@ -244,6 +247,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.cp874",
             "encodings.cp875",
             "encodings.hp_roman8",
+            "encodings.idna",
             "encodings.iso2022_jp",
             "encodings.iso2022_jp_1",
             "encodings.iso2022_jp_2",
@@ -294,4 +298,14 @@ CPYTHON_SOURCE_MODULES = {
             "http.client",
         )
     ),
+}
+CPYTHON_RUNTIME_IMPORTS = {
+    ("3.12.16", "encodings.idna"): ("encodings.punycode",),
+    ("3.12.16", "http.client"): ("encodings.idna",),
+    ("3.13.18", "encodings.idna"): ("encodings.punycode",),
+    ("3.13.18", "http.client"): ("encodings.idna",),
+    ("3.14.10", "encodings.idna"): ("encodings.punycode",),
+    ("3.14.10", "http.client"): ("encodings.idna",),
+    ("3.15.2", "encodings.idna"): ("encodings.punycode",),
+    ("3.15.2", "http.client"): ("encodings.idna",),
 }

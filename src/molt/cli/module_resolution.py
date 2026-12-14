@@ -25,7 +25,10 @@ from molt._python_release_generated import (
     CPYTHON_C_MODULES,
     ABSENT_STDLIB_ROOTS_BY_TARGET,
 )
-from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
+from molt._stdlib_members_generated import (
+    CPYTHON_RUNTIME_IMPORTS,
+    CPYTHON_SOURCE_MODULES,
+)
 from molt.backend_protocol_generated import StdlibMember
 from molt.cli import module_source as _module_source
 from molt.cli.python_import_topology import ExactEntryKind, PythonImportTopology
@@ -919,6 +922,12 @@ class _ModuleResolutionCache:
 
     upstream_sources: dict[Path, str] = field(default_factory=dict, init=False)
     _managed_lib: Path | None = field(default=None, init=False)
+
+    def runtime_imports(self, path: Path) -> tuple[str, ...]:
+        member = self.upstream_sources.get(path)
+        if member is None:
+            return ()
+        return CPYTHON_RUNTIME_IMPORTS.get((self._source_release, member), ())
 
     def upstream_children(self, package: str) -> frozenset[str]:
         release = self._source_release

@@ -1607,7 +1607,13 @@ def _discovery_pass(
                 )
         admit_imports(
             tuple(
-                dict.fromkeys((*scan.imports, *scan.dynamic_relative_import_candidates))
+                dict.fromkeys(
+                    (
+                        *scan.imports,
+                        *scan.dynamic_relative_import_candidates,
+                        *resolution_cache.runtime_imports(path),
+                    )
+                )
             ),
             source_context,
         )

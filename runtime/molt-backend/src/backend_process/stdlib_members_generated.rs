@@ -64,6 +64,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.12.16", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
         }
+        ("3.12.16", "encodings.idna") => {
+            Some("9ca58e82d12b171f25d57239ad237dae5c44214a70f2f4f39358c2759b8b9013")
+        }
         ("3.12.16", "encodings.iso2022_jp") => {
             Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
         }
@@ -270,6 +273,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.13.18", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
+        }
+        ("3.13.18", "encodings.idna") => {
+            Some("ea8d7f01422af0ad138e4bf58d4ae63112f3ceb68833c486d6c4d18252610fd8")
         }
         ("3.13.18", "encodings.iso2022_jp") => {
             Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
@@ -481,6 +487,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.14.10", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
         }
+        ("3.14.10", "encodings.idna") => {
+            Some("ea8d7f01422af0ad138e4bf58d4ae63112f3ceb68833c486d6c4d18252610fd8")
+        }
         ("3.14.10", "encodings.iso2022_jp") => {
             Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
         }
@@ -690,6 +699,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.15.2", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
+        }
+        ("3.15.2", "encodings.idna") => {
+            Some("1d8da56341692e2258d1f0ee67d223ad19344aefabed9f8ca2dcfcfa4a24326e")
         }
         ("3.15.2", "encodings.iso2022_jp") => {
             Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
