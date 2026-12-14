@@ -920,7 +920,9 @@ impl UpstreamStdlib {
                 target.minor()
             ));
         }
-        let modules = module_names(&input.modules)?.into_iter().collect::<BTreeSet<_>>();
+        let modules = module_names(&input.modules)?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
         if let Some(unpinned) = modules.iter().find(|module| {
             crate::backend_process::stdlib_members_generated::member_sha256(
                 &input.release,
@@ -952,7 +954,13 @@ impl UpstreamStdlib {
             .and_then(|_| {
                 crate::backend_process::stdlib_members_generated::member_sha256(&self.release, name)
             })
-            .ok_or_else(|| format!("unlisted CPython {} source: {}", self.release, path.display()))?;
+            .ok_or_else(|| {
+                format!(
+                    "unlisted CPython {} source: {}",
+                    self.release,
+                    path.display()
+                )
+            })?;
         Ok(Some((hex_digest(pinned)?, self.lib.as_path())))
     }
 }
