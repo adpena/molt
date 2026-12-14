@@ -578,34 +578,16 @@ def _publish(
 def _base_differentials(
     git: Git, base: str, programs: tuple[str, ...]
 ) -> dict[str, dict]:
-    """Run the affected programs on the actual upstream revision, even if red."""
+    """Only a complete farm run on this base can authorize a pin."""
     from tools import keyed_results
-    from tools.cross_run import FarmPurpose
-    from tools.molt_dev_gates import gate_logs
-    from tools.molt_dev_policy import (
-        LandingMode,
-        changed_differential_gate,
-        landing_gate_config,
-        with_backend_prebuild,
-    )
-    from tools.molt_dev_precheck import GateRun
-    from tools.trunk_landing import run_remote_keep_going
+    from tools.molt_dev_queue import queue_paths
 
-    drv = _driver()
-    main = drv.Git(git.worktree_paths()[0])
-    drv._assert_integration_source(main, base)
-    config = landing_gate_config(main, main.repo, base)[1]
-    gate = changed_differential_gate(programs, LandingMode.PRESUBMIT)
-    gates = with_backend_prebuild([gate], config=config)
-    farm = run_remote_keep_going(
-        main.repo, base, gates, config=config, purpose=FarmPurpose.PRECHECK
-    )
-    if farm.deferred:
-        raise DriverError(f"differential base {base[:12]} deferred on the farm")
-    run = GateRun(
-        "try-run", farm.logs, tuple(gates[i] for i in farm.order or range(len(gates)))
-    )
-    return keyed_results.load(gate_logs(gate, run.log(gate))["results.jsonl"])
+    rows = keyed_results.load(queue_paths(git.repo).native_results)
+    return {
+        key: row
+        for key, row in rows.items()
+        if row["file"] in programs and row.get("base_commit") == base
+    }
 
 
 def _differential_regressions(
@@ -630,8 +612,7 @@ def _differential_regressions(
                 candidate.update(rows)
     if not candidate:
         return []
-    # Neither rule can reject an unpinned pass. Only pay for base execution
-    # for a raw non-pass or a pin, never the full differential corpus.
+    # Neither rule can reject an unpinned pass.
     programs = tuple(
         sorted(
             {

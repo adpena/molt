@@ -657,6 +657,14 @@ def collect_test_files(
         ):
             raise ValueError(f"differential suite must not traverse a link: {target}")
         if candidate.is_dir():
+            # A recursive sweep selects physical programs. Scheduling
+            # manifests can omit descendants and fixtures are not programs.
+            if pattern == "**/*.py":
+                inventory = load_test_inventory(((candidate, True),), repo_root=root)
+                for program in program_files(inventory):
+                    add(program)
+                inventory.verify_unchanged()
+                return
             manifest = candidate / "TESTS.txt"
             if manifest.is_file():
                 for entry in read_test_list(manifest):

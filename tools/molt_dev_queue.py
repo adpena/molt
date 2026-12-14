@@ -989,6 +989,8 @@ def _run_postsubmit_shares(
     repo = git.repo
     host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     if not host:
+        if any(gate.native_corpus for gate in gates):
+            raise DriverError("the native differential corpus requires a farm host")
         return run_local(git, head, gates, policy, config, output)
     foreign = config.foreign_cells(host)
     remote = [gate for gate in gates if config.runs_on(gate, foreign)]
@@ -1196,6 +1198,29 @@ def _run_postsubmit_farm_share(
         superseded=superseded,
     )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
+    for position, ordinal in enumerate(run.order or range(len(gates)), 1):
+        gate = gates[ordinal]
+        if not gate.native_corpus:
+            continue
+        from tools import keyed_results
+        from tools.compat import test_policy
+        from tools.molt_dev_gates import gate_logs
+
+        if ordinal in run.deferred:
+            raise DriverError("farm deferred the native differential corpus")
+        source = gate_logs(gate, run.logs / f"gate-{position:03d}.stdout.log")[
+            "results.jsonl"
+        ]
+        programs = test_policy.collect_test_files(
+            (gate.argv[-1],), pattern="**/*.py", repo_root=repo
+        )
+        counts = keyed_results.publish_base(
+            source,
+            queue_paths(repo).native_results,
+            commit=head,
+            programs={path.relative_to(repo).as_posix() for path in programs},
+        )
+        _step(f"postsubmit native differential {head} on {host} {counts}")
     _step(gate_time_summary(run.seconds))
     if run.deferred:
         _step(f"postsubmit: {len(run.deferred)} gate(s) {host} cannot admit run here")
@@ -1585,6 +1610,10 @@ class QueuePaths:
                 primary_checkout, "integration-receipts", common_dir=common_dir
             ),
         )
+
+    @property
+    def native_results(self) -> Path:
+        return self.evidence / "keyed-native.jsonl"
 
     @property
     def requests(self) -> Path:

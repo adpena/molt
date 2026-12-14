@@ -1409,9 +1409,15 @@ reader; `tools/keyed_results.py` owns the key.
   base's: no key that passes on base may fail on the candidate, and an
   expected-failure pin holds only for a program that fails on base.
   The changed-program gate keeps its JSONL beside the passing attempt's
-  stdout, including cache hits. Fast landing needs a farm comparison on
-  the exact base only for raw non-passes and pins. A missing base observation
-  cannot authorize a pin. A new base requires a new comparison.
+  stdout, including cache hits. The post-submit lease atomically replaces
+  `keyed-native.jsonl` in the checkout's shared integration evidence. It
+  admits the recursive inventory's programs, excludes support modules,
+  verifies the supplied keys, and requires one outcome per live program.
+  It retains at most one native backend row per program. Replacement must
+  preserve every live passing program. Removing a program ends its row.
+  Landing reads the exact upstream commit for pins and raw non-passes.
+  Missing evidence cannot authorize a pin. A new base needs a new run.
+  A full farm proof and hosted retirement remain open.
   `python tools/keyed_results.py RESULTS` prints the keyed, must-pass and
   failing counts; `--base BASE_RESULTS` adds the landing rule.
 - **Known limit.** 909055747 took checkout and toolchain paths out of the

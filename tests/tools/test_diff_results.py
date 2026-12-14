@@ -81,7 +81,7 @@ def test_keyed_rows_hold_the_landing_rule(
     """A key that passes on base may not fail on the candidate, and an
     expected-failure pin holds only where base fails."""
     from molt.cli.output import json_payload
-    from tools import keyed_results, molt_dev_land_fast
+    from tools import keyed_results, molt_dev_land_fast, molt_dev_queue
     from tools.molt_dev import Git
     from tools.molt_dev_gates import gate_logs
     from tools.molt_dev_policy import (
@@ -152,15 +152,29 @@ def test_keyed_rows_hold_the_landing_rule(
         encoding="utf-8",
     )
 
-    def compare_base(
-        git: Git, commit: str, programs: tuple[str, ...]
-    ) -> dict[str, dict]:
-        assert git.repo == tmp_path
-        assert commit == "upstream"
-        assert programs == ("a.py", "b.py")
-        return base
-
-    monkeypatch.setattr(molt_dev_land_fast, "_base_differentials", compare_base)
+    paths = molt_dev_queue.QueuePaths(tmp_path, tmp_path, tmp_path)
+    monkeypatch.setattr(molt_dev_queue, "queue_paths", lambda _: paths)
+    source = tmp_path / "postsubmit.jsonl"
+    source.write_text(
+        "".join(
+            json.dumps({"record_type": "backend", **r})
+            + "\n"
+            + json.dumps(_test(r["file"], r["raw_status"]))
+            + "\n"
+            for r in base.values()
+        ),
+        encoding="utf-8",
+    )
+    keyed_results.publish_base(
+        source, paths.native_results, commit="upstream", programs={"a.py", "b.py"}
+    )
+    with pytest.raises(ValueError, match="incomplete"):
+        keyed_results.publish_base(
+            source,
+            paths.native_results,
+            commit="partial",
+            programs={"a.py", "b.py", "c.py"},
+        )
     assert molt_dev_land_fast._differential_regressions(
         Git(tmp_path), "upstream", precheck
     ) == ["a.py [native]: passes on base, fail here"]

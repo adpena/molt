@@ -1813,6 +1813,35 @@ additional profiler or per-test write is introduced by this handoff.
 
 ## Migration
 
+### Implementation progress on 2026-12-14
+
+At 717d32d242 the runner owns a lock, `next_batch` resumes a persisted
+split, `bisect` isolates failures, and the push hook checks a tree and base
+receipt. The pinned controller, checkout provisioning, Change-Id, managed
+slots, generated merges and ledger ordering are in use. Two callers still
+publish, `_land_one_batch` and `land_fast`. Move the latter's callers onto
+the same leased request and keep its synchronous result. Every published
+head needs its own post-submit result. Selecting the newest pending head
+can skip a publication. A passing landing cannot advance last green.
+
+Section 4a is partial. `_owned_open_lanes` counts active coordination records
+on existing lane branches and enforces two at lane start. The slug and slot
+locks serialize creation. They do not lease the workspace for its lifetime.
+There is no reference-transaction hook, owner index, probe creation path
+or generated Change custody model. Enforce these at creation, release the
+enrollment on failed and stale requests, and check overlap and staleness
+from live records. Retiring an abandoned lane no longer creates a bundle.
+Adoption, harvest and removal of obsolete claim tools remain open. Hidden
+ref deletion still requires separate authority.
+
+Of 14 jobs reported on 14 December, 4 lost their result. The farm binds
+commit, tree and request digest in `admit_result`, then `_run_remote`
+checks the movable local HEAD again. Return the immutable result to its
+requester even after a lane moves. Only the publisher checks that HEAD is
+still the one it may publish. A lost collector must leave the result with
+the run owner described in [storage authority](storage_authority.md).
+
+
 HF-373 lands in this order, one slice per landing: the pinned controller;
 stable change ids; checkout provisioning and lane commands; the queue with
 batches and bisection, which replaces every private landing wrapper.

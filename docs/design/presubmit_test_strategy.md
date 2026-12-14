@@ -617,6 +617,41 @@ files.
 
 ## Approved landing design (owner 2026-12-08)
 
+### Implementation progress on 2026-12-14
+
+The first 62bbc7be56 farm sweep took 9,499.8 s on Linux arm64.
+Its 3,472 outcomes left 3,459 keyed, 6 successful without an identity and
+7 skipped. Of the keyed results, 2,745 passed and 714 failed before pins.
+The nine top-level directories missed 16 of Nightly’s 3,399 programs
+among the keyed results. Physical recursion selects 3,538 programs and
+includes all 3,399. The farm post-submit uses its existing 43,200 s
+service deadline. The 5,400 s fast-landing deadline cannot cover this run.
+See [keyed results](foundation/25_op_kind_registry.md) for publication.
+
+On 717d32d242, `consumer_gate` selects changed tests and first-hop readers,
+separates data readers, and records exact-tree evidence. The plan runs
+`check_typed_facts` for changed lines. Signature checks block and identity
+annotations remain advisory. `gate_result_cache` hashes declared Git inputs
+and execution facts. Rebase reuse is possible for the same narrow key.
+`recorded_pass` checks schema, key and log existence. It cannot prove
+the log contents, undeclared reads or completeness of the selected set.
+Check the declared inputs and resulting artifacts independently before
+reuse. Whole-tree post-submit and changed-crate cells remain the oracle
+for narrower keys. Keep one checker for consumer, queue and replay.
+
+`PRECHECK_BUDGET` is 600 s and `FAST_LANDING_BUDGET` is 5,400 s.
+The 805 s repair of 717d32d242 included 507.5 s of LLVM replay and
+152.5 s for the critical stdlib audit. It establishes neither the compiler
+p90 nor ten consecutive landings without idle waits. The backend prebuild
+is shared. Remaining work includes scheduling the whole selection,
+eliminating overlapping cohorts, moving tests with median ≥60 s to
+post-submit and proving complete toolchain coverage. Keep one witness per
+distinct defect. A 3,472-program native farm selection on 62bbc7be56
+returned 3,459 keys, 2,745 passing and 714 failing. Root discovery,
+coverage of the 13 unkeyed cases, durable base consumption and a monotone
+must-pass set still block hosted shard retirement.
+
+
 **Required behavior.** Every gate is a keyed action. Its receipt binds all
 declared inputs and reuse requires an exact match. Treat any undeclared input
 as a failure. A small listed checker decides independently of the untrusted

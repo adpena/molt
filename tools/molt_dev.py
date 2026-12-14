@@ -1036,7 +1036,7 @@ def _gate_runtime(
 
     from molt.dx import storage_path
 
-    if mode is LandingMode.POSTSUBMIT:
+    if mode is LandingMode.POSTSUBMIT and gate_timeout is None:
         gate_timeout = FAST_LANDING_BUDGET.seconds
 
     def capture(

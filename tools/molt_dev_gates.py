@@ -386,7 +386,7 @@ class TryRunClock:
 def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
     """The pass cache carries the differential writer's rows with its log."""
     logs = {"stdout.log": stdout}
-    if gate.changed_differential:
+    if gate.changed_differential or gate.native_corpus:
         logs["results.jsonl"] = stdout.with_suffix(".jsonl")
     return logs
 
@@ -394,14 +394,17 @@ def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
 def gate_result_environment(
     gate: SelectedGate, environment: GateEnvironment, stdout: Path
 ) -> GateEnvironment:
-    if not gate.changed_differential:
+    if not (gate.changed_differential or gate.native_corpus):
         return environment
     from tools.compat.diff_results import RESULTS_ENV
 
     path = gate_logs(gate, stdout)["results.jsonl"]
     # The harness appends from its workers. Each attempt starts empty.
     path.touch(exist_ok=False)
-    return environment.overlay({RESULTS_ENV: str(path)})
+    outputs = {RESULTS_ENV: str(path)}
+    if gate.native_corpus:
+        outputs["MOLT_DIFF_GLOB"] = "**/*.py"
+    return environment.overlay(outputs)
 
 
 def gate_environment(
@@ -2402,7 +2405,7 @@ def _reuse_pass(
         return False
     stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
     logs = gate_logs(gate, stdout)
-    if gate.changed_differential and "results.jsonl" not in record.get("logs", ()):
+    if not logs.keys() <= set(record.get("logs", ())):
         return False
     gate_result_cache.restore_logs(
         record, {**logs, "junit.xml": junit_path(log_dir, ordinal)}

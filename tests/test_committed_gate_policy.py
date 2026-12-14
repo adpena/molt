@@ -856,6 +856,7 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
         *registry_rules,
         "rust-clippy-changed",
         "rust-test-changed",
+        "native-differential-corpus",
         "tir-midend",
         # The pending-call authority test reads ops.rs (21c55b2710).
         *(
@@ -1072,6 +1073,7 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
         "op-kind-registry",
         "rust-clippy-changed",
         "rust-test-changed",
+        "native-differential-corpus",
         "backend-llvm",
     ]
     assert (
@@ -1138,6 +1140,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     assert [r.name for r in matched] == [
         "rust-clippy-changed",
         "rust-test-changed",
+        "native-differential-corpus",
         "wasm-host",
     ]
     # Clippy for every reached crate belongs to the changed-crate gate.

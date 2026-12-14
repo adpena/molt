@@ -26,6 +26,8 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from molt.cli.output import read_json_payload  # noqa: E402
+from molt.file_publication import atomic_write_bytes  # noqa: E402
+from tools.compat import diff_results  # noqa: E402
 
 # Fields a backend row already carries; the key binds them. ``file`` is the
 # program's root-relative path, so the key names the program by content and path.
@@ -87,11 +89,18 @@ def row_key(row: Mapping[str, object]) -> str | None:
 
 def load(path: Path) -> dict[str, dict]:
     """Keyed backend rows of one results file; a later row for a key wins."""
+    return _keyed(path, diff_results.load_rows(path))
+
+
+def _keyed(path: Path, records: Iterable[Mapping]) -> dict[str, dict]:
     rows: dict[str, dict] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        row = json.loads(line)
+    for row in records:
         if row.get("record_type") == "backend" and isinstance(row.get("key"), str):
-            rows[row["key"]] = row
+            if row_key(row) != row["key"]:
+                raise ValueError(
+                    f"{path}: key disagrees with inputs for {row.get('file')}"
+                )
+            rows[row["key"]] = dict(row)
     return rows
 
 
@@ -116,6 +125,55 @@ def regressions(
         if row.get("expect_molt_fail") and (row["file"], row["backend"]) in base_passing
     ]
     return sorted(found)
+
+
+def publish_base(
+    source: Path, destination: Path, *, commit: str, programs: set[str]
+) -> dict[str, int]:
+    """The post-submit lease serializes replacement of the live corpus.
+
+    Retain one witness per program and cell. A later compiler may replace
+    a passing witness only with another pass. Retirement of a program ends
+    its obligation. A partial run cannot retire anything.
+    """
+    records = diff_results.load_rows(source)
+    outcomes = diff_results.outcomes(records)
+    if not programs or set(outcomes) != programs:
+        raise ValueError(
+            f"{source}: incomplete differential corpus "
+            f"({len(programs - outcomes.keys())} missing, "
+            f"{len(outcomes.keys() - programs)} unexpected)"
+        )
+    current = _keyed(source, records)
+    backend = [row for row in records if row["record_type"] == "backend"]
+    observed = {row["file"] for row in backend}
+    if (
+        not current
+        or any(item.status in ("errors", "not_run") for item in outcomes.values())
+        or len(backend) != len(observed)
+        or len(records) - len(backend) != len(programs)
+        or any(row["backend"] != "native" for row in backend)
+        or observed
+        != {name for name, item in outcomes.items() if item.status != "skipped"}
+    ):
+        raise ValueError(f"{source}: invalid native differential results")
+    prior = load(destination) if destination.exists() else {}
+    failures = regressions(prior, current)
+    passing = {row["file"] for row in prior.values() if row["raw_status"] == PASS}
+    now = {row["file"] for row in current.values() if row["raw_status"] == PASS}
+    lost = (passing & programs) - now
+    if failures or lost:
+        raise ValueError(
+            f"{source}: lost differential passes {sorted(lost)} {failures}"
+        )
+    atomic_write_bytes(
+        destination,
+        b"".join(
+            (json.dumps(dict(row, base_commit=commit), sort_keys=True) + "\n").encode()
+            for row in current.values()
+        ),
+    )
+    return summary(current.values())
 
 
 def summary(rows: Iterable[Mapping]) -> dict[str, int]:

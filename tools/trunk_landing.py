@@ -1206,9 +1206,15 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 ),
                 toolchains=prepared.fingerprints,
                 mode=landing_mode(purpose),
-                gate_timeout=FAST_LANDING_BUDGET.seconds
-                if request["keep_going"]
-                else None,
+                # A post-submit corpus took 9499.8 s. Its service's
+                # deadline bounds the whole job, including each command.
+                gate_timeout=(
+                    trunk_loop.ORPHANED_RUN_AGE.total_seconds()
+                    if purpose is FarmPurpose.POSTSUBMIT
+                    else FAST_LANDING_BUDGET.seconds
+                    if request["keep_going"]
+                    else None
+                ),
                 capture_limit_bytes=256 * 1024,
             )
             # Farm exec accepts arbitrary commands, including scripts outside the
