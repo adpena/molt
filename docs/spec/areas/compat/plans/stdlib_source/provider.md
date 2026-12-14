@@ -3,9 +3,26 @@
 - **Author** Alejandro Peña
 - **Date** 2026-11-21
 - **Status** Approved with the integrator's November 21 decisions
-- **Status 2026-12-13** Not implemented on main. Its first implementation was Python
-  CLI code on an unlanded stack (HF-1135); source admission now belongs to the Rust
-  front half. HF-1166 records the migrated families and their native primitives.
+- **Status 2026-12-13** HF-1166 first cohort covers 52 encoding modules that
+  build compact maps, plus UTF-8. Other families remain open. The general
+  catalog, resource and patch requirements below describe the intended scope.
+
+## First cohort
+
+The member receipts in `config/cpython_stdlib_members.json` bind each file to
+its exact release, revision, Git blob and SHA-256. On a pin update, verify the
+new files against the pinned Lib tree and update the receipts. Run
+`tools/gen_stdlib_members.py --write` to project the resolver inventory and
+Rust admission table. The generator rejects an overlay for an admitted file.
+`tools/gen_codecs.py` uses the same receipts for the default release.
+
+The resolver asks uv for the managed Lib only on the first upstream demand.
+After alias resolution the Rust syntax host selects the member by exact release
+and module, opens it relative to Lib without following links and verifies its
+digest before any syntax-store lookup. Discovery uses the matching source
+snapshot. Scan authority and frontend source leases check subsequent reads.
+The graph retains the physical path for custody and uses the virtual stdlib
+origin for emitted code. No sources in this cohort require patches.
 - **Architecture** [Closed-world stdlib](../stdlib_lowering_plan.md#closed-world-stdlib-architecture)
 
 ## Problem and outcome

@@ -82,6 +82,60 @@ impl CodegenOrigin {
     }
 }
 
+/// The emitted program's late-TIR facts. On the wire: the digest in hex and
+/// the fired passes by registry spelling, in registry order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "LateTirWire", into = "LateTirWire")]
+pub(crate) struct LateTirOrigin(pub(crate) molt_backend::tir::pipeline_cache::LateTirFacts);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LateTirWire {
+    digest: String,
+    passes_fired: Vec<String>,
+}
+
+impl From<LateTirOrigin> for LateTirWire {
+    fn from(LateTirOrigin(facts): LateTirOrigin) -> Self {
+        Self {
+            digest: molt_ir::content_digest::bytes_to_lower_hex(&facts.digest),
+            passes_fired: facts
+                .passes_fired
+                .iter()
+                .map(|pass| pass.as_str().to_owned())
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<LateTirWire> for LateTirOrigin {
+    type Error = String;
+
+    fn try_from(wire: LateTirWire) -> Result<Self, String> {
+        let mut digest = [0; 32];
+        if !super::syntax_facts::is_sha256(&wire.digest) {
+            return Err("late TIR digest must be 64 lowercase hexadecimal characters".into());
+        }
+        for (byte, pair) in digest
+            .iter_mut()
+            .zip(wire.digest.as_bytes().as_chunks::<2>().0)
+        {
+            let pair = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
+            *byte = u8::from_str_radix(pair, 16).map_err(|error| error.to_string())?;
+        }
+        let mut passes_fired = molt_backend::tir::PassSet::default();
+        for name in &wire.passes_fired {
+            let pass = molt_backend::tir::PassId::from_name(name)
+                .ok_or_else(|| format!("unknown fired pass {name:?}"))?;
+            passes_fired = passes_fired.with(pass);
+        }
+        Ok(Self(molt_backend::tir::pipeline_cache::LateTirFacts {
+            digest,
+            passes_fired,
+        }))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EmissionOrigin {
@@ -90,17 +144,22 @@ pub(crate) struct EmissionOrigin {
     pub(crate) input: AddressedInputIdentity,
     pub(crate) output: ContentIdentity,
     pub(crate) codegen: CodegenOrigin,
+    pub(crate) late_tir: LateTirOrigin,
 }
 impl EmissionOrigin {
     pub(crate) fn new(
         scope: &EmissionScope,
         kind: ProducerKind,
         input: AddressedInputIdentity,
-        output: ContentIdentity,
-        codegen: CodegenOrigin,
+        artifact: EmittedArtifact,
     ) -> Self {
+        let EmittedArtifact {
+            output,
+            codegen,
+            late_tir,
+        } = artifact;
         Self {
-            schema: "molt.backend-emission-origin.v1".into(),
+            schema: "molt.backend-emission-origin.v2".into(),
             producer: EmissionProducer {
                 kind,
                 process_id: std::process::id(),
@@ -109,16 +168,16 @@ impl EmissionOrigin {
             input,
             output,
             codegen,
+            late_tir: LateTirOrigin(late_tir),
         }
     }
     #[cfg(molt_backend_daemon)]
     pub(crate) fn daemon(
         scope: &EmissionScope,
         input: AddressedInputIdentity,
-        output: ContentIdentity,
-        codegen: CodegenOrigin,
+        artifact: EmittedArtifact,
     ) -> Self {
-        Self::new(scope, ProducerKind::Daemon, input, output, codegen)
+        Self::new(scope, ProducerKind::Daemon, input, artifact)
     }
     #[cfg(molt_backend_daemon)]
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -155,8 +214,7 @@ impl DaemonCacheEntry {
         let origin = EmissionOrigin::daemon(
             &EmissionScope::default(),
             AddressedInputIdentity::fixture(),
-            ContentIdentity::of_bytes(&bytes),
-            CodegenOrigin::in_process(),
+            EmittedArtifact::fixture(&bytes),
         );
         Arc::new(Self::new(bytes, origin))
     }
@@ -166,4 +224,19 @@ impl DaemonCacheEntry {
 pub(crate) struct EmittedArtifact {
     pub(crate) output: ContentIdentity,
     pub(crate) codegen: CodegenOrigin,
+    pub(crate) late_tir: molt_backend::tir::pipeline_cache::LateTirFacts,
+}
+
+impl EmittedArtifact {
+    #[cfg(test)]
+    pub(crate) fn fixture(bytes: &[u8]) -> Self {
+        Self {
+            output: ContentIdentity::of_bytes(bytes),
+            codegen: CodegenOrigin::in_process(),
+            late_tir: molt_backend::tir::pipeline_cache::LateTirFacts {
+                digest: [0; 32],
+                passes_fired: Default::default(),
+            },
+        }
+    }
 }

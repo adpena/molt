@@ -670,7 +670,6 @@
         "tests/tools/test_memory_guard_custody.py/**",
         "tests/tools/test_memory_guard_worker_peaks.py/**",
         "tests/tools/test_memory_guard_spawn_callback.py/**",
-        "tests/tools/test_memory_guard_stream.py/**",
         "tests/tools/test_molt_cache_prune.py/**",
         "tests/tools/test_hot_state_storage.py/**",
         "tests/tools/test_pact_kernel_scaffold.py/**",
@@ -742,7 +741,6 @@
         "tests/tools/test_guard_marker_consumers.py/**",
         "tests/tools/test_output_startup_size_audit.py/**",
         "tests/tools/test_process_sentinel.py/**",
-        "tests/tools/test_orphan_reaper.py/**",
         "tests/tools/test_artifact_cleanup.py/**",
         "tests/tools/test_proof_command_semantics.py/**",
         "tests/tools/test_proof_queue_lane_maturity.py/**",
@@ -3834,7 +3832,6 @@
         "tests/tools/test_memory_guard_custody.py",
         "tests/tools/test_memory_guard_worker_peaks.py",
         "tests/tools/test_memory_guard_spawn_callback.py",
-        "tests/tools/test_memory_guard_stream.py",
         "tests/tools/test_molt_cache_prune.py",
         "tests/tools/test_hot_state_storage.py",
         "tests/tools/test_pact_kernel_scaffold.py",
@@ -3906,7 +3903,6 @@
         "tests/tools/test_guard_marker_consumers.py",
         "tests/tools/test_output_startup_size_audit.py",
         "tests/tools/test_process_sentinel.py",
-        "tests/tools/test_orphan_reaper.py",
         "tests/tools/test_artifact_cleanup.py",
         "tests/tools/test_proof_command_semantics.py",
         "tests/tools/test_proof_queue_lane_maturity.py",
@@ -6023,7 +6019,6 @@
         "tests/test_capability_policy.py",
         "tests/test_check_dynamic_policy.py",
         "tests/test_check_formal_methods_tool.py",
-        "tests/test_check_runtime_feedback.py",
         "tests/test_cloudflare_ai_fallback_contract.py",
         "tests/test_cloudflare_demo_verify.py",
         "tests/test_cloudflare_mcp_contract.py",
@@ -6329,7 +6324,6 @@
         "tests/test_capability_policy.py",
         "tests/test_check_dynamic_policy.py",
         "tests/test_check_formal_methods_tool.py",
-        "tests/test_check_runtime_feedback.py",
         "tests/test_cloudflare_ai_fallback_contract.py",
         "tests/test_cloudflare_demo_verify.py",
         "tests/test_cloudflare_mcp_contract.py",
@@ -9583,6 +9577,7 @@
       "local.compression-stream-state.0": "shared",
       "local.consumer-receipt-encoding.0": "none",
       "local.cpython-abi-authorities.0": "shared",
+      "local.determinism-perf.0": "none",
       "local.dev-tooling.pytest": "none",
       "local.dev-tooling.pytest-select-0": "none",
       "local.docs-architecture.0": "none",
@@ -9755,6 +9750,7 @@
       "local.compression-stream-state.0": "cargo test --locked --profile dev-fast --no-fail-fast -p molt-runtime-compression -p molt-lang-cpython-abi --lib --test test_numbers -- --test-threads=4",
       "local.consumer-receipt-encoding.0": "python -m pytest -q -n 0 tests/tools/test_encoding_gate.py::test_clean_tree_passes",
       "local.cpython-abi-authorities.0": "cargo test --locked --no-fail-fast --profile dev-fast -p molt-lang-cpython-abi --tests -- --test-threads=4",
+      "local.determinism-perf.0": "python tools/determinism_perf_gate.py",
       "local.dev-tooling.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_setup_project_inputs.py tests/test_committed_gate_policy.py tests/test_molt_dev.py tests/tools/test_claim_lane.py tests/test_molt_dev_lanes.py tests/test_checkout_provisioning.py tests/tools/test_rust_toolchain_contract.py tests/tools/test_check_rustfmt.py tests/test_cargo_workspace.py",
       "local.dev-tooling.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_checkout_maintenance.py",
       "local.docs-architecture.0": "python tools/check_docs_architecture.py",
@@ -9907,6 +9903,24 @@
           "uv",
           "node",
           "browser-acorn"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.determinism-perf.0"
+        ],
+        "description": "Check Wasm source extension floating-point flags and relaxed SIMD policy.",
+        "gates": [
+          "python tools/determinism_perf_gate.py"
+        ],
+        "globs": [
+          "tools/determinism_perf_gate.py",
+          "src/molt/cli/source_extensions.py",
+          "wasm/target_feature_manifest.json"
+        ],
+        "name": "determinism-perf",
+        "toolchains": [
+          "python"
         ]
       },
       {
@@ -13735,6 +13749,9 @@
         "cargo",
         "git",
         "kache"
+      ],
+      "local.determinism-perf.0": [
+        "python"
       ],
       "local.dev-tooling.pytest": [
         "python",

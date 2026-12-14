@@ -67,6 +67,13 @@ qualname = "bin"
 module = "builtins"
 bindings = ["builtins.bin"]
 
+[object.molt_codecs_utf_8_encode]
+kind = "builtin_function_or_method"
+name = "utf_8_encode"
+qualname = "utf_8_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_8_encode", "codecs.utf_8_encode"]
+
 [object.molt_binascii_a2b_base64]
 kind = "builtin_function_or_method"
 name = "a2b_base64"

@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 48
+version = 49
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -187,6 +187,15 @@ fields = [
   { name = "text", type = "str?", doc = "The text itself, for a source that is no UTF-8 file (another PEP 263 encoding, or no file)." },
   { name = "package", type = "str?", doc = "The module's `__package__`: the namespace summary resolves relative imports against it; null for none." },
   { name = "support_roots", type = "[str]", doc = "A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice." },
+]
+
+[[struct]]
+name = "UpstreamStdlib"
+doc = "The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module."
+fields = [
+  { name = "release", type = "str", doc = "The exact CPython release, for example 3.15.2; it must belong to the target minor." },
+  { name = "lib", type = "str", doc = "The absolute path of that release's Lib directory." },
+  { name = "modules", type = "[str]", doc = "The modules the pinned inventory supplies from Lib; each must have a pinned digest." },
 ]
 
 [[struct]]
@@ -919,6 +928,7 @@ fields = [
   { name = "aliases", type = "[ProgramSourceAlias]" },
   { name = "external_packages", type = "[str]" },
   { name = "stdlib_members", type = "[ProgramSdkMember]?", doc = "Present when the stdlib root is a sealed SDK; absent members are refused, not looked up." },
+  { name = "upstream_stdlib", type = "UpstreamStdlib?" },
   { name = "explicit_roots", type = "[str]" },
   { name = "core_roots", type = "[str]" },
   { name = "spawn_root", type = "str?" },

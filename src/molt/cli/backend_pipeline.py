@@ -331,10 +331,11 @@ def _run_backend_pipeline(
     def _ensure_backend_ir_lease() -> BackendIrLease:
         nonlocal backend_ir_lease
         if backend_ir_lease is None:
+            # A one-shot emission's origin names the input it consumed.
             backend_ir_lease = _write_backend_ir_lease(
                 prepared_build_roots.project_root,
                 program,
-                bind_input=capture_link_inputs,
+                bind_input=True,
             )
             program.release_serialized_bodies()
         return backend_ir_lease

@@ -3,6 +3,7 @@ use std::io;
 use std::path::Path;
 
 use molt_backend::tir::cache::{CompilationCache, CompilationCacheWriteError};
+use molt_backend::tir::pipeline_cache::LateTirFacts;
 use molt_backend::{ModuleRegistryIR, NativeBackendModuleContext, SimpleIR};
 use molt_ir::backend_environment::NativeCodegenEnvironment;
 use molt_ir::code_slots::CodeSlotBindings;
@@ -29,9 +30,10 @@ struct ApplicationPlanInput<'a> {
     batch_ops_budget: usize,
 }
 
-/// A plan owns only an ordered list of existing object commitments. A missing
-/// constituent falls through to the normal compiler, where every surviving
-/// object is still reusable. Old records and objects retire independently.
+/// A plan owns the late-TIR facts of its program, then an ordered list of
+/// existing object commitments. A missing constituent falls through to the
+/// normal compiler, where every surviving object is still reusable. Old
+/// records and objects retire independently.
 pub(super) struct ApplicationPlanRecord {
     key: String,
     store: CompilationCache,
@@ -113,9 +115,14 @@ impl ApplicationPlanRecord {
         let Some(bytes) = self.store.get(&self.key) else {
             return Ok(None);
         };
-        let (keys, remainder) = bytes.as_chunks::<32>();
+        let invalid = || io::Error::other("invalid native application archive plan");
+        let (late_tir, keys) = bytes
+            .split_first_chunk::<{ LateTirFacts::ENCODED_LEN }>()
+            .ok_or_else(invalid)?;
+        let late_tir = LateTirFacts::from_bytes(late_tir).ok_or_else(invalid)?;
+        let (keys, remainder) = keys.as_chunks::<32>();
         if keys.is_empty() || !remainder.is_empty() {
-            return Err(io::Error::other("invalid native application archive plan"));
+            return Err(invalid());
         }
         let objects = pools
             .map(environment, keys, |key| cache.admit(key))
@@ -137,12 +144,14 @@ impl ApplicationPlanRecord {
                 workers: origins,
             },
             output,
+            late_tir,
         }))
     }
 
-    pub(super) fn publish(&mut self, keys: &[[u8; 32]]) -> io::Result<()> {
+    pub(super) fn publish(&mut self, keys: &[[u8; 32]], late_tir: LateTirFacts) -> io::Result<()> {
         assert!(!keys.is_empty(), "a native archive has at least one object");
-        match self.store.put(&self.key, keys.as_flattened()) {
+        let record = [&late_tir.to_bytes()[..], keys.as_flattened()].concat();
+        match self.store.put(&self.key, &record) {
             Ok(()) => Ok(()),
             Err(CompilationCacheWriteError::Integrity(error)) => Err(io::Error::other(error)),
             Err(CompilationCacheWriteError::Unavailable(error)) => {

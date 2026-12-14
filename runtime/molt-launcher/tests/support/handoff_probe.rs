@@ -61,6 +61,7 @@ fn main() {
         consumer: parent,
         quiet: false,
         result_json: None,
+        late_tir: None,
         products: Vec::new(),
         files: Vec::new(),
         directories: Vec::new(),

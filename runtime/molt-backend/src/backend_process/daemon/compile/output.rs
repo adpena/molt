@@ -25,26 +25,16 @@ pub(super) fn write_daemon_compiled_output(
 ) -> Result<(Vec<String>, EmissionOrigin), String> {
     match compiled_output {
         #[cfg(feature = "native-backend")]
-        CompiledJobOutput::WrittenToPath {
-            codegen,
-            output: emitted_output,
-        } => capture_native_output(
-            cache,
-            scope,
-            Path::new(output),
-            keys,
-            input,
-            codegen,
-            emitted_output,
-        ),
+        CompiledJobOutput::WrittenToPath(artifact) => {
+            capture_native_output(cache, scope, Path::new(output), keys, input, artifact)
+        }
     }
 }
 
 #[cfg(all(test, feature = "native-backend"))]
 mod tests {
     use super::*;
-    use crate::backend_process::input::ContentIdentity;
-    use crate::backend_process::origin::{CodegenOrigin, DaemonCacheEntry};
+    use crate::backend_process::origin::{DaemonCacheEntry, EmittedArtifact};
     use crate::backend_process::protocol::{DaemonCacheKey, DaemonJobRequest};
     use crate::backend_process::shared_stdlib_cache::RetainedStdlibPartition;
     use std::sync::Arc;
@@ -117,10 +107,7 @@ mod tests {
                     module: Some(Arc::clone(&current)),
                     function: None,
                 },
-                CompiledJobOutput::WrittenToPath {
-                    codegen: CodegenOrigin::in_process(),
-                    output: ContentIdentity::of_bytes(&body),
-                },
+                CompiledJobOutput::WrittenToPath(EmittedArtifact::fixture(&body)),
                 AddressedInputIdentity::fixture(),
                 source,
             )

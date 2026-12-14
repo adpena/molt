@@ -258,6 +258,33 @@ def _merge_main(git, repo: Path, base: str) -> str:
     return merged_head
 
 
+def controller_repair_hint(git: Git, base: str, head: str, controller: str) -> str:
+    """On a red main, name the controller bootstrap when main's pinned
+    controller judged a change to its own sources: that controller cannot
+    run the change's repair (docs/design/landing_queue.md, "A pinned
+    controller"). Never automatic: the integrator approves each use."""
+    if not controller.startswith("pinned:"):
+        return ""
+    from tools.controller_source import CONTROLLER_PATHS
+    from tools.git_identity import changed_paths
+
+    touched = [
+        path
+        for path in changed_paths(base, head, run_git=lambda a: git._run(a).stdout)
+        if any(path == root or path.startswith(f"{root}/") for root in CONTROLLER_PATHS)
+    ]
+    if not touched:
+        return ""
+    return (
+        f" This change touches controller sources ({touched[0]}"
+        + (f" and {len(touched) - 1} more" if len(touched) > 1 else "")
+        + ") and main's pinned controller judged it. If the change repairs the "
+        "controller, the integrator may approve one landing with "
+        "--candidate-controller (docs/design/landing_queue.md, "
+        '"A pinned controller").'
+    )
+
+
 def _receipt_for(
     precheck,
     *,
@@ -295,6 +322,10 @@ def _receipt_for(
         gates=gates,
         waived=[display(gate.command) for gate in precheck.waived],
         postsubmit_only=precheck.postsubmit_only,
+        deferred=[
+            f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
+            for item in precheck.deferred
+        ],
         status=(
             landing_receipt.ReceiptStatus.FAILED
             if failures
@@ -584,6 +615,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
     from tools.landing_receipt import LandingBackendCargoProfile
     from tools.molt_dev_policy import (
+        landing_gate_config,
         red_failure_gates,
         red_failures_left,
     )
@@ -774,7 +806,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             red = () if verdict is None else verdict.failures
             missing = red_failures_left(git, head, red, precheck.passed)
             if missing and not precheck.failed:
-                late = red_failure_gates(missing)
+                late = red_failure_gates(
+                    missing,
+                    landing_gate_config(git, repo, head)[1],
+                    upstream_commit=base,
+                )
                 progress.stage = FastStage.CATCH_UP
                 _step(
                     f"main's post-submit turned red during the gates; running its "
@@ -807,8 +843,15 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                 )
                 _say(table)
                 path = landing_receipt.write_receipt(common_dir, failed_receipt)
-                _ok(f"receipt {path}")
-                return EXIT_FAIL
+                passed = set(precheck.passed)
+                failed = sum(
+                    gate not in passed for run in precheck.runs for gate in run.gates
+                )
+                return progress.stop(
+                    StopReason.CANDIDATE,
+                    f"{failed} gate(s) failed on a red main; receipt {path}"
+                    + controller_repair_hint(git, base, head, controller),
+                )
             if missing:
                 shown = ", ".join(failure.name for failure in missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
@@ -816,7 +859,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                     StopReason.RED_MAIN,
                     f"main's post-submit is red and this landing did not run "
                     f"{len(missing)} of its failure(s): {shown}{more}. Land a fix "
-                    "or a revert that runs them, then land this.",
+                    "or a revert that runs them, then land this."
+                    + controller_repair_hint(git, base, head, controller),
                 )
             if red:
                 _ok(f"main was red; this landing passed all {len(red)} failure(s)")

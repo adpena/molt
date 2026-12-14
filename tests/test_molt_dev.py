@@ -3089,8 +3089,6 @@ def test_retirement_binds_complete_checkout_inventory_independent_of_caller_sele
                 "0",
                 "--now",
                 str(time.time() + 3600),
-                "--bundle",
-                str(tmp_path / "signal.bundle"),
             ],
         )
         assert drift_harvest.main() == 0
@@ -7963,13 +7961,17 @@ toolchains = ["absent-shell"]
         _lane(work, "red", {"value.py": "VALUE = 1\n"})
         lane = work.parent / "lane-red"
         monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
-        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_FAIL
-        assert _remote_main(work) == base
+        # A deferral is not a failure: with no gate failed and no red
+        # failure left unrun, the landing lands and names the deferral.
         tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
-        receipt = landing_receipt.receipt_path(
-            drv._git_common_directory(lane), tree=tree, base=base
-        ).with_suffix(".failed.json")
-        assert "toolchain absent-shell" in receipt.read_text(encoding="utf-8")
+        common = drv._git_common_directory(lane)
+        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_OK
+        assert _remote_main(work) != base
+        receipt = landing_receipt.read_receipt(common, tree=tree, base=base)
+        assert receipt is not None
+        assert [entry.split(": ")[:2] for entry in receipt["deferred"]] == [
+            ["deferred", "shell-cell"]
+        ]
         assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
         assert not forbidden.exists()
         return
@@ -9724,12 +9726,17 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
     assert receipt["waived"] == ["cargo test -p a"]
 
 
+@pytest.mark.parametrize("red_main", [False, True])
 def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    red_main: bool,
 ) -> None:
+    from tools import molt_dev_queue as _queue_mode
+
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(work, _try_run_policy(counter, try_gate="test ! -e broken.txt"))
@@ -9737,12 +9744,21 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     lane = work.parent / "lane-fast-broken"
     _lane(work, "fast-broken", {"broken.txt": "the try run refuses this\n"})
 
-    with pytest.raises(DriverError):
-        _land_fast(drv, lane, "--subject", "Land a broken lane")
+    receipts = drv._git_common_directory(lane) / "molt" / "landing-receipts"
+    if red_main:
+        # A red main keeps going and writes a failed receipt; the stop is
+        # still one queue row.
+        monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
+        assert _land_fast(drv, lane, "--subject", "Land a broken lane") == EXIT_FAIL
+        assert [path.name.endswith(".failed.json") for path in receipts.iterdir()] == [
+            True
+        ]
+    else:
+        with pytest.raises(DriverError):
+            _land_fast(drv, lane, "--subject", "Land a broken lane")
+        assert not receipts.exists() or not any(receipts.iterdir())
 
     assert _remote_main(work) == base
-    receipts = drv._git_common_directory(lane) / "molt" / "landing-receipts"
-    assert not receipts.exists() or not any(receipts.iterdir())
     assert _postsubmit_starts == []
     # The stop is one queue result: its stage and reason class.
     from tools.molt_dev_queue import queue_paths, recorded_results
@@ -9753,6 +9769,27 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
         {"stage": "precheck", "reason": "candidate"},
     )
     assert stop["request"]["branch"] == "codex/fast-broken"
+
+
+def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(
+    origin_and_clone: tuple[Path, Path],
+) -> None:
+    """Main's pinned controller cannot run a repair of itself; its red-main
+    stop names the approved bootstrap, and only for controller sources."""
+    from tools import molt_dev
+    from tools.molt_dev_land_fast import controller_repair_hint
+
+    _, work = origin_and_clone
+    base = _git(work, "rev-parse", "HEAD").stdout.strip()
+    _commit_file(work, "docs/note.md", "note\n", "docs only")
+    docs = _git(work, "rev-parse", "HEAD").stdout.strip()
+    _commit_file(work, "tools/new_driver_part.py", "X = 1\n", "controller source")
+    tools = _git(work, "rev-parse", "HEAD").stdout.strip()
+    git = molt_dev.Git(work)
+    assert controller_repair_hint(git, base, docs, "pinned:k") == ""
+    assert controller_repair_hint(git, base, tools, "candidate") == ""
+    hint = controller_repair_hint(git, base, tools, "pinned:k")
+    assert "tools/new_driver_part.py" in hint and "--candidate-controller" in hint
 
 
 def test_land_fast_retests_when_main_moves_before_publication(
@@ -12585,6 +12622,50 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         trunk_landing.admit_result(receipt, request, config=_gate_config())
 
 
+def test_farm_client_waits_for_holders_and_refuses_anything_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host held by another run frees when that run ends, so the client
+    waits, bounded; a refusal with no such end raises at once."""
+    from tools import trunk_landing
+    from tools.cross_run import FarmPurpose
+
+    outcomes: list[object] = [
+        trunk_landing.FarmHeld("held"),
+        trunk_landing.FarmHeld("held"),
+        ("molt-linux", {}),
+    ]
+
+    def place(*_args: object) -> tuple[str, dict]:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(trunk_landing, "place_run", place)
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    placed = trunk_landing.place_when_free(
+        tmp_path, FarmPurpose.EXEC, [], clock=lambda: now[0], sleep=sleep
+    )
+    assert placed == ("molt-linux", {})
+    assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
+    outcomes[:] = [DriverError("no room")]
+    with pytest.raises(DriverError, match="no room"):
+        trunk_landing.place_when_free(tmp_path, FarmPurpose.EXEC, [], sleep=sleep)
+    assert len(slept) == 2
+    outcomes[:] = [trunk_landing.FarmHeld("held")] * 200
+    with pytest.raises(trunk_landing.FarmHeld):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.EXEC, [], clock=lambda: now[0], sleep=sleep
+        )
+
+
 def test_farm_placement_uses_live_resources_before_stable_ties(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -12801,6 +12882,39 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
     )
     with pytest.raises(CandidateFailure):
         trunk_landing.admit_result(receipt_for(landing), landing, config=_gate_config())
+
+
+def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
+    """A gate deferred to a cell this host lacks names its cell in the receipt
+    and the report; with no gate failed, the landing is not failed."""
+    from tools.molt_dev_land_fast import _receipt_for
+    from tools.molt_dev_policy import Deferred, PrecheckBudget
+    from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
+    from tools.proof_plan import CellId
+
+    ran = SelectedGate("echo ran", ("python",))
+    deferred = Deferred(SelectedGate("echo far", ("sdk",)), (), CellId("far-cell"))
+    result = PrecheckResult(
+        (ran,),
+        None,
+        PrecheckBudget(60.0),
+        (GateRun("static", tmp_path, (ran,)),),
+        deferred=(deferred,),
+    )
+    assert not result.failed
+    table, failed = keep_going_report(result)
+    assert not failed
+    assert "deferred | - | - | far-cell: echo far" in table
+    receipt = _receipt_for(
+        result,
+        base="b" * 40,
+        tree="a" * 40,
+        head="c" * 40,
+        controller=None,
+        started_at="t",
+    )
+    assert receipt["status"] == "passed"
+    assert receipt["deferred"] == ["deferred: far-cell: echo far"]
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
@@ -17814,9 +17928,10 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             [failure],
             [gates[0].bind_backend_profile(LandingBackendCargoProfile.RELEASE_FAST)],
         ) == (failure,)
-        gates = policy.red_failure_gates([failure]) + [
-            reader.bind_backend_profile(profile)
-        ]
+        config = GateConfig.parse("", "no rules", root=tmp_path)
+        gates = policy.red_failure_gates(
+            [failure], config, upstream_commit="0" * 40
+        ) + [reader.bind_backend_profile(profile)]
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run), mode=LandingMode(mode)
     )
@@ -17828,6 +17943,44 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             for argv, profile in observed.items()
             if argv[: len(gate.command)] == gate.command
         ]
+
+
+def test_a_red_test_reruns_after_the_producer_its_rule_declares(
+    tmp_path: Path,
+) -> None:
+    """A red test that reads another gate's product cannot pass alone: the
+    rerun takes its rule's gates in order, producer first."""
+    from tools import molt_dev_policy as policy
+
+    (tmp_path / "tests").mkdir()
+    for name in ("reader.py", "plain.py"):
+        (tmp_path / "tests" / name).write_text(
+            "def test_x():\n    pass\n", encoding="utf-8"
+        )
+    config = GateConfig.parse(
+        """
+[[rule]]
+name = "pair"
+globs = ["src/**"]
+gates = ["python -m molt.cli build-pair", "python -m pytest -q tests/reader.py"]
+toolchains = ["python", "cargo"]
+""",
+        "producer and reader",
+        root=tmp_path,
+    )
+    red = [
+        MainFailure(FailureKind.TEST, "tests/reader.py::test_x"),
+        MainFailure(FailureKind.TEST, "tests/plain.py::test_x"),
+    ]
+    gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
+    assert [gate.command for gate in gates] == [
+        policy.red_test_gate(["tests/plain.py::test_x"]).command,
+        "python -m molt.cli build-pair",
+        "python -m pytest -q tests/reader.py",
+    ]
+    assert all(gate.try_run for gate in gates)
+    assert gates[1].rules == gates[2].rules == ("pair",)
+    assert policy.uncovered_red_failures(red, gates) == ()
 
 
 @pytest.mark.parametrize("fails", [False, True])

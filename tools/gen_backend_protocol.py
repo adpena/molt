@@ -9,9 +9,10 @@ hand-mirrors the other.
 
 ``runtime/pass_registry.toml`` declares TIR pass identity (``PassId``).
 ``runtime/build_record_schema.toml`` declares the build record, MessagePack
-with every struct an array (HF-250). Its enums are integer-tagged and its
-Python module carries ``SCHEMA_DIGEST``, the SHA-256 of the TOML bytes, which
-the record and its key bind.
+with every struct an array (HF-250). Its enums are integer-tagged, and it
+imports ``PassId`` from the pass registry. Its Python module carries
+``SCHEMA_DIGEST``, the SHA-256 of both TOML files, which the record and its key
+bind.
 """
 
 from __future__ import annotations
@@ -162,7 +163,14 @@ def _base(type_: str) -> str:
     return type_
 
 
-def load_schema(path: Path = SOURCE, *, encoding: Encoding = "json") -> Schema:
+def load_schema(
+    path: Path = SOURCE,
+    *,
+    encoding: Encoding = "json",
+    imported: tuple[tuple[Enum, bytes], ...] = (),
+) -> Schema:
+    """Load one schema. Each imported enum comes with its authority's bytes,
+    which the digest binds beside the schema's own."""
     source_bytes = path.read_bytes()
     data = tomllib.loads(source_bytes.decode("utf-8"))
     version = data.get("version")
@@ -186,6 +194,7 @@ def load_schema(path: Path = SOURCE, *, encoding: Encoding = "json") -> Schema:
         enums.append(
             Enum(name, _string(row.get("doc"), f"{name}.doc"), tuple(variants))
         )
+    enums.extend(enum for enum, _ in imported)
     structs: list[Struct] = []
     for row in data.get("struct", []):
         name = _string(row.get("name"), "struct.name")
@@ -243,7 +252,9 @@ def load_schema(path: Path = SOURCE, *, encoding: Encoding = "json") -> Schema:
         tuple(structs),
         encoding,
         tuple(constants),
-        hashlib.sha256(source_bytes).hexdigest(),
+        hashlib.sha256(
+            b"".join([source_bytes, *(authority for _, authority in imported)])
+        ).hexdigest(),
     )
 
 
@@ -374,7 +385,7 @@ def render_record_python(schema: Schema) -> str:
         "",
         "import msgspec",
         "",
-        "# The SHA-256 of the schema TOML; a record and its key bind it.",
+        "# The SHA-256 of the schema and pass-registry TOML; a record and its key bind it.",
         f'SCHEMA_DIGEST: Final = bytes.fromhex("{schema.digest}")',
         *(
             line
@@ -619,9 +630,15 @@ def load_pass_names(path: Path = PASS_SOURCE) -> list[str]:
         if name in names:
             raise ValueError(f"{path}: pass {name!r} is registered twice")
         names.append(name)
-    if len(names) > 256:
-        raise ValueError(f"{path}: PassId is a u8; {len(names)} passes do not fit")
+    if len(names) > 64:
+        raise ValueError(f"{path}: PassSet is a u64; {len(names)} passes do not fit")
     return names
+
+
+def pass_enum(path: Path = PASS_SOURCE) -> tuple[Enum, bytes]:
+    """`PassId` for a schema that names passes, with the registry bytes."""
+    doc = "One TIR pass, by its index in runtime/pass_registry.toml."
+    return Enum("PassId", doc, tuple(load_pass_names(path))), path.read_bytes()
 
 
 def render_pass_rust(names: list[str]) -> str:
@@ -643,6 +660,11 @@ def render_pass_rust(names: list[str]) -> str:
         *(f"        PassId::{variant}," for variant in variants),
         "    ];",
         "",
+        "    /// The pass with this registry spelling.",
+        "    pub fn from_name(name: &str) -> Option<Self> {",
+        "        Self::ALL.into_iter().find(|pass| pass.as_str() == name)",
+        "    }",
+        "",
         "    /// The registry spelling, for diagnostics and pass-delta records.",
         "    pub const fn as_str(self) -> &'static str {",
         "        match self {",
@@ -660,6 +682,44 @@ def render_pass_rust(names: list[str]) -> str:
         "    }",
         "}",
         "",
+        "/// A set of passes: bit `i` holds the pass with registry index `i`.",
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]",
+        "pub struct PassSet(u64);",
+        "",
+        "impl PassSet {",
+        f"    const MASK: u64 = u64::MAX >> {64 - len(variants)};",
+        "",
+        "    pub const fn with(self, pass: PassId) -> Self {",
+        "        Self(self.0 | 1 << pass as u8)",
+        "    }",
+        "",
+        "    pub const fn contains(self, pass: PassId) -> bool {",
+        "        self.0 & 1 << pass as u8 != 0",
+        "    }",
+        "",
+        "    pub const fn union(self, other: Self) -> Self {",
+        "        Self(self.0 | other.0)",
+        "    }",
+        "",
+        "    pub const fn bits(self) -> u64 {",
+        "        self.0",
+        "    }",
+        "",
+        "    /// The set these bits encode, or `None` if a bit names no pass.",
+        "    pub const fn from_bits(bits: u64) -> Option<Self> {",
+        "        if bits & !Self::MASK == 0 {",
+        "            Some(Self(bits))",
+        "        } else {",
+        "            None",
+        "        }",
+        "    }",
+        "",
+        "    /// The members in registry order.",
+        "    pub fn iter(self) -> impl Iterator<Item = PassId> {",
+        "        PassId::ALL.into_iter().filter(move |pass| self.contains(*pass))",
+        "    }",
+        "}",
+        "",
     ]
     return "\n".join(lines)
 
@@ -668,7 +728,11 @@ def generated_outputs() -> dict[Path, str]:
     """Each output path mapped to its exact generated text."""
     return {
         **render_all(load_schema()),
-        **render_record(load_schema(RECORD_SOURCE, encoding="msgpack-array")),
+        **render_record(
+            load_schema(
+                RECORD_SOURCE, encoding="msgpack-array", imported=(pass_enum(),)
+            )
+        ),
         OUT_PASS_RUST: rustfmt_source(
             render_pass_rust(load_pass_names()), label="pass registry Rust"
         ),

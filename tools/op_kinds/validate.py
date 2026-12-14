@@ -1124,6 +1124,18 @@ def load_table(table_path: Path = TABLE) -> dict:
             "binding_release_copy_kinds requires unique registered spellings "
             "outside callback_free_copy_kinds"
         )
+    code_free_read = data.get("code_free_read_copy_kinds")
+    if (
+        not isinstance(code_free_read, list)
+        or any(
+            not isinstance(kind, str) or kind not in registered
+            for kind in code_free_read
+        )
+        or len(set(code_free_read)) != len(code_free_read)
+    ):
+        raise OpKindTableError(
+            "code_free_read_copy_kinds requires unique registered spellings"
+        )
     _validate_ssa_attr_transport(data, seen_opcodes, mapper_opcode_by_spelling)
     # -- [[consuming_kind]] operand-ownership overrides per wire-kind spelling --
     # Each row names a wire-kind SPELLING (canonical OR alias of a [[kind]] row)

@@ -438,3 +438,42 @@ def resolve_native_artifact_plan(
             for name in _native_artifact_provider_names(artifact)
         } | {refusal.module for refusal in catalog.refusals}
     return catalog.plan(required_modules)
+
+
+def write_one_shot_origin(cmd: Sequence[str]) -> None:
+    """Write the emission origin a one-shot backend reports for ``cmd``.
+
+    A fake backend writes ``--output`` first; the origin names that output and
+    the IR lease the command read, as the real backend's capture does.
+    """
+    import json
+
+    import msgpack
+
+    lease = Path(cmd[list(cmd).index("--ir-file") + 1])
+    output = Path(cmd[list(cmd).index("--output") + 1]).read_bytes()
+    raw = lease.read_bytes()
+    payload = msgpack.unpackb(raw, raw=False)
+    Path(cmd[list(cmd).index("--capture-origin") + 1]).write_text(
+        json.dumps(
+            {
+                "schema": "molt.backend-emission-origin.v2",
+                "producer": {"kind": "one-shot", "process_id": 73, "scope": None},
+                "input": {
+                    "schema": "molt.addressed-program-input.v1",
+                    "lease": {
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                        "size": len(raw),
+                    },
+                    "function_digests": payload["function_digests"].hex(),
+                },
+                "output": {
+                    "sha256": hashlib.sha256(output).hexdigest(),
+                    "size": len(output),
+                },
+                "codegen": {"kind": "in-process", "process_id": 73},
+                "late_tir": {"digest": "0" * 64, "passes_fired": []},
+            }
+        ),
+        encoding="utf-8",
+    )

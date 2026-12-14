@@ -1243,11 +1243,9 @@ the hint and merge the last-use order across all eligible shared packages.
 
 On 12 December Lima run 9eeb6725 started at 25,902,854,144 bytes free.
 The full lookup cost 7.188 s before the collector reached two replaced
-toolchain partitions. Try those recorded partitions first under the same
-locks. Measure again before selecting a unit search. Stop an exhaustive
-search as soon as the floor is restored. A backing deficit has its own
-measured goal. Subsequent admissions continue toward the watermark within
-the ordinary per-slot slice.
+toolchain partitions of a slot target. Linux slot targets have no writer
+since runs build in their stage's own target, so that collector branch is
+deleted; the admission probe retires a slot's leftover target whole.
 
 Lima e30f81ee started with 28,947,570,688 bytes free. The admission
 path skipped all replaced partitions, including one last modified at

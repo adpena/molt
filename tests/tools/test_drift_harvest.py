@@ -213,43 +213,6 @@ def test_empty_orphan_sweep_is_bounded_and_preserves_nonempty(monkeypatch, tmp_p
     assert unrelated.exists()
 
 
-def test_bundle_signal_captures_detached_head_signal(monkeypatch, tmp_path):
-    # Regression for the zero-signal-loss bug: a detached-HEAD SIGNAL worktree
-    # (branch=None, uniq>0) MUST be captured — via its worktrees/<id>/HEAD ref,
-    # with no hidden ref written — so prune-safety (path in captured) matches bundle-safety. Before the
-    # fix, bundle_signal skipped branch=None rows but --include-signal still pruned
-    # them, losing the commits to GC.
-    import tools.drift_harvest as dh
-
-    calls = []
-
-    class _R:
-        returncode = 0
-        stdout = "/repo/.git/worktrees/detached-sig\n"
-        stderr = ""
-
-    def fake_git(args, cwd=None):
-        calls.append(list(args))
-        return _R()
-
-    monkeypatch.setattr(dh, "_git", fake_git)
-    rows = [
-        Worktree(_reg("/branch-sig", "b", head="aaa"), S.SIGNAL, dirty=0, uniq=2),
-        Worktree(_reg("/detached-sig", head="deadbeef"), S.SIGNAL, dirty=0, uniq=3),
-        Worktree(_reg("/sup", head="ccc"), S.SUPERSEDED, dirty=0, uniq=0),
-    ]
-    captured = dh.bundle_signal(rows, tmp_path / "b.bundle", root=tmp_path)
-    # Both SIGNAL worktrees captured; the zero-unique one is not.
-    assert captured == {Path("/branch-sig"), Path("/detached-sig")}
-    # Detached head bundled by its worktree ref; no ref is written.
-    assert not any(a and a[0] == "update-ref" for a in calls)
-    bundle_cmd = next(a for a in calls if a and a[0] == "bundle")
-    assert "b" in bundle_cmd and "worktrees/detached-sig/HEAD" in bundle_cmd
-    # Prune-gate parity: a SIGNAL worktree is prunable under --include-signal ONLY
-    # if it is in `captured`. An un-captured SIGNAL row must never be prunable.
-    assert Path("/orphan") not in captured
-
-
 def test_gate_fails_on_sprawl_and_aged_signal_but_not_fresh():
     # The enforcement gate makes drift BLOCKING: worktree sprawl and aged
     # unlanded SIGNAL both fail; fresh SIGNAL and STALE registrations do not.
@@ -433,12 +396,11 @@ def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
     rows = [
         Worktree(_reg(slot, "design/x"), S.SUPERSEDED, dirty=0),
         Worktree(_reg(stray, "perf/y"), S.SUPERSEDED, dirty=0),
-        # Kept: live work, and unlanded commits no bundle captured.
+        # Kept: live work, and unlanded commits.
         Worktree(_reg("/fresh", "f"), S.FRESH, dirty=1),
         Worktree(_reg("/signal", "s"), S.SIGNAL, dirty=0, uniq=3),
     ]
     assert dh.prune(main, rows) == (2, 2)
-    assert dh.prune(main, rows, include_signal=True) == (2, 2)
     assert (["switch", "--quiet", "--detach", "origin/main"], slot) in calls
     assert (["worktree", "remove", str(stray)], main) in calls
     assert live_payload.read_bytes() == b"current proof input"

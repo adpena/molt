@@ -114,6 +114,8 @@ pub struct NativeTerminalArchive {
     pub definitions: Vec<TerminalObjectRow>,
     pub linkage: NativeBackendModuleContext,
     pub callables: crate::passes::AppCallableManifest,
+    /// The terminal TIR the archive's objects are emitted from.
+    pub late_tir: crate::tir::pipeline_cache::LateTirFacts,
 }
 
 /// Local headers and bodies precede the imported headers. The wire's typed
@@ -474,6 +476,9 @@ impl SimpleBackend {
             definitions,
             linkage,
             callables: program.app_callable_manifest,
+            late_tir: program
+                .late_tir
+                .expect("a prepared program reports its late TIR"),
         })
     }
 
@@ -574,6 +579,7 @@ impl SimpleBackend {
             emit_resolver_here: self.emit_app_callable_resolver,
             app_callable_manifest: self.app_callable_manifest.take().unwrap_or_default(),
             final_functions,
+            late_tir: None,
         };
         let timing = backend_timing_enabled(&self.environment);
         Ok(self.emit_prepared_object(program, backend, timing, std::time::Instant::now()))
@@ -712,6 +718,10 @@ mod tests {
             definitions,
             linkage: NativeBackendModuleContext::default(),
             callables: Default::default(),
+            late_tir: crate::tir::pipeline_cache::LateTirFacts {
+                digest: [0; 32],
+                passes_fired: Default::default(),
+            },
         };
         let mispartitioned = TerminalObjectRow {
             id: caller,

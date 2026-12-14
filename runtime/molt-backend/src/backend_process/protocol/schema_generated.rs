@@ -293,6 +293,18 @@ pub(crate) struct SyntaxFactsSource {
     pub(crate) support_roots: Vec<String>,
 }
 
+/// The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpstreamStdlib {
+    /// The exact CPython release, for example 3.15.2; it must belong to the target minor.
+    pub(crate) release: String,
+    /// The absolute path of that release's Lib directory.
+    pub(crate) lib: String,
+    /// The modules the pinned inventory supplies from Lib; each must have a pinned digest.
+    pub(crate) modules: Vec<String>,
+}
+
 /// One discovery wave: every newly admitted source, described for one target minor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1029,6 +1041,7 @@ pub(crate) struct ProgramFilesystemInputs {
     pub(crate) external_packages: Vec<String>,
     /// Present when the stdlib root is a sealed SDK; absent members are refused, not looked up.
     pub(crate) stdlib_members: Option<Vec<ProgramSdkMember>>,
+    pub(crate) upstream_stdlib: Option<UpstreamStdlib>,
     pub(crate) explicit_roots: Vec<String>,
     pub(crate) core_roots: Vec<String>,
     pub(crate) spawn_root: Option<String>,

@@ -48,5 +48,8 @@ pub(crate) fn compile_single_native_application_artifact_to_path(
             None => CodegenOrigin::in_process(),
         },
         output,
+        late_tir: obj_output
+            .late_tir
+            .expect("a whole-application compile reports its late TIR"),
     })
 }

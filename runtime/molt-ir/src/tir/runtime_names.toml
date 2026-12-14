@@ -1,5 +1,7 @@
 # Runtime-known name identity; generated consumers must use NameId.
 [names]
+CodecsModule = "_codecs"
+Utf8Encode = "utf_8_encode"
 A2bBase64 = "a2b_base64"
 A2bHex = "a2b_hex"
 A2bQp = "a2b_qp"

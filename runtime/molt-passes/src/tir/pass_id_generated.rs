@@ -91,6 +91,11 @@ impl PassId {
         PassId::FrameLocationPlacement,
     ];
 
+    /// The pass with this registry spelling.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|pass| pass.as_str() == name)
+    }
+
     /// The registry spelling, for diagnostics and pass-delta records.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -141,5 +146,45 @@ impl PassId {
 impl std::fmt::Display for PassId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// A set of passes: bit `i` holds the pass with registry index `i`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PassSet(u64);
+
+impl PassSet {
+    const MASK: u64 = u64::MAX >> 24;
+
+    pub const fn with(self, pass: PassId) -> Self {
+        Self(self.0 | 1 << pass as u8)
+    }
+
+    pub const fn contains(self, pass: PassId) -> bool {
+        self.0 & 1 << pass as u8 != 0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// The set these bits encode, or `None` if a bit names no pass.
+    pub const fn from_bits(bits: u64) -> Option<Self> {
+        if bits & !Self::MASK == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// The members in registry order.
+    pub fn iter(self) -> impl Iterator<Item = PassId> {
+        PassId::ALL
+            .into_iter()
+            .filter(move |pass| self.contains(*pass))
     }
 }

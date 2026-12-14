@@ -888,17 +888,86 @@ struct SourceAdmissionPolicy {
     program_roots: Vec<PathBuf>,
     external_roots: Vec<PathBuf>,
     external_packages: Vec<ModuleName>,
+    upstream: Option<UpstreamStdlib>,
+}
+
+/// The pinned CPython Lib and the modules discovery resolves only there.
+/// The backend's member table, not the request, owns each admitted digest.
+struct UpstreamStdlib {
+    lib: PathBuf,
+    release: String,
+    modules: BTreeSet<ModuleName>,
+}
+
+impl UpstreamStdlib {
+    fn from_input(input: &wire::UpstreamStdlib, target: TargetMinor) -> Result<Self, String> {
+        let lib = PathBuf::from(&input.lib);
+        if !lib.is_absolute() {
+            return Err(format!("CPython {} Lib must be absolute", input.release));
+        }
+        if !input
+            .release
+            .strip_prefix(&format!("3.{}.", target.minor()))
+            .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(format!(
+                "CPython {} does not serve target 3.{}",
+                input.release,
+                target.minor()
+            ));
+        }
+        let modules = module_names(&input.modules)?.into_iter().collect::<BTreeSet<_>>();
+        if let Some(unpinned) = modules.iter().find(|module| {
+            crate::backend_process::stdlib_members_generated::member_sha256(
+                &input.release,
+                module.as_str(),
+            )
+            .is_none()
+        }) {
+            return Err(format!(
+                "no pinned source for {} on CPython {}",
+                unpinned.as_str(),
+                input.release
+            ));
+        }
+        Ok(Self {
+            lib,
+            release: input.release.clone(),
+            modules,
+        })
+    }
+
+    /// The pinned digest of a listed module's file under Lib, with Lib as the
+    /// capture root. A file under Lib that no listed module names is refused.
+    fn expected(&self, name: &str, path: &Path) -> Result<Option<([u8; 32], &Path)>, String> {
+        if !path.starts_with(&self.lib) {
+            return Ok(None);
+        }
+        let pinned = ModuleName::new(name)
+            .filter(|module| self.modules.contains(module))
+            .and_then(|_| {
+                crate::backend_process::stdlib_members_generated::member_sha256(&self.release, name)
+            })
+            .ok_or_else(|| format!("unlisted CPython {} source: {}", self.release, path.display()))?;
+        Ok(Some((hex_digest(pinned)?, self.lib.as_path())))
+    }
 }
 
 impl SourceAdmissionPolicy {
     fn from_input(
         roots: &RootTable,
         input: &wire::ProgramFilesystemInputs,
+        target: TargetMinor,
     ) -> Result<Self, String> {
         Ok(Self {
             program_roots: roots.physical_of(wire::ProgramRootKind::Program),
             external_roots: roots.physical_of(wire::ProgramRootKind::External),
             external_packages: module_names(&input.external_packages)?,
+            upstream: input
+                .upstream_stdlib
+                .as_ref()
+                .map(|upstream| UpstreamStdlib::from_input(upstream, target))
+                .transpose()?,
         })
     }
 
@@ -1059,8 +1128,16 @@ impl DiscoveryStage<'_> {
         let source_view =
             |digest| SourceView::new(Some(path_text), digest, target, &view.support_roots);
         let sdk_expected = self.sdk_sources.expected_digest(&path)?;
-        let sdk_root = sdk_expected.and(self.sdk_sources.root());
-        let expected = sdk_expected.or(binding.pinned.as_ref());
+        let upstream = match &self.admission.upstream {
+            Some(upstream) => upstream.expected(&name, &path)?,
+            None => None,
+        };
+        let sdk_root = sdk_expected
+            .and(self.sdk_sources.root())
+            .or(upstream.as_ref().map(|(_, root)| *root));
+        let expected = sdk_expected
+            .or(upstream.as_ref().map(|(digest, _)| digest))
+            .or(binding.pinned.as_ref());
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
         if self.namespaces.contains_key(&name) || self.fixed.contains_key(&name) {
             return Err(format!("conflicting provider kinds for {}", name));
@@ -1879,6 +1956,17 @@ impl OwnerSession {
                 .alias_package(&alias.package, directory.to_path_buf())
                 .map_err(|error| error.to_string())?;
         }
+        // A pinned CPython member resolves only from its release's Lib.
+        if let Some(upstream) = &input.upstream_stdlib {
+            search
+                .restrict_packages(
+                    module_names(&upstream.modules)?
+                        .into_iter()
+                        .map(|name| (name, SearchExtent::Module)),
+                    vec![PathBuf::from(&upstream.lib)],
+                )
+                .map_err(|error| error.to_string())?;
+        }
         let explicit = module_names(&input.explicit_roots)?;
         let core = module_names(&input.core_roots)?;
         let spawn = input.spawn_root.as_deref().map(module_name).transpose()?;
@@ -1973,7 +2061,7 @@ impl OwnerSession {
         }
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
-        let admission = SourceAdmissionPolicy::from_input(&roots, input)?;
+        let admission = SourceAdmissionPolicy::from_input(&roots, input, target)?;
         let normal_none_intrinsics = super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
         // The driver's diagnostic authority answers each rejected generation
         // it was shown. An unanswered rejection is returned, not guessed.

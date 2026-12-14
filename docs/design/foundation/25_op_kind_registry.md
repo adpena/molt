@@ -1390,6 +1390,35 @@ two facts per build:
 Both go through the existing build-record schema. Worker B owns the
 consumer: keyed test results with early cutoff and blast radius.
 
+**Keyed results (built 2026-12-14).** One format, one writer, one
+reader; `tools/keyed_results.py` owns the key.
+
+- **Format.** The backend rows the differential harness already appends
+  to `MOLT_DIFF_RESULTS_JSONL`, the file `check_suite_honesty.py` reads.
+  A row gains its build identity and `key`. No second table exists.
+- **Writer.** Whoever runs a program writes the row. The native lane
+  builds with `--json`. The payload's `observed_toolchain` carries the
+  emission origin's late-TIR digest, the runtime content identity and the
+  link-input observation. A build-record hit replays the same payload
+  from `result_json`. The key is the SHA-256 of the program's source
+  bytes and root-relative path, the late-TIR digest, the runtime and link
+  identities, the host class and the cell (backend, target Python, build
+  and stdlib profiles). A build that reports no late-TIR facts leaves its row
+  unkeyed, a named loss, never a guessed key.
+- **Reader.** The landing compares the candidate's keyed rows with the
+  base's: no key that passes on base may fail on the candidate, and an
+  expected-failure pin holds only for a program that fails on base.
+  `python tools/keyed_results.py RESULTS` prints the keyed, must-pass and
+  failing counts; `--base BASE_RESULTS` adds the landing rule.
+- **Known limit.** 909055747 took checkout and toolchain paths out of the
+  digest, but the program's own absolute path is still inside it, so an
+  in-tree program gets a different digest per worktree. Until that ends,
+  a key is valid only on the host class that wrote it, and the key carries
+  that class. When the digest carries the root-relative path plus an
+  observes-path bit (Worker C's next slice), replace `host_class` in the
+  same change with the program root, a key part only when that bit is set.
+- **No time trigger.** A run writes rows; nothing runs on a schedule.
+
 For "same digest implies the same program behaviour on a given backend
 and runtime" to hold, the digest covers:
 
@@ -1427,6 +1456,44 @@ The oracle and the cache compose:
 - Changed digest: run the oracle first. Run a backend only when its key
   (digest, backend, link and runtime identity, cell) has no result.
 
+**What slice 1 wires.** One carrier takes both facts from the
+backend to the build record: `late_tir` in the backend emission origin
+(`molt.backend-emission-origin.v2`). The daemon job cache, the CLI's
+artifact-sync state and the application archive plan record (v3) keep
+the origin with the bytes, so each hit returns the facts of the run that
+emitted them. The native link success reports them, and the record
+stores them as `BuildRecord.late_tir`, with `PassId` imported from
+`runtime/pass_registry.toml`.
+
+- The digest is SHA-256 over the final rows in row order: a body's
+  HF-1069 wire (streamed, or a cached terminal body's wire digest, the
+  same SHA-256), an extern's name and signature, each compiled-entry
+  role, the target plan, the module registry and the program-slot
+  bindings.
+- `passes_fired` is the union of `PassRun::fired` over the per-function
+  pipeline. Each pipeline-cache entry ends with its function's fired set
+  (8 bytes, semantic epoch v6), so a hit keeps it. Split re-runs add
+  theirs.
+
+Open losses, each a source not yet wired, never a claim that nothing
+fired. They are the next slice's work list, owner Worker C, in this order:
+
+1. **Host paths (closed 2026-12-14).** Toolchain modules report
+   `/__molt__/...` paths (spec 0025, section 2.3), so bodies and the module
+   registry name no checkout. `test_checkout_independent_objects.py` builds
+   two programs from two checkout roots and asserts equal late-TIR digests
+   beside equal objects. A program module keeps its absolute path, as
+   CPython reports it, so a moved program has a different digest: the
+   program's path is an input, the checkout's is not. Every one-shot
+   backend run now reports its emission origin, as a daemon run does, so
+   the digest reaches the build record on both paths.
+2. **Unreported firings.** The module-phase re-optimizations, the drop
+   phase and the cleanup pipeline discard their `PassRun`s.
+3. **Over-approximation.** The set counts functions that dead-function
+   elimination or externalization later removes.
+4. **Other outputs.** The JIT path and the non-native outputs report no
+   facts.
+
 **What the fired check found on day zero.** On main 2eee884196, with the
 Python front end and Cranelift, `range_devirt`, `iter_devirt` and `bce`
 fire in 0 functions in four programs: bench_range_iter, bench_sum_list,
@@ -1439,6 +1506,28 @@ not `GetIter`. `iter_next_unboxed` sits after the loop header. The list
 comes from `list_new`, not `BuildList`. No test noticed, because each
 pass test builds the shape the pass expects. The table and reasons are
 in [04_L4-loops.md section 10.1](04_L4-loops.md).
+
+**The loop-pass builders became fixtures.** The 36 builder tests of the
+three passes are now 46 cases in `loop_fixtures.json`, each run through
+the pass's default pipeline slot. A fired case stores the slot's output
+text as `after`; an unfired case must leave its input unchanged. The
+slot and the direct pass call agreed on the fired bit in all 41 printed
+inputs. Printing found three builders that the verifier refuses: a value
+returned from a void function, a three-value return, and an exception
+check with no label or source kind. The fixtures use the nearest
+verifier-admitted shape. Two helper tests stay as Rust: the iterator-source
+walk on cyclic operands, and its 100,000-operand chain on a 2 MiB stack.
+The golden `after` text is an implementation pin; executed observations
+replace it when the runtime host lands (step 2 below).
+
+The length-writer slice (HF-204) flipped `iter_length_writer` to unfired:
+`iter_devirt` refuses a loop whose body may write the list and records a
+typed `LoopFactRefusal`; the control still fires. It restored the guard
+case's exception edge in verifier-admitted form, an `Origin` check after
+the guard index (an `Unwind` check there consumes an `Origin` source and
+the region verifier refuses it). `bce_while_loop_guard_le_store_index`
+is now unfired: the element store may release an object whose finalizer
+writes the list. A non-escaping container fact would admit it.
 
 **Research, 2026-12-13.** This adds to the prior-art table below, and the
 queries were generic. Wasm SpecTec generates its meta-level interpreter

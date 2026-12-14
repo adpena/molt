@@ -1698,6 +1698,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_8_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codeop_compile",
         arity: 5,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -16131,6 +16136,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_codecs_stream_reader_readline" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_stream_reader_readline__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_8_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_8_encode__molt_context_66fa900595616b00",
         },
         "molt_codeop_compile" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

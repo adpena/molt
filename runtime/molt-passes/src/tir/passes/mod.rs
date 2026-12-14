@@ -34,6 +34,7 @@ pub mod inliner;
 pub mod ip_summary;
 pub mod iter_devirt;
 mod iterator_loop;
+pub(crate) mod length_writer;
 pub mod licm;
 pub mod liveness;
 pub mod local_raise_transfer;
@@ -103,6 +104,15 @@ impl PassStats {
 pub struct PassRun {
     pub pass: super::PassId,
     pub stats: PassStats,
+}
+
+impl PassRun {
+    /// The passes that changed the body in `runs`: the fired bits.
+    pub fn fired(runs: &[PassRun]) -> super::PassSet {
+        runs.iter()
+            .filter(|run| run.stats.total_changes() > 0)
+            .fold(super::PassSet::default(), |set, run| set.with(run.pass))
+    }
 }
 
 /// Generous upper bound on the number of pass stats produced per pipeline

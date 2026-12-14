@@ -1552,6 +1552,7 @@ def _render_observation_kind_predicates(data: dict) -> str:
         for name, table in (
             ("copy_kind_is_callback_free_table", "callback_free_copy_kinds"),
             ("copy_kind_is_binding_release_table", "binding_release_copy_kinds"),
+            ("copy_kind_is_code_free_read_table", "code_free_read_copy_kinds"),
             (
                 "simpleir_kind_requires_async_work_poll_after",
                 "async_work_poll_after_kinds",
@@ -2098,6 +2099,7 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
     }
     rc_barriers = set(data.get("alias_rc_barrier_opcodes", ()))
     read_only = set(data.get("alias_read_only_access_opcodes", ()))
+    code_free_read = set(data.get("alias_code_free_read_opcodes", ()))
     lines = [
         "/// Alias-analysis region before operand and instance-effect refinement.",
         "#[derive(Clone, Copy, PartialEq, Eq)]",
@@ -2127,6 +2129,8 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
         "    pub slot_observation: AliasSlotObservation,",
         "    pub rc_barrier: bool,",
         "    pub read_only_access: bool,",
+        "    /// A container read once its instance proof shows it runs no code.",
+        "    pub code_free_read: bool,",
         "    pub integer_operand_use: IntegerOperandUseRule,",
         "}",
         "",
@@ -2162,6 +2166,7 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
                 f"                slot_observation: {observation},",
                 f"                rc_barrier: {str(name in rc_barriers).lower()},",
                 f"                read_only_access: {str(name in read_only).lower()},",
+                f"                code_free_read: {str(name in code_free_read).lower()},",
                 f"                integer_operand_use: IntegerOperandUseRule::{integer_operand_use},",
                 "            },",
             ]

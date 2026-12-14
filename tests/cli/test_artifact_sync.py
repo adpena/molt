@@ -739,7 +739,7 @@ def _original_emission_payload(
     # Literal protocol fields and independent byte hashes, not a publisher oracle.
     lease = b"fixture addressed input"
     return {
-        "schema": "molt.backend-emission-origin.v1",
+        "schema": "molt.backend-emission-origin.v2",
         "producer": {"kind": "one-shot", "process_id": process_id, "scope": scope},
         "input": {
             "schema": "molt.addressed-program-input.v1",
@@ -748,6 +748,7 @@ def _original_emission_payload(
         },
         "output": {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)},
         "codegen": {"kind": "in-process", "process_id": process_id},
+        "late_tir": {"digest": "0" * 64, "passes_fired": []},
     }
 
 

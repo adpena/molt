@@ -59,6 +59,7 @@ pub(crate) struct BuiltinClasses {
     pub(crate) none_type: u64,
     pub(crate) not_implemented_type: u64,
     pub(crate) ellipsis_type: u64,
+    pub(crate) encoding_map: u64,
     pub(crate) base_exception: u64,
     pub(crate) exception: u64,
     pub(crate) base_exception_group: u64,
@@ -165,13 +166,14 @@ impl BuiltinClasses {
             || class_bits == self.async_generator_athrow
     }
 
-    pub(crate) fn anchors(&self) -> [u64; 86] {
+    pub(crate) fn anchors(&self) -> [u64; 87] {
         [
             self.object,
             self.type_obj,
             self.none_type,
             self.not_implemented_type,
             self.ellipsis_type,
+            self.encoding_map,
             self.base_exception,
             self.exception,
             self.base_exception_group,
@@ -427,6 +429,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let none_type = make_builtin_class(_py, "NoneType");
     let not_implemented_type = make_builtin_class(_py, "NotImplementedType");
     let ellipsis_type = make_builtin_class(_py, "ellipsis");
+    let encoding_map = make_builtin_class(_py, "EncodingMap");
     let base_exception = make_builtin_class(_py, "BaseException");
     let exception = make_builtin_class(_py, "Exception");
     let base_exception_group = make_builtin_class(_py, "BaseExceptionGroup");
@@ -515,6 +518,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         none_type,
         not_implemented_type,
         ellipsis_type,
+        encoding_map,
         base_exception,
         exception,
         base_exception_group,
@@ -853,6 +857,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
     let _ = molt_class_set_base_attached_body(_py, none_type, object);
     let _ = molt_class_set_base_attached_body(_py, not_implemented_type, object);
     let _ = molt_class_set_base_attached_body(_py, ellipsis_type, object);
+    let _ = molt_class_set_base_attached_body(_py, encoding_map, object);
     let _ = molt_class_set_base_attached_body(_py, base_exception, object);
     let _ = molt_class_set_base_attached_body(_py, exception, base_exception);
     let _ = molt_class_set_base_attached_body(_py, base_exception_group, base_exception);
@@ -1017,6 +1022,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
             none_type,
             not_implemented_type,
             ellipsis_type,
+            encoding_map,
             base_exception,
             exception,
             base_exception_group,
@@ -1203,6 +1209,7 @@ fn build_builtin_classes(_py: &PyToken<'_>) -> Option<BuiltinClasses> {
         none_type,
         not_implemented_type,
         ellipsis_type,
+        encoding_map,
         base_exception,
         exception,
         base_exception_group,
