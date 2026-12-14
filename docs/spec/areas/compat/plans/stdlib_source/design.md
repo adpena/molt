@@ -432,7 +432,10 @@ The release index binds each qualified name to its relative path, package
 role and digest. The authority is the release tree at toolchain assembly.
 An import request selects a name under the established package search
 locations. It cannot supply another digest or change a package into a leaf.
-Reusing the union generator's `version_data` in a synthetic 3.15.2 projection
+The release generator now supplies the precise relative path to the resolver,
+Rust rooted capture and the SDK audit. It rejects another file or package
+with the same identity in the SDK. The four target releases retain their
+previous selections and runtime import edges. Reusing the union generator's `version_data` in a synthetic 3.15.2 projection
 gave 753 exact paths including 54 package initializers. That index follows
 CPython's stdlib header. The full source census also includes five frozen
 test sources under two roots omitted from that header. Account for those

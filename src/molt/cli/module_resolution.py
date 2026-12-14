@@ -950,7 +950,7 @@ class _ModuleResolutionCache:
             return self._python_resolver([root]).source_for_module(module)
         if self._managed_lib is None:
             self._managed_lib = managed_stdlib_root(compiler_source_root(), release)
-        path = self._managed_lib.joinpath(*module.split(".")).with_suffix(".py")
+        path = self._managed_lib / CPYTHON_SOURCE_MODULES[release][module]
         if path not in self.upstream_sources:
             digest = self.syntax_facts.admit_stdlib_member(
                 self.target_python.minor,
