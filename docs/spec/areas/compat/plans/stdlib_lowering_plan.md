@@ -114,8 +114,10 @@ calculation because their bytes differ from the pinned hashes.
 The nearest data dependencies are **json**, **re** and **logging**. Both flagship app drivers import
 json directly. SQLGlot's helper imports re and logging, and its parser imports
 re. No Python file in these three 3.15.2 package trees declares a lazy import.
-Check transitive admission separately. This census does not reorder the blocker-first sequence below. The next family is socket, select and selectors. HF-1164 blocks http.server and
-unittest.runner, including any cohort that requires their lazy declarations.
+Their dependencies do. For example, json.decoder reaches re, then functools,
+then collections. Logging imports traceback. Both collections and traceback
+use explicit lazy imports (HF-1164). Source selection and deferred execution
+therefore precede the concurrency work in the blocker-first order.
 
 The 3.15.2 audit across 952 providers, before (62bbc7be56) and after
 admitting 17 further encodings, gives 39 → 39 intrinsic-backed, 164 → 163
@@ -125,6 +127,58 @@ deleted encoding-file lines, 72 were the Punycode rewrite, 21 the generated
 code-page stub and 1,205 copies matching 3.12.16 after stripping docstrings,
 splitting grouped imports and comparing normalized syntax. These are file
 counts by origin, without attributing all upstream lines to local authors.
+
+### Source-first progress (HF-1166, 2026-12-14)
+
+At `6e6a9896a8`, the SDK contains 882 Python files. Of 654 paths shared
+with pinned Lib, five match byte for byte. The other 228 SDK paths require
+a C-provider or private-support decision. In the selectors candidate,
+`selectors` moves from intrinsic-backed to Python-compiled (39 to 38 and
+349 to 350 respectively). Partial, support and stub counts stay at 163,
+26 and 375. This audit classifies implementation shape. For example, the
+`socket` rewrite still counts as intrinsic-backed and its `_socket` provider
+is partial. Native and WASM qualification remain separate.
+
+On molt-linux, runs `1bb5af9a` and `acd04135` at that base measured CPython
+3.15.2 revision `5e58eaad`. Every Lib source was selected as upstream Python,
+parsed, scanned for imports and offered to the imported-module frontend
+independently. The combined source digest covers all 2,060 files. Peak
+reported worker RSS was 409 MiB under the 6/24/48 GiB limits with two workers.
+
+| First outcome | Production | Test trees including idle_test |
+| --- | ---: | ---: |
+| Lowered a standalone module | 666 | 1,325 |
+| Explicit lazy import refused | 27 | 30 |
+| Invalid input under pinned CPython too | 0 | 5 |
+| Compiler lost a binding's code slot | 0 | 3 |
+| Unsupported annotation expression | 0 | 2 |
+| Restricted for-target or annotated assignment | 0 | 2 |
+
+A standalone lowering does not establish that the program links or runs.
+Take the least fixed point of each root's direct, unconditional top-level
+imports and package parents. Count a root once per cause, even through cycles.
+Of 693 production roots, 422 reach explicit lazy syntax and 258 encounter
+neither it nor a known stub for a C module. Those 258 still need executable
+proof. Conditional imports, calls into partial providers and lookups by
+attribute can require more work. The counts include platform-specific
+modules, so a Windows dependency alone does not justify a Linux provider.
+
+| C provider currently a stub | Production roots reaching each | Roots with only this measured blocker, per provider |
+| --- | ---: | ---: |
+| _sre | 339 | 0 |
+| _curses | 11 | 4 |
+| _remote_debugging | 8 | 0 |
+| termios | 5 | 3 |
+| _interpqueues, _interpreters, _winapi, mmap, msvcrt | 3 | 0 |
+| _zstd | 2 | 2 |
+| _dbm, _gdbm, _symtable | 1 | 1 |
+| _curses_panel, _overlapped | 1 | 0 |
+
+All 339 roots reaching `_sre` also reach lazy syntax. Fixing lazy imports alone
+removes the last measured blocker for 79 roots. Pinned selectors imports
+collections, and socket reaches collections through functools. Neither file
+itself declares a lazy import. Resolve these import dependencies once for
+every consumer, then qualify the concurrency substrate in the order below.
 
 ### Discovery and summaries (HF-938; owner approval 2026-11-20)
 

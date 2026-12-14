@@ -390,8 +390,11 @@ Python 3.15 is the default and the only Tier 1 (release-blocking) Python.
 Python 3.12, 3.13 and 3.14 remain buildable and tested as Tier 2, never
 release-blocking. Part 1 admits 3.15, changes the default and migrates its
 consumers; it lands before any source replacement. Part 2 builds version-keyed
-source selection but vendors only CPython 3.15 for v1, with asyncio first and
-then complete module families ranked by use. The 2026-12-03 decision above updates the delivery mechanism. Admission, source availability and
+source selection for the pinned 3.15 toolchain artifact. The 2026-12-14
+[blocker-first order](../stdlib_lowering_plan.md#blocker-first-execution-order)
+supersedes starting with asyncio. Resolve import blockers first, then the
+socket and selector substrate, threading and asyncio, followed by core and
+long-tail providers. Admission, source availability and
 qualified behavior are separate facts. These decisions supersede this draft's
 earlier four-minor vendoring proposal and pending-admission question.
 
@@ -406,6 +409,34 @@ copy of this committed design, not a second authority. Repository hygiene keeps
 raw evidence and review copies under ignored `logs/`; this maintained design
 and its architecture pointer are the exact commit scope. The integrator recorded the binding review in the dated Correction below;
 this worker launches no reviewer or other agent.
+
+### Source selection progress and rollback (2026-12-14)
+
+[The measured inventory](../stdlib_lowering_plan.md#source-first-progress-hf-1166-2026-12-14)
+separates standalone compilation from reachable dependencies. Encodings
+already uses upstream members. At `6e6a9896a8` ordinary SDK lookup still
+consults a selected-member list in `_ModuleResolutionCache._stdlib_source`.
+Bootstrap roots take a separate path through `_ensure_core_stdlib_modules`.
+Both must consult one target inventory, including package initializers.
+A pre-existing ordinary package retains its own child path. An admitted
+upstream identity cannot fall through to a rewrite on missing or changed
+bytes. Resolve only reached members and preserve lazy edges in the image.
+
+Before deleting further rewrites, compare the current and source-first
+closures for hello world, json, re with collections, the SQLGlot driver
+and the parity_modules differential. Record compiled modules, cold and
+ready wall time, peak memory and binary size. A refusal has no executable
+size or successful build latency. Review the mechanism before switching.
+Each cause bucket lands with its passing native and WASM witnesses and
+deletes its redundant consumers in the same revertible change. Roll back
+the whole change, including the provider selection and deletions together.
+Do not retain a runtime fallback or a list of module exceptions.
+
+[PyCG](https://arxiv.org/abs/2103.00587) (ICSE 2021, paper only) motivates
+a monotone graph closure. [Native Image](https://www.graalvm.org/latest/reference-manual/native-image/)
+(Graal compiler, GPLv2 with Classpath Exception) illustrates reachable-only
+compilation. Neither a whole-Lib eager build nor an import spelling proves
+a Python binding. No upstream implementation was copied.
 
 ## Problem and evidence
 
@@ -1034,7 +1065,7 @@ implementation starts with Part 1.
    regenerated. They are bound by typed id and generated `NameId` only, never looked up by
    name.
 2. **Older semantic targets (Tier 2: 3.12, 3.13, 3.14) under 3.15-only vendored source.** A
-   family migrated to vendored source (asyncio first) is REFUSED for an older target, with a
+   module migrated to pinned source is REFUSED for an older target, with a
    diagnostic naming the family and stating that it is available for target 3.15 in this
    release (AGENTS: refuse unsupported cells early with useful diagnostics). No Molt Python
    rewrite is retained to serve older targets, because that would be a second semantics.
