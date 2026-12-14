@@ -18,13 +18,35 @@ use molt_ir::tir::op_routing::MethodSiteId;
 
 use super::PassStats;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::OpCode;
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
+use molt_codegen_abi::method_site::{MethodSiteLookup, SpecialMethod};
+use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 
 /// The loads a method site serves: ordinary lookup, and the type-only
 /// lookup of a special method (the site's record carries which).
 fn is_site_load(opcode: OpCode) -> bool {
-    matches!(opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+    matches!(
+        opcode_method_lookup_rule_table(opcode),
+        MethodLookupRule::Own | MethodLookupRule::Special
+    )
+}
+
+/// Bind a site's lookup policy to its interned name. The operation
+/// carries this meaning before the numbering pass allocates storage.
+pub fn binding<'a>(func: &'a TirFunction, op: &TirOp) -> Option<(&'a str, MethodSiteLookup)> {
+    let names = func.names();
+    let name = op.name_id()?;
+    let lookup = match opcode_method_lookup_rule_table(op.opcode) {
+        MethodLookupRule::Own => MethodSiteLookup::Ordinary,
+        MethodLookupRule::Special => MethodSiteLookup::Special(
+            SpecialMethod::ALL
+                .into_iter()
+                .find(|method| names.find(method.name()) == Some(name))?,
+        ),
+        MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => return None,
+    };
+    Some((names.resolve(name), lookup))
 }
 
 /// Number `func`'s method sites. Requires: the module phase is done and

@@ -20,12 +20,9 @@ use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
-use molt_codegen_abi::method_site::{
-    MethodSiteLookup, SpecialMethod, method_site_record_size, write_method_site_record_image,
-};
+use molt_codegen_abi::method_site::{method_site_record_size, write_method_site_record_image};
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
-use molt_ir::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use molt_ir::tir::ops::BuiltinCallTarget;
 
 /// The runtime's fixed-arity loaded-method calls, the cold path of a method
@@ -1074,25 +1071,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b: &mut B,
         site: molt_ir::tir::op_routing::MethodSiteId,
     ) -> Option<B::Word> {
-        let names = self.func.names();
         let (name, lookup) = self
             .func
             .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.method_site() == Some(site))
-            .find_map(|op| {
-                let name = op.name_id()?;
-                let lookup = match opcode_method_lookup_rule_table(op.opcode) {
-                    MethodLookupRule::Own => MethodSiteLookup::Ordinary,
-                    MethodLookupRule::Special => MethodSiteLookup::Special(
-                        SpecialMethod::ALL
-                            .into_iter()
-                            .find(|method| names.find(method.name()) == Some(name))?,
-                    ),
-                    MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => return None,
-                };
-                Some((names.resolve(name), lookup))
-            })?;
+            .find_map(|op| crate::tir::passes::method_sites::binding(self.func, op))?;
         let mut image = vec![0u8; method_site_record_size(name.len())];
         write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);

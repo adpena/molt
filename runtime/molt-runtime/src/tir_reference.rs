@@ -83,6 +83,10 @@ struct Image<'doc> {
     program: Program<'doc>,
     slots: &'doc molt_ir::code_slots::CodeSlotBindings,
     cells: Literals,
+    // A frozen operation has one address throughout this observation. The
+    // site owns writable, aligned storage through runtime teardown, including
+    // before the compiler numbers the sites. Keys are never dereferenced.
+    methods: RefCell<HashMap<*const TirOp, crate::call::bind::TestSite>>,
     functions: RefCell<HashMap<u64, molt_ir::FunctionId>>,
     reached: RefCell<molt_ir::deterministic_hash::HashSet<OpCode>>,
     fuel: Cell<usize>,
@@ -307,6 +311,122 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         self.finish_call(op, bits)
     }
 
+    fn literal(
+        &self,
+        kind: molt_ir::literal_cell::LiteralKind,
+        bytes: &[u8],
+    ) -> Result<Object, String> {
+        let cell = {
+            let mut pool = self.cells.borrow_mut();
+            let cells = pool.entry(kind as u64).or_default();
+            if let Some(cell) = cells.get(bytes) {
+                cell.clone()
+            } else {
+                cells.entry(bytes.to_owned()).or_default().clone()
+            }
+        };
+        // SAFETY: each cell is aligned and shared by all activations
+        // until shutdown. The runtime borrows the bytes only for this call.
+        let word = unsafe {
+            crate::object::builders::molt_literal_cell_fill_attached_body(
+                self.py,
+                cell.as_ptr(),
+                bytes.as_ptr(),
+                kind as u64,
+                bytes.len() as u64,
+            )
+        };
+        if exception_pending(self.py) {
+            return Err(format!("pending exception filling {kind:?}"));
+        }
+        // Immortal after publication. The runtime, not an SSA owner,
+        // retires the object when the isolated runtime shuts down.
+        Ok(Object(word, 0))
+    }
+
+    fn load_method(
+        &mut self,
+        body: &TirFunction,
+        op: &TirOp,
+        args: &[Object],
+    ) -> Result<Effect<Object, ()>, String> {
+        use crate::call::bind;
+        use crate::provenance::abi;
+        let mut second = molt_codegen_abi::loaded_method_null_bits() as u64;
+        let out = abi::expose_address(&raw mut second);
+        let callable = match args {
+            [receiver] => {
+                let (name, lookup) = molt_passes::tir::passes::method_sites::binding(body, op)
+                    .ok_or("invalid method lookup")?;
+                let address = Image::current(|image| {
+                    let mut methods = image.methods.borrow_mut();
+                    let site = methods
+                        .entry(std::ptr::from_ref(op))
+                        .or_insert_with(|| bind::TestSite::with_lookup(name.as_bytes(), lookup));
+                    Ok(site.address())
+                })?;
+                // SAFETY: the image owns the record until the transaction
+                // unregisters it. No map borrow crosses a descriptor call.
+                bind::molt_method_site_load_attached_body(self.py, address, receiver.0, out)
+            }
+            [class, first] if op.opcode == OpCode::LoadSuperMethod => {
+                let name = op.name(body.names()).ok_or("missing super method name")?;
+                let index = op.source_op_index().ok_or("missing super method site")?;
+                let site = molt_codegen_abi::stable_ic_site_id(
+                    &body.name,
+                    index,
+                    op.origin.ok_or("missing super method origin")?.as_str(),
+                );
+                bind::molt_load_super_method_attached_body(
+                    self.py,
+                    MoltObject::from_int(site).bits(),
+                    class.0,
+                    first.0,
+                    name.as_ptr(),
+                    name.len() as u64,
+                    out,
+                )
+            }
+            _ => return Err("invalid method load operands".into()),
+        };
+        Ok(Effect::Many(vec![self.adopt(callable), self.adopt(second)]))
+    }
+
+    /// Each adopted operand leaves one credit at the call. Before drop
+    /// placement the SSA frame still owns its inputs. After placement
+    /// explicit retains already account for subsequent uses.
+    fn surrender(&mut self, body: &TirFunction, op: &TirOp, args: &[Object]) -> Result<(), String> {
+        if !op.argument_custody().is_some_and(|c| {
+            c.iter()
+                .all(|&kind| kind == molt_ir::ir::ParameterCustody::Transferred)
+        }) {
+            return Err("owned call needs custody of every input".into());
+        }
+        if body.drop_placement.complete {
+            // Reject a repeated transfer before consuming any credit.
+            let mut needed = HashMap::default();
+            for &word in args {
+                if word.1 != 0 {
+                    let count = needed.entry(word.0).or_insert(0usize);
+                    *count += 1;
+                    if *count > self.credits[&word.0].count {
+                        return Err("insufficient credits for adopted call operands".into());
+                    }
+                }
+            }
+            for &word in args {
+                self.withdraw(word)?;
+            }
+        } else {
+            for &word in args {
+                if word.0 != molt_codegen_abi::loaded_method_null_bits() as u64 {
+                    crate::inc_ref_bits(self.py, word.0);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn publish_location(index: i64) -> Result<(), String> {
         use crate::builtins::frames;
         frames::frame_stack_top_entry()
@@ -435,32 +555,7 @@ impl ExecutionHost for Invocation<'_, '_> {
         seed: molt_ir::tir::op_kinds_generated::SccpConstantSeedRule,
     ) -> Result<Object, String> {
         if let Some((kind, bytes)) = molt_ir::literal_payload::literal_cell_operand(op) {
-            let cell = {
-                let mut pool = self.cells.borrow_mut();
-                let cells = pool.entry(kind as u64).or_default();
-                if let Some(cell) = cells.get(bytes) {
-                    cell.clone()
-                } else {
-                    cells.entry(bytes.to_owned()).or_default().clone()
-                }
-            };
-            // SAFETY: each cell is aligned and shared by all activations
-            // until shutdown. The runtime borrows the bytes only for this call.
-            let word = unsafe {
-                crate::object::builders::molt_literal_cell_fill_attached_body(
-                    self.py,
-                    cell.as_ptr(),
-                    bytes.as_ptr(),
-                    kind as u64,
-                    bytes.len() as u64,
-                )
-            };
-            if exception_pending(self.py) {
-                return Err(format!("pending exception filling {kind:?}"));
-            }
-            // Immortal after publication. The runtime, not an SSA owner,
-            // retires the object when the isolated runtime shuts down.
-            return Ok(Object(word, 0));
+            return self.literal(kind, bytes);
         }
         let value =
             molt_passes::tir::literal(op, seed).ok_or("unsupported literal representation")?;
@@ -578,6 +673,27 @@ impl ExecutionHost for Invocation<'_, '_> {
             _ => {}
         }
         use crate::call::bind;
+        if matches!(
+            op.opcode,
+            OpCode::LoadMethod | OpCode::LoadSpecialMethod | OpCode::LoadSuperMethod
+        ) {
+            return self.load_method(body, op, args);
+        }
+        if op.opcode == OpCode::CallargsPushMethodReceiver {
+            let [builder, receiver] = args else {
+                return Err("missing method receiver".into());
+            };
+            if receiver.0 == molt_codegen_abi::loaded_method_null_bits() as u64 {
+                return Ok(Effect::Done);
+            }
+            // SAFETY: the builder and receiver remain live during the push.
+            let status = unsafe {
+                bind::molt_callargs_push_pos_attached_body(self.py, builder.0, receiver.0)
+            };
+            self.withdraw(*receiver)?;
+            dec_ref_bits(self.py, receiver.0);
+            return self.finish_call(op, status);
+        }
         if let Some((id, arity, closure)) = op.compiled_callable() {
             return self.construct_function(op, args, id, arity, closure);
         }
@@ -689,19 +805,64 @@ impl ExecutionHost for Invocation<'_, '_> {
             });
         }
         self.operands.extend(args.iter().map(|word| word.0));
+        if let Some(names) = op.keyword_names()
+            && let Some(prefix) = op.keyword_call_callee_words()
+        {
+            let positional = args
+                .len()
+                .checked_sub(prefix + names.len())
+                .ok_or("short keyword call")?;
+            let callable = args.first().ok_or("missing keyword callable")?.0;
+            for &name in &names.0 {
+                let text = body.names().resolve(name);
+                let word =
+                    self.literal(molt_ir::literal_cell::LiteralKind::Str, text.as_bytes())?;
+                self.operands.push(word.0);
+            }
+            self.surrender(body, op, args)?;
+            let address = crate::provenance::abi::expose_address(self.operands[1..].as_ptr());
+            let invoke = if op.opcode == OpCode::CallLoadedMethod {
+                bind::molt_call_loaded_method_vector_owned_attached_body
+            } else {
+                bind::molt_call_vector_owned_attached_body
+            };
+            let bits = invoke(
+                self.py,
+                callable,
+                address,
+                positional as u64,
+                names.len() as u64,
+            );
+            return self.finish_call(op, bits);
+        }
+        if op.opcode == OpCode::CallLoadedMethod {
+            let [callable, receiver, rest @ ..] = args else {
+                return Err("missing loaded pair".into());
+            };
+            self.surrender(body, op, args)?;
+            let address = crate::provenance::abi::expose_address(self.operands[2..].as_ptr());
+            let bits = bind::molt_call_loaded_method_spilled_attached_body(
+                self.py,
+                callable.0,
+                receiver.0,
+                address,
+                rest.len() as u64,
+            );
+            return self.finish_call(op, bits);
+        }
         if op.is_positional_source_call()
             || molt_ir::tir::call_targets::guarded_dispatch(op)
                 == Some(molt_ir::ir::GuardedDispatch::Speculative)
         {
+            if op.argument_custody().is_some() {
+                self.surrender(body, op, args)?;
+            }
             let Some((&callable, positional)) = self.operands.split_first() else {
                 return Err("source call lacks its callable".into());
             };
             let bits = if op.argument_custody().is_some() {
                 let key = op.runtime_candidate_key();
                 let address = crate::provenance::abi::expose_address(positional.as_ptr());
-                for &word in &self.operands {
-                    crate::inc_ref_bits(self.py, word);
-                }
                 crate::object::ops_builtins::molt_call_func_owned_attached_body(
                     self.py,
                     callable,
@@ -957,6 +1118,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 program: Program::new(program)?,
                 slots,
                 cells: Default::default(),
+                methods: RefCell::default(),
                 functions: RefCell::default(),
                 reached: RefCell::default(),
                 fuel: Cell::new(1_000_000),
