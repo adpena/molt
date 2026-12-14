@@ -397,8 +397,7 @@ def test_published_native_class_collision_uses_object_before_argument_effects(
     generator.visit(generator.prepare_source(source))
     functions = generator.to_json()["functions"]
     assert not any(
-        op["kind"]
-        in {"exception_new_from_class", "object_new", "object_new_bound", "invoke_ffi"}
+        op["kind"] in {"object_new", "object_new_bound", "invoke_ffi"}
         for function in functions
         for op in function["ops"]
     )

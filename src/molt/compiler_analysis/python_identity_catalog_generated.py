@@ -1027,6 +1027,12 @@ BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES: Final[IdentityMask] = (
     0
 )
 
+BUILTIN_TYPE_TEST_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTIN_ISINSTANCE) |
+    int(PythonIdentity.BUILTIN_ISSUBCLASS) |
+    0
+)
+
 BUILTIN_IDENTITIES: Final[Mapping[str, tuple[PythonIdentity, PythonMember]]] = MappingProxyType(
     {
         '__build_class__': (PythonIdentity.BUILTIN_BUILD_CLASS, PythonMember.BUILTINS_BUILD_CLASS),

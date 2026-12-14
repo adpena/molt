@@ -989,10 +989,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, kind: str, args: list[MoltValue]
     ) -> MoltValue: ...
 
-    def _emit_exception_new_from_class(
-        self, class_val: MoltValue, args: list[MoltValue]
-    ) -> MoltValue: ...
-
     def _emit_expr_list(self, exprs: list[ast.expr]) -> list[MoltValue]: ...
 
     def _emit_expression_flow(
@@ -2570,10 +2566,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> Any: ...
 
     def _try_emit_imported_classlike_call_bind(
-        self, node: ast.Call, *, func_id: str, imported_from: str | None
-    ) -> Any: ...
-
-    def _try_emit_imported_exception_class_constructor(
         self, node: ast.Call, *, func_id: str, imported_from: str | None
     ) -> Any: ...
 

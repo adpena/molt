@@ -407,8 +407,6 @@ pub enum OpKind {
     ExceptionNewBuiltinEmpty,
     #[serde(rename = "exception_new_builtin_one")]
     ExceptionNewBuiltinOne,
-    #[serde(rename = "exception_new_from_class")]
-    ExceptionNewFromClass,
     #[serde(rename = "exception_pending")]
     ExceptionPending,
     #[serde(rename = "exception_pop")]
@@ -1234,7 +1232,6 @@ impl OpKind {
         Self::ExceptionNewBuiltin,
         Self::ExceptionNewBuiltinEmpty,
         Self::ExceptionNewBuiltinOne,
-        Self::ExceptionNewFromClass,
         Self::ExceptionPending,
         Self::ExceptionPop,
         Self::ExceptionPush,
@@ -1747,7 +1744,6 @@ impl OpKind {
             Self::ExceptionNewBuiltin => "exception_new_builtin",
             Self::ExceptionNewBuiltinEmpty => "exception_new_builtin_empty",
             Self::ExceptionNewBuiltinOne => "exception_new_builtin_one",
-            Self::ExceptionNewFromClass => "exception_new_from_class",
             Self::ExceptionPending => "exception_pending",
             Self::ExceptionPop => "exception_pop",
             Self::ExceptionPush => "exception_push",
@@ -2271,7 +2267,6 @@ impl std::str::FromStr for OpKind {
             "exception_new_builtin" => Ok(Self::ExceptionNewBuiltin),
             "exception_new_builtin_empty" => Ok(Self::ExceptionNewBuiltinEmpty),
             "exception_new_builtin_one" => Ok(Self::ExceptionNewBuiltinOne),
-            "exception_new_from_class" => Ok(Self::ExceptionNewFromClass),
             "exception_pending" => Ok(Self::ExceptionPending),
             "exception_pop" => Ok(Self::ExceptionPop),
             "exception_push" => Ok(Self::ExceptionPush),
@@ -2807,7 +2802,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -3691,7 +3685,6 @@ pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::FrozensetNew
         | OpKind::ListNew
         | OpKind::SetNew
@@ -4294,7 +4287,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -4816,7 +4808,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -5334,7 +5325,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -5851,7 +5841,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -6367,7 +6356,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -6887,7 +6875,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -7404,7 +7391,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -7923,7 +7909,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -8440,7 +8425,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -8958,7 +8942,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -9472,7 +9455,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -9993,7 +9975,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -10511,7 +10492,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -11025,7 +11005,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -11545,7 +11524,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -12067,7 +12045,6 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -12588,7 +12565,6 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -13102,7 +13078,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -13619,7 +13594,6 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -14145,7 +14119,6 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -14658,7 +14631,6 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -15180,7 +15152,6 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -15872,7 +15843,6 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -16411,7 +16381,6 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -17361,7 +17330,6 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -17769,7 +17737,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -18294,7 +18261,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -18815,7 +18781,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -19334,7 +19299,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -19853,7 +19817,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -20322,7 +20285,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
         | OpKind::ExceptionRegionDropsInserted
@@ -21202,7 +21164,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -21724,7 +21685,6 @@ pub const fn numeric_immediate_for_kind_table(
         | OpKind::ExceptionLast
         | OpKind::ExceptionLastPending
         | OpKind::ExceptionNew
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -22439,7 +22399,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
         | OpKind::ExceptionSetLast
@@ -22765,7 +22724,6 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -23593,8 +23551,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         OpKind::ExceptionNew
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
-        | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass => true,
+        | OpKind::ExceptionNewBuiltinOne => true,
     }
 }
 
@@ -23796,7 +23753,6 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -24310,7 +24266,6 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -24824,7 +24779,6 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -25341,7 +25295,6 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -25855,7 +25808,6 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -26752,7 +26704,6 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -27269,7 +27220,6 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -27785,7 +27735,6 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -28298,7 +28247,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNew
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -28816,7 +28764,6 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -29320,7 +29267,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -29846,7 +29792,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -30364,7 +30309,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -30880,7 +30824,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -31397,7 +31340,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -31914,7 +31856,6 @@ impl OpKind {
             | OpKind::ExceptionNewBuiltin
             | OpKind::ExceptionNewBuiltinEmpty
             | OpKind::ExceptionNewBuiltinOne
-            | OpKind::ExceptionNewFromClass
             | OpKind::ExceptionPending
             | OpKind::ExceptionPop
             | OpKind::ExceptionPush
@@ -46617,7 +46558,6 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -47122,7 +47062,6 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -47639,7 +47578,6 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -48162,7 +48100,6 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -48855,7 +48792,6 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -49371,7 +49307,6 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush
@@ -49891,7 +49826,6 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::ExceptionNewBuiltin
         | OpKind::ExceptionNewBuiltinEmpty
         | OpKind::ExceptionNewBuiltinOne
-        | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
         | OpKind::ExceptionPush

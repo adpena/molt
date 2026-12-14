@@ -389,7 +389,7 @@ simpleir_exception_semantics_kinds = [
     "exception_stack_set_depth", "exception_stack_depth",
     "exception_set_last", "exception_context_set",
     "exception_last", "exception_last_pending", "exception_finally_pending_observer",
-    "exception_new", "exception_new_builtin", "exception_new_from_class",
+    "exception_new", "exception_new_builtin",
     "exception_new_builtin_empty", "exception_new_builtin_one",
     "exception_match_builtin", "exception_class",
     "exceptiongroup_match", "exceptiongroup_combine",
@@ -931,7 +931,6 @@ classifier_owned_value = [
     "exception_new_builtin",
     "exception_new_builtin_empty",
     "exception_new_builtin_one",
-    "exception_new_from_class",
     "exception_pop",
     "exception_push",
     "exception_set_last",
@@ -1091,7 +1090,6 @@ classifier_exception_creation_ref = [
     "exception_new_builtin",
     "exception_new_builtin_empty",
     "exception_new_builtin_one",
-    "exception_new_from_class",
 ]
 
 # copy_kind_mints_owned_alias_ref: result is operand 0's object bits, but the

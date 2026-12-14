@@ -21093,7 +21093,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53782,7 +53782,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "6f3f15ef1fb908b9f34ae5930fd95ad89d63fc06e2214cfe7429fa2d4c769410";
+    "4e9c238e9862c49c839ad2300a8ed7a4c4a729f6f222b0228b3db5a36f20c77d";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
@@ -54010,7 +54010,6 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::ExceptionNewBuiltin => Some(RuntimeFn::ExceptionNewBuiltin),
         crate::OpKind::ExceptionNewBuiltinEmpty => Some(RuntimeFn::ExceptionNewBuiltinEmpty),
         crate::OpKind::ExceptionNewBuiltinOne => Some(RuntimeFn::ExceptionNewBuiltinOne),
-        crate::OpKind::ExceptionNewFromClass => Some(RuntimeFn::ExceptionNewFromClass),
         crate::OpKind::ExceptionPending => Some(RuntimeFn::ExceptionPending),
         crate::OpKind::ExceptionPop => Some(RuntimeFn::ExceptionPop),
         crate::OpKind::ExceptionPush => Some(RuntimeFn::ExceptionPush),

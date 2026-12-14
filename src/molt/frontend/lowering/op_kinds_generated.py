@@ -214,7 +214,6 @@ FrontendOpKind = Literal[
     'EXCEPTION_NEW_BUILTIN',
     'EXCEPTION_NEW_BUILTIN_EMPTY',
     'EXCEPTION_NEW_BUILTIN_ONE',
-    'EXCEPTION_NEW_FROM_CLASS',
     'EXCEPTION_PENDING',
     'EXCEPTION_POP',
     'EXCEPTION_PUSH',
@@ -746,7 +745,6 @@ WireOpKind = Literal[
     'exception_new_builtin',
     'exception_new_builtin_empty',
     'exception_new_builtin_one',
-    'exception_new_from_class',
     'exception_pending',
     'exception_pop',
     'exception_push',
@@ -1254,7 +1252,6 @@ class FrontendKinds:
     EXCEPTION_NEW_BUILTIN: Final = 'EXCEPTION_NEW_BUILTIN'
     EXCEPTION_NEW_BUILTIN_EMPTY: Final = 'EXCEPTION_NEW_BUILTIN_EMPTY'
     EXCEPTION_NEW_BUILTIN_ONE: Final = 'EXCEPTION_NEW_BUILTIN_ONE'
-    EXCEPTION_NEW_FROM_CLASS: Final = 'EXCEPTION_NEW_FROM_CLASS'
     EXCEPTION_PENDING: Final = 'EXCEPTION_PENDING'
     EXCEPTION_POP: Final = 'EXCEPTION_POP'
     EXCEPTION_PUSH: Final = 'EXCEPTION_PUSH'
@@ -1786,7 +1783,6 @@ class WireKinds:
     EXCEPTION_NEW_BUILTIN: Final = 'exception_new_builtin'
     EXCEPTION_NEW_BUILTIN_EMPTY: Final = 'exception_new_builtin_empty'
     EXCEPTION_NEW_BUILTIN_ONE: Final = 'exception_new_builtin_one'
-    EXCEPTION_NEW_FROM_CLASS: Final = 'exception_new_from_class'
     EXCEPTION_PENDING: Final = 'exception_pending'
     EXCEPTION_POP: Final = 'exception_pop'
     EXCEPTION_PUSH: Final = 'exception_push'
@@ -2293,7 +2289,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'EXCEPTION_NEW_BUILTIN': 'exception_new_builtin',
     'EXCEPTION_NEW_BUILTIN_EMPTY': 'exception_new_builtin_empty',
     'EXCEPTION_NEW_BUILTIN_ONE': 'exception_new_builtin_one',
-    'EXCEPTION_NEW_FROM_CLASS': 'exception_new_from_class',
     'EXCEPTION_PENDING': 'exception_pending',
     'EXCEPTION_POP': 'exception_pop',
     'EXCEPTION_PUSH': 'exception_push',
@@ -2821,7 +2816,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "exception_new_builtin",
         "exception_new_builtin_empty",
         "exception_new_builtin_one",
-        "exception_new_from_class",
         "exception_pending",
         "exception_pop",
         "exception_push",
@@ -3330,7 +3324,6 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "EXCEPTION_NEW_BUILTIN",
         "EXCEPTION_NEW_BUILTIN_EMPTY",
         "EXCEPTION_NEW_BUILTIN_ONE",
-        "EXCEPTION_NEW_FROM_CLASS",
         "EXCEPTION_PENDING",
         "EXCEPTION_POP",
         "EXCEPTION_PUSH",
@@ -4749,7 +4742,6 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "exception_new_builtin": 4,
     "exception_new_builtin_empty": 4,
     "exception_new_builtin_one": 4,
-    "exception_new_from_class": 4,
     "exception_pending": 4,
     "exception_pop": 4,
     "exception_push": 4,
@@ -5408,7 +5400,6 @@ BINARY_IMAGE_HEAP_ALLOC_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "exception_new_builtin",
         "exception_new_builtin_empty",
         "exception_new_builtin_one",
-        "exception_new_from_class",
         "frozenset_new",
         "list_new",
         "object_new_bound",
@@ -5502,7 +5493,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "exception_new_builtin",
         "exception_new_builtin_empty",
         "exception_new_builtin_one",
-        "exception_new_from_class",
         "exception_pop",
         "exception_push",
         "exception_set_last",

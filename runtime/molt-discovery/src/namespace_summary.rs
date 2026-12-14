@@ -19,10 +19,10 @@ use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 
 use crate::TargetMinor;
 use crate::catalog_generated::{
-    BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BuiltinContainer, BuiltinMethodEffect,
-    CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, FrameSource, IMPORT_SPEC_ATTRIBUTES,
-    IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect, canonical_import_identity,
-    frame_source,
+    BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BUILTIN_TYPE_TEST_IDENTITIES, BuiltinContainer,
+    BuiltinMethodEffect, CODE_EXECUTION_CALL_IDENTITIES, FRAME_LOCALS, FrameSource,
+    IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING, MappingWriteScope, builtin_method_effect,
+    canonical_import_identity, frame_source,
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
@@ -585,12 +585,6 @@ struct MappingFlow {
     loads: Vec<NodeId>,
 }
 
-/// Builtins whose call hands the first argument to the class operand's
-/// metaclass (`__instancecheck__`, `__subclasscheck__`).
-const TYPE_TESTS: IdentityMask = PythonIdentity::BUILTIN_ISINSTANCE
-    .mask()
-    .union(PythonIdentity::BUILTIN_ISSUBCLASS.mask());
-
 impl MappingFlow {
     fn is_scope(tree: &Tree, node: NodeId) -> bool {
         matches!(
@@ -852,7 +846,7 @@ impl MappingFlow {
             && keywords.is_empty()
             && self
                 .builtin_at(tree, call, func_name)
-                .is_some_and(|identity| TYPE_TESTS.intersects(identity.mask()))
+                .is_some_and(|identity| BUILTIN_TYPE_TEST_IDENTITIES.intersects(identity.mask()))
             && self.builtin_class_operand(tree, *class)
         {
             return Some(Vec::new());
