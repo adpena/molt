@@ -1338,9 +1338,7 @@ def _execute_backend_compile(
                     or backend_emission_origin.producer.scope
                     != backend_env.get("MOLT_EMISSION_SCOPE")
                 ):
-                    raise ValueError(
-                        "one-shot emission names another producer scope"
-                    )
+                    raise ValueError("one-shot emission names another producer scope")
                 backend_emission_origin.verify_output(backend_output)
                 if backend_emission_origin.input != ir_lease.expected_input:
                     raise ValueError(
