@@ -5,7 +5,7 @@ use super::task::{TaskLayout, TaskLocal, TaskLocals};
 use super::{BodyRefusal, Emitter, Lowered, NamespaceEmission, Operand, StatementExit};
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::{
-    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GEN_YIELD_FROM_OFFSET, GENERATOR_RESUME_RETURNED,
+    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_RESUME_RETURNED, GeneratorEdgeSlot,
     SEQUENCE_STORAGE_WORD_BYTES,
 };
 use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
@@ -388,10 +388,18 @@ impl<'t> Emitter<'t> {
 
         // gi_yieldfrom exposes the delegate only while the activation is
         // suspended. Clear it before any resumed callback or exceptional edge.
-        self.store_task_word(GEN_YIELD_FROM_OFFSET as i64, iterator.clone(), pos);
+        self.store_task_word(
+            GeneratorEdgeSlot::YieldFrom.byte_offset() as i64,
+            iterator.clone(),
+            pos,
+        );
         self.suspend_yield(item, pos);
         let none = self.literal(&Constant::None, pos).name;
-        self.store_task_word(GEN_YIELD_FROM_OFFSET as i64, none.clone(), pos);
+        self.store_task_word(
+            GeneratorEdgeSlot::YieldFrom.byte_offset() as i64,
+            none.clone(),
+            pos,
+        );
         let thrown = self.task_value(GEN_THROW_OFFSET as i64, pos).name;
         let pending = self.emit_value(OpKind::IsNot, [thrown.clone(), none.clone()], pos);
         self.begin_if(pending, pos);

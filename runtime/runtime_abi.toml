@@ -1730,7 +1730,7 @@ type_tag = 0x54
 
 [generated_object_identity]
 revision = 82
-fingerprint = "e37d197b5aeed189"
+fingerprint = "2a787bcc8c356d87"
 
 [namespace_storage]
 bindings = ["slots", "cells", "ready"]

@@ -615,7 +615,7 @@ pub(crate) fn module_execution_target_has_body(name: &str) -> Option<bool> {
 pub(crate) fn module_alias_id(name: &str) -> Option<u32> {
     let registry = module_registry()?;
     let id = registry.id_of(name)?;
-    (registry.row(id).kind == MODULE_KIND_ALIAS).then_some(id)
+    (registry.row(id).kind == RegistryKind::Alias).then_some(id)
 }
 
 pub(crate) fn module_catalog_is_package(name: &str) -> Option<bool> {
