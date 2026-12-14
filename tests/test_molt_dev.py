@@ -17840,7 +17840,9 @@ def test_a_red_test_reruns_after_the_producer_its_rule_declares(
 
     (tmp_path / "tests").mkdir()
     for name in ("reader.py", "plain.py"):
-        (tmp_path / "tests" / name).write_text("def test_x():\n    pass\n")
+        (tmp_path / "tests" / name).write_text(
+            "def test_x():\n    pass\n", encoding="utf-8"
+        )
     config = GateConfig.parse(
         """
 [[rule]]
