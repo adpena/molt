@@ -16,6 +16,8 @@ from tools.benchmark_applications import applications as _applications
 BENCHMARKS: tuple[str, ...] = (
     "tests/benchmarks/bench_fib.py",
     "tests/benchmarks/bench_sum.py",
+    "tests/benchmarks/bench_sum_range_stop.py",
+    "tests/benchmarks/bench_sum_range_bounds.py",
     "tests/benchmarks/bench_sum_list.py",
     "tests/benchmarks/bench_sum_list_hints.py",
     "tests/benchmarks/bench_min_list.py",
