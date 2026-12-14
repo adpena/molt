@@ -37,11 +37,14 @@ from tests.test_molt_discovery_syntax import _cpython
 
 ROOT = Path(__file__).resolve().parents[1]
 
-pytestmark = pytest.mark.parametrize(
-    "target",
-    tuple(map(_parse_target_python_version, REQUIRED_TARGET_PYTHON_SHORT_VERSIONS)),
-    ids=lambda target: target.short,
-)
+pytestmark = [
+    pytest.mark.usefixtures("host_syntax_facts"),
+    pytest.mark.parametrize(
+        "target",
+        tuple(map(_parse_target_python_version, REQUIRED_TARGET_PYTHON_SHORT_VERSIONS)),
+        ids=lambda target: target.short,
+    ),
+]
 
 # Reads {"roots": [...]} on stdin; an empty list selects the target's own Lib.
 # Prints one JSON row per module: name, kind, tagged file, package, portions.
@@ -185,6 +188,9 @@ def _molt(
 
     def tag(path: Path) -> str:
         real = path.resolve()
+        if real in cache.upstream_sources:
+            assert cache._managed_lib is not None
+            return f"stdlib:{real.relative_to(cache._managed_lib).as_posix()}"
         for base, label in bases:
             if real.is_relative_to(base):
                 return f"{label}:{real.relative_to(base)}"
