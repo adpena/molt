@@ -2566,7 +2566,7 @@ def test_compilation_runtime_projection_receiver_independently_rejects_drift(
         projection=projection,
     )
     compilation = {
-        "schema": "molt.installed-compilation.v6",
+        "schema": "molt.installed-compilation.v7",
         "execution": projection.to_dict(),
         "root": sealed,
         "supervisor_generation": {},
@@ -3381,8 +3381,15 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
     if shared_runtime:
         native_inputs[second.id] = native_inputs[native.id]
 
+    from tests.test_tool_releases import _installed_demo
+
+    validator = (
+        None if shared_runtime or duplicate else _installed_demo(tmp_path, monkeypatch)
+    )
+
     def prepare() -> dict[str, object]:
         return consumer_replay.prepare_compilation(
+            validator=validator,
             evidence=evidence,
             compiler=compiler,
             launcher=launcher,
@@ -3418,7 +3425,7 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
     )
     prepared = prepare()
     assert staged == ["inputs"]
-    assert prepared["schema"] == "molt.installed-compilation.v6"
+    assert prepared["schema"] == "molt.installed-compilation.v7"
     assert prepared["origins"] == []
     assert prepared["cache_seed"] == []
     assert [row["id"] for row in prepared["cells"]] == [native.id, second.id]
@@ -3445,6 +3452,16 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
         policies.append(policy)
         assert config["command"] == cell["command"]
         assert config["cache_seed"] == "/app/cache/" + lane.id
+        if lane.target == "wasm":
+            from molt.tool_releases import discover_tool
+
+            assert validator is not None
+            managed = root / config["managed_tools"].lstrip("/")
+            projected = discover_tool(validator.release, managed.parent)
+            assert projected is not None
+            assert projected.executable_sha256 == validator.executable_sha256
+        else:
+            assert config["managed_tools"] is None
         assert config["cache_contract"] == {
             "kind": "native-archive" if lane.target == "native" else "wasm-object",
             "target_triple": "x86_64-unknown-linux-gnu"
@@ -3650,7 +3667,7 @@ def test_retained_compilation_replays_export_before_accepting_summary(
         )
     }
     compilation.update(
-        schema="molt.installed-compilation.v6",
+        schema="molt.installed-compilation.v7",
         origins=[],
         cache_seed=[],
         execution=args["projection"].to_dict(),
