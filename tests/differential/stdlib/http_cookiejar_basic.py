@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared
+# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared,env.read
 """Purpose: differential coverage for http cookiejar basic."""
 
 import socket
@@ -18,10 +18,12 @@ def server() -> None:
     srv.bind(("127.0.0.1", 0))
     port_holder.append(srv.getsockname()[1])
     srv.listen(1)
+    srv.settimeout(5.0)
     ready.set()
 
     # First request: set cookie
     conn, _addr = srv.accept()
+    conn.settimeout(5.0)
     conn.recv(1024)
     conn.sendall(
         b"HTTP/1.1 200 OK\r\n"
@@ -35,6 +37,7 @@ def server() -> None:
 
     # Second request: expect cookie
     conn, _addr = srv.accept()
+    conn.settimeout(5.0)
     data = conn.recv(2048).decode("latin-1")
     for line in data.split("\r\n"):
         if line.lower().startswith("cookie:"):
@@ -46,7 +49,8 @@ def server() -> None:
 
 t = threading.Thread(target=server)
 t.start()
-ready.wait(timeout=1.0)
+if not ready.wait(timeout=5.0):
+    raise TimeoutError("listener did not start")
 
 jar = http.cookiejar.CookieJar()
 handler = urllib.request.HTTPCookieProcessor(jar)
