@@ -527,6 +527,32 @@ cut to retire its callers, adapters or duplicate data before landing it.
 Use ordinary build and run witnesses that fail if the retired producer is
 called. The process census records which entry points still start CPython.
 
+### Progress on 2026-12-14
+
+| Authored Python lines from Git | Main `717d32d242` | Held front half `f97bfe6f2f` and cutover `c9c90aa3f9` |
+| --- | ---: | ---: |
+| Visitors, lowering, package and semantic analysis | 38,935 | 38,904 |
+| Compiler analysis | 34,543 | 27,513 |
+| CLI `frontend_*` | 5,842 | 5,425 |
+| Type facts and callable decoder | 572 | 670 |
+| Other CLI, including packaging | 132,748 | 124,541 |
+
+The held Rust graph removes work from discovery. Retiring the last production
+TIR-to-SimpleIR translation changes neither Python column. Whole-module
+production, source and command admission, typed function and runtime identity
+(HF-1086), the native driver and persisted dependency queries (HF-982) remain
+open. The December 20 completion date will slip. The target remains zero
+Python producers and the matched cold and ready throughput goals below.
+
+Before extending call binding, preserve activation and descriptor identity.
+HF-1191 reproduces when the optimizer binds and inlines a loop call. A generic
+call which happens to avoid inlining cannot qualify this case. The next measured
+loss is the list construction loop in the string prefix and suffix cells (HF-1195).
+The downstream report must distinguish a bound call from an unproved site
+across warm and cold compilation, including cached code generation.
+
+### Historical baseline
+
 | Python owner at `e642d6d5c5` | Hand-maintained files | Hand-maintained lines | Generated lines |
 | --- | ---: | ---: | ---: |
 | Frontend visitors | 25 | 15,897 | 0 |
