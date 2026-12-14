@@ -17814,9 +17814,10 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             [failure],
             [gates[0].bind_backend_profile(LandingBackendCargoProfile.RELEASE_FAST)],
         ) == (failure,)
-        gates = policy.red_failure_gates([failure]) + [
-            reader.bind_backend_profile(profile)
-        ]
+        config = GateConfig.parse("", "no rules", root=tmp_path)
+        gates = policy.red_failure_gates(
+            [failure], config, upstream_commit="0" * 40
+        ) + [reader.bind_backend_profile(profile)]
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run), mode=LandingMode(mode)
     )
@@ -17828,6 +17829,42 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             for argv, profile in observed.items()
             if argv[: len(gate.command)] == gate.command
         ]
+
+
+def test_a_red_test_reruns_after_the_producer_its_rule_declares(
+    tmp_path: Path,
+) -> None:
+    """A red test that reads another gate's product cannot pass alone: the
+    rerun takes its rule's gates in order, producer first."""
+    from tools import molt_dev_policy as policy
+
+    (tmp_path / "tests").mkdir()
+    for name in ("reader.py", "plain.py"):
+        (tmp_path / "tests" / name).write_text("def test_x():\n    pass\n")
+    config = GateConfig.parse(
+        """
+[[rule]]
+name = "pair"
+globs = ["src/**"]
+gates = ["python -m molt.cli build-pair", "python -m pytest -q tests/reader.py"]
+toolchains = ["python", "cargo"]
+""",
+        "producer and reader",
+        root=tmp_path,
+    )
+    red = [
+        MainFailure(FailureKind.TEST, "tests/reader.py::test_x"),
+        MainFailure(FailureKind.TEST, "tests/plain.py::test_x"),
+    ]
+    gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
+    assert [gate.command for gate in gates] == [
+        policy.red_test_gate(["tests/plain.py::test_x"]).command,
+        "python -m molt.cli build-pair",
+        "python -m pytest -q tests/reader.py",
+    ]
+    assert all(gate.try_run for gate in gates)
+    assert gates[1].rules == gates[2].rules == ("pair",)
+    assert policy.uncovered_red_failures(red, gates) == ()
 
 
 @pytest.mark.parametrize("fails", [False, True])

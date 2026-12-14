@@ -584,6 +584,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
     from tools.landing_receipt import LandingBackendCargoProfile
     from tools.molt_dev_policy import (
+        landing_gate_config,
         red_failure_gates,
         red_failures_left,
     )
@@ -774,7 +775,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             red = () if verdict is None else verdict.failures
             missing = red_failures_left(git, head, red, precheck.passed)
             if missing and not precheck.failed:
-                late = red_failure_gates(missing)
+                late = red_failure_gates(
+                    missing,
+                    landing_gate_config(git, repo, head)[1],
+                    upstream_commit=base,
+                )
                 progress.stage = FastStage.CATCH_UP
                 _step(
                     f"main's post-submit turned red during the gates; running its "

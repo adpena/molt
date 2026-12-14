@@ -1772,9 +1772,8 @@ def uncovered_red_failures(
     ran = {
         argument
         for gate in precheck
-        if isinstance(gate.command, tuple)
-        for argument in gate.command
-        if isinstance(argument, str) and argument.startswith("tests/")
+        for argument in gate.argv
+        if argument.startswith("tests/")
     }
     executions = {_red_gate_execution(gate) for gate in precheck}
     return tuple(
@@ -1894,14 +1893,72 @@ def red_failures_left(
     )
 
 
-def red_failure_gates(failures: Sequence[MainFailure]) -> list[SelectedGate]:
-    """The gates that run ``failures``: their tests as one try-run pytest gate,
-    each failed gate as itself."""
+def red_failure_gates(
+    failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
+) -> list[SelectedGate]:
+    """The gates that run ``failures``, each failed gate as itself.
+
+    A test that a rule's declared gate runs reruns with all of that rule's
+    gates in plan order, so the products it reads are built first. The other
+    tests run as one try-run pytest gate."""
+    from tools.proof_command_argv import pytest_arguments
+    from tools.proof_plan import bind_local_gate_command
+
     tests = [failure.name for failure in failures if failure.gate is None]
+    owned: set[str] = set()
+    declared: list[SelectedGate] = []
+    binding = LandingMode.PRESUBMIT.gate_binding
+    for rule in config.rules:
+        if binding not in rule.modes:
+            continue
+        argvs = [
+            tuple(shlex.split(command)) if isinstance(command, str) else command
+            for command in rule.gates
+        ]
+        named = {
+            test
+            for test in tests
+            if any(test in argv or test.partition("::")[0] in argv for argv in argvs)
+        }
+        if not named:
+            continue
+        owned |= named
+        for index, (command, argv) in enumerate(zip(rule.gates, argvs)):
+            prerequisite = config.prerequisites[f"local.{rule.name}.{index}"]
+            declared.append(
+                SelectedGate(
+                    bind_local_gate_command(
+                        command, upstream_commit=upstream_commit, landing_mode=binding
+                    ),
+                    prerequisite.toolchains,
+                    pytest=pytest_arguments(argv, root=config.root) is not None,
+                    cargo_target_access=prerequisite.cargo_target_access,
+                    pinned_assets=prerequisite.pinned_assets,
+                    try_run=True,
+                    rules=(rule.name,),
+                    commit=rule.commit,
+                    backend=rule.backend,
+                )
+            )
+    rest = [test for test in tests if test not in owned]
     return [
-        *([red_test_gate(tests)] if tests else []),
+        *([red_test_gate(rest)] if rest else []),
+        *dict.fromkeys(declared),
         *(failure.gate for failure in failures if failure.gate is not None),
     ]
+
+
+def landing_gate_config(git: Git, repo: Path, commit: str) -> tuple[str, GateConfig]:
+    """The gate policy text of ``commit`` and its parsed configuration."""
+    policy = git._run(["show", f"{commit}:tools/{GATES_CONFIG_NAME}"]).stdout
+    try:
+        config = GateConfig.parse(
+            policy, f"{commit}:tools/{GATES_CONFIG_NAME}", root=repo
+        )
+    except DriverError as exc:
+        # The selected commit's own gate policy is invalid.
+        raise CandidateFailure(str(exc), code=exc.code) from exc
+    return policy, config
 
 
 def select_landing_gates(
@@ -1934,14 +1991,7 @@ def select_landing_gates(
         raise DriverError(
             "presubmit selection requires an upstream commit", code=EXIT_USAGE
         )
-    policy = git._run(["show", f"{commit}:tools/{GATES_CONFIG_NAME}"]).stdout
-    try:
-        config = GateConfig.parse(
-            policy, f"{commit}:tools/{GATES_CONFIG_NAME}", root=repo
-        )
-    except DriverError as exc:
-        # The selected commit's own gate policy is invalid.
-        raise CandidateFailure(str(exc), code=exc.code) from exc
+    policy, config = landing_gate_config(git, repo, commit)
     if execution_os is not None and config.matrix_cells:
         config.selection_os = execution_os()
     if trigger_paths is not None:
@@ -2048,7 +2098,13 @@ def select_landing_gates(
         # after binding: a recorded gate already carries the base it failed
         # on, and it reruns on that base.
         gates = [gate.bind_backend_profile(profile) for gate in gates]
-        gates.extend(red_failure_gates(red_failures_left(git, commit, red, gates)))
+        gates.extend(
+            red_failure_gates(
+                red_failures_left(git, commit, red, gates),
+                config,
+                upstream_commit=diff_base or upstream or commit,
+            )
+        )
     bound = [gate.bind_backend_profile(profile) for gate in gates]
     return (
         policy,
