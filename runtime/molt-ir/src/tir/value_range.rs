@@ -10,6 +10,17 @@ enum KnownLength {
     SameAs(ValueId),
 }
 
+/// The fact that proved an index bound. A length fact holds only where no
+/// write to the container's length intervenes (HF-204), so a consumer checks
+/// the witness against the access before it relies on the bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LengthWitness {
+    /// The length the container received at its allocation.
+    Allocation(ValueId),
+    /// A `len(container)` read.
+    Read(ValueId),
+}
+
 // ---------------------------------------------------------------------------
 // Result
 // ---------------------------------------------------------------------------
@@ -264,11 +275,29 @@ impl ValueRangeResult {
         container: ValueId,
         index: ValueId,
     ) -> bool {
-        let proven = self.proves_index_in_bounds(bid, container, index)
-            || self.proves_index_lt_len_symbolically(bid, container, index);
-        proven
-            && (self.range_at(bid, index).fits_inline_int()
-                || self.symbolic_index_bound_fits_inline_window(bid, container, index))
+        self.index_bound_witness(bid, container, index).is_some()
+    }
+
+    /// The BCE query with its witness: the allocation or `len` read whose
+    /// length proves `0 <= index < len(container)` at `bid`, under the same
+    /// inline-window rule as [`Self::proves_index_in_bounds_conservatively`].
+    pub fn index_bound_witness(
+        &self,
+        bid: BlockId,
+        container: ValueId,
+        index: ValueId,
+    ) -> Option<LengthWitness> {
+        let witness = if self.proves_index_in_bounds(bid, container, index) {
+            LengthWitness::Allocation(self.resolve(container))
+        } else if self.proves_index_lt_len_symbolically(bid, container, index) {
+            let bound = self.symbolic_lt_bound.get(&(bid, self.resolve(index)))?;
+            LengthWitness::Read(self.resolve(*bound))
+        } else {
+            return None;
+        };
+        (self.range_at(bid, index).fits_inline_int()
+            || self.symbolic_index_bound_fits_inline_window(bid, container, index))
+        .then_some(witness)
     }
 
     /// CONSERVATIVELY prove `v`'s entire proven range fits the signed 47-bit
