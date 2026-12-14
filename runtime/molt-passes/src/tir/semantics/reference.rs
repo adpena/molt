@@ -3,6 +3,7 @@
 
 use super::{ConstVal as Value, evaluate_builtin_call, evaluate_op, literal, truth};
 use crate::BuiltinExc;
+use crate::tir::call_targets::static_call;
 use crate::tir::op_kinds_generated::{
     ALL_OPCODES, SccpConstantSeedRule, opcode_canonical_kind_table,
     opcode_sccp_constant_seed_rule_table,
@@ -12,14 +13,18 @@ use crate::tir::pass_manager::{
 };
 use crate::tir::passes::fast_path_expansion::guarded_targets;
 use crate::tir::serialize::{parse_function_text, print_function_text};
-use crate::tir::{IntRange, OpCode, TargetInfo, Terminator, TirFunction, TirOp, TirType, ValueId};
-use molt_ir::deterministic_hash::HashMap;
+use crate::tir::{
+    BlockId, IntRange, OpCode, TargetInfo, Terminator, TirFunction, TirModule, TirOp, TirType,
+    ValueId,
+};
+use molt_ir::FunctionId;
+use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::runtime_fn_generated::{RuntimeFn, numeric_runtime_fn};
 
 /// Outcomes are disjoint from inability to execute. An unhandled Python
 /// exception is observable even where no numeric result is produced.
 #[derive(Debug, PartialEq)]
-enum Outcome {
+pub(in crate::tir) enum Outcome {
     Return(Vec<Value>),
     Raised(BuiltinExc),
 }
@@ -45,9 +50,76 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<Outcome> {
     }
 }
 
+/// Resolve document rows, not vector positions. Extern rows may interleave
+/// bodies. Verify only the functions actually entered in this frozen module.
+struct Program<'a> {
+    module: &'a TirModule,
+    positions: Vec<Option<usize>>,
+    admitted: HashSet<FunctionId>,
+}
+
+impl<'a> Program<'a> {
+    fn new(module: &'a TirModule) -> Result<Self, String> {
+        if module.ids.len() != module.functions.len()
+            || module.ids.iter().any(|id| id.index() >= module.table.len())
+        {
+            return Err("invalid function table binding".into());
+        }
+        let positions = module.body_index();
+        for (position, (&id, body)) in module.ids.iter().zip(&module.functions).enumerate() {
+            if positions[id.index()] != Some(position)
+                || !module.table.defines(id)
+                || module.table.symbol(id) != body.name
+            {
+                return Err(format!("inconsistent function row {id:?}"));
+            }
+        }
+        Ok(Self {
+            module,
+            positions,
+            admitted: HashSet::default(),
+        })
+    }
+
+    fn enter(&mut self, id: FunctionId) -> Result<&'a TirFunction, String> {
+        let position = self
+            .positions
+            .get(id.index())
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("missing compiled body {id:?}"))?;
+        let body = &self.module.functions[position];
+        if !self.admitted.contains(&id) {
+            verify(body).map_err(|e| format!("function {id:?}: {e}"))?;
+            self.admitted.insert(id);
+        }
+        Ok(body)
+    }
+}
+
+fn verify(body: &TirFunction) -> Result<(), String> {
+    crate::tir::verify::verify_function(body).map_err(|e| format!("{e:?}"))?;
+    crate::tir::verify_exception_regions(body).map_err(|e| format!("{e:?}"))
+}
+
+/// A suspended call owns its register file. The shared fuel bounds both
+/// recursion and loops without consuming the host's call stack.
+struct Caller<'a> {
+    body: &'a TirFunction,
+    block: BlockId,
+    call: usize,
+    values: HashMap<ValueId, Value>,
+}
+
+enum Transfer {
+    Edge(BlockId, Vec<Value>),
+    Resume(BlockId, usize),
+}
+
 /// Only verified bodies may enter the stepper. The borrow freezes the body
 /// for every case in this execution batch, and expires at the next mutation.
 struct Verified<'a> {
+    program: Option<Program<'a>>,
     body: &'a TirFunction,
     values: HashMap<ValueId, Value>,
     arguments: Vec<Value>,
@@ -55,13 +127,23 @@ struct Verified<'a> {
 
 impl<'a> Verified<'a> {
     fn new(body: &'a TirFunction) -> Result<Self, String> {
-        crate::tir::verify::verify_function(body).map_err(|e| format!("{e:?}"))?;
-        crate::tir::verify_exception_regions(body).map_err(|e| format!("{e:?}"))?;
-        Ok(Self {
+        verify(body)?;
+        Ok(Self::frame(body, None))
+    }
+
+    fn linked(module: &'a TirModule, entry: FunctionId) -> Result<Self, String> {
+        let mut program = Program::new(module)?;
+        let body = program.enter(entry)?;
+        Ok(Self::frame(body, Some(program)))
+    }
+
+    fn frame(body: &'a TirFunction, program: Option<Program<'a>>) -> Self {
+        Self {
+            program,
             body,
             values: HashMap::default(),
             arguments: Vec::new(),
-        })
+        }
     }
 
     fn run(&mut self, inputs: &[Value], fuel: usize) -> Result<Outcome, String> {
@@ -76,24 +158,57 @@ impl<'a> Verified<'a> {
     ) -> Result<Outcome, String> {
         // Keep capacity across invocations of the same graph. Never use
         // a serialized id or allocation counter to size a dense array.
-        let body = self.body;
+        let mut body = self.body;
         let values = &mut self.values;
         values.clear();
         let args = &mut self.arguments;
-        let mut next = body.entry_block;
-        let mut incoming = inputs.to_vec();
-        loop {
+        let mut callers = Vec::<Caller<'_>>::new();
+        let mut transfer = Transfer::Edge(body.entry_block, inputs.to_vec());
+        'dispatch: loop {
+            let (next, start) = match transfer {
+                Transfer::Edge(next, incoming) => {
+                    let block = body.block(next);
+                    fuel = fuel
+                        .checked_sub(1 + block.ops.len())
+                        .ok_or_else(|| format!("fuel exhausted in {} at {next:?}", body.name))?;
+                    if incoming.len() != block.args.len() {
+                        return Err(format!("argument count at {next:?}"));
+                    }
+                    for (arg, value) in block.args.iter().zip(incoming) {
+                        values.insert(arg.id, value);
+                    }
+                    (next, 0)
+                }
+                Transfer::Resume(next, start) => (next, start),
+            };
             let block = body.block(next);
-            fuel = fuel
-                .checked_sub(1 + block.ops.len())
-                .ok_or_else(|| format!("fuel exhausted at {next:?}"))?;
-            if incoming.len() != block.args.len() {
-                return Err(format!("argument count at {next:?}"));
-            }
-            for (arg, value) in block.args.iter().zip(incoming) {
-                values.insert(arg.id, value);
-            }
-            for (index, op) in block.ops.iter().enumerate() {
+            for (index, op) in block.ops.iter().enumerate().skip(start) {
+                if let Some(call) = static_call(op) {
+                    let program = self.program.as_mut().ok_or_else(|| {
+                        format!("unlinked call {:?} at {next:?}/{index}", call.callee)
+                    })?;
+                    let callee = program.enter(call.callee)?;
+                    let binding = call.bind(callee).ok_or_else(|| {
+                        format!(
+                            "invalid arguments for {:?} at {next:?}/{index}",
+                            call.callee
+                        )
+                    })?;
+                    if binding.closure_callable.is_some() {
+                        return Err(format!("unsupported closure at {next:?}/{index}"));
+                    }
+                    let incoming = read(values, binding.positional)?;
+                    observe(op.opcode);
+                    callers.push(Caller {
+                        body,
+                        block: next,
+                        call: index,
+                        values: std::mem::take(values),
+                    });
+                    body = callee;
+                    transfer = Transfer::Edge(body.entry_block, incoming);
+                    continue 'dispatch;
+                }
                 args.clear();
                 for id in &op.operands {
                     args.push(lookup(values, id)?);
@@ -106,7 +221,10 @@ impl<'a> Verified<'a> {
                     op.opcode
                 };
                 if let Some(fault) = numeric_fault(code, args) {
-                    if body.has_exception_handling || body.has_exception_handlers() {
+                    if std::iter::once(body)
+                        .chain(callers.iter().map(|caller| caller.body))
+                        .any(|f| f.has_exception_handling || f.has_exception_handlers())
+                    {
                         return Err(format!(
                             "unsupported exception continuation at {next:?}/{index}"
                         ));
@@ -134,7 +252,19 @@ impl<'a> Verified<'a> {
             }
             let (target, args) = match &block.terminator {
                 Terminator::Return { values: ids } => {
-                    return read(values, ids).map(Outcome::Return);
+                    let returned = read(values, ids)?;
+                    let Some(caller) = callers.pop() else {
+                        return Ok(Outcome::Return(returned));
+                    };
+                    let call = &caller.body.block(caller.block).ops[caller.call];
+                    if returned.len() != call.results.len() {
+                        return Err(format!("invalid return arity from {}", body.name));
+                    }
+                    body = caller.body;
+                    *values = caller.values;
+                    values.extend(call.results.iter().copied().zip(returned));
+                    transfer = Transfer::Resume(caller.block, caller.call + 1);
+                    continue 'dispatch;
                 }
                 Terminator::Branch { target, args } => (*target, args),
                 Terminator::CondBranch {
@@ -176,10 +306,19 @@ impl<'a> Verified<'a> {
                 }
             };
             // Read the whole tuple before rebinding any loop argument.
-            incoming = read(values, args)?;
-            next = target;
+            transfer = Transfer::Edge(target, read(values, args)?);
         }
     }
+}
+
+/// Callers compare before and after observations independently of pass statistics.
+pub(in crate::tir) fn execute(
+    module: &TirModule,
+    entry: FunctionId,
+    inputs: &[Value],
+    fuel: usize,
+) -> Result<Outcome, String> {
+    Verified::linked(module, entry)?.run(inputs, fuel)
 }
 
 fn lookup(values: &HashMap<ValueId, Value>, id: &ValueId) -> Result<Value, String> {
