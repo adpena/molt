@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=signal.signal
 """Purpose: differential coverage for signal.strsignal, signal.valid_signals,
 signal.getsignal, signal.Signals."""
 

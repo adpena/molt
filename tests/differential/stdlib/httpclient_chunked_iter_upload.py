@@ -17,6 +17,7 @@ def server() -> None:
     srv.bind(("127.0.0.1", 0))
     port_holder.append(srv.getsockname()[1])
     srv.listen(1)
+    srv.settimeout(5.0)
     ready.set()
 
     conn, _addr = srv.accept()
@@ -47,7 +48,8 @@ def gen() -> list[bytes]:
 
 t = threading.Thread(target=server)
 t.start()
-ready.wait(timeout=1.0)
+if not ready.wait(timeout=5.0):
+    raise TimeoutError("listener did not start")
 
 conn = http.client.HTTPConnection("127.0.0.1", port_holder[0], timeout=1.0)
 conn.request("POST", "/", body=gen(), headers={"Transfer-Encoding": "chunked"})

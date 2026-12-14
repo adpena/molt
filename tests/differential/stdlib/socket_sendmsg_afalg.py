@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=net.socket,net.bind,net.listen
 """Purpose: differential coverage for socket.sendmsg_afalg (Linux-only)."""
 
 import socket

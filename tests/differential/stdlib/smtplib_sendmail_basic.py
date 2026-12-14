@@ -45,17 +45,20 @@ server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 
-host, port = server.server_address
-client = smtplib.SMTP(host, port, timeout=2)
-refused = client.sendmail(
-    "sender@example.com",
-    ["good@example.com", "bad@example.com"],
-    "Subject: test\r\n\r\nBody\r\n",
-)
-print(sorted(refused))
-print(refused["bad@example.com"][0])
-client.quit()
-
-server.shutdown()
-server.server_close()
-thread.join()
+try:
+    host, port = server.server_address
+    client = smtplib.SMTP(host, port, timeout=2)
+    refused = client.sendmail(
+        "sender@example.com",
+        ["good@example.com", "bad@example.com"],
+        "Subject: test\r\n\r\nBody\r\n",
+    )
+    print(sorted(refused))
+    print(refused["bad@example.com"][0])
+    client.quit()
+finally:
+    server.shutdown()
+    thread.join(timeout=5.0)
+    server.server_close()
+    if thread.is_alive():
+        raise TimeoutError("server did not stop after shutdown")
