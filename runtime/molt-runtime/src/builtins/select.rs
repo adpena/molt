@@ -600,6 +600,22 @@ fn release_bits(_py: &crate::PyToken<'_>, bits: &[u64]) {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+use libc as guest_poll;
+
+// Freestanding Wasm has no libc poll definitions. Its public event mask
+// uses the same short fields as wasm32-wasip1, independently of the host.
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+mod guest_poll {
+    pub(super) const POLLIN: i16 = 0x001;
+    pub(super) const POLLOUT: i16 = 0x002;
+    pub(super) const POLLERR: i16 = 0x1000;
+    pub(super) const POLLHUP: i16 = 0x2000;
+    pub(super) const POLLNVAL: i16 = 0x4000;
+    pub(super) const POLLRDNORM: i16 = POLLIN;
+    pub(super) const POLLWRNORM: i16 = POLLOUT;
+}
+
 pub(crate) fn molt_select_constants_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let mut pairs: Vec<u64> = Vec::new();
@@ -628,17 +644,17 @@ pub(crate) fn molt_select_constants_attached_body(_py: &crate::PyToken<'_>) -> u
         {
             // The host boundary carries IoEvents. Guest poll masks follow
             // wasi-libc's __header_poll.h even on a non-WASI host.
-            const READ: i64 = 0x001;
-            const WRITE: i64 = 0x002;
+            // wasi-libc declares this compatibility flag but Rust libc omits it.
+            const POLLPRI: i16 = 0x0200;
             push_const!("_HAS_POLL", 1);
-            push_const!("POLLIN", READ);
-            push_const!("POLLOUT", WRITE);
-            push_const!("POLLPRI", 0x0200);
-            push_const!("POLLERR", 0x1000);
-            push_const!("POLLHUP", 0x2000);
-            push_const!("POLLNVAL", 0x4000);
-            push_const!("POLLRDNORM", READ);
-            push_const!("POLLWRNORM", WRITE);
+            push_const!("POLLIN", i64::from(guest_poll::POLLIN));
+            push_const!("POLLOUT", i64::from(guest_poll::POLLOUT));
+            push_const!("POLLPRI", i64::from(POLLPRI));
+            push_const!("POLLERR", i64::from(guest_poll::POLLERR));
+            push_const!("POLLHUP", i64::from(guest_poll::POLLHUP));
+            push_const!("POLLNVAL", i64::from(guest_poll::POLLNVAL));
+            push_const!("POLLRDNORM", i64::from(guest_poll::POLLRDNORM));
+            push_const!("POLLWRNORM", i64::from(guest_poll::POLLWRNORM));
         }
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
