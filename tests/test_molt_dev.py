@@ -681,36 +681,25 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
 def test_a_red_test_the_candidate_removed_is_retired_not_selected(
     drv: ModuleType, origin_and_clone: tuple[Path, Path]
 ) -> None:
-    """A recorded red test whose file or definition the candidate removed is
-    resolved by removal (pytest would exit 5 on it, 2026-12-07); one that may
-    still collect stays a failure."""
+    """Collection decides removal. A deleted parameter case is removed (the
+    source parser kept it, and pytest exited 5 on a red main, 2026-12-14); a
+    deleted file is removed; a module that fails to import stays a failure."""
     from tools.molt_dev_policy import live_red_tests
 
     _, work = origin_and_clone
     _commit_file(work, "tests/test_gone.py", "def test_gone():\n    pass\n", "a")
-    head = _commit_file(
+    _git(work, "rm", "-q", "tests/test_gone.py")
+    _git(work, "commit", "-q", "--no-verify", "-m", "b")
+    _commit_file(
         work,
         "tests/test_kept.py",
-        "class TestLeaf(Base):\n    pass\n\n"
-        "class TestBody:\n    def test_here(self):\n        pass\n\n"
+        "import pytest\n\n@pytest.mark.parametrize('x', [1])\n"
         "def test_param(x):\n    pass\n",
-        "b",
+        "c",
     )
-    _git(work, "rm", "-q", "tests/test_gone.py")
-    _git(work, "commit", "-q", "--no-verify", "-m", "c")
-    _commit_file(work, "tests/test_broken.py", "def (:\n", "d")
-    head = _git(work, "rev-parse", "HEAD").stdout.strip()
-    kept = [
-        "tests/test_kept.py::test_param[1]",
-        "tests/test_kept.py::TestBody::test_here",
-        "tests/test_kept.py::TestLeaf::test_inherited",
-        "tests/test_broken.py::test_any",
-    ]
-    removed = [
-        "tests/test_gone.py::test_gone",
-        "tests/test_kept.py::test_removed",
-        "tests/test_kept.py::TestBody::test_removed",
-    ]
+    head = _commit_file(work, "tests/test_broken.py", "import missing_module_x\n", "d")
+    kept = ["tests/test_kept.py::test_param[1]", "tests/test_broken.py::test_any"]
+    removed = ["tests/test_gone.py::test_gone", "tests/test_kept.py::test_param[2]"]
     assert live_red_tests(drv.Git(work), head, [*removed, *kept]) == tuple(kept)
 
 
@@ -17478,6 +17467,34 @@ def test_a_red_record_names_failed_gates_that_named_no_test() -> None:
     assert crash.name == "python -m pytest tests/test_a.py"
 
 
+def test_a_gate_failure_carries_every_failing_name_and_the_first_report() -> None:
+    """A 20-line tail per stream lost two failures' names on 2026-12-13: the
+    run printed more after its summary. The failure message keeps them."""
+    from types import SimpleNamespace
+
+    stdout = "\n".join(
+        [
+            "____ test_one ____",
+            "    assert 1 == 2",
+            "E   AssertionError",
+            "____ test_two ____",
+            "E   KeyError",
+            "==== short test summary info ====",
+            "FAILED tests/test_a.py::test_one - AssertionError",
+            "FAILED tests/test_a.py::test_two - KeyError",
+            *(f"teardown line {index}" for index in range(60)),
+        ]
+    )
+    failure = molt_dev_gates.gate_failure(
+        1, 1.0, "pytest", [], None, SimpleNamespace(stdout=stdout, stderr="")
+    )
+    text = str(failure)
+    assert "FAILED tests/test_a.py::test_one" in text
+    assert "FAILED tests/test_a.py::test_two" in text
+    assert "E   AssertionError" in text and "E   KeyError" not in text
+    assert "teardown line" not in text
+
+
 def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) -> None:
     import json
     from types import SimpleNamespace
@@ -17797,9 +17814,10 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             [failure],
             [gates[0].bind_backend_profile(LandingBackendCargoProfile.RELEASE_FAST)],
         ) == (failure,)
-        gates = policy.red_failure_gates([failure]) + [
-            reader.bind_backend_profile(profile)
-        ]
+        config = GateConfig.parse("", "no rules", root=tmp_path)
+        gates = policy.red_failure_gates(
+            [failure], config, upstream_commit="0" * 40
+        ) + [reader.bind_backend_profile(profile)]
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run), mode=LandingMode(mode)
     )
@@ -17811,6 +17829,44 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             for argv, profile in observed.items()
             if argv[: len(gate.command)] == gate.command
         ]
+
+
+def test_a_red_test_reruns_after_the_producer_its_rule_declares(
+    tmp_path: Path,
+) -> None:
+    """A red test that reads another gate's product cannot pass alone: the
+    rerun takes its rule's gates in order, producer first."""
+    from tools import molt_dev_policy as policy
+
+    (tmp_path / "tests").mkdir()
+    for name in ("reader.py", "plain.py"):
+        (tmp_path / "tests" / name).write_text(
+            "def test_x():\n    pass\n", encoding="utf-8"
+        )
+    config = GateConfig.parse(
+        """
+[[rule]]
+name = "pair"
+globs = ["src/**"]
+gates = ["python -m molt.cli build-pair", "python -m pytest -q tests/reader.py"]
+toolchains = ["python", "cargo"]
+""",
+        "producer and reader",
+        root=tmp_path,
+    )
+    red = [
+        MainFailure(FailureKind.TEST, "tests/reader.py::test_x"),
+        MainFailure(FailureKind.TEST, "tests/plain.py::test_x"),
+    ]
+    gates = policy.red_failure_gates(red, config, upstream_commit="0" * 40)
+    assert [gate.command for gate in gates] == [
+        policy.red_test_gate(["tests/plain.py::test_x"]).command,
+        "python -m molt.cli build-pair",
+        "python -m pytest -q tests/reader.py",
+    ]
+    assert all(gate.try_run for gate in gates)
+    assert gates[1].rules == gates[2].rules == ("pair",)
+    assert policy.uncovered_red_failures(red, gates) == ()
 
 
 @pytest.mark.parametrize("fails", [False, True])

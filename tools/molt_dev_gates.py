@@ -258,6 +258,34 @@ def _classify_gate(
 #: to a width, so one oversized line cannot flood the caller's context.
 FAILURE_TAIL_LINES = 20
 FAILURE_TAIL_WIDTH = 400
+#: The first failure's own report is kept up to this many lines.
+FIRST_FAILURE_LINES = 60
+# pytest's summary lines and libtest's failed-test lines name each failure.
+_FAILURE_NAME = re.compile(r"^(?:(?:FAILED|ERROR) \S|test \S+ \.\.\. FAILED$)")
+# pytest's section header for one failure: "____ test_name ____".
+_FAILURE_SECTION = re.compile(r"^_{3,} .+ _{3,}$")
+
+
+def failure_summary(text: str) -> tuple[list[str], list[str]]:
+    """Every line that names a failure, and the first failure's report.
+
+    The writer keeps both whole: only passing output is cut. A 20-line tail
+    lost two failures' names on 2026-12-13 because the run printed more
+    after its summary.
+    """
+    lines = text.splitlines()
+    names = [line for line in lines if _FAILURE_NAME.match(line)]
+    first: list[str] = []
+    for index, line in enumerate(lines):
+        if _FAILURE_SECTION.match(line):
+            for later in lines[index : index + FIRST_FAILURE_LINES]:
+                if first and (
+                    _FAILURE_SECTION.match(later) or later.startswith("=====")
+                ):
+                    break
+                first.append(later)
+            break
+    return names, first
 
 
 def gate_output_dir(receipt_path: Path) -> Path:
@@ -613,16 +641,24 @@ def gate_failure(
     shown: str,
     gate_seconds: list[tuple[float, str]],
     record: Mapping[str, str] | None = None,
+    outcome: GateOutcome | None = None,
 ) -> GateFailure:
     """A selected gate exited nonzero: the candidate failed (the landing queue
-    bisects on this type). A fault of the runner itself stays a DriverError."""
+    bisects on this type). A fault of the runner itself stays a DriverError.
+    The failure's names and first report travel in the message, so a farm
+    receipt carries them to its caller whole."""
     kept = (
         f"    full stderr: {record['stderr_path']}\n"
         if record and "stderr_path" in record
         else ""
     )
+    summary = ""
+    if outcome is not None:
+        names, first = failure_summary(f"{outcome.stdout}\n{outcome.stderr}")
+        summary = "".join(f"{line[:FAILURE_TAIL_WIDTH]}\n" for line in (*names, *first))
     failure = GateFailure(
         f"gate failed (exit {rc}) after {elapsed:.1f} s: {shown}\n"
+        + summary
         + kept
         + gate_time_summary(gate_seconds)
         + "\n    Integration halts before push; fix the gate and re-run."
@@ -2171,7 +2207,7 @@ def _run_serial_gate(
         sys.stderr.write(gate_failure_report(outcome, record))
         sys.stderr.flush()
         timings = [*gate_seconds, (elapsed, shown)] if collection else gate_seconds
-        failure = gate_failure(rc, elapsed, shown, timings, record)
+        failure = gate_failure(rc, elapsed, shown, timings, record, outcome)
         failure.clean_closure = guard.descendants_closed is True
         raise failure
     if not collection:
@@ -2870,6 +2906,7 @@ def _run_executor_block(
             display(command.gate.command),
             gate_seconds,
             record,
+            outcome,
         )
         if collect:
             failure.shown = (

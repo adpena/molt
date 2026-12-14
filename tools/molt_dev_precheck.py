@@ -411,6 +411,16 @@ def _write_refused_record(
     return record
 
 
+class FarmQueued(StrEnum):
+    """What a precheck does when the farm would queue its gates. These are
+    the only outcomes; the precheck prints the one it took, once."""
+
+    # Every queued gate runs on this host.
+    RUN_HERE = "run here"
+    # Gates this host can run run here; gates bound to the farm's OS wait.
+    SPLIT = "run here, farm-only gates wait"
+
+
 def _farm_wait(repo: Path, gates: Sequence[SelectedGate]) -> str | None:
     """Why the farm's best host would queue ``gates`` (no slot, or no room
     beyond the busy slots' declared growth), or None if it admits them now."""
@@ -678,10 +688,12 @@ def precheck_landing(
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
         if remote and (wait := _farm_wait(repo, remote)) is not None:
             # 2026-12-13: a precheck waited 39.5 minutes for room a 2.5-hour
-            # postsubmit held, then failed a 7.4 s test. A precheck the farm
-            # would queue runs here instead.
-            _warn(f"the farm would queue this precheck ({wait}); it runs here")
-            remote = []
+            # postsubmit held, then failed a 7.4 s test. What this host can
+            # run runs here; only gates bound to the farm's OS wait for it.
+            here = config.foreign_cells()
+            remote = [gate for gate in remote if not config.runs_on(gate, here)]
+            choice = FarmQueued.SPLIT if remote else FarmQueued.RUN_HERE
+            _warn(f"farm queued ({wait}): {choice.value}, {len(remote)} gate(s) wait")
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
