@@ -288,9 +288,15 @@ pub(crate) const COLLECTION_FLAGS: PatternFlags = Py_TPFLAGS_MAPPING | Py_TPFLAG
 
 // c_ulong is 32 bits on WASI and Windows, independent of our storage word.
 const PATTERN_BITS: [(PatternFlags, u64); 3] = [
-    (Py_TPFLAGS_SEQUENCE, molt_codegen_abi::CLASS_PATTERN_SEQUENCE),
+    (
+        Py_TPFLAGS_SEQUENCE,
+        molt_codegen_abi::CLASS_PATTERN_SEQUENCE,
+    ),
     (Py_TPFLAGS_MAPPING, molt_codegen_abi::CLASS_PATTERN_MAPPING),
-    (_Py_TPFLAGS_MATCH_SELF, molt_codegen_abi::CLASS_PATTERN_MATCH_SELF),
+    (
+        _Py_TPFLAGS_MATCH_SELF,
+        molt_codegen_abi::CLASS_PATTERN_MATCH_SELF,
+    ),
 ];
 
 #[inline]
@@ -302,7 +308,8 @@ fn encode_patterns(flags: PatternFlags) -> u64 {
 
 #[inline]
 pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
-    let word = unsafe { &*ClassScalarStorage::declarations(class) }.load(super::AtomicOrdering::Acquire);
+    let word =
+        unsafe { &*ClassScalarStorage::declarations(class) }.load(super::AtomicOrdering::Acquire);
     PATTERN_BITS.into_iter().fold(0, |flags, (flag, bit)| {
         flags | (PatternFlags::from(word & bit != 0) * flag)
     })
@@ -351,6 +358,9 @@ pub(crate) unsafe fn class_install_pattern_flags(class: *mut u8, flags: PatternF
         );
     }
 }
+/// CPython's `set_flags_recursive` (Objects/typeobject.c): an immutable
+/// type keeps its flags, and a class whose collection flags already match
+/// stops the descent, so registering `str` as a Sequence changes nothing.
 pub(crate) unsafe fn class_register_collection(
     class: *mut u8,
     flags: PatternFlags,
@@ -359,6 +369,10 @@ pub(crate) unsafe fn class_register_collection(
     if flags == 0 {
         return Ok(());
     }
+    let settled = |ptr| unsafe {
+        super::class_has_policy(ptr, super::ClassLayoutPolicyFlag::Immutable)
+            || class_pattern_flags(ptr) & COLLECTION_FLAGS == flags
+    };
     let publish = |ptr| unsafe {
         class_install_pattern_flags(ptr, flags);
         molt_cpython_abi::bridge::GLOBAL_BRIDGE.publish_existing_type_flags(
@@ -367,12 +381,17 @@ pub(crate) unsafe fn class_register_collection(
             flags,
         )
     };
+    if settled(class) {
+        return Ok(());
+    }
     publish(class)?;
     let mut result = Ok(());
-    super::class_subclasses::for_each_descendant(class, |child| {
-        if result.is_ok() {
-            result = publish(child);
+    super::class_subclasses::walk_descendants(class, |child| {
+        if result.is_err() || settled(child) {
+            return false;
         }
+        result = publish(child);
+        true
     });
     result
 }
