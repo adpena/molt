@@ -423,8 +423,6 @@ git -C {shlex.quote(checkout)} checkout --quiet --detach {commit}
 cd {shlex.quote(checkout)}
 rustup show active-toolchain
 "$uv" sync --locked --group dev
-# The farm worker probes its Cargo toolchain closure before admitting gates.
-"$uv" run --locked python -m molt.tool_releases provision kache
 "$uv" run --locked molt doctor --json --strict
 """
 
@@ -3744,7 +3742,10 @@ def collect_farm_targets(
 
 
 def worker_environment(record: dict) -> dict[str, str]:
-    from molt.cargo_execution_policy import farm_build_cache_environment
+    from molt.cargo_execution_policy import (
+        RUST_COMPILER_CACHE_ENV,
+        farm_compile_cache_environment,
+    )
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
     from tools.proof_command_argv import proof_child_environment
@@ -3771,7 +3772,7 @@ def worker_environment(record: dict) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8"
     )
     root = Path(record["host"]["custody_root"])
-    # Linux builds share products and kache through the artifact root.
+    # Linux builds share products through the artifact root.
     # Mutable outputs belong to the run, including failures and cancellation.
     # Other platforms retain their existing slot and retirement contract.
     baseline["CARGO_TARGET_DIR"] = str(Path(record["stage"]) / "target" / "cargo")
@@ -3780,6 +3781,12 @@ def worker_environment(record: dict) -> dict[str, str]:
     # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
     baseline["CARGO_INCREMENTAL"] = "0"
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
+    # Farm gates run rustc directly (HF-1028). A kache daemon self-spawns
+    # inside the first compiling gate and serves every gate of every run on
+    # the host; the spawner's process-tree closure then kills it with other
+    # gates' compiles in flight. Each run builds a fresh target from a new
+    # commit, so the cache saved about 4 CPU-minutes a run (2026-12-14).
+    baseline[RUST_COMPILER_CACHE_ENV] = "off"
     host = record_host(record)
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
     # because proof commands run `uv` by name, then rustup's Cargo, which a CIM
@@ -3800,7 +3807,7 @@ def worker_environment(record: dict) -> dict[str, str]:
             if host.wsl_disk_gb is None
             else host.wsl_disk_gb * 1024**3
         )
-        env.update(farm_build_cache_environment(device_bytes))
+        env.update(farm_compile_cache_environment(device_bytes))
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)

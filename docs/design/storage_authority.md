@@ -694,7 +694,8 @@ the storage settings are streamlined, standardized and typed.
      collector runs before the floor admits or refuses. When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
-     2026-12-10). A Cargo child pays the build floor at its own spawn
+     2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
+     store holds only bytes from before 2026-12-14 and this empties it. A Cargo child pays the build floor at its own spawn
      (`guarded_cargo_volumes`), so a pytest gate that builds nothing pays
      none, and on Darwin it admits above any Lima run's reserved bound
      instead of refusing while one is held;
@@ -1313,7 +1314,10 @@ slot lock's holder for the slot's resident target, which a Linux run no
 longer writes. Liveness
 is reachability from these roots, as in a tracing collector; no age scan
 decides it. The slot lock is the fence (Gray and Cheriton's leases; fencing
-tokens): only its holder may end what the slot owns.
+tokens): only its holder may end what the slot owns. When the farm would
+queue a precheck, the choice is a threshold policy with the threshold at
+zero (delay-optimal offloading, e.g. arXiv 1510.09185): what this host can
+run runs here; only gates bound to the farm's OS wait.
 
 Slices 1 and 4 belong to stack S4 above. Go's [build workspace](https://go.dev/src/cmd/go/internal/work/action.go)
 is removed when its builder closes unless explicitly retained. The
