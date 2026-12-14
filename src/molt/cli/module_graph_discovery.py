@@ -1905,6 +1905,8 @@ def _discovery_pass(
                 continue
             described.add(resolved)
             snapshot = generation[1] if generation is not None else None
+            if snapshot is None and resolved in resolution_cache.upstream_sources:
+                snapshot = resolution_cache.source_cache[resolved]
             if snapshot is None:
                 snapshot = prefetched.get(path)
             try:
@@ -2577,6 +2579,16 @@ def _load_module_import_scan(
     record_premise_reads: bool = False,
 ) -> _LoadedModuleImportScan:
     """Admit source-only requests, then resolve filesystem edges in this operation."""
+    if path in resolution_cache.upstream_sources:
+        admitted_snapshot = resolution_cache.source_cache[path]
+        if (
+            source_snapshot is not None
+            and source_snapshot.sha256 != admitted_snapshot.sha256
+        ):
+            raise _module_source.PythonSourceChangedError(
+                f"{module_name}: source generation differs from admitted CPython member"
+            )
+        source_snapshot = admitted_snapshot
     scan_diagnostics = resolution_cache.import_scan_diagnostics
     started_ns = perf_counter_ns() if scan_diagnostics is not None else 0
     if namespace_premise is not None:

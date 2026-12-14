@@ -174,9 +174,9 @@ def managed_stdlib_root(checkout: Path, release: str) -> Path:
     probe = (
         "import sys, sysconfig; "
         "print(sys.implementation.name, sys.version.split()[0]); "
-        "print(sysconfig.get_path('stdlib'))"
+        "print(sys.base_prefix); print(sysconfig.get_path('stdlib'))"
     )
-    identity, _, lib = (
+    identity, _, locations = (
         _run(
             [str(executable), "-I", "-S", "-B", "-c", probe],
             checkout=checkout,
@@ -186,7 +186,15 @@ def managed_stdlib_root(checkout: Path, release: str) -> Path:
         .strip()
         .partition("\n")
     )
-    if identity != f"cpython {release}" or not Path(lib).is_absolute():
+    prefix, _, lib = locations.partition("\n")
+    if (
+        identity != f"cpython {release}"
+        or not Path(prefix).is_absolute()
+        or not Path(lib).is_absolute()
+        or not Path(lib)
+        .resolve(strict=True)
+        .is_relative_to(Path(prefix).resolve(strict=True))
+    ):
         raise UvEnvironmentError(
             f"expected CPython {release} Lib, got {identity} {lib}"
         )
