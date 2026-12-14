@@ -17478,6 +17478,34 @@ def test_a_red_record_names_failed_gates_that_named_no_test() -> None:
     assert crash.name == "python -m pytest tests/test_a.py"
 
 
+def test_a_gate_failure_carries_every_failing_name_and_the_first_report() -> None:
+    """A 20-line tail per stream lost two failures' names on 2026-12-13: the
+    run printed more after its summary. The failure message keeps them."""
+    from types import SimpleNamespace
+
+    stdout = "\n".join(
+        [
+            "____ test_one ____",
+            "    assert 1 == 2",
+            "E   AssertionError",
+            "____ test_two ____",
+            "E   KeyError",
+            "==== short test summary info ====",
+            "FAILED tests/test_a.py::test_one - AssertionError",
+            "FAILED tests/test_a.py::test_two - KeyError",
+            *(f"teardown line {index}" for index in range(60)),
+        ]
+    )
+    failure = molt_dev_gates.gate_failure(
+        1, 1.0, "pytest", [], None, SimpleNamespace(stdout=stdout, stderr="")
+    )
+    text = str(failure)
+    assert "FAILED tests/test_a.py::test_one" in text
+    assert "FAILED tests/test_a.py::test_two" in text
+    assert "E   AssertionError" in text and "E   KeyError" not in text
+    assert "teardown line" not in text
+
+
 def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) -> None:
     import json
     from types import SimpleNamespace

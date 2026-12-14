@@ -1313,7 +1313,10 @@ slot lock's holder for the slot's resident target, which a Linux run no
 longer writes. Liveness
 is reachability from these roots, as in a tracing collector; no age scan
 decides it. The slot lock is the fence (Gray and Cheriton's leases; fencing
-tokens): only its holder may end what the slot owns.
+tokens): only its holder may end what the slot owns. When the farm would
+queue a precheck, the choice is a threshold policy with the threshold at
+zero (delay-optimal offloading, e.g. arXiv 1510.09185): what this host can
+run runs here; only gates bound to the farm's OS wait.
 
 Slices 1 and 4 belong to stack S4 above. Go's [build workspace](https://go.dev/src/cmd/go/internal/work/action.go)
 is removed when its builder closes unless explicitly retained. The
