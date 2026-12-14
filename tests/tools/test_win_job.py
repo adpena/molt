@@ -1,7 +1,6 @@
 """Prove tools/win_job: closing the sole job handle reaps the child AND a
 grandchild spawned only after resume, so KILL_ON_JOB_CLOSE captures the whole
-build subtree with no race. This is the source-side guarantee behind the
-orphan-leak prevention (complement to tools/orphan_reaper.py's sweep net)."""
+build subtree with no race: the source-side orphan-leak prevention."""
 
 from __future__ import annotations
 

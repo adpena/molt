@@ -918,9 +918,28 @@ pub(crate) fn molt_codecs_bom_utf32_be_attached_body(_py: &crate::PyToken<'_>) -
 // charmap_build / charmap_decode / charmap_encode / make_identity_dict
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Build an encoding map from a decoding table string.
-/// Maps each character in the decoding table to its index (skipping U+FFFE).
-/// Returns a dict (int ordinal → int index).
+use crate::object::heap_kinds_generated::TYPE_ID_ENCODING_MAP;
+
+/// The compact representation reserves byte zero for U+0000. Each remaining
+/// entry packs a BMP key and the last byte decoding to it, in key order.
+struct EncodingMap {
+    len: usize,
+    entries: [u32; 255],
+}
+
+impl EncodingMap {
+    fn lookup(&self, code: u32) -> Option<u8> {
+        if code == 0 {
+            return Some(0);
+        }
+        let entries = &self.entries[..self.len];
+        let index = entries
+            .binary_search_by_key(&code, |entry| entry >> 8)
+            .ok()?;
+        Some(entries[index] as u8)
+    }
+}
+
 pub(crate) fn molt_codecs_charmap_build_attached_body(
     _py: &crate::PyToken<'_>,
     table_bits: u64,
@@ -934,12 +953,51 @@ pub(crate) fn molt_codecs_charmap_build_attached_body(
                 "charmap_build argument must be str",
             );
         };
-        // alloc_dict_with_pairs expects a flat &[u64] with alternating key, value
-        let mut flat_pairs: Vec<u64> = Vec::new();
-        for (i, ch) in table.chars().enumerate() {
-            if ch == '\u{FFFE}' {
-                continue;
+        // CPython considers at most the single-byte domain. Tables without
+        // a unique initial NUL, or containing non-BMP scalars, use a dict.
+        let table: Vec<_> = table.chars().take(256).collect();
+        if table.is_empty() {
+            return raise_exception::<_>(
+                _py,
+                BuiltinExc::TypeError,
+                "bad argument type for built-in operation",
+            );
+        }
+        if table[0] == '\0'
+            && table[1..]
+                .iter()
+                .all(|&ch| ('\u{1}'..='\u{ffff}').contains(&ch))
+        {
+            let mut entries = [0_u32; 255];
+            let mut len = 0;
+            for (idx, &ch) in table.iter().enumerate().skip(1) {
+                if ch == '\u{fffe}' {
+                    continue;
+                }
+                let entry = (ch as u32) << 8 | idx as u32;
+                match entries[..len].binary_search_by_key(&(ch as u32), |e| e >> 8) {
+                    Ok(i) => entries[i] = entry,
+                    Err(i) => {
+                        entries.copy_within(i..len, i + 1);
+                        entries[i] = entry;
+                        len += 1;
+                    }
+                }
             }
+            let total = size_of::<crate::MoltHeader>() + size_of::<EncodingMap>();
+            let ptr = crate::alloc_object(_py, total, TYPE_ID_ENCODING_MAP);
+            if ptr.is_null() {
+                return crate::builtins::exceptions::ExceptionSentinel::exception_sentinel();
+            }
+            // The heap descriptor declares an edge-free inline payload.
+            unsafe {
+                ptr.cast::<EncodingMap>()
+                    .write(EncodingMap { len, entries })
+            };
+            return MoltObject::from_ptr(ptr).bits();
+        }
+        let mut flat_pairs = Vec::with_capacity(table.len() * 2);
+        for (i, ch) in table.into_iter().enumerate() {
             flat_pairs.push(MoltObject::from_int(ch as i64).bits());
             flat_pairs.push(MoltObject::from_int(i as i64).bits());
         }
@@ -1275,6 +1333,15 @@ fn charmap_lookup_encode_char(
     out: &mut Vec<u8>,
     code: u32,
 ) -> Result<bool, u64> {
+    if unsafe { object_type_id(map_ptr) } == TYPE_ID_ENCODING_MAP {
+        // Only charmap_build publishes this kind. The mapping argument keeps it live.
+        let map = unsafe { &*map_ptr.cast::<EncodingMap>() };
+        if let Some(byte) = map.lookup(code) {
+            out.push(byte);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
     let key = MoltObject::from_int(code as i64).bits();
     let Some(value_bits) = (unsafe { crate::dict_get_in_place(_py, map_ptr, key) })
         .map_err(|()| MoltObject::none().bits())?
@@ -1352,11 +1419,14 @@ pub(crate) fn molt_codecs_charmap_encode_attached_body(
                 "mapping must be a dict or None",
             );
         };
-        if unsafe { object_type_id(map_ptr) } != TYPE_ID_DICT {
+        if !matches!(
+            unsafe { object_type_id(map_ptr) },
+            TYPE_ID_DICT | TYPE_ID_ENCODING_MAP
+        ) {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "mapping must be a dict or None",
+                "mapping must be a dict, EncodingMap or None",
             );
         }
         for (idx, ch) in input_str.chars().enumerate() {

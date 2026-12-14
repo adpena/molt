@@ -58,7 +58,7 @@ are not measurements of this revised cache schema.
 
 ### BUILD-TIME-R8 — durable per-phase attribution
 
-- Landed one canonical phase_attribution schema inside build diagnostics with per-phase seconds, share-of-total, ranked phases, child-link timings, and fail-closed flushing. tools/build_phase_attribution.py validates and prints the machine-checkable schema.
+- Landed one canonical phase_attribution schema inside build diagnostics with per-phase seconds, share-of-total, ranked phases, child-link timings, and fail-closed flushing. tools/build_phase_attribution.py (deleted on 2026-12-14 with no caller; recover it from 83ab8472c0) validated and printed the machine-checkable schema.
 - Link instrumentation records inclusive wasm-link time plus split-runtime processing, publication stripping, and fail-closed validation. Unreached phases are explicit zeroes; an early split-runtime failure records partial split processing instead of losing the sample.
 - Representative attributed witness row: 20260711T232839-pact-witness-acceptance-c8bde803db9842d4. The build reached the same known frontier, Split-runtime app is missing app-owned function export molt_main after symbol restoration at optimized-app; no support or wall-clock improvement is claimed.
 - Share breakdown from tmp/pact_witness_acceptance_queue/runs/20260711T232839-pact-witness-acceptance-c8bde803db9842d4/build/build_diagnostics.json: frontend lowering 82.40% (457.23s inclusive), wasm link 15.77% (87.52s inclusive), split-runtime processing 10.35% (57.43s), wasm-link core 5.42% (30.08s). The frontend aggregate contains IR lowering 39.93%, module graph 37.22%, and module analysis 5.02%.

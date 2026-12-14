@@ -644,6 +644,18 @@ drop = "none"
 metrics = "none"
 
 
+# An EncodingMap owns only packed Unicode scalar and byte pairs.
+[[kind]]
+name = "ENCODING_MAP"
+id = 262
+layout = "inline"
+edges = "none"
+cycle = "never"
+weakref = "deny"
+shape = "fixed"
+drop = "none"
+metrics = "none"
+
 # Immutable OBJECT subshape ABI. Selected before publication and used directly
 # for visit/clear/terminal-drop dispatch; poll functions and class identities are
 # construction inputs only and are never lifecycle rediscovery authorities.

@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import ast
+from functools import cache
+import hashlib
+import json
 import re
 import tomllib
 from dataclasses import dataclass
@@ -128,11 +131,32 @@ CODEC_DESCRIPTORS: tuple[CodecDescriptor, ...] = load_codec_descriptors()
 CHARMAP_CODECS: tuple[CharmapCodec, ...] = load_charmap_codecs()
 
 
-def _repo_encoding_assignments(module_name: str) -> dict[str, ast.AST]:
-    path = ENCODINGS / f"{module_name}.py"
-    if not path.exists():
-        raise ValueError(f"missing repo encoding module: {path.relative_to(ROOT)}")
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+@cache
+def _encoding_pins() -> tuple[str, dict[str, dict[str, str]]]:
+    from molt.python_interpreter import target_release_request
+    from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+
+    release = target_release_request(_DEFAULT_TARGET_PYTHON_VERSION).selector
+    pins = json.loads((ROOT / "config/cpython_stdlib_members.json").read_bytes())
+    return release, pins[release]["files"]
+
+
+@cache
+def _managed_lib(release: str) -> Path:
+    from molt.uv_environment import managed_stdlib_root
+
+    return managed_stdlib_root(ROOT, release)
+
+
+def _encoding_assignments(module_name: str) -> dict[str, ast.AST]:
+    release, files = _encoding_pins()
+    relative = f"encodings/{module_name}.py"
+    pin = files.get(relative)
+    path = _managed_lib(release) / relative if pin else ENCODINGS / f"{module_name}.py"
+    data = path.read_bytes()
+    if pin and hashlib.sha256(data).hexdigest() != pin["sha256"]:
+        raise ValueError(f"CPython {release} source digest mismatch: {path}")
+    tree = ast.parse(data, filename=str(path))
     assignments: dict[str, ast.AST] = {}
     for stmt in tree.body:
         if not isinstance(stmt, ast.Assign):
@@ -144,7 +168,7 @@ def _repo_encoding_assignments(module_name: str) -> dict[str, ast.AST]:
 
 
 def _raw_decoding_table(module_name: str) -> str:
-    assignments = _repo_encoding_assignments(module_name)
+    assignments = _encoding_assignments(module_name)
     try:
         table = ast.literal_eval(assignments["decoding_table"])
     except (KeyError, ValueError) as exc:
@@ -168,7 +192,7 @@ def _decode_table(module_name: str) -> tuple[int, ...]:
 
 
 def _encoding_map(module_name: str) -> dict[int, int] | None:
-    assignments = _repo_encoding_assignments(module_name)
+    assignments = _encoding_assignments(module_name)
     value = assignments.get("encoding_map")
     if value is None:
         return None
@@ -301,6 +325,9 @@ def _python_alias_entries() -> tuple[tuple[str, str], ...]:
         for path in ENCODINGS.glob("*.py")
         if path.name not in {"__init__.py", "aliases.py"}
     }
+    available_modules.update(
+        Path(path).stem for path in _encoding_pins()[1] if path.startswith("encodings/")
+    )
     entries: dict[str, str] = {}
     for alias_name, module_name in _load_aliases().items():
         if module_name not in available_modules:

@@ -49,9 +49,9 @@ pub(crate) unsafe fn alloc_instance_for_class(_py: &PyToken<'_>, class_ptr: *mut
     // Default type construction and explicit object.__new__ converge here.
     // A plain class allocation cannot supply an adapter's native poll payload.
     let class_bits = MoltObject::from_ptr(class_ptr).bits();
-    if crate::builtins::classes::builtin_classes_if_initialized(_py)
-        .is_some_and(|classes| classes.is_poll_adapter_class(class_bits))
-    {
+    if crate::builtins::classes::builtin_classes_if_initialized(_py).is_some_and(|classes| {
+        classes.is_poll_adapter_class(class_bits) || class_bits == classes.encoding_map
+    }) {
         let name = class_name_for_error(class_bits);
         return raise_exception::<_>(
             _py,
