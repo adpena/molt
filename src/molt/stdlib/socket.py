@@ -234,7 +234,6 @@ class _SocketFile:
         errors: str | None = None,
         newline: str | None = None,
     ) -> None:
-        self._sock = sock
         self._mode = mode
         self._binary = "b" in mode
         self._readable = "r" in mode or "+" in mode
@@ -245,8 +244,11 @@ class _SocketFile:
         self._buffering = buffering
         self._closed = False
         self._reader: Any | None = None
+        self._writer = None
+        if self._writable:
+            self._writer = sock.dup()
         if self._readable:
-            handle = self._sock._require_handle()
+            handle = sock._require_handle()
             self._reader = _require_socket_intrinsic(
                 _molt_socket_reader_new, "molt_socket_reader_new"
             )(handle)
@@ -255,13 +257,21 @@ class _SocketFile:
     def closed(self) -> bool:
         return self._closed
 
-    def close(self) -> None:
-        if self._reader is not None:
-            _require_socket_intrinsic(
-                _molt_socket_reader_drop, "molt_socket_reader_drop"
-            )(self._reader)
-            self._reader = None
+    def close(self, _drop=_molt_socket_reader_drop) -> None:
+        reader = self._reader
+        writer = self._writer
+        self._reader = self._writer = None
         self._closed = True
+        try:
+            if reader is not None:
+                _drop(reader)
+        finally:
+            if writer is not None:
+                writer.close()
+
+    def __del__(self) -> None:
+        if not getattr(self, "_closed", True):
+            self.close()
 
     def flush(self) -> None:
         if self._closed:
@@ -323,7 +333,7 @@ class _SocketFile:
         raise RuntimeError("socket reader intrinsic returned invalid value")
 
     def _sendall(self, payload: bytes) -> None:
-        handle = self._sock._require_handle()
+        handle = self._writer._require_handle()
         _require_socket_intrinsic(_molt_socket_sendall, "sendall")(handle, payload, 0)
 
     def write(self, data: Any) -> int:

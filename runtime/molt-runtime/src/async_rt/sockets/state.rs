@@ -51,6 +51,9 @@ pub(super) struct MoltSocket {
     pub(super) inner: Mutex<MoltSocketInner>,
     pub(super) timeout: Mutex<Option<Duration>>,
     pub(super) closed: AtomicBool,
+    // Only socket handles and file views keep the descriptor open. Poller
+    // references pin the allocation, but must not postpone deregistration.
+    pub(super) owners: AtomicUsize,
     pub(super) refs: AtomicUsize,
 }
 
@@ -367,6 +370,7 @@ impl MoltSocket {
             }),
             timeout: Mutex::new(timeout),
             closed: AtomicBool::new(false),
+            owners: AtomicUsize::new(1),
             refs: AtomicUsize::new(1),
         }
     }
