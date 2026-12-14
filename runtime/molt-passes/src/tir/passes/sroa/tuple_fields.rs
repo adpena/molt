@@ -42,10 +42,7 @@ pub(crate) fn forward_materialized_tuple_fields(
     func: &mut TirFunction,
     am: &mut AnalysisManager,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "materialized_tuple_fields",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if !func.blocks().any(|block| {
         block.ops.iter().any(|op| {
             matches!(

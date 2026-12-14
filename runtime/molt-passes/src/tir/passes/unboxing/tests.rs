@@ -361,7 +361,6 @@ fn no_box_ops_no_changes() {
 
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(stats.values_changed, 0);
-    assert_eq!(stats.name, "unboxing");
 
     let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 1);

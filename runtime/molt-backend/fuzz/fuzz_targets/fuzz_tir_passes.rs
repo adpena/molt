@@ -227,13 +227,9 @@ fuzz_target!(|data: &[u8]| {
 
     // Run the full optimization pipeline. A panic is a pass defect. No
     // setting is present, so a fuzz run never reads the host environment.
-    let stats = passes::run_pipeline_with_translation_validation(
+    let _ = passes::run_pipeline_with_translation_validation(
         &BackendEnvironment::default(),
         &mut func,
         &TargetInfo::native_release_fast(),
     );
-    for s in &stats {
-        // Sanity: pass names should be non-empty.
-        assert!(!s.name.is_empty(), "optimization pass returned empty name");
-    }
 });

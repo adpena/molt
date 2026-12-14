@@ -84,10 +84,7 @@ fn run_planned(
     am: &mut AnalysisManager,
     frame_clears: Option<&mut BTreeMap<BlockId, FrameClear>>,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "drop_insertion",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     // Every invocation, including generator/coroutine polls, uses the same
     // ownership authority. Suspension is made explicit before analysis.

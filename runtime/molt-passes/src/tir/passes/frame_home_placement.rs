@@ -143,10 +143,7 @@ pub(crate) fn boxes_heap_int(op: &TirOp, repr: &Representation) -> bool {
 /// Forward a frame-home read to the published SSA view if the home still
 /// holds that view. Run after poll insertion and before drop insertion.
 pub fn forward_loads(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    let mut stats = PassStats {
-        name: "frame_home_forwarding",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if !eligible(func) || !func.frame_locals_exposed() {
         return stats;
     }
