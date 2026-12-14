@@ -769,7 +769,7 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
 
     assert "pub(crate) struct CanonicalObjectCache" in builders
     assert "canonical_objects: CanonicalObjectCache" in runtime_state_source
-    assert "intern_string_owned(_py, source)" in _rust_function(
+    assert "crate::object::builders::intern_string_owned(_py, source)" in _rust_function(
         sys_ext, "molt_sys_intern_attached_body"
     )
     intern = _rust_function(builders, "intern_string_owned")
@@ -792,9 +792,10 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
         "pub(crate) fn alloc_bytearray", 1
     )[0]
     assert "std::collections::HashSet" not in clear and "released.insert" not in clear
-    assert "singleton_ptrs" in clear and ".chain(owned_interned)" in clear
-    assert "entry.custody == InternedStringCustody::PoolImmortal" in clear
-    assert "interned.into_values()" in "".join(clear.split())
+    compact_clear = re.sub(r"\s+", "", clear)
+    assert "singleton_ptrs" in clear and ".chain(owned_interned)" in compact_clear
+    assert "entry.custody==InternedStringCustody::PoolImmortal" in compact_clear
+    assert "interned.into_values()" in compact_clear
 
 
 def test_raw_object_publication_is_explicit_on_every_backend_representation() -> None:

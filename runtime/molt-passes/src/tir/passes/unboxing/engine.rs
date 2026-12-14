@@ -11,10 +11,7 @@ use super::terminator::{replace_in_terminator, terminator_values};
 
 /// Run the unboxing elimination pass on `func`.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "unboxing",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let block_ids: Vec<u32> = func.block_ids().map(|b| b.0).collect();
     let use_map = build_use_map(func, &block_ids);

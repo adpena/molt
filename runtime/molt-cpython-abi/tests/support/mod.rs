@@ -548,9 +548,7 @@ pub fn stub_runtime_hooks() -> RuntimeHooks {
     molt_cpython_abi::hooks::STUB_HOOKS
 }
 
-/// Own the transaction in the test's lexical scope, before its fixture values.
-/// A cleanup assertion then belongs to that test instead of aborting the entire
-/// integration binary from a thread-local destructor.
+/// A final-release version record for `(major, minor)`.
 #[allow(dead_code)]
 pub fn fixture_python_version(
     (major, minor): (i64, i64),

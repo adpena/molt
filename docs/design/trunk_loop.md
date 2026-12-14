@@ -214,8 +214,8 @@ from the last green tree. Only a green verdict advances that baseline.
 Linux workers run in a nonce-named user service with `ExitType=main` and
 `KillMode=control-group`. Worker exit stops the whole service, including a
 cache daemon started by a cold Cargo gate. Systemd bounds the service,
-including slot admission and any gate, to 12 hours. Linux startup relies on
-that deadline and skips the sweep of other runs.
+including slot admission and any gate, to 12 hours. A launched run ends that
+long after its launch; any start polls it once past that end.
 The process entry point also starts and waits for that same service when a
 pinned controller launches the worker directly. It preserves the controller's
 original process acknowledgement. This lets a landing test a candidate's
@@ -298,12 +298,9 @@ bytecode mirrors of absent farm worktrees without walking live checkout caches
 and lets the build-record store trim entries at its usual retention age and cadence.
 Recorded farm scratch is eligible when its checkout owner is gone, its use
 stamp is idle, and its guard and use locks are clear. Eligibility uses the
-record and stamp. If more space is needed, the collector tries each recorded slot flock in last-use order, including slots
-removed from the current inventory. It uses the newer of the record and the
-target's last-use stamp. It tries stale toolchain partitions under the target's
-lock before handing the recorded coordinate to the Cargo collector. The newest
-partition stays with a retained target. A build or record lock protects the
-target. The collector measures free
+record and stamp. A Linux run builds in its stage's own target, so a slot's
+resident target has no writer; the admission probe that holds an idle slot's
+lock retires it before free space is measured. The collector measures free
 bytes after collection. Only a measured Lima backing deficit calls for
 `fstrim` on the filesystem holding the farm's custody root, so the Mac can
 reuse those blocks from the sparse VM image. The previous slot locations are

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use super::PassId;
 use super::blocks::Terminator;
 use super::function::TirFunction;
 use super::op_kinds_generated::{
@@ -389,9 +390,9 @@ struct PassStatsRecord<'a> {
 }
 
 impl<'a> PassStatsRecord<'a> {
-    fn from_stats(stats: &'a PassStats) -> Self {
+    fn from_stats(pass: PassId, stats: &'a PassStats) -> Self {
         Self {
-            name: stats.name,
+            name: pass.as_str(),
             values_changed: stats.values_changed,
             attrs_changed: stats.attrs_changed,
             ops_removed: stats.ops_removed,
@@ -529,7 +530,7 @@ struct PassDeltaRecord<'a> {
 pub(crate) fn emit_pass_delta(
     environment: &BackendEnvironment,
     func: &TirFunction,
-    pass_name: &'static str,
+    pass: PassId,
     mutation_class: Mutates,
     tti: &TargetInfo,
     stats: &PassStats,
@@ -541,11 +542,11 @@ pub(crate) fn emit_pass_delta(
         schema_version: PASS_DELTA_SCHEMA_VERSION,
         kind: "molt_tir_pass_delta",
         function: &func.name,
-        pass: pass_name,
+        pass: pass.as_str(),
         mutation_class: mutation_class_name(mutation_class),
         host: HostRecord::current(),
         target: TargetRecord::from_target_info(tti),
-        stats: PassStatsRecord::from_stats(stats),
+        stats: PassStatsRecord::from_stats(pass, stats),
         before,
         after,
         translation_validation,
@@ -1000,19 +1001,16 @@ mod tests {
                 &before.value_reprs,
                 &after.value_reprs,
             );
-        let stats = PassStats {
-            name: "noop",
-            ..PassStats::default()
-        };
+        let stats = PassStats::default();
         let record = PassDeltaRecord {
             schema_version: PASS_DELTA_SCHEMA_VERSION,
             kind: "molt_tir_pass_delta",
             function: &func.name,
-            pass: "noop",
+            pass: PassId::Dce.as_str(),
             mutation_class: mutation_class_name(Mutates::ReadOnly),
             host: HostRecord::current(),
             target: TargetRecord::from_target_info(&TargetInfo::native_release_fast()),
-            stats: PassStatsRecord::from_stats(&stats),
+            stats: PassStatsRecord::from_stats(PassId::Dce, &stats),
             before: &before,
             after: &after,
             translation_validation: &translation_validation,

@@ -923,6 +923,7 @@ mod tests {
             consumer: output_id,
             quiet: false,
             result_json: None,
+            late_tir: None,
             products: Vec::<ProductRow>::new(),
             files: vec![FileRow {
                 path: source_id,

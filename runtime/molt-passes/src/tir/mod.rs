@@ -10,6 +10,7 @@ pub mod lower_from_simple;
 pub mod lower_to_simple;
 pub mod module_phase;
 pub mod pass_delta;
+mod pass_id_generated;
 pub mod pass_manager;
 pub mod passes;
 mod semantics;
@@ -49,6 +50,7 @@ pub use self::fact_graph::{
 pub use self::function::{TirFunction, TirModule};
 pub use self::numeric_facts::{IntRange, ScevExpr, TripCount};
 pub use self::ops::{Dialect, OpCode, TirOp};
+pub use self::pass_id_generated::{PassId, PassSet};
 pub use self::target_info::{BuildProfile, ProfileData, TargetInfo, TargetKind};
 pub use self::types::{FuncSignature, TirType};
 pub use self::value_range::ValueRangeResult;

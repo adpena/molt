@@ -178,6 +178,21 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
             _release_lima_reservation(path, record)
 
 
+# One marker per run whose host allocations are not yet retired, under
+# <artifact root>/evidence/trunk-loop/open-runs/<host>/<run id>. A run's
+# creation writes it and its retirement deletes it, so a start reads only
+# open runs: the record glob cost 0.95 s over 1,748 molt-linux records
+# (2026-12-14) and Linux starts skipped it, so collected exec runs whose
+# collector died kept 13 GB of stages there.
+OPEN_RUNS: Final = "open-runs"
+
+
+def _open_run_marker(record_path: Path) -> Path:
+    # record: <trunk-loop>/<controller>/<host>/runs/<run id>/run.json
+    trunk, host = record_path.parents[4], record_path.parents[2].name
+    return trunk / OPEN_RUNS / host / record_path.parent.name
+
+
 def _write_run_record(path: Path, record: dict) -> None:
     write_json(path, record)
     if not RUN_TRANSITIONS[RunState(record["state"])]:
@@ -408,8 +423,6 @@ git -C {shlex.quote(checkout)} checkout --quiet --detach {commit}
 cd {shlex.quote(checkout)}
 rustup show active-toolchain
 "$uv" sync --locked --group dev
-# The farm worker probes its Cargo toolchain closure before admitting gates.
-"$uv" run --locked python -m molt.tool_releases provision kache
 "$uv" run --locked molt doctor --json --strict
 """
 
@@ -968,6 +981,7 @@ CANCEL_GRACE_S: Final = 20
 TERMINAL_RECORD: Final = "terminal.json"
 SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
 # Bound admission and every command, even after its collector disappears.
+# A launched run ends this long after its `launch_attempted_at`.
 ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
@@ -1581,9 +1595,11 @@ def start(
     host = selected_host(
         args.inventory, args.host, args.cell, landing=landing is not None
     )
-    # Gate requests retire their own completed run after collection.
-    if landing is None and host.os is not cross.HostOS.LINUX:
-        retire_terminal_runs(host.name, repo=repo)
+    # Every start retires the host's open terminal runs: a collector that
+    # died after collection left its run open. Gate requests leave
+    # live-state runs to their collectors. A launched run past the deadline
+    # its launch recorded is polled by any start.
+    retire_terminal_runs(host.name, repo=repo, orphans=landing is None)
     subject = exact_commit(args.commit, repo)
     controller = exact_commit("HEAD", repo)
     # The controller must be committed: copying dirty source would make the
@@ -1663,6 +1679,12 @@ def start(
         )
         if backing is not None:
             record["lima_backing_device"] = backing.device
+        marker = _open_run_marker(record_path)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            record_path.relative_to(record_path.parents[4]).as_posix(),
+            encoding="utf-8",
+        )
         _write_run_record(record_path, record)
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
@@ -1721,7 +1743,11 @@ def start(
             _write_run_record(record_path, record)
             raise
         # From here a worker may exist, so a dead starter no longer abandons.
-        record["launch_attempted_at"] = datetime.now(UTC).isoformat()
+        # Its end is set now: the service deadline bounds the worker, so a
+        # run still launched ORPHANED_RUN_AGE after this stamp is ended by
+        # the next start.
+        launched = datetime.now(UTC)
+        record["launch_attempted_at"] = launched.isoformat()
         write_json(record_path, record)
         try:
             if host.launcher == cross.DetachedLauncher.WSL_SESSION:
@@ -2816,6 +2842,7 @@ def retire_remote_run(
         )
     previous = record.get("remote_retirement") or {}
     if previous.get("status") == RemoteRetirement.RETIRED:
+        _open_run_marker(record_path).unlink(missing_ok=True)
         return RemoteRetirement.RETIRED
     try:
         status, detail = _retire_allocations(record_path, record, inventory=inventory)
@@ -2827,7 +2854,9 @@ def retire_remote_run(
         "detail": detail,
     }
     write_json(record_path, record)
-    if status is not RemoteRetirement.RETIRED:
+    if status is RemoteRetirement.RETIRED:
+        _open_run_marker(record_path).unlink(missing_ok=True)
+    else:
         print(
             f"trunk-loop: {record['run_id']} retirement {status}: {detail}", flush=True
         )
@@ -2996,13 +3025,16 @@ def retire_terminal_runs(
     repo: Path = _REPO_ROOT,
     inventory: tuple[cross_run.Host, ...] | None = None,
     now: datetime | None = None,
+    orphans: bool = True,
 ) -> dict[str, RemoteRetirement]:
-    """The owned retry: retire every terminal run of ``host_name`` not yet retired.
+    """The owned retry: retire every open terminal run of ``host_name``.
 
-    A landing without its collector has no publisher, so the sweep cancels
+    Only open runs are read (``OPEN_RUNS``). ``orphans`` also resolves
+    live-state runs whose owner is gone; gate requests leave those to their
+    collectors. A landing without its collector has no publisher, so the sweep cancels
     it to free the worker slot. Postsubmit and detached measurements stay
-    available for collection. After ``ORPHANED_RUN_AGE``, the sweep polls
-    those runs and legacy runs once without waiting. A preparing run whose
+    available for collection. ORPHANED_RUN_AGE after its launch, any start
+    polls a launched run once without waiting. A preparing run whose
     starter lease is free and that never tried a launch lost its starter
     before any worker could exist: the sweep abandons it. Every terminal
     state retires below.
@@ -3011,9 +3043,18 @@ def retire_terminal_runs(
 
     outcomes = {}
     now = now or datetime.now(UTC)
-    pattern = f"evidence/trunk-loop/*/{host_name}/runs/*/run.json"
-    for record_path in sorted(artifact_root(repo).glob(pattern)):
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+    trunk = artifact_root(repo) / "evidence" / "trunk-loop"
+    for marker in sorted((trunk / OPEN_RUNS / host_name).glob("*")):
+        record_path = trunk / marker.read_text(encoding="utf-8")
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            print(
+                f"trunk-loop: open run {marker.name} has no record; "
+                "its host allocations cannot be retired from here",
+                file=sys.stderr,
+            )
+            continue
         if record.get("schema") != SCHEMA:
             continue
         state = record.get("state")
@@ -3032,25 +3073,27 @@ def retire_terminal_runs(
                 )
                 continue
         if state == RunState.LAUNCHED:
-            aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
+            launched = datetime.fromisoformat(record["launch_attempted_at"])
+            ended = now > launched + ORPHANED_RUN_AGE
             request = record.get("landing")
             try:
                 if (
-                    alive is False
+                    orphans
+                    and alive is False
                     and request is not None
                     and authorities().FarmPurpose(request["purpose"])
                     is not authorities().FarmPurpose.POSTSUBMIT
                 ):
                     with collector_lease(record_path):
                         _cancel_leased(record_path, reason="its collector exited")
-                elif alive is not True and aged:
+                elif alive is not True and ended:
                     collect(record_path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
-        elif state == RunState.PREPARING and alive is False:
+        elif orphans and state == RunState.PREPARING and alive is False:
             # The starter writes the record before the OS frees its lease, so
             # this read is its last word.
             record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -3121,7 +3164,8 @@ def start_retirement(record_path: Path, *, inventory_path: Path) -> None:
 
 
 def slot_cargo_target(custody_root: Path, slot: int) -> Path:
-    """The recorded resident target for collection or non-Linux workers.
+    """The resident target of a non-Linux worker's slot. A Linux run holding
+    the slot retires it: Linux builds in the stage's own target.
 
     Cargo names a path package's artifacts by its path relative to the
     workspace root, so two run worktrees at different commits produce the same
@@ -3223,65 +3267,6 @@ def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
                 path.lstat().st_mode
             ):
                 yield int(slot), path
-
-
-def reclaim_slot_toolchain_partitions(
-    target: Path,
-    *,
-    custody: Path,
-    free: int,
-    required_free_bytes: int,
-    measure: Callable[[Path], int],
-    environ: Mapping[str, str],
-    proactive: bool,
-) -> int:
-    """Reclaim older compiler inputs while retaining the newest target graph."""
-    from tools import disk_guard
-
-    partitions = disk_guard.stale_toolchain_partitions(
-        target, now=time.time(), idle_s=0.0
-    )
-    if not partitions:
-        return free
-    root = target.parent.parent
-    scope = (custody, root)
-    config = disk_guard.GuardConfig.from_env(environ)
-    protected = disk_guard._protected_paths(scope, environ)
-    result = disk_guard.ReclaimResult("pressure", str(root), True, free, free)
-    device = custody.stat().st_dev
-
-    def still_eligible(candidate: disk_guard.Candidate, now: float) -> str | None:
-        if disk_guard._device_of(candidate.path) != device:
-            return "pressure-volume-changed"
-        if candidate.path not in disk_guard.stale_toolchain_partitions(
-            target, now=now, idle_s=0.0
-        ):
-            return "toolchain-partition-became-newest"
-        return disk_guard._pressure_skip_reason(
-            candidate, now=now, min_idle_s=config.min_idle_s, protected=protected
-        )
-
-    for path, used in sorted(partitions.items(), key=lambda row: row[1]):
-        if free >= required_free_bytes:
-            break
-        candidate = disk_guard.Candidate(path, "toolchain-partition", used)
-        removed, error, skipped = disk_guard._retire_candidate(
-            candidate,
-            root,
-            config,
-            scope_roots=scope,
-            now_fn=time.time,
-            eligible=still_eligible,
-            result=result,
-        )
-        if removed:
-            print(f"{path}: replaced toolchain partition")
-            free = measure(custody)
-            if proactive:
-                break  # One replaced partition per slot on the admission path.
-        elif error is not None or skipped is not None:
-            print(f"{path}: retained ({error or skipped})")
-    return free
 
 
 def reclaim_farm_host_temp(host: cross_run.Host, custody: Path) -> bool:
@@ -3474,19 +3459,11 @@ def collect_farm_targets(
     backing_deficit: bool = False,
 ) -> None:
     """Reclaim farm artifacts from their recorded last use on one host."""
-    from molt import artifact_index
     from molt.cache_eviction import reclaim_shortfall
-    from molt.checkout_state import LAST_USE_STAMP
     from molt.default_paths import _default_molt_cache
-    from molt.disk_capacity import _default_measure_free_bytes, minimum_headroom_bytes
+    from molt.disk_capacity import _default_measure_free_bytes
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
     from molt.file_publication import resolve_owned_path
-
-    def last_use(record_path: Path, target: Path) -> float:
-        used = record_path.stat().st_mtime
-        with contextlib.suppress(FileNotFoundError):
-            used = max(used, (target / LAST_USE_STAMP).stat().st_mtime)
-        return used
 
     if host.os is not authorities().HostOS.LINUX:
         print(f"{host.name}: farm targets retained without an inherited slot lock")
@@ -3554,139 +3531,6 @@ def collect_farm_targets(
                 free = _empty_idle_compile_caches(
                     host, custody, env, held_slot_fd, measure
                 )
-        if free < required_free_bytes:
-            candidates = []
-            for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):
-                target = slot_cargo_target(custody, slot)
-                root = target.parent.parent
-                index = artifact_index.index_for(root)
-                if index is None:
-                    continue
-                key = artifact_index.artifact_key(
-                    "cargo-target", PurePosixPath(target.relative_to(root).as_posix())
-                )
-                record_path = index.record_path(key)
-                try:
-                    used = last_use(record_path, target)
-                except FileNotFoundError:
-                    if target.exists():
-                        print(
-                            f"{host.name}: slot {slot} skipped: missing target record"
-                        )
-                    continue
-                candidates.append((used, slot, lock, target, record_path))
-            for used, slot, lock, target, record_path in sorted(candidates):
-                if free >= required_free_bytes:
-                    break
-                try:
-                    own = held_slot_fd is not None and os.path.samestat(
-                        os.fstat(held_slot_fd), lock.lstat()
-                    )
-                    if own:
-                        # Prove this descriptor, inherited from the worker, owns
-                        # the flock. Never unlock the supervisor's description.
-                        import fcntl
-
-                        assert held_slot_fd is not None
-                        fcntl.flock(held_slot_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        handle = None
-                    else:
-                        handle = _try_acquire_file_lock(lock, create=False)
-                except OSError as error:
-                    print(f"{host.name}: slot {slot} skipped: {error}")
-                    continue
-                if handle is None and not own:
-                    print(f"{host.name}: slot {slot} skipped: slot in use")
-                    continue
-                try:
-                    root = resolve_owned_path(target.parent.parent)
-                    index = artifact_index.index_for(root)
-                    if index is None:
-                        continue
-                    records = artifact_index.read_records(index)
-                    # Workers publish the one record under the slot lock.
-                    # Unknown coordinates would require blocking adoption.
-                    if (
-                        len(records) != 1
-                        or records[0].path != target
-                        or records[0].lease is not None
-                        or last_use(record_path, target) != used
-                        or any(p != target for p in artifact_index.cargo_targets(root))
-                    ):
-                        print(
-                            f"{host.name}: slot {slot} skipped: target record differs"
-                        )
-                        continue
-                    floor = minimum_headroom_bytes(env)
-                    free = measure(custody)
-                    bounded = not backing_deficit and free >= floor
-                    with (
-                        artifact_index._run_owner_lock(index, records[0].key) as owner,
-                        artifact_index.exclusive_artifact_use(target) as admitted,
-                    ):
-                        if (
-                            owner is not None
-                            and admitted
-                            and artifact_index.read_records(index) == records
-                        ):
-                            # Replaced compiler partitions have recorded last-use
-                            # keys. Exhaust those before a cold fingerprint search.
-                            free = reclaim_slot_toolchain_partitions(
-                                target,
-                                custody=custody,
-                                free=free,
-                                required_free_bytes=required_free_bytes,
-                                measure=measure,
-                                environ=env,
-                                proactive=proactive,
-                            )
-                            if free >= required_free_bytes:
-                                continue
-                            bounded = not backing_deficit and free >= floor
-                            # Only the actual shortfall justifies a full merge
-                            # by last use. A later admission can resume toward
-                            # the higher watermark from the run-owner cursor.
-                            goal = (
-                                required_free_bytes
-                                if bounded or backing_deficit
-                                else min(floor, required_free_bytes)
-                            )
-                            free = artifact_index.retire_superseded_units(
-                                records[0],
-                                _REPO_ROOT / "Cargo.lock",
-                                admission_owner=owner if bounded else None,
-                                required_free_bytes=goal,
-                                measure_free=lambda _: measure(custody),
-                            )
-                    # Do not evict a whole target on an incomplete search.
-                    if (
-                        own
-                        or proactive
-                        or bounded
-                        or (not backing_deficit and free >= floor)
-                    ):
-                        continue
-                    if free >= required_free_bytes:
-                        break
-                    report = artifact_index.collect_cargo_targets(
-                        (root,),
-                        mode=artifact_index.CollectMode.APPLY,
-                        required_free_bytes=required_free_bytes,
-                        measure_free=measure,
-                    )
-                    free = report.free_after
-                    for decision in report.decisions:
-                        verdict = decision.retire or decision.keep
-                        if verdict is not None:
-                            print(f"{decision.record.path}: {verdict.value}")
-                    if report.stall is not None:
-                        print(
-                            f"{host.name}: collector stopped after low reclamation gain: {report.stall}"
-                        )
-                        break
-                finally:
-                    if handle is not None:
-                        _release_file_lock(handle)
         after = measure(custody)
         print(f"{host.name}: free bytes before={before} after={after}")
         # Guest free blocks satisfy guest admission immediately. Returning
@@ -3698,7 +3542,10 @@ def collect_farm_targets(
 
 
 def worker_environment(record: dict) -> dict[str, str]:
-    from molt.cargo_execution_policy import farm_build_cache_environment
+    from molt.cargo_execution_policy import (
+        RUST_COMPILER_CACHE_ENV,
+        farm_compile_cache_environment,
+    )
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
     from tools.proof_command_argv import proof_child_environment
@@ -3725,7 +3572,7 @@ def worker_environment(record: dict) -> dict[str, str]:
         PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8"
     )
     root = Path(record["host"]["custody_root"])
-    # Linux builds share products and kache through the artifact root.
+    # Linux builds share products through the artifact root.
     # Mutable outputs belong to the run, including failures and cancellation.
     # Other platforms retain their existing slot and retirement contract.
     baseline["CARGO_TARGET_DIR"] = str(Path(record["stage"]) / "target" / "cargo")
@@ -3734,6 +3581,12 @@ def worker_environment(record: dict) -> dict[str, str]:
     # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
     baseline["CARGO_INCREMENTAL"] = "0"
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
+    # Farm gates run rustc directly (HF-1028). A kache daemon self-spawns
+    # inside the first compiling gate and serves every gate of every run on
+    # the host; the spawner's process-tree closure then kills it with other
+    # gates' compiles in flight. Each run builds a fresh target from a new
+    # commit, so the cache saved about 4 CPU-minutes a run (2026-12-14).
+    baseline[RUST_COMPILER_CACHE_ENV] = "off"
     host = record_host(record)
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
     # because proof commands run `uv` by name, then rustup's Cargo, which a CIM
@@ -3754,7 +3607,7 @@ def worker_environment(record: dict) -> dict[str, str]:
             if host.wsl_disk_gb is None
             else host.wsl_disk_gb * 1024**3
         )
-        env.update(farm_build_cache_environment(device_bytes))
+        env.update(farm_compile_cache_environment(device_bytes))
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)
@@ -4168,6 +4021,7 @@ def _acquire_worker_slot(
     overlap_floor: int | None,
     growth_bytes: int,
     reclaim: Callable[[int], None] = lambda _required: None,
+    retire_idle: Callable[[int], None] = lambda _index: None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4179,6 +4033,8 @@ def _acquire_worker_slot(
     When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
 
+    ``retire_idle`` ends an idle slot's state under the probe's lock, before
+    free space is measured, so state with no writer never refuses admission.
     A run short of disk room reclaims once and then runs or refuses with the
     numbers. It never waits for room: a precheck waited 2,368 s behind a
     post-submit's declared growth (2026-12-13).
@@ -4215,7 +4071,6 @@ def _acquire_worker_slot(
     try:
         while True:
             if _first_in_line(queue, ticket):
-                free = disk_usage(stage_root).free
                 # Probe every slot while holding the ticket. A held slot's
                 # declared growth stays charged until that holder's lock dies
                 # with its run, whether or not Cargo has written it yet.
@@ -4226,8 +4081,10 @@ def _acquire_worker_slot(
                         probe = _try_acquire_file_lock(path)
                         if probe is not None:
                             idle.append((index, probe))
+                            retire_idle(index)
                         else:
                             declared.append(_declared_slot_growth(path))
+                    free = disk_usage(stage_root).free
                     lone = len(idle) == len(locks)
                     room = overlap_room(free, declared)
                     # A lone writer may reach collection even below the floor.
@@ -4436,6 +4293,18 @@ def worker(record_path: Path) -> int:
             )
         measured = measured_run_growth(stage.parent) if demand.shared else None
         overlap_floor = demand.overlap_floor(host, env, measured)
+        custody = Path(record["host"]["custody_root"])
+
+        def retire_resident(index: int) -> None:
+            # A Linux run builds in its stage's own target, so a slot's
+            # resident target has no writer. The slot lock's holder ends it.
+            from molt.file_publication import durable_remove_path
+
+            resident = slot_cargo_target(custody, index).parents[1]
+            if resident.exists():
+                durable_remove_path(resident)
+                print(f"{host.name}: retired resident target {resident}", flush=True)
+
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
@@ -4448,6 +4317,7 @@ def worker(record_path: Path) -> int:
             reclaim=lambda required: collect_farm_targets(
                 host, required_free_bytes=required, environ=env
             ),
+            retire_idle=retire_resident if inherited_slot else lambda _index: None,
         )
         lock = slot.lock
         free_at_admission = disk_usage(stage.parent).free
@@ -4491,7 +4361,6 @@ def worker(record_path: Path) -> int:
                 reclaim_target_bytes,
             )
 
-            custody = Path(record["host"]["custody_root"])
             deficit = demand.reclaim_bytes
             goal = (
                 _default_measure_free_bytes(custody) + deficit

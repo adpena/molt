@@ -5271,7 +5271,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_RUST_COMPILER_CACHE",
       "output_neutral": false,
       "owner": "src/molt/cargo_execution_policy.py",
-      "summary": "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads set off.",
+      "summary": "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads and farm gates (HF-1028) set off.",
       "values": [
         "kache",
         "off"

@@ -297,6 +297,14 @@ the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
 gates in 2,177 s when a post-submit turned red; it was refused for one test
 it could have run in seconds.
 
+A verdict is a fact about its commit, not about main. A landing that ran and
+passed every failure a red verdict names, then reached main, records the
+discharge in the evidence store's one `postsubmit-repair.json` slot. Health
+readers then treat main as no longer red until the next decisive verdict.
+That verdict comes from the repair's own post-submit or a later one. A
+verdict that names no failure stays owed. On 2026-12-13 a stale red verdict
+held every landing for up to 90 minutes after its repair was on main.
+
 Once the failed landing receipt is durable and gate custody is closed,
 unproved obligations stop the selected requests. Use the same terminal
 result as a closed farm refusal. Record `red_main` for missing red replay

@@ -149,7 +149,11 @@ writes `run.json` before any remote work; `collect` reads the worker's
   terminal record (`RemoteRetirement`: `RETIRED`, `DEFERRED` while the worker
   runs, `FAILED`), never a new `RunState`. A farm gate returns its durable
   `COLLECTED` result after handing that run's retirement to the existing
-  detached supervisor. Linux startup skips whole-host sweeps. Its systemd
+  detached supervisor. A run's creation writes an open-run marker
+  (`trunk_loop.OPEN_RUNS`) and its retirement deletes it. Every start retires
+  the host's open terminal runs, so a collector that died after collection
+  leaves no stage behind. A launched run ends `ORPHANED_RUN_AGE` (the service
+  deadline) after its launch; any start polls it once past that. Linux's systemd
   service deadline closes a stuck worker even after its collector exits.
   Explicit maintenance uses `trunk_loop retire --host HOST` or
   `trunk_loop retire --record RUN`. Allocations come only from a record whose host

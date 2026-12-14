@@ -4,8 +4,10 @@
 # tools/gen_backend_protocol.py renders the Python types
 # (src/molt/build_record_schema_generated.py). A record is one MessagePack
 # value; every struct is an array of its fields in this order, and every enum
-# is the integer index of its variant. SCHEMA_DIGEST, the SHA-256 of this file,
-# is in the record, so any edit here makes every older record a miss.
+# is the integer index of its variant. `PassId` comes from
+# runtime/pass_registry.toml. SCHEMA_DIGEST, the SHA-256 of this file followed
+# by the registry, is in the record, so an edit to either makes every older
+# record a miss.
 #
 # Paths are interned: `paths` is a table of nodes, each a parent index and one
 # component (OS bytes); a path field holds the index of its last node, and
@@ -200,6 +202,14 @@ fields = [
 ]
 
 [[struct]]
+name = "LateTirFacts"
+doc = "What the backend's TIR pipeline produced for the selected output (docs/design/foundation/25_op_kind_registry.md, \"Program digest and early cutoff\")."
+fields = [
+  { name = "digest", type = "bytes32", doc = "SHA-256 over the canonical terminal TIR of every emitted row and the target plan." },
+  { name = "passes_fired", type = "[PassId]", doc = "Each pass that changed at least one function body, in registry order." },
+]
+
+[[struct]]
 name = "BuildRecord"
 doc = "What one successful build read and published."
 fields = [
@@ -218,6 +228,7 @@ fields = [
   { name = "use_stamp", type = "bytes?", doc = "The environment's checkout-state use stamp a hit renews, never creates." },
   { name = "maintained_at_ns", type = "i64", doc = "Successful record publication time; one-day expiry lets the ordinary build schedule maintenance." },
   { name = "result_json", type = "str?", doc = "The successful structured build response, bound to the recorded output family." },
+  { name = "late_tir", type = "LateTirFacts?", doc = "The backend's late-TIR facts; absent when no backend emission reported them." },
 ]
 
 [[struct]]

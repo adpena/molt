@@ -694,7 +694,8 @@ the storage settings are streamlined, standardized and typed.
      collector runs before the floor admits or refuses. When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
-     2026-12-10). A Cargo child pays the build floor at its own spawn
+     2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
+     store holds only bytes from before 2026-12-14 and this empties it. A Cargo child pays the build floor at its own spawn
      (`guarded_cargo_volumes`), so a pytest gate that builds nothing pays
      none, and on Darwin it admits above any Lima run's reserved bound
      instead of refusing while one is held;
@@ -1242,11 +1243,9 @@ the hint and merge the last-use order across all eligible shared packages.
 
 On 12 December Lima run 9eeb6725 started at 25,902,854,144 bytes free.
 The full lookup cost 7.188 s before the collector reached two replaced
-toolchain partitions. Try those recorded partitions first under the same
-locks. Measure again before selecting a unit search. Stop an exhaustive
-search as soon as the floor is restored. A backing deficit has its own
-measured goal. Subsequent admissions continue toward the watermark within
-the ordinary per-slot slice.
+toolchain partitions of a slot target. Linux slot targets have no writer
+since runs build in their stage's own target, so that collector branch is
+deleted; the admission probe retires a slot's leftover target whole.
 
 Lima e30f81ee started with 28,947,570,688 bytes free. The admission
 path skipped all replaced partitions, including one last modified at
@@ -1306,6 +1305,17 @@ build nor whole-landing latency is qualified by this sample.
 4. A host check at run start: any process or directory that no record
    names is reported and retired by the collector. A host that drifts
    from image plus stores is a failure, not a habit.
+
+Each piece of run state gets its end when it is created: an open-run marker
+at the record's birth, the launch stamp plus the service deadline, and the
+slot lock's holder for the slot's resident target, which a Linux run no
+longer writes. Liveness
+is reachability from these roots, as in a tracing collector; no age scan
+decides it. The slot lock is the fence (Gray and Cheriton's leases; fencing
+tokens): only its holder may end what the slot owns. When the farm would
+queue a precheck, the choice is a threshold policy with the threshold at
+zero (delay-optimal offloading, e.g. arXiv 1510.09185): what this host can
+run runs here; only gates bound to the farm's OS wait.
 
 Slices 1 and 4 belong to stack S4 above. Go's [build workspace](https://go.dev/src/cmd/go/internal/work/action.go)
 is removed when its builder closes unless explicitly retained. The

@@ -382,6 +382,7 @@ def test_cached_object_origin_preserves_its_condition_without_claiming_codegen(
         BackendEmissionOrigin,
         BackendEmissionProducer,
     )
+    from molt.build_record_schema_generated import LateTirFacts
 
     archive = tmp_path / "archive"
     archive.write_text("owned archive", encoding="utf-8")
@@ -392,6 +393,7 @@ def test_cached_object_origin_preserves_its_condition_without_claiming_codegen(
         hashlib.sha256(content).hexdigest(),
         len(content),
         BackendCodegenOrigin(12345, ()),
+        LateTirFacts(digest=bytes(32), passes_fired=()),
     )
     payload = origin.payload()
     payload["codegen"] = {"kind": "cached-object", "cache_key": "a" * 64}

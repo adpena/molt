@@ -298,12 +298,14 @@ def retire_landed_branches(
 
     The source branch goes when its every commit is represented on upstream,
     together with the worktree that has it checked out (through
-    `cleanup_worktree`, which refuses dirty or unrepresented work). Then every
-    other local branch whose tip is an ancestor of upstream goes. A merged
-    `lane/` branch with its own landed commits retires through `lane retire`,
-    which also closes its record; a lane still at its base is new work and
-    stays. `keep` names refs that must stay (the local upstream branch).
-    A branch another worktree still has checked out stays and is reported.
+    `cleanup_worktree`, which refuses dirty or unrepresented work). Then a
+    merged `lane/` branch with its own landed commits retires through `lane
+    retire`, which also closes its record; a lane still at its base is new
+    work and stays. No other branch ends here: a branch's end is an event its
+    owner writes (its own landing, or `cleanup --force <sha>`). Every branch
+    sits on upstream when it is created, so "merged" alone retired fresh work
+    (2026-12-13: an empty lane and a new worktree within minutes of their
+    creation). `keep` names refs that must stay (the local upstream branch).
     Nothing is deleted silently and no failure is swallowed. The returned
     list names only why the source stayed; sweep leftovers are warnings.
     """
@@ -345,40 +347,17 @@ def retire_landed_branches(
             "for-each-ref",
             f"--merged={upstream_ref}",
             "--format=%(refname) %(objectname)",
-            "refs/heads",
+            "refs/heads/lane",
         ]
     ).stdout.split("\n")
-    deleted = 0
     for line in filter(None, merged):
         ref, tip = line.split(" ")
         name = ref.removeprefix("refs/heads/")
-        if ref in keep or name == source:
+        if ref in keep or name == source or not name.startswith("lane/"):
             continue
-        if name.startswith("lane/"):
-            reason = _retire_merged_lane(git, name, tip, upstream_ref)
-            if reason is not None:
-                _warn(f"kept {name}: {reason}")
-            continue
-        worktree = held.get(ref)
-        if worktree is not None and worktree != main:
-            # A landed branch takes its checkout with it; cleanup still
-            # refuses a dirty tree or an untracked file.
-            rc = cleanup_worktree(
-                _driver().Git(worktree),
-                worktree,
-                upstream_ref,
-                ignore_globs,
-                force_sha=None,
-            )
-            if rc == EXIT_OK:
-                held.pop(ref)
-        if ref in held:
-            _warn(f"kept {name}: on {upstream_ref} but checked out in {held[ref]}")
-            continue
-        ref_git._run(["update-ref", "-d", ref, tip])
-        deleted += 1
-    if deleted:
-        _ok(f"deleted {deleted} local branch(es) already on {upstream_ref}")
+        reason = _retire_merged_lane(git, name, tip, upstream_ref)
+        if reason is not None:
+            _warn(f"kept {name}: {reason}")
     return kept
 
 

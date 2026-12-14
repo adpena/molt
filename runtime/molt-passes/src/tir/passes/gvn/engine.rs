@@ -16,10 +16,7 @@ use super::super::PassStats;
 use super::keys::{ValueKey, gvn_value_key, gvn_value_key_from_kind};
 
 pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    let mut stats = PassStats {
-        name: "gvn",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     if func.block_count() <= 1 && func.blocks().all(|b| b.ops.is_empty()) {
         return stats;

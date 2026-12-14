@@ -8,9 +8,48 @@ pub(super) fn socketserver_runtime() -> &'static Mutex<MoltSocketServerRuntime> 
             pending_by_server: HashMap::new(),
             pending_requests: HashMap::new(),
             request_server: HashMap::new(),
+            serving: HashMap::new(),
             closed_servers: HashSet::new(),
         })
     })
+}
+
+// The server argument stays rooted for the entire call. A shutdown request
+// stops new work, but only the last loop exit permits closing the listener.
+static SERVICE_STOPPED: std::sync::Condvar = std::sync::Condvar::new();
+
+pub(super) struct ServingLoop(u64);
+
+impl ServingLoop {
+    pub(super) fn enter(server: u64) -> Self {
+        let mut runtime = socketserver_runtime().lock().unwrap();
+        *runtime.serving.entry(server).or_default() += 1;
+        Self(server)
+    }
+
+    pub(super) fn wait_for_exit(server: u64) {
+        // Drop the runtime lock before resuming Python. The worker needs
+        // both to finish its last callback and publish completion.
+        let _release = crate::bridge::GilReleaseGuard::suspend();
+        let runtime = socketserver_runtime().lock().unwrap();
+        drop(
+            SERVICE_STOPPED
+                .wait_while(runtime, |state| state.serving.contains_key(&server))
+                .unwrap(),
+        );
+    }
+}
+
+impl Drop for ServingLoop {
+    fn drop(&mut self) {
+        let mut runtime = socketserver_runtime().lock().unwrap();
+        let count = runtime.serving.get_mut(&self.0).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            runtime.serving.remove(&self.0);
+            SERVICE_STOPPED.notify_all();
+        }
+    }
 }
 
 pub(super) fn socketserver_extract_bytes(

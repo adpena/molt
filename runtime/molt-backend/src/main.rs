@@ -211,8 +211,7 @@ fn compile_ir_document(
             &resources.emission_scope,
             backend_process::origin::ProducerKind::OneShot,
             captured_input.expect("capture decoded its input"),
-            emitted.output,
-            emitted.codegen,
+            emitted,
         );
         let bytes = serde_json::to_vec(&origin).map_err(io::Error::other)?;
         molt_artifact_publish::write_bytes_atomically(Path::new(path), &bytes)?;

@@ -332,6 +332,22 @@ def struct_sequence_values(value: tuple) -> tuple:
     )
 
 
+def _generated_struct_sequence_abi() -> dict[str, object]:
+    """The constants sys.py projects from runtime/runtime_abi.toml."""
+    import ast
+
+    source = (ROOT / "src/molt/stdlib/sys.py").read_text(encoding="utf-8")
+    begin = "# BEGIN GENERATED STRUCT SEQUENCE ABI\n"
+    block = source.split(begin, 1)[1].split("# END GENERATED STRUCT SEQUENCE ABI", 1)[0]
+    constants = {}
+    for node in ast.parse(block).body:
+        assert isinstance(node, ast.Assign) and len(node.targets) == 1
+        target = node.targets[0]
+        assert isinstance(target, ast.Name)
+        constants[target.id] = ast.literal_eval(node.value)
+    return constants
+
+
 def _struct_sequence_helpers(behavior: Mapping[str, object]) -> dict[str, object]:
     names = ("molt_structseq_type", "molt_structseq_new")
     supplied = tuple(name in behavior for name in names)
@@ -368,7 +384,11 @@ def _struct_sequence_helpers(behavior: Mapping[str, object]) -> dict[str, object
             doc,
         )
 
-    return {"_struct_sequence_type": publish, "_struct_sequence_new": new}
+    return {
+        **_generated_struct_sequence_abi(),
+        "_struct_sequence_type": publish,
+        "_struct_sequence_new": new,
+    }
 
 
 def bind_struct_sequence_module(

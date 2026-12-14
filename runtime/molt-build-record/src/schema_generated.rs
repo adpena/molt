@@ -5,8 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The SHA-256 of the schema TOML; a record and its key bind it.
 pub const SCHEMA_DIGEST: [u8; 32] = [
-    0x48, 0x5c, 0x6b, 0xae, 0x5e, 0xac, 0xb1, 0xeb, 0x8f, 0x27, 0x78, 0x94, 0xa2, 0x93, 0x27, 0xd5,
-    0xe0, 0xeb, 0x0c, 0x63, 0x4f, 0x6b, 0x65, 0x3b, 0x83, 0x6c, 0xe2, 0x7f, 0x95, 0x96, 0xa9, 0x30,
+    0x2b, 0xc5, 0xf3, 0xec, 0xf4, 0xe5, 0xb5, 0x34, 0x96, 0x1f, 0x7b, 0x67, 0x2d, 0xf1, 0x99, 0xa9,
+    0xe1, 0xc3, 0x2f, 0x54, 0xbc, 0x5c, 0xcd, 0xe4, 0x4e, 0xc5, 0x66, 0xf0, 0xe5, 0x00, 0xb0, 0x77,
 ];
 /// The path field value that names no path.
 pub const NO_PATH: u32 = 0xFFFFFFFF;
@@ -37,7 +37,7 @@ import json, os
 
 def encode_bundle_admission(bundle_generation, interpreter, cwd, argv, compiler_args, environment):
     payload = json.dumps((
-        list(bytes.fromhex("485c6bae5eacb1eb8f277894a29327d5e0eb0c634f6b653b836ce27f9596a930")),
+        list(bytes.fromhex("2bc5f3ecf4e5b534961f7b672df199a9e1c32f54bc5ccde44ec566f0e500b077")),
         bundle_generation,
         list(os.fsencode(interpreter)),
         list(os.fsencode(cwd)),
@@ -249,6 +249,116 @@ impl<'de> Deserialize<'de> for EntryKind {
     }
 }
 
+/// One TIR pass, by its index in runtime/pass_registry.toml.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum PassId {
+    TupleUnroll = 0,
+    RangeDevirt = 1,
+    LocalRaiseTransfer = 2,
+    IterDevirt = 3,
+    PairUnpack = 4,
+    TupleScalarize = 5,
+    LoopUnroll = 6,
+    Canonicalize = 7,
+    Unboxing = 8,
+    CanonicalizePost = 9,
+    Gvn = 10,
+    Licm = 11,
+    RefcountElim = 12,
+    DeadStoreElim = 13,
+    MemGvn = 14,
+    Sroa = 15,
+    Sccp = 16,
+    StrengthReduction = 17,
+    SliceReverse = 18,
+    BranchlessCount = 19,
+    Bce = 20,
+    AsyncWorkPoll = 21,
+    FrameHomeForwarding = 22,
+    CheckExceptionElim = 23,
+    CheckedIntLoops = 24,
+    CopyProp = 25,
+    Dce = 26,
+    VerifyAfterGvn = 27,
+    PollStripMining = 28,
+    CheckExceptionElimPreDrop = 29,
+    FrameHomePlacementOwned = 30,
+    PartialEscape = 31,
+    DropInsertion = 32,
+    RefcountElimPost = 33,
+    MaterializedTupleFields = 34,
+    QuietReleases = 35,
+    BlockArgPrunePostDrop = 36,
+    CheckExceptionElimPostDrop = 37,
+    FrameHomePlacement = 38,
+    FrameLocationPlacement = 39,
+}
+
+impl TryFrom<u8> for PassId {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, u8> {
+        match value {
+            0 => Ok(Self::TupleUnroll),
+            1 => Ok(Self::RangeDevirt),
+            2 => Ok(Self::LocalRaiseTransfer),
+            3 => Ok(Self::IterDevirt),
+            4 => Ok(Self::PairUnpack),
+            5 => Ok(Self::TupleScalarize),
+            6 => Ok(Self::LoopUnroll),
+            7 => Ok(Self::Canonicalize),
+            8 => Ok(Self::Unboxing),
+            9 => Ok(Self::CanonicalizePost),
+            10 => Ok(Self::Gvn),
+            11 => Ok(Self::Licm),
+            12 => Ok(Self::RefcountElim),
+            13 => Ok(Self::DeadStoreElim),
+            14 => Ok(Self::MemGvn),
+            15 => Ok(Self::Sroa),
+            16 => Ok(Self::Sccp),
+            17 => Ok(Self::StrengthReduction),
+            18 => Ok(Self::SliceReverse),
+            19 => Ok(Self::BranchlessCount),
+            20 => Ok(Self::Bce),
+            21 => Ok(Self::AsyncWorkPoll),
+            22 => Ok(Self::FrameHomeForwarding),
+            23 => Ok(Self::CheckExceptionElim),
+            24 => Ok(Self::CheckedIntLoops),
+            25 => Ok(Self::CopyProp),
+            26 => Ok(Self::Dce),
+            27 => Ok(Self::VerifyAfterGvn),
+            28 => Ok(Self::PollStripMining),
+            29 => Ok(Self::CheckExceptionElimPreDrop),
+            30 => Ok(Self::FrameHomePlacementOwned),
+            31 => Ok(Self::PartialEscape),
+            32 => Ok(Self::DropInsertion),
+            33 => Ok(Self::RefcountElimPost),
+            34 => Ok(Self::MaterializedTupleFields),
+            35 => Ok(Self::QuietReleases),
+            36 => Ok(Self::BlockArgPrunePostDrop),
+            37 => Ok(Self::CheckExceptionElimPostDrop),
+            38 => Ok(Self::FrameHomePlacement),
+            39 => Ok(Self::FrameLocationPlacement),
+            other => Err(other),
+        }
+    }
+}
+
+impl Serialize for PassId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(*self as u8)
+    }
+}
+
+impl<'de> Deserialize<'de> for PassId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u8::deserialize(deserializer)?;
+        Self::try_from(value)
+            .map_err(|other| serde::de::Error::custom(format_args!("invalid PassId index {other}")))
+    }
+}
+
 /// A file's identity and change stamp (`molt.durable_file_identity.StatToken`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatToken {
@@ -319,6 +429,15 @@ pub struct ListingRow {
     pub entries: Vec<ListingEntry>,
 }
 
+/// What the backend's TIR pipeline produced for the selected output (docs/design/foundation/25_op_kind_registry.md, "Program digest and early cutoff").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LateTirFacts {
+    /// SHA-256 over the canonical terminal TIR of every emitted row and the target plan.
+    pub digest: serde_bytes::ByteArray<32>,
+    /// Each pass that changed at least one function body, in registry order.
+    pub passes_fired: Vec<PassId>,
+}
+
 /// What one successful build read and published.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildRecord {
@@ -344,6 +463,8 @@ pub struct BuildRecord {
     pub maintained_at_ns: i64,
     /// The successful structured build response, bound to the recorded output family.
     pub result_json: Option<String>,
+    /// The backend's late-TIR facts; absent when no backend emission reported them.
+    pub late_tir: Option<LateTirFacts>,
 }
 
 /// What the launcher tells Python after a miss, in MOLT_BUILD_RECORD_HANDOFF (hex of this value).

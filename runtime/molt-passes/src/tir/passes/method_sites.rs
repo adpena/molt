@@ -31,10 +31,7 @@ fn is_site_load(opcode: OpCode) -> bool {
 /// drops are not inserted. Idempotent: an already numbered function keeps
 /// its numbers.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "method_sites",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     // `blocks` is a HashMap: visit in id order so the numbers, and the
     // emitted code, are the same in every process.
     let mut block_ids: Vec<_> = func.block_ids().collect();

@@ -51,9 +51,10 @@ from .release_model import ROOT, validate_artifact_record, write_json
 
 if TYPE_CHECKING:
     from molt.cli.link_input_observation import CompilationInputRecord
+    from molt.tool_releases import ToolDiscovery
 
 SCHEMA = "molt.release-consumer-replay.v4"
-INSTALLED_COMPILATION_SCHEMA = "molt.installed-compilation.v6"
+INSTALLED_COMPILATION_SCHEMA = "molt.installed-compilation.v7"
 # One admitted source closure already exceeds the generic 4096-member envelope.
 # Shared CAS paths can contain two nodes per unique input plus bucket parents;
 # the existing root bound is 65536 regular files. ZIP32 is the smaller hard
@@ -1229,12 +1230,17 @@ _COMPILATION_RUNTIME_STORE = "/work/state/installed-runtime"
 
 _COMPILATION_CONTROLLER = r"""import hashlib,json,os,pathlib,shutil,stat,subprocess,sys,time,zipfile
 config=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-if set(config)!={"command","environment","timeout","output_max_bytes","cache_seed","cache_contract","compiler_source_root"}:
+if set(config)!={"command","environment","timeout","output_max_bytes","cache_seed","cache_contract","compiler_source_root","managed_tools"}:
     raise ValueError("compilation controller configuration is invalid")
 output=pathlib.Path("/work/output")
 output.mkdir()
 for name in ("tmp","state","cache","build-state","cargo","uv-cache"):
     (pathlib.Path("/work")/name).mkdir(exist_ok=True)
+if config["managed_tools"]:
+    tools=pathlib.Path(config["managed_tools"])
+    target=pathlib.Path(config["environment"]["MOLT_TARGET_ROOT"])
+    target.mkdir(parents=True,exist_ok=True)
+    (target/tools.name).symlink_to(tools,target_is_directory=True)
 def copy_cache(source,destination,restore=False,paths=None):
     if not source.exists(): return
     if restore:
@@ -2216,8 +2222,15 @@ def _compilation_cache_contract(
     return {"kind": contract.kind.value, "target_triple": contract.target_triple}
 
 
+def _managed_tools(lane: ReleaseLane) -> str | None:
+    from molt.dx import TOOLCHAINS_DIRNAME
+
+    return f"/app/managed/{TOOLCHAINS_DIRNAME}" if lane.target == "wasm" else None
+
+
 def prepare_compilation(
     *,
+    validator: ToolDiscovery | None,
     evidence: Path,
     compiler: Any,
     launcher: list[str],
@@ -2265,6 +2278,8 @@ def prepare_compilation(
         raise ValueError(
             "installed compilation inputs have no applicable closed-root authority"
         )
+    if any(lane.target == "wasm" for lane, _, _ in cells) != (validator is not None):
+        raise ValueError("validator selection differs from the installed targets")
     if set(native_link_inputs) != {
         lane.id for lane, _, _ in cells if lane.target == "native"
     }:
@@ -2335,6 +2350,8 @@ def prepare_compilation(
         toolchain_capture=toolchain_capture,
         cas_root=cas_root,
     )
+    if validator is not None:
+        execution_root.stage_managed_tool(rootfs, validator)
     for reproducer, observation, preparation in native_link_inputs.values():
         execution_root.stage_compilation_link_inputs(
             rootfs, reproducer=reproducer, observation=observation
@@ -2435,6 +2452,7 @@ def prepare_compilation(
                 "MOLT_EMISSION_SCOPE": scope,
             },
             "cache_seed": "/app/cache/" + lane.id,
+            "managed_tools": _managed_tools(lane),
             "cache_contract": _compilation_cache_contract(lane, runtime_cell),
             "compiler_source_root": compiler.source_root.as_posix(),
             "timeout": projection.runtime_max_seconds - 10,
@@ -2906,6 +2924,7 @@ def _validate_compilation_plan(
             "timeout",
             "output_max_bytes",
             "cache_seed",
+            "managed_tools",
             "cache_contract",
             "compiler_source_root",
         }:
@@ -2936,6 +2955,7 @@ def _validate_compilation_plan(
             "timeout": projection.runtime_max_seconds - 10,
             "output_max_bytes": projection.stdout_max_bytes,
             "cache_seed": "/app/cache/" + lane.id,
+            "managed_tools": _managed_tools(lane),
             "cache_contract": _compilation_cache_contract(lane, cell["runtime_cell"]),
             "compiler_source_root": compilation["compiler_source_root"],
         }:

@@ -1,5 +1,4 @@
 use crate::PyToken;
-use crate::RuntimeName;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use super::RuntimeState;
@@ -43,6 +42,8 @@ pub(crate) fn intern_bridge_protocol_name(
     _py: &PyToken<'_>,
     key: &[u8],
 ) -> Result<Option<u64>, ()> {
+    use crate::RuntimeName;
+
     if crate::exception_pending(_py) {
         return Err(());
     }

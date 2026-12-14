@@ -33,12 +33,12 @@ pub(crate) fn analyze(mut ir: SimpleIR, environment: &BackendEnvironment) -> (Va
         function_reports.push(json!({
             "name": tir_func.name,
             "blocks": tir_func.block_count(),
-            "passes": pass_stats.iter().map(|stat| {
+            "passes": pass_stats.iter().map(|run| {
                 json!({
-                    "name": stat.name,
-                    "values_changed": stat.values_changed,
-                    "ops_removed": stat.ops_removed,
-                    "ops_added": stat.ops_added,
+                    "name": run.pass.as_str(),
+                    "values_changed": run.stats.values_changed,
+                    "ops_removed": run.stats.ops_removed,
+                    "ops_added": run.stats.ops_added,
                 })
             }).collect::<Vec<_>>(),
             "stats": function_stats_json(&collect_function_stats(&tir_func, &repr)),

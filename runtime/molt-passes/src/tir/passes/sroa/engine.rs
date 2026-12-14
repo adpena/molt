@@ -18,10 +18,7 @@ pub fn run(
     func: &mut TirFunction,
     am: &mut AnalysisManager,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "sroa",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let mut allocations = func
         .blocks()
         .flat_map(|block| &block.ops)

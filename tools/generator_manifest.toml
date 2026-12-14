@@ -395,8 +395,9 @@ outputs = [
   "src/molt/build_record_schema_generated.py",
   "src/molt/artifact_publication_names_generated.py",
   "runtime/molt-build-record/src/schema_generated.rs",
+  "runtime/molt-passes/src/tir/pass_id_generated.rs",
 ]
-source = "runtime/backend_protocol.toml + runtime/build_record_schema.toml + tools/generator_io.py"
+source = "runtime/backend_protocol.toml + runtime/build_record_schema.toml + runtime/pass_registry.toml + tools/generator_io.py"
 check_mode = true
 check_command = "tools/gen_backend_protocol.py --check"
 toolchains = ["rustfmt"]

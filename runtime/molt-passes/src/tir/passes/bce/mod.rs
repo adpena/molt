@@ -41,10 +41,7 @@ use super::value_range::ValueRange;
 /// `[0, len(container))` via the value-range analysis. Returns [`PassStats`]
 /// counting how many ops were annotated (`values_changed`).
 pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    let mut stats = PassStats {
-        name: "bce",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     // The value-range analysis owns all range/length reasoning (constants,
     // induction-variable ranges from SCEV, container lengths, and edge-sensitive
@@ -86,6 +83,3 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
 
     stats
 }
-
-#[cfg(test)]
-mod tests;

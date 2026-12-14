@@ -295,6 +295,10 @@ def _receipt_for(
         gates=gates,
         waived=[display(gate.command) for gate in precheck.waived],
         postsubmit_only=precheck.postsubmit_only,
+        deferred=[
+            f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
+            for item in precheck.deferred
+        ],
         status=(
             landing_receipt.ReceiptStatus.FAILED
             if failures
@@ -584,6 +588,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
     from tools.landing_receipt import LandingBackendCargoProfile
     from tools.molt_dev_policy import (
+        landing_gate_config,
         red_failure_gates,
         red_failures_left,
     )
@@ -591,7 +596,9 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         follow_main,
         main_health_report,
         main_red_failures,
+        main_red_verdict,
         queue_paths,
+        record_red_repair,
     )
 
     health = main_health_report(queue_paths(repo))
@@ -647,6 +654,8 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
+        # Reusing a receipt implies main was not red: nothing to discharge.
+        verdict = None
         red_run = main_health_report(queue_paths(repo)) is not None
         keep_going = args.keep_going or red_run
         if (
@@ -766,10 +775,15 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             # failure known when it started (molt_dev_policy.select_landing_gates);
             # a verdict that turned red during the gates adds failures, and only
             # those run now, on the same tree.
-            red = main_red_failures(queue_paths(repo))
+            verdict = main_red_verdict(queue_paths(repo))
+            red = () if verdict is None else verdict.failures
             missing = red_failures_left(git, head, red, precheck.passed)
             if missing and not precheck.failed:
-                late = red_failure_gates(missing)
+                late = red_failure_gates(
+                    missing,
+                    landing_gate_config(git, repo, head)[1],
+                    upstream_commit=base,
+                )
                 progress.stage = FastStage.CATCH_UP
                 _step(
                     f"main's post-submit turned red during the gates; running its "
@@ -847,6 +861,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         )
         if landed is not None:
             _ok(f"landed in {time.monotonic() - started:.0f} s")
+            record_red_repair(queue_paths(repo), verdict, repair=landed)
             follow_main(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
             _retire_landed(repo, lane, args, tip=landed)

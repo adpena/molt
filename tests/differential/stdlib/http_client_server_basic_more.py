@@ -22,14 +22,18 @@ thread = threading.Thread(target=server.serve_forever)
 thread.daemon = True
 thread.start()
 
-host, port = server.server_address
-conn = http.client.HTTPConnection(host, port, timeout=2)
-conn.request("GET", "/")
-resp = conn.getresponse()
-print(resp.status)
-print(resp.read().decode("ascii"))
-conn.close()
-
-server.shutdown()
-server.server_close()
-thread.join()
+try:
+    host, port = server.server_address
+    conn = http.client.HTTPConnection(host, port, timeout=2)
+    conn.request("GET", "/")
+    resp = conn.getresponse()
+    print(resp.status)
+    print(resp.read().decode("ascii"))
+    conn.close()
+finally:
+    server.shutdown()
+    # shutdown must finish serving before the listener can be closed.
+    server.server_close()
+    thread.join(timeout=5.0)
+    if thread.is_alive():
+        raise TimeoutError("server did not stop after shutdown")

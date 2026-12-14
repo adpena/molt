@@ -140,10 +140,7 @@ fn local_raises(func: &TirFunction) -> Vec<LocalRaise> {
 }
 
 pub fn run(func: &mut TirFunction, target: &crate::tir::target_info::TargetInfo) -> PassStats {
-    let mut stats = PassStats {
-        name: "local_raise_transfer",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     transfer_local_raises(func, &mut stats);
     prepare::specialize(func, target, &mut stats);
     stats
@@ -156,10 +153,7 @@ pub fn virtualize_local_raises(
     environment: &BackendEnvironment,
     func: &mut TirFunction,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "local_raise_virtualize",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     virtualize::run(environment, func, &mut stats);
     stats
 }

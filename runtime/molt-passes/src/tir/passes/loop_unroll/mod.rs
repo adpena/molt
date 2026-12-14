@@ -261,10 +261,7 @@ pub fn run(
     func: &mut TirFunction,
     tti: &TargetInfo,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "loop_unroll",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let candidates = find_unroll_candidates(environment, func, tti);
     if candidates.is_empty() {
