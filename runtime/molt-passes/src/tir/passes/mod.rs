@@ -105,6 +105,15 @@ pub struct PassRun {
     pub stats: PassStats,
 }
 
+impl PassRun {
+    /// The passes that changed the body in `runs`: the fired bits.
+    pub fn fired(runs: &[PassRun]) -> super::PassSet {
+        runs.iter()
+            .filter(|run| run.stats.total_changes() > 0)
+            .fold(super::PassSet::default(), |set, run| set.with(run.pass))
+    }
+}
+
 /// Generous upper bound on the number of pass stats produced per pipeline
 /// run. Used purely as a `Vec::with_capacity` hint to avoid reallocations
 /// in the hot pipeline path. The pipeline body (the `run_pass!` invocations

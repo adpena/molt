@@ -8,9 +8,9 @@ from typing import Annotated, Final
 
 import msgspec
 
-# The SHA-256 of the schema TOML; a record and its key bind it.
+# The SHA-256 of the schema and pass-registry TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "485c6bae5eacb1eb8f277894a29327d5e0eb0c634f6b653b836ce27f9596a930"
+    "2bc5f3ecf4e5b534961f7b672df199a9e1c32f54bc5ccde44ec566f0e500b077"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
@@ -78,6 +78,51 @@ class EntryKind(enum.IntEnum):
     FILE = 0
     DIRECTORY = 1
     OTHER = 2
+
+
+class PassId(enum.IntEnum):
+    """One TIR pass, by its index in runtime/pass_registry.toml."""
+
+    TUPLE_UNROLL = 0
+    RANGE_DEVIRT = 1
+    LOCAL_RAISE_TRANSFER = 2
+    ITER_DEVIRT = 3
+    PAIR_UNPACK = 4
+    TUPLE_SCALARIZE = 5
+    LOOP_UNROLL = 6
+    CANONICALIZE = 7
+    UNBOXING = 8
+    CANONICALIZE_POST = 9
+    GVN = 10
+    LICM = 11
+    REFCOUNT_ELIM = 12
+    DEAD_STORE_ELIM = 13
+    MEM_GVN = 14
+    SROA = 15
+    SCCP = 16
+    STRENGTH_REDUCTION = 17
+    SLICE_REVERSE = 18
+    BRANCHLESS_COUNT = 19
+    BCE = 20
+    ASYNC_WORK_POLL = 21
+    FRAME_HOME_FORWARDING = 22
+    CHECK_EXCEPTION_ELIM = 23
+    CHECKED_INT_LOOPS = 24
+    COPY_PROP = 25
+    DCE = 26
+    VERIFY_AFTER_GVN = 27
+    POLL_STRIP_MINING = 28
+    CHECK_EXCEPTION_ELIM_PRE_DROP = 29
+    FRAME_HOME_PLACEMENT_OWNED = 30
+    PARTIAL_ESCAPE = 31
+    DROP_INSERTION = 32
+    REFCOUNT_ELIM_POST = 33
+    MATERIALIZED_TUPLE_FIELDS = 34
+    QUIET_RELEASES = 35
+    BLOCK_ARG_PRUNE_POST_DROP = 36
+    CHECK_EXCEPTION_ELIM_POST_DROP = 37
+    FRAME_HOME_PLACEMENT = 38
+    FRAME_LOCATION_PLACEMENT = 39
 
 
 class StatToken(
@@ -198,6 +243,21 @@ class ListingRow(
     entries: tuple[ListingEntry, ...]
 
 
+class LateTirFacts(
+    msgspec.Struct,
+    frozen=True,
+    kw_only=True,
+    array_like=True,
+    forbid_unknown_fields=True,
+):
+    """What the backend's TIR pipeline produced for the selected output (docs/design/foundation/25_op_kind_registry.md, "Program digest and early cutoff")."""
+
+    # SHA-256 over the canonical terminal TIR of every emitted row and the target plan.
+    digest: Bytes32
+    # Each pass that changed at least one function body, in registry order.
+    passes_fired: tuple[PassId, ...]
+
+
 class BuildRecord(
     msgspec.Struct,
     frozen=True,
@@ -229,6 +289,8 @@ class BuildRecord(
     maintained_at_ns: I64
     # The successful structured build response, bound to the recorded output family.
     result_json: str | None
+    # The backend's late-TIR facts; absent when no backend emission reported them.
+    late_tir: LateTirFacts | None
 
 
 class Handoff(

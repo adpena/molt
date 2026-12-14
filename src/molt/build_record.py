@@ -108,6 +108,7 @@ class InputLedger:
     )
     products: BuildProducts | None = None
     result_json: str | None = None
+    late_tir_facts: _schema.LateTirFacts | None = None
     import_topologies: dict[int, ImportTopologyEvidence] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _reads: dict[ReadReceiptId, str | None] = field(default_factory=dict, repr=False)
@@ -296,6 +297,12 @@ class InputLedger:
             if self.result_json is not None:
                 self.refusals.append("build published more than one structured result")
             self.result_json = result
+
+    def late_tir(self, facts: _schema.LateTirFacts, /) -> None:
+        with self._lock:
+            if self.late_tir_facts not in (None, facts):
+                self.refusals.append("build reported conflicting late-TIR facts")
+            self.late_tir_facts = facts
 
     def racy_inputs(self) -> list[str]:
         """Inputs whose content changed within the racy window of the
@@ -839,6 +846,7 @@ def write_record(
         consumer=table.intern(consumer),
         quiet=not progress.success_is_visible(),
         result_json=ledger.result_json,
+        late_tir=ledger.late_tir_facts,
         products=tuple(products),
         files=tuple(
             _schema.FileRow(

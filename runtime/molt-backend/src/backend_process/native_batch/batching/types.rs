@@ -34,6 +34,7 @@ pub(crate) struct NativeApplicationArtifactResult {
     pub(crate) batch_count: usize,
     pub(crate) output: crate::backend_process::input::ContentIdentity,
     pub(crate) codegen: crate::backend_process::origin::CodegenOrigin,
+    pub(crate) late_tir: molt_backend::tir::pipeline_cache::LateTirFacts,
 }
 
 /// Source stdlib constituents keep their independent content keys. Application

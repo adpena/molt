@@ -52,5 +52,6 @@ pub(super) fn emit_native_target(
     Ok(crate::backend_process::origin::EmittedArtifact {
         output: emitted.output,
         codegen: emitted.codegen,
+        late_tir: emitted.late_tir,
     })
 }

@@ -116,7 +116,7 @@ impl StdioSession {
             else {
                 return Err("stdio link preparation requires a materialized lease".into());
             };
-            let CompiledJobOutput::WrittenToPath { codegen, output } = target.compile(
+            let CompiledJobOutput::WrittenToPath(artifact) = target.compile(
                 environment,
                 *document,
                 "MOLT_BACKEND(stdio)",
@@ -126,8 +126,7 @@ impl StdioSession {
                 &self.resources.emission_scope,
                 ProducerKind::OneShot,
                 held.input,
-                output,
-                codegen,
+                artifact,
             ))
         };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(compile)) {

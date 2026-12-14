@@ -1,14 +1,14 @@
 //! Loop-pass fixtures. Each case is a canonical TIR text (HF-1069), the pass
 //! that runs on it, and whether that pass fires. The pass runs as its default
-//! pipeline slot runs it, and the result must verify. `after_has` names
-//! opcodes the result must contain. `open` marks a recorded bit that is a
-//! known defect; the fix flips the bit and removes the mark. See "What the
-//! fired check found on day zero" in docs/design/foundation/25_op_kind_registry.md.
+//! pipeline slot runs it, and the result must verify. A fired case records
+//! the slot's output text as `after`; an unfired case must leave its input
+//! unchanged. `open` marks a recorded bit that is a known defect; the fix
+//! flips the bit and removes the mark. See "What the fired check found on day
+//! zero" in docs/design/foundation/25_op_kind_registry.md.
 
 use crate::tir::PassId;
-use crate::tir::ops::OpCode;
 use crate::tir::pass_manager::run_slot;
-use crate::tir::serialize::parse_function_text;
+use crate::tir::serialize::{parse_function_text, print_function_text};
 use serde_json::Value;
 
 const CASES: &str = include_str!("loop_fixtures.json");
@@ -33,17 +33,20 @@ fn loop_passes_fire_as_recorded() {
         if fired != case["fired"].as_bool().expect("fired") {
             wrong.push(format!("{name}: {pass} fired={fired}"));
         }
-        let wanted = case
-            .get("after_has")
-            .cloned()
-            .unwrap_or(Value::Array(Vec::new()));
-        for opcode in serde_json::from_value::<Vec<OpCode>>(wanted).expect("after_has") {
-            if !func
-                .blocks()
-                .any(|block| block.ops.iter().any(|op| op.opcode == opcode))
-            {
-                wrong.push(format!("{name}: no {opcode:?} after {pass}"));
-            }
+        if case.get("open").is_some() {
+            continue;
+        }
+        let printed: Value = serde_json::from_str(
+            &print_function_text(&func, &Default::default()).expect("print the result"),
+        )
+        .expect("printed TIR is JSON");
+        let expected = if fired {
+            case.get("after")
+        } else {
+            Some(&case["function"])
+        };
+        if expected != Some(&printed) {
+            wrong.push(format!("{name}: {pass} output is now {printed}"));
         }
     }
     assert!(wrong.is_empty(), "fixtures disagree: {wrong:?}");

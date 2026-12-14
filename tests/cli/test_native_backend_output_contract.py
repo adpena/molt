@@ -201,7 +201,7 @@ def test_daemon_probe_and_full_request_preserve_cache_setup_contract(
                     "cached": False,
                     "output_written": True,
                     "origin": {
-                        "schema": "molt.backend-emission-origin.v1",
+                        "schema": "molt.backend-emission-origin.v2",
                         "producer": {"kind": "daemon", "process_id": 42, "scope": None},
                         "input": {
                             "schema": "molt.addressed-program-input.v1",
@@ -210,6 +210,7 @@ def test_daemon_probe_and_full_request_preserve_cache_setup_contract(
                         },
                         "output": identity(output.read_bytes()),
                         "codegen": {"kind": "in-process", "process_id": 42},
+                        "late_tir": {"digest": "0" * 64, "passes_fired": []},
                     },
                 }
             ],
@@ -354,7 +355,7 @@ def test_daemon_client_ships_only_the_bodies_the_daemon_lacks(
                 else ""
             )
             row["origin"] = {
-                "schema": "molt.backend-emission-origin.v1",
+                "schema": "molt.backend-emission-origin.v2",
                 "producer": {"kind": "daemon", "process_id": 73, "scope": None},
                 "input": {
                     "schema": "molt.addressed-program-input.v1",
@@ -369,6 +370,7 @@ def test_daemon_client_ships_only_the_bodies_the_daemon_lacks(
                     "size": len(emitted),
                 },
                 "codegen": {"kind": "in-process", "process_id": 73},
+                "late_tir": {"digest": "0" * 64, "passes_fired": []},
             }
         return reply, None
 
@@ -745,7 +747,7 @@ def test_daemon_origin_is_checked_at_actual_output_consumer(
         consumed = prior_input if cached else Path(job["ir_path"]).read_bytes()
         output.write_bytes(b"independently emitted artifact")
         origin = {
-            "schema": "molt.backend-emission-origin.v1",
+            "schema": "molt.backend-emission-origin.v2",
             "producer": {"kind": "daemon", "process_id": 73, "scope": None},
             "input": {
                 "schema": "molt.addressed-program-input.v1",
@@ -758,6 +760,7 @@ def test_daemon_origin_is_checked_at_actual_output_consumer(
             },
             "output": identity(output.read_bytes()),
             "codegen": {"kind": "in-process", "process_id": 73},
+            "late_tir": {"digest": "0" * 64, "passes_fired": []},
         }
         origins.append(origin.copy())
         if fault == "schema":
@@ -966,7 +969,7 @@ def test_daemon_origin_native_workers_follow_actual_archive_members(
         if fault == "codegen_extra":
             codegen["verified"] = True
         origin = {
-            "schema": "molt.backend-emission-origin.v1",
+            "schema": "molt.backend-emission-origin.v2",
             "producer": {"kind": "daemon", "process_id": 73, "scope": None},
             "input": {
                 "schema": "molt.addressed-program-input.v1",
@@ -979,6 +982,7 @@ def test_daemon_origin_native_workers_follow_actual_archive_members(
             },
             "output": identity(output.read_bytes()),
             "codegen": codegen,
+            "late_tir": {"digest": "0" * 64, "passes_fired": []},
         }
         return {
             "ok": True,
@@ -1096,7 +1100,7 @@ def test_daemon_origin_synced_output_uses_retained_artifact(
                     else tier,
                     "output_written": False,
                     "origin": {
-                        "schema": "molt.backend-emission-origin.v1",
+                        "schema": "molt.backend-emission-origin.v2",
                         "producer": {"kind": "daemon", "process_id": 73, "scope": None},
                         "input": {
                             "schema": "molt.addressed-program-input.v1",
@@ -1105,6 +1109,7 @@ def test_daemon_origin_synced_output_uses_retained_artifact(
                         },
                         "output": identity(emitted),
                         "codegen": {"kind": "in-process", "process_id": 73},
+                        "late_tir": {"digest": "0" * 64, "passes_fired": []},
                     },
                 }
             ],

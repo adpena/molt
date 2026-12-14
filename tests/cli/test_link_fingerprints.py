@@ -798,7 +798,7 @@ def test_admission_link_capture_checks_actual_buffers_before_publication(
     binding = native_codegen_binding(runtime, identity)
     origin = BackendEmissionOrigin.from_payload(
         {
-            "schema": "molt.backend-emission-origin.v1",
+            "schema": "molt.backend-emission-origin.v2",
             "producer": {"kind": "daemon", "process_id": 123, "scope": None},
             "input": {
                 "schema": "molt.addressed-program-input.v1",
@@ -810,6 +810,7 @@ def test_admission_link_capture_checks_actual_buffers_before_publication(
                 "sha256": hashlib.sha256(admitted_app).hexdigest(),
             },
             "codegen": {"kind": "in-process", "process_id": 123},
+            "late_tir": {"digest": "0" * 64, "passes_fired": []},
         }
     )
     monkeypatch.setattr(
@@ -971,7 +972,7 @@ def test_wasm_compilation_observation_retains_typed_runtime_without_verification
     compiler = content(b"original compiler output")
     runtime = content(b"runtime module")
     origin = {
-        "schema": "molt.backend-emission-origin.v1",
+        "schema": "molt.backend-emission-origin.v2",
         "producer": {"kind": "daemon", "process_id": 123, "scope": None},
         "input": {
             "schema": "molt.addressed-program-input.v1",
@@ -980,6 +981,7 @@ def test_wasm_compilation_observation_retains_typed_runtime_without_verification
         },
         "output": compiler,
         "codegen": {"kind": "in-process", "process_id": 123},
+        "late_tir": {"digest": "0" * 64, "passes_fired": []},
     }
     link = {
         "schema": "molt.wasm-link-inputs.v2",
@@ -1328,7 +1330,7 @@ def test_native_preparation_and_linker_reject_host_aliases(host):
 
 def _coordinate_emission_origin():
     return {
-        "schema": "molt.backend-emission-origin.v1",
+        "schema": "molt.backend-emission-origin.v2",
         "producer": {"kind": "daemon", "process_id": 123, "scope": None},
         "input": {
             "schema": "molt.addressed-program-input.v1",
@@ -1337,6 +1339,7 @@ def _coordinate_emission_origin():
         },
         "output": _coordinate_capture_content(b"IR!"),
         "codegen": {"kind": "in-process", "process_id": 123},
+        "late_tir": {"digest": "0" * 64, "passes_fired": []},
     }
 
 

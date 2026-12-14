@@ -37,7 +37,7 @@ from typing import (
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
-    from molt.build_record_schema_generated import ListingEntry
+    from molt.build_record_schema_generated import LateTirFacts, ListingEntry
     from molt.durable_file_identity import StatToken
 
 # A lookup's resolved target and file type; an empty target carries the errno
@@ -209,6 +209,8 @@ class FactSink(Protocol):
     def build_products(self, products: object, /) -> None: ...
 
     def build_result_json(self, result: str, /) -> None: ...
+
+    def late_tir(self, facts: LateTirFacts, /) -> None: ...
 
     def build_stage(self, stage: Path, /) -> None: ...
 
@@ -959,6 +961,12 @@ def report_build_result_json(result: str) -> None:
     """Report the already rendered success from the parent build process."""
     if _SINK is not None:
         _SINK.build_result_json(result)
+
+
+def report_late_tir(facts: LateTirFacts) -> None:
+    """Report the selected output's late-TIR facts from the parent build process."""
+    if _SINK is not None:
+        _SINK.late_tir(facts)
 
 
 def report_build_stage(stage: Path) -> None:

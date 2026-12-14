@@ -50,7 +50,11 @@ def test_record_schema_round_trips_as_arrays_and_binds_its_digest() -> None:
     from molt import build_record_schema_generated as schema
 
     source = ROOT / "runtime" / "build_record_schema.toml"
-    assert schema.SCHEMA_DIGEST == hashlib.sha256(source.read_bytes()).digest()
+    registry = ROOT / "runtime" / "pass_registry.toml"
+    assert (
+        schema.SCHEMA_DIGEST
+        == hashlib.sha256(source.read_bytes() + registry.read_bytes()).digest()
+    )
     token = schema.StatToken(
         inode_hi=1, inode_lo=2, mode=0o100644, size=3, mtime_ns=-4, ctime_ns=5
     )
