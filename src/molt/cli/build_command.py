@@ -304,8 +304,8 @@ def _excluded_read_roots(request: BuildRequest) -> tuple[Path, ...]:
         dx.product_store_dir(project_root, os.environ),
         dx.product_store_dir(compiler_root, os.environ),
     ]
-    if request.cache_dir:
-        backend_cache = _resolve_cache_root(project_root, request.cache_dir)
+    backend_cache = _resolve_cache_root(project_root, request.cache_dir)
+    if backend_cache != cache:
         roots.extend((backend_cache, cache_control_root(backend_cache)))
     out_dir = request.out_dir
     if out_dir:

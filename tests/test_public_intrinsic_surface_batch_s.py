@@ -3,13 +3,20 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
-_PROBE = f"""
+
+def _probe() -> str:
+    from molt.cli.module_resolution import _ModuleResolutionCache
+
+    resolver = _ModuleResolutionCache()
+    return f"""
 import importlib.util
 import sys
 import types
@@ -51,11 +58,11 @@ codecs_iso2022 = types.ModuleType("_codecs_iso2022")
 codecs_iso2022.getcodec = lambda name: _Codec()
 sys.modules["_codecs_iso2022"] = codecs_iso2022
 
-iso8859_5_mod = _load_module("molt_test_iso8859_5", {str(STDLIB_ROOT / "encodings" / "iso8859_5.py")!r})
-cp1026_mod = _load_module("molt_test_cp1026", {str(STDLIB_ROOT / "encodings" / "cp1026.py")!r})
-cp1255_mod = _load_module("molt_test_cp1255", {str(STDLIB_ROOT / "encodings" / "cp1255.py")!r})
-shift_jis_2004_mod = _load_module("molt_test_shift_jis_2004", {str(STDLIB_ROOT / "encodings" / "shift_jis_2004.py")!r})
-iso2022_jp_3_mod = _load_module("molt_test_iso2022_jp_3", {str(STDLIB_ROOT / "encodings" / "iso2022_jp_3.py")!r})
+iso8859_5_mod = _load_module("molt_test_iso8859_5", {str(resolver._stdlib_source("encodings.iso8859_5", STDLIB_ROOT))!r})
+cp1026_mod = _load_module("molt_test_cp1026", {str(resolver._stdlib_source("encodings.cp1026", STDLIB_ROOT))!r})
+cp1255_mod = _load_module("molt_test_cp1255", {str(resolver._stdlib_source("encodings.cp1255", STDLIB_ROOT))!r})
+shift_jis_2004_mod = _load_module("molt_test_shift_jis_2004", {str(resolver._stdlib_source("encodings.shift_jis_2004", STDLIB_ROOT))!r})
+iso2022_jp_3_mod = _load_module("molt_test_iso2022_jp_3", {str(resolver._stdlib_source("encodings.iso2022_jp_3", STDLIB_ROOT))!r})
 
 checks = {{
     "iso8859_5": (
@@ -85,9 +92,10 @@ for key in sorted(checks):
 """
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_public_intrinsic_surface_batch_s() -> None:
     proc = run_surface_test_process(
-        [sys.executable, "-c", _PROBE],
+        [sys.executable, "-c", _probe()],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,

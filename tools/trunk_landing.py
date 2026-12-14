@@ -7,6 +7,7 @@ The ordinary landing executor owns gate guards, admission and failure classifica
 from __future__ import annotations
 
 import argparse
+import contextlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 import shlex
@@ -101,10 +102,6 @@ class FarmState:
     holders: tuple[FarmPurpose | None, ...] = ()
     leases: tuple[Lease, ...] = ()
     used_bytes: int = 0
-    # Per busy slot, the growth its holder declared; None when it declared none.
-    declared: tuple[int | None, ...] = ()
-    # The host's measured building-run growth (`trunk_loop.measured_run_growth`).
-    measured: int | None = None
 
     def protects_postsubmit(self) -> bool:
         # A live run can outlast the inventory that placed it. Only a
@@ -132,7 +129,6 @@ def farm_state(host: Host) -> FarmState:
                 host.remote_dir,
                 str(grants),
                 trunk_loop.POSTSUBMIT_RUN_LOCK,
-                trunk_loop.MEASURED_GROWTH,
                 *map(str, locks),
             ]
         )
@@ -141,8 +137,7 @@ set -eu
 stage=$1
 grants=$2
 postsubmit=$stage/$3
-measured=$stage/$4
-shift 4
+shift 3
 df -B1 --output=avail,used "$stage" | tail -1
 nproc
 awk '{print int($1 * 1000)}' /proc/loadavg
@@ -157,13 +152,11 @@ for f do
         *) if test "$f" -ef "/proc/$pid/fd/$fd"; then holder=$intent; fi ;;
       esac
     fi
-    growth=$(cat "$f.growth" 2>/dev/null) || growth=-
-    echo "busy $i ${growth:--} $holder"
+    echo "busy $i $holder"
   fi
   i=$((i+1))
 done
 if test -f "$postsubmit" && ! flock -n "$postsubmit" true; then echo postsubmit; fi
-echo "measured $(cat "$measured" 2>/dev/null || true)"
 for f in "$stage"/trunk-worker.queue/*.ticket; do
   test -f "$f" || continue
   (flock -n 9 || echo queued) 9<"$f" || test ! -e "$f"
@@ -188,23 +181,18 @@ done
         raise ValueError(f"{host.name}: invalid farm resource observation")
     held = [row.split() for row in activity if row.startswith("busy ")]
     busy = tuple(int(row[1]) for row in held)
-    declared = tuple(None if row[2] == "-" else int(row[2]) for row in held)
-    (runs,) = [row.split()[1:] for row in activity if row.startswith("measured")]
-    measured = max(map(int, runs), default=None)
     leases = tuple(
         Lease.from_grant(json.loads(row[6:]))
         for row in activity
         if row.startswith("lease ")
     )
-    if (
-        any(i not in range(len(locks)) for i in busy)
-        or len(activity)
-        != len(busy)
+    expected = (
+        len(busy)
         + activity.count("queued")
         + int("postsubmit" in activity)
         + len(leases)
-        + 1
-    ):
+    )
+    if any(i not in range(len(locks)) for i in busy) or len(activity) != expected:
         raise ValueError(f"{host.name}: malformed worker lock observation")
     return FarmState(
         free,
@@ -214,12 +202,10 @@ done
         available * 1024,
         busy,
         activity.count("queued"),
-        tuple(FarmPurpose(row[3]) if len(row) == 4 else None for row in held)
+        tuple(FarmPurpose(row[2]) if len(row) == 3 else None for row in held)
         + ((FarmPurpose.POSTSUBMIT,) if "postsubmit" in activity else ()),
         leases,
         used,
-        declared,
-        measured,
     )
 
 
@@ -227,7 +213,7 @@ def placement_score(
     host: Host,
     state: FarmState,
     *,
-    overlap_floor: int | None,
+    numbered: bool,
     floor: int,
     scratch: int,
     memory: int,
@@ -236,22 +222,9 @@ def placement_score(
     """Prefer immediate admission, then less contention. Name breaks ties."""
     from molt.host_capacity import Demand, HostBudget, Refusal, admit, reserve_bytes
 
-    from tools.trunk_loop import overlap_room
-
-    occupied = len(state.busy_slots) if overlap_floor is not None else 0
-    queued = state.queued if overlap_floor is not None else 0
-    # The worker's own admission rule, so a placement never picks a host
-    # whose worker then waits for room (2026-12-13).
-    room = overlap_room(state.free_bytes, state.declared or (None,) * occupied)
-    blocked = int(
-        occupied >= host.max_workers
-        or queued > 0
-        or (
-            occupied > 0
-            and overlap_floor is not None
-            and (room is None or room < overlap_floor)
-        )
-    )
+    occupied = len(state.busy_slots) if numbered else 0
+    queued = state.queued if numbered else 0
+    blocked = int(occupied >= host.max_workers or queued > 0)
     short = int(state.free_bytes < floor)
     reserve = reserve_bytes(state.memory_bytes)
     budget = HostBudget(
@@ -356,8 +329,7 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
-            growth = demand.growth(host, state.measured)
-            landing_margin = None
+            growth = demand.backing_bytes(host)
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
                     facts[host.name] = dict(
@@ -366,22 +338,6 @@ def place_run(
                         held=True,
                     )
                     continue
-                if any(
-                    holder in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
-                    for holder in state.holders
-                ):
-                    # A free slot can still consume the build floor that an
-                    # admitted landing must check again at its next Cargo child.
-                    landing_margin = state.free_bytes - growth - build_floor
-                    if landing_margin < 0:
-                        facts[host.name] = dict(
-                            asdict(state),
-                            growth_bytes=growth,
-                            landing_margin=landing_margin,
-                            refused="worker growth crosses the active landing build floor",
-                            held=True,
-                        )
-                        continue
             backing = None
             if host.lima_vm is not None:
                 try:
@@ -409,12 +365,11 @@ def place_run(
             work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
             memory = max((w.memory_for(1) for w in work), default=0)
             cpus = max((w.cpus for w in work), default=1)
-            overlap_floor = demand.overlap_floor(host, {}, state.measured)
             try:
                 score = placement_score(
                     host,
                     state,
-                    overlap_floor=overlap_floor,
+                    numbered=demand.shared,
                     floor=floor,
                     scratch=transient,
                     memory=memory,
@@ -428,11 +383,9 @@ def place_run(
             facts[host.name] = dict(
                 asdict(state),
                 backing_margin=backing,
-                overlap_floor=overlap_floor,
                 minimum_memory=memory,
                 requested_cpus=cpus,
                 growth_bytes=growth,
-                landing_margin=landing_margin,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
                 wait_resources=bool(score[2]),
@@ -980,40 +933,42 @@ def _run_remote(
         collected_landing = _find_collected_landing(evidence)
         if collected_landing is not None:
             request["collected_landing"] = collected_landing
-    args = argparse.Namespace(
-        inventory=inventory,
-        placement=placement,
-        host=host,
-        commit=commit,
-        cell=["landing"],
-    )
-    record_path = trunk_loop.start(args, landing=request, repo=repo)
-    try:
-        rc = trunk_loop.collect(record_path, inventory=inventory, superseded=superseded)
-    except trunk_loop.RunSuperseded as exc:
-        # The collector's lease is released before it closes its own run.
-        # A disconnected caller leaves the detached worker available to collect.
-        if not _cancel_abandoned(record_path, str(exc)):
-            raise RemoteGateClosureUnproven(record_path, str(exc)) from exc
-        trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
-        raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
-    except trunk_loop.WorkerVanished as exc:
-        if purpose is FarmPurpose.POSTSUBMIT:
-            raise GateStopped(f"{exc}; record {record_path}") from exc
-        raise
-    except trunk_loop.RunCancelled as exc:
-        trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
-        raise RemoteGateCancelled(f"{exc}; record {record_path}") from exc
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        if purpose is FarmPurpose.POSTSUBMIT:
-            raise RemoteGateClosureUnproven(
-                record_path, trunk_loop.failure_text(exc)
-            ) from exc
-        raise
+    with contextlib.ExitStack() as owner:
+        args = argparse.Namespace(
+            inventory=inventory,
+            inventory_path=inventory_path,
+            owner=owner,
+            placement=placement,
+            host=host,
+            commit=commit,
+            cell=["landing"],
+        )
+        record_path = trunk_loop.start(args, landing=request, repo=repo)
+        try:
+            rc = trunk_loop.collect(
+                record_path, inventory=inventory, superseded=superseded
+            )
+        except trunk_loop.RunSuperseded as exc:
+            # The collector's lease is released before it closes its own run.
+            # A disconnected caller leaves the detached worker available to collect.
+            if not _cancel_abandoned(record_path, str(exc)):
+                raise RemoteGateClosureUnproven(record_path, str(exc)) from exc
+            raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
+        except trunk_loop.WorkerVanished as exc:
+            if purpose is FarmPurpose.POSTSUBMIT:
+                raise GateStopped(f"{exc}; record {record_path}") from exc
+            raise
+        except trunk_loop.RunCancelled as exc:
+            raise RemoteGateCancelled(f"{exc}; record {record_path}") from exc
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            if purpose is FarmPurpose.POSTSUBMIT:
+                raise RemoteGateClosureUnproven(
+                    record_path, trunk_loop.failure_text(exc)
+                ) from exc
+            raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")
-    trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
         # No receipt: the worker failed before the landing cell (provision,
@@ -1051,10 +1006,8 @@ def _run_remote(
     )
     if bool(rc) != (failure is not None):
         raise DriverError(f"remote terminal and gate receipt disagree: {record_path}")
-    # Mac custody still protects the merge/push boundary after collection.
-    from tools import molt_dev
-
-    molt_dev._assert_integration_source(molt_dev.Git(repo), commit)
+    # The verified result belongs to the admitted commit and tree.
+    # Only the publisher needs to compare the live source with that commit.
     return RemoteRun(
         [(float(seconds), str(command)) for seconds, command in receipt["seconds"]],
         result.parent,
@@ -1289,8 +1242,8 @@ def exec_remote(argv: Sequence[str]) -> int:
     A lane offloads a heavy sweep (a differential family, a crate test cell)
     from a saturated development host: the command runs through the same
     staged-source landing executor a remote landing uses, so the farm runs
-    exactly the checkout's HEAD, the receipt is checked the same way, and the
-    checkout must not move while it runs. Nothing is published.
+    the selected commit. Moving the caller's checkout cannot invalidate the
+    staged worker's receipt. Nothing is published.
     """
     from tools import trunk_loop
 

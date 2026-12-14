@@ -505,16 +505,14 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     first = trunk_loop._acquire_worker_slot(
         tmp_path,
         locks,
-        overlap_floor=0,
-        growth_bytes=0,
+        numbered=True,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=10,
     )
     second = trunk_loop._acquire_worker_slot(
         tmp_path,
         locks,
-        overlap_floor=0,
-        growth_bytes=0,
+        numbered=True,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=20,
     )
@@ -536,8 +534,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
-            overlap_floor=0,
-            growth_bytes=0,
+            numbered=True,
             purpose=cross_run.FarmPurpose.EXEC,
             arrival_ns=30,
         )
@@ -551,14 +548,13 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     request = {"gates": gate_records([SelectedGate(("python", "-V"), ("python",))])}
     demand = trunk_loop.FarmDemand.selected(["landing"], request)
     assert not demand.builds
-    assert 0 < demand.growth(host) < 25 * 1024**3
+    assert 0 < demand.backing_bytes(host) < 25 * 1024**3
     light = trunk_loop._acquire_worker_slot(
         tmp_path,
         locks,
         purpose=cross_run.FarmPurpose.EXEC,
         arrival_ns=40,
-        overlap_floor=demand.overlap_floor(host, {}),
-        growth_bytes=0,
+        numbered=demand.shared,
     )
     assert light.index is None
     assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
@@ -568,8 +564,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         locks,
         purpose=cross_run.FarmPurpose.POSTSUBMIT,
         arrival_ns=41,
-        overlap_floor=None,
-        growth_bytes=0,
+        numbered=False,
     )
     try:
         assert post.index is None
@@ -579,23 +574,6 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     request["gates"] += gate_records([SelectedGate(("cargo", "check"), ("cargo",))])
     assert trunk_loop.FarmDemand.selected(["landing"], request).shared
     _release_file_lock(first.lock)
-    # WSL admitted placement alongside postsubmit. A free lower slot
-    # did not mean their two Cargo builds could both retain the floor.
-    # A run short of room reclaims once, then refuses with the numbers;
-    # it never waits (2026-12-13: a precheck waited 2,368 s).
-    available = trunk_loop.disk_usage(tmp_path).free
-    reclaims: list[int] = []
-    with pytest.raises(FileLockTimeout, match="farm admission refused"):
-        trunk_loop._acquire_worker_slot(
-            tmp_path,
-            locks,
-            purpose=cross_run.FarmPurpose.LANDING,
-            arrival_ns=29,
-            overlap_floor=available + 1024**4,
-            growth_bytes=0,
-            reclaim=reclaims.append,
-        )
-    assert len(reclaims) == 1 and reclaims[0] >= available + 1024**4
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
@@ -603,8 +581,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
-            overlap_floor=0,
-            growth_bytes=0,
+            numbered=True,
             purpose=cross_run.FarmPurpose.EXEC,
             arrival_ns=30,
         )
@@ -615,8 +592,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
-            overlap_floor=0,
-            growth_bytes=0,
+            numbered=True,
             purpose=cross_run.FarmPurpose.EXEC,
             arrival_ns=30,
         )
@@ -626,8 +602,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     third = trunk_loop._acquire_worker_slot(
         tmp_path,
         locks,
-        overlap_floor=0,
-        growth_bytes=0,
+        numbered=True,
         purpose=cross_run.FarmPurpose.POSTSUBMIT,
         arrival_ns=30,
     )
@@ -636,86 +611,6 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert third.index == first.index
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
-    # A lone writer must reach the collector even below the overlap floor.
-    lone = trunk_loop._acquire_worker_slot(
-        tmp_path,
-        locks,
-        purpose=cross_run.FarmPurpose.POSTSUBMIT,
-        arrival_ns=50,
-        overlap_floor=available + 1024**4,
-        growth_bytes=available + 1024**4,
-    )
-    # Its declared growth is charged before Cargo writes any of it, so a
-    # second build cannot overlap on free space the first will consume.
-    with pytest.raises(FileLockTimeout, match="farm admission refused"):
-        trunk_loop._acquire_worker_slot(
-            tmp_path,
-            locks,
-            purpose=cross_run.FarmPurpose.LANDING,
-            arrival_ns=51,
-            overlap_floor=1,
-            growth_bytes=0,
-        )
-    # Precheck 59d5116e (2026-12-13): 44,876,029,952 bytes free beside a
-    # post-submit. Charged the cold 20 GiB, the precheck needed 48.3 GB.
-    # Charged the measured 2,165,084,160, both builds fit.
-    headroom = 25 * 1024**3
-    free = 44_876_029_952
-    monkeypatch.setattr(
-        trunk_loop, "disk_usage", lambda _path: SimpleNamespace(free=free)
-    )
-    assert lone.index is not None
-    trunk_loop._slot_growth_path(locks[lone.index]).write_text(
-        str(20 * 1024**3), encoding="ascii"
-    )
-    with pytest.raises(FileLockTimeout, match="farm admission refused"):
-        trunk_loop._acquire_worker_slot(
-            tmp_path,
-            locks,
-            purpose=cross_run.FarmPurpose.PRECHECK,
-            arrival_ns=52,
-            overlap_floor=headroom + 20 * 1024**3,
-            growth_bytes=20 * 1024**3,
-        )
-    # An idle slot's state with no writer ends under the probe, before free
-    # space is read (2026-12-14: a precheck was refused 364 MB short beside
-    # a 58 GB leftover slot target that only an admitted run retired).
-    retired: list[int] = []
-
-    def retire(index: int) -> None:
-        nonlocal free
-        retired.append(index)
-        free += 58 * 10**9
-
-    freed = trunk_loop._acquire_worker_slot(
-        tmp_path,
-        locks,
-        purpose=cross_run.FarmPurpose.PRECHECK,
-        arrival_ns=52,
-        overlap_floor=headroom + 20 * 1024**3,
-        growth_bytes=20 * 1024**3,
-        retire_idle=retire,
-    )
-    assert retired and freed.index in retired and freed.index != lone.index
-    _release_file_lock(freed.lock)
-    free = 44_876_029_952
-    trunk_loop.record_run_growth(tmp_path, free + 2_165_084_160)
-    measured = trunk_loop.measured_run_growth(tmp_path)
-    assert measured == 2_165_084_160
-    trunk_loop._slot_growth_path(locks[lone.index]).write_text(
-        str(measured), encoding="ascii"
-    )
-    beside = trunk_loop._acquire_worker_slot(
-        tmp_path,
-        locks,
-        purpose=cross_run.FarmPurpose.PRECHECK,
-        arrival_ns=53,
-        overlap_floor=headroom + measured,
-        growth_bytes=measured,
-    )
-    assert beside.index not in (None, lone.index)
-    _release_file_lock(beside.lock)
-    _release_file_lock(lone.lock)
 
 
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
@@ -968,8 +863,7 @@ def test_wsl_capacity_credits_the_images_own_slack(
 def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A landing whose collector lease is free is cancelled. Postsubmit and
-    detached measurements remain collectable. A launched run is collected
+    """Losing a collector leaves all proof results collectable. A launched run is collected
     once without waiting ORPHANED_RUN_AGE after its launch, and left
     alone before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
@@ -1017,7 +911,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"c0ffee/farm/runs/{run_id}/run.json", encoding="utf-8")
     collected: list[str] = []
-    cancelled: list[str] = []
     retired: list[str] = []
     leases = {
         ("leased", trunk_loop.COLLECTOR_LEASE): True,
@@ -1029,13 +922,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         ("starting", trunk_loop.STARTER_LEASE): True,
         ("launching", trunk_loop.STARTER_LEASE): False,
     }
-
-    def cancel(record_path: Path, *, reason: str) -> str:
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        cancelled.append(record["run_id"])
-        record["state"] = "cancelled"
-        record_path.write_text(json.dumps(record), encoding="utf-8")
-        return "cancelled"
 
     def collect(record_path: Path, *, wait: bool) -> int:
         assert wait is False
@@ -1056,7 +942,6 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
 
     monkeypatch.setattr(dx, "artifact_root", lambda repo: tmp_path)
     monkeypatch.setattr(trunk_loop, "collect", collect)
-    monkeypatch.setattr(trunk_loop, "_cancel_leased", cancel)
     monkeypatch.setattr(
         trunk_loop,
         "collector_alive",
@@ -1071,9 +956,12 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
 
     assert collected == ["old"]
-    assert cancelled == ["orphan"]
+    assert (
+        json.loads((runs / "orphan" / "run.json").read_text(encoding="utf-8"))["state"]
+        == "launched"
+    )
     assert not attached.with_name(trunk_loop.CANCEL_REQUEST).exists()
-    assert sorted(retired) == ["done", "old", "orphan", "stillborn"]
+    assert sorted(retired) == ["done", "old", "stillborn"]
     stillborn = json.loads((runs / "stillborn" / "run.json").read_text("utf-8"))
     assert stillborn["state"] == "abandoned"
     for kept in ("starting", "launching"):

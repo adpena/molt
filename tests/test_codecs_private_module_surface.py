@@ -10,10 +10,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 _PROBE = f"""
+import _codecs
 import importlib.util
 import sys
 import types
-from tests.stdlib_intrinsic_registry import install_registry
+from tests.stdlib_intrinsic_registry import install_registry, public_intrinsics
 
 
 class _CodecInfo:
@@ -45,6 +46,7 @@ def _lookup_name(name):
 
 
 install_registry({{
+    **public_intrinsics(_codecs),
     "molt_codecs_decode": _decode,
     "molt_codecs_encode": _encode,
     "molt_codecs_lookup_name": _lookup_name,
@@ -106,10 +108,19 @@ def _run_probe() -> tuple[list[tuple[str, str, str]], dict[str, str]]:
 
 def test__codecs_public_surface_matches_expected_shape() -> None:
     rows, checks = _run_probe()
-    assert rows == [
-        ("decode", "function", "True"),
-        ("encode", "function", "True"),
-        ("getcodec", "function", "True"),
-        ("lookup", "function", "True"),
-    ]
+    import _codecs
+    from tests.stdlib_intrinsic_registry import public_intrinsics
+
+    assert rows == sorted(
+        [
+            ("decode", "function", "True"),
+            ("encode", "function", "True"),
+            ("getcodec", "function", "True"),
+            ("lookup", "function", "True"),
+            *(
+                (fn.__name__, type(fn).__name__, "True")
+                for fn in public_intrinsics(_codecs).values()
+            ),
+        ]
+    )
     assert checks == {"behavior": "True"}

@@ -62,6 +62,17 @@ def capability_grants() -> dict[str, Callable[..., bool]]:
     return {name: _grant for name in _CAPABILITY_CHECKS}
 
 
+def public_intrinsics(module: ModuleType) -> dict[str, object]:
+    """Bind the declared native objects to the host module's actual exports."""
+    from tools.public_objects import load_public_objects
+
+    return {
+        key: getattr(module, item.name)
+        for key, item in load_public_objects().items()
+        if item.module == module.__name__
+    }
+
+
 def record_builtin_promotion(function: Callable[..., object]) -> None:
     """Check an adapter's promotion request against CPython's real boundary.
 

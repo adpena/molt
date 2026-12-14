@@ -148,8 +148,19 @@ allocation, peak live and process-tree memory, caches, atomics, contention and f
 
 **Compiled programs.** CPython is semantic oracle and performance floor. Preserve observables
 with representative whole-program time and memory evidence. No benchmark tricks, weakened
-oracles or unbounded memory. The bar is within 2× equivalent C (`clang -O2`) instructions
-per loop iteration. Progress outside it may land with the ledger row open.
+oracles or unbounded memory. The goal is equivalent C (`clang -O2`), counted in instructions
+per loop iteration, by what the site proves (owner, 2026-12-14):
+
+| Site | Bar |
+| --- | --- |
+| Proven types, ranges and ownership | Equal to C |
+| Guarded, one check per loop | Within 1.2× |
+| Whole-program facts C lacks (no aliasing, known layouts, direct calls) | Faster than naive C |
+| Unproven dynamic code | Faster than a warmed tracing JIT, with no warm-up |
+
+Every gap to C at a proven site names the Python observable that pays for it. An unnamed
+gap is a defect. 2× C is the outer limit, never a place to stop. Progress outside a bar
+may land with the ledger row open.
 
 - A benchmark exposes cost. Rank mechanisms by frequency in real programs (owner, 2026-11-30).
   A shape-specific mechanism lands only if a census of pinned CPython Lib and the program

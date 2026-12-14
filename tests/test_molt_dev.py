@@ -12743,23 +12743,14 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "b"
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
     assert pick(python) == "a"
-    # A spare slot beside a landing only admits work whose declared
-    # growth preserves the floor for the next nested build (810e31e5).
-    from tools.trunk_loop import FarmDemand
-
-    growth = FarmDemand.from_gates([cargo]).growth(
-        trunk_landing._pinned_hosts(tools / "cross_hosts.toml")[0]
-    )
+    # A free slot beside a landing must not be charged a second build.
     states["b"] = replace(room, holders=(None,), busy_slots=(0,))
     for holder in (FarmPurpose.LANDING, FarmPurpose.PRECHECK):
         states["a"] = replace(
-            room, free_bytes=floor + growth - 1, busy_slots=(0,), holders=(holder,)
+            room, free_bytes=floor + scratch, busy_slots=(0,), holders=(holder,)
         )
-        with pytest.raises(DriverError, match="worker growth crosses"):
-            pick(cargo)
-        assert pick(python) == "a"
-        states["a"] = replace(states["a"], free_bytes=floor + growth)
         assert pick(cargo) == "a"
+        assert pick(python) == "a"
     states["b"] = room
     states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))
     assert pick(python) == "b"
@@ -12767,35 +12758,21 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "b"
     states["a"] = room
     assert pick(python) == "a"
-    # Placement charges the busy slots' declared growth as the worker does.
-    # Precheck 59d5116e queued 2,368 s behind a post-submit charged its cold
-    # 20 GiB; charged its measured growth, it overlaps.
+    # A 42 GB observation on a shared disk blocked post-submit even
+    # with a free slot and 85 GB available on 2026-12-14.
     host = replace(
         trunk_landing._pinned_hosts(tools / "cross_hosts.toml")[0], max_workers=2
     )
-    demand = FarmDemand.from_gates([cargo])
-
-    def blocked(declared: int, measured: int | None) -> int:
-        busy = replace(
-            room,
-            free_bytes=44_876_029_952,
-            busy_slots=(0,),
-            declared=(declared,),
-            measured=measured,
-        )
-        score = trunk_landing.placement_score(
-            host,
-            busy,
-            overlap_floor=demand.overlap_floor(host, {}, measured),
-            floor=floor,
-            scratch=scratch,
-            memory=0,
-            cpus=1,
-        )
-        return score[3]
-
-    assert blocked(20 << 30, None) == 1
-    assert blocked(2_165_084_160, 2_165_084_160) == 0
+    score = trunk_landing.placement_score(
+        host,
+        replace(room, free_bytes=85_596_336_128, busy_slots=(0,)),
+        numbered=True,
+        floor=floor,
+        scratch=scratch,
+        memory=0,
+        cpus=1,
+    )
+    assert score[3] == 0
 
 
 def test_a_lima_host_routes_through_lima_ssh_config(

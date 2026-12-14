@@ -3,13 +3,20 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
-_PROBE = f"""
+
+def _probe() -> str:
+    from molt.cli.module_resolution import _ModuleResolutionCache
+
+    resolver = _ModuleResolutionCache()
+    return f"""
 import importlib.util
 import sys
 from tests.stdlib_intrinsic_registry import install_registry
@@ -26,16 +33,16 @@ def _load_module(name, path_text):
 
 install_registry()
 
-cp850_mod = _load_module("molt_test_cp850", {str(STDLIB_ROOT / "encodings" / "cp850.py")!r})
-cp855_mod = _load_module("molt_test_cp855", {str(STDLIB_ROOT / "encodings" / "cp855.py")!r})
-cp858_mod = _load_module("molt_test_cp858", {str(STDLIB_ROOT / "encodings" / "cp858.py")!r})
-cp861_mod = _load_module("molt_test_cp861", {str(STDLIB_ROOT / "encodings" / "cp861.py")!r})
-cp857_mod = _load_module("molt_test_cp857", {str(STDLIB_ROOT / "encodings" / "cp857.py")!r})
-cp860_mod = _load_module("molt_test_cp860", {str(STDLIB_ROOT / "encodings" / "cp860.py")!r})
-cp863_mod = _load_module("molt_test_cp863", {str(STDLIB_ROOT / "encodings" / "cp863.py")!r})
-cp852_mod = _load_module("molt_test_cp852", {str(STDLIB_ROOT / "encodings" / "cp852.py")!r})
-cp737_mod = _load_module("molt_test_cp737", {str(STDLIB_ROOT / "encodings" / "cp737.py")!r})
-cp865_mod = _load_module("molt_test_cp865", {str(STDLIB_ROOT / "encodings" / "cp865.py")!r})
+cp850_mod = _load_module("molt_test_cp850", {str(resolver._stdlib_source("encodings.cp850", STDLIB_ROOT))!r})
+cp855_mod = _load_module("molt_test_cp855", {str(resolver._stdlib_source("encodings.cp855", STDLIB_ROOT))!r})
+cp858_mod = _load_module("molt_test_cp858", {str(resolver._stdlib_source("encodings.cp858", STDLIB_ROOT))!r})
+cp861_mod = _load_module("molt_test_cp861", {str(resolver._stdlib_source("encodings.cp861", STDLIB_ROOT))!r})
+cp857_mod = _load_module("molt_test_cp857", {str(resolver._stdlib_source("encodings.cp857", STDLIB_ROOT))!r})
+cp860_mod = _load_module("molt_test_cp860", {str(resolver._stdlib_source("encodings.cp860", STDLIB_ROOT))!r})
+cp863_mod = _load_module("molt_test_cp863", {str(resolver._stdlib_source("encodings.cp863", STDLIB_ROOT))!r})
+cp852_mod = _load_module("molt_test_cp852", {str(resolver._stdlib_source("encodings.cp852", STDLIB_ROOT))!r})
+cp737_mod = _load_module("molt_test_cp737", {str(resolver._stdlib_source("encodings.cp737", STDLIB_ROOT))!r})
+cp865_mod = _load_module("molt_test_cp865", {str(resolver._stdlib_source("encodings.cp865", STDLIB_ROOT))!r})
 
 checks = {{
     "cp850": cp850_mod.getregentry().name == "cp850" and "molt_capabilities_has" not in cp850_mod.__dict__,
@@ -55,9 +62,10 @@ for key in sorted(checks):
 """
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_public_intrinsic_surface_batch_ab() -> None:
     proc = run_surface_test_process(
-        [sys.executable, "-c", _PROBE],
+        [sys.executable, "-c", _probe()],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,

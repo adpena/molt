@@ -65,6 +65,7 @@
       "diagnostic_bypass": false,
       "keys": [
         "MOLT_CACHE",
+        "MOLT_RUN_WORKSPACE",
         "MOLT_BACKEND_TIR_CACHE_MEMORY_MB",
         "MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES",
         "MOLT_BACKEND_TIR_CACHE_DISK_MB",

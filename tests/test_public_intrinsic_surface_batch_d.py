@@ -18,7 +18,7 @@ import _codecs as _core_codecs
 import importlib.util
 import os
 import sys
-from tests.stdlib_intrinsic_registry import install_registry, record_builtin_promotion
+from tests.stdlib_intrinsic_registry import install_registry, public_intrinsics, record_builtin_promotion
 
 
 def _load_module(name, path_text):
@@ -94,6 +94,7 @@ _signal_values = {{
 _stat_constants = (0,) * 74
 
 install_registry({{
+    **public_intrinsics(_core_codecs),
     "molt_function_set_builtin": record_builtin_promotion,
     "molt_codecs_decode": _codecs_decode,
     "molt_codecs_encode": _codecs_encode,
