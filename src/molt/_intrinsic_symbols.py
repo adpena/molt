@@ -707,6 +707,13 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_string_formatter_field_name_split": ("molt_string_formatter_field_name_split", 1),
     "molt_codecs_decode": ("molt_codecs_decode", 4),
     "molt_codecs_encode": ("molt_codecs_encode", 4),
+    "molt_codecs_utf_7_encode": ("molt_codecs_utf_7_encode", 2),
+    "molt_codecs_utf_16_encode": ("molt_codecs_utf_16_encode", 3),
+    "molt_codecs_utf_16_le_encode": ("molt_codecs_utf_16_le_encode", 2),
+    "molt_codecs_utf_16_be_encode": ("molt_codecs_utf_16_be_encode", 2),
+    "molt_codecs_utf_32_encode": ("molt_codecs_utf_32_encode", 3),
+    "molt_codecs_utf_32_le_encode": ("molt_codecs_utf_32_le_encode", 2),
+    "molt_codecs_utf_32_be_encode": ("molt_codecs_utf_32_be_encode", 2),
     "molt_codecs_utf_8_encode": ("molt_codecs_utf_8_encode", 2),
     "molt_codecs_lookup_name": ("molt_codecs_lookup_name", 1),
     "molt_encodings_aliases_map": ("molt_encodings_aliases_map", 0),
@@ -2375,6 +2382,13 @@ INTRINSIC_DEFAULTS: dict[str, tuple[int | bool | None, ...]] = {
     "molt_glob_translate": (False, False, None),
     "molt_glob": (None, None, False, False),
     "molt_glob_iter": (None, None, False, False),
+    "molt_codecs_utf_7_encode": (None,),
+    "molt_codecs_utf_16_encode": (None, 0),
+    "molt_codecs_utf_16_le_encode": (None,),
+    "molt_codecs_utf_16_be_encode": (None,),
+    "molt_codecs_utf_32_encode": (None, 0),
+    "molt_codecs_utf_32_le_encode": (None,),
+    "molt_codecs_utf_32_be_encode": (None,),
     "molt_codecs_utf_8_encode": (None,),
     "molt_binascii_a2b_base64": (False,),
     "molt_binascii_crc32": (0,),
@@ -2414,7 +2428,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0xe90cd054dd4c8a83
+INTRINSIC_MANIFEST_FINGERPRINT = 0x96e914348a09bf0f
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

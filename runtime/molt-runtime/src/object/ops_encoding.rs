@@ -161,6 +161,58 @@ fn push_xmlcharref_utf32(out: &mut Vec<u8>, code: u32, endian: Endian) {
     }
 }
 
+/// RFC 2152 with the CPython direct set. While shifted, at most four
+/// bits remain after emitting each UTF-16 unit. Lone surrogates are units.
+pub(crate) fn encode_utf7(bytes: &[u8]) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut points = molt_obj_model::text_storage::code_points(bytes).peekable();
+    let direct = |cp: u32| matches!(cp, 9 | 10 | 13 | 32..=42 | 44..=91 | 93..=125);
+    while let Some(mut cp) = points.next() {
+        if direct(cp) {
+            out.push(cp as u8);
+            continue;
+        }
+        out.push(b'+');
+        if cp == u32::from(b'+') {
+            out.push(b'-');
+            continue;
+        }
+        let (mut pending, mut bits) = (0_u32, 0);
+        loop {
+            let mut emit = |unit: u32| {
+                pending = (pending << 16) | unit;
+                bits += 16;
+                while bits >= 6 {
+                    bits -= 6;
+                    out.push(ALPHABET[((pending >> bits) & 63) as usize]);
+                }
+            };
+            if cp < 0x10000 {
+                emit(cp);
+            } else {
+                let scalar = cp - 0x10000;
+                emit(0xd800 | (scalar >> 10));
+                emit(0xdc00 | (scalar & 1023));
+            }
+            match points.next_if(|next| !direct(*next)) {
+                Some(next) => cp = next,
+                None => break,
+            }
+        }
+        if bits != 0 {
+            out.push(ALPHABET[((pending << (6 - bits)) & 63) as usize]);
+        }
+        if points.peek().is_none_or(|&next| {
+            let b = next as u8;
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-')
+        }) {
+            out.push(b'-');
+        }
+    }
+    out
+}
+
 pub(crate) fn encode_string_with_errors(
     bytes: &[u8],
     encoding: &str,
@@ -169,6 +221,14 @@ pub(crate) fn encode_string_with_errors(
     let Some(kind) = normalize_encoding(encoding) else {
         return Err(EncodeError::UnknownEncoding(encoding.to_string()));
     };
+    encode_text_kind(bytes, kind, errors)
+}
+
+pub(crate) fn encode_text_kind(
+    bytes: &[u8],
+    kind: EncodingKind,
+    errors: Option<&str>,
+) -> Result<Vec<u8>, EncodeError> {
     let handler = errors.unwrap_or("strict");
     // Error-handler lookup remains lazy: valid text accepts an unknown name.
     let unknown_handler = match handler {

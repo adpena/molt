@@ -64,6 +64,27 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.12.16", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
         }
+        ("3.12.16", "encodings.iso2022_jp") => {
+            Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
+        }
+        ("3.12.16", "encodings.iso2022_jp_1") => {
+            Some("63bacad13a979a5519fcaa4f1e1e07b2c7415005167fac3a689408c7d886fabd")
+        }
+        ("3.12.16", "encodings.iso2022_jp_2") => {
+            Some("5d4248181548b0fc89a9f5ee9cf52ebecb235708ba87d47896ad14130884ef9f")
+        }
+        ("3.12.16", "encodings.iso2022_jp_2004") => {
+            Some("b4d1468bcd608b46f38cb0c6ef115510dcf9aa0f71e590792f407efc6e165164")
+        }
+        ("3.12.16", "encodings.iso2022_jp_3") => {
+            Some("3aceaa5661909de14e2861d864443b8472460ce39b99cce5c6965346d47aa5ac")
+        }
+        ("3.12.16", "encodings.iso2022_jp_ext") => {
+            Some("f4c9ed8f3031995faa224bcb10153d2b6144944477d1f27d1a6cc4a879fac34c")
+        }
+        ("3.12.16", "encodings.iso2022_kr") => {
+            Some("1c86362e17944f0bcf68db02f4995bdeea605867795fff7ab4079073f96705e4")
+        }
         ("3.12.16", "encodings.iso8859_1") => {
             Some("b5cebd515e057d670bf54e10b8a6f162ef3daa7f21b146aee3249160caf3c32d")
         }
@@ -154,8 +175,32 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.12.16", "encodings.ptcp154") => {
             Some("0eabcb2c287d335e86b71b0abe5718bd6ddc9aaee234f0f0f2363845d2926d8d")
         }
+        ("3.12.16", "encodings.punycode") => {
+            Some("34edc8fb1c50e4d1cbaa1e008bb491cd7c12116c316e51974f333fe7b628eb7c")
+        }
         ("3.12.16", "encodings.tis_620") => {
             Some("647c4719e2c1a7375105e15a89b377c66f6b699977dcabbb71d923a4607b7902")
+        }
+        ("3.12.16", "encodings.utf_16") => {
+            Some("6c36257f7b8d214473560d195e71bccef0c69a53e1e52d2800b7a7890aad7e58")
+        }
+        ("3.12.16", "encodings.utf_16_be") => {
+            Some("3357196f3fa52433326a6626880e34964e00c5570aee50e9a0a0a7c6d86f6e4f")
+        }
+        ("3.12.16", "encodings.utf_16_le") => {
+            Some("3aedaf3eb49769282daef1eaedfd4fa1c31fe5eebeff67fe2307c89dc2e2fd80")
+        }
+        ("3.12.16", "encodings.utf_32") => {
+            Some("2072eece5f6026ad2d3549ab193a9e38894ea15ca9d5b3cd408fd6b116acc0c2")
+        }
+        ("3.12.16", "encodings.utf_32_be") => {
+            Some("cbba20e1f6d0879c7c4293446c371a9f79e7c90bf3c78a77a9b8fc72b18915dd")
+        }
+        ("3.12.16", "encodings.utf_32_le") => {
+            Some("9134b91047d85b442898d59effe23e7e0cf4167ca341ae31119a731dbf880a7b")
+        }
+        ("3.12.16", "encodings.utf_7") => {
+            Some("9ff32314f4f1fa074f206bbf7fdb851504e5313128636d73b4bf75b886e4a87d")
         }
         ("3.12.16", "encodings.utf_8") => {
             Some("ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d")
@@ -222,6 +267,27 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.13.18", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
+        }
+        ("3.13.18", "encodings.iso2022_jp") => {
+            Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
+        }
+        ("3.13.18", "encodings.iso2022_jp_1") => {
+            Some("63bacad13a979a5519fcaa4f1e1e07b2c7415005167fac3a689408c7d886fabd")
+        }
+        ("3.13.18", "encodings.iso2022_jp_2") => {
+            Some("5d4248181548b0fc89a9f5ee9cf52ebecb235708ba87d47896ad14130884ef9f")
+        }
+        ("3.13.18", "encodings.iso2022_jp_2004") => {
+            Some("b4d1468bcd608b46f38cb0c6ef115510dcf9aa0f71e590792f407efc6e165164")
+        }
+        ("3.13.18", "encodings.iso2022_jp_3") => {
+            Some("3aceaa5661909de14e2861d864443b8472460ce39b99cce5c6965346d47aa5ac")
+        }
+        ("3.13.18", "encodings.iso2022_jp_ext") => {
+            Some("f4c9ed8f3031995faa224bcb10153d2b6144944477d1f27d1a6cc4a879fac34c")
+        }
+        ("3.13.18", "encodings.iso2022_kr") => {
+            Some("1c86362e17944f0bcf68db02f4995bdeea605867795fff7ab4079073f96705e4")
         }
         ("3.13.18", "encodings.iso8859_1") => {
             Some("b5cebd515e057d670bf54e10b8a6f162ef3daa7f21b146aee3249160caf3c32d")
@@ -313,11 +379,38 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.13.18", "encodings.ptcp154") => {
             Some("0eabcb2c287d335e86b71b0abe5718bd6ddc9aaee234f0f0f2363845d2926d8d")
         }
+        ("3.13.18", "encodings.punycode") => {
+            Some("1e8d57e06e9b527009c35f2a1486ab56b51540e817f5bd8f239dc71e3fc0b014")
+        }
         ("3.13.18", "encodings.tis_620") => {
             Some("647c4719e2c1a7375105e15a89b377c66f6b699977dcabbb71d923a4607b7902")
         }
+        ("3.13.18", "encodings.utf_16") => {
+            Some("08437559c8d255a5ba1449c1c75beaa62b0834fe4259d161ecf8699381e4c8e1")
+        }
+        ("3.13.18", "encodings.utf_16_be") => {
+            Some("3357196f3fa52433326a6626880e34964e00c5570aee50e9a0a0a7c6d86f6e4f")
+        }
+        ("3.13.18", "encodings.utf_16_le") => {
+            Some("3aedaf3eb49769282daef1eaedfd4fa1c31fe5eebeff67fe2307c89dc2e2fd80")
+        }
+        ("3.13.18", "encodings.utf_32") => {
+            Some("6c235e377e1e277cde5f684cee6f6f8da4c73d153a21891df0cb834f17cd2b6f")
+        }
+        ("3.13.18", "encodings.utf_32_be") => {
+            Some("cbba20e1f6d0879c7c4293446c371a9f79e7c90bf3c78a77a9b8fc72b18915dd")
+        }
+        ("3.13.18", "encodings.utf_32_le") => {
+            Some("9134b91047d85b442898d59effe23e7e0cf4167ca341ae31119a731dbf880a7b")
+        }
+        ("3.13.18", "encodings.utf_7") => {
+            Some("9ff32314f4f1fa074f206bbf7fdb851504e5313128636d73b4bf75b886e4a87d")
+        }
         ("3.13.18", "encodings.utf_8") => {
             Some("ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d")
+        }
+        ("3.14.10", "encodings._win_cp_codecs") => {
+            Some("a10ef385d2096ff10a4ed00e7adfb7750fefcd10aa8eea1b573846145c9abad7")
         }
         ("3.14.10", "encodings.cp037") => {
             Some("fda6ca994d710e4e0c760e0204c29a4273fc0f14ebe3169306d2eb54c9953f58")
@@ -381,6 +474,27 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.14.10", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
+        }
+        ("3.14.10", "encodings.iso2022_jp") => {
+            Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
+        }
+        ("3.14.10", "encodings.iso2022_jp_1") => {
+            Some("63bacad13a979a5519fcaa4f1e1e07b2c7415005167fac3a689408c7d886fabd")
+        }
+        ("3.14.10", "encodings.iso2022_jp_2") => {
+            Some("5d4248181548b0fc89a9f5ee9cf52ebecb235708ba87d47896ad14130884ef9f")
+        }
+        ("3.14.10", "encodings.iso2022_jp_2004") => {
+            Some("b4d1468bcd608b46f38cb0c6ef115510dcf9aa0f71e590792f407efc6e165164")
+        }
+        ("3.14.10", "encodings.iso2022_jp_3") => {
+            Some("3aceaa5661909de14e2861d864443b8472460ce39b99cce5c6965346d47aa5ac")
+        }
+        ("3.14.10", "encodings.iso2022_jp_ext") => {
+            Some("f4c9ed8f3031995faa224bcb10153d2b6144944477d1f27d1a6cc4a879fac34c")
+        }
+        ("3.14.10", "encodings.iso2022_kr") => {
+            Some("1c86362e17944f0bcf68db02f4995bdeea605867795fff7ab4079073f96705e4")
         }
         ("3.14.10", "encodings.iso8859_1") => {
             Some("b5cebd515e057d670bf54e10b8a6f162ef3daa7f21b146aee3249160caf3c32d")
@@ -472,11 +586,38 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.14.10", "encodings.ptcp154") => {
             Some("0eabcb2c287d335e86b71b0abe5718bd6ddc9aaee234f0f0f2363845d2926d8d")
         }
+        ("3.14.10", "encodings.punycode") => {
+            Some("1e8d57e06e9b527009c35f2a1486ab56b51540e817f5bd8f239dc71e3fc0b014")
+        }
         ("3.14.10", "encodings.tis_620") => {
             Some("647c4719e2c1a7375105e15a89b377c66f6b699977dcabbb71d923a4607b7902")
         }
+        ("3.14.10", "encodings.utf_16") => {
+            Some("08437559c8d255a5ba1449c1c75beaa62b0834fe4259d161ecf8699381e4c8e1")
+        }
+        ("3.14.10", "encodings.utf_16_be") => {
+            Some("3357196f3fa52433326a6626880e34964e00c5570aee50e9a0a0a7c6d86f6e4f")
+        }
+        ("3.14.10", "encodings.utf_16_le") => {
+            Some("3aedaf3eb49769282daef1eaedfd4fa1c31fe5eebeff67fe2307c89dc2e2fd80")
+        }
+        ("3.14.10", "encodings.utf_32") => {
+            Some("6c235e377e1e277cde5f684cee6f6f8da4c73d153a21891df0cb834f17cd2b6f")
+        }
+        ("3.14.10", "encodings.utf_32_be") => {
+            Some("cbba20e1f6d0879c7c4293446c371a9f79e7c90bf3c78a77a9b8fc72b18915dd")
+        }
+        ("3.14.10", "encodings.utf_32_le") => {
+            Some("9134b91047d85b442898d59effe23e7e0cf4167ca341ae31119a731dbf880a7b")
+        }
+        ("3.14.10", "encodings.utf_7") => {
+            Some("9ff32314f4f1fa074f206bbf7fdb851504e5313128636d73b4bf75b886e4a87d")
+        }
         ("3.14.10", "encodings.utf_8") => {
             Some("ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d")
+        }
+        ("3.15.2", "encodings._win_cp_codecs") => {
+            Some("a10ef385d2096ff10a4ed00e7adfb7750fefcd10aa8eea1b573846145c9abad7")
         }
         ("3.15.2", "encodings.cp037") => {
             Some("fda6ca994d710e4e0c760e0204c29a4273fc0f14ebe3169306d2eb54c9953f58")
@@ -540,6 +681,27 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.15.2", "encodings.hp_roman8") => {
             Some("c43cce763d12e8f71a63dbc16641bd87147eaf5f9d9054ea856864b216b2735b")
+        }
+        ("3.15.2", "encodings.iso2022_jp") => {
+            Some("461a0e7f72eccb8b29f351c4e7926cfbda58e0edd6d0770bd82e0b36c5febe77")
+        }
+        ("3.15.2", "encodings.iso2022_jp_1") => {
+            Some("63bacad13a979a5519fcaa4f1e1e07b2c7415005167fac3a689408c7d886fabd")
+        }
+        ("3.15.2", "encodings.iso2022_jp_2") => {
+            Some("5d4248181548b0fc89a9f5ee9cf52ebecb235708ba87d47896ad14130884ef9f")
+        }
+        ("3.15.2", "encodings.iso2022_jp_2004") => {
+            Some("b4d1468bcd608b46f38cb0c6ef115510dcf9aa0f71e590792f407efc6e165164")
+        }
+        ("3.15.2", "encodings.iso2022_jp_3") => {
+            Some("3aceaa5661909de14e2861d864443b8472460ce39b99cce5c6965346d47aa5ac")
+        }
+        ("3.15.2", "encodings.iso2022_jp_ext") => {
+            Some("f4c9ed8f3031995faa224bcb10153d2b6144944477d1f27d1a6cc4a879fac34c")
+        }
+        ("3.15.2", "encodings.iso2022_kr") => {
+            Some("1c86362e17944f0bcf68db02f4995bdeea605867795fff7ab4079073f96705e4")
         }
         ("3.15.2", "encodings.iso8859_1") => {
             Some("b5cebd515e057d670bf54e10b8a6f162ef3daa7f21b146aee3249160caf3c32d")
@@ -631,8 +793,32 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.15.2", "encodings.ptcp154") => {
             Some("0eabcb2c287d335e86b71b0abe5718bd6ddc9aaee234f0f0f2363845d2926d8d")
         }
+        ("3.15.2", "encodings.punycode") => {
+            Some("3c89c0d87227daf0cb3eb988a30e3ebbe8c282ea46e8282c2b52d01dbe2155d0")
+        }
         ("3.15.2", "encodings.tis_620") => {
             Some("647c4719e2c1a7375105e15a89b377c66f6b699977dcabbb71d923a4607b7902")
+        }
+        ("3.15.2", "encodings.utf_16") => {
+            Some("08437559c8d255a5ba1449c1c75beaa62b0834fe4259d161ecf8699381e4c8e1")
+        }
+        ("3.15.2", "encodings.utf_16_be") => {
+            Some("3357196f3fa52433326a6626880e34964e00c5570aee50e9a0a0a7c6d86f6e4f")
+        }
+        ("3.15.2", "encodings.utf_16_le") => {
+            Some("3aedaf3eb49769282daef1eaedfd4fa1c31fe5eebeff67fe2307c89dc2e2fd80")
+        }
+        ("3.15.2", "encodings.utf_32") => {
+            Some("6c235e377e1e277cde5f684cee6f6f8da4c73d153a21891df0cb834f17cd2b6f")
+        }
+        ("3.15.2", "encodings.utf_32_be") => {
+            Some("cbba20e1f6d0879c7c4293446c371a9f79e7c90bf3c78a77a9b8fc72b18915dd")
+        }
+        ("3.15.2", "encodings.utf_32_le") => {
+            Some("9134b91047d85b442898d59effe23e7e0cf4167ca341ae31119a731dbf880a7b")
+        }
+        ("3.15.2", "encodings.utf_7") => {
+            Some("9ff32314f4f1fa074f206bbf7fdb851504e5313128636d73b4bf75b886e4a87d")
         }
         ("3.15.2", "encodings.utf_8") => {
             Some("ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d")

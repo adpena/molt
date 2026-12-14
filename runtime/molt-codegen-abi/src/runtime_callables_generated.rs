@@ -738,6 +738,13 @@ pub enum RuntimeCallable {
     molt_codecs_stream_reader_new = 0xFFFFFF3E820D99BF,
     molt_codecs_stream_reader_read = 0xFFFFFF1A923BE5E2,
     molt_codecs_stream_reader_readline = 0xFFFFFFD8A99BB9D0,
+    molt_codecs_utf_16_be_encode = 0xFFFFFFBD5261471E,
+    molt_codecs_utf_16_encode = 0xFFFFFFD8CD70D898,
+    molt_codecs_utf_16_le_encode = 0xFFFFFF34E339CD94,
+    molt_codecs_utf_32_be_encode = 0xFFFFFFFD7CE736D3,
+    molt_codecs_utf_32_encode = 0xFFFFFFDE677AD00D,
+    molt_codecs_utf_32_le_encode = 0xFFFFFF5B9C4FE06A,
+    molt_codecs_utf_7_encode = 0xFFFFFF82DFFF95EB,
     molt_codecs_utf_8_encode = 0xFFFFFFE9BCEB5D9E,
     molt_codeop_compile = 0xFFFFFFB5DFACCB5F,
     molt_codeop_compile_command = 0xFFFFFF6A2A9BE23F,
@@ -3938,6 +3945,13 @@ const _: () = {
     assert!(RuntimeCallable::molt_codecs_stream_reader_new.key() == runtime_callable_key("molt_codecs_stream_reader_new"));
     assert!(RuntimeCallable::molt_codecs_stream_reader_read.key() == runtime_callable_key("molt_codecs_stream_reader_read"));
     assert!(RuntimeCallable::molt_codecs_stream_reader_readline.key() == runtime_callable_key("molt_codecs_stream_reader_readline"));
+    assert!(RuntimeCallable::molt_codecs_utf_16_be_encode.key() == runtime_callable_key("molt_codecs_utf_16_be_encode"));
+    assert!(RuntimeCallable::molt_codecs_utf_16_encode.key() == runtime_callable_key("molt_codecs_utf_16_encode"));
+    assert!(RuntimeCallable::molt_codecs_utf_16_le_encode.key() == runtime_callable_key("molt_codecs_utf_16_le_encode"));
+    assert!(RuntimeCallable::molt_codecs_utf_32_be_encode.key() == runtime_callable_key("molt_codecs_utf_32_be_encode"));
+    assert!(RuntimeCallable::molt_codecs_utf_32_encode.key() == runtime_callable_key("molt_codecs_utf_32_encode"));
+    assert!(RuntimeCallable::molt_codecs_utf_32_le_encode.key() == runtime_callable_key("molt_codecs_utf_32_le_encode"));
+    assert!(RuntimeCallable::molt_codecs_utf_7_encode.key() == runtime_callable_key("molt_codecs_utf_7_encode"));
     assert!(RuntimeCallable::molt_codecs_utf_8_encode.key() == runtime_callable_key("molt_codecs_utf_8_encode"));
     assert!(RuntimeCallable::molt_codeop_compile.key() == runtime_callable_key("molt_codeop_compile"));
     assert!(RuntimeCallable::molt_codeop_compile_command.key() == runtime_callable_key("molt_codeop_compile_command"));

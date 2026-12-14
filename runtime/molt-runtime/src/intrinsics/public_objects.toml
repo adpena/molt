@@ -67,6 +67,55 @@ qualname = "bin"
 module = "builtins"
 bindings = ["builtins.bin"]
 
+[object.molt_codecs_utf_7_encode]
+kind = "builtin_function_or_method"
+name = "utf_7_encode"
+qualname = "utf_7_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_7_encode", "codecs.utf_7_encode"]
+
+[object.molt_codecs_utf_16_encode]
+kind = "builtin_function_or_method"
+name = "utf_16_encode"
+qualname = "utf_16_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_encode", "codecs.utf_16_encode"]
+
+[object.molt_codecs_utf_16_le_encode]
+kind = "builtin_function_or_method"
+name = "utf_16_le_encode"
+qualname = "utf_16_le_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_le_encode", "codecs.utf_16_le_encode"]
+
+[object.molt_codecs_utf_16_be_encode]
+kind = "builtin_function_or_method"
+name = "utf_16_be_encode"
+qualname = "utf_16_be_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_16_be_encode", "codecs.utf_16_be_encode"]
+
+[object.molt_codecs_utf_32_encode]
+kind = "builtin_function_or_method"
+name = "utf_32_encode"
+qualname = "utf_32_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_32_encode", "codecs.utf_32_encode"]
+
+[object.molt_codecs_utf_32_le_encode]
+kind = "builtin_function_or_method"
+name = "utf_32_le_encode"
+qualname = "utf_32_le_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_32_le_encode", "codecs.utf_32_le_encode"]
+
+[object.molt_codecs_utf_32_be_encode]
+kind = "builtin_function_or_method"
+name = "utf_32_be_encode"
+qualname = "utf_32_be_encode"
+module = "_codecs"
+bindings = ["_codecs.utf_32_be_encode", "codecs.utf_32_be_encode"]
+
 [object.molt_codecs_utf_8_encode]
 kind = "builtin_function_or_method"
 name = "utf_8_encode"

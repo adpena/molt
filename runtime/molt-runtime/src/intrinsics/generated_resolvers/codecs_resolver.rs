@@ -5,6 +5,13 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
         "molt_codecs_decode" => Some(crate::molt_codecs_decode as *const ()),
         "molt_codecs_encode" => Some(crate::molt_codecs_encode as *const ()),
+        "molt_codecs_utf_7_encode" => Some(crate::molt_codecs_utf_7_encode as *const ()),
+        "molt_codecs_utf_16_encode" => Some(crate::molt_codecs_utf_16_encode as *const ()),
+        "molt_codecs_utf_16_le_encode" => Some(crate::molt_codecs_utf_16_le_encode as *const ()),
+        "molt_codecs_utf_16_be_encode" => Some(crate::molt_codecs_utf_16_be_encode as *const ()),
+        "molt_codecs_utf_32_encode" => Some(crate::molt_codecs_utf_32_encode as *const ()),
+        "molt_codecs_utf_32_le_encode" => Some(crate::molt_codecs_utf_32_le_encode as *const ()),
+        "molt_codecs_utf_32_be_encode" => Some(crate::molt_codecs_utf_32_be_encode as *const ()),
         "molt_codecs_utf_8_encode" => Some(crate::molt_codecs_utf_8_encode as *const ()),
         "molt_codecs_lookup_name" => Some(crate::molt_codecs_lookup_name as *const ()),
         "molt_encodings_aliases_map" => Some(crate::molt_encodings_aliases_map as *const ()),
