@@ -151,6 +151,7 @@ class _BuildScope:
     cwd: Path
     # Scheduling policy only; this does not freeze later payload selection.
     maintenance_environment: ProcessEnvironment | None
+    projections: Path | None = None
     claimed: set[Path] = field(default_factory=set)
     state_claimed: set[Path] = field(default_factory=set)
 
@@ -257,7 +258,21 @@ def _resolve_cache_root(project_root: Path, cache_dir: str | None) -> Path:
     # lifetime. Explicit export directories remain owned by their caller.
     workspace = os.environ.get("MOLT_RUN_WORKSPACE")
     if not cache_dir and workspace:
-        return Path(workspace) / "projections"
+        from tempfile import TemporaryDirectory
+
+        root = Path(workspace) / "projections"
+        scope = _BUILD_SCOPE.get()
+        if scope is None:
+            return root
+        if scope.projections is None:
+            # The farm workspace may run thousands of programs. Keep the
+            # shared object store across builds, but release each private
+            # archive after its last linker and cache reader have closed.
+            root.mkdir(parents=True, exist_ok=True)
+            scope.projections = Path(
+                scope.stack.enter_context(TemporaryDirectory(dir=root))
+            )
+        return scope.projections
     return _resolve_cache_root_cached(
         os.fspath(project_root),
         cache_dir,

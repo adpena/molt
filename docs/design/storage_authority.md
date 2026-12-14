@@ -1428,7 +1428,11 @@ Keep slot fencing, purpose routing, evidence custody and run termination.
 outputs. S2 has typed thresholds only. Farm Cargo targets are run-local
 and farm kache is off. The 97 GB of `.molt_cache/shared-stdlib` came
 from closure projections. Idle retention cannot bound 3,643 writes in
-three hours. The backend keys objects by closed batch, then a second
+three hours. At 26 MB per closure a 3,538-program job could retain
+91.988 GB. Each farm build now owns a temporary projection directory
+through its last reader, including inside a batch compiler. Overlapping
+builds have separate directories. An interrupted build leaves its bytes
+to workspace retirement. Explicit cache exports retain caller ownership. The backend keys objects by closed batch, then a second
 archive by ordered object keys. A function digest alone proves neither.
 
 | Class | Owner, cap and end |
