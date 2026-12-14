@@ -8888,17 +8888,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_select_backend_available",
-        arity: 1,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
         symbol: "molt_select_constants",
-        arity: 0,
-        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
-    },
-    RuntimeCallableAbi {
-        symbol: "molt_select_default_selector_kind",
         arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -24406,17 +24396,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_secrets_token_urlsafe__molt_context_66fa900595616b00",
         },
-        "molt_select_backend_available" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_select_backend_available__molt_context_66fa900595616b00",
-        },
         "molt_select_constants" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_select_constants__molt_context_66fa900595616b00",
-        },
-        "molt_select_default_selector_kind" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_select_default_selector_kind__molt_context_66fa900595616b00",
         },
         "molt_select_devpoll" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

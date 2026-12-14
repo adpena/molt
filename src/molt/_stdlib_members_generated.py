@@ -71,6 +71,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_32_le",
             "encodings.utf_7",
             "encodings.utf_8",
+            "selectors",
         )
     ),
     "3.13.18": frozenset(
@@ -144,6 +145,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_32_le",
             "encodings.utf_7",
             "encodings.utf_8",
+            "selectors",
         )
     ),
     "3.14.10": frozenset(
@@ -218,6 +220,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_32_le",
             "encodings.utf_7",
             "encodings.utf_8",
+            "selectors",
         )
     ),
     "3.15.2": frozenset(
@@ -292,6 +295,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_32_le",
             "encodings.utf_7",
             "encodings.utf_8",
+            "selectors",
         )
     ),
 }

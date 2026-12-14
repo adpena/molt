@@ -1010,11 +1010,7 @@ mod declared_absent {
     #[cfg(not(feature = "stdlib_regex"))]
     pub(super) const molt_re_subject_view: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]
-    pub(super) const molt_select_backend_available: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_constants: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_select"))]
-    pub(super) const molt_select_default_selector_kind: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_devpoll: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]

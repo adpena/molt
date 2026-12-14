@@ -13804,28 +13804,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_secrets_token_urlsafe),
     },
     IntrinsicSpec {
-        name: "molt_select_backend_available",
-        symbol: "molt_select_backend_available",
-        arity: 1,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_backend_available),
-    },
-    IntrinsicSpec {
         name: "molt_select_constants",
         symbol: "molt_select_constants",
         arity: 0,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_constants),
-    },
-    IntrinsicSpec {
-        name: "molt_select_default_selector_kind",
-        symbol: "molt_select_default_selector_kind",
-        arity: 0,
-        defaults: &[],
-        public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_select_default_selector_kind),
     },
     IntrinsicSpec {
         name: "molt_select_devpoll",
@@ -18997,4 +18981,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x96e914348a09bf0f;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x9e1aa388b0474e60;

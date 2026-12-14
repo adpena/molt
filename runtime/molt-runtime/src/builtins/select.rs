@@ -807,58 +807,6 @@ pub(crate) fn molt_select_fileno_attached_body(_py: &crate::PyToken<'_>, fileobj
     })
 }
 
-pub(crate) fn molt_select_default_selector_kind_attached_body(_py: &crate::PyToken<'_>) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let kind = if cfg!(any(
-            target_os = "macos",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        )) {
-            SELECT_KIND_KQUEUE
-        } else if cfg!(any(target_os = "linux", target_os = "android")) {
-            SELECT_KIND_EPOLL
-        } else if cfg!(any(target_os = "solaris", target_os = "illumos")) {
-            SELECT_KIND_DEVPOLL
-        } else if cfg!(target_os = "windows") {
-            -1
-        } else {
-            SELECT_KIND_POLL
-        };
-        int_bits_from_i64(_py, kind)
-    })
-}
-
-pub(crate) fn molt_select_backend_available_attached_body(
-    _py: &crate::PyToken<'_>,
-    kind_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(kind) = to_i64(obj_from_bits(kind_bits)) else {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "selector kind must be an integer",
-            );
-        };
-        let available = match kind {
-            SELECT_KIND_POLL => cfg!(not(target_os = "windows")),
-            SELECT_KIND_EPOLL => cfg!(any(target_os = "linux", target_os = "android")),
-            SELECT_KIND_KQUEUE => cfg!(any(
-                target_os = "macos",
-                target_os = "freebsd",
-                target_os = "openbsd",
-                target_os = "netbsd",
-                target_os = "dragonfly"
-            )),
-            SELECT_KIND_DEVPOLL => cfg!(any(target_os = "solaris", target_os = "illumos")),
-            _ => false,
-        };
-        MoltObject::from_bool(available).bits()
-    })
-}
-
 pub(crate) fn molt_select_selector_new_attached_body(
     _py: &crate::PyToken<'_>,
     kind_bits: u64,

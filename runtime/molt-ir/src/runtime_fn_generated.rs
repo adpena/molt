@@ -2241,9 +2241,7 @@ pub enum RuntimeFn {
     SecretsTokenBytes,
     SecretsTokenHex,
     SecretsTokenUrlsafe,
-    SelectBackendAvailable,
     SelectConstants,
-    SelectDefaultSelectorKind,
     SelectDevpoll,
     SelectEpoll,
     SelectFileno,
@@ -5116,9 +5114,7 @@ impl RuntimeFn {
         Self::SecretsTokenBytes,
         Self::SecretsTokenHex,
         Self::SecretsTokenUrlsafe,
-        Self::SelectBackendAvailable,
         Self::SelectConstants,
-        Self::SelectDefaultSelectorKind,
         Self::SelectDevpoll,
         Self::SelectEpoll,
         Self::SelectFileno,
@@ -5881,7 +5877,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2871;
+    pub const COUNT: usize = 2869;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -40961,23 +40957,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_select_backend_available",
-        linker_symbol: "molt_select_backend_available__molt_context_66fa900595616b00",
-        context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFB1D517A73C,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
         symbol: "molt_select_constants",
         linker_symbol: "molt_select_constants__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -40986,23 +40965,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFD8A4314F70,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_select_default_selector_kind",
-        linker_symbol: "molt_select_default_selector_kind__molt_context_66fa900595616b00",
-        context: RuntimeExecutionContext::Attached,
-        params: 0,
-        param_types: PARAMS_NONE,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFB6321730EA,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53816,7 +53778,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "90411fff858daba918c820c5d57b70edd2f7dcea660248b8299355898e5ffe74";
+    "16282e8d3d87765c17125aa404624270ebf4c0129837085a483a53ab57a9119e";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
