@@ -34,6 +34,7 @@ pub mod inliner;
 pub mod ip_summary;
 pub mod iter_devirt;
 mod iterator_loop;
+pub(crate) mod length_writer;
 pub mod licm;
 pub mod liveness;
 pub mod local_raise_transfer;

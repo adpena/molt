@@ -697,14 +697,20 @@ copy_kind_allocation_failure = { binding_alias = "none", dict_new = "fixed", fra
 
 # Successful scalar results of preserved boxed primitives. The conversion can
 # invoke Python, raise, or return the input object with its identity intact.
-# Keep the original boxed carrier even for an exact float.
-exact_scalar_result_copy_kinds = { operator_index = "BigInt", float_from_obj = "BoxedF64" }
+# Keep the original boxed carrier even for an exact float. `len` may run
+# `__len__`, but CPython converts its result to an exact `int`.
+exact_scalar_result_copy_kinds = { len = "BigInt", operator_index = "BigInt", float_from_obj = "BoxedF64" }
 
 # Preserved primitives whose only Python callback is releasing the previous
 # binding of frame home `value` (a finalizer). Frame-location placement treats
 # that release as a location read only when the slot's previous binding is not
 # proven finalizer-free (call_anatomy.md, "Location publication cost", M2.1).
 binding_release_copy_kinds = ["frame_home_clear", "frame_home_store"]
+
+# Copy carriers that read a container's length and nothing else when the
+# container is an exact builtin sequence (op_semantics::code_free_container_read).
+# MemorySSA then counts them as reads of ContainerElement, not clobbers.
+code_free_read_copy_kinds = ["len"]
 
 async_work_poll_after_kinds = [
     "builtin_func",
@@ -1581,6 +1587,11 @@ alias_read_only_access_opcodes = [
     "TryAcquirePackedBuffer2d",
     "LoadPackedBuffer2d",
 ]
+
+# Container reads that dispatch no __getitem__ when the receiver is an exact
+# builtin sequence and the index an exact int (op_semantics::code_free_container_read).
+# Only that instance proof makes one a read; otherwise it stays a clobber.
+alias_code_free_read_opcodes = ["Index"]
 
 # A value rooted in another owner, with no independent reference credit.
 ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInlineField"]

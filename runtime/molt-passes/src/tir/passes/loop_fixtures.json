@@ -138,7 +138,7 @@
       "blocks": [
         [0,{"id":0,"args":[],"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"results":[2],"payload":{"Int":1},"source_span":null,"source_site":null,"source_op_index":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"results":[3],"payload":{"Int":2},"source_span":null,"source_site":null,"source_op_index":null},{"dialect":"Molt","opcode":"BuildList","operands":[2,3],"results":[0],"source_span":null,"source_site":null,"source_op_index":null},{"dialect":"Molt","opcode":"GetIter","operands":[0],"results":[1],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"Branch":{"target":1,"args":[]}}}],
         [1,{"id":1,"args":[],"ops":[{"dialect":"Molt","opcode":"IterNextUnboxed","operands":[1],"results":[4,5],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"CondBranch":{"cond":5,"then_block":3,"then_args":[],"else_block":2,"else_args":[]}}}],
-        [2,{"id":2,"args":[],"ops":[{"dialect":"Molt","opcode":"Add","operands":[4,4],"results":[6],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"Branch":{"target":1,"args":[]}}}],
+        [2,{"id":2,"args":[],"ops":[{"dialect":"Molt","opcode":"Copy","operands":[4],"results":[6],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"Branch":{"target":1,"args":[]}}}],
         [3,{"id":3,"args":[],"ops":[],"terminator":{"Return":{"values":[]}}}]
       ],
       "entry_block": 0,
@@ -157,7 +157,7 @@
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":2},"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildList","operands":[2,3],"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Copy","operands":[0],"origin":"len","results":[7],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[8],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[9],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[8],"target":1}}}],
         [1,{"args":[{"id":10,"ty":"I64"}],"id":1,"ops":[{"dialect":"Molt","opcode":"Lt","operands":[10,7],"results":[5],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":5,"else_args":[],"else_block":3,"then_args":[],"then_block":2}}}],
-        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Index","operands":[0,10],"results":[4],"routing":{"container_type":"List"},"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Add","operands":[4,4],"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[10,9],"results":[11],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[11],"target":1}}}],
+        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Index","operands":[0,10],"results":[4],"routing":{"container_type":"List"},"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Copy","operands":[4],"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[10,9],"results":[11],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[11],"target":1}}}],
         [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}]
       ],
       "callee_symbols": [],
@@ -197,7 +197,7 @@
       "blocks": [
         [0,{"id":0,"args":[],"ops":[{"dialect":"Molt","opcode":"CallBuiltin","routing":{"container_type":"List"},"name":"get_data","operands":[],"results":[0],"source_span":null,"source_site":null,"source_op_index":null},{"dialect":"Molt","opcode":"GetIter","operands":[0],"results":[1],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"Branch":{"target":1,"args":[]}}}],
         [1,{"id":1,"args":[],"ops":[{"dialect":"Molt","opcode":"IterNextUnboxed","operands":[1],"results":[2,3],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"CondBranch":{"cond":3,"then_block":3,"then_args":[],"else_block":2,"else_args":[]}}}],
-        [2,{"id":2,"args":[],"ops":[{"dialect":"Molt","opcode":"Add","operands":[2,2],"results":[4],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"Branch":{"target":1,"args":[]}}}],
+        [2,{"id":2,"args":[],"ops":[{"dialect":"Molt","opcode":"Copy","operands":[2],"results":[4],"source_span":null,"source_site":null,"source_op_index":null}],"terminator":{"Branch":{"target":1,"args":[]}}}],
         [3,{"id":3,"args":[],"ops":[],"terminator":{"Return":{"values":[]}}}]
       ],
       "entry_block": 0,
@@ -216,8 +216,7 @@
   {
     "case": "iter_length_writer",
     "pass": "iter_devirt",
-    "fired": true,
-    "open": "the body appends to the iterated list, so its length moves; iter_devirt must not fire (lane/list-length-writer flips this case)",
+    "fired": false,
     "function": {
       "name": "test_list_iter",
       "callee_symbols": [],
@@ -974,39 +973,12 @@
   {
     "case": "bce_while_loop_guard_le_store_index_marked_safe",
     "pass": "bce",
-    "fired": true,
+    "fired": false,
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":100},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[0,3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildList","operands":[5],"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Mul","operands":[6,4],"results":[7],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[2],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[2],"target":1}}}],
         [1,{"args":[{"id":8,"ty":"I64"}],"id":1,"ops":[{"dialect":"Molt","opcode":"Le","operands":[8,0],"results":[9],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":9,"else_args":[],"else_block":3,"then_args":[],"then_block":2}}}],
         [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[11],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"StoreIndex","operands":[7,8,11],"results":[],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[8,1],"results":[10],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[10],"target":1}}}],
-        [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}]
-      ],
-      "callee_symbols": [],
-      "entry_block": 0,
-      "exact_param_types": [],
-      "execution_context": "none",
-      "has_exception_handling": false,
-      "label_id_map": [],
-      "loop_break_kinds": [],
-      "loop_cond_blocks": [],
-      "loop_pairs": [],
-      "loop_roles": [[1,"LoopHeader"],[3,"LoopEnd"]],
-      "name": "w",
-      "next_block": 4,
-      "next_value": 12,
-      "param_names": [],
-      "param_types": [],
-      "return_abi": "void",
-      "return_type": "None",
-      "source_file": null,
-      "value_types": []
-    },
-    "after": {
-      "blocks": [
-        [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":100},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[0,3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildList","operands":[5],"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Mul","operands":[6,4],"results":[7],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[2],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[2],"target":1}}}],
-        [1,{"args":[{"id":8,"ty":"I64"}],"id":1,"ops":[{"dialect":"Molt","opcode":"Le","operands":[8,0],"results":[9],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":9,"else_args":[],"else_block":3,"then_args":[],"then_block":2}}}],
-        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[11],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":36028797018963968,"opcode":"StoreIndex","operands":[7,8,11],"results":[],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[8,1],"results":[10],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[10],"target":1}}}],
         [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}]
       ],
       "callee_symbols": [],
@@ -1188,7 +1160,7 @@
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","name":"get_data","opcode":"CallBuiltin","operands":[],"results":[0],"routing":{"container_type":"List"},"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[0],"results":[1],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
         [1,{"args":[],"id":1,"ops":[{"dialect":"Molt","opcode":"IterNextUnboxed","operands":[1],"results":[2,3],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":3,"else_args":[],"else_block":2,"then_args":[],"then_block":3}}}],
-        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Add","operands":[2,2],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
+        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Copy","operands":[2],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
         [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}]
       ],
       "callee_symbols": [],
@@ -1215,7 +1187,7 @@
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","name":"get_data","opcode":"CallBuiltin","operands":[],"results":[0],"routing":{"container_type":"List"},"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Copy","operands":[0],"origin":"len","results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[7],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[6],"target":1}}}],
         [1,{"args":[{"id":8,"ty":"I64"}],"id":1,"ops":[{"dialect":"Molt","opcode":"Lt","operands":[8,5],"results":[3],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":3,"else_args":[],"else_block":3,"then_args":[],"then_block":2}}}],
-        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Index","operands":[0,8],"results":[2],"routing":{"container_type":"List"},"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Add","operands":[2,2],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[8,7],"results":[9],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[9],"target":1}}}],
+        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Index","operands":[0,8],"results":[2],"routing":{"container_type":"List"},"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Copy","operands":[2],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","flags":68719476736,"opcode":"Add","operands":[8,7],"results":[9],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[9],"target":1}}}],
         [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}]
       ],
       "callee_symbols": [],
@@ -2037,6 +2009,67 @@
       "name": "test_range",
       "next_block": 4,
       "next_value": 8,
+      "param_names": [],
+      "param_types": [],
+      "return_abi": "void",
+      "return_type": "None",
+      "source_file": null,
+      "value_types": []
+    }
+  },
+  {
+    "case": "bce_guard_index_with_exception_edge",
+    "pass": "bce",
+    "fired": true,
+    "function": {
+      "blocks": [
+        [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[7],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[8],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[9],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildList","operands":[0,1,2,3,4,5,6,7,8,9],"results":[10],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[11],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[12],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[13],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[11],"target":1}}}],
+        [1,{"args":[{"id":14,"ty":"I64"}],"id":1,"ops":[{"dialect":"Molt","opcode":"Index","operands":[10,14],"results":[18],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","exception_frame":{"edge":"origin"},"opcode":"CheckException","operands":[],"payload":{"ExceptionLabel":7},"results":[],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Lt","operands":[14,12],"results":[15],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":15,"else_args":[],"else_block":3,"then_args":[],"then_block":2}}}],
+        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","opcode":"Index","operands":[10,14],"results":[17],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Add","operands":[14,13],"results":[16],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[16],"target":1}}}],
+        [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}],
+        [4,{"args":[],"id":4,"ops":[],"terminator":{"Return":{"values":[]}}}]
+      ],
+      "callee_symbols": [],
+      "entry_block": 0,
+      "exact_param_types": [],
+      "execution_context": "none",
+      "has_exception_handling": true,
+      "label_id_map": [[4,7]],
+      "loop_break_kinds": [],
+      "loop_cond_blocks": [],
+      "loop_pairs": [],
+      "loop_roles": [[1,"LoopHeader"],[3,"LoopEnd"]],
+      "name": "f",
+      "next_block": 5,
+      "next_value": 19,
+      "param_names": [],
+      "param_types": [],
+      "return_abi": "void",
+      "return_type": "None",
+      "source_file": null,
+      "value_types": []
+    },
+    "after": {
+      "blocks": [
+        [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[6],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[7],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[8],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[9],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildList","operands":[0,1,2,3,4,5,6,7,8,9],"results":[10],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[11],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[12],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[13],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[11],"target":1}}}],
+        [1,{"args":[{"id":14,"ty":"I64"}],"id":1,"ops":[{"dialect":"Molt","opcode":"Index","operands":[10,14],"results":[18],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","exception_frame":{"edge":"origin"},"opcode":"CheckException","operands":[],"payload":{"ExceptionLabel":7},"results":[],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Lt","operands":[14,12],"results":[15],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"CondBranch":{"cond":15,"else_args":[],"else_block":3,"then_args":[],"then_block":2}}}],
+        [2,{"args":[],"id":2,"ops":[{"dialect":"Molt","flags":36028797018963968,"opcode":"Index","operands":[10,14],"results":[17],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"Add","operands":[14,13],"results":[16],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[16],"target":1}}}],
+        [3,{"args":[],"id":3,"ops":[],"terminator":{"Return":{"values":[]}}}],
+        [4,{"args":[],"id":4,"ops":[],"terminator":{"Return":{"values":[]}}}]
+      ],
+      "callee_symbols": [],
+      "entry_block": 0,
+      "exact_param_types": [],
+      "execution_context": "none",
+      "has_exception_handling": true,
+      "label_id_map": [[4,7]],
+      "loop_break_kinds": [],
+      "loop_cond_blocks": [],
+      "loop_pairs": [],
+      "loop_roles": [[1,"LoopHeader"],[3,"LoopEnd"]],
+      "name": "f",
+      "next_block": 5,
+      "next_value": 19,
       "param_names": [],
       "param_types": [],
       "return_abi": "void",

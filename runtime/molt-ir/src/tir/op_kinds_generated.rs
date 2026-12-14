@@ -28400,6 +28400,522 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
     }
 }
 
+#[inline]
+pub const fn copy_kind_is_code_free_read_table(kind: OpKind) -> bool {
+    match kind {
+        OpKind::MAnd
+        | OpKind::Abs
+        | OpKind::Add
+        | OpKind::Aiter
+        | OpKind::All
+        | OpKind::Alloc
+        | OpKind::AllocClass
+        | OpKind::AllocClassStatic
+        | OpKind::AllocClassTrusted
+        | OpKind::AllocInstance
+        | OpKind::AllocTask
+        | OpKind::And
+        | OpKind::Anext
+        | OpKind::Any
+        | OpKind::AsciiFromObj
+        | OpKind::AsyncForEnd
+        | OpKind::AsyncForStart
+        | OpKind::AsyncWorkPending
+        | OpKind::AsyncWorkPoll
+        | OpKind::AsyncgenNew
+        | OpKind::Band
+        | OpKind::BindingAlias
+        | OpKind::BinopAdd
+        | OpKind::BinopFloorDiv
+        | OpKind::BinopMod
+        | OpKind::BinopMul
+        | OpKind::BinopPow
+        | OpKind::BinopSub
+        | OpKind::BitAnd
+        | OpKind::BitNot
+        | OpKind::BitOr
+        | OpKind::BitXor
+        | OpKind::Bool
+        | OpKind::Bor
+        | OpKind::Borrow
+        | OpKind::BoundMethodNew
+        | OpKind::Box
+        | OpKind::BoxFromRawInt
+        | OpKind::BrIf
+        | OpKind::BranchFalse
+        | OpKind::BranchTrue
+        | OpKind::BuildDict
+        | OpKind::BuildList
+        | OpKind::BuildSet
+        | OpKind::BuildSlice
+        | OpKind::BuildTuple
+        | OpKind::BuiltinAbs
+        | OpKind::BuiltinAll
+        | OpKind::BuiltinAny
+        | OpKind::BuiltinBool
+        | OpKind::BuiltinFloat
+        | OpKind::BuiltinFunc
+        | OpKind::BuiltinInt
+        | OpKind::BuiltinLen
+        | OpKind::BuiltinPrint
+        | OpKind::BuiltinRange
+        | OpKind::BuiltinReversed
+        | OpKind::BuiltinSorted
+        | OpKind::BuiltinStr
+        | OpKind::BuiltinSum
+        | OpKind::BuiltinType
+        | OpKind::Bxor
+        | OpKind::BytearrayCount
+        | OpKind::BytearrayCountSlice
+        | OpKind::BytearrayEndswith
+        | OpKind::BytearrayEndswithSlice
+        | OpKind::BytearrayFillRange
+        | OpKind::BytearrayFind
+        | OpKind::BytearrayFindSlice
+        | OpKind::BytearrayFromObj
+        | OpKind::BytearrayFromStr
+        | OpKind::BytearrayReplace
+        | OpKind::BytearraySplit
+        | OpKind::BytearraySplitMax
+        | OpKind::BytearrayStartswith
+        | OpKind::BytearrayStartswithSlice
+        | OpKind::BytesCount
+        | OpKind::BytesCountSlice
+        | OpKind::BytesEndswith
+        | OpKind::BytesEndswithSlice
+        | OpKind::BytesFind
+        | OpKind::BytesFindSlice
+        | OpKind::BytesFromObj
+        | OpKind::BytesFromStr
+        | OpKind::BytesReplace
+        | OpKind::BytesSplit
+        | OpKind::BytesSplitMax
+        | OpKind::BytesStartswith
+        | OpKind::BytesStartswithSlice
+        | OpKind::Call
+        | OpKind::CallAsync
+        | OpKind::CallBind
+        | OpKind::CallBuiltin
+        | OpKind::CallClassCandidate
+        | OpKind::CallFunc
+        | OpKind::CallFunction
+        | OpKind::CallGuarded
+        | OpKind::CallIndirect
+        | OpKind::CallInternal
+        | OpKind::CallKeywords
+        | OpKind::CallLoadedMethod
+        | OpKind::CallMethod
+        | OpKind::CallargsExpandKwstar
+        | OpKind::CallargsExpandStar
+        | OpKind::CallargsNew
+        | OpKind::CallargsPushKw
+        | OpKind::CallargsPushMethodReceiver
+        | OpKind::CallargsPushPos
+        | OpKind::Cast
+        | OpKind::CastBool
+        | OpKind::CastFloat
+        | OpKind::CastInt
+        | OpKind::CastStr
+        | OpKind::CheckException
+        | OpKind::CheckedAdd
+        | OpKind::CheckedMul
+        | OpKind::Chr
+        | OpKind::ClassDef
+        | OpKind::ClassLayoutFieldCount
+        | OpKind::ClassLayoutSlotCount
+        | OpKind::ClassSetDefinition
+        | OpKind::ClassmethodNew
+        | OpKind::ClosureLoad
+        | OpKind::ClosureStore
+        | OpKind::CmpEq
+        | OpKind::CmpGe
+        | OpKind::CmpGt
+        | OpKind::CmpLe
+        | OpKind::CmpLt
+        | OpKind::CmpNe
+        | OpKind::CodeNew
+        | OpKind::CodeSlotSet
+        | OpKind::CodeSlotsInit
+        | OpKind::ComplexFromObj
+        | OpKind::Const
+        | OpKind::ConstBigint
+        | OpKind::ConstBool
+        | OpKind::ConstBytes
+        | OpKind::ConstEllipsis
+        | OpKind::ConstFloat
+        | OpKind::ConstInt
+        | OpKind::ConstNone
+        | OpKind::ConstNotImplemented
+        | OpKind::ConstStr
+        | OpKind::Contains
+        | OpKind::Copy
+        | OpKind::CopyVar
+        | OpKind::DecRef
+        | OpKind::DelAttr
+        | OpKind::DelAttrGenericObj
+        | OpKind::DelAttrGenericPtr
+        | OpKind::DelAttrName
+        | OpKind::DelBoundary
+        | OpKind::DelIndex
+        | OpKind::DeleteVar
+        | OpKind::DictClear
+        | OpKind::DictCopy
+        | OpKind::DictFromObj
+        | OpKind::DictGet
+        | OpKind::DictItems
+        | OpKind::DictKeys
+        | OpKind::DictNew
+        | OpKind::DictPop
+        | OpKind::DictPopitem
+        | OpKind::DictSet
+        | OpKind::DictSetdefault
+        | OpKind::DictSetdefaultEmptyList
+        | OpKind::DictStrIntInc
+        | OpKind::DictUnpack
+        | OpKind::DictUpdate
+        | OpKind::DictUpdateKwstar
+        | OpKind::DictUpdateMissing
+        | OpKind::DictValues
+        | OpKind::Div
+        | OpKind::DropInserted
+        | OpKind::Else
+        | OpKind::EndIf
+        | OpKind::Enumerate
+        | OpKind::Eq
+        | OpKind::ExceptEnd
+        | OpKind::ExceptStart
+        | OpKind::ExceptionActive
+        | OpKind::ExceptionClass
+        | OpKind::ExceptionClear
+        | OpKind::ExceptionContextSet
+        | OpKind::ExceptionCurrent
+        | OpKind::ExceptionFieldGet
+        | OpKind::ExceptionFinallyPendingObserver
+        | OpKind::ExceptionLast
+        | OpKind::ExceptionLastPending
+        | OpKind::ExceptionMatchBuiltin
+        | OpKind::ExceptionNew
+        | OpKind::ExceptionNewBuiltin
+        | OpKind::ExceptionNewBuiltinEmpty
+        | OpKind::ExceptionNewBuiltinOne
+        | OpKind::ExceptionNewFromClass
+        | OpKind::ExceptionPending
+        | OpKind::ExceptionPop
+        | OpKind::ExceptionPush
+        | OpKind::ExceptionRegionDropsInserted
+        | OpKind::ExceptionSetLast
+        | OpKind::ExceptionStackClear
+        | OpKind::ExceptionStackDepth
+        | OpKind::ExceptionStackEnter
+        | OpKind::ExceptionStackExit
+        | OpKind::ExceptionStackSetDepth
+        | OpKind::ExceptiongroupCombine
+        | OpKind::ExceptiongroupMatch
+        | OpKind::FinallyEnd
+        | OpKind::FinallyStart
+        | OpKind::Float
+        | OpKind::FloatFromObj
+        | OpKind::FloorDiv
+        | OpKind::Floordiv
+        | OpKind::ForIter
+        | OpKind::ForIterEnd
+        | OpKind::ForIterStart
+        | OpKind::ForRange
+        | OpKind::FormatString
+        | OpKind::FrameContextSet
+        | OpKind::FrameHomeCell
+        | OpKind::FrameHomeClear
+        | OpKind::FrameHomeLoad
+        | OpKind::FrameHomePrivateCell
+        | OpKind::FrameHomeStore
+        | OpKind::FrameHomeTake
+        | OpKind::FrameLocals
+        | OpKind::FrameLocalsSet
+        | OpKind::FrameSetLocation
+        | OpKind::Free
+        | OpKind::FrozensetAdd
+        | OpKind::FrozensetNew
+        | OpKind::FuncNew
+        | OpKind::FuncNewClosure
+        | OpKind::FunctionClosureBits
+        | OpKind::FunctionDefaultsVersion
+        | OpKind::FunctionInitCompiled
+        | OpKind::Ge
+        | OpKind::GenClose
+        | OpKind::GenSend
+        | OpKind::GenThrow
+        | OpKind::GetAttr
+        | OpKind::GetAttrGenericObj
+        | OpKind::GetAttrGenericPtr
+        | OpKind::GetAttrName
+        | OpKind::GetAttrNameDefault
+        | OpKind::GetAttrSpecialObj
+        | OpKind::GetItem
+        | OpKind::GetIter
+        | OpKind::Getframe
+        | OpKind::GlobalSlotGet
+        | OpKind::Goto
+        | OpKind::GpuBarrier
+        | OpKind::GpuBlockDim
+        | OpKind::GpuBlockId
+        | OpKind::GpuGridDim
+        | OpKind::GpuThreadId
+        | OpKind::Gt
+        | OpKind::GuardBool
+        | OpKind::GuardFloat
+        | OpKind::GuardInt
+        | OpKind::GuardLayout
+        | OpKind::GuardNone
+        | OpKind::GuardStr
+        | OpKind::GuardedFieldGet
+        | OpKind::GuardedFieldSet
+        | OpKind::GuardedLoad
+        | OpKind::HasAttrName
+        | OpKind::Id
+        | OpKind::IdentityAlias
+        | OpKind::If
+        | OpKind::IfNot
+        | OpKind::ImportFrom
+        | OpKind::In
+        | OpKind::IncRef
+        | OpKind::Index
+        | OpKind::IndexSet
+        | OpKind::InitInstance
+        | OpKind::InplaceAdd
+        | OpKind::InplaceBitAnd
+        | OpKind::InplaceBitOr
+        | OpKind::InplaceBitXor
+        | OpKind::InplaceDiv
+        | OpKind::InplaceFloordiv
+        | OpKind::InplaceLshift
+        | OpKind::InplaceMatmul
+        | OpKind::InplaceMod
+        | OpKind::InplaceMul
+        | OpKind::InplacePow
+        | OpKind::InplaceRshift
+        | OpKind::InplaceSub
+        | OpKind::InstanceGetField
+        | OpKind::InstanceHasField
+        | OpKind::InstanceSetField
+        | OpKind::Int
+        | OpKind::IntFromObj
+        | OpKind::IntFromStrOfObj
+        | OpKind::Invert
+        | OpKind::InvokeFfi
+        | OpKind::Is
+        | OpKind::IsBoundMethod
+        | OpKind::IsCallable
+        | OpKind::IsGenerator
+        | OpKind::IsNativeAwaitable
+        | OpKind::IsNot
+        | OpKind::IsPending
+        | OpKind::Isinstance
+        | OpKind::Issubclass
+        | OpKind::Iter
+        | OpKind::IterNext
+        | OpKind::IterNextUnboxed
+        | OpKind::IterNextUnpack2
+        | OpKind::Jump
+        | OpKind::Label
+        | OpKind::Le
+        | OpKind::Line
+        | OpKind::ListAppend
+        | OpKind::ListClear
+        | OpKind::ListCopy
+        | OpKind::ListCount
+        | OpKind::ListExtend
+        | OpKind::ListFillNew
+        | OpKind::ListFromRange
+        | OpKind::ListIndex
+        | OpKind::ListIndexRange
+        | OpKind::ListInsert
+        | OpKind::ListIntNew
+        | OpKind::ListNew
+        | OpKind::ListPop
+        | OpKind::ListRemove
+        | OpKind::ListReverse
+        | OpKind::ListReverseSlice
+        | OpKind::Load
+        | OpKind::LoadAttr
+        | OpKind::LoadConst
+        | OpKind::LoadMethod
+        | OpKind::LoadSpecialMethod
+        | OpKind::LoadSuperMethod
+        | OpKind::LoadVar
+        | OpKind::LoopBreak
+        | OpKind::LoopBreakIfException
+        | OpKind::LoopBreakIfFalse
+        | OpKind::LoopBreakIfTrue
+        | OpKind::LoopContinue
+        | OpKind::LoopEnd
+        | OpKind::LoopIndexEnd
+        | OpKind::LoopIndexNext
+        | OpKind::LoopIndexStart
+        | OpKind::LoopStart
+        | OpKind::Lshift
+        | OpKind::Lt
+        | OpKind::Matmul
+        | OpKind::Missing
+        | OpKind::Mod
+        | OpKind::Mod_
+        | OpKind::ModuleCacheDel
+        | OpKind::ModuleCacheGet
+        | OpKind::ModuleCacheSet
+        | OpKind::ModuleDelGlobal
+        | OpKind::ModuleDelGlobalIfPresent
+        | OpKind::ModuleGetAttr
+        | OpKind::ModuleGetGlobal
+        | OpKind::ModuleGetName
+        | OpKind::ModuleImportClosed
+        | OpKind::ModuleImportFrom
+        | OpKind::ModuleImportStar
+        | OpKind::ModuleLoadCached
+        | OpKind::ModuleNew
+        | OpKind::ModuleSetAttr
+        | OpKind::ModuleSlot
+        | OpKind::Modulo
+        | OpKind::Mul
+        | OpKind::NamespaceCodeCompiled
+        | OpKind::Ne
+        | OpKind::Neg
+        | OpKind::Nop
+        | OpKind::Not
+        | OpKind::NotIn
+        | OpKind::ObjectNew
+        | OpKind::ObjectNewBound
+        | OpKind::OperatorIndex
+        | OpKind::Or
+        | OpKind::Ord
+        | OpKind::OrdAt
+        | OpKind::Phi
+        | OpKind::Pos
+        | OpKind::Pow
+        | OpKind::PowMod
+        | OpKind::Print
+        | OpKind::PrintNewline
+        | OpKind::PropertyNew
+        | OpKind::Raise
+        | OpKind::RaiseFrom
+        | OpKind::Range
+        | OpKind::RangeNew
+        | OpKind::Release
+        | OpKind::ReprFromObj
+        | OpKind::Reraise
+        | OpKind::Ret
+        | OpKind::RetVoid
+        | OpKind::Reversed
+        | OpKind::Round
+        | OpKind::Rshift
+        | OpKind::SetAdd
+        | OpKind::SetAttr
+        | OpKind::SetAttrGenericObj
+        | OpKind::SetAttrGenericPtr
+        | OpKind::SetAttrName
+        | OpKind::SetClear
+        | OpKind::SetDifferenceUpdate
+        | OpKind::SetDiscard
+        | OpKind::SetIntersectionUpdate
+        | OpKind::SetItem
+        | OpKind::SetNew
+        | OpKind::SetPop
+        | OpKind::SetRemove
+        | OpKind::SetSymdiffUpdate
+        | OpKind::SetUpdate
+        | OpKind::Shl
+        | OpKind::Shr
+        | OpKind::Slice
+        | OpKind::SliceNew
+        | OpKind::Sorted
+        | OpKind::SplicedFrameObserved
+        | OpKind::SplicedFrameSlot
+        | OpKind::StackAlloc
+        | OpKind::StateBlockEnd
+        | OpKind::StateBlockStart
+        | OpKind::StateLabel
+        | OpKind::StateSet
+        | OpKind::StateSwitch
+        | OpKind::StateTransition
+        | OpKind::StateYield
+        | OpKind::StatefulLocalsRegister
+        | OpKind::StaticCellBase
+        | OpKind::StaticCellLoad
+        | OpKind::StaticCellSet
+        | OpKind::StaticmethodNew
+        | OpKind::Store
+        | OpKind::StoreAttr
+        | OpKind::StoreFast
+        | OpKind::StoreIndex
+        | OpKind::StoreSubscript
+        | OpKind::StoreVar
+        | OpKind::Str
+        | OpKind::StrFromObj
+        | OpKind::StringCapitalize
+        | OpKind::StringCount
+        | OpKind::StringCountSlice
+        | OpKind::StringEndswith
+        | OpKind::StringEndswithSlice
+        | OpKind::StringEq
+        | OpKind::StringFind
+        | OpKind::StringFindSlice
+        | OpKind::StringFormat
+        | OpKind::StringJoin
+        | OpKind::StringLower
+        | OpKind::StringLstrip
+        | OpKind::StringReplace
+        | OpKind::StringRstrip
+        | OpKind::StringSplit
+        | OpKind::StringSplitField
+        | OpKind::StringSplitFieldEq
+        | OpKind::StringSplitFieldEqAtBounds
+        | OpKind::StringSplitFieldLen
+        | OpKind::StringSplitFieldOrdAtBounds
+        | OpKind::StringSplitFieldSpan
+        | OpKind::StringSplitFieldToInt
+        | OpKind::StringSplitMax
+        | OpKind::StringSplitSepDictInc
+        | OpKind::StringSplitValidate
+        | OpKind::StringSplitWsDictInc
+        | OpKind::StringStartswith
+        | OpKind::StringStartswithSlice
+        | OpKind::StringStrip
+        | OpKind::StringUpper
+        | OpKind::Sub
+        | OpKind::Subscript
+        | OpKind::Sum
+        | OpKind::TaskWait
+        | OpKind::TraceEnterSlot
+        | OpKind::TraceExit
+        | OpKind::TrueDiv
+        | OpKind::Trunc
+        | OpKind::TryEnd
+        | OpKind::TryStart
+        | OpKind::TupleCount
+        | OpKind::TupleFromList
+        | OpKind::TupleIndex
+        | OpKind::TupleNew
+        | OpKind::TypeOf
+        | OpKind::UnaryInvert
+        | OpKind::UnaryNeg
+        | OpKind::UnaryNot
+        | OpKind::UnaryPos
+        | OpKind::Unbox
+        | OpKind::UnboxToRawInt
+        | OpKind::UnpackSequence
+        | OpKind::UnpackStar
+        | OpKind::Unreachable
+        | OpKind::VecMax
+        | OpKind::VecMin
+        | OpKind::VecProd
+        | OpKind::VecSum
+        | OpKind::WarnStderr
+        | OpKind::Widen
+        | OpKind::Yield
+        | OpKind::YieldFrom
+        | OpKind::Zip => false,
+        OpKind::Len => true,
+    }
+}
+
 impl OpKind {
     #[inline]
     pub const fn requires_async_work_poll_after(self) -> bool {
@@ -32516,6 +33032,7 @@ pub fn opcode_exact_scalar_result_tir_type(
 ) -> Option<TirType> {
     match (opcode, origin, result_index) {
         (OpCode::Copy, Some(OpKind::FloatFromObj), 0) => Some(TirType::Box(Box::new(TirType::F64))),
+        (OpCode::Copy, Some(OpKind::Len), 0) => Some(TirType::BigInt),
         (OpCode::Copy, Some(OpKind::OperatorIndex), 0) => Some(TirType::BigInt),
         (OpCode::ConstBigInt, _, 0) => Some(TirType::BigInt),
         _ => opcode_operand_independent_result_tir_type(opcode, result_index)
@@ -41928,6 +42445,8 @@ pub struct OpcodeDefinition {
     pub slot_observation: AliasSlotObservation,
     pub rc_barrier: bool,
     pub read_only_access: bool,
+    /// A container read once its instance proof shows it runs no code.
+    pub code_free_read: bool,
     pub integer_operand_use: IntegerOperandUseRule,
 }
 
@@ -41947,6 +42466,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::SplicedFrameSlot => &OpcodeDefinition {
@@ -41961,6 +42481,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::SplicedFrameObserved => &OpcodeDefinition {
@@ -41975,6 +42496,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::Add => &OpcodeDefinition {
@@ -41989,6 +42511,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Sub => &OpcodeDefinition {
@@ -42003,6 +42526,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Mul => &OpcodeDefinition {
@@ -42017,6 +42541,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::CheckedAdd => &OpcodeDefinition {
@@ -42031,6 +42556,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRawDependent,
             },
             Self::CheckedMul => &OpcodeDefinition {
@@ -42045,6 +42571,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRawDependent,
             },
             Self::InplaceAdd => &OpcodeDefinition {
@@ -42059,6 +42586,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::InplaceSub => &OpcodeDefinition {
@@ -42073,6 +42601,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::InplaceMul => &OpcodeDefinition {
@@ -42087,6 +42616,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Div => &OpcodeDefinition {
@@ -42101,6 +42631,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::FloorDiv => &OpcodeDefinition {
@@ -42115,6 +42646,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Mod => &OpcodeDefinition {
@@ -42129,6 +42661,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Pow => &OpcodeDefinition {
@@ -42143,6 +42676,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Neg => &OpcodeDefinition {
@@ -42157,6 +42691,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Pos => &OpcodeDefinition {
@@ -42171,6 +42706,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::UnaryRawResult,
             },
             Self::Eq => &OpcodeDefinition {
@@ -42185,6 +42721,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRaw,
             },
             Self::Ne => &OpcodeDefinition {
@@ -42199,6 +42736,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRaw,
             },
             Self::Lt => &OpcodeDefinition {
@@ -42213,6 +42751,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRaw,
             },
             Self::Le => &OpcodeDefinition {
@@ -42227,6 +42766,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRaw,
             },
             Self::Gt => &OpcodeDefinition {
@@ -42241,6 +42781,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRaw,
             },
             Self::Ge => &OpcodeDefinition {
@@ -42255,6 +42796,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRaw,
             },
             Self::Is => &OpcodeDefinition {
@@ -42269,6 +42811,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::IsNot => &OpcodeDefinition {
@@ -42283,6 +42826,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::In => &OpcodeDefinition {
@@ -42297,6 +42841,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::NotIn => &OpcodeDefinition {
@@ -42311,6 +42856,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::BitAnd => &OpcodeDefinition {
@@ -42325,6 +42871,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRawResult,
             },
             Self::BitOr => &OpcodeDefinition {
@@ -42339,6 +42886,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRawResult,
             },
             Self::BitXor => &OpcodeDefinition {
@@ -42353,6 +42901,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::BinaryRawResult,
             },
             Self::BitNot => &OpcodeDefinition {
@@ -42367,6 +42916,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::UnaryRawResult,
             },
             Self::Shl => &OpcodeDefinition {
@@ -42381,6 +42931,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::Shr => &OpcodeDefinition {
@@ -42395,6 +42946,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::ExactIntArithmetic,
             },
             Self::And => &OpcodeDefinition {
@@ -42409,6 +42961,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Or => &OpcodeDefinition {
@@ -42423,6 +42976,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Not => &OpcodeDefinition {
@@ -42437,6 +42991,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::UnaryRaw,
             },
             Self::Bool => &OpcodeDefinition {
@@ -42451,6 +43006,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::UnaryRaw,
             },
             Self::Alloc => &OpcodeDefinition {
@@ -42465,6 +43021,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StackAlloc => &OpcodeDefinition {
@@ -42479,6 +43036,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ObjectNewBound => &OpcodeDefinition {
@@ -42493,6 +43051,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ObjectAllocPlanned => &OpcodeDefinition {
@@ -42507,6 +43066,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Free => &OpcodeDefinition {
@@ -42521,6 +43081,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::LoadAttr => &OpcodeDefinition {
@@ -42535,6 +43096,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StoreAttr => &OpcodeDefinition {
@@ -42549,6 +43111,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::TypedSlotStore,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::DelAttr => &OpcodeDefinition {
@@ -42563,6 +43126,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Index => &OpcodeDefinition {
@@ -42577,6 +43141,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: true,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StoreIndex => &OpcodeDefinition {
@@ -42591,6 +43156,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::DelIndex => &OpcodeDefinition {
@@ -42605,6 +43171,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::DeleteVar => &OpcodeDefinition {
@@ -42619,6 +43186,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Call => &OpcodeDefinition {
@@ -42633,6 +43201,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallClassCandidate => &OpcodeDefinition {
@@ -42647,6 +43216,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallMethod => &OpcodeDefinition {
@@ -42661,6 +43231,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::LoadMethod => &OpcodeDefinition {
@@ -42675,6 +43246,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::LoadSpecialMethod => &OpcodeDefinition {
@@ -42689,6 +43261,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::LoadSuperMethod => &OpcodeDefinition {
@@ -42703,6 +43276,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallLoadedMethod => &OpcodeDefinition {
@@ -42717,6 +43291,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallargsPushMethodReceiver => &OpcodeDefinition {
@@ -42731,6 +43306,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallBuiltin => &OpcodeDefinition {
@@ -42745,6 +43321,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::OrdAt => &OpcodeDefinition {
@@ -42759,6 +43336,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StringSplitFieldSpan => &OpcodeDefinition {
@@ -42773,6 +43351,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::StringSplitFieldOrdAtBounds => &OpcodeDefinition {
@@ -42787,6 +43366,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::StringSplitFieldEqAtBounds => &OpcodeDefinition {
@@ -42801,6 +43381,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::BoxVal => &OpcodeDefinition {
@@ -42815,6 +43396,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::UnboxVal => &OpcodeDefinition {
@@ -42829,6 +43411,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::TryBuffer2dLoadI64 => &OpcodeDefinition {
@@ -42843,6 +43426,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: true,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::TryBuffer2dStoreI64 => &OpcodeDefinition {
@@ -42857,6 +43441,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::TryAcquirePackedBuffer2d => &OpcodeDefinition {
@@ -42871,6 +43456,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: true,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::LoadPackedBuffer2d => &OpcodeDefinition {
@@ -42885,6 +43471,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: true,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::StorePackedBuffer2d => &OpcodeDefinition {
@@ -42899,6 +43486,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::ProbeInlineField => &OpcodeDefinition {
@@ -42913,6 +43501,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::FrameEntryAdmits => &OpcodeDefinition {
@@ -42927,6 +43516,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::FrameRegionAdmits => &OpcodeDefinition {
@@ -42941,6 +43531,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::StringLiteralCellReady => &OpcodeDefinition {
@@ -42955,6 +43546,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::IsInlineInt => &OpcodeDefinition {
@@ -42969,6 +43561,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::UnboxInlineInt => &OpcodeDefinition {
@@ -42983,6 +43576,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::IsBoolWord => &OpcodeDefinition {
@@ -42997,6 +43591,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::UnboxBoolWord => &OpcodeDefinition {
@@ -43011,6 +43606,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::IsFloatWord => &OpcodeDefinition {
@@ -43025,6 +43621,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::UnboxFloatWord => &OpcodeDefinition {
@@ -43039,6 +43636,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::FloatSqrt => &OpcodeDefinition {
@@ -43053,6 +43651,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::IntToFloat => &OpcodeDefinition {
@@ -43067,6 +43666,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::UnaryRaw,
             },
             Self::BoxInlineInt => &OpcodeDefinition {
@@ -43081,6 +43681,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CodeIs => &OpcodeDefinition {
@@ -43095,6 +43696,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::DirectCall => &OpcodeDefinition {
@@ -43109,6 +43711,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::FunctionClosure => &OpcodeDefinition {
@@ -43123,6 +43726,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::RecursionAdmits => &OpcodeDefinition {
@@ -43137,6 +43741,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::RecursionCount => &OpcodeDefinition {
@@ -43151,6 +43756,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::RecursionRelease => &OpcodeDefinition {
@@ -43165,6 +43771,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallRuntime => &OpcodeDefinition {
@@ -43179,6 +43786,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::NativeSymbolAddr => &OpcodeDefinition {
@@ -43193,6 +43801,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CallNative => &OpcodeDefinition {
@@ -43207,6 +43816,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::IncRef => &OpcodeDefinition {
@@ -43221,6 +43831,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::NeverObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::DecRef => &OpcodeDefinition {
@@ -43235,6 +43846,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::NeverObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::DelBoundary => &OpcodeDefinition {
@@ -43249,6 +43861,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Never,
             },
             Self::BuildList => &OpcodeDefinition {
@@ -43263,6 +43876,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::BuildDict => &OpcodeDefinition {
@@ -43277,6 +43891,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::BuildTuple => &OpcodeDefinition {
@@ -43291,6 +43906,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::BuildSet => &OpcodeDefinition {
@@ -43305,6 +43921,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::BuildSlice => &OpcodeDefinition {
@@ -43319,6 +43936,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::GetIter => &OpcodeDefinition {
@@ -43333,6 +43951,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::IterNext => &OpcodeDefinition {
@@ -43347,6 +43966,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::IterNextUnboxed => &OpcodeDefinition {
@@ -43361,6 +43981,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::IterNextUnpack2 => &OpcodeDefinition {
@@ -43375,6 +43996,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::UnpackSequence => &OpcodeDefinition {
@@ -43389,6 +44011,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::UnpackStar => &OpcodeDefinition {
@@ -43403,6 +44026,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ForIter => &OpcodeDefinition {
@@ -43417,6 +44041,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::AllocTask => &OpcodeDefinition {
@@ -43431,6 +44056,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StateSwitch => &OpcodeDefinition {
@@ -43445,6 +44071,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StateTransition => &OpcodeDefinition {
@@ -43459,6 +44086,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StateSet => &OpcodeDefinition {
@@ -43473,6 +44101,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::IsPending => &OpcodeDefinition {
@@ -43487,6 +44116,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::TaskWait => &OpcodeDefinition {
@@ -43501,6 +44131,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StateYield => &OpcodeDefinition {
@@ -43515,6 +44146,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ClosureLoad => &OpcodeDefinition {
@@ -43529,6 +44161,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::FrameContextSet => &OpcodeDefinition {
@@ -43543,6 +44176,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ClosureStore => &OpcodeDefinition {
@@ -43557,6 +44191,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Yield => &OpcodeDefinition {
@@ -43571,6 +44206,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::YieldFrom => &OpcodeDefinition {
@@ -43585,6 +44221,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Raise => &OpcodeDefinition {
@@ -43599,6 +44236,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::DirectObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::CheckException => &OpcodeDefinition {
@@ -43613,6 +44251,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::NeverObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ExceptionPending => &OpcodeDefinition {
@@ -43627,6 +44266,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::AsyncWorkPending => &OpcodeDefinition {
@@ -43641,6 +44281,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::FunctionDefaultsVersion => &OpcodeDefinition {
@@ -43655,6 +44296,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::TryStart => &OpcodeDefinition {
@@ -43669,6 +44311,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: true,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::TryEnd => &OpcodeDefinition {
@@ -43683,6 +44326,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StateBlockStart => &OpcodeDefinition {
@@ -43697,6 +44341,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StateBlockEnd => &OpcodeDefinition {
@@ -43711,6 +44356,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleSlot => &OpcodeDefinition {
@@ -43725,6 +44371,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstInt => &OpcodeDefinition {
@@ -43739,6 +44386,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstBigInt => &OpcodeDefinition {
@@ -43753,6 +44401,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstFloat => &OpcodeDefinition {
@@ -43767,6 +44416,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstStr => &OpcodeDefinition {
@@ -43781,6 +44431,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstBool => &OpcodeDefinition {
@@ -43795,6 +44446,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstNone => &OpcodeDefinition {
@@ -43809,6 +44461,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ConstBytes => &OpcodeDefinition {
@@ -43823,6 +44476,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::Copy => &OpcodeDefinition {
@@ -43837,6 +44491,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::TransparentAlias,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleImportClosed => &OpcodeDefinition {
@@ -43851,6 +44506,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ImportFrom => &OpcodeDefinition {
@@ -43865,6 +44521,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleCacheGet => &OpcodeDefinition {
@@ -43879,6 +44536,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleCacheSet => &OpcodeDefinition {
@@ -43893,6 +44551,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleCacheDel => &OpcodeDefinition {
@@ -43907,6 +44566,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleGetAttr => &OpcodeDefinition {
@@ -43921,6 +44581,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleImportFrom => &OpcodeDefinition {
@@ -43935,6 +44596,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleGetGlobal => &OpcodeDefinition {
@@ -43949,6 +44611,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::GlobalSlotBase => &OpcodeDefinition {
@@ -43963,6 +44626,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StaticCellBase => &OpcodeDefinition {
@@ -43977,6 +44641,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StaticCellLoad => &OpcodeDefinition {
@@ -43991,6 +44656,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::StaticCellSet => &OpcodeDefinition {
@@ -44005,6 +44671,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::GlobalSlotGet => &OpcodeDefinition {
@@ -44019,6 +44686,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleGetName => &OpcodeDefinition {
@@ -44033,6 +44701,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleSetAttr => &OpcodeDefinition {
@@ -44047,6 +44716,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleDelGlobal => &OpcodeDefinition {
@@ -44061,6 +44731,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ModuleDelGlobalIfPresent => &OpcodeDefinition {
@@ -44075,6 +44746,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::WarnStderr => &OpcodeDefinition {
@@ -44089,6 +44761,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ScfIf => &OpcodeDefinition {
@@ -44103,6 +44776,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ScfFor => &OpcodeDefinition {
@@ -44117,6 +44791,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ScfWhile => &OpcodeDefinition {
@@ -44131,6 +44806,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
             Self::ScfYield => &OpcodeDefinition {
@@ -44145,6 +44821,7 @@ impl OpCode {
                 slot_observation: AliasSlotObservation::ConservativeObserver,
                 rc_barrier: false,
                 read_only_access: false,
+                code_free_read: false,
                 integer_operand_use: IntegerOperandUseRule::Always,
             },
         }
