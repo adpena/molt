@@ -624,8 +624,22 @@ pub(crate) fn molt_select_constants_attached_body(_py: &crate::PyToken<'_>) -> u
 
         #[cfg(target_os = "windows")]
         push_const!("_HAS_POLL", 0);
-        #[cfg(not(target_os = "windows"))]
-        push_const!("_HAS_POLL", 1);
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The host boundary carries IoEvents. Guest poll masks follow
+            // wasi-libc's __header_poll.h even on a non-WASI host.
+            const READ: i64 = 0x001;
+            const WRITE: i64 = 0x002;
+            push_const!("_HAS_POLL", 1);
+            push_const!("POLLIN", READ);
+            push_const!("POLLOUT", WRITE);
+            push_const!("POLLPRI", 0x0200);
+            push_const!("POLLERR", 0x1000);
+            push_const!("POLLHUP", 0x2000);
+            push_const!("POLLNVAL", 0x4000);
+            push_const!("POLLRDNORM", READ);
+            push_const!("POLLWRNORM", WRITE);
+        }
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         push_const!("_HAS_EPOLL", 1);
@@ -656,6 +670,7 @@ pub(crate) fn molt_select_constants_attached_body(_py: &crate::PyToken<'_>) -> u
 
         #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
         {
+            push_const!("_HAS_POLL", 1);
             push_const!("POLLIN", libc::POLLIN as i64);
             push_const!("POLLPRI", libc::POLLPRI as i64);
             push_const!("POLLOUT", libc::POLLOUT as i64);

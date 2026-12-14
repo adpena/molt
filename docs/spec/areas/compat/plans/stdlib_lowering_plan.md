@@ -180,6 +180,16 @@ collections, and socket reaches collections through functools. Neither file
 itself declares a lazy import. Resolve these import dependencies once for
 every consumer, then qualify the concurrency substrate in the order below.
 
+**Poll provider, 2026-12-14.** At 7f3e2bad35 native passed 21/21 select and selectors
+programs. Linked Wasm passed 4/21. Sixteen programs read a missing poll mask and
+one compared host-specific backend availability. Publish the full guest mask
+set with poll. Only abstract readiness bits cross the host boundary.
+[CPython 3.15.2 selectmodule.c](https://github.com/python/cpython/blob/v3.15.2/Modules/selectmodule.c)
+(PSF) groups poll and its constants. [wasi-libc](https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/headers/public/__header_poll.h)
+(Apache-2.0 with LLVM exception) separates priority from write readiness.
+[WASI portability](https://arxiv.org/abs/2206.12888) motivates checking the guest ABI.
+Copying host mask numbers would alias priority and write on this target.
+
 ### Discovery and summaries (HF-938; owner approval 2026-11-20)
 
 **Measured problem** (2026-11-20, macOS arm64, fresh cache, `import os, sys, json, re,
