@@ -769,8 +769,9 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
 
     assert "pub(crate) struct CanonicalObjectCache" in builders
     assert "canonical_objects: CanonicalObjectCache" in runtime_state_source
-    assert "crate::object::builders::intern_string_owned(_py, source)" in _rust_function(
-        sys_ext, "molt_sys_intern_attached_body"
+    assert (
+        "crate::object::builders::intern_string_owned(_py, source)"
+        in _rust_function(sys_ext, "molt_sys_intern_attached_body")
     )
     intern = _rust_function(builders, "intern_string_owned")
     assert "alloc_interned_string(py, bytes)" in intern
