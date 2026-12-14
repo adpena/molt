@@ -273,6 +273,10 @@
       "encodings/utf_8.py": {
         "sha256": "ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d",
         "git_object": "1bf6336571547bcec3f5aa7978ff1c7f247490ce"
+      },
+      "http/client.py": {
+        "sha256": "c2c0694155837d72fc710a4138e5d1e53ae1a652b117a2e23a5b1b0db527a0f9",
+        "git_object": "3a9eb406d62021476b7e7b07533e11bff5e5666d"
       }
     }
   },
@@ -550,6 +554,10 @@
       "encodings/utf_8.py": {
         "sha256": "ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d",
         "git_object": "1bf6336571547bcec3f5aa7978ff1c7f247490ce"
+      },
+      "http/client.py": {
+        "sha256": "d12e0060428b8389389db2244f9e1bd7fccae1450d43f74bce91b782498c300a",
+        "git_object": "2214ffbbbf077d52f40e424bd84008f9d9c0537e"
       }
     }
   },
@@ -831,6 +839,10 @@
       "encodings/utf_8.py": {
         "sha256": "ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d",
         "git_object": "1bf6336571547bcec3f5aa7978ff1c7f247490ce"
+      },
+      "http/client.py": {
+        "sha256": "426efb3157421094db809b674002f15d53f6916a4b4049293a3c431552310790",
+        "git_object": "82122be02a163707e11f06bae330304955aaa640"
       }
     }
   },
@@ -1112,6 +1124,10 @@
       "encodings/utf_8.py": {
         "sha256": "ba0cac060269583523ca9506473a755203037c57d466a11aa89a30a5f6756f3d",
         "git_object": "1bf6336571547bcec3f5aa7978ff1c7f247490ce"
+      },
+      "http/client.py": {
+        "sha256": "f4506633b5fe4fe06add63d9e32ab5e6e7cda84ec1df365da7faa5c1315fdbc5",
+        "git_object": "3fdf3a36f180ef2fa2b973bfe0c8576aec253444"
       }
     }
   }

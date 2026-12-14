@@ -836,6 +836,9 @@ class _ModuleResolutionCache:
         return self.canonical_provider_exclusions[context]
 
     def __post_init__(self) -> None:
+        from molt.python_interpreter import target_release_request
+
+        self._source_release = target_release_request(self.target_python).selector
         if self.module_root_aliases is None:
             self.module_root_aliases = _module_root_aliases_from_env(
                 import_topology=self.import_topology
@@ -918,9 +921,7 @@ class _ModuleResolutionCache:
     _managed_lib: Path | None = field(default=None, init=False)
 
     def upstream_children(self, package: str) -> frozenset[str]:
-        from molt.python_interpreter import target_release_request
-
-        release = target_release_request(self.target_python).selector
+        release = self._source_release
         return frozenset(
             module.rpartition(".")[2]
             for module in CPYTHON_SOURCE_MODULES[release]
@@ -928,10 +929,9 @@ class _ModuleResolutionCache:
         )
 
     def _stdlib_source(self, module: str, root: Path) -> Path | None:
-        from molt.python_interpreter import target_release_request
         from molt.uv_environment import managed_stdlib_root
 
-        release = target_release_request(self.target_python).selector
+        release = self._source_release
         if (
             module.partition(".")[0]
             in ABSENT_STDLIB_ROOTS_BY_TARGET[self.target_python.short]
@@ -1002,15 +1002,26 @@ class _ModuleResolutionCache:
                 candidate_roots = self.roots_for_module(
                     module_name, roots, stdlib_root, stdlib_allowlist
                 )
-                self.resolve_cache[cache_key] = (
-                    self._stdlib_source(module_name, stdlib_root)
-                    if candidate_roots == [stdlib_root]
-                    else self._python_resolver(candidate_roots).source_for_module(
-                        module_name
-                    )
-                    if candidate_roots
-                    else None
-                )
+                if candidate_roots == [stdlib_root]:
+                    source = self._stdlib_source(module_name, stdlib_root)
+                elif candidate_roots:
+                    resolver = self._python_resolver(candidate_roots)
+                    source = resolver.source_for_module(module_name)
+                    # An ordinary package owns its child search path. A miss
+                    # in a user package must never borrow the SDK's child.
+                    if (
+                        source is None
+                        and module_name in CPYTHON_SOURCE_MODULES[self._source_release]
+                        and stdlib_root in candidate_roots
+                    ):
+                        parent = module_name.rpartition(".")[0]
+                        if not parent or stdlib_root.joinpath(
+                            *parent.split(".")
+                        ) in resolver.package_locations(parent):
+                            source = self._stdlib_source(module_name, stdlib_root)
+                else:
+                    source = None
+                self.resolve_cache[cache_key] = source
         return self.resolve_cache[cache_key]
 
     def package_locations(

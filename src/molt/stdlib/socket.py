@@ -181,6 +181,7 @@ try:
 except Exception as exc:
     raise RuntimeError("socket intrinsics unavailable") from exc
 
+_GLOBAL_DEFAULT_TIMEOUT = object()
 _DEFAULT_TIMEOUT: float | None = None
 
 
@@ -908,18 +909,16 @@ def if_indextoname(index: int) -> str:
 
 def create_connection(
     address: tuple[str, int],
-    timeout: float | None = None,
+    timeout: float | None | object = _GLOBAL_DEFAULT_TIMEOUT,
     source_address: tuple[str, int] | None = None,
 ) -> socket:
     host, port = address
-    if timeout is None:
-        timeout = _DEFAULT_TIMEOUT
     err: OSError | None = None
     for res in getaddrinfo(host, port, 0, _CONSTANTS.get("SOCK_STREAM", 1), 0, 0):
         af, socktype, proto, _canon, sa = res
         sock = socket(af, socktype, proto)
         try:
-            if timeout is not None:
+            if timeout is not _GLOBAL_DEFAULT_TIMEOUT:
                 sock.settimeout(timeout)
             if source_address is not None:
                 sock.bind(source_address)

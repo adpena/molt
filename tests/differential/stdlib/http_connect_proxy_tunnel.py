@@ -17,9 +17,11 @@ def proxy() -> None:
     srv.bind(("127.0.0.1", 0))
     port_holder.append(srv.getsockname()[1])
     srv.listen(1)
+    srv.settimeout(5.0)
     ready.set()
 
     conn, _addr = srv.accept()
+    conn.settimeout(5.0)
     data = conn.recv(4096)
     received.append(data)
     # Minimal proxy response to CONNECT
@@ -34,7 +36,8 @@ def proxy() -> None:
 
 t = threading.Thread(target=proxy)
 t.start()
-ready.wait(timeout=1.0)
+if not ready.wait(timeout=5.0):
+    raise TimeoutError("listener did not start")
 
 conn = http.client.HTTPConnection("127.0.0.1", port_holder[0], timeout=1.0)
 conn.set_tunnel("example.com", 443)
