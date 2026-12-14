@@ -24,7 +24,7 @@ use crate::tir::{
 #[cfg(test)]
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_ir::FunctionId;
-use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::{RuntimeFn, numeric_runtime_fn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +62,16 @@ pub trait ExecutionHost {
 
     /// The dynamic extent of an activation includes its nested calls.
     /// On refusal the host retires any outstanding activations on drop.
-    fn enter_activation(&mut self) {}
+    fn enter_activation(
+        &mut self,
+        _callable: Option<&Self::Word>,
+        _args: &[Self::Word],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn closure(&mut self, _callable: &Self::Word) -> Result<Self::Word, String> {
+        Err("this host has no closure objects".into())
+    }
 
     fn copy_value(&mut self, _op: &TirOp, value: &Self::Word) -> Result<Self::Word, String> {
         Ok(value.clone())
@@ -170,14 +179,26 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<NumericFault> {
 
 /// Resolve document rows, not vector positions. Extern rows may interleave
 /// bodies. Verify only the functions actually entered in this frozen module.
-struct Program<'a> {
+pub struct Program<'a> {
     view: ProgramView<'a>,
     positions: Vec<Option<usize>>,
-    admitted: HashSet<FunctionId>,
+    // A constructor reads the signature even when nobody enters the body.
+    // Track both states so an edit to either dependency invalidates replay.
+    reads: std::cell::RefCell<HashMap<FunctionId, Admission>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Signature,
+    Body,
 }
 
 impl<'a> Program<'a> {
-    fn new(view: ProgramView<'a>) -> Result<Self, String> {
+    pub fn into_reads(self) -> impl Iterator<Item = FunctionId> + use<> {
+        self.reads.into_inner().into_keys()
+    }
+
+    pub fn new(view: ProgramView<'a>) -> Result<Self, String> {
         let module = view.module;
         if module.ids.len() != module.functions.len()
             || module.ids.iter().any(|id| id.index() >= module.table.len())
@@ -202,26 +223,53 @@ impl<'a> Program<'a> {
         Ok(Self {
             view,
             positions,
-            admitted: HashSet::default(),
+            reads: Default::default(),
         })
     }
 
-    fn enter(&mut self, id: FunctionId) -> Result<&'a TirFunction, String> {
+    pub fn body(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
         let position = self
             .positions
             .get(id.index())
             .copied()
             .flatten()
             .ok_or_else(|| format!("missing compiled body {id:?}"))?;
+        self.reads
+            .borrow_mut()
+            .entry(id)
+            .or_insert(Admission::Signature);
         let body = match self.view.current {
             Some((row, current)) if row == id => current,
             _ => &self.view.module.functions[position],
         };
-        if !self.admitted.contains(&id) {
+        Ok(body)
+    }
+
+    fn enter(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
+        let body = self.body(id)?;
+        if self.reads.borrow().get(&id) != Some(&Admission::Body) {
             verify(body).map_err(|e| format!("function {id:?}: {e}"))?;
-            self.admitted.insert(id);
+            self.reads.borrow_mut().insert(id, Admission::Body);
         }
         Ok(body)
+    }
+
+    pub fn entry(&self) -> FunctionId {
+        self.view.entry
+    }
+
+    /// Reentrant callbacks borrow this same row index, validation cache
+    /// and budget. No borrow of the admitted set crosses a guest operation.
+    pub fn invoke<H: ExecutionHost>(
+        &self,
+        entry: FunctionId,
+        host: &mut H,
+        inputs: &[H::Word],
+        fuel: &std::cell::Cell<usize>,
+        observe: impl FnMut(OpCode),
+    ) -> Result<Completion<H::Word, H::Exception>, String> {
+        let body = self.enter(entry)?;
+        Verified::frame(body, Some(self)).interpret(host, inputs, fuel, observe)
     }
 }
 
@@ -247,7 +295,7 @@ enum Transfer<W> {
 /// Only verified bodies may enter the stepper. The borrow freezes the body
 /// for every case in this execution batch, and expires at the next mutation.
 struct Verified<'a, W = Value> {
-    program: Option<Program<'a>>,
+    program: Option<&'a Program<'a>>,
     body: &'a TirFunction,
     values: HashMap<ValueId, W>,
     arguments: Vec<W>,
@@ -259,13 +307,7 @@ impl<'a, W: Clone> Verified<'a, W> {
         Ok(Self::frame(body, None))
     }
 
-    fn linked(view: ProgramView<'a>) -> Result<Self, String> {
-        let mut program = Program::new(view)?;
-        let body = program.enter(view.entry)?;
-        Ok(Self::frame(body, Some(program)))
-    }
-
-    fn frame(body: &'a TirFunction, program: Option<Program<'a>>) -> Self {
+    fn frame(body: &'a TirFunction, program: Option<&'a Program<'a>>) -> Self {
         Self {
             program,
             body,
@@ -278,7 +320,7 @@ impl<'a, W: Clone> Verified<'a, W> {
         &mut self,
         host: &mut H,
         inputs: &[W],
-        mut fuel: usize,
+        fuel: &std::cell::Cell<usize>,
         mut observe: impl FnMut(OpCode),
     ) -> Result<Completion<W, H::Exception>, String> {
         // Keep capacity across invocations of the same graph. Never use
@@ -289,28 +331,29 @@ impl<'a, W: Clone> Verified<'a, W> {
         let args = &mut self.arguments;
         let mut callers = Vec::<Caller<'_, W>>::new();
         let mut transfer = Transfer::Edge(body.entry_block, inputs.to_vec());
-        host.enter_activation();
+        host.enter_activation(None, inputs)?;
         'dispatch: loop {
-            let (next, start) = match transfer {
-                Transfer::Edge(next, incoming) => {
-                    let block = body.block(next);
-                    fuel = fuel
-                        .checked_sub(1 + block.ops.len())
-                        .ok_or_else(|| format!("fuel exhausted in {} at {next:?}", body.name))?;
-                    if incoming.len() != block.args.len() {
-                        return Err(format!("argument count at {next:?}"));
+            let (next, start) =
+                match transfer {
+                    Transfer::Edge(next, incoming) => {
+                        let block = body.block(next);
+                        fuel.set(fuel.get().checked_sub(1 + block.ops.len()).ok_or_else(|| {
+                            format!("fuel exhausted in {} at {next:?}", body.name)
+                        })?);
+                        if incoming.len() != block.args.len() {
+                            return Err(format!("argument count at {next:?}"));
+                        }
+                        for (arg, value) in block.args.iter().zip(incoming) {
+                            values.insert(arg.id, value);
+                        }
+                        (next, 0)
                     }
-                    for (arg, value) in block.args.iter().zip(incoming) {
-                        values.insert(arg.id, value);
-                    }
-                    (next, 0)
-                }
-                Transfer::Resume(next, start) => (next, start),
-            };
+                    Transfer::Resume(next, start) => (next, start),
+                };
             let block = body.block(next);
             for (index, op) in block.ops.iter().enumerate().skip(start) {
                 if let Some(call) = static_call(op) {
-                    let program = self.program.as_mut().ok_or_else(|| {
+                    let program = self.program.ok_or_else(|| {
                         format!("unlinked call {:?} at {next:?}/{index}", call.callee)
                     })?;
                     let callee = program.enter(call.callee)?;
@@ -320,18 +363,22 @@ impl<'a, W: Clone> Verified<'a, W> {
                             call.callee
                         )
                     })?;
-                    if binding.closure_callable.is_some() {
-                        return Err(format!("unsupported closure at {next:?}/{index}"));
+                    let callable = call.callable.map(|id| lookup(values, &id)).transpose()?;
+                    let mut incoming = Vec::with_capacity(callee.param_types.len());
+                    if let Some(closure) = binding.closure_callable {
+                        incoming.push(host.closure(&lookup(values, &closure)?)?);
                     }
-                    let incoming = read(values, binding.positional)?;
+                    for id in binding.positional {
+                        incoming.push(lookup(values, id)?);
+                    }
                     observe(op.opcode);
+                    host.enter_activation(callable.as_ref(), &incoming)?;
                     callers.push(Caller {
                         body,
                         block: next,
                         call: index,
                         values: std::mem::take(values),
                     });
-                    host.enter_activation();
                     body = callee;
                     transfer = Transfer::Edge(body.entry_block, incoming);
                     continue 'dispatch;
@@ -503,7 +550,7 @@ impl Verified<'_, Value> {
         fuel: usize,
         observe: impl FnMut(OpCode),
     ) -> Result<Outcome, String> {
-        self.interpret(&mut Immutable, inputs, fuel, observe)
+        self.interpret(&mut Immutable, inputs, &std::cell::Cell::new(fuel), observe)
     }
 }
 
@@ -531,6 +578,12 @@ pub struct ProgramView<'a> {
 }
 
 impl ProgramView<'_> {
+    /// Only row-local passes can reuse the previous execution. Frontend and
+    /// whole-module boundaries always require a fresh observation.
+    pub fn changed_row(&self) -> Option<FunctionId> {
+        self.current.map(|(id, _)| id)
+    }
+
     pub fn execute<H: ExecutionHost>(
         self,
         host: &mut H,
@@ -538,7 +591,13 @@ impl ProgramView<'_> {
         fuel: usize,
         observe: impl FnMut(OpCode),
     ) -> Result<Completion<H::Word, H::Exception>, String> {
-        Verified::linked(self)?.interpret(host, inputs, fuel, observe)
+        Program::new(self)?.invoke(
+            self.entry,
+            host,
+            inputs,
+            &std::cell::Cell::new(fuel),
+            observe,
+        )
     }
 }
 

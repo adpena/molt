@@ -16,7 +16,7 @@ pub mod passes;
 mod semantics;
 #[cfg(feature = "reference")]
 pub use semantics::reference::{
-    Completion, Effect, ExecutionHost, ProgramStage, ProgramView, check_translation,
+    Completion, Effect, ExecutionHost, Program, ProgramStage, ProgramView, check_translation,
     execute_terminal, execute_with, replay_document,
 };
 #[cfg(feature = "reference")]

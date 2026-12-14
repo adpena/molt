@@ -30,6 +30,21 @@ impl TirOp {
             .ok_or(function)
     }
 
+    /// The declaration's Python arity excludes its hidden environment.
+    /// Callers and code constructors bind the same document row.
+    pub fn compiled_callable(&self) -> Option<(crate::FunctionId, usize, bool)> {
+        if self.opcode != OpCode::Copy {
+            return None;
+        }
+        let closure = match self.origin? {
+            crate::OpKind::FuncNew => false,
+            crate::OpKind::FuncNewClosure => true,
+            _ => return None,
+        };
+        let arity = usize::try_from(self.payload.callable_arity().unwrap_or(0)).ok()?;
+        Some((self.callee?, arity, closure))
+    }
+
     /// The target must admit both construction and subsequent invocation.
     /// Validate it before resolving a mutable public name, even on a hit.
     pub fn builtin_callable(

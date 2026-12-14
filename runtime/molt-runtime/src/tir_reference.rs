@@ -10,10 +10,12 @@ use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use molt_ir::tir::call_targets::direct_boxed_runtime;
 use molt_ir::tir::ops::{OpPayload, Unpack};
 use molt_obj_model::MoltObject;
+use molt_passes::tir::Program;
 use molt_passes::tir::{
     Completion, ConstVal, Effect, ExecutionHost, OpCode, TirFunction, TirOp, TirType,
     execute_terminal,
 };
+use std::cell::{Cell, RefCell};
 
 enum Returned {
     Object(u64),
@@ -70,15 +72,155 @@ struct Credits {
     count: usize,
 }
 
-type LiteralCells = HashMap<Vec<u8>, Box<std::sync::atomic::AtomicU64>>;
+type LiteralCells = HashMap<Vec<u8>, std::rc::Rc<std::sync::atomic::AtomicU64>>;
+type Literals = RefCell<HashMap<u64, LiteralCells>>;
+
+// The runtime binder owns Python argument binding. At its existing
+// trampoline boundary the pending function supplies the current code
+// object. Its slot selects a document row, even after a code replacement.
+// The host never borrows a suspended interpreter's mutable register file.
+struct Image<'doc> {
+    program: Program<'doc>,
+    slots: &'doc molt_ir::code_slots::CodeSlotBindings,
+    cells: Literals,
+    functions: RefCell<HashMap<u64, molt_ir::FunctionId>>,
+    reached: RefCell<molt_ir::deterministic_hash::HashSet<OpCode>>,
+    fuel: Cell<usize>,
+    failure: RefCell<Option<String>>,
+}
+
+thread_local! {
+    static CURRENT: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
+}
+
+impl Image<'_> {
+    /// The runtime ABI lends only a thread context to its trampoline.
+    /// Pin the document borrow to this synchronous dynamic extent, through
+    /// runtime shutdown (which may invoke Python finalizers).
+    fn install(&self, run: impl FnOnce()) {
+        struct Restore(*const ());
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.set(self.0);
+            }
+        }
+        let _restore = Restore(CURRENT.replace(std::ptr::from_ref(self).cast()));
+        run();
+    }
+
+    fn current<T>(visit: impl FnOnce(&Image<'_>) -> Result<T, String>) -> Result<T, String> {
+        let ptr = CURRENT.get();
+        if ptr.is_null() {
+            return Err("no document attached to this runtime thread".into());
+        }
+        // SAFETY: only install publishes this immutable pointer on this
+        // thread, restores its predecessor on unwind and keeps the borrow
+        // alive throughout. The borrow cannot escape the visitor.
+        visit(unsafe { &*ptr.cast::<Image<'_>>() })
+    }
+
+    fn invoke(
+        &self,
+        host: &mut Invocation<'_, '_>,
+        id: molt_ir::FunctionId,
+        args: &[Object],
+    ) -> Result<u64, String> {
+        let result = self.program.invoke(id, host, args, &self.fuel, |op| {
+            self.reached.borrow_mut().insert(op);
+        });
+        if let Some(reason) = self.failure.borrow().as_ref() {
+            return Err(reason.clone());
+        }
+        match result? {
+            Completion::Return(words) => match words.as_slice() {
+                [] => Ok(MoltObject::none().bits()),
+                [word] => {
+                    host.withdraw(*word)?;
+                    Ok(word.0)
+                }
+                _ => Err("a Python invocation returned more than one object".into()),
+            },
+            Completion::Raised(()) => Ok(MoltObject::none().bits()),
+        }
+    }
+
+    fn callback(&self, py: &PyToken<'_>, closure: u64, positional: &[u64]) -> Result<u64, String> {
+        use crate::builtins::frames::{compiled_slot_for_code, pending_invocation};
+        let function = pending_invocation(py).ok_or("unpublished compiled invocation")?;
+        // SAFETY: the binder's FrameInvocationGuard keeps the admitted
+        // function live for this call and lends it to frame entry.
+        let (adopts, code) = unsafe {
+            (
+                crate::call::function::function_bits_adopt_arguments(
+                    MoltObject::from_ptr(function).bits(),
+                ),
+                crate::object::layout::function_code_bits(function),
+            )
+        };
+        let mut host = Invocation::new(py, self.slots, &self.cells);
+        let mut inputs = Vec::with_capacity(positional.len() + 1);
+        if closure != 0 {
+            crate::inc_ref_bits(py, closure);
+            inputs.push(host.adopt(closure));
+        }
+        for &bits in positional {
+            if !adopts {
+                crate::inc_ref_bits(py, bits);
+            }
+            inputs.push(host.adopt(bits));
+        }
+        let slot = compiled_slot_for_code(code).ok_or("missing compiled code slot")?;
+        let id = self
+            .functions
+            .borrow()
+            .get(&slot)
+            .copied()
+            .ok_or_else(|| format!("unlinked compiled code slot {slot}"))?;
+        self.invoke(&mut host, id, &inputs)
+    }
+}
+
+extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) -> i64 {
+    use crate::provenance::abi;
+    // SAFETY: this entry is published only as the runtime's variadic
+    // trampoline. The runtime supplies its attached context and lends the
+    // complete bound argument slice until return.
+    let py = unsafe { PyToken::from_attached_context(context) };
+    let result = Image::current(|image| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ptr = abi::const_ptr::<u64>(address).ok_or("invalid argument address")?;
+            let args = unsafe { abi::slice(ptr, count) }.ok_or("invalid argument range")?;
+            image.callback(py, closure, args)
+        }))
+        .unwrap_or_else(|_| Err("panic in interpreted callback".into()));
+        if let Err(reason) = &result {
+            image
+                .failure
+                .borrow_mut()
+                .get_or_insert_with(|| reason.clone());
+        }
+        result
+    });
+    match result {
+        Ok(bits) => bits as i64,
+        Err(reason) => {
+            crate::raise_exception::<u64>(py, crate::BuiltinExc::SystemError, &reason) as i64
+        }
+    }
+}
+
+struct Activation<'py, 'scope> {
+    linked: bool,
+    _publication: Option<crate::builtins::frames::FrameInvocationGuard<'py, 'scope>>,
+}
 
 struct Invocation<'py, 'scope> {
     py: &'py PyToken<'scope>,
     slots: &'py molt_ir::code_slots::CodeSlotBindings,
     owned: Vec<Object>,
     credits: HashMap<u64, Credits>,
-    frames: Vec<bool>,
-    cells: HashMap<u64, LiteralCells>,
+    frames: Vec<Activation<'py, 'scope>>,
+    cells: &'py Literals,
     operands: Vec<u64>,
 }
 
@@ -97,7 +239,74 @@ impl Drop for Invocation<'_, '_> {
     }
 }
 
-impl Invocation<'_, '_> {
+impl<'py, 'scope> Invocation<'py, 'scope> {
+    fn new(
+        py: &'py PyToken<'scope>,
+        slots: &'py molt_ir::code_slots::CodeSlotBindings,
+        cells: &'py Literals,
+    ) -> Self {
+        Self {
+            py,
+            slots,
+            owned: Vec::new(),
+            credits: HashMap::default(),
+            frames: Vec::new(),
+            cells,
+            operands: Vec::new(),
+        }
+    }
+
+    fn construct_function(
+        &mut self,
+        op: &TirOp,
+        args: &[Object],
+        id: molt_ir::FunctionId,
+        arity: usize,
+        closure: bool,
+    ) -> Result<Effect<Object, ()>, String> {
+        use crate::builtins::functions;
+        if op.task_kind().is_some() {
+            return Err("task constructor requires a poll trampoline".into());
+        }
+        let custody = Image::current(|image| {
+            let function = image.program.body(id)?;
+            let transferred: Vec<_> = function
+                .parameter_custody_for_signature()
+                .iter()
+                .map(|kind| matches!(kind, molt_ir::ir::ParameterCustody::Transferred))
+                .collect();
+            let custody = molt_codegen_abi::EntryCustodyDeclaration::declare(
+                function.has_closure_parameter(),
+                function.param_types.len(),
+                &transferred,
+            )
+            .encode(closure, arity)
+            .map_err(|e| format!("invalid entry custody for {id:?}: {e:?}"))?;
+            let slot = image.slots.resolve(&function.name)?;
+            let mut functions = image.functions.borrow_mut();
+            if *functions.entry(slot).or_insert(id) != id {
+                return Err(format!("ambiguous compiled code slot {slot}"));
+            }
+            Ok(custody)
+        })?;
+        let entry = crate::provenance::abi::expose_function_address(enter_tir as *const ());
+        let bits = match (closure, args) {
+            (false, []) => {
+                functions::molt_func_new_attached_body(self.py, entry, entry, arity as u64, custody)
+            }
+            (true, [env]) => functions::molt_func_new_closure_attached_body(
+                self.py,
+                entry,
+                entry,
+                arity as u64,
+                env.0,
+                custody,
+            ),
+            _ => return Err("compiled callable has the wrong closure operands".into()),
+        };
+        self.finish_call(op, bits)
+    }
+
     fn publish_location(index: i64) -> Result<(), String> {
         use crate::builtins::frames;
         frames::frame_stack_top_entry()
@@ -183,12 +392,39 @@ impl ExecutionHost for Invocation<'_, '_> {
             .ok_or_else(|| "unwind without an active exception".to_string())
     }
 
-    fn enter_activation(&mut self) {
-        self.frames.push(false);
+    fn closure(&mut self, callable: &Object) -> Result<Object, String> {
+        self.validate(*callable)?;
+        let bits = crate::builtins::callable::molt_function_closure_bits_attached_body(
+            self.py, callable.0,
+        );
+        if bits == 0 {
+            return Err("missing hidden environment of compiled call".into());
+        }
+        crate::inc_ref_bits(self.py, bits);
+        Ok(self.adopt(bits))
+    }
+
+    fn enter_activation(
+        &mut self,
+        callable: Option<&Object>,
+        inputs: &[Object],
+    ) -> Result<(), String> {
+        for &word in callable.into_iter().chain(inputs) {
+            self.validate(word)?;
+        }
+        let publication = callable.map(|word| {
+            crate::builtins::frames::FrameInvocationGuard::for_callable(self.py, word.0)
+        });
+        self.frames.push(Activation {
+            linked: false,
+            _publication: publication,
+        });
+        Ok(())
     }
 
     fn return_activation(&mut self) {
-        if self.frames.pop().expect("balanced activations") {
+        let frame = self.frames.pop().expect("balanced activations");
+        if frame.linked {
             crate::builtins::frames::compiled_entry::exit(self.py);
         }
     }
@@ -199,14 +435,17 @@ impl ExecutionHost for Invocation<'_, '_> {
         seed: molt_ir::tir::op_kinds_generated::SccpConstantSeedRule,
     ) -> Result<Object, String> {
         if let Some((kind, bytes)) = molt_ir::literal_payload::literal_cell_operand(op) {
-            let cells = self.cells.entry(kind as u64).or_default();
-            let cell = if let Some(cell) = cells.get(bytes) {
-                cell
-            } else {
-                cells.entry(bytes.to_owned()).or_default()
+            let cell = {
+                let mut pool = self.cells.borrow_mut();
+                let cells = pool.entry(kind as u64).or_default();
+                if let Some(cell) = cells.get(bytes) {
+                    cell.clone()
+                } else {
+                    cells.entry(bytes.to_owned()).or_default().clone()
+                }
             };
-            // SAFETY: each cell is aligned and stable until the invocation
-            // ends. The literal bytes are borrowed only for this call.
+            // SAFETY: each cell is aligned and shared by all activations
+            // until shutdown. The runtime borrows the bytes only for this call.
             let word = unsafe {
                 crate::object::builders::molt_literal_cell_fill_attached_body(
                     self.py,
@@ -311,7 +550,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             Some(OpKind::TraceExit | OpKind::Line) => return Ok(Effect::Done),
             Some(OpKind::TraceEnterSlot) => {
                 let active = self.frames.last_mut().ok_or("missing activation")?;
-                if *active {
+                if active.linked {
                     return Err("frame already linked in this activation".into());
                 }
                 if op.frame_entry_value().map(FrameEntryKind::from_entry_value)
@@ -323,7 +562,7 @@ impl ExecutionHost for Invocation<'_, '_> {
                     .slots
                     .resolve(op.name(body.names()).ok_or("missing frame owner")?)?;
                 frames::compiled_entry::enter(self.py, slot);
-                *active = true;
+                active.linked = true;
                 if exception_pending(self.py) {
                     return Err("failed to link compiled frame".into());
                 }
@@ -339,6 +578,9 @@ impl ExecutionHost for Invocation<'_, '_> {
             _ => {}
         }
         use crate::call::bind;
+        if let Some((id, arity, closure)) = op.compiled_callable() {
+            return self.construct_function(op, args, id, arity, closure);
+        }
         if op.opcode == OpCode::Copy && op.origin == Some(OpKind::BuiltinFunc) {
             let (function, _, _) = op.builtin_callable()?;
             let [name] = args else {
@@ -447,7 +689,10 @@ impl ExecutionHost for Invocation<'_, '_> {
             });
         }
         self.operands.extend(args.iter().map(|word| word.0));
-        if op.is_positional_source_call() {
+        if op.is_positional_source_call()
+            || molt_ir::tir::call_targets::guarded_dispatch(op)
+                == Some(molt_ir::ir::GuardedDispatch::Speculative)
+        {
             let Some((&callable, positional)) = self.operands.split_first() else {
                 return Err("source call lacks its callable".into());
             };
@@ -601,15 +846,9 @@ fn length_after_alias_append_observes_the_writer() {
     let table = molt_ir::FunctionTable::of(&headers);
     let wire = molt_ir::tir::serialize::serialize_tir_function(&body, &table).unwrap();
     RuntimeTestTransaction::with_explicit_capabilities("", |py| {
-        let mut host = Invocation {
-            py,
-            slots: &Default::default(),
-            owned: Vec::new(),
-            credits: HashMap::default(),
-            frames: Vec::new(),
-            cells: Default::default(),
-            operands: Vec::new(),
-        };
+        let slots = Default::default();
+        let literals = Default::default();
+        let mut host = Invocation::new(py, &slots, &literals);
         let outcome = execute_terminal(&headers, vec![None, Some(wire)], &mut host, 64, |_| {})
             .expect("execute the length writer");
         let Completion::Return(words) = outcome else {
@@ -701,32 +940,46 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let mut reached = std::collections::HashSet::new();
     let mut observations = 0usize;
     let mut difference = None;
+    let mut reads = molt_ir::deterministic_hash::HashSet::default();
     let verdict = replay_document(
         document,
         &TargetInfo::native_release_fast(),
         |stage, program, slots| {
+            if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
+                // Until a previously read row changes, execution makes the
+                // same selections. Keep the last real observation's read set.
+                return Ok(());
+            }
             let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
             let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
             let mut result = Err("runtime transaction did not execute".to_string());
-            RuntimeTestTransaction::with_explicit_capabilities("", |py| {
-                result = (|| {
-                    let mut host = Invocation {
-                        py,
-                        slots,
-                        owned: Vec::new(),
-                        credits: HashMap::default(),
-                        frames: Vec::new(),
-                        cells: Default::default(),
-                        operands: Vec::new(),
-                    };
-                    program.execute(&mut host, &[], 1_000_000, |op| {
-                        reached.insert(op);
-                    })?;
-                    drop(host);
-                    let status = crate::builtins::exceptions::molt_main_exit_status();
-                    Ok(status as u8 as i32)
-                })();
+            let image = Image {
+                program: Program::new(program)?,
+                slots,
+                cells: Default::default(),
+                functions: RefCell::default(),
+                reached: RefCell::default(),
+                fuel: Cell::new(1_000_000),
+                failure: RefCell::default(),
+            };
+            image.install(|| {
+                RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+                    result = (|| {
+                        let mut host = Invocation::new(py, slots, &image.cells);
+                        let returned = image.invoke(&mut host, image.program.entry(), &[])?;
+                        dec_ref_bits(py, returned);
+                        drop(host);
+                        let status = crate::builtins::exceptions::molt_main_exit_status();
+                        Ok(status as u8 as i32)
+                    })();
+                });
             });
+            reads.clear();
+            reads.extend(image.program.into_reads());
+            reached.extend(image.reached.into_inner());
+            if let Some(reason) = image.failure.into_inner() {
+                return Err(reason);
+            }
             let actual_exit = result?;
             // Include writes from finalizers and the runtime's atexit phase.
             io::stdout().flush().map_err(|e| e.to_string())?;

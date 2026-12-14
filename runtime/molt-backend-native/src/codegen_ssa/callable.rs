@@ -347,13 +347,6 @@ impl HelperBody for TaskTrampoline<'_> {
     }
 }
 
-fn callable_arity(op: &TirOp) -> usize {
-    op.payload
-        .callable_arity()
-        .and_then(|arity| usize::try_from(arity).ok())
-        .unwrap_or(0)
-}
-
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Function construction: `builtin_func` (a runtime callable),
     /// `func_new` and `func_new_closure` (a compiled function). Each passes
@@ -364,9 +357,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     pub(crate) fn function_construction_op(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
         match kind {
             OpKind::BuiltinFunc => self.builtin_function(b, op),
-            OpKind::FuncNew | OpKind::FuncNewClosure => {
-                self.compiled_function(b, op, kind == OpKind::FuncNewClosure)
-            }
+            OpKind::FuncNew | OpKind::FuncNewClosure => self.compiled_function(b, op),
             _ => false,
         }
     }
@@ -434,12 +425,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `func_new` and `func_new_closure`: the closure object is borrowed
     /// (the function retains it); code addresses, the arity and the entry
     /// custody are raw ABI words.
-    fn compiled_function(&mut self, b: &mut B, op: &TirOp, has_closure: bool) -> bool {
-        let Some(callee) = op.callee else {
+    fn compiled_function(&mut self, b: &mut B, op: &TirOp) -> bool {
+        let Some((callee, arity, has_closure)) = op.compiled_callable() else {
             return false;
         };
         let symbol = self.functions.symbol(callee).to_owned();
-        let arity = callable_arity(op);
         let closure = match (has_closure, op.operands.first()) {
             (true, Some(&closure)) => Some(closure),
             (true, None) => return false,
