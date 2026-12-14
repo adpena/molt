@@ -361,8 +361,7 @@ fn archive_key_binds_every_ordered_constituent_input() {
     let wire: serde_json::Value = serde_json::from_str(&content.manifest).unwrap();
     let input = [("signed_zero", -0.0_f64)];
     let mut original = Sha256::new();
-    let domain = b"native-application-archive-plan-v2\0";
-    original.update(domain);
+    original.update(APPLICATION_PLAN_DOMAIN);
     original.update(rmp_serde::to_vec_named(&(wire, &input)).unwrap());
     assert_eq!(
         cache.application_plan_key(&input).unwrap(),

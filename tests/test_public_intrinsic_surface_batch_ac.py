@@ -3,13 +3,20 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
-_PROBE = f"""
+
+def _probe() -> str:
+    from molt.cli.module_resolution import _ModuleResolutionCache
+
+    resolver = _ModuleResolutionCache()
+    return f"""
 import importlib.util
 import sys
 import types
@@ -55,16 +62,16 @@ codecs_hk = types.ModuleType("_codecs_hk")
 codecs_hk.getcodec = lambda name: _Codec()
 sys.modules["_codecs_hk"] = codecs_hk
 
-big5hkscs_mod = _load_module("molt_test_big5hkscs", {str(STDLIB_ROOT / "encodings" / "big5hkscs.py")!r})
-gb2312_mod = _load_module("molt_test_gb2312", {str(STDLIB_ROOT / "encodings" / "gb2312.py")!r})
-euc_jp_mod = _load_module("molt_test_euc_jp", {str(STDLIB_ROOT / "encodings" / "euc_jp.py")!r})
-mac_turkish_mod = _load_module("molt_test_mac_turkish", {str(STDLIB_ROOT / "encodings" / "mac_turkish.py")!r})
-utf_32_be_mod = _load_module("molt_test_utf_32_be", {str(STDLIB_ROOT / "encodings" / "utf_32_be.py")!r})
-mac_croatian_mod = _load_module("molt_test_mac_croatian", {str(STDLIB_ROOT / "encodings" / "mac_croatian.py")!r})
-iso8859_7_mod = _load_module("molt_test_iso8859_7", {str(STDLIB_ROOT / "encodings" / "iso8859_7.py")!r})
-iso8859_11_mod = _load_module("molt_test_iso8859_11", {str(STDLIB_ROOT / "encodings" / "iso8859_11.py")!r})
-cp720_mod = _load_module("molt_test_cp720", {str(STDLIB_ROOT / "encodings" / "cp720.py")!r})
-gb18030_mod = _load_module("molt_test_gb18030", {str(STDLIB_ROOT / "encodings" / "gb18030.py")!r})
+big5hkscs_mod = _load_module("molt_test_big5hkscs", {str(resolver._stdlib_source("encodings.big5hkscs", STDLIB_ROOT))!r})
+gb2312_mod = _load_module("molt_test_gb2312", {str(resolver._stdlib_source("encodings.gb2312", STDLIB_ROOT))!r})
+euc_jp_mod = _load_module("molt_test_euc_jp", {str(resolver._stdlib_source("encodings.euc_jp", STDLIB_ROOT))!r})
+mac_turkish_mod = _load_module("molt_test_mac_turkish", {str(resolver._stdlib_source("encodings.mac_turkish", STDLIB_ROOT))!r})
+utf_32_be_mod = _load_module("molt_test_utf_32_be", {str(resolver._stdlib_source("encodings.utf_32_be", STDLIB_ROOT))!r})
+mac_croatian_mod = _load_module("molt_test_mac_croatian", {str(resolver._stdlib_source("encodings.mac_croatian", STDLIB_ROOT))!r})
+iso8859_7_mod = _load_module("molt_test_iso8859_7", {str(resolver._stdlib_source("encodings.iso8859_7", STDLIB_ROOT))!r})
+iso8859_11_mod = _load_module("molt_test_iso8859_11", {str(resolver._stdlib_source("encodings.iso8859_11", STDLIB_ROOT))!r})
+cp720_mod = _load_module("molt_test_cp720", {str(resolver._stdlib_source("encodings.cp720", STDLIB_ROOT))!r})
+gb18030_mod = _load_module("molt_test_gb18030", {str(resolver._stdlib_source("encodings.gb18030", STDLIB_ROOT))!r})
 
 checks = {{
     "big5hkscs": big5hkscs_mod.getregentry().name == "big5hkscs" and "molt_capabilities_has" not in big5hkscs_mod.__dict__,
@@ -84,9 +91,10 @@ for key in sorted(checks):
 """
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_public_intrinsic_surface_batch_ac() -> None:
     proc = run_surface_test_process(
-        [sys.executable, "-c", _PROBE],
+        [sys.executable, "-c", _probe()],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,

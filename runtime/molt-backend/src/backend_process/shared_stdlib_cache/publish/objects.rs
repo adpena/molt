@@ -21,6 +21,7 @@ use crate::backend_process::native_batch::{
     MappedObject, NativeBatchObjectJob, NativeWorkerOrigin, validate_native_object_bytes,
 };
 
+const APPLICATION_PLAN_DOMAIN: &[u8] = b"native-application-archive-plan-v3\0";
 const MAGIC: &[u8; 8] = b"MOLTNO02";
 const HEADER_SIZE: usize = 8 + 32 + 32 + 8 + 8;
 // The worker transport admits at most 16 KiB for its complete origin.
@@ -333,7 +334,7 @@ impl NativeObjectCache {
     /// The preterminal application action can outlive a change to the stdlib
     /// archive. Its record names existing objects and never owns object bytes.
     pub(crate) fn application_plan_key(&self, input: &impl Serialize) -> io::Result<String> {
-        self.application_action_key(b"native-application-archive-plan-v3\0", input)
+        self.application_action_key(APPLICATION_PLAN_DOMAIN, input)
             .map(|key| bytes_to_lower_hex(&key))
     }
 

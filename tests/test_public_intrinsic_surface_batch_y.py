@@ -3,13 +3,20 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
-_PROBE = f"""
+
+def _probe() -> str:
+    from molt.cli.module_resolution import _ModuleResolutionCache
+
+    resolver = _ModuleResolutionCache()
+    return f"""
 import importlib.util
 import sys
 import types
@@ -47,16 +54,16 @@ codecs_cn = types.ModuleType("_codecs_cn")
 codecs_cn.getcodec = lambda name: _Codec()
 sys.modules["_codecs_cn"] = codecs_cn
 
-koi8_t_mod = _load_module("molt_test_koi8_t", {str(STDLIB_ROOT / "encodings" / "koi8_t.py")!r})
-utf_8_sig_mod = _load_module("molt_test_utf_8_sig", {str(STDLIB_ROOT / "encodings" / "utf_8_sig.py")!r})
-cp864_mod = _load_module("molt_test_cp864", {str(STDLIB_ROOT / "encodings" / "cp864.py")!r})
-kz1048_mod = _load_module("molt_test_kz1048", {str(STDLIB_ROOT / "encodings" / "kz1048.py")!r})
-mac_cyrillic_mod = _load_module("molt_test_mac_cyrillic", {str(STDLIB_ROOT / "encodings" / "mac_cyrillic.py")!r})
-cp866_mod = _load_module("molt_test_cp866", {str(STDLIB_ROOT / "encodings" / "cp866.py")!r})
-cp1258_mod = _load_module("molt_test_cp1258", {str(STDLIB_ROOT / "encodings" / "cp1258.py")!r})
-hz_mod = _load_module("molt_test_hz", {str(STDLIB_ROOT / "encodings" / "hz.py")!r})
-utf_16_be_mod = _load_module("molt_test_utf_16_be", {str(STDLIB_ROOT / "encodings" / "utf_16_be.py")!r})
-cp862_mod = _load_module("molt_test_cp862", {str(STDLIB_ROOT / "encodings" / "cp862.py")!r})
+koi8_t_mod = _load_module("molt_test_koi8_t", {str(resolver._stdlib_source("encodings.koi8_t", STDLIB_ROOT))!r})
+utf_8_sig_mod = _load_module("molt_test_utf_8_sig", {str(resolver._stdlib_source("encodings.utf_8_sig", STDLIB_ROOT))!r})
+cp864_mod = _load_module("molt_test_cp864", {str(resolver._stdlib_source("encodings.cp864", STDLIB_ROOT))!r})
+kz1048_mod = _load_module("molt_test_kz1048", {str(resolver._stdlib_source("encodings.kz1048", STDLIB_ROOT))!r})
+mac_cyrillic_mod = _load_module("molt_test_mac_cyrillic", {str(resolver._stdlib_source("encodings.mac_cyrillic", STDLIB_ROOT))!r})
+cp866_mod = _load_module("molt_test_cp866", {str(resolver._stdlib_source("encodings.cp866", STDLIB_ROOT))!r})
+cp1258_mod = _load_module("molt_test_cp1258", {str(resolver._stdlib_source("encodings.cp1258", STDLIB_ROOT))!r})
+hz_mod = _load_module("molt_test_hz", {str(resolver._stdlib_source("encodings.hz", STDLIB_ROOT))!r})
+utf_16_be_mod = _load_module("molt_test_utf_16_be", {str(resolver._stdlib_source("encodings.utf_16_be", STDLIB_ROOT))!r})
+cp862_mod = _load_module("molt_test_cp862", {str(resolver._stdlib_source("encodings.cp862", STDLIB_ROOT))!r})
 
 checks = {{
     "koi8_t": koi8_t_mod.getregentry().name == "koi8-t" and "molt_capabilities_has" not in koi8_t_mod.__dict__,
@@ -76,9 +83,10 @@ for key in sorted(checks):
 """
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_public_intrinsic_surface_batch_y() -> None:
     proc = run_surface_test_process(
-        [sys.executable, "-c", _PROBE],
+        [sys.executable, "-c", _probe()],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,
