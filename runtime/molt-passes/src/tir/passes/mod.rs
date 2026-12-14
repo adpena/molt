@@ -196,7 +196,16 @@ pub fn run_drop_phase(
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassRun> {
-    super::pass_manager::build_drop_pipeline(tti.clone()).run(environment, func)
+    drop_observed(environment, func, tti, |_, _| {})
+}
+
+pub(super) fn drop_observed(
+    environment: &BackendEnvironment,
+    func: &mut super::function::TirFunction,
+    tti: &super::target_info::TargetInfo,
+    observe: impl FnMut(super::pass_manager::PassBoundary, &super::function::TirFunction),
+) -> Vec<PassRun> {
+    super::pass_manager::build_drop_pipeline(tti.clone()).run_observed(environment, func, observe)
 }
 
 #[cfg(test)]

@@ -566,6 +566,7 @@ pub enum ProgramStage {
     RefineOutput(FunctionId),
     BindCapturedCalls,
     Module(crate::tir::module_phase::ModuleBoundary),
+    Terminal(FunctionId, crate::tir::drop_phase::TerminalBoundary),
 }
 
 /// A pass borrows one row mutably. Execute its current body in the frozen
@@ -614,7 +615,7 @@ pub fn replay_document(
         &molt_ir::code_slots::CodeSlotBindings,
     ) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::tir::module_phase::{ModuleBoundary, ModuleInputs, run_module_observed};
+    use crate::tir::module_phase::{ModuleBoundary, ModuleInputs, ModuleStep, run_module_observed};
     use crate::tir::passes::call_binding::bind_captured_calls;
     use crate::tir::type_refine::refine_types;
     use molt_ir::backend_environment::BackendEnvironment;
@@ -699,6 +700,9 @@ pub fn replay_document(
             .collect(),
     );
     let mut result = Ok(());
+    // Finalization borrows the row collection mutably, in leaf order.
+    // Mirror it once, replacing each completed row as the pass returns.
+    let mut terminal = None;
     run_module_observed(
         ModuleInputs {
             environment: &environment,
@@ -709,20 +713,43 @@ pub fn replay_document(
         &mut module,
         registry.as_mut(),
         None,
-        |boundary, current| {
-            if result.is_ok() {
-                let stage = match boundary {
-                    ModuleBoundary::Input => ProgramStage::BindCapturedCalls,
-                    other => ProgramStage::Module(other),
-                };
-                result = check(
-                    stage,
-                    ProgramView {
-                        module: current,
-                        entry,
-                        current: None,
-                    },
-                );
+        |step| {
+            if result.is_err() {
+                return;
+            }
+            match step {
+                ModuleStep::Module(boundary, current) => {
+                    let stage = match boundary {
+                        ModuleBoundary::Input => ProgramStage::BindCapturedCalls,
+                        other => ProgramStage::Module(other),
+                    };
+                    result = check(
+                        stage,
+                        ProgramView {
+                            module: current,
+                            entry,
+                            current: None,
+                        },
+                    );
+                    if boundary == ModuleBoundary::ReadyAwait && result.is_ok() {
+                        terminal = Some((current.clone(), current.body_index()));
+                    }
+                }
+                ModuleStep::Terminal(id, phase, body) => {
+                    let (module, positions) = terminal.as_mut().expect("terminal phase started");
+                    result = check(
+                        ProgramStage::Terminal(id, phase),
+                        ProgramView {
+                            module,
+                            entry,
+                            current: Some((id, body)),
+                        },
+                    );
+                    if phase == crate::tir::drop_phase::TerminalBoundary::PackedRegion {
+                        let index = positions[id.index()].expect("finalized local body");
+                        module.functions[index].clone_from(body);
+                    }
+                }
             }
         },
     );

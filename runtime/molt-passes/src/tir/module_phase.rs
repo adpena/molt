@@ -223,8 +223,17 @@ pub fn run_module_pipeline(
         module,
         cell_registry,
         finalization_cache,
-        |_, _| {},
+        |_| {},
     )
+}
+
+pub enum ModuleStep<'a> {
+    Module(ModuleBoundary, &'a TirModule),
+    Terminal(
+        FunctionId,
+        super::drop_phase::TerminalBoundary,
+        &'a super::function::TirFunction,
+    ),
 }
 
 pub(super) fn run_module_observed(
@@ -232,7 +241,7 @@ pub(super) fn run_module_observed(
     module: &mut TirModule,
     mut cell_registry: Option<&mut molt_ir::ModuleRegistryIR>,
     mut finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
-    mut observe: impl FnMut(ModuleBoundary, &TirModule),
+    mut observe: impl FnMut(ModuleStep<'_>),
 ) -> ModulePhaseOutcome {
     let ModuleInputs {
         environment,
@@ -240,7 +249,7 @@ pub(super) fn run_module_observed(
         non_inlinable,
         linkage,
     } = inputs;
-    observe(ModuleBoundary::Input, module);
+    observe(ModuleStep::Module(ModuleBoundary::Input, module));
     let audit_start = Instant::now();
     emit_module_stage_audit(
         environment,
@@ -269,7 +278,7 @@ pub(super) fn run_module_observed(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "call_binding");
-    observe(ModuleBoundary::CallBinding, module);
+    observe(ModuleStep::Module(ModuleBoundary::CallBinding, module));
 
     // Whole-program type flow (design 78, slice 3): specialize each proven
     // call's callee per exact argument context before the call graph, so the
@@ -291,7 +300,7 @@ pub(super) fn run_module_observed(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "type_flow");
-    observe(ModuleBoundary::TypeFlow, module);
+    observe(ModuleStep::Module(ModuleBoundary::TypeFlow, module));
     if report_type_flow {
         let mut text = format!(
             "[type-flow] module '{}': {} context(s), {} clone(s), {} site(s) specialized, {} result(s) typed, {} integer result(s) bounded\n",
@@ -319,7 +328,10 @@ pub(super) fn run_module_observed(
         cell_registry.as_deref(),
         &flow.class_fields,
     );
-    observe(ModuleBoundary::ReleaseObservability, module);
+    observe(ModuleStep::Module(
+        ModuleBoundary::ReleaseObservability,
+        module,
+    ));
     if report_type_flow {
         let mut text = format!(
             "[release_observability] module '{}': {} planned allocation(s) release unobservably\n",
@@ -338,7 +350,7 @@ pub(super) fn run_module_observed(
     // A `next` of a proven tee reader steps inline (call_anatomy.md 4.5a,
     // "Tee readers"); the proof reads the whole program's static cells.
     let (tee_steps, tee_written) = super::passes::tee_readers::mark(module);
-    observe(ModuleBoundary::TeeReaders, module);
+    observe(ModuleStep::Module(ModuleBoundary::TeeReaders, module));
     if report_type_flow && tee_steps > 0 {
         eprintln!(
             "[tee_readers] module '{}': {tee_steps} next site(s) step inline",
@@ -378,7 +390,7 @@ pub(super) fn run_module_observed(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "frame_elision");
-    observe(ModuleBoundary::FrameElision, module);
+    observe(ModuleStep::Module(ModuleBoundary::FrameElision, module));
 
     let call_graph = CallGraph::build(module);
     emit_module_stage_audit(
@@ -442,7 +454,7 @@ pub(super) fn run_module_observed(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "inliner");
-    observe(ModuleBoundary::Inliner, module);
+    observe(ModuleStep::Module(ModuleBoundary::Inliner, module));
     // Observability (mirrors TIR_OPT_STATS): the per-module inliner outcome, so
     // an unexpectedly-inert activation is visible instead of silently zero.
     if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
@@ -469,7 +481,7 @@ pub(super) fn run_module_observed(
         &call_graph,
         tti,
     );
-    observe(ModuleBoundary::GeneratorFusion, module);
+    observe(ModuleStep::Module(ModuleBoundary::GeneratorFusion, module));
     emit_module_stage_audit(
         environment,
         "after-generator-fusion",
@@ -497,7 +509,10 @@ pub(super) fn run_module_observed(
     // phis and the backends receive fully-refined bodies.
     let (promo_stats, promo_changed) =
         super::passes::module_slot_promotion::run_module_slot_promotion(environment, module);
-    observe(ModuleBoundary::ModuleSlotPromotion, module);
+    observe(ModuleStep::Module(
+        ModuleBoundary::ModuleSlotPromotion,
+        module,
+    ));
     emit_module_stage_audit(
         environment,
         "after-module-slot-promotion",
@@ -523,7 +538,7 @@ pub(super) fn run_module_observed(
         for id in &promo_changed {
             let index = body_indices[id.index()].expect("promotion has a function body");
             let _ = super::passes::reoptimize(environment, &mut module.functions[index], tti);
-            observe(ModuleBoundary::Reoptimize(*id), module);
+            observe(ModuleStep::Module(ModuleBoundary::Reoptimize(*id), module));
         }
     }
     emit_module_stage_audit(
@@ -573,18 +588,20 @@ pub(super) fn run_module_observed(
         audit_start.elapsed().as_millis(),
     );
     changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
-    observe(ModuleBoundary::ReadyAwait, module);
+    observe(ModuleStep::Module(ModuleBoundary::ReadyAwait, module));
     if let Some(cache) = finalization_cache.as_deref_mut() {
         cache.record_preterminal_writes(changed_functions.iter().copied());
     }
-    let drop_changed = super::drop_phase::finalize_module_drops(
+    let drop_changed = super::drop_phase::finalize_document_observed(
         environment,
-        module,
+        module.ids.iter().copied().zip(module.functions.iter_mut()),
         tti,
         linkage,
+        &module.table,
         finalization_cache,
+        |id, phase, body| observe(ModuleStep::Terminal(id, phase, body)),
     );
-    observe(ModuleBoundary::FinalizeDrops, module);
+    observe(ModuleStep::Module(ModuleBoundary::FinalizeDrops, module));
     emit_module_stage_audit(
         environment,
         "after-drop-finalize",
@@ -801,7 +818,10 @@ mod tests {
             &mut m,
             None,
             None,
-            |point, current| {
+            |step| {
+                let super::ModuleStep::Module(point, current) = step else {
+                    return;
+                };
                 use crate::tir::semantics::reference::{Outcome, execute};
                 let result =
                     execute(current, entry, &[], 4096).unwrap_or_else(|e| panic!("{point:?}: {e}"));

@@ -119,7 +119,9 @@ pub enum PassBoundary {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LoweringBoundary {
+pub enum LoweringBoundary {
+    GlobalSlotSites,
+    GlobalCleanup(PassBoundary),
     NativeCallExpansion,
     ForwardedIdentity,
     FastPathExpansion,
@@ -228,13 +230,23 @@ impl PassManager {
     /// dump pre/post TIR when requested, and panic if post-pipeline
     /// verification fails.
     pub fn run(&self, environment: &BackendEnvironment, func: &mut TirFunction) -> Vec<PassRun> {
+        self.run_observed(environment, func, |_, _| {})
+    }
+
+    pub(super) fn run_observed(
+        &self,
+        environment: &BackendEnvironment,
+        func: &mut TirFunction,
+        observe: impl FnMut(PassBoundary, &TirFunction),
+    ) -> Vec<PassRun> {
         let verify_analysis = environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS);
-        self.run_inner(environment, func, verify_analysis)
+        self.run_inner_with_options(environment, func, verify_analysis, false, observe)
     }
 
     /// Pipeline body with the per-pass analysis self-check explicitly
     /// controlled (rather than read from the process-global env), so tests can
     /// force it on deterministically without racing other parallel tests.
+    #[cfg(test)]
     fn run_inner(
         &self,
         environment: &BackendEnvironment,
@@ -719,8 +731,19 @@ pub fn run_global_slot_sites(
     func: &mut TirFunction,
     target_info: &TargetInfo,
 ) -> bool {
+    global_sites_observed(environment, func, target_info, |_, _| {})
+}
+
+pub(super) fn global_sites_observed(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    target_info: &TargetInfo,
+    mut observe: impl FnMut(LoweringBoundary, &TirFunction),
+) -> bool {
     use Mutates::*;
-    if passes::global_slot_sites::run(func).total_changes() == 0 {
+    let changed = passes::global_slot_sites::run(func).total_changes() > 0;
+    observe(LoweringBoundary::GlobalSlotSites, func);
+    if !changed {
         return false;
     }
     let cleanup: Vec<Box<dyn TirPass>> = vec![
@@ -734,7 +757,9 @@ pub fn run_global_slot_sites(
             passes::dce::run(f)
         }),
     ];
-    PassManager::new(cleanup, target_info.clone()).run(environment, func);
+    PassManager::new(cleanup, target_info.clone()).run_observed(environment, func, |phase, f| {
+        observe(LoweringBoundary::GlobalCleanup(phase), f)
+    });
     true
 }
 
