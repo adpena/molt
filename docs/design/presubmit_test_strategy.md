@@ -36,9 +36,17 @@ linked module that a 30-line program pulls in.
   only): 2,000 tests, 0.9% of the cost, catch 40% of failing commits.
 - Measured here, 2026-12-13, one 97-gate precheck of 3,310 s: Cargo, clippy and Rust tests
   1,646.9 s (50%), pytest 1,088.5 s (33%), native differentials 323.1 s (10%), static and
-  other 251.0 s (8%). A faster product compile moves only the 10%. Seven source files each
-  select all 968 test files, because the memory-guard pytest plugins import
-  `custody_layout` and `dx`. The cut is a small leaf module for the harness.
+  other 251.0 s (8%). A faster product compile moves only the 10%.
+- Measured 2026-12-14 on main 3ca2927048 (`tools/test_dependency_graph.py`, whole-module
+  `select`): 382 source files each select all 937 test files. The trivial test
+  `tests/test_exact_json.py` depends on 3,050 files. Its harness roots (root conftest
+  setup scopes and the memory-guard plugins) name about 40 modules. Most of them, and the
+  test's own imports, reach the same 112-file closure that holds `dx`, `checkout_state`,
+  `custody_layout`, `temporary_artifacts` and `toolchain_identity`. The test's own path is
+  `toolchain_identity` → `file_hashing` → `source_admission._read_git` → `process_guard`
+  → `cargo_execution_policy` → all of `host_capacity` → `dx.control_state_dir`. A harness
+  leaf alone therefore narrows only `cli/syntax_facts` (a 374-file closure) among the seven
+  hubs measured; the other six need that import path cut as well.
 
 ## Target presubmit (budget: 10 minutes p90 per lane, owner decision 2026-11-05)
 
