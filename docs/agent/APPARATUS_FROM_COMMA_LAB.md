@@ -456,7 +456,7 @@ witness measurements (M55), build-time profiles (M09) become queryable,
 recalibratable records instead of prose that silently rots.
 **Mechanizes:** M05, M06 (provenance grades + primary-source citation), M10
 (before/after attestation), M49 (trace-one-value instrumentation results have
-a home). **Composes with:** bench_evidence.py, apparatus_ledger.py,
+a home). **Composes with:** bench_evidence.py,
 PERF_AUTHORITY.md, check_perf_freshness.py.
 
 ### A5. Local-AI advisory classifier (the fmtools pattern, molt-shaped)

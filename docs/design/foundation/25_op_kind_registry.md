@@ -1447,12 +1447,23 @@ stores them as `BuildRecord.late_tir`, with `PassId` imported from
   theirs.
 
 Open losses, each a source not yet wired, never a claim that nothing
-fired: the module-phase re-optimizations, the drop phase and the cleanup
-pipeline discard their `PassRun`s. The set also counts functions that
-dead-function elimination or externalization later removes, so it
-over-approximates. Bodies and the module registry may hold host paths,
-so equal digests across hosts are not yet proven. The JIT path and the
-non-native outputs report no facts.
+fired. They are the next slice's work list, owner Worker C, in this order:
+
+1. **Host paths (closed 2026-12-14).** Toolchain modules report
+   `/__molt__/...` paths (spec 0025, section 2.3), so bodies and the module
+   registry name no checkout. `test_checkout_independent_objects.py` builds
+   two programs from two checkout roots and asserts equal late-TIR digests
+   beside equal objects. A program module keeps its absolute path, as
+   CPython reports it, so a moved program has a different digest: the
+   program's path is an input, the checkout's is not. Every one-shot
+   backend run now reports its emission origin, as a daemon run does, so
+   the digest reaches the build record on both paths.
+2. **Unreported firings.** The module-phase re-optimizations, the drop
+   phase and the cleanup pipeline discard their `PassRun`s.
+3. **Over-approximation.** The set counts functions that dead-function
+   elimination or externalization later removes.
+4. **Other outputs.** The JIT path and the non-native outputs report no
+   facts.
 
 **What the fired check found on day zero.** On main 2eee884196, with the
 Python front end and Cranelift, `range_devirt`, `iter_devirt` and `bce`
@@ -1479,6 +1490,15 @@ verifier-admitted shape. Two helper tests stay as Rust: the iterator-source
 walk on cyclic operands, and its 100,000-operand chain on a 2 MiB stack.
 The golden `after` text is an implementation pin; executed observations
 replace it when the runtime host lands (step 2 below).
+
+The length-writer slice (HF-204) flipped `iter_length_writer` to unfired:
+`iter_devirt` refuses a loop whose body may write the list and records a
+typed `LoopFactRefusal`; the control still fires. It restored the guard
+case's exception edge in verifier-admitted form, an `Origin` check after
+the guard index (an `Unwind` check there consumes an `Origin` source and
+the region verifier refuses it). `bce_while_loop_guard_le_store_index`
+is now unfired: the element store may release an object whose finalizer
+writes the list. A non-escaping container fact would admit it.
 
 **Research, 2026-12-13.** This adds to the prior-art table below, and the
 queries were generic. Wasm SpecTec generates its meta-level interpreter

@@ -283,8 +283,8 @@ reclassification.
 Plan: `docs/design/foundation/72_interpretable_self_improving_apparatus.md`. The
 control plane (proof queue, gates, memory, board) must be interpretable by
 construction and improve itself from evidence; it serves compiler outcomes and
-never displaces them. `proof_queue.py`, `structural_audit.py`,
-`canonicalization_contract.py`, and `apparatus_ledger.py` are hot shared tools:
+never displaces them. `proof_queue.py`, `structural_audit.py` and
+`canonicalization_contract.py` are hot shared tools:
 claim the lane before you edit them.
 
 ## Drift-resolution protocol (binding — the shared-checkout is the bottleneck)

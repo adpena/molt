@@ -6,6 +6,10 @@ object bytes. The stdlib program embeds a stdlib module's paths, so a checkout
 path in any emitted location changes its object. The design is
 docs/spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md, section 2.3.
 
+The late-TIR digest (design 25, "Program digest and early cutoff") must be
+equal too: a keyed result that binds it may cross checkouts and hosts only if
+no checkout path reaches the bodies or the module registry.
+
 The second checkout compiles its own backend into a private Cargo target. It is
 slow, so it runs deliberately (``-m slow``) and in the native integration cell.
 """
@@ -110,13 +114,18 @@ def test_two_checkouts_build_byte_identical_objects() -> None:
             program = programs / f"{name}.py"
             program.write_text(text, encoding="utf-8")
             objects: dict[Path, bytes] = {}
+            late_tir: dict[str, str] = {}
             for checkout in (ROOT, second):
                 output = scratch / f"{name}-{checkout.name}.o"
                 result = _build(checkout, program, output, scratch)
-                compilers[checkout].add(
-                    result["observed_toolchain"]["compiler"]["path"]
-                )
+                observed = result["observed_toolchain"]
+                compilers[checkout].add(observed["compiler"]["path"])
+                late_tir[checkout.name] = observed["emission_origin"]["late_tir"][
+                    "digest"
+                ]
                 objects[checkout] = output.read_bytes()
+            print(f"checkout-late-tir {name} {json.dumps(late_tir)}", flush=True)
+            assert len(set(late_tir.values())) == 1, late_tir
             digests = {
                 checkout.name: hashlib.sha256(content).hexdigest()
                 for checkout, content in objects.items()

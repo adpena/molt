@@ -133,6 +133,7 @@ fn dse_observe_is_conservative_superset_of_old_may_observe() {
     let root = ValueId(3);
     let res = AliasAnalysisResult {
         exact_scalar_types: Default::default(),
+        exact_sequences: Default::default(),
         aliases: AliasUnionFind::default(),
         escape: HashMap::default(),
         alloc_roots: HashSet::default(),
@@ -215,6 +216,7 @@ fn typed_slot_store_requires_contextual_release_proof() {
     let val = ValueId(4);
     let res = AliasAnalysisResult {
         exact_scalar_types: Default::default(),
+        exact_sequences: Default::default(),
         aliases: AliasUnionFind::default(),
         escape: HashMap::default(),
         alloc_roots: HashSet::default(),
@@ -853,6 +855,7 @@ fn region_of_gates_coarse_regions_on_arbitrary_heap_effects() {
     let add = op(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]);
     let dynamic = AliasAnalysisResult {
         exact_scalar_types: Default::default(),
+        exact_sequences: Default::default(),
         aliases: AliasUnionFind::default(),
         escape: HashMap::default(),
         alloc_roots: HashSet::default(),
@@ -883,6 +886,7 @@ fn region_of_gates_coarse_regions_on_arbitrary_heap_effects() {
         aliases: AliasUnionFind::default(),
         escape: HashMap::default(),
         alloc_roots: HashSet::default(),
+        exact_sequences: HashMap::default(),
     };
     assert_eq!(exact.region_of(&add), MemRegion::ScalarRegister);
     assert!(!exact.may_observe_slot(&add, ValueId(9)));
@@ -1006,6 +1010,7 @@ fn fresh_result_identity_does_not_disprove_constructor_or_poll_callbacks() {
 fn empty_res() -> AliasAnalysisResult {
     AliasAnalysisResult {
         exact_scalar_types: Default::default(),
+        exact_sequences: Default::default(),
         aliases: AliasUnionFind::default(),
         escape: HashMap::default(),
         alloc_roots: HashSet::default(),
@@ -1249,6 +1254,7 @@ fn exact_allocation_field_keeps_identity_independent_of_escape() {
     escape.insert(root, EscapeState::GlobalEscape);
     let res = AliasAnalysisResult {
         exact_scalar_types: Default::default(),
+        exact_sequences: Default::default(),
         aliases: AliasUnionFind::default(),
         escape,
         alloc_roots: [root].into_iter().collect(),

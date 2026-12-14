@@ -564,8 +564,8 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
             Cfg,
             |_environment, f, _am, tti| passes::local_raise_transfer::run(f, tti),
         ),
-        pass(PassId::IterDevirt, Cfg, |_environment, f, _am, _tti| {
-            passes::iter_devirt::run(f)
+        pass(PassId::IterDevirt, Cfg, |_environment, f, am, _tti| {
+            passes::iter_devirt::run(f, am)
         }),
         // After both devirtualizations: list, tuple-list and range loops keep
         // their index form; any other two-target loop steps and unpacks in one

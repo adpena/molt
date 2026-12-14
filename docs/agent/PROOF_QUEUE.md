@@ -2197,7 +2197,7 @@ entries.
 Retention keeps all files of these runs:
 
 - unresolved rows: `queued`, `dispatched`, `running` and `stale`;
-- `failed` rows, whose logs diagnosis and `tools/apparatus_ledger.py` read;
+- `failed` rows, whose logs diagnosis reads;
 - runs pinned by a `retain` note;
 - parents of an unresolved row;
 - rows whose custody retention cannot prove: a log or summary outside this

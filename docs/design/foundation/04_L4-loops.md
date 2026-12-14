@@ -685,13 +685,20 @@ What is defective or dead:
 
 - **Length facts ignore position (HF-204).** `value_range/lengths.rs` records
   a `BuildList` length and a `len(c)` symbol once per function. A later `pop`
-  does not end either fact. `bce` has no length-writer check, so the first
-  loop shape it fires on can make an unchecked read out of bounds.
+  does not end either fact. `bce` had no length-writer check, so the first
+  loop shape it fired on could make an unchecked read out of bounds. Fixed
+  as premise 4's mechanism: the value range names its witness and `bce`
+  checks it against MemorySSA (`length_writer.rs`; the census shows no
+  live client yet).
 - **`iter_devirt` reads the length once.** It replaces `GetIter` with one
   `len` in the setup block (`iter_devirt/transform.rs:18-24`) and admits any
   exact list defined outside the loop. CPython's list iterator reads the
   length at every step. A body that appends or pops changes the trip count in
   CPython and not in Molt. This is HF-204's defect in a second producer.
+  Fixed: the setup-block length stays only when no MemorySSA def in the loop
+  body may write container storage; otherwise the header reads `len` before
+  each comparison. The census shows the pass does not fire today, so the fix
+  is pinned by a TIR test, not a differential.
 - **The fact depends on the representation.** SCEV rule 1 forms an `AddRec`
   only from an increment flagged `NoSignedWrap`. A Python `int` add never
   wraps, so the recurrence is exact over the integers whatever the carrier.
@@ -799,6 +806,27 @@ loop-facts: refused <fact> for <value> at <file>:<line>: <refusal> (<writer> at 
 | 4 | No other writer changes the container's length between the length read and the use: the container does not escape to a call whose effect summary may write it, to a global, a cell, a heap object or another thread | `len(c)@v` holds in the loop; a bounds check hoists | A length-writing op on `c` or an alias in the loop (`append`, `extend`, `insert`, `pop`, `remove`, `clear`, `del c[...]`, a slice store, in-place `+=` or `*=`); a call with a may-write summary; publication to a thread-visible location. `str`, `bytes` and `tuple` have no length writer | `LengthWriter`, `Published` |
 | 5 | The IV stays in `i64` with no per-iteration check: from the CR `{s, +, k}` and the trip count, the analysis computes the last body value and the final failed-guard value `last + k` in `i128`; both lie in `i64` | A raw `i64` carrier with plain `add` | No writer: the refusal names the producer of an unbounded `start`, `stop` or `step` (for example `int(text)`). The loop then takes one preheader test or `checked_int_loops` versioning, never a check per iteration | `UnboundedBound` |
 | 6 | No frame-local writer reaches a frame of this function: no `frame.f_locals` store (a write-through proxy since PEP 667), no `sys.settrace` or `sys.monitoring` registration whose callback can write locals. The whole-program frame-locals writer fact of HF-901 is the one authority; this pass reads it | The IV and accumulator live only in SSA inside the loop | A reachable `f_locals` store or trace or monitoring registration, by call-graph reachability to this function | `FrameWriter` |
+
+Exactness (premise 2) comes only from a proof. An annotation admits
+overriding subclasses and never gives it. Today's sources are the exact
+scalar solver and builtin-sequence allocation sites: alias analysis maps
+the root of each allocation whose generated intrinsic result type is a
+`list` or `tuple` to that exact type (`BuildList` today;
+`op_semantics::code_free_container_read` reads the map). Future sources:
+`BuildTuple` once it has a tuple result-type fact, constructor calls with a
+proven builtin binding (`list(...)`, `tuple(...)` through premise 1), and
+comprehension results.
+
+Premise 4 is checked against MemorySSA, the one authority for which write
+a read sees (`length_writer.rs`). A length fact proved at a witness (the
+allocation or the `len` read) holds at an access when the version the access
+observes is defined at the witness or before it on every path:
+1. A writer between them is a MemorySSA def that the access observes, or it
+   reaches the access through a phi.
+2. A def or phi that is at the witness or before it on every path has
+   nothing of that kind below it before the access.
+3. So the observed version reaches back to the witness only when no writer
+   intervenes. The witness writes no length, so its own version is safe.
 
 Premise 5 is where `len`-derived bounds pay: `range(len(xs))` has
 `0 ≤ stop ≤ isize::MAX < i64::MAX`, so no test exists at all. Today
@@ -937,8 +965,9 @@ programs, interleaved against its base per `docs/BENCHMARKING.md`.
 1. **Length versions and the inequality graph (closes HF-204's length part).**
    Replace `value_range/lengths.rs`'s tables and `symbolic_lt_bound`/`len_of`
    with length versions and the graph. `iter_devirt` admits a list only when
-   no length writer is in the loop; otherwise it reads `len` at each step, as
-   CPython does. The IR verifier rederives each `BoundsChecked` fact (HF-204's
+   no length writer is in the loop; otherwise the loop keeps the generic
+   iterator, which reads `len` at each step as CPython does, and the pass
+   records a typed `LoopFactRefusal`. The IR verifier rederives each `BoundsChecked` fact (HF-204's
    end condition). Proof: `iterator_mutation_during_iter.py`,
    `list_slice_lifecycle.py`, `finalizer_loop_append_release.py`, and
    HF-204's `xs[n - 1]` after `xs.pop()` only if no existing case catches
