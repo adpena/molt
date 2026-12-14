@@ -35,6 +35,11 @@
 //!
 //! This runs early in the pipeline (after range_devirt, before type refinement)
 //! so downstream passes can refine the index variable and element types.
+//!
+//! CPython's list iterator reads the length at every step. The loop above
+//! reads it once only when no op in the loop body may write the list's
+//! storage, by MemorySSA ([`first_container_writer`]); otherwise the header
+//! reads `len` before each comparison and the refusal is recorded (HF-204).
 
 mod candidate;
 mod source;
@@ -43,13 +48,16 @@ mod transform;
 #[cfg(test)]
 mod tests;
 
+use crate::tir::analysis::{AnalysisManager, LoopForest};
 use crate::tir::function::TirFunction;
 
 use super::PassStats;
+use super::length_writer::{LoopFactRefusal, first_container_writer, report_refusal};
+use super::memory_ssa::MemorySSA;
 use candidate::find_candidates;
-use transform::apply_transform;
+use transform::{LengthRead, apply_transform};
 
-pub fn run(func: &mut TirFunction) -> PassStats {
+pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let mut stats = PassStats::default();
 
     let candidates = find_candidates(func);
@@ -57,8 +65,45 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         return stats;
     }
 
-    for candidate in candidates {
-        apply_transform(func, &candidate, &mut stats);
+    // Decide every loop before rewriting any: the analyses describe the
+    // function as found, and a rewrite adds only reads and scalar ops.
+    am.get::<MemorySSA>(func);
+    am.get::<LoopForest>(func);
+    let memory = am.cached::<MemorySSA>().expect("prepared MemorySSA");
+    let forest = am.cached::<LoopForest>().expect("prepared loop forest");
+    let plans: Vec<_> = candidates
+        .into_iter()
+        .map(|candidate| {
+            let step = (candidate.header_block, candidate.iter_next_idx);
+            let refusal = match forest.bodies.get(&candidate.header_block) {
+                Some(body) => first_container_writer(func, memory, body.iter().copied(), step)
+                    .map(|(block, op_idx)| LoopFactRefusal::LengthWriter { block, op_idx }),
+                None => Some(LoopFactRefusal::UnplacedWitness),
+            };
+            (candidate, refusal)
+        })
+        .collect();
+
+    for (candidate, refusal) in &plans {
+        if let Some(refusal) = refusal {
+            let step = (candidate.header_block, candidate.iter_next_idx);
+            report_refusal(
+                am.environment(),
+                func,
+                "CachedLength",
+                candidate.list_val,
+                step,
+                *refusal,
+            );
+        }
+    }
+    for (candidate, refusal) in plans {
+        let length = if refusal.is_some() {
+            LengthRead::EachStep
+        } else {
+            LengthRead::Cached
+        };
+        apply_transform(func, &candidate, length, &mut stats);
     }
 
     stats
