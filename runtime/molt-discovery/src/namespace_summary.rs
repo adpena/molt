@@ -122,8 +122,9 @@ pub enum InitializerBuiltinWrites {
 /// `PythonNamespaceSummary`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespaceSummary {
-    /// Globals the module's deferred code may rebind; `None` when it
-    /// may write an unknown name through its own namespace.
+    /// Globals the module's code may rebind other than by a binding
+    /// statement (deferred code, or any write through its own namespace
+    /// mapping); `None` when it may write an unknown name that way.
     pub own_names: Option<BTreeSet<Box<str>>>,
     /// A write during initialization can shadow a builtin for every later
     /// call without making the name callback-writable. None opens all names.
@@ -2956,9 +2957,11 @@ impl<'t> Collector<'t> {
                 } else {
                     self.initializer_builtin_writes = InitializerBuiltinWrites::Computed;
                 }
-                return;
             }
         }
+        // A write through the mapping is no binding statement. Lowering
+        // sees only a call or an item store, so the written name must stay
+        // callback-writable, even when module code writes it immediately.
         if let Some(name) = name {
             self.own_names.insert(name);
             return;

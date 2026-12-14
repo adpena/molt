@@ -314,8 +314,9 @@ def decode_python_namespace_write(raw: object) -> PythonNamespaceWrite:
 class PythonNamespaceSummary:
     """Writes this module's code performs on module namespaces.
 
-    ``own_names`` lists the globals the module's deferred code may rebind,
-    including deferred item writes. ``None`` means a write may target
+    ``own_names`` lists the globals the module's code may rebind other than
+    by a binding statement: deferred code and every item write through its
+    own namespace mapping. ``None`` means a write may target
     any global in this module. ``own_reflection_line`` records its first site.
     ``foreign_writes`` lists named writes to other
     modules' namespaces in source order, one row per distinct write, and the
@@ -352,8 +353,8 @@ class PythonNamespaceSummary:
 
 @dataclass(frozen=True, slots=True)
 class PythonOwnNamespaceWrites:
-    """The globals a module's own deferred code may rebind
-    (``PythonNamespaceSummary.own_names``): ``names`` is None when the code
+    """The globals a module's own code may rebind other than by a binding
+    statement (``PythonNamespaceSummary.own_names``): ``names`` is None when the code
     may write an unknown global. It does not depend on the package."""
 
     names: frozenset[str] | None
