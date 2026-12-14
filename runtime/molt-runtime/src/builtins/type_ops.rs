@@ -643,6 +643,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
             TYPE_ID_FILE_HANDLE => builtins.file,
             TYPE_ID_NOT_IMPLEMENTED => builtins.not_implemented_type,
             TYPE_ID_ELLIPSIS => builtins.ellipsis_type,
+            crate::object::heap_kinds_generated::TYPE_ID_ENCODING_MAP => builtins.encoding_map,
             // Every exception owns an explicit common-header class edge.
             // A missing edge is corrupt state, not permission to synthesize
             // type identity from the display name.

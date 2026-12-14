@@ -436,13 +436,6 @@ def make_identity_dict(rng):
     return _molt_make_identity_dict(list(rng))
 
 
-class _EncodingMap(dict):
-    pass
-
-
-_EncodingMap.__name__ = "EncodingMap"
-
-
 def charmap_build(decoding_table):
     return _molt_charmap_build(decoding_table)
 

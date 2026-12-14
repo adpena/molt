@@ -58,10 +58,11 @@ pub const TYPE_ID_CELL: u32 = 258;
 pub const TYPE_ID_FRAME_BINDINGS: u32 = 259;
 pub const TYPE_ID_CONTEXT_BITMAP_NODE: u32 = 260;
 pub const TYPE_ID_CONTEXT_COLLISION_NODE: u32 = 261;
+pub const TYPE_ID_ENCODING_MAP: u32 = 262;
 
 pub const MIN_HEAP_TYPE_ID: u32 = TYPE_ID_STRING;
-pub const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_CONTEXT_COLLISION_NODE;
-pub const ALL_HEAP_TYPE_IDS: [u32; 58] = [
+pub const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_ENCODING_MAP;
+pub const ALL_HEAP_TYPE_IDS: [u32; 59] = [
     TYPE_ID_OBJECT,
     TYPE_ID_STRING,
     TYPE_ID_LIST,
@@ -120,9 +121,10 @@ pub const ALL_HEAP_TYPE_IDS: [u32; 58] = [
     TYPE_ID_FRAME_BINDINGS,
     TYPE_ID_CONTEXT_BITMAP_NODE,
     TYPE_ID_CONTEXT_COLLISION_NODE,
+    TYPE_ID_ENCODING_MAP,
 ];
-pub const HEAP_TYPE_ID_SPAN: u64 = 62;
-pub const HEAP_TYPE_ID_VALID_MASK: u64 = 0x3fffffff7fed7fdf;
+pub const HEAP_TYPE_ID_SPAN: u64 = 63;
+pub const HEAP_TYPE_ID_VALID_MASK: u64 = 0x7fffffff7fed7fdf;
 #[inline(always)]
 pub const fn is_valid_heap_type_id(type_id: u32) -> bool {
     let index = type_id.wrapping_sub(MIN_HEAP_TYPE_ID);
