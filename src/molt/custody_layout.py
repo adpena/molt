@@ -35,8 +35,6 @@ MAIN_CHECKOUT_DIRNAME = "molt-src"
 WORKTREES_DIRNAME = "worktrees"
 # Disk scratch is this child of the artifact root.
 SCRATCH_DIRNAME = "tmp"
-# Git bundles of retired, unlanded branches: a child of the custody root.
-BUNDLES_DIRNAME = "drift-bundles"
 # The SPRAWL threshold (M67): at most this many live worktrees, and `lane
 # start` refuses a lane that would pass it (owner, 2026-10-22: 12).
 LIVE_WORKTREE_LIMIT = 12

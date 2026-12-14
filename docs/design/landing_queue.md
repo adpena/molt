@@ -669,8 +669,8 @@ becomes hard to tell from noise.
   only falls.
 - **No archive namespace.** No tool writes `refs/archive` or any other
   hidden namespace; `tools/check_ref_namespaces.py` refuses one in tracked
-  tooling. An unlanded tip that must survive retirement leaves as a
-  verified bundle (`lane retire --abandon`) cited by its Record row.
+  tooling. No bundle stands in either: `lane retire` drops an unlanded tip
+  only when upstream holds its content, and refuses any other (HF-769).
 - **Exit.** LAND, DISTILL (restate the idea on today's main), RECORD (write
   the fact into its design or ledger row) or DROP (nothing unique). The ref
   goes when its exit lands. Measured staleness ranks the order:

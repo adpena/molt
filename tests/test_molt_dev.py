@@ -3089,8 +3089,6 @@ def test_retirement_binds_complete_checkout_inventory_independent_of_caller_sele
                 "0",
                 "--now",
                 str(time.time() + 3600),
-                "--bundle",
-                str(tmp_path / "signal.bundle"),
             ],
         )
         assert drift_harvest.main() == 0

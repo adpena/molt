@@ -198,7 +198,6 @@ def _args(root: Path, **values) -> argparse.Namespace:
         "branch": "main",
         "base": None,
         "root": None,
-        "abandon": False,
         "ignore": None,
         "json": False,
         "no_fetch": False,
@@ -1282,34 +1281,30 @@ def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
     assert _record(family, "unlanded")["status"] == "running"
 
 
-def test_lane_retire_abandon_bundles_the_commits_before_removal(
-    family: Path, capsys: pytest.CaptureFixture[str]
+def test_lane_retire_drops_only_a_lane_whose_content_upstream_holds(
+    family: Path,
 ) -> None:
+    """HF-769: no bundle stands in for landing. A lane retires unlanded only
+    when upstream already holds its content."""
     main = family / "molt-src"
-    worktree = _start(family, "dropped")
-    _commit_file(worktree, "one.txt", "one\n", "first abandoned commit")
-    tip = _commit_file(worktree, "two.txt", "two\n", "second abandoned commit")
-    capsys.readouterr()
+    worktree = _start(family, "held")
+    tip = _commit_file(worktree, "one.txt", "one\n", "lane commit")
+    _git(worktree, "checkout", "-q", "--detach", "origin/main")
+    # One upstream commit carries the lane's file and more: no patch-id match.
+    (worktree / "two.txt").write_text("two\n", encoding="utf-8")
+    _git(worktree, "add", "two.txt")
+    _commit_file(worktree, "one.txt", "one\n", "upstream carries it")
+    _git(worktree, "push", "-q", "origin", "HEAD:main")
+    _git(worktree, "checkout", "-q", "lane/held")
+    assert _ref(main, "refs/heads/lane/held") == tip
 
-    assert lanes.cmd_lane_retire(_args(family, slug="dropped", abandon=True)) == 0
-    bundle = Path(capsys.readouterr().out.strip().splitlines()[0])
-    assert bundle == family / "drift-bundles" / f"lane-dropped-{tip[:12]}.bundle"
-    _assert_released(family / "molt-src", worktree)
-    assert _ref(main, "refs/heads/lane/dropped") is None
-
-    # The bundle restores both commits into the repository.
-    _git(
-        main, "fetch", "-q", str(bundle), "refs/heads/lane/dropped:refs/heads/restored"
-    )
-    assert _ref(main, "refs/heads/restored") == tip
-    subjects = _git(main, "log", "--format=%s", "origin/main..restored").stdout
-    assert subjects.splitlines() == [
-        "second abandoned commit",
-        "first abandoned commit",
-    ]
-    record = _record(family, "dropped")
-    assert record["status"] == "abandoned"
-    assert record["lane_retired"]["bundle"] == str(bundle)
+    assert lanes.cmd_lane_retire(_args(family, slug="held")) == EXIT_OK
+    _assert_released(main, worktree)
+    assert _ref(main, "refs/heads/lane/held") is None
+    record = _record(family, "held")
+    assert record["status"] == "superseded"
+    assert "bundle" not in record["lane_retired"]
+    assert not (family / "drift-bundles").exists()
 
 
 def test_lane_retire_releases_a_landed_lane_and_keeps_its_slot_warm(
@@ -2374,7 +2369,7 @@ def test_land_leaves_the_shared_hooks_to_lane_start(
     assert len(queue.pending(queue.queue_paths(main))) == 1
 
 
-@pytest.mark.parametrize("disposition", ["landed", "abandoned"])
+@pytest.mark.parametrize("disposition", ["landed", "superseded"])
 def test_lane_retirement_recovers_failed_final_record_write(
     family: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2394,6 +2389,14 @@ def test_lane_retirement_recovers_failed_final_record_write(
             "HEAD:main",
             "HEAD:refs/heads/lane/receipt",
         )
+    else:
+        # Upstream holds the lane's content by another commit.
+        _git(worktree, "checkout", "-q", "--detach", "origin/main")
+        (worktree / "more.txt").write_text("more\n", encoding="utf-8")
+        _git(worktree, "add", "more.txt")
+        _commit_file(worktree, "work.txt", "published\n", "upstream carries it")
+        _git(worktree, "push", "-q", "origin", "HEAD:main")
+        _git(worktree, "checkout", "-q", "lane/receipt")
     update = agent_coordination.update_task
 
     def fail_completion(*args, **kwargs):
@@ -2408,9 +2411,7 @@ def test_lane_retirement_recovers_failed_final_record_write(
 
     monkeypatch.setattr(agent_coordination, "update_task", fail_completion)
     with pytest.raises(OSError, match="terminal record"):
-        lanes.cmd_lane_retire(
-            _args(family, slug="receipt", abandon=disposition == "abandoned")
-        )
+        lanes.cmd_lane_retire(_args(family, slug="receipt"))
     record = _record(family, "receipt")
     assert "lane_retired" not in record
     assert record["status"] == "running"
