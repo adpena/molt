@@ -1020,8 +1020,9 @@ class _ModuleResolutionCache:
                     # in a user package must never borrow the SDK's child.
                     if (
                         source is None
-                        and module_name in CPYTHON_SOURCE_MODULES[self._source_release]
                         and stdlib_root in candidate_roots
+                        and module_name
+                        in CPYTHON_SOURCE_MODULES.get(self._source_release, ())
                     ):
                         parent = module_name.rpartition(".")[0]
                         if not parent or stdlib_root.joinpath(
