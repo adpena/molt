@@ -180,6 +180,47 @@ collections, and socket reaches collections through functools. Neither file
 itself declares a lazy import. Resolve these import dependencies once for
 every consumer, then qualify the concurrency substrate in the order below.
 
+**Native cost controls.** Runs `d7389c06` and `4be792ea` on molt-linux at
+`6e6a9896a8` used LLVM dev, full stdlib and CPython 3.15.2. Both executions
+of each executable matched the oracle. Counts describe the build graph.
+Peaks are sampled process-tree totals. The SDK control includes the existing
+migrated providers.
+
+| Program | Modules | Cold / ready seconds | Cold / ready peak KiB | Executable bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Hello world | 26 | 31.467 / 4.813 | 2,123,772 / 769,540 | 395,200 |
+| Import json | 27 | 20.810 / 3.497 | 2,157,944 / 344,460 | 403,856 |
+| Import re and collections | 41 | 40.232 / 4.783 | 2,304,796 / 389,100 | 667,680 |
+| SQLGlot pipeline | 181 | 592.726 / 15.792 | 6,871,012 / 1,344,192 | 69,787,200 |
+| parity_modules | 47 | 31.396 / 3.763 | 2,313,920 / 399,408 | 834,600 |
+
+**Pinned overlay measurement.** Run `d85b39bc` used the same base, host,
+flags, limits and five inputs. The probe selected pinned Python for ordinary
+discovery, bootstrap and runtime machinery, checked every selected path and
+digest and retained the SDK's C providers. Both attempts exited 2 for every
+input. These are times to refusal and planned counts. No program produced
+a binary or a successful warm build.
+
+| Program | Planned / upstream | Cold / retry seconds | Cold / retry peak KiB |
+| --- | ---: | ---: | ---: |
+| Hello world | 253 / 180 | 174.635 / 51.193 | 2,317,096 / 1,739,856 |
+| Import json | 253 / 180 | 124.648 / 52.444 | 2,297,696 / 1,708,664 |
+| Import re and collections | 253 / 180 | 128.430 / 34.375 | 2,302,268 / 1,705,420 |
+| SQLGlot pipeline | 342 / 184 | 576.018 / 349.350 | 5,464,664 / 4,892,036 |
+| parity_modules | 253 / 180 | 205.391 / 50.689 | 2,314,680 / 1,713,896 |
+
+All five captured diagnostics ended after 59 or 60 timed frontend visits
+with `_colorize`. Its standalone probe refuses explicit lazy import at
+line 7. The hello graph includes 15 modules requiring PEP 810. Its entry
+reaches only itself, but eight required core roots reach 242 modules.
+The runtime import closure overlaps those and reaches 231. For the two
+small import programs, the entry alone reaches 251. Demand must therefore
+distinguish a module's availability from its initialization and the callable
+bodies actually used, for both bootstrap and application imports. Measure
+again after lazy syntax and body reachability are qualified. Preserve the
+finite image closure of every deferred edge. No deletion is justified by
+standalone lowering or by these failed builds.
+
 **Poll provider, 2026-12-14.** At 7f3e2bad35 native passed 21/21 select and selectors
 programs. Linked Wasm passed 4/21. Sixteen programs read a missing poll mask and
 one compared host-specific backend availability. Publish the full guest mask
@@ -189,6 +230,12 @@ set with poll. Only abstract readiness bits cross the host boundary.
 (Apache-2.0 with LLVM exception) separates priority from write readiness.
 [WASI portability](https://arxiv.org/abs/2206.12888) motivates checking the guest ABI.
 Copying host mask numbers would alias priority and write on this target.
+
+At `c7def87e70`, linked Wasm passed 15/21 with zero skips (run
+`7586e65e`). Poll import, read and write checks now run. Two comparisons
+expect Linux epoll and four call Thread.start. [Host capability policy](../../security/host_capabilities.generated.md)
+limits epoll to native Linux and thread creation to native targets. Leave
+those six comparisons open until target-specific expectations are settled.
 
 ### Discovery and summaries (HF-938; owner approval 2026-11-20)
 

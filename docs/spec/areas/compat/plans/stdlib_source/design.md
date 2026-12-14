@@ -422,6 +422,26 @@ A pre-existing ordinary package retains its own child path. An admitted
 upstream identity cannot fall through to a rewrite on missing or changed
 bytes. Resolve only reached members and preserve lazy edges in the image.
 
+The runtime machinery in `_finalize_runtime_import_closure` takes a third
+path. Run `448f737c` on molt-linux selected upstream for discovery and core
+roots. All five cold builds and their retries refused a second owner for
+`importlib` because runtime machinery independently searched the SDK.
+Keep the conflict check. Resolve the three requests through one inventory.
+
+The release index binds each qualified name to its relative path, package
+role and digest. The authority is the release tree at toolchain assembly.
+An import request selects a name under the established package search
+locations. It cannot supply another digest or change a package into a leaf.
+Reusing the union generator's `version_data` in a synthetic 3.15.2 projection
+gave 753 exact paths including 54 package initializers. That index follows
+CPython's stdlib header. The full source census also includes five frozen
+test sources under two roots omitted from that header. Account for those
+as fixture inputs. The installed catalog must distinguish the two sets.
+[PEP 451](https://peps.python.org/pep-0451/) separates module name, origin
+and package search locations. [Build systems à la carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/)
+(ICFP 2018, paper only) motivates retaining demanded dependencies. Rebuilding
+a path from a dotted name loses package identity.
+
 Before deleting further rewrites, compare the current and source-first
 closures for hello world, json, re with collections, the SQLGlot driver
 and the parity_modules differential. Record compiled modules, cold and
