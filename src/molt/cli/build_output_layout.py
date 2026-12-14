@@ -253,6 +253,11 @@ def _resolve_cache_root_cached(
 
 
 def _resolve_cache_root(project_root: Path, cache_dir: str | None) -> Path:
+    # A closure archive and the application that consumes it share one
+    # lifetime. Explicit export directories remain owned by their caller.
+    workspace = os.environ.get("MOLT_RUN_WORKSPACE")
+    if not cache_dir and workspace:
+        return Path(workspace) / "projections"
     return _resolve_cache_root_cached(
         os.fspath(project_root),
         cache_dir,

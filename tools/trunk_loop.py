@@ -3611,6 +3611,9 @@ def worker_environment(record: dict) -> dict[str, str]:
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)
+    # The stage is private to this run. Its existing retirement closes
+    # all readers and removes it even after a failed proof.
+    env["MOLT_RUN_WORKSPACE"] = str(Path(record["stage"]) / "workspace")
     return env
 
 

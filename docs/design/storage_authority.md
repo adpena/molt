@@ -1338,20 +1338,26 @@ charged 69,114,306,560 B to one run. Neither number identifies its writes.
   `host-tool`, `native-runtime` and `wasm-runtime` include the Cargo
   environment variant. `jit-runtime-image` uses its admitted image key.
   Only an active selection makes a product live. End its hold on release.
-  Evict idle manifests under pressure and unlink only their last unheld
-  blobs. A directory name or recent mtime proves no hold.
+  At insert over cap, evict unpinned manifests and release blobs at
+  their last reference. Store size and kind once at insert. On pin, advance
+  one manifest stamp per UTC hour under the index lock. Break ties by digest.
+  No reader walks a tree. Publish read-only inodes. Give mutable consumers
+  private copies.
 * **WORKSPACE.** The slot holder owns one tree for source, mutable target,
   temporary files and diagnostics. Only immutable inputs may be linked.
   Replace a link on mutation. Charge private copies and clone divergence
   to the slot. On success, failure or interrupted-owner recovery, close
-  children, transfer requested evidence to its bounded owner, remove the
-  tree, release pins, then free the slot. Use the existing run record and
-  fenced slot lock. Never free a slot on age alone.
+  children, publish the terminal result including failure diagnostics,
+  remove the tree, release pins and free the slot under its fenced lock.
+  The host owns the existing result archive by commit and run ID until
+  verified local fetch and acknowledgement. Reserve evidence bytes before
+  launch. A full cap refuses new output without losing unacknowledged work.
+  [Landing custody](landing_queue.md) separates return from publication.
 * **BUDGET.** `StorageSettings` owns a profile until drained and replaced.
   Store cap + slots × private bound + reserve ≤ usable device bytes.
   Reserve covers the image, unrelated occupants and backing obligations.
-  Verify the profile once. Admission takes one available slot. It reads no
-  free-space counter. A refusal gives host, caps and occupied slots.
+  After confinement admission takes one slot. Until then use the
+  interim reserve below. A refusal names host, caps, slots and reserve.
 
 **Sizing for review, decimal GB.** These allocations are trial ceilings.
 On 14 December molt-gate held 27.9 products + 22 kache + 7 toolchains
@@ -1365,14 +1371,18 @@ before deduplication. No profile below is qualified for deployment.
 | Mac external VertigoDataTier, 2,000.189 | 400 + 2 × 64 + 1,472 = 2,000 | Separate device. Stage same-volume immutable inputs once. |
 | Mac APFS container, 1,995.166 | Reserve 322.123 for Lima's entire sparse disk + 150 for MoltHot + 1,523 for other use = 1,995.123 | Shared container. Count guest backing once. |
 
-[Linux quota changes](https://man7.org/linux/man-pages/man2/quotactl.2.html)
-need authority the worker lacks. [APFS quotas](https://support.apple.com/en-ie/guide/disk-utility/dskua9e6a110/mac)
-apply to volumes. A separate filesystem breaks hard links. A slot bounds
-concurrency only. Require writers to reserve maximum private allocations
-before opening outputs and release on unlink. Unmediated Cargo, linker and
-test writes currently have only the filesystem limit. **Do not enable
-slot-only admission for an unbounded writer.** Prove confinement or replace
-that writer first. No sudo, host changes or polling substitute.
+**Interim floor.** [Linux quotas](https://man7.org/linux/man-pages/man2/quotactl.2.html)
+need privileges. [APFS quotas](https://support.apple.com/en-ie/guide/disk-utility/dskua9e6a110/mac)
+bound volumes. A file limit cannot bound a tree. Until each slot has an
+enforced volume or writer bound, size its allowance at 1.25 × measured
+private peak (trial margin). Check statfs once at slot take and between
+gates against a constant profile reserve. A breach stops that unit only
+through its cgroup. A single gate can still fill the host, starving another
+slot, Git writes, store inserts and evidence publication. Do not assume
+atomic publication protects unfinished bytes. Remove this floor only after
+a forced overrun leaves the other slot, store and evidence writable.
+Provision backing for the full WSL VHDX and Lima image in their host
+profiles. No dynamic second charge. The 52 and 94 GB reserves are proposals.
 
 Cold and warm at 717d32d242 both start with 210,900,480 logical source
 bytes (13,296 tracked blobs before checkout transformations) and zero
@@ -1402,21 +1412,42 @@ Keep slot fencing, purpose routing, evidence custody and run termination.
 | `trunk_loop.retire_terminal_runs`, `molt_dev_queue.retire_old_records` storage sweeps | W | S4 |
 | `collect_farm_targets`, `reclaim_farm_host_temp`, `reclaim_farm_scratch` and periodic target collector | W | S4 |
 
-**Proof order.** S1 stands. S2 proves profile arithmetic, settings identity,
-overlap and release on real post-submit. Retire admission only when every
-writer is bounded. S3 proves cold and warm post-submit with shared inode
-identity, unchanged reader bytes during replacement and eviction under cap.
-S4 proves disposable-builder slices 1 and 4 on a clean host and after
-interruption. Run tools from the staged checkout. Check declared roots,
-recover only the fenced owner and refuse unexplained drift. Repeat each
-stack on the farm before landing. Requirements 1, 2, 4, 5, 7, 8 and 9
-survive. W subsumes 3, B subsumes 6 and 10, W and S subsume 11. Delete
-12's collector and 13's periodic free-space trend.
+**Progress and remaining owners at 717d32d242.** S1 removes passing
+outputs. S2 has typed thresholds only. Farm Cargo targets are run-local
+and farm kache is off. The 97 GB of `.molt_cache/shared-stdlib` came
+from closure projections. Idle retention cannot bound 3,643 writes in
+three hours. The backend keys objects by closed batch, then a second
+archive by ordered object keys. A function digest alone proves neither.
 
-[Go work and cache](https://pkg.go.dev/cmd/go#hdr-Environment_variables),
-[Bazel output bases](https://bazel.build/remote/output-directories) and
-[disk cache](https://bazel.build/remote/caching#disk-cache),
-[Nix roots](https://nix.dev/manual/nix/stable/package-management/garbage-collection)
-and [Cargo build-dir](https://doc.rust-lang.org/cargo/reference/build-cache.html)
-inform the split. We borrow concepts only. Idle sweeps act too late, per-kind
-caps multiply, and whole-device deltas charge other writers.
+| Class | Owner, cap and end |
+|---|---|
+| `.molt_cache` shared-stdlib, native-stdlib-archives-v1, application outputs, build intermediates, stages, refused objects, locks, temp and logs | W private allowance, end with use or workspace. Retain requested diagnostics in evidence. |
+| Native constituent objects, TIR, module and frontend records, file digests, toolchain facts, WASM runtime and link entries | S content cap. Release on last unpinned eviction. Retired formats lose writers. |
+| Cache home, installed bin and control state | Setup owns installed generations until replacement. S charges pinned bytes. Unknown names refuse with path. |
+| uv cache (11 GB), kache (15 GB) | W owns uv downloads until close. S pins provisioned environments. Remove farm kache and its cap in S3. |
+| Resident target (55 GB), target-root (10 GB), host tmp | S3 moves products and toolchains to S. W routes temp and mutable targets into the slot. S4 removes resident targets. |
+| Resident Git and checkout | S4 removes resident checkout. W owns staged Git objects until close. Bootstrap belongs to the image reserve. |
+| Host results | Reserve within S, withhold space from new work until acknowledged. |
+| Mac leased targets (8 leases, 196 GiB) | W charges lease units until release. Replace `artifact_index` sweeps, `require_build_capacity` and `place_cargo_target` floors at Mac cutover. |
+
+**Order and proof.** First move closure projections into workspaces.
+Compare five cold and warm builds. Then one S2 cutover commit per host
+replaces measured growth, `build_floor`, `reclaim_target`,
+`standing_free_fraction`, `farm_proof_build` and `proof_build_gb`
+with the single interim rule. Exercise two overlapping slots on post-submit.
+S3 proves shared bytes, reader stability and insert eviction under cap.
+S4 proves clean and interrupted post-submit using staged tools. Unexplained
+drift refuses with its path and grants no deletion authority. Requirements
+1, 2, 4, 5, 7, 8 and 9 stand. W and evidence carry 3, B carries 6,
+10 stays open until confinement, S and W carry 11. Delete the collector
+in 12 and the periodic trend in 13.
+
+[Go](https://pkg.go.dev/cmd/go#hdr-Environment_variables),
+[Bazel outputs](https://bazel.build/remote/output-directories) and
+[cache](https://bazel.build/remote/caching#disk-cache),
+[Nix](https://nix.dev/manual/nix/stable/package-management/garbage-collection)
+and [Cargo](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+inform the split. Concepts only. A single slot halves concurrency and
+cannot contain ENOSPC. kache lacks pins and byte eviction at insert.
+A universal archive needs compatible member definitions and dead stripping.
+The current native link forces every member.

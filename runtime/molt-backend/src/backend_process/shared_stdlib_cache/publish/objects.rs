@@ -3,7 +3,7 @@
 //! executing backend bytes and effective ISA. One atomic envelope owns both
 //! output digest and object bytes; there is no mixed object/sidecar generation.
 
-use molt_ir::backend_environment::BackendEnvironment;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -28,7 +28,9 @@ const HEADER_SIZE: usize = 8 + 32 + 32 + 8 + 8;
 const MAX_ORIGIN_BYTES: usize = 16_384;
 
 pub(crate) struct NativeObjectCache {
-    /// The cache root that holds both constituent and archive generations.
+    /// Only constituent objects can outlive the run that links them.
+    object_root: PathBuf,
+    /// Request-owned projections, application plans and refused emissions.
     cache_root: PathBuf,
     authority: ObjectAuthority,
     /// The backend executable whose bytes the authority binds, and its file
@@ -257,8 +259,17 @@ impl NativeObjectCache {
             (None, None) => "no executable identity".to_owned(),
         };
         eprintln!("MOLT_BACKEND: native objects keyed by {basis}");
+        let cache_root = stdlib_archive_cache_root(archive)?;
+        let object_root = environment
+            .var_os(BackendEnv::MOLT_RUN_WORKSPACE)
+            .filter(|workspace| !workspace.is_empty() && cache_root.starts_with(workspace))
+            .and_then(|_| environment.var_os(BackendEnv::MOLT_CACHE))
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cache_root.clone());
         Ok(Some(Self {
-            cache_root: stdlib_archive_cache_root(archive)?,
+            object_root,
+            cache_root,
             authority: ObjectAuthority::from_manifest(&authority)?,
             executable,
             stamp,
@@ -371,7 +382,7 @@ impl NativeObjectCache {
 
     fn path(&self, key: &[u8; 32]) -> PathBuf {
         let hex = bytes_to_lower_hex(key);
-        self.cache_root
+        self.object_root
             .join(NATIVE_STDLIB_OBJECT_DIRECTORY)
             .join(hex)
             .join("object.entry")
