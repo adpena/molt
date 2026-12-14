@@ -35,6 +35,7 @@ from molt.default_paths import (
     BUILD_ARTIFACTS_CACHE_DIRECTORY,
     _default_molt_bin,
     _default_molt_cache,
+    configured_artifact_root_text,
 )
 from molt.process_environment import ProcessEnvironment
 from molt.backend_executable_names import CodegenBackend
@@ -257,7 +258,15 @@ def _resolve_cache_root(project_root: Path, cache_dir: str | None) -> Path:
     # A closure archive and the application that consumes it share one
     # lifetime. Explicit export directories remain owned by their caller.
     workspace = os.environ.get("MOLT_RUN_WORKSPACE")
-    if not cache_dir and workspace:
+    # A nested build may select a different artifact authority. Inheriting
+    # its parent's workspace must never redirect writes outside that root.
+    owner = configured_artifact_root_text() if workspace else None
+    if (
+        not cache_dir
+        and workspace
+        and owner
+        and Path(workspace).resolve().is_relative_to(Path(owner).resolve())
+    ):
         from tempfile import TemporaryDirectory
 
         root = Path(workspace) / "projections"
