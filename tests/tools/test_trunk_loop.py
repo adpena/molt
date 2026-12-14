@@ -1262,7 +1262,7 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
 ) -> None:
     """A landing whose collector lease is free is cancelled. Postsubmit and
     detached measurements remain collectable. A launched run is collected
-    once without waiting past the deadline its launch recorded, and left
+    once without waiting ORPHANED_RUN_AGE after its launch, and left
     alone before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
     preparing run whose starter lease is free and that never tried a launch
@@ -1294,9 +1294,8 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
             "run_id": run_id,
             "state": state,
             "created_at": created.isoformat(),
-            "deadline_at": (created + trunk_loop.ORPHANED_RUN_AGE).isoformat(),
         }
-        if run_id == "launching":
+        if state == "launched" or run_id == "launching":
             record["launch_attempted_at"] = created.isoformat()
         if run_id in {"orphan", "attached", "postsubmit"}:
             purpose = (

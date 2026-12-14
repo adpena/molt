@@ -983,7 +983,7 @@ CANCEL_GRACE_S: Final = 20
 TERMINAL_RECORD: Final = "terminal.json"
 SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
 # Bound admission and every command, even after its collector disappears.
-# A launched run's record carries its end (`deadline_at`) from this bound.
+# A launched run ends this long after its `launch_attempted_at`.
 ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
@@ -1746,10 +1746,10 @@ def start(
             raise
         # From here a worker may exist, so a dead starter no longer abandons.
         # Its end is set now: the service deadline bounds the worker, so a
-        # run still launched past it is ended by the next start.
+        # run still launched ORPHANED_RUN_AGE after this stamp is ended by
+        # the next start.
         launched = datetime.now(UTC)
         record["launch_attempted_at"] = launched.isoformat()
-        record["deadline_at"] = (launched + ORPHANED_RUN_AGE).isoformat()
         write_json(record_path, record)
         try:
             if host.launcher == cross.DetachedLauncher.WSL_SESSION:
@@ -3035,7 +3035,7 @@ def retire_terminal_runs(
     live-state runs whose owner is gone; gate requests leave those to their
     collectors. A landing without its collector has no publisher, so the sweep cancels
     it to free the worker slot. Postsubmit and detached measurements stay
-    available for collection. Past its recorded ``deadline_at``, any start
+    available for collection. ORPHANED_RUN_AGE after its launch, any start
     polls a launched run once without waiting. A preparing run whose
     starter lease is free and that never tried a launch lost its starter
     before any worker could exist: the sweep abandons it. Every terminal
@@ -3075,7 +3075,8 @@ def retire_terminal_runs(
                 )
                 continue
         if state == RunState.LAUNCHED:
-            ended = now > datetime.fromisoformat(record["deadline_at"])
+            launched = datetime.fromisoformat(record["launch_attempted_at"])
+            ended = now > launched + ORPHANED_RUN_AGE
             request = record.get("landing")
             try:
                 if (

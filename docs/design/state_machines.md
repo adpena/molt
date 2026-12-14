@@ -152,8 +152,8 @@ writes `run.json` before any remote work; `collect` reads the worker's
   detached supervisor. A run's creation writes an open-run marker
   (`trunk_loop.OPEN_RUNS`) and its retirement deletes it. Every start retires
   the host's open terminal runs, so a collector that died after collection
-  leaves no stage behind. A launch records its end (`deadline_at`, the service
-  deadline); any start polls a launched run past it once. Linux's systemd
+  leaves no stage behind. A launched run ends `ORPHANED_RUN_AGE` (the service
+  deadline) after its launch; any start polls it once past that. Linux's systemd
   service deadline closes a stuck worker even after its collector exits.
   Explicit maintenance uses `trunk_loop retire --host HOST` or
   `trunk_loop retire --record RUN`. Allocations come only from a record whose host

@@ -1308,8 +1308,9 @@ build nor whole-landing latency is qualified by this sample.
    from image plus stores is a failure, not a habit.
 
 Each piece of run state gets its end when it is created: an open-run marker
-at the record's birth, a `deadline_at` at launch, and the slot lock's holder
-for the slot's resident target, which a Linux run no longer writes. Liveness
+at the record's birth, the launch stamp plus the service deadline, and the
+slot lock's holder for the slot's resident target, which a Linux run no
+longer writes. Liveness
 is reachability from these roots, as in a tracing collector; no age scan
 decides it. The slot lock is the fence (Gray and Cheriton's leases; fencing
 tokens): only its holder may end what the slot owns.
