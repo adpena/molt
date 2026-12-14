@@ -871,7 +871,6 @@ def _prepare_backend_dispatch(
 
 def _execute_backend_compile(
     *,
-    capture_origin: bool = False,
     cache: bool,
     cache_path: Path | None,
     function_cache_path: Path | None,
@@ -1230,15 +1229,16 @@ def _execute_backend_compile(
                 target_triple=target_triple,
             )
             cmd_with_output = cmd + ["--output", str(backend_output)]
-            origin_path: Path | None = None
-            if capture_origin:
-                origin_path = staged_file_path(
-                    backend_output, purpose="emission-origin", suffix=".json"
-                )
-                origin_custody.callback(discard_staged_output, origin_path)
-                cmd_with_output.extend(["--capture-origin", str(origin_path)])
-                if scope := backend_env.get("MOLT_EMISSION_SCOPE"):
-                    cmd_with_output.extend(["--emission-scope", scope])
+            # Every one-shot emission reports its origin, as a daemon
+            # emission does: the late-TIR facts reach the build record and
+            # the cache keeps the origin with the bytes.
+            origin_path = staged_file_path(
+                backend_output, purpose="emission-origin", suffix=".json"
+            )
+            origin_custody.callback(discard_staged_output, origin_path)
+            cmd_with_output.extend(["--capture-origin", str(origin_path)])
+            if scope := backend_env.get("MOLT_EMISSION_SCOPE"):
+                cmd_with_output.extend(["--emission-scope", scope])
             # Ensure the output directory exists — --rebuild may have
             # cleared the cache tree, and the backend's own
             # ensure_output_parent_dir may race with ld -r timing.
@@ -1324,35 +1324,34 @@ def _execute_backend_compile(
                     backend_process.returncode or 1,
                     command="build",
                 )
-            if origin_path is not None:
-                try:
-                    _, payload = capture_stable_regular_file(
-                        origin_path,
-                        label="backend emission origin",
-                        max_bytes=RUNTIME_ARTIFACT_METADATA_MAX_BYTES,
+            try:
+                _, payload = capture_stable_regular_file(
+                    origin_path,
+                    label="backend emission origin",
+                    max_bytes=RUNTIME_ARTIFACT_METADATA_MAX_BYTES,
+                )
+                backend_emission_origin = BackendEmissionOrigin.from_payload(
+                    loads_exact(payload.decode("utf-8"))
+                )
+                if (
+                    backend_emission_origin.producer.kind != "one-shot"
+                    or backend_emission_origin.producer.scope
+                    != backend_env.get("MOLT_EMISSION_SCOPE")
+                ):
+                    raise ValueError(
+                        "one-shot emission names another producer scope"
                     )
-                    backend_emission_origin = BackendEmissionOrigin.from_payload(
-                        loads_exact(payload.decode("utf-8"))
+                backend_emission_origin.verify_output(backend_output)
+                if backend_emission_origin.input != ir_lease.expected_input:
+                    raise ValueError(
+                        "one-shot emission names a different consumed input assembly"
                     )
-                    if (
-                        backend_emission_origin.producer.kind != "one-shot"
-                        or backend_emission_origin.producer.scope
-                        != backend_env.get("MOLT_EMISSION_SCOPE")
-                    ):
-                        raise ValueError(
-                            "one-shot emission names another producer scope"
-                        )
-                    backend_emission_origin.verify_output(backend_output)
-                    if backend_emission_origin.input != ir_lease.expected_input:
-                        raise ValueError(
-                            "one-shot emission names a different consumed input assembly"
-                        )
-                except (OSError, ValueError) as exc:
-                    return None, _fail(
-                        f"Backend emission capture failed: {exc}",
-                        json_output,
-                        command="build",
-                    )
+            except (OSError, ValueError) as exc:
+                return None, _fail(
+                    f"Backend emission capture failed: {exc}",
+                    json_output,
+                    command="build",
+                )
             backend_output_written = True
         if backend_output_written and not (
             daemon_ready and backend_compiled and backend_output_exists
@@ -1555,7 +1554,6 @@ def _prepare_backend_compile(
                 phase_starts["backend_dispatch"] = time.perf_counter()
             backend_execution_result, backend_execution_error = (
                 _execute_backend_compile(
-                    capture_origin=capture_origin,
                     native_runtime_codegen_binding=runtime_state.runtime_callable_binding,
                     cache=cache_enabled,
                     cache_path=cache_path,
