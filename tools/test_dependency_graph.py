@@ -73,7 +73,7 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV")
 
 # Bump when the extracted facts change shape or meaning; cached facts of an
 # older scanner are never reused.
-SCANNER_VERSION = 8
+SCANNER_VERSION = 9
 CACHE_SCHEMA = f"molt.test-dependency-facts.v{SCANNER_VERSION}"
 _DYNAMIC_FIXTURE = "<dynamic-fixture>"
 GENERATOR_MANIFEST = "tools/generator_manifest.toml"
@@ -644,13 +644,23 @@ def _git(root: Path, arguments: list[str]) -> str:
 # Source facts: what one blob says, independent of where it sits
 # --------------------------------------------------------------------------
 
-# Facts of one scope: imports (level, module, names), path-like literals and
-# dotted names, requested fixture names and referenced module functions.
+# Facts of one scope: imports (level, module, names, bound names), path-like
+# literals and dotted names, requested fixture names, referenced module
+# functions, ``name.attr`` reads (``attrs``) and every other use of a name
+# (``opaque``: a value, a store, ``global``), for module-attribute precision.
 _Scope = dict[str, list]
 
 
 def _empty_scope() -> _Scope:
-    return {"imports": [], "literals": [], "names": [], "labels": [], "refs": []}
+    return {
+        "imports": [],
+        "literals": [],
+        "names": [],
+        "labels": [],
+        "refs": [],
+        "attrs": [],
+        "opaque": [],
+    }
 
 
 # A folded path is (anchor, suffix). The anchor is ``FILE`` for the module's
@@ -864,9 +874,25 @@ class _FactCollector(ast.NodeVisitor):
         # A fixture lookup taken as a value may be called under an alias.
         if node.attr in {"getfixturevalue", "usefixtures"}:
             self._current()["names"].append(_DYNAMIC_FIXTURE)
+        if isinstance(node.value, ast.Name) and isinstance(node.ctx, ast.Load):
+            # A plain read or call of one attribute: the only use that lets an
+            # imported module bind just that attribute's node.
+            self._current()["attrs"].append(f"{node.value.id}.{node.attr}")
+            self._name_effects(node.value)
+            return
         self.visit(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
+        self._current()["opaque"].append(node.id)
+        self._name_effects(node)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._current()["opaque"].extend(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._current()["opaque"].extend(node.names)
+
+    def _name_effects(self, node: ast.Name) -> None:
         if node.id in {"getfixturevalue", "usefixtures"}:
             self._current()["names"].append(_DYNAMIC_FIXTURE)
         if node.id in self.functions:
@@ -885,11 +911,18 @@ class _FactCollector(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            self._current()["imports"].append([0, alias.name, []])
+            # ``import a.b`` binds ``a``, not the module it imports: no alias.
+            bound = alias.asname or ("" if "." in alias.name else alias.name)
+            self._current()["imports"].append([0, alias.name, [], [bound]])
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         self._current()["imports"].append(
-            [node.level, node.module or "", [alias.name for alias in node.names]]
+            [
+                node.level,
+                node.module or "",
+                [alias.name for alias in node.names],
+                [alias.asname or alias.name for alias in node.names],
+            ]
         )
 
     def _arguments(self, node: ast.arguments) -> None:
@@ -982,7 +1015,7 @@ class _FactCollector(ast.NodeVisitor):
             and isinstance(node.args[0], ast.Constant)
             and isinstance(node.args[0].value, str)
         ):
-            self._current()["imports"].append([0, node.args[0].value, []])
+            self._current()["imports"].append([0, node.args[0].value, [], [""]])
         if name in {"getfixturevalue", "usefixtures"}:
             names = self._current()["names"]
             if node.keywords or not node.args:
@@ -1038,12 +1071,56 @@ def scan_source(content: bytes) -> dict:
     }
     for scope in scopes.values():
         scope["imports"] = [list(item) for item in scope["imports"]]
-    return {"scopes": scopes, "fixtures": collector.fixtures}
+    bindings, dynamic = _module_bindings(tree)
+    return {
+        "scopes": scopes,
+        "fixtures": collector.fixtures,
+        "bindings": sorted(bindings),
+        "dynamic": dynamic,
+    }
+
+
+def _module_bindings(tree: ast.Module) -> tuple[set[str], bool]:
+    """The names a module binds at module level, and whether it may bind
+    others at run time (``__getattr__``, ``import *``, ``globals()``,
+    ``sys.modules``). An attribute outside the static set keeps the
+    whole-module edge, so a name missed here costs precision, never an edge.
+    """
+    bound: set[str] = set()
+    dynamic = False
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+            dynamic = dynamic or node.name == "__getattr__"
+            continue
+        if isinstance(node, ast.Import):
+            bound.update(a.asname or a.name.partition(".")[0] for a in node.names)
+            continue
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    dynamic = True
+                bound.add(alias.asname or alias.name)
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        pending.extend(ast.iter_child_nodes(node))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Name) and node.id == "globals") or (
+            isinstance(node, ast.Attribute)
+            and node.attr == "modules"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "sys"
+        ):
+            dynamic = True
+    return bound, dynamic
 
 
 def _freeze(value: object) -> object:
     if isinstance(value, list):
-        return (value[0], value[1], tuple(value[2]))
+        return (value[0], value[1], tuple(value[2]), tuple(value[3]))
     return value
 
 
@@ -1315,10 +1392,15 @@ class _Resolver:
     modules: dict[str, str]
     # Each module's top-level functions, for name-level imports.
     functions: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # Each module's facts: its static module-level bindings, whether it may
+    # bind names at run time, and its module-level imports.
+    facts: Mapping[str, Mapping] = field(default_factory=dict)
 
     @staticmethod
     def build(
-        paths: Iterable[str], functions: Mapping[str, frozenset[str]]
+        paths: Iterable[str],
+        functions: Mapping[str, frozenset[str]],
+        facts: Mapping[str, Mapping] = {},
     ) -> _Resolver:
         files = frozenset(paths)
         directories = frozenset(
@@ -1338,7 +1420,7 @@ class _Resolver:
                     parts = parts[:-1]
                 if parts and all(_IDENTIFIER.fullmatch(part) for part in parts):
                     modules.setdefault(".".join(parts), path)
-        return _Resolver(files, directories, modules, functions)
+        return _Resolver(files, directories, modules, functions, facts)
 
     def module_name(self, path: str) -> str | None:
         for import_root in _IMPORT_ROOTS:
@@ -1366,7 +1448,10 @@ class _Resolver:
                 found.add(path if index == len(parts) else init_node(path))
         return found
 
-    def imports(self, path: str, imports: Iterable[list]) -> set[str]:
+    def absolute(self, path: str, level: int, module: str) -> str:
+        """The absolute name of a ``level``-relative import in ``path``."""
+        if not level:
+            return module
         name = self.module_name(path)
         package = (
             name
@@ -1375,26 +1460,76 @@ class _Resolver:
             if name is not None
             else ""
         )
+        base = package.split(".") if package else []
+        if level > 1:
+            base = base[: len(base) - (level - 1)]
+        return ".".join([*base, *([module] if module else [])])
+
+    def module_aliases(self, source: str) -> dict[str, str]:
+        """Names ``source`` binds at module level to a whole module."""
+        aliases: dict[str, str] = {}
+        scope = self.facts.get(source, {}).get("scopes", {}).get("", {})
+        for level, module, names, bound in scope.get("imports", ()):
+            module = self.absolute(source, level, module)
+            if names:
+                for member, name in zip(names, bound):
+                    if f"{module}.{member}" in self.modules:
+                        aliases[name] = f"{module}.{member}"
+            elif bound and bound[0] and module in self.modules:
+                aliases[bound[0]] = module
+        return aliases
+
+    def attribute_targets(self, module: str, attrs: Iterable[str]) -> set[str] | None:
+        """The nodes reading only ``attrs`` of ``module`` executes, or None
+        when any of them may reach more than its own node."""
+        source = self.modules.get(module)
+        if source is None:
+            return None
+        record = self.facts.get(source)
+        if record is None or record.get("dynamic", True):
+            return None
+        bindings = set(record.get("bindings", ()))
+        functions = self.functions.get(source, frozenset())
+        aliases = self.module_aliases(source)
+        targets = {
+            init_node(target) if target == source else target
+            for target in self.module_targets(module)
+        }
+        for attr in attrs:
+            if attr not in bindings:
+                return None
+            if attr in functions:
+                targets.add(function_node(source, attr))
+            elif attr in aliases:
+                # A module the module re-exports: its reader may use any of it.
+                targets.update(self.module_targets(aliases[attr]))
+        return targets
+
+    def imports(
+        self,
+        path: str,
+        imports: Iterable[list],
+        narrow: Callable[[str, str], set[str] | None] | None = None,
+    ) -> set[str]:
+        """The nodes ``imports`` execute. ``narrow(bound, module)`` may give
+        the narrower targets of a whole module bound to one name."""
+
+        def whole(module: str, name: str) -> set[str]:
+            narrowed = narrow(name, module) if narrow and name else None
+            return self.module_targets(module) if narrowed is None else narrowed
+
         resolved: set[str] = set()
-        for level, module, names in imports:
-            if level:
-                base = package.split(".") if package else []
-                if level > 1:
-                    base = base[: len(base) - (level - 1)]
-                module = ".".join([*base, *([module] if module else [])])
+        for level, module, names, bound in imports:
+            module = self.absolute(path, level, module)
             if not module:
                 continue
-            submodules = [
-                f"{module}.{member}"
-                for member in names
-                if f"{module}.{member}" in self.modules
-            ]
             source = self.modules.get(module)
             if source is not None and names and "*" not in names:
                 # ``from module import name`` runs the module's module-level
                 # code (which defines its classes and constants) and only the
                 # named top-level functions the importer may call.
                 functions = self.functions.get(source, frozenset())
+                aliases = self.module_aliases(source)
                 resolved.update(
                     init_node(target) if target == source else target
                     for target in self.module_targets(module)
@@ -1404,10 +1539,17 @@ class _Resolver:
                     for member in names
                     if member in functions
                 )
+                for member in names:
+                    # A module the source re-exports runs whole for its reader.
+                    if member in aliases and f"{module}.{member}" not in self.modules:
+                        resolved.update(self.module_targets(aliases[member]))
+            elif not names:
+                resolved.update(whole(module, bound[0] if bound else ""))
             else:
                 resolved.update(self.module_targets(module))
-            for submodule in submodules:
-                resolved.update(self.module_targets(submodule))
+            for member, name in zip(names, bound):
+                if f"{module}.{member}" in self.modules:
+                    resolved.update(whole(f"{module}.{member}", name))
         resolved.discard(path)
         resolved.discard(init_node(path))
         return resolved
@@ -1466,9 +1608,33 @@ class _Resolver:
         return execs, files, directories
 
 
-def _scope_dependencies(resolver: _Resolver, path: str, scope: _Scope) -> Dependencies:
+def _scope_dependencies(
+    resolver: _Resolver,
+    path: str,
+    scope: _Scope,
+    uses: Iterable[_Scope] | None = None,
+) -> Dependencies:
+    """What one scope executes and reads. With ``uses`` (the scopes where its
+    imported names are used), a module bound to a name that is only ever read
+    as ``name.attr`` runs just those attributes' nodes; any other use of the
+    name keeps the whole-module edge."""
     imports = scope.get("imports")
-    execs = resolver.imports(path, imports) if imports else set()
+    narrow = None
+    if uses is not None:
+        uses = tuple(uses)
+        opaque = {name for use in uses for name in use.get("opaque", ())}
+        reads: dict[str, set[str]] = {}
+        for use in uses:
+            for read in use.get("attrs", ()):
+                name, _, attr = read.partition(".")
+                reads.setdefault(name, set()).add(attr)
+
+        def narrow(name: str, module: str) -> set[str] | None:
+            if name in opaque:
+                return None
+            return resolver.attribute_targets(module, reads.get(name, ()))
+
+    execs = resolver.imports(path, imports, narrow) if imports else set()
     files: set[str] = set()
     directories: set[str] = set()
     for value in scope.get("literals", ()):
@@ -2047,7 +2213,7 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
         path: frozenset(name for name in facts[path].get("scopes", {}) if name)
         for path in python
     }
-    resolver = _Resolver.build(tree.blobs, functions)
+    resolver = _Resolver.build(tree.blobs, functions, facts)
     nodes: dict[str, Dependencies] = {}
     fixtures: dict[str, dict[str, Dependencies]] = {}
     for path in python:
@@ -2055,17 +2221,28 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
         if PurePosixPath(path).name == "conftest.py":
             # Resolve each fixture once. Each test selects its own scopes.
             fixtures[path] = {
-                name: _scope_dependencies(resolver, path, scope)
+                name: _scope_dependencies(
+                    resolver,
+                    path,
+                    scope,
+                    scopes.values() if not name else (scope,),
+                )
                 for name, scope in scopes.items()
             }
             nodes[path] = _EMPTY_DEPENDENCIES
             continue
         execs, files, directories = {init_node(path)}, set(), set()
         for name, scope in scopes.items():
-            reached = _scope_dependencies(resolver, path, scope)
-            execs.update(reached.execs)
-            files.update(reached.files)
-            directories.update(reached.directories)
+            # Module-level names are used in every scope of the file. The
+            # whole-file node keeps them whole: its importer may hand the
+            # module on as a value and reach any module it binds.
+            reached = _scope_dependencies(
+                resolver, path, scope, scopes.values() if not name else (scope,)
+            )
+            whole = _scope_dependencies(resolver, path, scope) if not name else reached
+            execs.update(whole.execs)
+            files.update(whole.files)
+            directories.update(whole.directories)
             calls = {
                 function_node(path, reference)
                 for reference in scope.get("refs", ())

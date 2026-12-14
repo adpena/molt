@@ -84,7 +84,7 @@ pub(crate) fn require_strict_utf8(py: &PyToken<'_>, bits: u64) -> bool {
 pub(super) fn validate_string_receiver(
     py: &PyToken<'_>,
     hay_bits: u64,
-    method: &str,
+    method: NameId,
 ) -> Option<*mut u8> {
     let hay = obj_from_bits(hay_bits);
     if let Some(ptr) = hay.as_ptr()
@@ -96,7 +96,8 @@ pub(super) fn validate_string_receiver(
         py,
         BuiltinExc::TypeError,
         &format!(
-            "descriptor '{method}' for 'str' objects doesn't apply to a '{}' object",
+            "descriptor '{}' for 'str' objects doesn't apply to a '{}' object",
+            method.as_str(),
             class_name_for_error(type_of_bits(py, hay_bits))
         ),
     );
@@ -486,12 +487,12 @@ pub(crate) fn molt_string_find_slice_attached_body(
                 let needle_ptr = match needle.as_ptr() {
                     Some(ptr) => ptr,
                     None => {
-                        let msg = str_sub_arg_type_msg(_py, "find", needle);
+                        let msg = str_sub_arg_type_msg(_py, NameId::Find, needle);
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
                 };
                 if object_type_id(needle_ptr) != TYPE_ID_STRING {
-                    let msg = str_sub_arg_type_msg(_py, "find", needle);
+                    let msg = str_sub_arg_type_msg(_py, NameId::Find, needle);
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
                 let hay_len = string_len(hay_ptr);
@@ -581,12 +582,12 @@ pub(crate) fn molt_string_rfind_slice_attached_body(
                 let needle_ptr = match needle.as_ptr() {
                     Some(ptr) => ptr,
                     None => {
-                        let msg = str_sub_arg_type_msg(_py, "rfind", needle);
+                        let msg = str_sub_arg_type_msg(_py, NameId::Rfind, needle);
                         return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                     }
                 };
                 if object_type_id(needle_ptr) != TYPE_ID_STRING {
-                    let msg = str_sub_arg_type_msg(_py, "rfind", needle);
+                    let msg = str_sub_arg_type_msg(_py, NameId::Rfind, needle);
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
                 let hay_len = string_len(hay_ptr);
@@ -671,7 +672,7 @@ pub(crate) fn molt_string_index_slice_attached_body(
             .as_ptr()
             .is_some_and(|p| unsafe { object_type_id(p) == TYPE_ID_STRING });
         if !needle_is_str {
-            let msg = str_sub_arg_type_msg(_py, "index", needle);
+            let msg = str_sub_arg_type_msg(_py, NameId::Index, needle);
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }
         let out_bits = molt_string_find_slice_attached_body(
@@ -709,7 +710,7 @@ pub(crate) fn molt_string_rindex_slice_attached_body(
             .as_ptr()
             .is_some_and(|p| unsafe { object_type_id(p) == TYPE_ID_STRING });
         if !needle_is_str {
-            let msg = str_sub_arg_type_msg(_py, "rindex", needle);
+            let msg = str_sub_arg_type_msg(_py, NameId::Rindex, needle);
             return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
         }
         let out_bits = molt_string_rfind_slice_attached_body(
@@ -1039,7 +1040,7 @@ pub(crate) fn molt_string_endswith_slice_attached_body(
 /// "must be str, not <type>" form with "<method>() argument 1 "; 3.12 used the
 /// bare form. Gated on the configured target version (default 3.12) so the
 /// message matches the emulated CPython across 3.12/3.13/3.14 on every arch/OS.
-fn str_sub_arg_type_msg(_py: &PyToken<'_>, method: &str, needle: MoltObject) -> String {
+fn str_sub_arg_type_msg(_py: &PyToken<'_>, method: NameId, needle: MoltObject) -> String {
     if crate::object::ops_sys::runtime_target_at_least(_py, 3, 13) {
         // CPython 3.13+ renders None as the value "None" rather than the type
         // name "NoneType" in this argument-type message; every other type uses
@@ -1049,14 +1050,17 @@ fn str_sub_arg_type_msg(_py: &PyToken<'_>, method: &str, needle: MoltObject) -> 
         } else {
             type_name(_py, needle).into_owned()
         };
-        format!("{method}() argument 1 must be str, not {rendered}")
+        format!(
+            "{}() argument 1 must be str, not {rendered}",
+            method.as_str()
+        )
     } else {
         format!("must be str, not {}", type_name(_py, needle))
     }
 }
 
 fn str_count_arg_type_msg(_py: &PyToken<'_>, needle: MoltObject) -> String {
-    str_sub_arg_type_msg(_py, "count", needle)
+    str_sub_arg_type_msg(_py, NameId::Count, needle)
 }
 
 pub(crate) fn molt_string_count_attached_body(

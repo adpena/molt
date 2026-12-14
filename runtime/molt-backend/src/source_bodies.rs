@@ -2835,7 +2835,7 @@ impl<'t> Emitter<'t> {
         keywords: &[NodeId],
         pos: Option<Position>,
     ) -> Lowered<Operand> {
-        use molt_codegen_abi::object_lifecycle::TYPE_TAG_TUPLE;
+        use molt_codegen_abi::BuiltinTypeTag;
         use molt_discovery::call_arguments::{Step, steps};
         let (callable, mut builder) = match target {
             BuilderTarget::Expanded(callable) => (callable, None),
@@ -2856,7 +2856,7 @@ impl<'t> Emitter<'t> {
                     materialize_tuple,
                 } => {
                     if materialize_tuple {
-                        let tag = self.int(TYPE_TAG_TUPLE);
+                        let tag = self.int(BuiltinTypeTag::Tuple as i64);
                         let constructor = self.emit_value(OpKind::BuiltinType, [tag], pos);
                         let iterable = std::mem::take(&mut values[index]);
                         values[index] =

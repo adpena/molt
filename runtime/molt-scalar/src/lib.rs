@@ -10,6 +10,7 @@
 const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_SCALAR");
 
 pub mod comparison;
+mod rich_compare_generated;
 
 use core::ops::{Add, BitAnd, BitOr, BitXor, Mul, Sub};
 

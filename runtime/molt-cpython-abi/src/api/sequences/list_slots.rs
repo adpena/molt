@@ -5,32 +5,31 @@ use super::*;
 use crate::abi_types::{PyMappingMethods, PySequenceMethods};
 use crate::api::abstract_sequence::{MaterializedPointers, checked_py_ssize};
 use crate::api::{errors, object, refcount::OwnedPyObject, typeobj};
-use std::os::raw::c_void;
 
 static mut LIST_SEQUENCE: PySequenceMethods = PySequenceMethods {
-    sq_length: PyList_Size as *mut c_void,
-    sq_concat: concat as *mut c_void,
-    sq_repeat: repeat as *mut c_void,
-    sq_item: PyList_GetItemRef as *mut c_void,
+    sq_length: Some(PyList_Size),
+    sq_concat: Some(concat),
+    sq_repeat: Some(repeat),
+    sq_item: Some(PyList_GetItemRef),
     was_sq_slice: ptr::null_mut(),
-    sq_ass_item: assign_item as *mut c_void,
+    sq_ass_item: Some(assign_item),
     was_sq_ass_slice: ptr::null_mut(),
-    sq_contains: contains as *mut c_void,
-    sq_inplace_concat: inplace_concat as *mut c_void,
-    sq_inplace_repeat: inplace_repeat as *mut c_void,
+    sq_contains: Some(contains),
+    sq_inplace_concat: Some(inplace_concat),
+    sq_inplace_repeat: Some(inplace_repeat),
 };
 
 static mut LIST_MAPPING: PyMappingMethods = PyMappingMethods {
-    mp_length: PyList_Size as *mut c_void,
-    mp_subscript: subscript as *mut c_void,
-    mp_ass_subscript: assign_subscript as *mut c_void,
+    mp_length: Some(PyList_Size),
+    mp_subscript: Some(subscript),
+    mp_ass_subscript: Some(assign_subscript),
 };
 
 /// Called once by builtin type initialization before any type is published.
 pub(crate) unsafe fn initialize() {
     unsafe {
-        crate::abi_types::PyList_Type.tp_as_sequence = (&raw mut LIST_SEQUENCE).cast();
-        crate::abi_types::PyList_Type.tp_as_mapping = (&raw mut LIST_MAPPING).cast();
+        crate::abi_types::PyList_Type.tp_as_sequence = &raw mut LIST_SEQUENCE;
+        crate::abi_types::PyList_Type.tp_as_mapping = &raw mut LIST_MAPPING;
     }
 }
 

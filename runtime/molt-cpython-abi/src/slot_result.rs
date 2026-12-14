@@ -10,6 +10,8 @@
 //! version does ([`SlotTypeNames`]). Names are bytes, so a class name with a
 //! lone surrogate reaches the message as CPython's `%U` keeps it.
 
+use molt_codegen_abi::NameId;
+
 /// A special method whose result type CPython checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotResult {
@@ -47,7 +49,7 @@ pub const fn modern_slot_result_texts(major: i64, minor: i64) -> bool {
 /// Whether the configured target uses the 3.15 texts (native callers; the
 /// runtime implements this hook from its own version authority).
 pub(crate) fn target_uses_modern_texts() -> bool {
-    unsafe { (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 15) }
+    crate::hooks::target_python_version().at_least(3, 15)
 }
 
 /// A native type's full name in the target's texts: `tp_name` before 3.15,
@@ -139,21 +141,25 @@ pub(crate) unsafe fn native_slot_subclass_warning(
 
 impl SlotResult {
     pub const fn method(self) -> &'static str {
+        self.name_id().as_str()
+    }
+
+    pub const fn name_id(self) -> NameId {
         match self {
-            Self::Index => "__index__",
-            Self::Int => "__int__",
-            Self::Float => "__float__",
-            Self::Complex => "__complex__",
-            Self::Str => "__str__",
-            Self::Repr => "__repr__",
-            Self::Bytes => "__bytes__",
-            Self::Iter => "__iter__",
-            Self::Await => "__await__",
-            Self::Bool => "__bool__",
-            Self::LengthHint => "__length_hint__",
-            Self::Format => "__format__",
-            Self::Buffer => "__buffer__",
-            Self::Annotate => "__annotate__",
+            Self::Index => NameId::DunderIndex,
+            Self::Int => NameId::DunderInt,
+            Self::Float => NameId::DunderFloat,
+            Self::Complex => NameId::DunderComplex,
+            Self::Str => NameId::DunderStr,
+            Self::Repr => NameId::DunderRepr,
+            Self::Bytes => NameId::DunderBytes,
+            Self::Iter => NameId::DunderIter,
+            Self::Await => NameId::DunderAwait,
+            Self::Bool => NameId::DunderBool,
+            Self::LengthHint => NameId::DunderLengthHint,
+            Self::Format => NameId::DunderFormat,
+            Self::Buffer => NameId::DunderBuffer,
+            Self::Annotate => NameId::DunderAnnotate,
         }
     }
 

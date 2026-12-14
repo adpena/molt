@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::mem;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
+use molt_codegen_abi::ComplexParts;
 use molt_codegen_abi::{INT_MAX_INLINE, INT_MIN_INLINE, fits_inline_int};
 use molt_cpython_abi::slot_result::SlotResult;
 use molt_obj_model::MoltObject;
@@ -17,13 +18,6 @@ use crate::{
     class_name_for_error, exception_pending, maybe_ptr_from_bits, obj_from_bits, object_type_id,
     raise_exception, runtime_state_for_gil, type_of_bits,
 };
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ComplexParts {
-    pub(crate) re: f64,
-    pub(crate) im: f64,
-}
 
 fn builtin_int_bits_for_gil() -> Option<u64> {
     let state = runtime_state_for_gil()?;
@@ -115,8 +109,8 @@ pub(crate) fn complex_ptr_from_bits(bits: u64) -> Option<*mut u8> {
     }
 }
 
-pub(crate) unsafe fn complex_ref(ptr: *mut u8) -> &'static ComplexParts {
-    unsafe { &*(ptr as *const ComplexParts) }
+pub(crate) unsafe fn complex_parts(ptr: *const u8) -> ComplexParts {
+    unsafe { ptr.cast::<ComplexParts>().read() }
 }
 
 pub(crate) fn complex_bits(_py: &PyToken<'_>, re: f64, im: f64) -> u64 {
@@ -126,7 +120,7 @@ pub(crate) fn complex_bits(_py: &PyToken<'_>, re: f64, im: f64) -> u64 {
         return MoltObject::none().bits();
     }
     unsafe {
-        std::ptr::write(ptr as *mut ComplexParts, ComplexParts { re, im });
+        ptr.cast::<ComplexParts>().write(ComplexParts { re, im });
     }
     MoltObject::from_ptr(ptr).bits()
 }
@@ -136,7 +130,7 @@ pub(crate) fn complex_from_obj_strict(
     obj: MoltObject,
 ) -> Result<Option<ComplexParts>, ()> {
     if let Some(ptr) = complex_ptr_from_bits(obj.bits()) {
-        return Ok(Some(unsafe { *complex_ref(ptr) }));
+        return Ok(Some(unsafe { complex_parts(ptr) }));
     }
     if let Some(re) = as_float_extended(obj) {
         return Ok(Some(ComplexParts { re, im: 0.0 }));
@@ -182,7 +176,7 @@ pub(crate) fn complex_operand(
     obj: MoltObject,
 ) -> Result<Option<ComplexOperand>, ()> {
     if let Some(ptr) = complex_ptr_from_bits(obj.bits()) {
-        return Ok(Some(ComplexOperand::Complex(unsafe { *complex_ref(ptr) })));
+        return Ok(Some(ComplexOperand::Complex(unsafe { complex_parts(ptr) })));
     }
     Ok(complex_from_obj_strict(_py, obj)?.map(|parts| ComplexOperand::Real(parts.re)))
 }
@@ -775,7 +769,7 @@ pub(crate) fn index_integral_payload_bits(bits: u64) -> Option<u64> {
 /// Project an integer to a bounded scalar while its storage owner is live.
 /// Overflow carries only its sign so clipping and checked conversions share
 /// this path without copying the arbitrary-precision magnitude.
-fn bounded_integral_bits(bits: u64) -> Option<Result<i64, Sign>> {
+pub(crate) fn bounded_integral_bits(bits: u64) -> Option<Result<i64, Sign>> {
     let payload = index_integral_payload_bits(bits)?;
     let obj = obj_from_bits(payload);
     if let Some(value) = obj.as_int() {
@@ -3508,17 +3502,14 @@ mod float_conversion_tests {
                 NATIVE_FLOAT_FAILURE.store(failure as usize, Ordering::SeqCst);
                 INDEX_CALLS.store(0, Ordering::SeqCst);
                 let mut methods: PyNumberMethods = std::mem::zeroed();
-                methods.nb_float = native_float_failure as *const () as *mut std::ffi::c_void;
-                methods.nb_index = native_index_forbidden as *const () as *mut std::ffi::c_void;
+                methods.nb_float = Some(native_float_failure);
+                methods.nb_index = Some(native_index_forbidden);
                 let mut ty: PyTypeObject = std::mem::zeroed();
-                ty.ob_base.ob_base.ob_refcnt = IMMORTAL_REFCNT;
+                ty.ob_base.ob_base.refcount.set(IMMORTAL_REFCNT);
                 ty.ob_base.ob_base.ob_type = &raw mut PyType_Type;
                 ty.tp_name = c"NativeFloatFailure".as_ptr();
-                ty.tp_as_number = (&mut methods as *mut PyNumberMethods).cast();
-                let mut op = PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &mut ty,
-                };
+                ty.tp_as_number = &raw mut methods;
+                let mut op = PyObject::new(1, &mut ty);
                 assert_eq!(numbers::PyFloat_AsDouble(&mut op), -1.0);
                 let raised = errors::PyErr_GetRaisedException();
                 let raised_owner = refcount::OwnedPyObject::from_owned(raised);

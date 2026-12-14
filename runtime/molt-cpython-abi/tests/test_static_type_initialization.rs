@@ -55,12 +55,12 @@ fn concurrent_and_repeated_bootstrap_preserves_live_builtin_shells() {
         (*tuple).tp_version_tag = 0x13579;
         (*tuple).tp_flags |= Py_TPFLAGS_VALID_VERSION_TAG;
         let flags = (*tuple).tp_flags;
-        let refcount = (*tuple).ob_base.ob_base.ob_refcnt;
+        let refcount = (*tuple).ob_base.ob_base.refcount.get();
         for _ in 0..16 {
             molt_cpython_abi_init();
             assert_eq!((*tuple).tp_flags, flags);
             assert_eq!((*tuple).tp_version_tag, 0x13579);
-            assert_eq!((*tuple).ob_base.ob_base.ob_refcnt, refcount);
+            assert_eq!((*tuple).ob_base.ob_base.refcount.get(), refcount);
         }
     }
 }

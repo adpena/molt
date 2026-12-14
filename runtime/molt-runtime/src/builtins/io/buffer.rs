@@ -31,41 +31,18 @@ pub(super) unsafe fn memory_backend_ptr_from_bits(
     }
 }
 
-pub(super) unsafe fn memory_backend_vec_ref_from_bits(
-    _py: &PyToken<'_>,
+pub(super) unsafe fn memory_backend_bytes_from_bits(
+    py: &PyToken<'_>,
     mem_bits: u64,
-) -> Result<&'static crate::object::molt_vec::MoltVec<u8>, u64> {
-    unsafe {
-        if mem_bits == 0 || obj_from_bits(mem_bits).is_none() {
-            return Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "memory backend missing",
-            ));
-        }
-        let Some(ptr) = obj_from_bits(mem_bits).as_ptr() else {
-            return Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "memory backend missing",
-            ));
-        };
-        if object_type_id(ptr) != TYPE_ID_BYTEARRAY {
-            return Err(raise_exception::<_>(
-                _py,
-                BuiltinExc::RuntimeError,
-                "memory backend is not bytearray",
-            ));
-        }
-        Ok(bytearray_vec_ref(ptr))
-    }
+) -> Result<&'static [u8], u64> {
+    unsafe { memory_backend_ptr_from_bits(py, mem_bits).map(|ptr| bytearray_bytes(ptr)) }
 }
 
-pub(super) unsafe fn memory_backend_vec_ref(
-    _py: &PyToken<'_>,
+pub(super) unsafe fn memory_backend_bytes(
+    py: &PyToken<'_>,
     handle: &mut MoltFileHandle,
-) -> Result<&'static crate::object::molt_vec::MoltVec<u8>, u64> {
-    unsafe { memory_backend_vec_ref_from_bits(_py, memory_backend_bits(handle)) }
+) -> Result<&'static [u8], u64> {
+    unsafe { memory_backend_bytes_from_bits(py, memory_backend_bits(handle)) }
 }
 
 pub(super) unsafe fn memory_backend_bits(handle: &MoltFileHandle) -> u64 {
@@ -119,7 +96,7 @@ pub(super) unsafe fn backend_read_bytes(
                 .map_err(BackendReadError::Io),
             MoltFileBackend::Memory(mem) => {
                 let (data, len) = {
-                    let bytes = memory_backend_vec_ref_from_bits(_py, mem_bits)
+                    let bytes = memory_backend_bytes_from_bits(_py, mem_bits)
                         .map_err(BackendReadError::Pending)?;
                     (bytes.as_ptr(), bytes.len())
                 };
@@ -164,7 +141,7 @@ pub(super) unsafe fn buffered_read_reserve_hint(
                 file_remaining_bytes_hint(file).map(|n| n.saturating_add(unread))
             }
             MoltFileBackend::Memory(mem) => {
-                memory_backend_vec_ref_from_bits(_py, memory_backend_bits(handle))
+                memory_backend_bytes_from_bits(_py, memory_backend_bits(handle))
                     .ok()
                     .map(|data| data.len().saturating_sub(mem.pos).saturating_add(unread))
             }
@@ -303,7 +280,7 @@ pub(super) unsafe fn backend_seek(
                     std::io::SeekFrom::Start(pos) => i128::from(pos),
                     std::io::SeekFrom::Current(delta) => mem.pos as i128 + i128::from(delta),
                     std::io::SeekFrom::End(delta) => {
-                        memory_backend_vec_ref(_py, handle)?.len() as i128 + i128::from(delta)
+                        memory_backend_bytes(_py, handle)?.len() as i128 + i128::from(delta)
                     }
                 }
                 .max(0);

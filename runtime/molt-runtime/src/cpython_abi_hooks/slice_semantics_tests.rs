@@ -291,16 +291,16 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
         // ingress later adds a stable runtime hold and one C-header bias; the
         // slice additionally owns a runtime edge and one private C mirror.
         let start_owner = refcount::OwnedPyObject::from_owned(
-            molt_cpython_abi::api::numbers::PyLong_FromLong(1002),
+            molt_cpython_abi::api::numbers::PyLong_FromLong(1102),
         );
         let stop_owner = refcount::OwnedPyObject::from_owned(
-            molt_cpython_abi::api::numbers::PyLong_FromLong(1005),
+            molt_cpython_abi::api::numbers::PyLong_FromLong(1105),
         );
         let start = start_owner.as_ptr();
         let stop = stop_owner.as_ptr();
         assert!(!start.is_null() && !stop.is_null());
-        assert_eq!((*start).ob_refcnt, 1);
-        assert_eq!((*stop).ob_refcnt, 1);
+        assert_eq!((*start).refcount.get(), 1);
+        assert_eq!((*stop).refcount.get(), 1);
         let first = refcount::OwnedPyObject::from_owned(slice::PySlice_New(
             start,
             stop,
@@ -310,7 +310,7 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
         let fields = [start, stop]
             .map(|pointer| GLOBAL_BRIDGE.molt_handle_for_pyobj(pointer).unwrap().bits());
         let check = |slice_count: usize| {
-            for (pointer, bits, expected) in [(start, fields[0], 1002), (stop, fields[1], 1005)] {
+            for (pointer, bits, expected) in [(start, fields[0], 1102), (stop, fields[1], 1105)] {
                 assert_eq!(
                     molt_cpython_abi::api::numbers::PyLong_AsLongLong(pointer),
                     expected
@@ -326,7 +326,7 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
                     slice_count
                 );
                 assert_eq!(
-                    (*pointer).ob_refcnt,
+                    (*pointer).refcount.get(),
                     1 + slice_count as isize + isize::from(slice_count != 0),
                     "one original C owner, each mirror, and one runtime-owner bias",
                 );

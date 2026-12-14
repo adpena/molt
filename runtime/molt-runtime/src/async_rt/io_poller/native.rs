@@ -1,4 +1,5 @@
 use super::*;
+use molt_codegen_abi::IoEvents;
 
 #[cfg(molt_has_net_io)]
 pub(super) fn socket_debug_fd(socket_ptr: *mut u8) -> Option<i64> {
@@ -39,7 +40,7 @@ fn stream_debug_fd(_stream: &MioTcpStream) -> i64 {
 #[cfg(molt_has_net_io)]
 pub(super) struct IoWaiter {
     pub(super) socket_id: usize,
-    pub(super) events: u32,
+    pub(super) events: IoEvents,
 }
 
 #[cfg(molt_has_net_io)]
@@ -142,7 +143,7 @@ pub(crate) struct IoPoller {
     pub(super) tokens: Mutex<HashMap<Token, usize>>,
     pub(super) sockets: Mutex<HashMap<usize, IoSocketEntry>>,
     pub(super) waiters: Mutex<HashMap<PtrSlot, IoWaiter>>,
-    pub(super) ready: Mutex<HashMap<PtrSlot, u32>>,
+    pub(super) ready: Mutex<HashMap<PtrSlot, IoEvents>>,
 }
 
 impl IoPoller {
@@ -231,7 +232,7 @@ impl IoPoller {
         &self,
         future_ptr: *mut u8,
         socket_ptr: *mut u8,
-        events: u32,
+        events: IoEvents,
     ) -> Result<(), std::io::Error> {
         if future_ptr.is_null() || socket_ptr.is_null() {
             return Err(std::io::Error::new(
@@ -338,7 +339,7 @@ impl IoPoller {
         &self,
         future_ptr: *mut u8,
         ws_ptr: *mut u8,
-        events: u32,
+        events: IoEvents,
         stream: Option<MioTcpStream>,
     ) -> Result<(), std::io::Error> {
         if future_ptr.is_null() || ws_ptr.is_null() {
@@ -477,7 +478,7 @@ impl IoPoller {
         }
     }
 
-    pub(super) fn mark_ready(&self, future_ptr: PtrSlot, ready: u32) {
+    pub(super) fn mark_ready(&self, future_ptr: PtrSlot, ready: IoEvents) {
         let mut ready_map = self.ready.lock().unwrap();
         ready_map
             .entry(future_ptr)
@@ -485,7 +486,7 @@ impl IoPoller {
             .or_insert(ready);
     }
 
-    pub(crate) fn take_ready(&self, future_ptr: *mut u8) -> Option<u32> {
+    pub(crate) fn take_ready(&self, future_ptr: *mut u8) -> Option<IoEvents> {
         if future_ptr.is_null() {
             return None;
         }
@@ -532,7 +533,7 @@ impl IoPoller {
             }
             for waiter in entry.blocking_waiters.drain() {
                 let mut guard = waiter.ready.lock().unwrap();
-                *guard = Some(IO_EVENT_ERROR);
+                *guard = Some(IoEvents::ERROR);
                 drop(guard);
                 waiter.condvar.notify_all();
             }
@@ -541,7 +542,7 @@ impl IoPoller {
             let _ = self.waker.wake();
             self.deregister_entry(entry);
             for future in ready_futures {
-                self.mark_ready(future, IO_EVENT_ERROR);
+                self.mark_ready(future, IoEvents::ERROR);
                 let _ = wake_await_waiters(_py, future.0);
             }
         }
@@ -550,9 +551,9 @@ impl IoPoller {
     pub(crate) fn wait_blocking(
         &self,
         socket_ptr: *mut u8,
-        events: u32,
+        events: IoEvents,
         timeout: Option<Duration>,
-    ) -> Result<u32, std::io::Error> {
+    ) -> Result<IoEvents, std::io::Error> {
         if socket_ptr.is_null() {
             return Err(std::io::Error::new(
                 ErrorKind::InvalidInput,
@@ -700,12 +701,12 @@ impl IoPoller {
     }
 }
 
-fn interest_from_events(events: u32) -> Interest {
+fn interest_from_events(events: IoEvents) -> Interest {
     let mut interest = None;
-    if (events & IO_EVENT_READ) != 0 {
+    if events.intersects(IoEvents::READ) {
         interest = Some(Interest::READABLE);
     }
-    if (events & IO_EVENT_WRITE) != 0 {
+    if events.intersects(IoEvents::WRITE) {
         interest = Some(match interest {
             Some(existing) => existing | Interest::WRITABLE,
             None => Interest::WRITABLE,
@@ -751,7 +752,7 @@ mod tests {
             waiter,
             IoWaiter {
                 socket_id,
-                events: IO_EVENT_READ,
+                events: IoEvents::READ,
             },
         );
         poller.sockets.lock().unwrap().insert(
@@ -764,7 +765,7 @@ mod tests {
             ),
         );
         poller.tokens.lock().unwrap().insert(token, socket_id);
-        poller.ready.lock().unwrap().insert(waiter, IO_EVENT_ERROR);
+        poller.ready.lock().unwrap().insert(waiter, IoEvents::ERROR);
 
         poller.rollback_wait_registration(IoRegistrationRollback {
             socket_id,
@@ -794,7 +795,7 @@ mod tests {
             waiter,
             IoWaiter {
                 socket_id,
-                events: IO_EVENT_WRITE,
+                events: IoEvents::WRITE,
             },
         );
         poller.sockets.lock().unwrap().insert(
@@ -830,7 +831,7 @@ mod tests {
         let socket_id = 0x2000usize;
         let token = Token(13);
         let waiter = Arc::new(BlockingWaiter {
-            events: IO_EVENT_WRITE,
+            events: IoEvents::WRITE,
             ready: Mutex::new(None),
             condvar: Condvar::new(),
         });
@@ -869,7 +870,7 @@ mod tests {
         let socket_id = 0x2000usize;
         let token = Token(14);
         let waiter = Arc::new(BlockingWaiter {
-            events: IO_EVENT_READ,
+            events: IoEvents::READ,
             ready: Mutex::new(None),
             condvar: Condvar::new(),
         });

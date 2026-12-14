@@ -195,9 +195,9 @@ unsafe extern "C" fn classmethod_get(
     }
 }
 
-unsafe extern "C" fn method_vectorcall(
+pub(crate) unsafe extern "C" fn method_vectorcall(
     descr: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
@@ -282,10 +282,6 @@ unsafe extern "C" fn classmethod_call(
         }
     };
     result
-}
-
-pub(crate) fn completes_vectorcall(call: PyVectorcallFunc) -> bool {
-    std::ptr::fn_addr_eq(call, method_vectorcall as PyVectorcallFunc)
 }
 
 pub(crate) fn completes_call_operands(

@@ -1,29 +1,11 @@
 //! Physical partial construction and state, following CPython's partial type.
 use super::*;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::NativeCallableSpec;
+use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{NativeDescriptorFlavor, NativeDescriptorSpec};
+use molt_codegen_abi::PartialMember;
 use molt_runtime_core::ProtectedRuntimeValue as Value;
-
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum PartialMember {
-    Function,
-    Arguments,
-    Keywords,
-    Dictionary,
-}
-
-impl PartialMember {
-    fn from_operation(value: u32) -> Option<Self> {
-        match value {
-            0 => Some(Self::Function),
-            1 => Some(Self::Arguments),
-            2 => Some(Self::Keywords),
-            3 => Some(Self::Dictionary),
-            _ => None,
-        }
-    }
-}
 
 fn partial_pointer(py: &PyToken<'_>, bits: u64) -> Option<*mut u8> {
     let pointer = obj_from_bits(bits).as_ptr().filter(|pointer| {
@@ -73,7 +55,7 @@ pub(super) fn publish_members(py: &PyToken<'_>, class: u64, namespace: *mut u8) 
             py,
             NativeDescriptorSpec {
                 flavor: NativeDescriptorFlavor::Member,
-                operation: member as u32,
+                operation: NativeDescriptorSelector::Partial(member),
                 owner: class,
                 name: key.bits(),
                 doc: MoltObject::none().bits(),
@@ -117,7 +99,7 @@ pub(super) fn publish_members(py: &PyToken<'_>, class: u64, namespace: *mut u8) 
         py,
         NativeDescriptorSpec {
             flavor: NativeDescriptorFlavor::GetSet,
-            operation: PartialMember::Dictionary as u32,
+            operation: NativeDescriptorSelector::Partial(PartialMember::Dictionary),
             owner: class,
             name: name.bits(),
             doc: MoltObject::none().bits(),
@@ -164,11 +146,17 @@ pub(crate) fn molt_functools_partial_member_get_attached_body(
             .and_then(|pointer| unsafe {
                 crate::object::layout::native_descriptor_operation(pointer)
             });
-        let value = match operation.and_then(PartialMember::from_operation) {
-            Some(PartialMember::Function) => unsafe { partial_func_bits(pointer) },
-            Some(PartialMember::Arguments) => unsafe { partial_args_bits(pointer) },
-            Some(PartialMember::Keywords) => unsafe { partial_kwargs_bits(pointer) },
-            Some(PartialMember::Dictionary) => {
+        let value = match operation {
+            Some(NativeDescriptorSelector::Partial(PartialMember::Function)) => unsafe {
+                (*pointer.cast::<FunctoolsPartialPayload>()).func
+            },
+            Some(NativeDescriptorSelector::Partial(PartialMember::Arguments)) => unsafe {
+                (*pointer.cast::<FunctoolsPartialPayload>()).args
+            },
+            Some(NativeDescriptorSelector::Partial(PartialMember::Keywords)) => unsafe {
+                (*pointer.cast::<FunctoolsPartialPayload>()).kwargs
+            },
+            Some(NativeDescriptorSelector::Partial(PartialMember::Dictionary)) => {
                 let dictionary = unsafe { crate::instance_dict_bits(pointer) };
                 if dictionary != 0 {
                     dictionary
@@ -310,7 +298,9 @@ pub(crate) fn molt_functools_partial_new_attached_body(
                             .is(fn_key!(molt_functools_partial_call))
                 });
             if native_call || crate::object::ops_sys::runtime_target_at_least(py, 3, 13) {
-                let stored = Value::retain(py.core_token(), unsafe { partial_args_bits(pointer) });
+                let stored = Value::retain(py.core_token(), unsafe {
+                    (*pointer.cast::<FunctoolsPartialPayload>()).args
+                });
                 let stored_ptr = obj_from_bits(stored.bits()).as_ptr().unwrap();
                 let Some(stored) = (unsafe {
                     crate::object::seq_access::snapshot(
@@ -325,9 +315,11 @@ pub(crate) fn molt_functools_partial_new_attached_body(
                 combined.extend_from_slice(&positional);
                 positional = combined;
                 inherited_keywords = Some(Value::retain(py.core_token(), unsafe {
-                    partial_kwargs_bits(pointer)
+                    (*pointer.cast::<FunctoolsPartialPayload>()).kwargs
                 }));
-                function = Value::retain(py.core_token(), unsafe { partial_func_bits(pointer) });
+                function = Value::retain(py.core_token(), unsafe {
+                    (*pointer.cast::<FunctoolsPartialPayload>()).func
+                });
             }
         }
         let Some(positional) = tuple(py, &positional) else {
@@ -386,9 +378,13 @@ pub(crate) fn molt_functools_partial_new_attached_body(
             return MoltObject::none().bits();
         };
         unsafe {
-            partial_set_func_bits(pointer, function.into_bits());
-            partial_set_args_bits(pointer, positional.into_bits());
-            partial_set_kwargs_bits(pointer, dictionary.into_bits());
+            pointer
+                .cast::<FunctoolsPartialPayload>()
+                .write(FunctoolsPartialPayload {
+                    func: function.into_bits(),
+                    args: positional.into_bits(),
+                    kwargs: dictionary.into_bits(),
+                });
         }
         instance
     })
@@ -403,9 +399,15 @@ pub(crate) fn molt_functools_partial_reduce_attached_body(
             return MoltObject::none().bits();
         };
         let class = Value::retain(py.core_token(), unsafe { object_class_bits(pointer) });
-        let function = Value::retain(py.core_token(), unsafe { partial_func_bits(pointer) });
-        let args = Value::retain(py.core_token(), unsafe { partial_args_bits(pointer) });
-        let keywords = Value::retain(py.core_token(), unsafe { partial_kwargs_bits(pointer) });
+        let function = Value::retain(py.core_token(), unsafe {
+            (*pointer.cast::<FunctoolsPartialPayload>()).func
+        });
+        let args = Value::retain(py.core_token(), unsafe {
+            (*pointer.cast::<FunctoolsPartialPayload>()).args
+        });
+        let keywords = Value::retain(py.core_token(), unsafe {
+            (*pointer.cast::<FunctoolsPartialPayload>()).kwargs
+        });
         let dictionary = unsafe { crate::instance_dict_bits(pointer) };
         let dictionary = Value::retain(
             py.core_token(),
@@ -497,23 +499,15 @@ pub(crate) fn molt_functools_partial_setstate_attached_body(
         };
         let dictionary =
             (!obj_from_bits(state[3]).is_none()).then(|| Value::retain(py.core_token(), state[3]));
+        let payload = pointer.cast::<FunctoolsPartialPayload>();
         // CPython commits and retires each native field in order. A finalizer
         // can reenter after any individual store; subsequent displaced owners
         // must therefore be read at their own transition, not snapshotted here.
-        let old = unsafe { partial_func_bits(pointer) };
-        unsafe {
-            partial_set_func_bits(pointer, function.into_bits());
-        }
+        let old = unsafe { std::mem::replace(&mut (*payload).func, function.into_bits()) };
         dec_ref_bits(py, old);
-        let old = unsafe { partial_args_bits(pointer) };
-        unsafe {
-            partial_set_args_bits(pointer, args.into_bits());
-        }
+        let old = unsafe { std::mem::replace(&mut (*payload).args, args.into_bits()) };
         dec_ref_bits(py, old);
-        let old = unsafe { partial_kwargs_bits(pointer) };
-        unsafe {
-            partial_set_kwargs_bits(pointer, keywords.into_bits());
-        }
+        let old = unsafe { std::mem::replace(&mut (*payload).kwargs, keywords.into_bits()) };
         dec_ref_bits(py, old);
         let old = unsafe { crate::instance_dict_bits(pointer) };
         // The physical partial protocol owns this slot. The admitted 3.12
@@ -621,9 +615,15 @@ pub(crate) fn molt_functools_partial_repr_attached_body(
                 MoltObject::from_ptr(text).bits()
             };
         }
-        let function = Value::retain(py.core_token(), unsafe { partial_func_bits(pointer) });
-        let args = Value::retain(py.core_token(), unsafe { partial_args_bits(pointer) });
-        let keywords = Value::retain(py.core_token(), unsafe { partial_kwargs_bits(pointer) });
+        let function = Value::retain(py.core_token(), unsafe {
+            (*pointer.cast::<FunctoolsPartialPayload>()).func
+        });
+        let args = Value::retain(py.core_token(), unsafe {
+            (*pointer.cast::<FunctoolsPartialPayload>()).args
+        });
+        let keywords = Value::retain(py.core_token(), unsafe {
+            (*pointer.cast::<FunctoolsPartialPayload>()).kwargs
+        });
         let args_pointer = obj_from_bits(args.bits()).as_ptr().unwrap();
         let Some(args) = (unsafe {
             crate::object::seq_access::snapshot(py, args_pointer, "partial repr arguments")
@@ -665,7 +665,11 @@ pub(crate) fn molt_functools_partial_repr_attached_body(
             {
                 Ok(Some(bits)) => Value::retain(py.core_token(), bits),
                 Ok(None) => {
-                    return raise_exception::<u64>(py, BuiltinExc::AttributeError, "__module__");
+                    return raise_exception::<u64>(
+                        py,
+                        BuiltinExc::AttributeError,
+                        crate::NameId::DunderModule.as_str(),
+                    );
                 }
                 Err(()) => return MoltObject::none().bits(),
             };

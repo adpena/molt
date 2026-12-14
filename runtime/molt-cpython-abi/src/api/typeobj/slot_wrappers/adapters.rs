@@ -175,10 +175,8 @@ unsafe fn index(self_: *mut PyObject, object: *mut PyObject, adjust: bool) -> Op
     if adjust && value < 0 {
         let ty = unsafe { crate::bridge::semantic_type(self_) };
         if !ty.is_null() {
-            let table = unsafe { (*ty).tp_as_sequence }.cast::<PySequenceMethods>();
-            if !table.is_null() && !unsafe { (*table).sq_length }.is_null() {
-                let length: unsafe extern "C" fn(*mut PyObject) -> Py_ssize_t =
-                    unsafe { std::mem::transmute((*table).sq_length) };
+            let table = unsafe { (*ty).tp_as_sequence };
+            if let Some(length) = unsafe { table.as_ref() }.and_then(|table| table.sq_length) {
                 let length = unsafe { length(self_) };
                 if unsafe {
                     errors::check_native_status(

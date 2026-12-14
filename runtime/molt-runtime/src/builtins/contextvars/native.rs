@@ -1,7 +1,7 @@
 //! Lazy native class and callable projections of the Context owner.
 use super::*;
-use crate::BuiltinExc;
 use crate::builtins::functions::native_callable::{NativeCallableKind as Kind, NativeCallableSpec};
+use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::native_descriptors::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
 };
@@ -12,6 +12,7 @@ use crate::builtins::types::{
 use crate::object::class_storage::ClassSlotPolicy;
 use crate::object::seq_access::with_immutable_tuple_slice;
 use crate::state::runtime_state::runtime_state;
+use crate::{BuiltinExc, NameId, RuntimeName};
 use std::sync::atomic::AtomicU64;
 
 fn text(py: &PyToken<'_>, s: &str) -> u64 {
@@ -22,21 +23,29 @@ fn text(py: &PyToken<'_>, s: &str) -> u64 {
         MoltObject::from_ptr(p).bits()
     }
 }
-fn put(py: &PyToken<'_>, dict: *mut u8, name: &str, value: u64) -> bool {
-    if exception_pending(py) {
+fn put(py: &PyToken<'_>, dict: *mut u8, key: Option<u64>, value: u64) -> bool {
+    let Some(key) = key else {
         return false;
-    }
-    let key = text(py, name);
+    };
     if exception_pending(py) {
+        dec_ref_bits(py, key);
         return false;
     }
     let stored = unsafe { crate::dict_set_in_place(py, dict, key, value) };
     dec_ref_bits(py, key);
     stored
 }
-fn descriptor(py: &PyToken<'_>, class: u64, dict: *mut u8, name: &str, operation: u32) -> bool {
-    let key = text(py, name);
+fn descriptor(py: &PyToken<'_>, class: u64, dict: *mut u8, property: ContextProperty) -> bool {
+    let key = match property {
+        ContextProperty::VariableName => NameId::Name.owned_bits(py),
+        ContextProperty::TokenVariable => NameId::Var.owned_bits(py),
+        ContextProperty::TokenOldValue => NameId::OldValue.owned_bits(py),
+    };
+    let Some(key) = key else {
+        return false;
+    };
     if exception_pending(py) {
+        dec_ref_bits(py, key);
         return false;
     }
     let getter =
@@ -48,12 +57,12 @@ fn descriptor(py: &PyToken<'_>, class: u64, dict: *mut u8, name: &str, operation
     let desc = alloc_native_descriptor(
         py,
         NativeDescriptorSpec {
-            flavor: if operation == 1 {
+            flavor: if property == ContextProperty::VariableName {
                 NativeDescriptorFlavor::Member
             } else {
                 NativeDescriptorFlavor::GetSet
             },
-            operation,
+            operation: NativeDescriptorSelector::Context(property),
             owner: class,
             name: key,
             doc: none(),
@@ -62,12 +71,12 @@ fn descriptor(py: &PyToken<'_>, class: u64, dict: *mut u8, name: &str, operation
             deleter: none(),
         },
     );
-    dec_ref_bits(py, key);
     dec_ref_bits(py, getter);
     if exception_pending(py) {
+        dec_ref_bits(py, key);
         return false;
     }
-    let ok = put(py, dict, name, desc);
+    let ok = put(py, dict, Some(key), desc);
     dec_ref_bits(py, desc);
     ok
 }
@@ -77,7 +86,9 @@ fn layout<T>(shape: ObjectShapeId, weakref: bool) -> RuntimeClassLayout {
         native_module: None,
         // The shared class lifecycle owns the trailing dictionary word even
         // when Python attributes are forbidden. It must not alias T's fields.
-        layout_size: (std::mem::size_of::<T>() + std::mem::size_of::<u64>()) as i64,
+        layout_size: (std::mem::size_of::<T>()
+            + std::mem::size_of::<molt_codegen_abi::InstanceDictTail>())
+            as i64,
         instance_shape: Some(shape),
         native_slots: Some(ClassSlotPolicy {
             allows_dict: false,
@@ -92,7 +103,7 @@ fn class(
     name: &str,
     layout: RuntimeClassLayout,
     methods: &[Method<'_>],
-    properties: &[(&str, u32)],
+    properties: &[ContextProperty],
     extra: impl FnOnce(u64, *mut u8) -> bool,
 ) -> u64 {
     if exception_pending(py) {
@@ -116,7 +127,7 @@ fn class(
         |bits, dict| {
             if context_shape.is_some() {
                 let module = text(py, "_contextvars");
-                let ok = put(py, dict, "__module__", module);
+                let ok = put(py, dict, NameId::DunderModule.owned_bits(py), module);
                 dec_ref_bits(py, module);
                 if !ok {
                     return false;
@@ -125,8 +136,8 @@ fn class(
             if !crate::builtins::types::configure_runtime_class_methods(py, bits, dict, methods) {
                 return false;
             }
-            for &(name, op) in properties {
-                if !descriptor(py, bits, dict, name, op) {
+            for &property in properties {
+                if !descriptor(py, bits, dict, property) {
                     return false;
                 }
             }
@@ -244,7 +255,7 @@ pub(crate) fn context_class(py: &PyToken<'_>) -> u64 {
         layout::<Context>(ObjectShapeId::Context, true),
         &methods,
         &[],
-        |_, dict| put(py, dict, "__hash__", none()),
+        |_, dict| put(py, dict, NameId::DunderHash.owned_bits(py), none()),
     )
 }
 pub(crate) fn variable_class(py: &PyToken<'_>) -> u64 {
@@ -296,7 +307,7 @@ pub(crate) fn variable_class(py: &PyToken<'_>) -> u64 {
         "ContextVar",
         layout::<Variable>(ObjectShapeId::ContextVar, false),
         &methods,
-        &[("name", 1)],
+        &[ContextProperty::VariableName],
         |_, _| true,
     )
 }
@@ -343,13 +354,17 @@ pub(crate) fn token_class(py: &PyToken<'_>) -> u64 {
         "Token",
         layout::<Token>(ObjectShapeId::ContextToken, false),
         &methods[..count],
-        &[("var", 2), ("old_value", 3)],
+        &[
+            ContextProperty::TokenVariable,
+            ContextProperty::TokenOldValue,
+        ],
         |_, dict| {
             let missing = missing(py);
             if exception_pending(py) {
                 return false;
             }
-            put(py, dict, "MISSING", missing) && put(py, dict, "__hash__", none())
+            put(py, dict, NameId::TokenMissing.owned_bits(py), missing)
+                && put(py, dict, NameId::DunderHash.owned_bits(py), none())
         },
     )
 }
@@ -379,7 +394,7 @@ fn missing(py: &PyToken<'_>) -> u64 {
             &[],
             |_, dict| {
                 let module = text(py, "Token");
-                let ok = put(py, dict, "__module__", module);
+                let ok = put(py, dict, NameId::DunderModule.owned_bits(py), module);
                 dec_ref_bits(py, module);
                 ok
             },
@@ -387,23 +402,27 @@ fn missing(py: &PyToken<'_>) -> u64 {
         alloc(py, cls, ()).unwrap_or(0)
     })
 }
-fn iterator_class(py: &PyToken<'_>, mode: u64) -> u64 {
+fn iterator_class(py: &PyToken<'_>, mode: ContextIteratorKind) -> u64 {
     let state = &runtime_state(py).types;
-    let (slot, name) = match mode {
-        0 => (&state.context_keys_iterator_class, "keys"),
-        1 => (&state.context_values_iterator_class, "values"),
-        _ => (&state.context_items_iterator_class, "items"),
+    let (slot, name, new) = match mode {
+        ContextIteratorKind::Keys => (
+            &state.context_keys_iterator_class,
+            "keys",
+            fn_ref!(molt_contextvars_keys_new),
+        ),
+        ContextIteratorKind::Values => (
+            &state.context_values_iterator_class,
+            "values",
+            fn_ref!(molt_contextvars_values_new),
+        ),
+        ContextIteratorKind::Items => (
+            &state.context_items_iterator_class,
+            "items",
+            fn_ref!(molt_contextvars_items_new),
+        ),
     };
     let methods = [
-        variadic(
-            crate::NameId::DunderNew,
-            Kind::Constructor,
-            match mode {
-                0 => fn_ref!(molt_contextvars_keys_new),
-                1 => fn_ref!(molt_contextvars_values_new),
-                _ => fn_ref!(molt_contextvars_items_new),
-            },
-        ),
+        variadic(crate::NameId::DunderNew, Kind::Constructor, new),
         Method::fixed(
             crate::NameId::DunderIter,
             Kind::WrapperDescriptor,
@@ -665,7 +684,7 @@ pub(crate) fn molt_contextvars_keys_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         unconstructible(
             py,
-            iterator_class(py, 0),
+            iterator_class(py, ContextIteratorKind::Keys),
             class,
             "keys",
             Refusal::Disallowed,
@@ -682,7 +701,7 @@ pub(crate) fn molt_contextvars_values_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         unconstructible(
             py,
-            iterator_class(py, 1),
+            iterator_class(py, ContextIteratorKind::Values),
             class,
             "values",
             Refusal::Disallowed,
@@ -699,7 +718,7 @@ pub(crate) fn molt_contextvars_items_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         unconstructible(
             py,
-            iterator_class(py, 2),
+            iterator_class(py, ContextIteratorKind::Items),
             class,
             "items",
             Refusal::Disallowed,
@@ -799,7 +818,7 @@ pub(crate) fn molt_contextvars_var_hash_attached_body(_py: &crate::PyToken<'_>, 
         if checked(py, var, ObjectShapeId::ContextVar, "ContextVar").is_none() {
             return none();
         }
-        crate::builtins::numbers::int_bits_from_i64(py, unsafe { variable(var).hash })
+        crate::builtins::numbers::int_bits_from_i64(py, unsafe { (*variable_ptr(var)).hash })
     })
 }
 
@@ -812,14 +831,14 @@ pub(crate) fn molt_contextvars_len_attached_body(_py: &crate::PyToken<'_>, ctx: 
         if checked(py, ctx, ObjectShapeId::Context, "Context").is_none() {
             return none();
         }
-        crate::builtins::numbers::int_bits_from_i64(py, unsafe { context(ctx).len } as i64)
+        crate::builtins::numbers::int_bits_from_i64(py, unsafe { (*context_ptr(ctx)).len } as i64)
     })
 }
 fn mapping_value(py: &PyToken<'_>, ctx: u64, var: u64) -> Option<Option<u64>> {
     checked(py, ctx, ObjectShapeId::Context, "Context")?;
     checked(py, var, ObjectShapeId::ContextVar, "ContextVar")?;
     Some(trie::lookup(
-        unsafe { context(ctx).root },
+        unsafe { (*context_ptr(ctx)).root },
         var,
         var_hash(var),
     ))
@@ -912,43 +931,39 @@ pub(crate) fn molt_contextvars_run_attached_body(
         crate::molt_call_bind_attached_body(py, function, builder)
     })
 }
-fn iter(py: &PyToken<'_>, ctx: u64, mode: u64) -> u64 {
+fn iter(py: &PyToken<'_>, ctx: u64, mode: ContextIteratorKind) -> u64 {
     if checked(py, ctx, ObjectShapeId::Context, "Context").is_none() {
         return none();
     }
-    let root = owned(py, unsafe { context(ctx).root });
-    let _pin = (root != 0).then(|| PtrDropGuard::new(py, obj_from_bits(root).as_ptr().unwrap()));
+    let root = owned(py, unsafe { (*context_ptr(ctx)).root });
+    let mut pin = (root != 0).then(|| PtrDropGuard::new(py, obj_from_bits(root).as_ptr().unwrap()));
     let Some(bits) = alloc(
         py,
         iterator_class(py, mode),
         ContextIterator {
-            root: 0,
+            root,
             mode,
             cursor: trie::Cursor::new(root),
         },
     ) else {
         return none();
     };
-    unsafe {
-        (*obj_from_bits(bits)
-            .as_ptr()
-            .unwrap()
-            .cast::<ContextIterator>())
-        .root = owned(py, root);
+    if let Some(pin) = &mut pin {
+        pin.release();
     }
     bits
 }
 
 pub(crate) fn molt_contextvars_keys_attached_body(_py: &crate::PyToken<'_>, ctx: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, { iter(py, ctx, 0) })
+    crate::with_attached_entry_nopanic!(_py, py, { iter(py, ctx, ContextIteratorKind::Keys) })
 }
 
 pub(crate) fn molt_contextvars_values_attached_body(_py: &crate::PyToken<'_>, ctx: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, { iter(py, ctx, 1) })
+    crate::with_attached_entry_nopanic!(_py, py, { iter(py, ctx, ContextIteratorKind::Values) })
 }
 
 pub(crate) fn molt_contextvars_items_attached_body(_py: &crate::PyToken<'_>, ctx: u64) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, py, { iter(py, ctx, 2) })
+    crate::with_attached_entry_nopanic!(_py, py, { iter(py, ctx, ContextIteratorKind::Items) })
 }
 
 pub(crate) fn molt_contextvars_iter_self_attached_body(_py: &crate::PyToken<'_>, bits: u64) -> u64 {
@@ -965,14 +980,17 @@ pub(crate) fn molt_contextvars_iter_next_attached_body(_py: &crate::PyToken<'_>,
         let Some(p) = checked(py, bits, ObjectShapeId::ContextIterator, "Context iterator") else {
             return none();
         };
-        let it = unsafe { &mut *p.cast::<ContextIterator>() };
-        let Some((key, value)) = it.cursor.next() else {
+        let (mode, binding) = unsafe {
+            let it = &mut *p.cast::<ContextIterator>();
+            (it.mode, it.cursor.next())
+        };
+        let Some((key, value)) = binding else {
             return raise_exception::<u64>(py, BuiltinExc::StopIteration, "");
         };
-        match it.mode {
-            0 => owned(py, key),
-            1 => owned(py, value),
-            _ => {
+        match mode {
+            ContextIteratorKind::Keys => owned(py, key),
+            ContextIteratorKind::Values => owned(py, value),
+            ContextIteratorKind::Items => {
                 let p = crate::alloc_tuple(py, &[key, value]);
                 if p.is_null() {
                     none()
@@ -987,11 +1005,11 @@ fn equal(py: &PyToken<'_>, left: u64, right: u64, invert: bool) -> u64 {
     if !is_context(left) || !is_context(right) {
         return crate::builtins::methods::not_implemented_bits(py);
     }
-    let a = owned(py, unsafe { context(left).root });
-    let b = owned(py, unsafe { context(right).root });
+    let a = owned(py, unsafe { (*context_ptr(left)).root });
+    let b = owned(py, unsafe { (*context_ptr(right)).root });
     let _ap = (a != 0).then(|| PtrDropGuard::new(py, obj_from_bits(a).as_ptr().unwrap()));
     let _bp = (b != 0).then(|| PtrDropGuard::new(py, obj_from_bits(b).as_ptr().unwrap()));
-    let mut result = unsafe { context(left).len == context(right).len };
+    let mut result = unsafe { (*context_ptr(left)).len == (*context_ptr(right)).len };
     if result && a != b {
         let mut cursor = trie::Cursor::new(a);
         while let Some((key, value)) = cursor.next() {
@@ -1031,21 +1049,25 @@ pub(crate) fn molt_contextvars_property_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
         let p = obj_from_bits(descriptor).as_ptr().unwrap();
-        let op = unsafe { crate::object::layout::native_descriptor_operation(p) }.unwrap();
-        if op == 1 {
+        let Some(NativeDescriptorSelector::Context(property)) =
+            (unsafe { crate::object::layout::native_descriptor_operation(p) })
+        else {
+            return raise_exception(py, BuiltinExc::SystemError, "invalid Context property");
+        };
+        if property == ContextProperty::VariableName {
             if checked(py, bits, ObjectShapeId::ContextVar, "ContextVar").is_none() {
                 return none();
             }
-            return owned(py, unsafe { variable(bits).name });
+            return owned(py, unsafe { (*variable_ptr(bits)).name });
         }
         let Some(p) = checked(py, bits, ObjectShapeId::ContextToken, "Token") else {
             return none();
         };
         let t = unsafe { &*p.cast::<Token>() };
-        if op == 2 {
+        if property == ContextProperty::TokenVariable {
             owned(py, t.variable)
-        } else if t.flags & HAD_OLD != 0 {
-            owned(py, t.old)
+        } else if let Some(old) = t.old_bits() {
+            owned(py, old)
         } else {
             owned(py, missing(py))
         }
@@ -1095,12 +1117,15 @@ pub(crate) fn molt_contextvars_var_repr_attached_body(_py: &crate::PyToken<'_>, 
         if checked(py, bits, ObjectShapeId::ContextVar, "ContextVar").is_none() {
             return none();
         }
-        let v = unsafe { variable(bits) };
-        let Some(name) = repr(py, v.name) else {
+        let (name_bits, default_bits) = unsafe {
+            let v = &*variable_ptr(bits);
+            (v.name, v.default_bits())
+        };
+        let Some(name) = repr(py, name_bits) else {
             return none();
         };
-        let default = if v.has_default != 0 {
-            let Some(s) = repr(py, v.default) else {
+        let default = if let Some(default_bits) = default_bits {
+            let Some(s) = repr(py, default_bits) else {
                 return none();
             };
             format!(" default={s}")
@@ -1125,9 +1150,12 @@ pub(crate) fn molt_contextvars_token_repr_attached_body(
         let Some(p) = checked(py, bits, ObjectShapeId::ContextToken, "Token") else {
             return none();
         };
-        let t = unsafe { &*p.cast::<Token>() };
-        let used = if t.flags & USED != 0 { "used " } else { "" };
-        let Some(var) = repr(py, t.variable) else {
+        let (used, variable) = unsafe {
+            let t = &*p.cast::<Token>();
+            (t.flags.used(), t.variable)
+        };
+        let used = if used { "used " } else { "" };
+        let Some(var) = repr(py, variable) else {
             return none();
         };
         text(

@@ -7,101 +7,66 @@ use super::*;
 
 // Physical sequence projection preparation and publication.
 impl ObjectBridge {
-    /// Populate once before publication. Runtime geometry and format are immutable;
-    /// explicit release only invalidates the projection, so borrowed C pointers
-    /// remain stable across GET_BUFFER calls and unrelated view allocations.
-    pub fn refresh_memoryview_view(&self, bits: AbiHandle) -> bool {
-        {
-            let handle = self.handle_shard(bits).lock();
-            if !matches!(
-                handle.to_py.get(&bits).map(|entry| &entry.view),
-                Some(ManagedView::MemoryView { .. })
-            ) {
-                return true;
-            }
-        }
-        let mut descriptor = crate::hooks::MoltBufferView::default();
-        let mut native_base = std::ptr::null_mut();
-        let mut format_bytes = std::ptr::null();
-        let mut format_len = 0;
-        let status = unsafe {
-            (crate::hooks::hooks_or_stubs().memoryview_snapshot)(
-                bits,
-                &mut descriptor,
-                &mut native_base,
-                &mut format_bytes,
-                &mut format_len,
-            )
-        };
-        if status < 0 {
+    pub(super) fn refresh_dict_view(&self, bits: AbiHandle) -> bool {
+        let mut snapshot = crate::abi_types::DictViewState::default();
+        let status = unsafe { (crate::hooks::hooks_or_stubs().dict_snapshot)(bits, &mut snapshot) };
+        if unsafe { crate::api::errors::check_native_status(status, "dict_snapshot") } < 0 {
             return false;
         }
-        if status == 1 {
-            self.invalidate_memoryview_view(bits);
-            return true;
-        }
-        if format_bytes.is_null() || descriptor.ndim as usize > crate::hooks::MOLT_BUFFER_MAX_NDIM {
+        if snapshot.keys.is_null() || snapshot.used < 0 {
+            unsafe { ensure_result_error(c"invalid dictionary backing snapshot") };
             return false;
         }
-        let Ok(format) =
-            std::ffi::CString::new(unsafe { std::slice::from_raw_parts(format_bytes, format_len) })
-        else {
-            return false;
-        };
-        let base = if !native_base.is_null() {
-            native_base
-        } else if descriptor.base != 0 {
-            unsafe { self.handle_to_borrowed_pyobj(descriptor.base) }
-        } else {
-            std::ptr::null_mut()
-        };
-        if descriptor.base != 0 && base.is_null() {
-            return false;
-        }
-        let mut handle = self.handle_shard(bits).lock();
-        let Some(entry) = handle.to_py.get_mut(&bits) else {
-            return false;
-        };
-        let ManagedView::MemoryView {
-            object,
-            format: stored_format,
-        } = &mut entry.view
-        else {
-            return false;
-        };
-        *stored_format = format;
-        unsafe {
-            let object = object.get();
-            (*object).base = base;
-            (*object).ob_shape = descriptor.shape;
-            (*object).ob_strides = descriptor.strides;
-            let view = &raw mut (*object).view;
-            (*view).buf = descriptor.data.cast();
-            (*view).obj = base;
-            (*view).len = descriptor.len as isize;
-            (*view).itemsize = descriptor.itemsize as isize;
-            (*view).readonly = descriptor.readonly as i32;
-            (*view).ndim = descriptor.ndim as i32;
-            (*view).format = stored_format.as_ptr().cast_mut();
-            (*view).shape = (&raw mut (*object).ob_shape).cast();
-            (*view).strides = (&raw mut (*object).ob_strides).cast();
-            (*view).suboffsets = std::ptr::null_mut();
-            (*view).internal = std::ptr::null_mut();
-        }
+        unsafe { self.update_dict_view(bits, snapshot) };
         true
     }
 
-    /// Runtime ownership is already empty before any exporter release callback.
-    pub fn invalidate_memoryview_view(&self, bits: AbiHandle) {
-        let mut handle = self.handle_shard(bits).lock();
-        let Some(entry) = handle.to_py.get_mut(&bits) else {
-            return;
-        };
-        if let ManagedView::MemoryView { object, .. } = &mut entry.view {
+    /// Update the physical C projection while the runtime owns its backing.
+    ///
+    /// # Safety
+    /// The snapshot must represent the live dictionary under its mutation custody.
+    pub unsafe fn update_dict_view(
+        &self,
+        bits: AbiHandle,
+        snapshot: crate::abi_types::DictViewState,
+    ) {
+        let handle = self.handle_shard(bits).lock();
+        if let Some(ManagedView::Dictionary(object)) =
+            handle.to_py.get(&bits).map(|entry| &entry.view)
+        {
             unsafe {
-                (*object.get()).base = std::ptr::null_mut();
-                (&raw mut (*object.get()).view).write(std::mem::zeroed());
+                (*object.get()).ma_used = snapshot.used;
+                (*object.get()).ma_keys = snapshot.keys;
             }
+        }
+    }
+
+    pub(super) fn refresh_bytearray_view(&self, bits: AbiHandle) -> bool {
+        let mut snapshot = crate::hooks::ByteArrayViewState::default();
+        let status =
+            unsafe { (crate::hooks::hooks_or_stubs().bytearray_snapshot)(bits, &mut snapshot) };
+        if unsafe { crate::api::errors::check_native_status(status, "bytearray_snapshot") } < 0 {
+            return false;
+        }
+        unsafe { self.update_bytearray_view(bits, snapshot) };
+        true
+    }
+
+    /// Publish fields while the runtime retains both the new backing and any
+    /// displaced backing. No path calls back into the runtime under the shard.
+    ///
+    /// # Safety
+    /// The snapshot requires live runtime ownership until the view is replaced.
+    pub unsafe fn update_bytearray_view(
+        &self,
+        bits: AbiHandle,
+        snapshot: crate::hooks::ByteArrayViewState,
+    ) {
+        let handle = self.handle_shard(bits).lock();
+        if let Some(ManagedView::ByteArray(object)) =
+            handle.to_py.get(&bits).map(|entry| &entry.view)
+        {
+            unsafe { snapshot.publish(object.get()) };
         }
     }
 

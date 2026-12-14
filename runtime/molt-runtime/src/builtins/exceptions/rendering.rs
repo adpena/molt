@@ -3,11 +3,12 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use molt_obj_model::{
-    ExceptionStrSlot,
+    ExceptionReprSlot, ExceptionStrSlot,
     exception_render::{
         ExceptionRenderArgs, ExceptionRenderContext, ExceptionRenderSnapshot,
-        render_exception_repr, render_exception_str,
+        render_exception_group_repr, render_exception_repr, render_exception_str,
     },
 };
 
@@ -54,9 +55,16 @@ crate::builtins::methods::native_method_table!(
                 NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, owner, crate::NameId::DunderStr)
                     .with_text_signature("($self, /)"), string_slot_address(slot), 1))
         },
-        crate::NameId::DunderRepr [if declaration.declares_repr()] => Some(builtin_func_bits(py,
-            NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, owner, crate::NameId::DunderRepr)
-                .with_text_signature("($self, /)"), fn_ref!(exception_repr), 1)),
+        crate::NameId::DunderRepr => {
+            let Some(slot) = declaration.declared_repr_slot() else { return Ok(None); };
+            let callable = match slot {
+                ExceptionReprSlot::Base => fn_ref!(exception_repr),
+                ExceptionReprSlot::Group => fn_ref!(exception_group_repr),
+            };
+            Some(builtin_func_bits(py,
+                NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, owner, crate::NameId::DunderRepr)
+                    .with_text_signature("($self, /)"), callable, 1))
+        },
     }
 );
 
@@ -69,7 +77,7 @@ macro_rules! managed_string_slots {
  let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
             crate::with_attached_entry_nopanic!(__attached_py, py, {
-                invoke(py, object, Some(ExceptionStrSlot::$slot))
+                invoke(py, object, RenderSlot::Str(ExceptionStrSlot::$slot))
             })
         })*
     };
@@ -90,7 +98,16 @@ managed_string_slots! {
 pub(crate) extern "C" fn exception_repr(__context: u64, object: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
-    crate::with_attached_entry_nopanic!(__attached_py, py, { invoke(py, object, None) })
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        invoke(py, object, RenderSlot::Repr(ExceptionReprSlot::Base))
+    })
+}
+
+pub(crate) extern "C" fn exception_group_repr(__context: u64, object: u64) -> u64 {
+    let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
+    crate::with_attached_entry_nopanic!(__attached_py, py, {
+        invoke(py, object, RenderSlot::Repr(ExceptionReprSlot::Group))
+    })
 }
 
 /// `str(object)` for an exception whose class resolves `__str__` to a builtin
@@ -109,7 +126,7 @@ pub(crate) fn builtin_exception_str(py: &PyToken<'_>, object: u64) -> Result<Opt
     // An exact builtin exception class is immutable, and so is every builtin
     // in its MRO: its `__str__` is the schema's effective slot. No lookup.
     if let Some(slot) = exact_builtin_str_slot(class_ptr) {
-        return Ok(Some(invoke(py, object, Some(slot))));
+        return Ok(Some(invoke(py, object, RenderSlot::Str(slot))));
     }
     let name = crate::NameId::DunderStr.bits(py);
     let Some(resolved) =
@@ -129,12 +146,17 @@ pub(crate) fn builtin_exception_str(py: &PyToken<'_>, object: u64) -> Result<Opt
         if canonical != Some(resolved) {
             return Ok(None);
         }
-        return Ok(Some(invoke(py, object, Some(slot))));
+        return Ok(Some(invoke(py, object, RenderSlot::Str(slot))));
     }
     Ok(None)
 }
 
-fn invoke(py: &PyToken<'_>, object: u64, slot: Option<ExceptionStrSlot>) -> u64 {
+enum RenderSlot {
+    Str(ExceptionStrSlot),
+    Repr(ExceptionReprSlot),
+}
+
+fn invoke(py: &PyToken<'_>, object: u64, slot: RenderSlot) -> u64 {
     let Some(storage) = ExceptionStorage::for_exception(py, object) else {
         if !exception_pending(py) {
             raise_exception::<()>(
@@ -150,18 +172,28 @@ fn invoke(py: &PyToken<'_>, object: u64, slot: Option<ExceptionStrSlot>) -> u64 
         ExceptionStorage::Managed(_) => {
             let context = ManagedRender(py);
             match slot {
-                Some(slot) => render_exception_str(&context, object, slot),
-                None => render_exception_repr(&context, object),
+                RenderSlot::Str(slot) => render_exception_str(&context, object, slot),
+                RenderSlot::Repr(ExceptionReprSlot::Base) => {
+                    render_exception_repr(&context, object)
+                }
+                RenderSlot::Repr(ExceptionReprSlot::Group) => {
+                    render_exception_group_repr(&context, object)
+                }
             }
         }
         ExceptionStorage::Native(pointer) => unsafe {
             // Physical C storage already owns a complete adapter. This is a
             // borrowed native pointer, never projection of a managed isolate.
             let value = match slot {
-                Some(slot) => {
+                RenderSlot::Str(slot) => {
                     molt_cpython_abi::api::errors::render_native_exception_str(pointer, slot)
                 }
-                None => molt_cpython_abi::api::errors::molt_native_exception_repr(pointer),
+                RenderSlot::Repr(ExceptionReprSlot::Base) => {
+                    molt_cpython_abi::api::errors::molt_native_exception_repr(pointer)
+                }
+                RenderSlot::Repr(ExceptionReprSlot::Group) => {
+                    molt_cpython_abi::api::errors::molt_native_exception_group_repr(pointer)
+                }
             };
             if value.is_null() {
                 crate::cpython_abi_hooks::propagate_native_failure(
@@ -376,6 +408,15 @@ impl<'a, 'py> ExceptionRenderContext for ManagedRender<'a, 'py> {
             })
             .flatten()
             .or_else(|| self.invalid())
+    }
+
+    fn is_list(&self, value: u64) -> bool {
+        crate::object::list_storage::ListStorage::from_bits(self.0, value).is_some()
+    }
+
+    fn tuple_as_list(&self, value: u64) -> Option<Self::Owned> {
+        let list = unsafe { crate::object::ops::list_from_iter_bits(self.0, value) }?;
+        Some(ExceptionValue::adopt(self.0, list))
     }
 
     #[allow(clippy::useless_conversion, clippy::unnecessary_cast)] // C long differs on LLP64 and wasm32.

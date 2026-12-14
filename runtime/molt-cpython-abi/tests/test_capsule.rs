@@ -11,7 +11,7 @@ fn init() -> support::AbiTestThreadStateTransaction {
 }
 
 #[test]
-fn test_capsule_pointer_context_and_import_registry() {
+fn test_capsule_pointer_context_and_name() {
     let _abi_test = init();
     let mut value = 7u32;
     let mut updated = 9u32;
@@ -39,10 +39,6 @@ fn test_capsule_pointer_context_and_import_registry() {
         unsafe { molt_cpython_abi::api::capsule::PyCapsule_GetPointer(capsule, name.as_ptr()) },
         (&mut value as *mut u32).cast::<c_void>()
     );
-    assert_eq!(
-        unsafe { molt_cpython_abi::api::capsule::PyCapsule_Import(name.as_ptr(), 0) },
-        (&mut value as *mut u32).cast::<c_void>()
-    );
 
     assert_eq!(
         unsafe {
@@ -68,7 +64,7 @@ fn test_capsule_pointer_context_and_import_registry() {
         0
     );
     assert_eq!(
-        unsafe { molt_cpython_abi::api::capsule::PyCapsule_Import(name.as_ptr(), 0) },
+        unsafe { molt_cpython_abi::api::capsule::PyCapsule_GetPointer(capsule, name.as_ptr()) },
         (&mut updated as *mut u32).cast::<c_void>()
     );
 
@@ -77,15 +73,12 @@ fn test_capsule_pointer_context_and_import_registry() {
         0
     );
     assert!(
-        unsafe { molt_cpython_abi::api::capsule::PyCapsule_Import(name.as_ptr(), 0) }.is_null()
+        unsafe { molt_cpython_abi::api::capsule::PyCapsule_IsValid(capsule, name.as_ptr()) } == 0
     );
     assert_eq!(
-        unsafe { molt_cpython_abi::api::capsule::PyCapsule_Import(renamed.as_ptr(), 0) },
+        unsafe { molt_cpython_abi::api::capsule::PyCapsule_GetPointer(capsule, renamed.as_ptr()) },
         (&mut updated as *mut u32).cast::<c_void>()
     );
 
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(capsule) };
-    assert!(
-        unsafe { molt_cpython_abi::api::capsule::PyCapsule_Import(renamed.as_ptr(), 0) }.is_null()
-    );
 }

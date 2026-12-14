@@ -1,17 +1,16 @@
 """Teeth for the cross-language duplicate-authority drift gate.
 
-`tools/check_table_drift.py` binds hand-synced tables where a one-value drift is
-a silent miscompile. These tests are the gate's own anti-regression proof:
+`tools/check_table_drift.py` checks generated-table consumers and the remaining
+hand-synced version and ABI facts. These tests are the gate's own anti-regression proof:
 
   * the gate is GREEN on the current tree (every bound table in sync), and
-  * MUTATING a single value in any bound copy makes the corresponding category
-    FAIL, and reverting restores PASS.
+  * changing a consumer's binding or a mirrored value fails its category.
 
 If a future change weakens the gate (stops parsing a copy, drops a category,
-loosens an equality), the mutation half of these tests goes green-when-it-should-
+loosens a check), the mutation half of these tests goes green-when-it-should-
 be-red and this suite fails. The tables checked:
 
-  #1 type-tags         frontend BUILTIN_TYPE_TAGS <-> runtime TYPE_TAG_*/BUILTIN_TAG_*
+  #1 type-tags         frontend imports the generated builtin tags
   #4 target-python      cli authority <-> stdlib-union baseline <-> generator
 
 Run:
@@ -39,7 +38,6 @@ def test_gate_module_paths_resolve_to_this_repo() -> None:
     # A misresolved ROOT would make every check trivially green; pin it.
     assert GATE.ROOT == ROOT
     assert GATE.FRONTEND_TYPES_PY.exists()
-    assert GATE.TYPE_IDS_RS.exists()
     assert Path(GATE.target_python_policy.__file__).resolve() == (
         ROOT / "src/molt/target_python_policy.py"
     )
@@ -106,36 +104,22 @@ def _assert_mutation_fails(category: str, mutation: _Mutation) -> None:
     assert _category_ok(category), f"{category} must be green again after revert"
 
 
-def test_mutation_type_tag_int_value_caught() -> None:
-    # #1 frontend side: change the int for `int` (1 -> 99).
+def test_mutation_builtin_tag_import_caught() -> None:
     _assert_mutation_fails(
         "type-tags",
-        _Mutation("FRONTEND_TYPES_PY", '    "int": 1,', '    "int": 99,'),
+        _Mutation("FRONTEND_TYPES_PY", "    BUILTIN_TYPE_TAGS,\n", ""),
     )
 
 
-def test_mutation_type_tag_runtime_const_caught() -> None:
-    # #1 runtime side: change TYPE_TAG_INT (1 -> 42).
+def test_mutation_builtin_tag_local_copy_caught() -> None:
     _assert_mutation_fails(
         "type-tags",
         _Mutation(
-            "OBJECT_LIFECYCLE_RS",
-            "const TYPE_TAG_INT: i64 = 1;",
-            "const TYPE_TAG_INT: i64 = 42;",
+            "FRONTEND_TYPES_PY",
+            "from molt.compat import",
+            "BUILTIN_TYPE_TAGS = {}\nfrom molt.compat import",
         ),
     )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "// const TYPE_TAG_INT: i64 = 99;\nconst TYPE_TAG_INT: i64 = 2;",
-        'const DECOY: &str = r#"const TYPE_TAG_INT: i64 = 99;"#;\nconst TYPE_TAG_INT: i64 = 2;',
-        "const TYPE_TAG_INT: i64 = 2;\n/* const TYPE_TAG_INT: i64 = 99; */",
-    ],
-)
-def test_rust_constant_projection_ignores_comment_and_literal_decoys(text: str) -> None:
-    assert GATE._parse_rust_i64_consts(text) == {"TYPE_TAG_INT": 2}
 
 
 def test_mutation_target_python_baseline_bump_caught() -> None:

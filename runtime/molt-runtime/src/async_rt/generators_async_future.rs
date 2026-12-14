@@ -6,6 +6,10 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::runtime_flags::{self, RuntimeFlag};
+use molt_codegen_abi::{
+    AnextDefaultPayload, AnextDefaultPhase, AsyncSleepPayload, AsyncSleepPhase, IoWaitPayload,
+    IoWaitPhase, PromiseCompletion, PromisePayload,
+};
 
 const ASYNC_SLEEP_YIELD_SECS: f64 = 0.000_001;
 const ASYNC_SLEEP_YIELD_SENTINEL: f64 = -1.0;
@@ -26,7 +30,6 @@ pub(crate) fn molt_future_poll_fn_attached_body(_py: &crate::PyToken<'_>, future
         };
         unsafe {
             let _gil = GilGuard::new();
-            let header = header_from_obj_ptr(ptr);
             let poll_fn_addr = crate::object::object_poll_fn(ptr);
             if poll_fn_addr == 0 {
                 if runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_AWAITABLE) {
@@ -43,7 +46,7 @@ pub(crate) fn molt_future_poll_fn_attached_body(_py: &crate::PyToken<'_>, future
                         type_name(_py, obj),
                         class_name.as_deref().unwrap_or("-"),
                         crate::object::object_state(ptr),
-                        crate::object::total_size_from_header(&*header, ptr)
+                        crate::object::total_size_from_header(ptr)
                     );
                 }
                 raise_exception::<()>(_py, BuiltinExc::TypeError, "object is not awaitable");
@@ -159,7 +162,7 @@ fn poll_future_value(_py: &PyToken<'_>, future_bits: u64) -> i64 {
                     type_name(_py, obj),
                     class_name.as_deref().unwrap_or("-"),
                     crate::object::object_state(ptr),
-                    crate::object::total_size_from_header(&*header, ptr)
+                    crate::object::total_size_from_header(ptr)
                 );
             }
             raise_exception::<i64>(_py, BuiltinExc::TypeError, "object is not awaitable");
@@ -422,8 +425,8 @@ fn sleep_register_impl(_py: &PyToken<'_>, task_ptr: *mut u8, future_ptr: *mut u8
         };
         return crate::async_rt::host_progress::register_host_progress_retry(_py, owner);
     }
-    if poll_fn != async_sleep_poll_fn_addr() && !crate::async_rt::poll::is_io_wait_poll_fn(poll_fn)
-    {
+    let is_sleep = poll_fn == async_sleep_poll_fn_addr();
+    if !is_sleep && !crate::async_rt::poll::is_io_wait_poll_fn(poll_fn) {
         if async_trace_enabled() || sleep_trace_enabled() {
             eprintln!(
                 "molt async trace: sleep_register_impl_fail poll_fn=0x{:x}",
@@ -432,26 +435,32 @@ fn sleep_register_impl(_py: &PyToken<'_>, task_ptr: *mut u8, future_ptr: *mut u8
         }
         return false;
     }
-    if crate::object::object_state(future_ptr) == 0 {
+    let initial_state = if is_sleep {
+        AsyncSleepPhase::Initial.word()
+    } else {
+        IoWaitPhase::Initial as i64
+    };
+    if crate::object::object_state(future_ptr) == initial_state {
         if async_trace_enabled() || sleep_trace_enabled() {
             eprintln!("molt async trace: sleep_register_impl_fail state=0");
         }
         return false;
     }
     let payload_bytes = unsafe { crate::object::object_payload_size(future_ptr) };
-    let payload_ptr = future_ptr as *mut u64;
-    let deadline_obj = if poll_fn == async_sleep_poll_fn_addr() {
-        if payload_bytes < std::mem::size_of::<u64>() {
+    let deadline_obj = if is_sleep {
+        let delay = AsyncSleepPayload::DELAY_OR_DEADLINE;
+        if !delay.fits(payload_bytes) {
             return false;
         }
-        obj_from_bits(unsafe { *payload_ptr })
+        obj_from_bits(unsafe { delay.address(future_ptr.cast()).read() })
     } else {
-        if payload_bytes < 3 * std::mem::size_of::<u64>() {
+        let Some(deadline) = (unsafe { IoWaitPayload::timeout_bits(future_ptr, payload_bytes) })
+        else {
             return false;
-        }
-        obj_from_bits(unsafe { *payload_ptr.add(2) })
+        };
+        obj_from_bits(deadline)
     };
-    if crate::async_rt::poll::is_io_wait_poll_fn(poll_fn) && deadline_obj.is_none() {
+    if !is_sleep && deadline_obj.is_none() {
         // I/O waits without a timeout rely on the poller to wake the task.
         return true;
     }
@@ -470,7 +479,7 @@ fn sleep_register_impl(_py: &PyToken<'_>, task_ptr: *mut u8, future_ptr: *mut u8
         }
         return false;
     }
-    if poll_fn == async_sleep_poll_fn_addr() && deadline_secs < 0.0 {
+    if is_sleep && deadline_secs < 0.0 {
         if async_trace_enabled() || sleep_trace_enabled() {
             eprintln!(
                 "molt async trace: sleep_register_yield task=0x{:x}",
@@ -496,7 +505,7 @@ fn sleep_register_impl(_py: &PyToken<'_>, task_ptr: *mut u8, future_ptr: *mut u8
                 task_ptr as usize, deadline_secs
             );
         }
-        if poll_fn == async_sleep_poll_fn_addr() {
+        if is_sleep {
             let deadline =
                 Instant::now() + Duration::from_secs_f64(ASYNC_SLEEP_YIELD_SECS.max(0.0));
             let task_header = unsafe { header_from_obj_ptr(task_ptr) };
@@ -520,7 +529,7 @@ fn sleep_register_impl(_py: &PyToken<'_>, task_ptr: *mut u8, future_ptr: *mut u8
                 task_ptr as usize
             );
         }
-        if poll_fn == async_sleep_poll_fn_addr() {
+        if is_sleep {
             let deadline =
                 Instant::now() + Duration::from_secs_f64(ASYNC_SLEEP_YIELD_SECS.max(0.0));
             let task_header = unsafe { header_from_obj_ptr(task_ptr) };
@@ -678,18 +687,21 @@ pub(crate) fn molt_future_new_attached_body(
     closure_size: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let obj_bits =
-            task_new_for_pending_invocation(_py, poll_fn_addr, closure_size, TASK_KIND_FUTURE);
+        let obj_bits = task_new_for_pending_invocation(
+            _py,
+            poll_fn_addr,
+            closure_size,
+            molt_codegen_abi::TaskRuntimeKind::Future.bits(),
+        );
         if runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_AWAITABLE)
             && let Some(obj_ptr) = resolve_obj_ptr(obj_bits)
         {
             unsafe {
-                let header = header_from_obj_ptr(obj_ptr);
                 eprintln!(
                     "Molt future init debug: bits=0x{:x} poll=0x{:x} size={}",
                     obj_bits,
                     poll_fn_addr,
-                    crate::object::total_size_from_header(&*header, obj_ptr)
+                    crate::object::total_size_from_header(obj_ptr)
                 );
             }
         }
@@ -702,7 +714,7 @@ pub(crate) fn molt_promise_new_attached_body(_py: &crate::PyToken<'_>) -> u64 {
         let obj_bits = molt_future_new_attached_body(
             _py,
             promise_poll_fn_addr(),
-            std::mem::size_of::<u64>() as u64,
+            PromisePayload::BYTES as u64,
         );
         if promise_trace_enabled() {
             eprintln!("molt async trace: promise_new bits=0x{:x}", obj_bits);
@@ -723,7 +735,6 @@ pub(crate) unsafe fn molt_promise_poll_attached_body(
             if ptr.is_null() {
                 return MoltObject::none().bits() as i64;
             }
-            let _header = header_from_obj_ptr(ptr);
             if async_trace_enabled() || promise_trace_enabled() {
                 let current = current_task_ptr();
                 eprintln!(
@@ -733,21 +744,20 @@ pub(crate) unsafe fn molt_promise_poll_attached_body(
                     current as usize
                 );
             }
-            match crate::object::object_state(ptr) {
-                0 => pending_bits_i64(),
-                1 => {
-                    let payload_ptr = ptr as *mut u64;
-                    let res_bits = *payload_ptr;
+            let payload = ptr.cast::<PromisePayload>();
+            match PromiseCompletion::decode(crate::object::object_state(ptr)) {
+                Some(PromiseCompletion::Pending) => pending_bits_i64(),
+                Some(PromiseCompletion::Result) => {
+                    let res_bits = (*payload).completion;
                     inc_ref_bits(_py, res_bits);
                     res_bits as i64
                 }
-                2 => {
-                    let payload_ptr = ptr as *mut u64;
-                    let exc_bits = *payload_ptr;
+                Some(PromiseCompletion::Exception) => {
+                    let exc_bits = (*payload).completion;
                     let _ = molt_raise_attached_body(_py, exc_bits);
                     MoltObject::none().bits() as i64
                 }
-                _ => MoltObject::none().bits() as i64,
+                None => MoltObject::none().bits() as i64,
             }
         })
     }
@@ -774,7 +784,6 @@ pub(crate) unsafe fn molt_promise_set_result_attached_body(
                 }
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, "object is not awaitable");
             };
-            let _header = header_from_obj_ptr(task_ptr);
             if crate::object::object_poll_fn(task_ptr) != promise_poll_fn_addr() {
                 if async_trace_enabled() || promise_trace_enabled() {
                     eprintln!(
@@ -784,7 +793,7 @@ pub(crate) unsafe fn molt_promise_set_result_attached_body(
                 }
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, "object is not a promise");
             }
-            if crate::object::object_state(task_ptr) != 0 {
+            if crate::object::object_state(task_ptr) != PromiseCompletion::Pending.word() {
                 if async_trace_enabled() || promise_trace_enabled() {
                     eprintln!(
                         "molt async trace: promise_set_result_skip state={}",
@@ -793,10 +802,9 @@ pub(crate) unsafe fn molt_promise_set_result_attached_body(
                 }
                 return MoltObject::none().bits();
             }
-            let payload_ptr = task_ptr as *mut u64;
-            *payload_ptr = result_bits;
+            (*task_ptr.cast::<PromisePayload>()).completion = result_bits;
             inc_ref_bits(_py, result_bits);
-            crate::object::object_set_state(task_ptr, 1);
+            crate::object::object_set_state(task_ptr, PromiseCompletion::Result.word());
             if async_trace_enabled() || promise_trace_enabled() {
                 eprintln!(
                     "molt async trace: promise_set_result task=0x{:x}",
@@ -824,15 +832,18 @@ pub(crate) fn molt_async_sleep_attached_body(
         let obj_bits = molt_future_new_attached_body(
             _py,
             async_sleep_poll_fn_addr(),
-            (2 * std::mem::size_of::<u64>()) as u64,
+            AsyncSleepPayload::BYTES as u64,
         );
         let Some(obj_ptr) = resolve_obj_ptr(obj_bits) else {
             return MoltObject::none().bits();
         };
         unsafe {
-            let payload_ptr = obj_ptr as *mut u64;
-            *payload_ptr = delay_bits;
-            *payload_ptr.add(1) = result_bits;
+            obj_ptr
+                .cast::<AsyncSleepPayload>()
+                .write(AsyncSleepPayload {
+                    delay_or_deadline: delay_bits,
+                    result: result_bits,
+                });
             inc_ref_bits(_py, delay_bits);
             inc_ref_bits(_py, result_bits);
         }
@@ -857,13 +868,12 @@ pub(crate) unsafe fn molt_async_sleep_poll_attached_body(
                 task_take_cancel_pending(task_ptr);
                 return raise_cancelled_with_message::<i64>(_py, task_ptr);
             }
-            let _header = header_from_obj_ptr(_obj_ptr);
             let payload_bytes = crate::object::object_payload_size(_obj_ptr);
-            let payload_len = payload_bytes / std::mem::size_of::<u64>();
-            let payload_ptr = _obj_ptr as *mut u64;
-            if crate::object::object_state(_obj_ptr) == 0 {
-                let delay_secs = if payload_len >= 1 {
-                    let delay_bits = *payload_ptr;
+            let payload_ptr = _obj_ptr.cast::<AsyncSleepPayload>();
+            let delay = AsyncSleepPayload::DELAY_OR_DEADLINE;
+            if crate::object::object_state(_obj_ptr) == AsyncSleepPhase::Initial.word() {
+                let delay_secs = if delay.fits(payload_bytes) {
+                    let delay_bits = delay.address(payload_ptr).read();
                     let float_bits = molt_float_from_obj_attached_body(_py, delay_bits);
                     let _float_owner = obj_from_bits(float_bits)
                         .as_ptr()
@@ -892,7 +902,7 @@ pub(crate) unsafe fn molt_async_sleep_poll_attached_body(
                     0.0
                 };
                 let immediate = delay_secs <= 0.0;
-                let displaced_delay = if payload_len >= 1 {
+                let displaced_delay = if delay.fits(payload_bytes) {
                     let deadline = if immediate {
                         ASYNC_SLEEP_YIELD_SENTINEL
                     } else {
@@ -901,7 +911,7 @@ pub(crate) unsafe fn molt_async_sleep_poll_attached_body(
                     crate::object::payload_refs::exchange_owned(
                         _py,
                         _obj_ptr,
-                        0,
+                        delay.byte_offset(),
                         MoltObject::from_float(deadline).bits(),
                     )
                 } else {
@@ -909,7 +919,7 @@ pub(crate) unsafe fn molt_async_sleep_poll_attached_body(
                 };
                 // A delay finalizer may reenter this future. Publish both the
                 // deadline and poll state before releasing its displaced owner.
-                crate::object::object_set_state(_obj_ptr, 1);
+                crate::object::object_set_state(_obj_ptr, AsyncSleepPhase::Registered.word());
                 dec_ref_bits(_py, displaced_delay);
                 if async_trace_enabled() || sleep_trace_enabled() {
                     eprintln!(
@@ -920,8 +930,8 @@ pub(crate) unsafe fn molt_async_sleep_poll_attached_body(
                 return pending_bits_i64();
             }
 
-            if payload_len >= 1 {
-                let deadline_obj = obj_from_bits(*payload_ptr);
+            if delay.fits(payload_bytes) {
+                let deadline_obj = obj_from_bits(delay.address(payload_ptr).read());
                 if let Some(deadline) = to_f64(deadline_obj)
                     && deadline.is_finite()
                     && deadline > 0.0
@@ -931,8 +941,8 @@ pub(crate) unsafe fn molt_async_sleep_poll_attached_body(
                 }
             }
 
-            let result_bits = if payload_len >= 2 {
-                *payload_ptr.add(1)
+            let result_bits = if AsyncSleepPayload::RESULT.fits(payload_bytes) {
+                AsyncSleepPayload::RESULT.address(payload_ptr).read()
             } else {
                 MoltObject::none().bits()
             };
@@ -960,30 +970,31 @@ pub(crate) unsafe fn molt_anext_default_poll_attached_body(
             if _obj_ptr.is_null() {
                 return MoltObject::none().bits() as i64;
             }
-            let _header = header_from_obj_ptr(_obj_ptr);
             let payload_bytes = crate::object::object_payload_size(_obj_ptr);
-            if payload_bytes < 3 * std::mem::size_of::<u64>() {
+            if payload_bytes < AnextDefaultPayload::BYTES {
                 return MoltObject::none().bits() as i64;
             }
-            let payload_ptr = _obj_ptr as *mut u64;
-            let raw_awaitable = *payload_ptr;
-            let default_bits = *payload_ptr.add(1);
-            if crate::object::object_state(_obj_ptr) == 0 {
+            let payload = _obj_ptr.cast::<AnextDefaultPayload>();
+            let raw_awaitable = (*payload).raw_awaitable;
+            let default_bits = (*payload).default_value;
+            if crate::object::object_state(_obj_ptr) == AnextDefaultPhase::Initial.word() {
                 let await_bits = crate::molt_get_awaitable_attached_body(_py, raw_awaitable);
                 if exception_pending(_py) {
                     // Conversion is not iteration: a StopAsyncIteration raised
                     // by __await__ must propagate, not select the default.
                     dec_ref_bits(_py, await_bits);
-                    crate::object::payload_refs::clear_prefix::<3>(_py, _obj_ptr);
+                    crate::object::payload_refs::clear_prefix::<{ AnextDefaultPayload::WORDS }>(
+                        _py, _obj_ptr,
+                    );
                     return MoltObject::none().bits() as i64;
                 }
-                *payload_ptr.add(2) = await_bits;
-                crate::object::object_set_state(_obj_ptr, 1);
+                (*payload).awaitable = await_bits;
+                crate::object::object_set_state(_obj_ptr, AnextDefaultPhase::Awaiting.word());
             }
             let mut result = if exception_pending(_py) {
                 MoltObject::none().bits() as i64
             } else {
-                molt_future_poll_attached_body(_py, *payload_ptr.add(2))
+                molt_future_poll_attached_body(_py, (*payload).awaitable)
             };
             if result == pending_bits_i64() && !exception_pending(_py) {
                 return result;
@@ -1002,7 +1013,9 @@ pub(crate) unsafe fn molt_anext_default_poll_attached_body(
                 }
                 dec_ref_bits(_py, exception);
             }
-            crate::object::payload_refs::clear_prefix::<3>(_py, _obj_ptr);
+            crate::object::payload_refs::clear_prefix::<{ AnextDefaultPayload::WORDS }>(
+                _py, _obj_ptr,
+            );
             result
         })
     }
@@ -1253,7 +1266,7 @@ mod sleep_payload_tests {
                 let future =
                     molt_async_sleep_attached_body(py, delay, MoltObject::from_int(41).bits());
                 let _future_owner = crate::PtrDropGuard::preserving(py, ptr_from_bits(future));
-                let native_refs = (*native.as_ptr()).ob_refcnt;
+                let native_refs = (*native.as_ptr()).refcount.get();
                 let result_refs = owners(result);
                 assert_eq!(
                     molt_async_sleep_poll_attached_body(py, future),
@@ -1261,7 +1274,7 @@ mod sleep_payload_tests {
                 );
                 assert!(!exception_pending(py));
                 assert_eq!(owners(result), result_refs);
-                assert_eq!((*native.as_ptr()).ob_refcnt, native_refs);
+                assert_eq!((*native.as_ptr()).refcount.get(), native_refs);
                 assert_eq!(
                     molt_async_sleep_poll_attached_body(py, future) as u64,
                     MoltObject::from_int(41).bits()

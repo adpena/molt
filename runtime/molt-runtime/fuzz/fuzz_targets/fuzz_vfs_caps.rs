@@ -10,7 +10,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use molt_runtime::vfs::VfsError;
-use molt_runtime::vfs::caps::mount_requirements;
+use molt_runtime::vfs::caps::{MountCapability, mount_requirements};
 
 molt_runtime::declare_app_bootstrap!(molt_runtime::AppBootstrapProvider::Unavailable(
     "molt-runtime fuzz_vfs_caps"
@@ -104,12 +104,13 @@ fuzz_target!(|data: &[u8]| {
     // represented as an invented grant.
     if let Ok(requirements) = result {
         for capability in requirements.capabilities() {
-            assert!(
-                (is_read && capability.ends_with(".read"))
-                    || (is_write && capability.ends_with(".write"))
-            );
-            assert_ne!(*capability, "!");
+            match capability {
+                MountCapability::BundleRead
+                | MountCapability::TempRead
+                | MountCapability::StateRead => assert!(is_read),
+                MountCapability::TempWrite | MountCapability::StateWrite => assert!(is_write),
+            }
         }
-        assert!(requirements.capabilities().len() <= 2);
+        assert!(requirements.capabilities().count() <= 2);
     }
 });

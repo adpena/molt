@@ -606,8 +606,9 @@ fn open_impl(
         None => None,
     };
     let extras = mount_requirements
-        .as_ref()
-        .map_or(&[][..], |requirements| requirements.capabilities());
+        .into_iter()
+        .flat_map(crate::vfs::caps::MountRequirements::capabilities)
+        .map(crate::async_rt::channels::CapabilityName::from_mount);
     if let Err(error) = crate::require_operation_with_capabilities(
         _py,
         operation,

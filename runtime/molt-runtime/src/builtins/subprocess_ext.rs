@@ -626,7 +626,7 @@ fn extract_bytes(_py: &PyToken<'_>, bits: u64) -> Result<Vec<u8>, u64> {
             return Ok(data.to_vec());
         }
         if type_id == TYPE_ID_BYTEARRAY {
-            let vec_ref = unsafe { bytearray_vec_ref(ptr) };
+            let vec_ref = unsafe { bytearray_bytes(ptr) };
             return Ok(vec_ref.to_vec());
         }
     }

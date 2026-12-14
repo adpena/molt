@@ -7,6 +7,7 @@ use super::constructors::is_default_type_call;
 use super::frame_binding::{DIRECT_ARGV_MAX, call_owned_function, function_requires_full_binding};
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::layout::function_mutation_version;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{dynamic_attr_name_bits, molt_super_new_attached_body};
@@ -1462,7 +1463,7 @@ pub(crate) fn molt_invoke_ffi_ic_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         if bool_flag_from_bits(require_bridge_cap_bits) && !is_trusted(_py) {
-            let bridge_allowed = has_capability(_py, "python.bridge");
+            let bridge_allowed = has_capability(_py, crate::CapabilityId::PythonBridge);
             audit_capability_decision(
                 "ffi.bridge",
                 "python.bridge",

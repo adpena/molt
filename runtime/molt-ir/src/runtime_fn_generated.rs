@@ -591,10 +591,11 @@ pub enum RuntimeFn {
     ConcurrentThreadpoolShutdown,
     ConcurrentThreadpoolSubmit,
     ConcurrentWait,
-    ConditionDrop,
+    ConditionCancelWait,
     ConditionNew,
     ConditionNotify,
-    ConditionWait,
+    ConditionRegister,
+    ConditionWaitRegistered,
     ConfigparserAddSection,
     ConfigparserDefaults,
     ConfigparserDrop,
@@ -746,6 +747,7 @@ pub enum RuntimeFn {
     DataclassesSetInitTemplate,
     DateFromisocalendar,
     DatetimeAsInt,
+    DatetimeCapi,
     DatetimeCombine,
     DatetimeCtime,
     DatetimeDateRepr,
@@ -3463,10 +3465,11 @@ impl RuntimeFn {
         Self::ConcurrentThreadpoolShutdown,
         Self::ConcurrentThreadpoolSubmit,
         Self::ConcurrentWait,
-        Self::ConditionDrop,
+        Self::ConditionCancelWait,
         Self::ConditionNew,
         Self::ConditionNotify,
-        Self::ConditionWait,
+        Self::ConditionRegister,
+        Self::ConditionWaitRegistered,
         Self::ConfigparserAddSection,
         Self::ConfigparserDefaults,
         Self::ConfigparserDrop,
@@ -3618,6 +3621,7 @@ impl RuntimeFn {
         Self::DataclassesSetInitTemplate,
         Self::DateFromisocalendar,
         Self::DatetimeAsInt,
+        Self::DatetimeCapi,
         Self::DatetimeCombine,
         Self::DatetimeCtime,
         Self::DatetimeDateRepr,
@@ -5875,7 +5879,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2868;
+    pub const COUNT: usize = 2870;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -13595,14 +13599,14 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_condition_drop",
-        linker_symbol: "molt_condition_drop__molt_context_66fa900595616b00",
+        symbol: "molt_condition_cancel_wait",
+        linker_symbol: "molt_condition_cancel_wait__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
         params: 1,
         param_types: PARAMS_W,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF3388337D0F,
+            key: 0xFFFFFFB6A6773914,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -13646,14 +13650,31 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
-        symbol: "molt_condition_wait",
-        linker_symbol: "molt_condition_wait__molt_context_66fa900595616b00",
+        symbol: "molt_condition_register",
+        linker_symbol: "molt_condition_register__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF4E9365EB3C,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_condition_wait_registered",
+        linker_symbol: "molt_condition_wait_registered__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
         params: 2,
         param_types: PARAMS_WW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFFB8CDD9C5E2,
+            key: 0xFFFFFFE680658965,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -16215,6 +16236,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFD5C57FBD20,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_datetime_capi",
+        linker_symbol: "molt_datetime_capi__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 0,
+        param_types: PARAMS_NONE,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFC59ECCCFC1,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53744,7 +53782,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "f290a7a0ba3c99fae6a00f7cc885fde2ba657d030ed9864d1cf547bee775838c";
+    "6f3f15ef1fb908b9f34ae5930fd95ad89d63fc06e2214cfe7429fa2d4c769410";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
@@ -54154,5 +54192,24 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::VecSum => Some(RuntimeFn::VecSum),
         crate::OpKind::WarnStderr => Some(RuntimeFn::WarnStderr),
         _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SplicedHomeKeySpace {
+    CodeSlot = 0,
+    StatefulOffset = 1,
+}
+impl SplicedHomeKeySpace {
+    pub const fn from_abi(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::CodeSlot),
+            1 => Some(Self::StatefulOffset),
+            _ => None,
+        }
+    }
+    pub const fn code(self) -> u8 {
+        self as u8
     }
 }

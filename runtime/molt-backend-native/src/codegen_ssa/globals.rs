@@ -5,7 +5,7 @@
 //! a site body.
 
 use molt_codegen_abi as nanbox;
-use molt_codegen_abi::global_slot::GLOBAL_SLOT_BASE_SHIFT;
+use molt_codegen_abi::GLOBAL_SLOT_BASE_SHIFT;
 use molt_codegen_abi::static_cell::generate_static_cell_load;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 

@@ -16,7 +16,32 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
 
-pub(crate) fn host_from_bits(_py: &PyToken<'_>, bits: u64) -> Result<Option<String>, String> {
+pub(crate) enum HostAddressError {
+    InvalidUtf8,
+    InvalidType(String),
+}
+
+impl std::fmt::Display for HostAddressError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidUtf8 => out.write_str("host bytes must be utf-8"),
+            Self::InvalidType(class) => {
+                write!(out, "host must be str, bytes, or None, not {class}")
+            }
+        }
+    }
+}
+
+impl HostAddressError {
+    pub(crate) fn raise(self, py: &PyToken<'_>) -> u64 {
+        raise_exception(py, BuiltinExc::TypeError, &self.to_string())
+    }
+}
+
+pub(crate) fn host_from_bits(
+    _py: &PyToken<'_>,
+    bits: u64,
+) -> Result<Option<String>, HostAddressError> {
     let obj = obj_from_bits(bits);
     if obj.is_none() {
         return Ok(None);
@@ -29,14 +54,13 @@ pub(crate) fn host_from_bits(_py: &PyToken<'_>, bits: u64) -> Result<Option<Stri
             if object_type_id(ptr) == TYPE_ID_BYTES {
                 let len = bytes_len(ptr);
                 let bytes = std::slice::from_raw_parts(bytes_data(ptr), len);
-                let text = std::str::from_utf8(bytes)
-                    .map_err(|_| "host bytes must be utf-8".to_string())?;
+                let text = std::str::from_utf8(bytes).map_err(|_| HostAddressError::InvalidUtf8)?;
                 return Ok(Some(text.to_string()));
             }
         }
     }
     let obj_type = class_name_for_error(type_of_bits(_py, bits));
-    Err(format!("host must be str, bytes, or None, not {obj_type}"))
+    Err(HostAddressError::InvalidType(obj_type))
 }
 
 pub(crate) fn molt_socket_inet_pton_attached_body(
@@ -51,7 +75,7 @@ pub(crate) fn molt_socket_inet_pton_attached_body(
             Ok(None) => {
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, "address cannot be None");
             }
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         if family == AF_INET {
             let ip: Ipv4Addr = match addr.parse() {
@@ -267,6 +291,19 @@ pub(crate) fn molt_socket_ntohl_attached_body(_py: &crate::PyToken<'_>, value_bi
     })
 }
 
+#[cfg(not(unix))]
+fn emulated_control_extent(data_bytes: i64, padded: bool) -> Option<i64> {
+    let alignment = std::mem::size_of::<usize>() as i64;
+    let header_bytes = alignment * 3;
+    let bytes = header_bytes.checked_add(data_bytes)?;
+    let extent = if padded {
+        bytes.checked_add(alignment - 1)? & !(alignment - 1)
+    } else {
+        bytes
+    };
+    (extent <= i64::from(i32::MAX)).then_some(extent)
+}
+
 pub(crate) fn molt_socket_cmsg_len_attached_body(
     _py: &crate::PyToken<'_>,
     datalen_bits: u64,
@@ -291,20 +328,27 @@ pub(crate) fn molt_socket_cmsg_len_attached_body(
         }
         #[cfg(unix)]
         {
-            let Ok(datalen_u32) = u32::try_from(datalen) else {
+            let Some(result) = usize::try_from(datalen)
+                .ok()
+                .and_then(molt_runtime_platform::msghdr::control_message_len)
+            else {
                 return raise_exception::<u64>(
                     _py,
                     BuiltinExc::OverflowError,
                     "CMSG_LEN() argument out of range",
                 );
             };
-            let result = unsafe { libc::CMSG_LEN(datalen_u32) } as i64;
-            MoltObject::from_int(result).bits()
+            MoltObject::from_int(result as i64).bits()
         }
         #[cfg(not(unix))]
         {
-            let header_size = std::mem::size_of::<usize>() * 3;
-            let result = (header_size as i64) + datalen;
+            let Some(result) = emulated_control_extent(datalen, false) else {
+                return raise_exception::<u64>(
+                    _py,
+                    BuiltinExc::OverflowError,
+                    "CMSG_LEN() argument out of range",
+                );
+            };
             MoltObject::from_int(result).bits()
         }
     })
@@ -334,23 +378,28 @@ pub(crate) fn molt_socket_cmsg_space_attached_body(
         }
         #[cfg(unix)]
         {
-            let Ok(datalen_u32) = u32::try_from(datalen) else {
+            let Some(result) = usize::try_from(datalen)
+                .ok()
+                .and_then(molt_runtime_platform::msghdr::control_message_space)
+            else {
                 return raise_exception::<u64>(
                     _py,
                     BuiltinExc::OverflowError,
                     "CMSG_SPACE() argument out of range",
                 );
             };
-            let result = unsafe { libc::CMSG_SPACE(datalen_u32) } as i64;
-            MoltObject::from_int(result).bits()
+            MoltObject::from_int(result as i64).bits()
         }
         #[cfg(not(unix))]
         {
-            let align = std::mem::size_of::<usize>();
-            let header_size = align * 3;
-            let total = header_size as i64 + datalen;
-            let aligned = (total + (align as i64 - 1)) & !(align as i64 - 1);
-            MoltObject::from_int(aligned).bits()
+            let Some(result) = emulated_control_extent(datalen, true) else {
+                return raise_exception::<u64>(
+                    _py,
+                    BuiltinExc::OverflowError,
+                    "CMSG_SPACE() argument out of range",
+                );
+            };
+            MoltObject::from_int(result).bits()
         }
     })
 }

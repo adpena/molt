@@ -265,6 +265,22 @@ fn cached_types_enforce_native_and_python_namespace_policies() {
         for class in native {
             assert_namespace_mutability(py, class, true);
         }
+        let method_class = method_class(py);
+        let method = molt_types_method_new_attached_body(
+            py,
+            method_class,
+            builtin_classes(py).int,
+            MoltObject::from_bool(true).bits(),
+        );
+        let method = obj_from_bits(method).as_ptr().unwrap();
+        let _method = crate::PtrDropGuard::new(py, method);
+        unsafe {
+            let class = obj_from_bits(method_class).as_ptr().unwrap();
+            assert_eq!(
+                crate::object::layout::class_cached_layout_size(class),
+                Some(crate::object::object_payload_size(method)),
+            );
+        }
         let module_spec = molt_importlib_module_spec_type_attached_body(py);
         let _module_spec = crate::PtrDropGuard::new(
             py,
@@ -484,11 +500,11 @@ fn immutable_heap_evaluator_and_cache_follow_target_annotation_semantics() {
     let _transaction = RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = runtime_state(py);
-        let saved = state.sys_version_info.lock().unwrap().clone();
+        let saved = *state.sys_version_info.lock().unwrap();
         let mut info = crate::object::ops_sys::runtime_target_python_info(state);
         for minor in [12, 13, 14] {
             info.minor = minor;
-            *state.sys_version_info.lock().unwrap() = Some(info.clone());
+            *state.sys_version_info.lock().unwrap() = Some(info);
             ANNOTATION_EVALUATIONS.store(0, AtomicOrdering::Relaxed);
             let slot = AtomicU64::new(0);
             let class = init_cached_runtime_class_configured(
@@ -575,8 +591,8 @@ fn heap_c_view_names_are_owned_and_follow_runtime_metadata_mutation() {
         let qualname = unsafe { crate::class_qualname_bits(ptr) };
         let name_view = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(name) };
         let qualname_view = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(qualname) };
-        let before_name = unsafe { (*name_view).ob_refcnt };
-        let before_qualname = unsafe { (*qualname_view).ob_refcnt };
+        let before_name = unsafe { (*name_view).refcount.get() };
+        let before_qualname = unsafe { (*qualname_view).refcount.get() };
         let view = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(class) }.cast::<PyTypeObject>();
         assert!(!view.is_null());
         unsafe {
@@ -589,8 +605,11 @@ fn heap_c_view_names_are_owned_and_follow_runtime_metadata_mutation() {
             assert_eq!((*heap).ht_name, name_view);
             assert_eq!((*heap).ht_qualname, qualname_view);
             let aliases = isize::from(name_view == qualname_view);
-            assert_eq!((*name_view).ob_refcnt, before_name + 1 + aliases);
-            assert_eq!((*qualname_view).ob_refcnt, before_qualname + 1 + aliases);
+            assert_eq!((*name_view).refcount.get(), before_name + 1 + aliases);
+            assert_eq!(
+                (*qualname_view).refcount.get(),
+                before_qualname + 1 + aliases
+            );
             assert!(!GLOBAL_BRIDGE.has_direct_c_refs(name));
             assert_eq!(typeobj::PyType_Ready(view), 0);
             // This public C consumer reads the heap tail's module field.
@@ -641,17 +660,17 @@ fn heap_c_view_names_are_owned_and_follow_runtime_metadata_mutation() {
                     b"RenamedHeap"
                 );
             }
-            assert_eq!((*name_view).ob_refcnt, before_name);
-            assert_eq!((*qualname_view).ob_refcnt, before_qualname);
+            assert_eq!((*name_view).refcount.get(), before_name);
+            assert_eq!((*qualname_view).refcount.get(), before_qualname);
         }
         let heap = view.cast::<PyHeapTypeObject>();
         let owned_names = unsafe { [(*heap).ht_name, (*heap).ht_qualname] };
-        let before_retirement = owned_names.map(|name| unsafe { (*name).ob_refcnt });
+        let before_retirement = owned_names.map(|name| unsafe { (*name).refcount.get() });
         // The cohort primitive consumes its stable runtime holds after all
         // physical projection edges drain. The caller retains only its own ref.
         assert!(GLOBAL_BRIDGE.retire_runtime_type_views(&[class]));
         for (name, before) in owned_names.into_iter().zip(before_retirement) {
-            assert_eq!(unsafe { (*name).ob_refcnt }, before - 1);
+            assert_eq!(unsafe { (*name).refcount.get() }, before - 1);
         }
         dec_ref_bits(py, name);
         dec_ref_bits(py, class);

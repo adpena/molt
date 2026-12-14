@@ -96,7 +96,7 @@ fn native_and_managed_list_mutation_share_exact_element_custody() {
             .collect();
         let starting_refs: Vec<_> = values
             .iter()
-            .map(|value| (*value.as_ptr()).ob_refcnt)
+            .map(|value| (*value.as_ptr()).refcount.get())
             .collect();
         for value in &values {
             assert_eq!(sequences::PyList_Append(native.as_ptr(), value.as_ptr()), 0);
@@ -140,7 +140,7 @@ fn native_and_managed_list_mutation_share_exact_element_custody() {
         assert_eq!(sequences::PyList_Clear(managed.as_ptr()), 0);
         for (value, initial_refs) in values.iter().zip(starting_refs) {
             assert_eq!(
-                (*value.as_ptr()).ob_refcnt,
+                (*value.as_ptr()).refcount.get(),
                 initial_refs,
                 "both storage owners released every repeated edge"
             );
@@ -176,11 +176,8 @@ impl ListRoute {
     unsafe fn get(self, list: *mut PyObject, key: *mut PyObject) -> *mut PyObject {
         unsafe {
             if matches!(self, Self::ManagedBuiltinSlot) {
-                type Get = unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject;
-                let slots = PyList_Type
-                    .tp_as_mapping
-                    .cast::<molt_cpython_abi::abi_types::PyMappingMethods>();
-                let call: Get = std::mem::transmute((*slots).mp_subscript);
+                let slots = PyList_Type.tp_as_mapping;
+                let call = (*slots).mp_subscript.expect("list mapping subscript");
                 call(list, key)
             } else {
                 object::PyObject_GetItem(list, key)
@@ -191,11 +188,8 @@ impl ListRoute {
     unsafe fn set(self, list: *mut PyObject, key: *mut PyObject, value: *mut PyObject) -> i32 {
         unsafe {
             if matches!(self, Self::ManagedBuiltinSlot) {
-                type Set = unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> i32;
-                let slots = PyList_Type
-                    .tp_as_mapping
-                    .cast::<molt_cpython_abi::abi_types::PyMappingMethods>();
-                let call: Set = std::mem::transmute((*slots).mp_ass_subscript);
+                let slots = PyList_Type.tp_as_mapping;
+                let call = (*slots).mp_ass_subscript.expect("list mapping assignment");
                 call(list, key, value)
             } else if value.is_null() {
                 object::PyObject_DelItem(list, key)
@@ -371,7 +365,7 @@ fn replacement_iteration_precedes_slice_normalization_for_both_list_storage_owne
                 assert!((*iterator.as_ptr().cast::<GrowingReplacement>()).started);
                 assert_eq!((*iterator.as_ptr().cast::<GrowingReplacement>()).next, 2);
                 assert_values(list.as_ptr(), &expected);
-                assert_eq!((*iterator.as_ptr()).ob_refcnt, 1);
+                assert_eq!((*iterator.as_ptr()).refcount.get(), 1);
                 assert!(errors::PyErr_Occurred().is_null());
             }
         }
@@ -909,8 +903,8 @@ fn list_pop_distinguishes_none_from_omission_and_converts_before_reading_length(
             c"native_list.AppendingIndex",
         );
         let mut number: PyNumberMethods = std::mem::zeroed();
-        number.nb_index = append_before_index as *mut std::ffi::c_void;
-        class.tp_as_number = (&raw mut number).cast();
+        number.nb_index = Some(append_before_index);
+        class.tp_as_number = &raw mut number;
         class.tp_basicsize = std::mem::size_of::<AppendingIndex>() as isize;
         class.tp_dealloc = Some(free_fixture);
         assert_eq!(class.ready(), 0);
@@ -973,7 +967,7 @@ fn list_iterator_hints_identity_and_target_retirement_follow_live_storage() {
         for route in [ListRoute::Native, ListRoute::Managed] {
             for reverse in [false, true] {
                 let list = route.list(&[1, 2, 3]);
-                let initial_refs = (*list.as_ptr()).ob_refcnt;
+                let initial_refs = (*list.as_ptr()).refcount.get();
                 let iter = call_method(
                     list.as_ptr(),
                     if reverse {
@@ -1008,7 +1002,7 @@ fn list_iterator_hints_identity_and_target_retirement_follow_live_storage() {
                 assert_eq!(numbers::PyLong_AsLong(hint.as_ptr()), 0);
                 if matches!(route, ListRoute::Native) {
                     assert_eq!(
-                        (*list.as_ptr()).ob_refcnt,
+                        (*list.as_ptr()).refcount.get(),
                         initial_refs,
                         "exhausted iterator released its native target"
                     );
@@ -1054,17 +1048,17 @@ fn explicit_list_base_descriptors_bypass_native_subclass_mapping_overrides() {
     assert!(super::register_cpython_hooks());
     crate::concurrency::gil::with_gil(|_py| unsafe {
         let mut sequence: PySequenceMethods = std::mem::zeroed();
-        sequence.sq_length = overridden_list_length as *mut std::ffi::c_void;
+        sequence.sq_length = Some(overridden_list_length);
         let mut mapping: PyMappingMethods = std::mem::zeroed();
-        mapping.mp_length = overridden_list_length as *mut std::ffi::c_void;
-        mapping.mp_subscript = overridden_list_get as *mut std::ffi::c_void;
-        mapping.mp_ass_subscript = overridden_list_set as *mut std::ffi::c_void;
+        mapping.mp_length = Some(overridden_list_length);
+        mapping.mp_subscript = Some(overridden_list_get);
+        mapping.mp_ass_subscript = Some(overridden_list_set);
         let mut class = NativeType::<PyTypeObject>::subtype(
             &raw mut PyList_Type,
             c"native_list.MappingOverrides",
         );
-        class.tp_as_sequence = (&raw mut sequence).cast();
-        class.tp_as_mapping = (&raw mut mapping).cast();
+        class.tp_as_sequence = &raw mut sequence;
+        class.tp_as_mapping = &raw mut mapping;
         assert_eq!(class.ready(), 0);
         let list = NativeObjectOwner::from_owned(typeobj::PyType_GenericAlloc(&mut *class, 0));
         assert!(!list.as_ptr().is_null());
@@ -1111,7 +1105,7 @@ fn explicit_list_base_descriptors_bypass_native_subclass_mapping_overrides() {
 
 #[test]
 fn list_direct_c_operations_keep_an_admitted_prior_exception_on_success() {
-    use molt_cpython_abi::abi_types::{PyExc_LookupError, PyMappingMethods};
+    use molt_cpython_abi::abi_types::PyExc_LookupError;
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     // Native lists are PyList_Type objects: foreign code may read the static
     // shell only after the C entry boundary exposes the builtin cohort.
@@ -1145,9 +1139,10 @@ fn list_direct_c_operations_keep_an_admitted_prior_exception_on_success() {
                 );
                 // The immutable base slot is a direct storage operation, not
                 // the callable boundary that rejects result-plus-error.
-                let mapping = PyList_Type.tp_as_mapping.cast::<PyMappingMethods>();
-                type Set = unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> i32;
-                let assign: Set = std::mem::transmute((*mapping).mp_ass_subscript);
+                let mapping = PyList_Type.tp_as_mapping;
+                let assign = (*mapping)
+                    .mp_ass_subscript
+                    .expect("list mapping assignment");
                 assert_eq!(assign(list.as_ptr(), key.as_ptr(), indexed.as_ptr()), 0);
                 assert_eq!(
                     sequences::PyList_Sort(list.as_ptr()),

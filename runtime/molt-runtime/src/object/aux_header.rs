@@ -1,151 +1,45 @@
 use crate::BuiltinExc;
+use molt_codegen_abi::{FRAME_RECORD_HEADER_WORDS, FrameHeaderField, FrameLocalsState};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use super::MoltAuxWord;
 use crate::{
-    AUX_SIDECAR_ALLOC_FAILURE_COUNT, AUX_SIDECAR_BYTES, AUX_SIDECAR_COUNT, AUX_SIDECAR_FREE_BYTES,
-    AUX_SIDECAR_FREE_COUNT, profile_hit_bytes_unchecked, profile_hit_unchecked,
+    AUX_SIDECAR_BYTES, AUX_SIDECAR_COUNT, AUX_SIDECAR_FREE_BYTES, AUX_SIDECAR_FREE_COUNT,
+    profile_hit_bytes_unchecked, profile_hit_unchecked,
 };
 
-/// Stable, per-object metadata used only when the hot header's single aux word
-/// cannot represent the object's complete auxiliary state.
-///
-/// A sidecar is initialized while the object is still unpublished. Its address
-/// never changes and it is reclaimed exactly once, at object death. The
-/// mutable lanes are atomic so readers do not depend on the GIL for memory
-/// safety; the allocation extent is immutable after construction.
-#[repr(C)]
-pub(crate) struct MoltAuxSidecar {
-    pub(crate) class_edge: MoltAuxWord,
-    pub(crate) poll_fn: MoltAuxWord,
-    pub(crate) state: MoltAuxWord,
-    pub(crate) shape: MoltAuxWord,
-    /// Owned Python globals captured when a compiled suspended frame is created.
-    /// Zero denotes a runtime task without a Python namespace.
-    frame_globals: MoltAuxWord,
-    /// Builtins selected by the creation activation, not by a later globals lookup.
-    frame_builtins: MoltAuxWord,
-    /// Exact code object captured at construction, independent of symbol rebinding.
-    frame_code: MoltAuxWord,
-    /// Owned active await continuation. Wakeup subscriptions may disappear before
-    /// resumption; they do not own Python delegation or cr_await introspection.
-    frame_awaited: MoltAuxWord,
-    /// Initialized local slots plus the monotonic count of published cells.
-    /// `FRAME_LOCALS_PRESTART` marks a prefix a frame proxy initialized before
-    /// the compiled prologue ran.
-    frame_locals_phase: MoltAuxWord,
-    /// Owned `FRAME_BINDINGS` payload of the activation's frame object,
-    /// attached on first observation. The activation's completion or death
-    /// hands its bindings to it (when an observer shares it) or detaches it
-    /// before the task storage it reads goes away.
-    frame_bindings: MoltAuxWord,
-    /// The exception-handler state the activation keeps while suspended
-    /// (`builtins::exceptions::activation`): zero, inline scalars, or an
-    /// owned boxed state whose references GC traversal and detachment reach.
-    frame_exceptions: MoltAuxWord,
-    /// The header words of the activation's persistent frame record
-    /// (`builtins::frames::records`, `FRAME_RECORD_STATEFUL`), as CPython
-    /// embeds `gi_iframe` in the generator. Initialized once with the frame
-    /// context; resume links it and suspension unlinks it, inline
-    /// (`molt_codegen_abi::frame_record::generate_stateful_frame_link`). Its
-    /// location word is the activation's location, running or suspended. All
-    /// zero for a task without Python code. It owns nothing.
-    frame_record: [MoltAuxWord; FRAME_RECORD_HEADER_WORDS],
-    extent: SidecarExtent,
-    /// Owned raised exception of a task. Its storage exists before the task
-    /// can execute, so publishing an emergency exception cannot allocate.
-    raised_exception: AtomicPtr<u8>,
-    /// The original callable of a suspended Python activation.
-    frame_function: MoltAuxWord,
-}
-
-/// Backing-allocation custody, fixed before the object is published.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SidecarPlacement {
-    Separate,
-    ObjectPrefix,
-}
-
-impl SidecarPlacement {
-    pub(super) const fn prefix_bytes(self) -> usize {
-        match self {
-            Self::Separate => 0,
-            Self::ObjectPrefix => aux_sidecar_size(),
-        }
-    }
-}
-
-/// Layout bounds object sizes by isize::MAX, so one word can hold both
-/// the oversized object's exact extent and the sidecar's backing placement.
-struct SidecarExtent(usize);
-
-impl SidecarExtent {
-    const PREFIX_BIT: usize = 1 << (usize::BITS - 1);
-
-    fn new(size: usize, placement: SidecarPlacement) -> Self {
-        debug_assert!(size < Self::PREFIX_BIT);
-        Self(
-            size | if placement == SidecarPlacement::ObjectPrefix {
-                Self::PREFIX_BIT
-            } else {
-                0
-            },
-        )
-    }
-
-    fn size(&self) -> usize {
-        self.0 & !Self::PREFIX_BIT
-    }
-
-    fn placement(&self) -> SidecarPlacement {
-        if self.0 & Self::PREFIX_BIT == 0 {
-            SidecarPlacement::Separate
-        } else {
-            SidecarPlacement::ObjectPrefix
-        }
-    }
-}
-
-const FRAME_RECORD_HEADER_WORDS: usize =
-    molt_codegen_abi::FRAME_RECORD_HEADER_BYTES as usize / std::mem::size_of::<u64>();
-
-// Compiled code finds the record base from the sidecar address.
-const _: () = assert!(
-    std::mem::offset_of!(MoltAuxSidecar, frame_record)
-        + molt_codegen_abi::FRAME_RECORD_HEADER_BYTES as usize
-        == molt_codegen_abi::SIDECAR_FRAME_RECORD_BASE_OFFSET as usize
-);
+// Stable auxiliary storage for an object whose inline aux word cannot carry
+// its metadata. The address and backing placement are fixed before publication.
+// Frame globals, builtins, code, await continuation, bindings and suspended
+// exceptions each retain their own owner. A persistent frame record owns no
+// edges and keeps the location of the executing or suspended activation.
+molt_codegen_abi::define_aux_sidecar!(MoltAuxWord);
 
 impl MoltAuxSidecar {
     #[inline]
-    fn new(class_edge: u64, state: i64, extended_size: usize, placement: SidecarPlacement) -> Self {
+    fn new(extended_size: usize) -> Self {
         Self {
-            class_edge: MoltAuxWord::new(class_edge),
+            class_edge: MoltAuxWord::new(0),
             poll_fn: MoltAuxWord::new(0),
-            state: MoltAuxWord::new(state as u64),
+            state: MoltAuxWord::new(0),
             shape: MoltAuxWord::new(0),
             frame_globals: MoltAuxWord::new(0),
             frame_builtins: MoltAuxWord::new(0),
             frame_code: MoltAuxWord::new(0),
             frame_function: MoltAuxWord::new(0),
             frame_awaited: MoltAuxWord::new(0),
-            frame_locals_phase: MoltAuxWord::new(0),
+            frame_locals_phase: MoltAuxWord::new(FrameLocalsState::CREATED.word()),
             frame_bindings: MoltAuxWord::new(0),
             frame_exceptions: MoltAuxWord::new(0),
             frame_record: std::array::from_fn(|_| MoltAuxWord::new(0)),
-            extent: SidecarExtent::new(extended_size, placement),
+            extent: extended_size,
             raised_exception: AtomicPtr::new(std::ptr::null_mut()),
         }
     }
 
     #[inline]
     pub(super) fn extended_size(&self) -> usize {
-        self.extent.size()
-    }
-
-    #[inline]
-    pub(crate) fn class_edge(&self) -> u64 {
-        self.class_edge.load(Ordering::Acquire)
+        self.extent
     }
 
     #[inline]
@@ -154,24 +48,28 @@ impl MoltAuxSidecar {
     }
 
     #[inline]
-    pub(crate) fn state(&self) -> i64 {
-        self.state.load(Ordering::Acquire) as i64
+    pub(crate) fn shape(&self) -> u16 {
+        self.shape.load(Ordering::Acquire) as u16
     }
 
     #[inline]
-    pub(crate) fn shape(&self) -> u16 {
-        self.shape.load(Ordering::Acquire) as u16
+    fn frame_record_base(&self) -> usize {
+        // The record is named by the address immediately past its header.
+        self.frame_record
+            .as_ptr()
+            .cast::<u64>()
+            .wrapping_add(FRAME_RECORD_HEADER_WORDS)
+            .expose_provenance()
     }
 }
 
 /// Borrow the globals, builtins and exact code retained by the suspended activation.
 #[inline]
 pub(crate) fn object_frame_context_bits(ptr: *mut u8) -> [u64; 3] {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return [0; 3];
-    }
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
+    };
+    let sidecar = unsafe { sidecar.as_ref() };
     [
         sidecar.frame_globals.load(Ordering::Acquire),
         sidecar.frame_builtins.load(Ordering::Acquire),
@@ -186,11 +84,10 @@ pub(crate) fn object_frame_code_bits(ptr: *mut u8) -> u64 {
 
 /// Borrow the original callable of a suspended Python activation.
 pub(crate) fn object_frame_function_bits(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_function
         .load(Ordering::Acquire)
 }
@@ -199,89 +96,47 @@ pub(crate) fn object_frame_function_bits(ptr: *mut u8) -> u64 {
 /// not), or `None` for an object without a sidecar.
 #[inline]
 pub(crate) fn object_frame_record_base(ptr: *mut u8) -> Option<usize> {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
-        return None;
-    }
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
-    // The words are interior-mutable; the record is named by the address
-    // past its header, as every frame record is.
-    Some(
-        sidecar
-            .frame_record
-            .as_ptr()
-            .cast::<u64>()
-            .wrapping_add(FRAME_RECORD_HEADER_WORDS)
-            .expose_provenance(),
-    )
+    let sidecar = unsafe { super::object_sidecar(ptr) }?;
+    Some(unsafe { sidecar.as_ref() }.frame_record_base())
 }
 
 /// The activation's location: its persistent record's location word, which
 /// compiled code stores while it runs and which persists while it is
 /// suspended. Zero for a task without Python code.
 pub(crate) fn object_frame_location(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }.frame_record[FRAME_RECORD_HEADER_WORDS - 1]
+    };
+    unsafe { sidecar.as_ref() }.frame_record[FrameHeaderField::Location.word_index()]
         .load(Ordering::Acquire)
 }
 
-/// Set in the locals phase while a frame proxy's write, not the compiled
-/// prologue, initialized the body prefix of a created activation.
-const FRAME_LOCALS_PRESTART: u64 = 1 << 62;
-
-pub(crate) fn object_frame_locals_phase(ptr: *mut u8) -> usize {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
-        return 0;
-    }
-    (unsafe { super::sidecar_from_snapshot(snapshot) }
+pub(crate) fn object_frame_locals_state(ptr: *mut u8) -> FrameLocalsState {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
+        return FrameLocalsState::CREATED;
+    };
+    let word = unsafe { sidecar.as_ref() }
         .frame_locals_phase
-        .load(Ordering::Acquire)
-        & !FRAME_LOCALS_PRESTART) as usize
-}
-
-/// Whether a frame proxy initialized the body prefix before the prologue.
-pub(crate) fn object_frame_locals_prestart(ptr: *mut u8) -> bool {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    snapshot.kind == super::HEADER_AUX_KIND_SIDECAR
-        && unsafe { super::sidecar_from_snapshot(snapshot) }
-            .frame_locals_phase
-            .load(Ordering::Acquire)
-            & FRAME_LOCALS_PRESTART
-            != 0
+        .load(Ordering::Acquire);
+    FrameLocalsState::from_word(word).expect("published frame locals state")
 }
 
 /// Caller holds the GIL and the compiled invocation's activation owner.
-/// Publishing a phase ends a proxy's pre-start initialization.
-pub(crate) unsafe fn object_set_frame_locals_phase(ptr: *mut u8, phase: usize) {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    assert_eq!(snapshot.kind, super::HEADER_AUX_KIND_SIDECAR);
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+pub(crate) unsafe fn object_set_frame_locals_state(ptr: *mut u8, state: FrameLocalsState) {
+    let sidecar =
+        unsafe { super::object_sidecar(ptr) }.expect("task allocation reserves its sidecar");
+    unsafe { sidecar.as_ref() }
         .frame_locals_phase
-        .store(phase as u64, Ordering::Release);
-}
-
-/// A frame proxy initialized a created activation's body prefix (phase 1)
-/// before its prologue. Caller holds the GIL and has checked phase 0.
-pub(crate) unsafe fn object_mark_frame_locals_prestart(ptr: *mut u8) {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    assert_eq!(snapshot.kind, super::HEADER_AUX_KIND_SIDECAR);
-    unsafe { super::sidecar_from_snapshot(snapshot) }
-        .frame_locals_phase
-        .store(1 | FRAME_LOCALS_PRESTART, Ordering::Release);
+        .store(state.word(), Ordering::Release);
 }
 
 /// Borrow the activation frame object's payload; zero until observed.
 #[inline]
 pub(crate) fn object_frame_bindings_bits(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_bindings
         .load(Ordering::Acquire)
 }
@@ -290,14 +145,15 @@ pub(crate) fn object_frame_bindings_bits(ptr: *mut u8) -> u64 {
 /// payload is already attached. Returns the attached payload, borrowed; zero
 /// when the task has no sidecar, in which case the caller keeps `payload`.
 pub(crate) unsafe fn object_install_frame_bindings(ptr: *mut u8, payload: u64) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    match unsafe { super::sidecar_from_snapshot(snapshot) }
-        .frame_bindings
-        .compare_exchange(0, payload, Ordering::AcqRel, Ordering::Acquire)
-    {
+    };
+    match unsafe { sidecar.as_ref() }.frame_bindings.compare_exchange(
+        0,
+        payload,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
         Ok(_) => payload,
         Err(existing) => existing,
     }
@@ -305,11 +161,10 @@ pub(crate) unsafe fn object_install_frame_bindings(ptr: *mut u8, payload: u64) -
 
 /// Detach the frame object's payload; the caller owns the returned reference.
 pub(crate) unsafe fn object_take_frame_bindings_bits(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_bindings
         .swap(0, Ordering::AcqRel)
 }
@@ -317,11 +172,8 @@ pub(crate) unsafe fn object_take_frame_bindings_bits(ptr: *mut u8) -> u64 {
 /// Borrow the task's raised exception while the holder has task and GIL custody.
 #[inline]
 pub(crate) fn task_raised_exception(task: crate::PtrSlot) -> Option<crate::PtrSlot> {
-    let snapshot = unsafe { super::object_aux_snapshot(task.0) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
-        return None;
-    }
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
+    let sidecar = unsafe { super::object_sidecar(task.0) }?;
+    let sidecar = unsafe { sidecar.as_ref() };
     let ptr = sidecar.raised_exception.load(Ordering::Acquire);
     (!ptr.is_null()).then_some(crate::PtrSlot(ptr))
 }
@@ -333,15 +185,14 @@ pub(crate) fn replace_task_raised_exception(
     task: crate::PtrSlot,
     raised: Option<crate::PtrSlot>,
 ) -> Option<crate::PtrSlot> {
-    let snapshot = unsafe { super::object_aux_snapshot(task.0) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(task.0) }) else {
         assert!(
             raised.is_none(),
             "executing task lacks its constructor-selected sidecar"
         );
         return None;
-    }
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
+    };
+    let sidecar = unsafe { sidecar.as_ref() };
     let ptr = raised.map_or(std::ptr::null_mut(), |p| p.0);
     let previous = if ptr.is_null() && sidecar.raised_exception.load(Ordering::Acquire).is_null() {
         return None;
@@ -354,11 +205,10 @@ pub(crate) fn replace_task_raised_exception(
 /// The activation's saved exception-state word (see `frame_exceptions`).
 #[inline]
 pub(crate) fn object_frame_exceptions(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_exceptions
         .load(Ordering::Acquire)
 }
@@ -369,11 +219,10 @@ pub(crate) fn object_frame_exceptions(ptr: *mut u8) -> u64 {
 /// The caller holds the activation's execution or terminal authority.
 #[inline]
 pub(crate) unsafe fn object_take_frame_exceptions(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_exceptions
         .swap(0, Ordering::AcqRel)
 }
@@ -385,9 +234,9 @@ pub(crate) unsafe fn object_take_frame_exceptions(ptr: *mut u8) -> u64 {
 /// currently zero, and the activation has its constructor-selected sidecar.
 #[inline]
 pub(crate) unsafe fn object_set_frame_exceptions(ptr: *mut u8, word: u64) {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    assert_eq!(snapshot.kind, super::HEADER_AUX_KIND_SIDECAR);
-    let previous = unsafe { super::sidecar_from_snapshot(snapshot) }
+    let sidecar =
+        unsafe { super::object_sidecar(ptr) }.expect("task allocation reserves its sidecar");
+    let previous = unsafe { sidecar.as_ref() }
         .frame_exceptions
         .swap(word, Ordering::AcqRel);
     debug_assert_eq!(previous, 0, "an activation's exception state has one owner");
@@ -396,11 +245,10 @@ pub(crate) unsafe fn object_set_frame_exceptions(ptr: *mut u8, word: u64) {
 /// Borrow the active continuation while holding the task's execution authority.
 #[inline]
 pub(crate) fn object_frame_awaited_bits(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_awaited
         .load(Ordering::Acquire)
 }
@@ -413,9 +261,9 @@ pub(crate) unsafe fn object_replace_frame_awaited_owned(
     ptr: *mut u8,
     bits: u64,
 ) {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    assert_eq!(snapshot.kind, super::HEADER_AUX_KIND_SIDECAR);
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
+    let sidecar =
+        unsafe { super::object_sidecar(ptr) }.expect("task allocation reserves its sidecar");
+    let sidecar = unsafe { sidecar.as_ref() };
     let bits = if crate::obj_from_bits(bits).is_none() {
         0
     } else {
@@ -430,22 +278,20 @@ pub(crate) unsafe fn object_replace_frame_awaited_owned(
 /// Detach without releasing so GC and terminal cleanup can first publish the
 /// complete inert activation, then release all of its owned edges together.
 pub(crate) unsafe fn object_take_frame_awaited_bits(ptr: *mut u8) -> u64 {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return 0;
-    }
-    unsafe { super::sidecar_from_snapshot(snapshot) }
+    };
+    unsafe { sidecar.as_ref() }
         .frame_awaited
         .swap(0, Ordering::AcqRel)
 }
 
 /// A closed frame relinquishes its namespaces while cr_code remains observable.
 pub(crate) unsafe fn object_take_frame_namespaces_bits(ptr: *mut u8) -> [u64; 3] {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return [0; 3];
-    }
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
+    };
+    let sidecar = unsafe { sidecar.as_ref() };
     [
         sidecar.frame_globals.swap(0, Ordering::AcqRel),
         sidecar.frame_builtins.swap(0, Ordering::AcqRel),
@@ -467,6 +313,9 @@ pub(crate) fn object_frame_builtins_bits(ptr: *mut u8) -> u64 {
 
 /// Install an acquired activation namespace before task publication. An unavailable
 /// namespace stays unavailable rather than being recomputed on resume.
+///
+/// # Safety
+/// The task must be unpublished and have a preselected sidecar.
 pub(crate) unsafe fn object_init_frame_context_unpublished(
     py: &crate::PyToken<'_>,
     ptr: *mut u8,
@@ -499,10 +348,8 @@ pub(crate) unsafe fn object_init_frame_context_unpublished(
             );
             return false;
         }
-        if !super::object_init_sidecar_unpublished(ptr) {
-            return false;
-        }
-        let sidecar = super::sidecar_from_snapshot(super::object_aux_snapshot(ptr));
+        let sidecar = super::object_sidecar(ptr).expect("task allocation reserves its sidecar");
+        let sidecar = sidecar.as_ref();
         debug_assert_eq!(sidecar.frame_globals.load(Ordering::Acquire), 0);
         debug_assert_eq!(sidecar.frame_builtins.load(Ordering::Acquire), 0);
         debug_assert_eq!(sidecar.frame_code.load(Ordering::Acquire), 0);
@@ -518,9 +365,8 @@ pub(crate) unsafe fn object_init_frame_context_unpublished(
         if code_bits != 0 {
             // The activation's frame record, written once: every resume
             // links it as it stands.
-            let base = object_frame_record_base(ptr).expect("the sidecar was just initialized");
             crate::builtins::frames::records::init_stateful(
-                base,
+                sidecar.frame_record_base(),
                 crate::MoltObject::from_ptr(ptr).bits(),
                 code_bits,
             );
@@ -534,11 +380,10 @@ pub(crate) unsafe fn object_init_frame_context_unpublished(
 /// and terminal destruction use this transfer, so each owner retires once even
 /// when globals and builtins are the same dictionary.
 pub(crate) unsafe fn object_take_frame_context_bits(ptr: *mut u8) -> [u64; 4] {
-    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
-    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+    let Some(sidecar) = (unsafe { super::object_sidecar(ptr) }) else {
         return [0; 4];
-    }
-    let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
+    };
+    let sidecar = unsafe { sidecar.as_ref() };
     [
         sidecar.frame_globals.swap(0, Ordering::AcqRel),
         sidecar.frame_builtins.swap(0, Ordering::AcqRel),
@@ -555,55 +400,10 @@ pub(crate) unsafe fn object_take_frame_context_bits(ptr: *mut u8) -> [u64; 4] {
 pub(super) unsafe fn init_prefix_sidecar(
     prefix: std::ptr::NonNull<MoltAuxSidecar>,
     extended_size: usize,
-) -> u64 {
-    unsafe {
-        write_sidecar(
-            prefix.as_ptr(),
-            MoltAuxSidecar::new(0, 0, extended_size, SidecarPlacement::ObjectPrefix),
-        )
-    }
-}
-
-/// Allocate standalone metadata for storage the object allocator cannot extend.
-#[inline]
-pub(super) fn alloc_aux_sidecar(class: u64, state: i64, extended_size: usize) -> Option<u64> {
-    let layout = std::alloc::Layout::new::<MoltAuxSidecar>();
-    if crate::resource::charge_allocation(layout.size()).is_err() {
-        profile_hit_unchecked(&AUX_SIDECAR_ALLOC_FAILURE_COUNT);
-        return None;
-    }
-    let ptr = unsafe { std::alloc::alloc(layout).cast::<MoltAuxSidecar>() };
-    if ptr.is_null() {
-        crate::resource::release_allocation(layout.size());
-        profile_hit_unchecked(&AUX_SIDECAR_ALLOC_FAILURE_COUNT);
-        return None;
-    }
-    Some(unsafe {
-        write_sidecar(
-            ptr,
-            MoltAuxSidecar::new(class, state, extended_size, SidecarPlacement::Separate),
-        )
-    })
-}
-
-#[inline]
-unsafe fn write_sidecar(ptr: *mut MoltAuxSidecar, sidecar: MoltAuxSidecar) -> u64 {
-    unsafe { ptr.write(sidecar) };
+) {
+    unsafe { prefix.as_ptr().write(MoltAuxSidecar::new(extended_size)) };
     profile_hit_unchecked(&AUX_SIDECAR_COUNT);
-    profile_hit_bytes_unchecked(&AUX_SIDECAR_BYTES, aux_sidecar_size() as u64);
-    ptr.expose_provenance() as u64
-}
-
-/// Resolve the address of initialized auxiliary storage.
-///
-/// # Safety
-/// `word` must be the live aux word of a header whose kind is SIDECAR.
-#[inline]
-pub(crate) unsafe fn aux_sidecar_from_word(word: u64) -> &'static MoltAuxSidecar {
-    debug_assert_ne!(word, 0, "SIDECAR aux word must carry a live address");
-    let address = usize::try_from(word)
-        .expect("runtime-owned sidecar address must fit the active address space");
-    unsafe { &*std::ptr::with_exposed_provenance::<MoltAuxSidecar>(address) }
+    profile_hit_bytes_unchecked(&AUX_SIDECAR_BYTES, aux_sidecar_layout().bytes as u64);
 }
 
 /// Retire the initialized sidecar and return its backing-allocation custody.
@@ -611,18 +411,12 @@ pub(crate) unsafe fn aux_sidecar_from_word(word: u64) -> &'static MoltAuxSidecar
 /// The object allocator releases a coallocated prefix together with the body.
 ///
 /// # Safety
-/// The owning object must be terminally unreachable, and `word` must not have
-/// been freed previously. Object lifetime/RC is the reclamation authority: no
+/// The owning object must be terminally unreachable and the prefix still live. Object lifetime/RC is the reclamation authority: no
 /// independent sidecar references may outlive the object.
 #[inline]
-pub(super) unsafe fn retire_aux_sidecar(word: u64) -> SidecarPlacement {
-    debug_assert_ne!(word, 0);
+pub(super) unsafe fn retire_aux_sidecar(sidecar: std::ptr::NonNull<MoltAuxSidecar>) {
     unsafe {
-        let layout = std::alloc::Layout::new::<MoltAuxSidecar>();
-        let address = usize::try_from(word)
-            .expect("runtime-owned sidecar address must fit the active address space");
-        let ptr = std::ptr::with_exposed_provenance_mut::<MoltAuxSidecar>(address);
-        let placement = (*ptr).extent.placement();
+        let ptr = sidecar.as_ptr();
         {
             debug_assert!(
                 (*ptr).raised_exception.load(Ordering::Acquire).is_null(),
@@ -641,25 +435,15 @@ pub(super) unsafe fn retire_aux_sidecar(word: u64) -> SidecarPlacement {
             // nothing, is unlinked.
             ptr.drop_in_place();
         }
-        if placement == SidecarPlacement::Separate {
-            std::alloc::dealloc(ptr.cast::<u8>(), layout);
-            crate::resource::release_allocation(layout.size());
-        }
         profile_hit_unchecked(&AUX_SIDECAR_FREE_COUNT);
-        profile_hit_bytes_unchecked(&AUX_SIDECAR_FREE_BYTES, layout.size() as u64);
-        placement
+        profile_hit_bytes_unchecked(&AUX_SIDECAR_FREE_BYTES, aux_sidecar_layout().bytes as u64);
     }
 }
 
 #[inline]
-pub(crate) const fn aux_sidecar_size() -> usize {
-    std::mem::size_of::<MoltAuxSidecar>()
+pub(super) const fn aux_sidecar_layout() -> molt_codegen_abi::AuxSidecarLayout {
+    molt_codegen_abi::aux_sidecar_layout(molt_codegen_abi::HOST_PLATFORM.pointer_width)
 }
-
-const _: () = {
-    assert!(std::mem::align_of::<MoltAuxSidecar>() <= molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES);
-    assert!(aux_sidecar_size().is_multiple_of(molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES));
-};
 
 #[cfg(test)]
 mod tests {
@@ -668,14 +452,23 @@ mod tests {
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             use crate::{dec_ref_bits, inc_ref_bits};
-            let child = crate::task_new_for_pending_invocation(py, 1, 0, crate::TASK_KIND_FUTURE);
+            let child = crate::task_new_for_pending_invocation(
+                py,
+                1,
+                0,
+                molt_codegen_abi::TASK_KIND_FUTURE,
+            );
             let child_ptr = crate::obj_from_bits(child).as_ptr().unwrap();
             let refcount =
                 || unsafe { (*crate::header_from_obj_ptr(child_ptr)).ref_count_snapshot() };
             let baseline = refcount();
             for clear_first in [false, true] {
-                let parent =
-                    crate::task_new_for_pending_invocation(py, 1, 0, crate::TASK_KIND_COROUTINE);
+                let parent = crate::task_new_for_pending_invocation(
+                    py,
+                    1,
+                    0,
+                    molt_codegen_abi::TASK_KIND_COROUTINE,
+                );
                 let parent_ptr = crate::obj_from_bits(parent).as_ptr().unwrap();
                 inc_ref_bits(py, child);
                 unsafe { super::object_replace_frame_awaited_owned(py, parent_ptr, child) };
@@ -725,6 +518,7 @@ mod tests {
             let empty = MoltObject::from_ptr(crate::alloc_tuple(py, &[])).bits();
             let code = crate::object::builders::alloc_code_obj(
                 py,
+                crate::object::layout::CodeScopeKind::Function,
                 name,
                 name,
                 1,
@@ -742,15 +536,15 @@ mod tests {
             dec_ref_bits(py, name);
             dec_ref_bits(py, empty);
             for kind in [
-                crate::TASK_KIND_GENERATOR,
-                crate::TASK_KIND_COROUTINE,
-                crate::TASK_KIND_FUTURE,
+                molt_codegen_abi::TASK_KIND_GENERATOR,
+                molt_codegen_abi::TASK_KIND_COROUTINE,
+                molt_codegen_abi::TASK_KIND_FUTURE,
             ] {
                 for clear_first in [false, true] {
                     let task = crate::task_new_for_pending_invocation(
                         py,
                         1,
-                        crate::GEN_CONTROL_SIZE as u64,
+                        molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
                         kind,
                     );
                     let ptr = crate::obj_from_bits(task).as_ptr().unwrap();
@@ -804,13 +598,5 @@ mod tests {
             dec_ref_bits(py, code_bits);
             assert!(!crate::exception_pending(py));
         });
-    }
-
-    #[test]
-    #[cfg(target_pointer_width = "32")]
-    #[should_panic(expected = "runtime-owned sidecar address must fit")]
-    fn corrupted_sidecar_word_cannot_alias_a_low_address() {
-        let malformed = u64::from(u32::MAX) + 1;
-        let _ = unsafe { super::aux_sidecar_from_word(malformed) };
     }
 }

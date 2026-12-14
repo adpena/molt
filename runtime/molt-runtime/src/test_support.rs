@@ -351,7 +351,12 @@ struct MaximumCapabilityTierTestEnvironment(Option<std::ffi::OsString>);
 impl MaximumCapabilityTierTestEnvironment {
     fn enter() -> Self {
         let prior = std::env::var_os("MOLT_CAPABILITY_TIER");
-        unsafe { std::env::set_var("MOLT_CAPABILITY_TIER", MAXIMUM_BUILTIN_CAPABILITY_TIER) };
+        unsafe {
+            std::env::set_var(
+                "MOLT_CAPABILITY_TIER",
+                MAXIMUM_BUILTIN_CAPABILITY_TIER.as_str(),
+            )
+        };
         Self(prior)
     }
 }
@@ -452,8 +457,8 @@ pub(crate) struct RuntimeTestTransaction {
 struct RuntimeTargetPython<'transaction, 'token, 'gil> {
     _transaction: &'transaction RuntimeTestTransaction,
     py: &'token crate::PyToken<'gil>,
-    prior: Option<crate::state::runtime_state::PythonVersionInfo>,
-    prior_gc_policy: [u64; molt_codegen_abi::GC_GENERATIONS + 2],
+    prior: Option<molt_obj_model::python_version::PythonVersionInfo>,
+    prior_gc_policy: crate::object::gc::GcTestTargetSnapshot,
 }
 
 impl Drop for RuntimeTargetPython<'_, '_, '_> {
@@ -490,7 +495,7 @@ impl RuntimeTestTransaction {
     pub(crate) fn with_target_python<R>(
         &self,
         py: &crate::PyToken<'_>,
-        target: Option<crate::state::runtime_state::PythonVersionInfo>,
+        target: Option<molt_obj_model::python_version::PythonVersionInfo>,
         operation: impl FnOnce() -> R,
     ) -> R {
         let state = crate::runtime_state(py);
@@ -505,7 +510,7 @@ impl RuntimeTestTransaction {
         // commit does (`GcRuntimeState::adopt_target`).
         let prior_gc_policy = state
             .gc
-            .enter_test_target(crate::object::ops_sys::runtime_target_minor(py));
+            .enter_test_target(crate::object::ops_sys::runtime_target_python_info(state));
         let _target = RuntimeTargetPython {
             _transaction: self,
             py,
@@ -524,11 +529,11 @@ impl RuntimeTestTransaction {
     ) -> R {
         self.with_target_python(
             py,
-            Some(crate::state::runtime_state::PythonVersionInfo {
+            Some(molt_obj_model::python_version::PythonVersionInfo {
                 major: 3,
                 minor,
                 micro: 0,
-                releaselevel: "final".to_string(),
+                releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
                 serial: 0,
             }),
             operation,
@@ -914,21 +919,21 @@ where
 
 #[test]
 fn target_python_custody_restores_missing_and_complete_targets_after_unwind() {
-    use crate::state::runtime_state::PythonVersionInfo;
+    use molt_obj_model::python_version::PythonVersionInfo;
 
     let transaction = RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         let state = crate::runtime_state(py);
-        let original = state.sys_version_info.lock().unwrap().clone();
+        let original = *state.sys_version_info.lock().unwrap();
         let prior = PythonVersionInfo {
             major: 3,
             minor: 13,
             micro: 7,
-            releaselevel: "candidate".to_string(),
+            releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Candidate,
             serial: 2,
         };
         transaction.with_target_python(py, None, || {
-            transaction.with_target_python(py, Some(prior.clone()), || {
+            transaction.with_target_python(py, Some(prior), || {
                 assert_eq!(crate::object::ops_sys::runtime_target_minor(py), 13);
                 let marker = Box::new(7_u64);
                 let marker_address = (&*marker as *const u64).addr();
@@ -967,7 +972,7 @@ fn target_python_custody_restores_missing_and_complete_targets_after_unwind() {
             let marker = Box::new(99_u64);
             let marker_address = (&*marker as *const u64).addr();
             let failure = catch_expected_unwind(|| -> () {
-                transaction.with_target_python(py, Some(prior.clone()), || {
+                transaction.with_target_python(py, Some(prior), || {
                     transaction.with_target_python_minor(py, 12, || {
                         assert_eq!(crate::object::ops_sys::runtime_target_minor(py), 12);
                         std::panic::resume_unwind(marker);
@@ -1349,7 +1354,7 @@ fn runtime_test_transactions_preserve_terminal_failures() {
                 ));
                 crate::with_gil_entry_nopanic!(_py, {
                     assert_eq!(
-                        unsafe { (*restored.value).ob_refcnt },
+                        unsafe { (*restored.value).refcount.get() },
                         1,
                         "the restored native exception must have exactly its returned C owner"
                     );

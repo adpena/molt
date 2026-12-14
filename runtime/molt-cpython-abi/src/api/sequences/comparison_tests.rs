@@ -34,10 +34,7 @@ struct Probe {
 
 fn probe(ty: *mut PyTypeObject, id: u8) -> *mut PyObject {
     Box::into_raw(Box::new(Probe {
-        object: PyObject {
-            ob_refcnt: 1,
-            ob_type: ty,
-        },
+        object: PyObject::new(1, ty),
         id,
     }))
     .cast()
@@ -79,8 +76,8 @@ unsafe extern "C" fn compare_probe(
         unsafe { crate::api::refcount::Py_INCREF(result) };
         return result;
     }
-    assert!(unsafe { (*left).ob_refcnt } >= 2);
-    assert!(unsafe { (*right).ob_refcnt } >= 2);
+    assert!(unsafe { (*left).refcount.get() } >= 2);
+    assert!(unsafe { (*right).refcount.get() } >= 2);
     if !matches!(action, Action::Observe) {
         // Retire the containers' references while the adapter's two pins are
         // the only remaining owners. Publish both edits before any decref.
@@ -123,10 +120,7 @@ impl NativeList {
         let mut items = vec![item].into_boxed_slice();
         let object = Box::new(PyListObject {
             ob_base: PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut crate::abi_types::PyList_Type,
-                },
+                ob_base: PyObject::new(1, &raw mut crate::abi_types::PyList_Type),
                 ob_size: 1,
             },
             ob_item: items.as_mut_ptr(),
@@ -163,10 +157,7 @@ fn compare_mutating_lists(action: Action, operation: RichCompareOp) {
     let ty = &mut *ty as *mut PyTypeObject;
     let mut left = NativeList::new(probe(ty, 1));
     let mut right = NativeList::new(probe(ty, 2));
-    let mut result_object = PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    };
+    let mut result_object = PyObject::new(1, ty);
     let result_pointer = &raw mut result_object;
     let replacements = if matches!(action, Action::Replace) {
         [probe(ty, 3), probe(ty, 4)]
@@ -189,9 +180,9 @@ fn compare_mutating_lists(action: Action, operation: RichCompareOp) {
     match action {
         Action::Replace => {
             assert_eq!(result, result_pointer);
-            assert_eq!(result_object.ob_refcnt, 2);
+            assert_eq!(result_object.refcount.get(), 2);
             unsafe { crate::api::refcount::Py_DECREF(result) };
-            assert_eq!(result_object.ob_refcnt, 1);
+            assert_eq!(result_object.refcount.get(), 1);
         }
         Action::Clear => {
             assert_eq!(result, (&raw mut crate::abi_types::Py_True).cast());
@@ -300,7 +291,18 @@ fn native_bytearray_comparison_releases_canonical_exports() {
         unsafe { (*right.cast::<crate::abi_types::PyByteArrayObject>()).ob_exports },
         0
     );
-    unsafe { crate::api::errors::release_preserving_error(&[result, left, right]) };
+    unsafe {
+        let physical = left.cast::<crate::abi_types::PyByteArrayObject>();
+        let old_backing = (*physical).ob_bytes_object;
+        crate::api::refcount::Py_INCREF(old_backing);
+        assert_eq!(crate::api::strings::PyByteArray_Resize(left, 4), 0);
+        assert_eq!((*physical).ob_bytes_object, old_backing);
+        assert_eq!(crate::api::strings::PyByteArray_Resize(left, 5), 0);
+        assert_ne!((*physical).ob_bytes_object, old_backing);
+        assert_eq!((*old_backing).refcount.get(), 1);
+        assert_eq!(crate::api::strings::PyByteArray_Size(left), 5);
+        crate::api::errors::release_preserving_error(&[old_backing, result, left, right]);
+    }
 }
 
 #[repr(C)]
@@ -345,17 +347,14 @@ fn native_bytearray_pins_before_peer_export_and_declines_failed_buffer() {
     crate::bridge::molt_cpython_abi_init();
     let left = unsafe { foreign_bytearray_fixture(c"a".as_ptr(), 1) };
     let mut buffer = crate::abi_types::PyBufferProcs {
-        bf_getbuffer: export_after_mutation as *mut std::ffi::c_void,
-        bf_releasebuffer: ptr::null_mut(),
+        bf_getbuffer: Some(export_after_mutation),
+        bf_releasebuffer: None,
     };
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
     ty.tp_name = c"mutating_exporter".as_ptr();
-    ty.tp_as_buffer = (&raw mut buffer).cast();
+    ty.tp_as_buffer = &raw mut buffer;
     let mut exporter = MutatingExporter {
-        object: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        },
+        object: PyObject::new(1, &raw mut ty),
         left: left.cast(),
         byte: b'z',
         reject: false,
@@ -369,7 +368,7 @@ fn native_bytearray_pins_before_peer_export_and_declines_failed_buffer() {
         unsafe { (*left.cast::<crate::abi_types::PyByteArrayObject>()).ob_exports },
         0
     );
-    assert_eq!(exporter.object.ob_refcnt, 1);
+    assert_eq!(exporter.object.refcount.get(), 1);
     exporter.reject = true;
     let declined = unsafe {
         crate::api::typeobj::molt_bytearray_richcompare(left, right, RichCompareOp::Eq as c_int)
@@ -379,7 +378,7 @@ fn native_bytearray_pins_before_peer_export_and_declines_failed_buffer() {
         &raw mut crate::abi_types::Py_NotImplementedSentinel
     );
     assert!(unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
-    assert_eq!(exporter.object.ob_refcnt, 1);
+    assert_eq!(exporter.object.refcount.get(), 1);
     unsafe { crate::api::errors::release_preserving_error(&[result, declined, left]) };
 }
 
@@ -429,27 +428,21 @@ fn bytearray_declaring_comparison_uses_both_slots_in_protocol_order() {
     let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
     crate::bridge::molt_cpython_abi_init();
     let mut buffer = crate::abi_types::PyBufferProcs {
-        bf_getbuffer: probe_getbuffer as *mut std::ffi::c_void,
-        bf_releasebuffer: probe_releasebuffer as *mut std::ffi::c_void,
+        bf_getbuffer: Some(probe_getbuffer),
+        bf_releasebuffer: Some(probe_releasebuffer),
     };
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
     ty.tp_name = c"bytearray_buffer_subclass".as_ptr();
     ty.tp_base = &raw mut crate::abi_types::PyByteArray_Type;
-    ty.tp_as_buffer = (&raw mut buffer).cast();
+    ty.tp_as_buffer = &raw mut buffer;
     let mut left = BufferSlotProbe {
-        object: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        },
+        object: PyObject::new(1, &raw mut ty),
         id: 1,
         byte: b'x',
         reject: false,
     };
     let mut right = BufferSlotProbe {
-        object: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        },
+        object: PyObject::new(1, &raw mut ty),
         id: 2,
         byte: b'x',
         reject: false,
@@ -477,8 +470,8 @@ fn bytearray_declaring_comparison_uses_both_slots_in_protocol_order() {
         };
         assert_eq!(result, expected);
         assert!(unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
-        assert_eq!(left.object.ob_refcnt, 1);
-        assert_eq!(right.object.ob_refcnt, 1);
+        assert_eq!(left.object.refcount.get(), 1);
+        assert_eq!(right.object.refcount.get(), 1);
         unsafe { crate::api::refcount::Py_DECREF(result) };
     }
     CALLBACK.with(|state| state.borrow_mut().events.clear());
@@ -508,21 +501,17 @@ unsafe fn foreign_bytearray_fixture(data: *const std::ffi::c_char, len: isize) -
     }
     .cast::<crate::abi_types::PyByteArrayObject>();
     assert!(!object.is_null());
-    let bytes =
-        unsafe { crate::api::memory::PyMem_Calloc(1, len as usize + 1) }.cast::<std::ffi::c_char>();
-    assert!(!bytes.is_null());
+    let backing = crate::api::strings::new_native_bytearray_backing(len + 1).expect("bytes owner");
+    let bytes = unsafe { crate::abi_types::PyBytesObject::data(backing.as_ptr().cast()) };
     unsafe {
         crate::api::memory::PyObject_Init(
             object.cast(),
             &raw mut crate::abi_types::PyByteArray_Type,
         );
         if len != 0 {
-            std::ptr::copy_nonoverlapping(data, bytes, len as usize);
+            std::ptr::copy_nonoverlapping(data.cast::<u8>(), bytes, len as usize);
         }
-        (*object).ob_base.ob_size = len;
-        (*object).ob_alloc = len + 1;
-        (*object).ob_bytes = bytes;
-        (*object).ob_start = bytes;
+        crate::api::strings::install_native_bytearray_backing(object, backing, len);
     }
     object.cast()
 }

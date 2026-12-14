@@ -47,10 +47,11 @@
 
 use crate::*;
 
-use molt_codegen_abi::NAMESPACE_SLOT_UNBOUND;
-
-const NO_ROW: u32 = u32::MAX;
-const NO_SLOT: u32 = u32::MAX;
+use molt_codegen_abi::{
+    GLOBAL_SLOT_BASE_SHIFT, ModuleReadyWord, NAMESPACE_SLOT_UNBOUND, NamespaceBindingKind,
+    NamespaceBindingWord, NamespaceCellWord, NamespaceDictRow, NamespaceRegistryRow, NamespaceSlot,
+    NamespaceValueWord,
+};
 
 /// The binding a dictionary carries (`DictStorage::slots`): none, a slot
 /// table that mirrors the dictionary, a cell-eligible module's static cells,
@@ -58,32 +59,64 @@ const NO_SLOT: u32 = u32::MAX;
 /// boxed and 8-aligned, so the two low bits tell them apart.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default)]
-pub(crate) struct NamespaceBinding(usize);
+pub(crate) struct NamespaceBinding(NamespaceBindingWord);
 
-const CELLS_TAG: usize = 1;
-const READY_TAG: usize = 2;
-const TAGS: usize = CELLS_TAG | READY_TAG;
+const _: () = {
+    assert!(std::mem::align_of::<NamespaceSlots>() >= NamespaceBindingWord::ALIGNMENT);
+    assert!(std::mem::align_of::<StaticCells>() >= NamespaceBindingWord::ALIGNMENT);
+    assert!(std::mem::align_of::<ReadyWords>() >= NamespaceBindingWord::ALIGNMENT);
+};
 
 impl NamespaceBinding {
+    fn new_slots(pointer: *mut NamespaceSlots) -> Self {
+        Self(NamespaceBindingWord::new(
+            pointer.cast(),
+            NamespaceBindingKind::Slots,
+        ))
+    }
+
+    fn new_cells(pointer: *mut StaticCells) -> Self {
+        Self(NamespaceBindingWord::new(
+            pointer.cast(),
+            NamespaceBindingKind::Cells,
+        ))
+    }
+
+    fn new_ready(pointer: *mut ReadyWords) -> Self {
+        Self(NamespaceBindingWord::new(
+            pointer.cast(),
+            NamespaceBindingKind::Ready,
+        ))
+    }
+
     #[inline(always)]
     fn is_none(self) -> bool {
-        self.0 == 0
+        self.0.is_none()
     }
 
     #[inline(always)]
     fn slots(self) -> Option<*mut NamespaceSlots> {
-        (self.0 != 0 && self.0 & TAGS == 0).then_some(self.0 as *mut NamespaceSlots)
+        self.0
+            .get(NamespaceBindingKind::Slots)
+            .map(|pointer| pointer.cast())
     }
 
     #[inline(always)]
     fn cells(self) -> Option<&'static StaticCells> {
-        (self.0 & CELLS_TAG != 0)
-            .then(|| unsafe { &*((self.0 & !CELLS_TAG) as *const StaticCells) })
+        self.cells_pointer().map(|pointer| unsafe { &*pointer })
+    }
+
+    fn cells_pointer(self) -> Option<*mut StaticCells> {
+        self.0
+            .get(NamespaceBindingKind::Cells)
+            .map(|pointer| pointer.cast())
     }
 
     #[inline(always)]
     fn ready(self) -> Option<*mut ReadyWords> {
-        (self.0 & READY_TAG != 0).then_some((self.0 & !READY_TAG) as *mut ReadyWords)
+        self.0
+            .get(NamespaceBindingKind::Ready)
+            .map(|pointer| pointer.cast())
     }
 }
 
@@ -93,26 +126,27 @@ impl NamespaceBinding {
 /// every commit that replaces or removes a recorded row, or resets the
 /// dictionary, clears it first.
 pub(crate) struct ReadyWords {
-    words: &'static [std::sync::atomic::AtomicU64],
-    /// Dictionary row → registry row whose word is set, or `NO_ROW`.
-    row_ids: Vec<u32>,
+    words: &'static [ModuleReadyWord],
+    /// Dictionary row → registry row whose word is set.
+    row_ids: Vec<NamespaceRegistryRow>,
 }
 
 impl ReadyWords {
     fn clear_row(&mut self, row: usize) {
-        if let Some(id) = self.row_ids.get_mut(row)
-            && *id != NO_ROW
+        if let Some(slot) = self.row_ids.get_mut(row)
+            && let Some(id) = std::mem::replace(slot, NamespaceRegistryRow::EMPTY).index()
         {
-            self.words[*id as usize].store(0, std::sync::atomic::Ordering::Release);
-            *id = NO_ROW;
+            self.words[id].clear();
         }
     }
 
     fn clear_all(&mut self) {
-        for id in self.row_ids.drain(..) {
-            if id != NO_ROW {
-                self.words[id as usize].store(0, std::sync::atomic::Ordering::Release);
-            }
+        for id in self
+            .row_ids
+            .drain(..)
+            .filter_map(NamespaceRegistryRow::index)
+        {
+            self.words[id].clear();
         }
     }
 }
@@ -124,13 +158,16 @@ impl ReadyWords {
 /// just read `value` from `row` with no callback since.
 pub(crate) unsafe fn publish_ready_word(
     dict: *mut u8,
-    words: &'static [std::sync::atomic::AtomicU64],
+    words: &'static [ModuleReadyWord],
     row: usize,
     id: u32,
-    value: u64,
+    value: std::num::NonZeroU64,
 ) -> bool {
+    let Some(registry_row) = NamespaceRegistryRow::new(id as usize) else {
+        return false;
+    };
     unsafe {
-        let binding = dict_storage(dict).slots;
+        let binding = (*dict_storage_ptr(dict)).slots;
         let ready = match binding.ready() {
             Some(ready) => ready,
             None if binding.is_none() => {
@@ -138,18 +175,18 @@ pub(crate) unsafe fn publish_ready_word(
                     words,
                     row_ids: Vec::new(),
                 }));
-                dict_storage(dict).slots = NamespaceBinding(ready as usize | READY_TAG);
+                (*dict_storage_ptr(dict)).slots = NamespaceBinding::new_ready(ready);
                 ready
             }
             None => return false,
         };
         let ready = &mut *ready;
-        debug_assert_eq!(dict_entries(dict)[row].value, value);
+        debug_assert_eq!(dict_entries(dict)[row].value, value.get());
         if ready.row_ids.len() <= row {
-            ready.row_ids.resize(row + 1, NO_ROW);
+            ready.row_ids.resize(row + 1, NamespaceRegistryRow::EMPTY);
         }
-        ready.row_ids[row] = id;
-        ready.words[id as usize].store(value, std::sync::atomic::Ordering::Release);
+        ready.row_ids[row] = registry_row;
+        ready.words[id as usize].publish(value);
         true
     }
 }
@@ -158,7 +195,7 @@ pub(crate) unsafe fn publish_ready_word(
 /// its values are released.
 pub(crate) unsafe fn clear_ready_words(dict: *mut u8) {
     unsafe {
-        if let Some(ready) = dict_storage(dict).slots.ready() {
+        if let Some(ready) = (*dict_storage_ptr(dict)).slots.ready() {
             (*ready).clear_all();
         }
     }
@@ -187,7 +224,7 @@ pub(crate) struct StaticCells {
     /// holds the one function object of a callee whose proven calls read it.
     /// No name reaches them; shutdown retirement releases them.
     function_cells: usize,
-    words: *mut u64,
+    words: *mut NamespaceCellWord,
 }
 
 impl StaticCells {
@@ -195,9 +232,9 @@ impl StaticCells {
         self.names.binary_search(&name).ok()
     }
 
-    fn cell(&self, k: usize) -> &'static std::sync::atomic::AtomicU64 {
+    fn cell(&self, k: usize) -> &'static NamespaceCellWord {
         debug_assert!(k < self.names.len() + self.function_cells);
-        unsafe { std::sync::atomic::AtomicU64::from_ptr(self.words.add(k)) }
+        unsafe { &*self.words.add(k) }
     }
 }
 
@@ -212,14 +249,14 @@ pub(crate) struct NamespaceSlots {
     /// Interned immortal name objects, in layout order.
     names: Box<[u64]>,
     /// Open-addressed `str` hash index over `names`: `k + 1`, or 0.
-    probe: Box<[u32]>,
+    probe: Box<[NamespaceSlot]>,
     hashes: Box<[u64]>,
-    /// The slot of each dictionary row, or `NO_SLOT`: the inverse of `rows`,
+    /// The slot of each dictionary row, the inverse of `rows`,
     /// so a replacement or removal, which knows its row, needs no probe.
-    row_slots: Vec<u32>,
-    /// The dictionary row of each bound slot, or `NO_ROW`.
-    rows: Box<[u32]>,
-    values: Box<[u64]>,
+    row_slots: Vec<NamespaceSlot>,
+    /// The dictionary row of each bound slot.
+    rows: Box<[NamespaceDictRow]>,
+    values: Box<[NamespaceValueWord]>,
 }
 
 impl NamespaceSlots {
@@ -234,11 +271,11 @@ impl NamespaceSlots {
 
     #[cfg(test)]
     pub(crate) fn value(&self, k: usize) -> u64 {
-        self.values[k]
+        self.values[k].bits()
     }
 
     pub(crate) fn row(&self, k: usize) -> Option<usize> {
-        (self.rows[k] != NO_ROW).then_some(self.rows[k] as usize)
+        self.rows[k].index()
     }
 
     /// The slot of an exact `str` key with `str` hash `hash`, if the layout
@@ -250,11 +287,7 @@ impl NamespaceSlots {
         let mask = self.probe.len() - 1;
         let mut index = hash as usize & mask;
         loop {
-            let entry = self.probe[index];
-            if entry == 0 {
-                return None;
-            }
-            let k = entry as usize - 1;
+            let k = self.probe[index].index()?;
             if self.hashes[k] == hash
                 && (self.names[k] == key || unsafe { str_bytes(self.names[k]) == str_bytes(key) })
             {
@@ -265,26 +298,27 @@ impl NamespaceSlots {
     }
 
     fn bind_slot(&mut self, k: usize, row: usize, value: u64) {
-        self.values[k] = value;
-        self.rows[k] = row as u32;
+        let Some(dict_row) = NamespaceDictRow::new(row) else {
+            self.degrade();
+            return;
+        };
+        self.values[k] = NamespaceValueWord::from_abi(value);
+        self.rows[k] = dict_row;
         if self.row_slots.len() <= row {
-            self.row_slots.resize(row + 1, NO_SLOT);
+            self.row_slots.resize(row + 1, NamespaceSlot::EMPTY);
         }
-        self.row_slots[row] = k as u32;
+        self.row_slots[row] = NamespaceSlot::new(k).expect("slot admitted with its layout");
     }
 
     /// The slot bound to dictionary row `row`, if any.
     #[inline]
     fn slot_of_row(&self, row: usize) -> Option<usize> {
-        match self.row_slots.get(row) {
-            Some(&k) if k != NO_SLOT => Some(k as usize),
-            _ => None,
-        }
+        self.row_slots.get(row).copied()?.index()
     }
 
     fn unbind_all(&mut self) {
-        self.values.fill(NAMESPACE_SLOT_UNBOUND);
-        self.rows.fill(NO_ROW);
+        self.values.fill(NamespaceValueWord::UNBOUND);
+        self.rows.fill(NamespaceDictRow::EMPTY);
         self.row_slots.clear();
     }
 
@@ -297,7 +331,7 @@ impl NamespaceSlots {
 #[inline]
 unsafe fn table_of(dict: *mut u8) -> Option<&'static mut NamespaceSlots> {
     unsafe {
-        let table = &mut *dict_storage(dict).slots.slots()?;
+        let table = &mut *(*dict_storage_ptr(dict)).slots.slots()?;
         (!table.degraded).then_some(table)
     }
 }
@@ -328,7 +362,7 @@ unsafe fn exact_str_key(py: &PyToken<'_>, key: u64) -> bool {
 /// `dict_find_entry` and cost 1.7% on a module-global loop).
 #[inline(always)]
 unsafe fn has_table(dict: *mut u8) -> bool {
-    unsafe { dict_storage(dict).slots.slots().is_some() }
+    unsafe { (*dict_storage_ptr(dict)).slots.slots().is_some() }
 }
 
 /// A key entered row `row` of `dict` with value `value`.
@@ -364,7 +398,7 @@ unsafe fn insert_slotted(py: &PyToken<'_>, dict: *mut u8, row: usize, key: u64, 
 #[inline(always)]
 pub(crate) unsafe fn note_replace(dict: *mut u8, row: usize, value: u64) {
     unsafe {
-        let binding = dict_storage(dict).slots;
+        let binding = (*dict_storage_ptr(dict)).slots;
         if binding.is_none() {
             return;
         }
@@ -375,11 +409,9 @@ pub(crate) unsafe fn note_replace(dict: *mut u8, row: usize, value: u64) {
             return;
         };
         let table = &mut *slots;
-        if let Some(&k) = table.row_slots.get(row)
-            && k != NO_SLOT
-        {
-            debug_assert_eq!(table.rows[k as usize], row as u32);
-            table.values[k as usize] = value;
+        if let Some(k) = table.slot_of_row(row) {
+            debug_assert_eq!(table.rows[k].index(), Some(row));
+            table.values[k] = NamespaceValueWord::from_abi(value);
         }
     }
 }
@@ -388,7 +420,7 @@ pub(crate) unsafe fn note_replace(dict: *mut u8, row: usize, value: u64) {
 #[inline(always)]
 pub(crate) unsafe fn note_remove(dict: *mut u8, row: usize) {
     unsafe {
-        let binding = dict_storage(dict).slots;
+        let binding = (*dict_storage_ptr(dict)).slots;
         if binding.is_none() {
             return;
         }
@@ -408,9 +440,9 @@ unsafe fn remove_slotted(dict: *mut u8, row: usize) {
             return;
         };
         if let Some(k) = table.slot_of_row(row) {
-            table.values[k] = NAMESPACE_SLOT_UNBOUND;
-            table.rows[k] = NO_ROW;
-            table.row_slots[row] = NO_SLOT;
+            table.values[k] = NamespaceValueWord::UNBOUND;
+            table.rows[k] = NamespaceDictRow::EMPTY;
+            table.row_slots[row] = NamespaceSlot::EMPTY;
         }
     }
 }
@@ -420,7 +452,7 @@ unsafe fn remove_slotted(dict: *mut u8, row: usize) {
 #[inline(always)]
 pub(crate) unsafe fn note_rebuild(py: &PyToken<'_>, dict: *mut u8) {
     unsafe {
-        let binding = dict_storage(dict).slots;
+        let binding = (*dict_storage_ptr(dict)).slots;
         if binding.is_none() {
             return;
         }
@@ -453,6 +485,9 @@ unsafe fn rebuild_slotted(py: &PyToken<'_>, dict: *mut u8) {
             }
             if let Some(k) = table.slot_of(entry.key, hash.get()) {
                 table.bind_slot(k, row, entry.value);
+                if table.degraded {
+                    return;
+                }
             }
         }
     }
@@ -469,13 +504,19 @@ pub(crate) unsafe fn bind<'n>(
     names: impl ExactSizeIterator<Item = &'n [u8]>,
 ) {
     unsafe {
-        if object_type_id(dict) != TYPE_ID_DICT || !dict_storage(dict).slots.is_none() {
+        if object_type_id(dict) != TYPE_ID_DICT || !(*dict_storage_ptr(dict)).slots.is_none() {
             return;
         }
         let len = names.len();
-        if len == 0 || len >= u32::MAX as usize {
+        if len == 0 || NamespaceSlot::new(len - 1).is_none() {
             return;
         }
+        let Some(capacity) = len
+            .checked_mul(2)
+            .and_then(usize::checked_next_power_of_two)
+        else {
+            return;
+        };
         let mut name_bits = Vec::with_capacity(len);
         let mut hashes = Vec::with_capacity(len);
         for name in names {
@@ -492,14 +533,13 @@ pub(crate) unsafe fn bind<'n>(
             name_bits.push(bits);
             hashes.push(hash);
         }
-        let capacity = (len * 2).next_power_of_two();
-        let mut probe = vec![0u32; capacity].into_boxed_slice();
+        let mut probe = vec![NamespaceSlot::EMPTY; capacity].into_boxed_slice();
         for (k, &hash) in hashes.iter().enumerate() {
             let mut index = hash as usize & (capacity - 1);
-            while probe[index] != 0 {
+            while probe[index] != NamespaceSlot::EMPTY {
                 index = (index + 1) & (capacity - 1);
             }
-            probe[index] = k as u32 + 1;
+            probe[index] = NamespaceSlot::new(k).expect("slot admitted with its layout");
         }
         let table = Box::new(NamespaceSlots {
             layout,
@@ -508,10 +548,10 @@ pub(crate) unsafe fn bind<'n>(
             probe,
             hashes: hashes.into_boxed_slice(),
             row_slots: Vec::new(),
-            rows: vec![NO_ROW; len].into_boxed_slice(),
-            values: vec![NAMESPACE_SLOT_UNBOUND; len].into_boxed_slice(),
+            rows: vec![NamespaceDictRow::EMPTY; len].into_boxed_slice(),
+            values: vec![NamespaceValueWord::UNBOUND; len].into_boxed_slice(),
         });
-        dict_storage(dict).slots = NamespaceBinding(Box::into_raw(table) as usize);
+        (*dict_storage_ptr(dict)).slots = NamespaceBinding::new_slots(Box::into_raw(table));
         note_rebuild(py, dict);
     }
 }
@@ -541,11 +581,11 @@ pub(crate) fn bind_module_namespace(py: &PyToken<'_>, dict: *mut u8, module_name
 /// values are released by shutdown retirement ([`retire_static_cells`]).
 pub(crate) unsafe fn release(dict: *mut u8) {
     unsafe {
-        let binding = std::mem::take(&mut dict_storage(dict).slots);
+        let binding = std::mem::take(&mut (*dict_storage_ptr(dict)).slots);
         if let Some(slots) = binding.slots() {
             drop(Box::from_raw(slots));
-        } else if binding.cells().is_some() {
-            drop(Box::from_raw((binding.0 & !CELLS_TAG) as *mut StaticCells));
+        } else if let Some(cells) = binding.cells_pointer() {
+            drop(Box::from_raw(cells));
         } else if let Some(ready) = binding.ready() {
             let mut ready = Box::from_raw(ready);
             ready.clear_all();
@@ -560,21 +600,18 @@ unsafe fn static_cell(
     py: &PyToken<'_>,
     dict: *mut u8,
     key: u64,
-) -> Option<&'static std::sync::atomic::AtomicU64> {
+) -> Option<&'static NamespaceCellWord> {
     unsafe {
-        dict_storage(dict).slots.cells()?;
+        (*dict_storage_ptr(dict)).slots.cells()?;
         static_cell_named(dict, crate::object::ops::exact_string_bytes(py, key)?)
     }
 }
 
 /// The static cell named `name` in a cell-bound namespace, or None.
 #[inline]
-unsafe fn static_cell_named(
-    dict: *mut u8,
-    name: &[u8],
-) -> Option<&'static std::sync::atomic::AtomicU64> {
+unsafe fn static_cell_named(dict: *mut u8, name: &[u8]) -> Option<&'static NamespaceCellWord> {
     unsafe {
-        let cells = dict_storage(dict).slots.cells()?;
+        let cells = (*dict_storage_ptr(dict)).slots.cells()?;
         cells.index_of(name).map(|k| cells.cell(k))
     }
 }
@@ -648,7 +685,7 @@ pub(crate) fn static_cell_delete(py: &PyToken<'_>, dict: *mut u8, key: u64) -> O
 /// layout order: `dir(module)` and `from module import *` list them with the
 /// dictionary's keys. Empty for every other dictionary.
 pub(crate) fn static_cell_items(dict: *mut u8) -> Vec<(&'static [u8], u64)> {
-    let Some(cells) = (unsafe { dict_storage(dict).slots.cells() }) else {
+    let Some(cells) = (unsafe { (*dict_storage_ptr(dict)).slots.cells() }) else {
         return Vec::new();
     };
     cells
@@ -670,7 +707,7 @@ pub(crate) fn static_cell_items(dict: *mut u8) -> Vec<(&'static [u8], u64)> {
 /// during retirement reads `None`, as it would under CPython. A finalizer that
 /// stores a global again is cleared on the retirement's next pass.
 pub(crate) fn retire_static_cells(py: &PyToken<'_>, dict: *mut u8) -> bool {
-    let Some(cells) = (unsafe { dict_storage(dict).slots.cells() }) else {
+    let Some(cells) = (unsafe { (*dict_storage_ptr(dict)).slots.cells() }) else {
         return false;
     };
     let none = MoltObject::none().bits();
@@ -743,8 +780,8 @@ pub(crate) fn molt_static_cells_bind_attached_body(
     };
     let names: Box<[&'static [u8]]> = registry.globals_of(id).iter().collect();
     debug_assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-    let Some(words) = crate::provenance::abi::mut_ptr::<u64>(
-        (shifted as u64) << molt_codegen_abi::global_slot::GLOBAL_SLOT_BASE_SHIFT,
+    let Some(words) = crate::provenance::abi::mut_ptr::<NamespaceCellWord>(
+        (shifted as u64) << GLOBAL_SLOT_BASE_SHIFT,
     ) else {
         return none;
     };
@@ -757,7 +794,7 @@ pub(crate) fn molt_static_cells_bind_attached_body(
             function_cells,
             words,
         });
-        dict_storage(dict).slots = NamespaceBinding(Box::into_raw(cells) as usize | CELLS_TAG);
+        (*dict_storage_ptr(dict)).slots = NamespaceBinding::new_cells(Box::into_raw(cells));
     }
     none
 }
@@ -765,8 +802,9 @@ pub(crate) fn molt_static_cells_bind_attached_body(
 /// The all-unbound slot words a foreign-globals activation reads: every
 /// compiled read of it takes the by-name path. Sized to the longest layout
 /// of the installed registry, so any slot index of any module is in bounds.
-fn unbound_slots() -> &'static [u64] {
-    static UNBOUND_SLOTS: std::sync::OnceLock<Box<[u64]>> = std::sync::OnceLock::new();
+fn unbound_slots() -> &'static [NamespaceValueWord] {
+    static UNBOUND_SLOTS: std::sync::OnceLock<Box<[NamespaceValueWord]>> =
+        std::sync::OnceLock::new();
     UNBOUND_SLOTS.get_or_init(|| {
         let longest = crate::builtins::module_table::module_registry().map_or(0, |registry| {
             (0..registry.count())
@@ -774,7 +812,7 @@ fn unbound_slots() -> &'static [u64] {
                 .max()
                 .unwrap_or(0)
         });
-        vec![NAMESPACE_SLOT_UNBOUND; longest.max(1)].into_boxed_slice()
+        vec![NamespaceValueWord::UNBOUND; longest.max(1)].into_boxed_slice()
     })
 }
 
@@ -810,8 +848,11 @@ pub(crate) fn molt_global_slot_base_attached_body(
     let words = module_id(module_id_bits)
         .filter(|_| !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC)
         .and_then(|layout| active_table(_py, layout))
-        .map_or(unbound_slots().as_ptr(), |(_, table)| table.values.as_ptr());
-    let shifted = (words as usize as u64) >> molt_codegen_abi::global_slot::GLOBAL_SLOT_BASE_SHIFT;
+        .map_or_else(
+            || unbound_slots().as_ptr(),
+            |(_, table)| table.values.as_ptr(),
+        );
+    let shifted = (words as usize as u64) >> GLOBAL_SLOT_BASE_SHIFT;
     MoltObject::from_int(shifted as i64).bits()
 }
 

@@ -958,8 +958,9 @@ def _load_c_api_scan_surface(
             molt_root=molt_root, abi_tier=abi_tier
         ).resolve()
         if header_path == canonical_header:
+            # The scan surface is what the runtime's own build provides.
             include_dirs = _source_extension_include_dirs_for_abi_tier(
-                molt_root=molt_root, abi_tier=abi_tier
+                molt_root=molt_root, abi_tier=abi_tier, target=None
             )
             break
     runtime_tokens: set[str] = set()

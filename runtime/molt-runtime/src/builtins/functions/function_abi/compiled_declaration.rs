@@ -8,9 +8,9 @@ use super::{
 };
 use crate::object::backing::{tracked_vec_box_from_raw, tracked_vec_box_with_capacity};
 use crate::object::layout::{
-    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, code_declaration_is_published,
-    code_doc_bits, code_name_bits, code_publish_policy, code_qualname_bits, function_code_bits,
-    prepare_function_code_bits,
+    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, CodeScopeKind,
+    code_declaration_is_published, code_doc_bits, code_name_bits, code_publish_policy,
+    code_qualname_bits, function_code_bits, prepare_function_code_bits,
 };
 use crate::object::seq_access::{
     PinnedSequenceItem, PinnedSequenceSnapshot, with_immutable_tuple_slice,
@@ -70,6 +70,7 @@ impl Declaration<'_> {
         name: u64,
         varnames: u64,
         locations: u64,
+        scope: CodeScopeKind,
     ) -> Option<Owned<'a, 'py>> {
         let filename = own_ptr(py, alloc_string(py, self.filename))?;
         let names = self.code_names.allocate(py)?;
@@ -77,6 +78,7 @@ impl Declaration<'_> {
             py,
             alloc_code_obj(
                 py,
+                scope,
                 filename.bits(),
                 name,
                 i64::from(self.first_line),
@@ -110,13 +112,16 @@ impl Declaration<'_> {
         py: &'a PyToken<'py>,
         locations: u64,
     ) -> Option<Owned<'a, 'py>> {
-        use crate::object::layout::{
-            CodeScopeKind, code_publish_declaration_metadata, code_set_scope_kind,
-        };
+        use crate::object::layout::code_publish_declaration_metadata;
         let name = own_ptr(py, alloc_string(py, self.name))?;
         let qualname = own_ptr(py, alloc_string(py, self.qualname))?;
         let varnames = self.varnames.allocate(py)?;
-        let code = self.allocate_code(py, name.bits(), varnames.bits(), locations)?;
+        let scope = if self.module_scope {
+            CodeScopeKind::Module
+        } else {
+            CodeScopeKind::ClassBody
+        };
+        let code = self.allocate_code(py, name.bits(), varnames.bits(), locations, scope)?;
         let ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
         if self.freevars.len != 0 || self.cellvars.len != 0 {
             let freevars = self.freevars.allocate(py)?;
@@ -128,12 +133,6 @@ impl Declaration<'_> {
             }
         }
         unsafe {
-            let scope = if self.module_scope {
-                CodeScopeKind::Module
-            } else {
-                CodeScopeKind::ClassBody
-            };
-            code_set_scope_kind(ptr, scope);
             code_publish_declaration_metadata(py, ptr, qualname.bits(), MoltObject::none().bits())
                 .ok()?;
             code_publish_policy(ptr, self.execution, self.protocol_flags())
@@ -193,7 +192,13 @@ impl Declaration<'_> {
             })
         }
         .expect("allocated exact tuple")?;
-        let code = self.allocate_code(py, name.bits(), varnames.bits(), locations)?;
+        let code = self.allocate_code(
+            py,
+            name.bits(),
+            varnames.bits(),
+            locations,
+            CodeScopeKind::Function,
+        )?;
         initialize_function_metadata(
             py,
             function,

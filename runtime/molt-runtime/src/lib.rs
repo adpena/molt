@@ -243,25 +243,17 @@ mod tk_bridge;
 #[cfg(feature = "stdlib_tk")]
 pub use molt_runtime_tk;
 pub mod cpython_abi_hooks;
-pub(crate) use molt_codegen_abi::{
-    GEN_EDGE_OFFSETS, GEN_NAME_OFFSET, GEN_QUALNAME_OFFSET, GEN_SEND_OFFSET, GEN_STATE_OFFSET,
-    GEN_THROW_OFFSET, GEN_YIELD_FROM_OFFSET,
-};
 pub use molt_runtime_audit as audit;
 pub(crate) use molt_runtime_constants::*;
+pub(crate) use molt_runtime_diagnostics as diagnostics;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use molt_runtime_platform::libc_compat;
 pub use {
     cpython_abi_hooks::molt_cpython_abi_cext_call_trampoline,
     cpython_abi_hooks::molt_cpython_abi_cext_call_trampoline_admitted,
     cpython_abi_hooks::molt_cpython_abi_run_static_extension_init,
     cpython_abi_hooks::molt_native_forward_f32,
 };
-pub(crate) const GEN_CONTROL_SIZE: usize = molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize;
-pub(crate) const TASK_KIND_FUTURE: u64 = molt_codegen_abi::TASK_KIND_FUTURE as u64;
-pub(crate) const TASK_KIND_GENERATOR: u64 = molt_codegen_abi::TASK_KIND_GENERATOR as u64;
-pub(crate) const TASK_KIND_COROUTINE: u64 = molt_codegen_abi::TASK_KIND_COROUTINE as u64;
-pub(crate) use molt_runtime_diagnostics as diagnostics;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use molt_runtime_platform::libc_compat;
 // Native (non-wasm) targets have the real `libc` crate; the `libc_compat` WASI
 // shim exists only on wasm32. Alias real libc so `crate::libc_compat` resolves
 // on native too (child-process rlimits, native TLS socket helpers, ...). Every
@@ -449,15 +441,15 @@ pub use crate::concurrency::isolates::*;
 pub(crate) use crate::concurrency::locks::{
     molt_barrier_abort, molt_barrier_broken, molt_barrier_drop, molt_barrier_n_waiting,
     molt_barrier_new, molt_barrier_parties, molt_barrier_reset, molt_barrier_wait,
-    molt_condition_drop, molt_condition_new, molt_condition_notify, molt_condition_wait,
-    molt_event_clear, molt_event_drop, molt_event_is_set, molt_event_is_set_attached_body,
-    molt_event_new, molt_event_new_attached_body, molt_event_set, molt_event_set_attached_body,
-    molt_event_wait, molt_event_wait_attached_body, molt_local_drop, molt_local_get_dict,
-    molt_local_new, molt_lock_acquire, molt_lock_acquire_attached_body, molt_lock_drop,
-    molt_lock_locked, molt_lock_new, molt_lock_new_attached_body, molt_lock_release,
-    molt_lock_release_attached_body, molt_queue_drop, molt_queue_empty, molt_queue_full,
-    molt_queue_get, molt_queue_is_shutdown, molt_queue_join, molt_queue_lifo_new, molt_queue_new,
-    molt_queue_priority_new, molt_queue_put, molt_queue_qsize, molt_queue_shutdown,
+    molt_condition_cancel_wait, molt_condition_new, molt_condition_notify, molt_condition_register,
+    molt_condition_wait_registered, molt_event_clear, molt_event_drop, molt_event_is_set,
+    molt_event_is_set_attached_body, molt_event_new, molt_event_new_attached_body, molt_event_set,
+    molt_event_set_attached_body, molt_event_wait, molt_event_wait_attached_body, molt_local_drop,
+    molt_local_get_dict, molt_local_new, molt_lock_acquire, molt_lock_acquire_attached_body,
+    molt_lock_drop, molt_lock_locked, molt_lock_new, molt_lock_new_attached_body,
+    molt_lock_release, molt_lock_release_attached_body, molt_queue_drop, molt_queue_empty,
+    molt_queue_full, molt_queue_get, molt_queue_is_shutdown, molt_queue_join, molt_queue_lifo_new,
+    molt_queue_new, molt_queue_priority_new, molt_queue_put, molt_queue_qsize, molt_queue_shutdown,
     molt_queue_task_done, molt_rlock_acquire, molt_rlock_acquire_restore, molt_rlock_drop,
     molt_rlock_is_owned, molt_rlock_locked, molt_rlock_new, molt_rlock_release,
     molt_rlock_release_save, molt_semaphore_acquire, molt_semaphore_drop, molt_semaphore_new,
@@ -555,8 +547,9 @@ pub use {
 pub use crate::async_rt::cancellation::*;
 pub use crate::async_rt::channels::*;
 pub(crate) use crate::async_rt::channels::{
-    OperationId, capability_fix_hint, has_capability, operation_allowed, raise_capability_denied,
-    require_named_operation, require_operation, require_operation_with_capabilities,
+    CapabilityId, OperationId, capability_fix_hint, has_capability, has_named_capability,
+    operation_allowed, raise_capability_denied, require_named_operation, require_operation,
+    require_operation_with_capabilities,
 };
 pub use crate::async_rt::event_loop::*;
 #[allow(unused_imports)]
@@ -568,11 +561,9 @@ pub use crate::async_rt::io_poller::*;
 pub use crate::async_rt::process::*;
 pub(crate) use crate::async_rt::scheduler::BLOCK_ON_TASK;
 #[cfg(molt_net)]
-pub use crate::async_rt::sockets::*;
+pub(crate) use crate::async_rt::sockets::io_wait_release_detached_resource;
 #[cfg(molt_net)]
-pub(crate) use crate::async_rt::sockets::{
-    io_wait_detach_resource, io_wait_release_detached_resource,
-};
+pub use crate::async_rt::sockets::*;
 pub use {
     crate::async_rt::socket_pure::molt_socket_cmsg_len,
     crate::async_rt::socket_pure::molt_socket_cmsg_space,
@@ -648,11 +639,11 @@ pub use crate::builtins::codecs::*;
 pub use crate::builtins::codecs_ext::*;
 pub use crate::builtins::concurrent::*;
 pub(crate) use crate::builtins::containers::{
-    DictEntry, DictKeyKind, DictStorage, HashStorage, SetEntry, StoredHash, dict_entries,
-    dict_keys, dict_len, dict_live_entries, dict_method_bits, dict_next_entry, dict_storage,
-    dict_table_slots, dict_view_dict_bits, dict_view_len, frozenset_method_bits, is_set_like_type,
-    is_set_view_type, list_len, list_method_bits, set_entries, set_entries_ptr, set_len,
-    set_method_bits, set_next_entry, set_storage, set_table, set_table_ptr, tuple_len,
+    DictKeyKind, DictStorage, SetStorage, dict_entries, dict_keys, dict_len, dict_live_entries,
+    dict_method_bits, dict_next_entry, dict_storage_ptr, dict_table_slots, dict_view_dict_bits,
+    dict_view_len, frozenset_method_bits, is_set_like_type, is_set_view_type, list_len,
+    list_method_bits, set_entries_ptr, set_len, set_method_bits, set_next_entry, set_storage_ptr,
+    set_table_ptr, tuple_len,
 };
 pub(crate) use crate::builtins::containers_alloc::{DictSeqError, dict_pair_from_item};
 pub use crate::builtins::contextlib::*;
@@ -718,13 +709,12 @@ pub use crate::builtins::namespace_slots::{
     molt_global_slot_base, molt_global_slot_set, molt_static_cells_bind,
 };
 pub(crate) use crate::builtins::numbers::{
-    ComplexParts, bigint_bits, bigint_from_f64_trunc, bigint_ptr_from_bits, bigint_ref,
-    bigint_to_inline, compare_numbers, complex_bits, complex_from_obj_strict,
-    complex_ptr_from_bits, complex_ref, float_pair_from_obj, index_bigint_from_obj,
-    index_i64_from_obj, index_i64_integral_bits, index_i64_with_overflow, index_ssize_from_obj,
-    int_bits_from_bigint, int_bits_from_i64, int_bits_from_i128, int_subclass_value_bits_raw,
-    round_half_even, sequence_index_bigint, sequence_index_i64, sequence_index_i64_with_type_error,
-    to_bigint, to_f64, to_i64,
+    bigint_bits, bigint_from_f64_trunc, bigint_ptr_from_bits, bigint_ref, bigint_to_inline,
+    compare_numbers, complex_bits, complex_from_obj_strict, complex_parts, complex_ptr_from_bits,
+    float_pair_from_obj, index_bigint_from_obj, index_i64_from_obj, index_i64_integral_bits,
+    index_i64_with_overflow, index_ssize_from_obj, int_bits_from_bigint, int_bits_from_i64,
+    int_bits_from_i128, int_subclass_value_bits_raw, round_half_even, sequence_index_bigint,
+    sequence_index_i64, sequence_index_i64_with_type_error, to_bigint, to_f64, to_i64,
 };
 pub use crate::builtins::operator::*;
 #[cfg(not(feature = "stdlib_path"))]
@@ -788,30 +778,28 @@ pub use crate::object::builders::*;
 pub(crate) use crate::object::builders::{PtrDropGuard, alloc_dict_with_pairs};
 #[allow(unused_imports)]
 pub(crate) use crate::object::layout::{
-    CALL_ITER_PAYLOAD_SIZE, ENUMERATE_PAYLOAD_SIZE, FunctionCallAbi, MAP_PAYLOAD_SIZE,
-    bound_method_func_bits, bound_method_self_bits, bump_function_mutation_version, bytearray_data,
-    bytearray_len, bytearray_vec, bytearray_vec_ptr, bytearray_vec_ref, call_iter_cached_tuple,
-    call_iter_callable_bits, call_iter_sentinel_bits, call_iter_set_cached_tuple, class_bases_bits,
-    class_bump_layout_version, class_dict_bits, class_layout_version_bits, class_mro_bits,
-    class_name_bits, class_qualname_bits, class_set_bases_bits, class_set_layout_version_bits,
-    class_set_name_bits, class_set_qualname_bits, classmethod_func_bits, code_arg_names_bits,
-    code_argcount, code_callable_arity, code_callable_fn_ptr, code_callable_trampoline_ptr,
-    code_cellvars_bits, code_filename_bits, code_firstlineno, code_freevars_bits,
-    code_kwonly_names_bits, code_kwonlyargcount, code_linetable_bits, code_name_bits,
-    code_names_bits, code_posonlyargcount, code_publish_lexical_metadata,
-    code_signature_posonly_bits, code_vararg_bits, code_varkw_bits, code_varnames_bits,
-    ensure_function_code_bits, enumerate_cached_inner, enumerate_cached_outer,
-    enumerate_index_bits, enumerate_set_cached_inner, enumerate_set_cached_outer,
-    enumerate_set_index_bits, enumerate_target_bits, filter_func_bits, filter_iter_bits,
-    function_annotate_bits, function_annotations_bits, function_arity, function_arity_usize,
-    function_call_abi, function_closure_bits, function_code_bits, function_execution_closure_bits,
-    function_fn_ptr, function_globals_bits, function_has_execution_closure,
-    function_mutation_version, function_name_bits, function_set_annotate_bits,
-    function_set_annotations_bits, function_set_closure_bits, function_set_code_bits,
-    function_set_globals_bits, function_set_trampoline_ptr, function_trampoline_ptr,
-    generic_alias_args_bits, generic_alias_origin_bits, iter_cached_tuple, iter_index,
-    iter_set_cached_tuple, iter_set_index, iter_target_bits, map_cached_tuple, map_func_bits,
-    map_iters_ptr, map_set_cached_tuple, module_dict_bits, module_name_bits, property_del_bits,
+    FunctionCallAbi, bound_method_func_bits, bound_method_self_bits,
+    bump_function_mutation_version, bytearray_bytes, bytearray_bytes_mut, bytearray_data,
+    bytearray_len, call_iter_cached_tuple, call_iter_callable_bits, call_iter_sentinel_bits,
+    class_bases_bits, class_bump_layout_version, class_dict_bits, class_layout_version_bits,
+    class_mro_bits, class_name_bits, class_qualname_bits, class_set_bases_bits,
+    class_set_layout_version_bits, class_set_name_bits, class_set_qualname_bits,
+    classmethod_func_bits, code_arg_names_bits, code_argcount, code_callable_arity,
+    code_callable_fn_ptr, code_callable_trampoline_ptr, code_cellvars_bits, code_filename_bits,
+    code_firstlineno, code_freevars_bits, code_kwonly_names_bits, code_kwonlyargcount,
+    code_linetable_bits, code_name_bits, code_names_bits, code_posonlyargcount,
+    code_publish_lexical_metadata, code_signature_posonly_bits, code_vararg_bits, code_varkw_bits,
+    code_varnames_bits, ensure_function_code_bits, enumerate_cached_inner, enumerate_cached_outer,
+    enumerate_index_bits, enumerate_set_index_bits, enumerate_target_bits, filter_func_bits,
+    filter_iter_bits, function_annotate_bits, function_annotations_bits, function_arity,
+    function_arity_usize, function_call_abi, function_closure_bits, function_code_bits,
+    function_execution_closure_bits, function_fn_ptr, function_globals_bits,
+    function_has_execution_closure, function_mutation_version, function_name_bits,
+    function_set_annotate_bits, function_set_annotations_bits, function_set_closure_bits,
+    function_set_code_bits, function_set_globals_bits, function_set_trampoline_ptr,
+    function_trampoline_ptr, generic_alias_args_bits, generic_alias_origin_bits, iter_cached_tuple,
+    iter_index, iter_set_cached_tuple, iter_set_index, iter_target_bits, map_cached_tuple,
+    map_func_bits, map_iters_ptr, module_dict_bits, module_name_bits, property_del_bits,
     property_get_bits, property_set_bits, range_len_i64, range_start_bits, range_step_bits,
     range_stop_bits, seq_vec_ptr, slice_start_bits, slice_step_bits, slice_stop_bits,
     staticmethod_func_bits, super_obj_bits, super_type_bits, union_type_args_bits, zip_iters_ptr,
@@ -867,18 +855,17 @@ pub(crate) use crate::object::{
     HEADER_FLAG_FUNC_VARIADIC_TRAMPOLINE, HEADER_FLAG_SPAWN_RETAIN, HEADER_FLAG_TASK_DONE,
     HEADER_FLAG_TASK_QUEUED, HEADER_FLAG_TASK_RUNNING, HEADER_FLAG_TASK_WAKE_PENDING, MemoryView,
     MemoryViewFormat, MemoryViewFormatKind, MoltFileHandle, MoltFileState, ObjectAuxPreselection,
-    PtrSlot, alloc_object, alloc_object_with_aux, alloc_object_zeroed_with_aux, bits_from_ptr,
-    buffer2d_ptr, bytes_data, bytes_len, dec_ref_bits, file_handle_ptr, header_from_obj_ptr,
-    inc_ref_bits, init_atomic_bits, instance_dict_bits, instance_set_dict_bits,
-    maybe_ptr_from_bits, memoryview_base_bits, memoryview_data, memoryview_format_bits,
-    memoryview_itemsize, memoryview_len, memoryview_ndim, memoryview_offset, memoryview_owner_bits,
-    memoryview_ptr, memoryview_readonly, memoryview_released, memoryview_shape, memoryview_stride,
-    memoryview_strides, obj_from_bits, object_class_bits, object_is_exact_builtin_dict,
-    object_mark_has_ptrs, object_payload_size, object_type_id, pending_bits_i64, ptr_from_bits,
-    string_bytes, string_len,
+    PtrSlot, alloc_object, alloc_object_with_aux, bits_from_ptr, buffer2d_ptr, bytes_data,
+    bytes_len, dec_ref_bits, file_handle_ptr, header_from_obj_ptr, inc_ref_bits, init_atomic_bits,
+    instance_dict_bits, instance_set_dict_bits, maybe_ptr_from_bits, memoryview_base_bits,
+    memoryview_data, memoryview_format_bits, memoryview_itemsize, memoryview_len, memoryview_ndim,
+    memoryview_offset, memoryview_owner_bits, memoryview_ptr, memoryview_readonly,
+    memoryview_released, memoryview_shape, memoryview_stride, memoryview_strides, obj_from_bits,
+    object_class_bits, object_is_exact_builtin_dict, object_mark_has_ptrs, object_payload_size,
+    object_type_id, pending_bits_i64, ptr_from_bits, string_bytes, string_len,
 };
 pub(crate) use crate::state::cache::MethodCache;
-pub(crate) use crate::state::names::{NameId, RuntimeNames};
+pub(crate) use crate::state::names::{NameId, RuntimeName, RuntimeNames};
 pub(crate) use crate::state::runtime_state::{runtime_state, runtime_state_for_gil};
 #[allow(unused_imports)]
 pub(crate) use crate::state::{
@@ -887,6 +874,8 @@ pub(crate) use crate::state::{
     profile_hit, profile_hit_bytes, profile_hit_bytes_unchecked, profile_hit_unchecked,
     recursion_guard_enter, recursion_guard_exit, recursion_limit_get, recursion_limit_set,
 };
+pub(crate) use molt_codegen_abi::ComplexParts;
+pub(crate) use molt_codegen_abi::{DictEntry, SetEntry, StoredHash};
 #[allow(unused_imports)]
 pub(crate) use molt_obj_model::{
     is_registered_ptr, opaque_handle_bits, release_ptr, reset_ptr_registry, resolve_opaque_ptr,

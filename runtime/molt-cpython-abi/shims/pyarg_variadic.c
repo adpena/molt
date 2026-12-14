@@ -58,11 +58,7 @@ void molt_capi_free(void *ptr) {
 /* Forward declarations for Rust-implemented helpers. */
 extern bool molt_capi_unicode_precision_drops_incomplete(void);
 typedef ptrdiff_t Py_ssize_t;
-typedef struct _typeobject PyTypeObject;
-typedef struct _object {
-    Py_ssize_t ob_refcnt;
-    PyTypeObject *ob_type;
-} PyObject;
+#include "_numeric_scalar_abi.h"
 
 /* A named function-pointer type also lets target va_arg macros form a pointer
  * to the requested type without reassembling an abstract C declarator. */
@@ -83,7 +79,6 @@ extern PyObject *PyLong_FromLongLong(long long value);
 extern PyObject *PyLong_FromUnsignedLongLong(unsigned long long value);
 extern PyObject *PyLong_FromSsize_t(Py_ssize_t value);
 extern PyObject *PyFloat_FromDouble(double value);
-typedef struct { double real; double imag; } Py_complex;
 extern PyObject *PyComplex_FromCComplex(Py_complex value);
 extern PyObject *PyBool_FromLong(long value);
 extern PyObject *PyUnicode_FromString(const char *s);

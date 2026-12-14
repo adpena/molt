@@ -16,10 +16,12 @@ fn release_tracked_bytes(size: usize) {
 // and releases any additional chunks, so its cost is proportional to chunk count.
 
 const SCOPE_ARENA_CHUNK_SIZE: usize = 4096;
-/// Owned arena chunk aligned for a managed object header.
+/// Arena backing with the generated heap alignment.
 ///
 /// Backed by `std::alloc::alloc_zeroed` rather than `Vec<u8>` because the
-/// Vec allocator only guarantees `align_of::<u8>() == 1`.
+/// Vec allocator only guarantees `align_of::<u8>() == 1`, while
+/// `MoltHeader` requires ≥ 4-byte alignment for its `u32`/`AtomicU32`
+/// fields and the bump allocator promises aligned object storage.
 ///
 /// `Drop` releases the chunk via `std::alloc::dealloc` with the same
 /// `Layout` used to allocate it.
@@ -68,7 +70,7 @@ unsafe impl Send for ArenaChunk {}
 
 /// Per-scope bump allocator for NoEscape values.
 ///
-/// All allocations use the managed header alignment. Reclamation costs
+/// All allocations use the generated heap alignment. Reclamation costs
 /// O(chunks), not O(objects). All object owners and sidecars must already be
 /// released before reset/drop. The first chunk is reused across resets.
 pub struct ScopeArena {
@@ -91,7 +93,7 @@ impl ScopeArena {
         })
     }
 
-    /// Bump-allocate `size` bytes with managed header alignment.
+    /// Bump-allocate `size` bytes with the generated heap alignment.
     ///
     /// Returns null for zero/overflowing size, resource denial, or allocation failure.
     #[inline]
@@ -358,20 +360,22 @@ mod tests {
     fn arena_object_death_does_not_release_chunk_allocation_budget() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
-                max_allocations: Some(1),
-                ..Default::default()
-            })));
-            let _reset = crate::test_support::restore_unlimited_tracker_on_drop();
-            let arena = molt_arena_new_attached_body(_py);
-            assert!(!arena.is_null());
-            let bits = molt_arena_alloc_object_attached_body(_py, arena, 16);
-            assert!(MoltObject::from_bits(bits).as_ptr().is_some());
-            crate::dec_ref_bits(_py, bits);
-            assert!(crate::resource::with_tracker(|tracker| tracker.on_allocate(1)).is_err());
-            molt_arena_free_attached_body(_py, arena);
-            assert!(crate::resource::with_tracker(|tracker| tracker.on_allocate(1)).is_ok());
-            crate::resource::with_tracker(|tracker| tracker.on_free(1));
+            for (payload, chunks) in [(16, 1), (131_072, 2)] {
+                set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
+                    max_allocations: Some(chunks),
+                    ..Default::default()
+                })));
+                let _reset = crate::test_support::restore_unlimited_tracker_on_drop();
+                let arena = molt_arena_new_attached_body(_py);
+                assert!(!arena.is_null());
+                let bits = molt_arena_alloc_object_attached_body(_py, arena, payload);
+                assert!(MoltObject::from_bits(bits).as_ptr().is_some());
+                crate::dec_ref_bits(_py, bits);
+                assert!(crate::resource::with_tracker(|tracker| tracker.on_allocate(1)).is_err());
+                molt_arena_free_attached_body(_py, arena);
+                assert!(crate::resource::with_tracker(|tracker| tracker.on_allocate(1)).is_ok());
+                crate::resource::with_tracker(|tracker| tracker.on_free(1));
+            }
         });
     }
 

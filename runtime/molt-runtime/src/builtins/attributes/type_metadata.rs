@@ -201,7 +201,9 @@ pub(crate) unsafe fn publish(py: &PyToken<'_>) -> bool {
                     py,
                     crate::builtins::types::NativeDescriptorSpec {
                         flavor: crate::object::layout::NativeDescriptorFlavor::RootMetadata,
-                        operation: field as u32,
+                        operation: crate::builtins::types::NativeDescriptorSelector::RootMetadata(
+                            field,
+                        ),
                         owner,
                         name,
                         doc: MoltObject::none().bits(),

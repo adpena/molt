@@ -126,18 +126,19 @@ pub(crate) enum SendData {
     Owned(Vec<u8>),
 }
 
-#[cfg(molt_has_net_io)]
-pub(crate) fn io_wait_detach_resource(future_ptr: *mut u8) -> u64 {
-    if future_ptr.is_null() {
-        return MoltObject::none().bits();
+pub(crate) enum SendDataError {
+    BytesRequired,
+    ReleasedMemoryview,
+}
+
+impl SendDataError {
+    pub(crate) fn raise(self, py: &PyToken<'_>) -> u64 {
+        let message = match self {
+            Self::BytesRequired => "send expects bytes-like object",
+            Self::ReleasedMemoryview => RELEASED_MEMORYVIEW_ERROR,
+        };
+        raise_exception(py, BuiltinExc::TypeError, message)
     }
-    let _header = unsafe { header_from_obj_ptr(future_ptr) };
-    let payload_bytes = unsafe { crate::object::object_payload_size(future_ptr) };
-    if payload_bytes < std::mem::size_of::<u64>() {
-        return MoltObject::none().bits();
-    }
-    let payload_ptr = future_ptr as *mut u64;
-    unsafe { payload_ptr.replace(MoltObject::none().bits()) }
 }
 
 #[cfg(molt_has_net_io)]
@@ -149,25 +150,12 @@ pub(crate) fn io_wait_release_detached_resource(_py: &PyToken<'_>, socket_bits: 
 }
 
 #[cfg(molt_wasm_net)]
-pub(crate) fn io_wait_detach_resource(future_ptr: *mut u8) -> u64 {
-    if future_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    let payload_bytes = unsafe { crate::object::object_payload_size(future_ptr) };
-    if payload_bytes < std::mem::size_of::<u64>() {
-        return MoltObject::none().bits();
-    }
-    let payload_ptr = future_ptr as *mut u64;
-    unsafe { payload_ptr.replace(MoltObject::none().bits()) }
-}
-
-#[cfg(molt_wasm_net)]
 pub(crate) fn io_wait_release_detached_resource(_py: &PyToken<'_>, _resource_bits: u64) {}
 
-pub(crate) fn send_data_from_bits(bits: u64) -> Result<SendData, String> {
+pub(crate) fn send_data_from_bits(bits: u64) -> Result<SendData, SendDataError> {
     let obj = obj_from_bits(bits);
     let Some(ptr) = obj.as_ptr() else {
-        return Err("send expects bytes-like object".to_string());
+        return Err(SendDataError::BytesRequired);
     };
     unsafe {
         let type_id = object_type_id(ptr);
@@ -178,7 +166,7 @@ pub(crate) fn send_data_from_bits(bits: u64) -> Result<SendData, String> {
         }
         if type_id == TYPE_ID_MEMORYVIEW {
             if memoryview_released(ptr) {
-                return Err(RELEASED_MEMORYVIEW_ERROR.to_string());
+                return Err(SendDataError::ReleasedMemoryview);
             }
             if let Some(slice) = memoryview_bytes_slice(ptr) {
                 return Ok(SendData::Borrowed(slice.as_ptr(), slice.len()));
@@ -188,7 +176,7 @@ pub(crate) fn send_data_from_bits(bits: u64) -> Result<SendData, String> {
             }
         }
     }
-    Err("send expects bytes-like object".to_string())
+    Err(SendDataError::BytesRequired)
 }
 
 #[cfg(any(test, molt_net))]
@@ -226,19 +214,41 @@ pub(crate) fn iter_values_from_bits<'a, 'py>(
 }
 
 #[cfg(molt_wasm_net)]
-fn socket_handle_from_bits(_py: &PyToken<'_>, bits: u64) -> Result<i64, String> {
+enum SocketHandleError {
+    Invalid,
+    NonInteger(MoltObject),
+}
+
+#[cfg(molt_wasm_net)]
+impl SocketHandleError {
+    fn raise(self, py: &PyToken<'_>) -> u64 {
+        match self {
+            Self::Invalid => raise_exception(py, BuiltinExc::TypeError, "invalid socket"),
+            Self::NonInteger(obj) => {
+                let class = class_name_for_error(type_of_bits(py, obj.bits()));
+                raise_exception(
+                    py,
+                    BuiltinExc::TypeError,
+                    &format!("socket handle must be int, not {class}"),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(molt_wasm_net)]
+fn socket_handle_from_bits(bits: u64) -> Result<i64, SocketHandleError> {
     let obj = obj_from_bits(bits);
     if obj.is_none() {
-        return Err("invalid socket".to_string());
+        return Err(SocketHandleError::Invalid);
     }
     if let Some(val) = to_i64(obj) {
         if val < 0 {
-            return Err("invalid socket".to_string());
+            return Err(SocketHandleError::Invalid);
         }
         return Ok(val);
     }
-    let obj_type = class_name_for_error(type_of_bits(_py, bits));
-    Err(format!("socket handle must be int, not {obj_type}"))
+    Err(SocketHandleError::NonInteger(obj))
 }
 
 pub(crate) fn require_time_wall_capability<T: ExceptionSentinel>(

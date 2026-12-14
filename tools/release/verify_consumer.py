@@ -606,6 +606,7 @@ def _verify_guest_cells(
     )
     from molt.exact_json import read_exact
     from molt.toolchain_identity import find_executable
+    from molt.tool_releases import require_pinned_tool
     from molt.wasm_optimizer_identity import find_wasm_opt
 
     lanes = consumer_lanes(selected_lanes)
@@ -675,11 +676,15 @@ def _verify_guest_cells(
         if uv is None:
             raise ValueError("installed bundle has no selected uv launcher")
         tools.append(uv)
+    validator = None
     if any(lane.target == "wasm" for lane in lanes):
         optimizer = find_wasm_opt(environment=env, source_root=compiler.source_root)
         if optimizer is None:
             raise ValueError("installed WASM compilation has no selected optimizer")
-        tools.append(Path(optimizer))
+        validator = require_pinned_tool(
+            "wasm-tools", compiler.source_root, environ=env, cwd=root
+        )
+        tools.extend((Path(optimizer), validator.executable))
     frontend = _installed_frontend_python(
         compiler=compiler,
         python=python,
@@ -714,6 +719,7 @@ def _verify_guest_cells(
             python_executable=python,
             python_captures=captures,
             toolchain_capture=tool_capture,
+            validator=validator,
             cas_root=root / "capture-cas",
             native_link_inputs=native_inputs,
             environment=dict(env),

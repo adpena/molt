@@ -7,14 +7,12 @@ use crate::{
     MoltObject, TYPE_ID_BIGINT, TYPE_ID_BOUND_METHOD, TYPE_ID_BUFFER2D, TYPE_ID_BYTEARRAY,
     TYPE_ID_BYTES, TYPE_ID_COMPLEX, TYPE_ID_FLOAT, TYPE_ID_FROZENSET, TYPE_ID_LIST,
     TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_MEMORYVIEW, TYPE_ID_RANGE, TYPE_ID_SET,
-    TYPE_ID_SLICE, TYPE_ID_STRING, TYPE_ID_TUPLE, TYPE_TAG_ANY, TYPE_TAG_BOOL, TYPE_TAG_BUFFER2D,
-    TYPE_TAG_BYTEARRAY, TYPE_TAG_BYTES, TYPE_TAG_COMPLEX, TYPE_TAG_FLOAT, TYPE_TAG_FROZENSET,
-    TYPE_TAG_INT, TYPE_TAG_LIST, TYPE_TAG_MEMORYVIEW, TYPE_TAG_NONE, TYPE_TAG_RANGE, TYPE_TAG_SET,
-    TYPE_TAG_SLICE, TYPE_TAG_STR, TYPE_TAG_TUPLE, bound_method_self_bits,
+    TYPE_ID_SLICE, TYPE_ID_STRING, TYPE_ID_TUPLE, bound_method_self_bits,
     molt_dict_get_attached_body, molt_index_attached_body, molt_list_append_attached_body,
     molt_store_index_attached_body, molt_string_join_attached_body, obj_from_bits,
     object_is_exact_builtin_dict, object_type_id, raise_exception,
 };
+use molt_codegen_abi::BuiltinTypeTag;
 use std::alloc::{Layout, alloc, dealloc};
 
 pub(crate) fn molt_dict_getitem_attached_body(
@@ -226,39 +224,43 @@ pub(crate) fn molt_resource_on_free_attached_body(_py: &crate::PyToken<'_>, size
 }
 
 pub(crate) fn molt_type_tag_of_bits_attached_body(_py: &crate::PyToken<'_>, bits: u64) -> i64 {
+    query_type_tag(bits) as i64
+}
+
+fn query_type_tag(bits: u64) -> BuiltinTypeTag {
     let obj = obj_from_bits(bits);
     if obj.is_int() {
-        return TYPE_TAG_INT;
+        return BuiltinTypeTag::Int;
     }
     if obj.is_float() {
-        return TYPE_TAG_FLOAT;
+        return BuiltinTypeTag::Float;
     }
     if obj.is_bool() {
-        return TYPE_TAG_BOOL;
+        return BuiltinTypeTag::Bool;
     }
     if obj.is_none() {
-        return TYPE_TAG_NONE;
+        return BuiltinTypeTag::None;
     }
     let Some(ptr) = obj.as_ptr() else {
-        return TYPE_TAG_ANY;
+        return BuiltinTypeTag::Any;
     };
     unsafe {
         match object_type_id(ptr) {
-            TYPE_ID_STRING => TYPE_TAG_STR,
-            TYPE_ID_BYTES => TYPE_TAG_BYTES,
-            TYPE_ID_BYTEARRAY => TYPE_TAG_BYTEARRAY,
-            TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => TYPE_TAG_LIST,
-            TYPE_ID_TUPLE => TYPE_TAG_TUPLE,
-            TYPE_ID_RANGE => TYPE_TAG_RANGE,
-            TYPE_ID_SLICE => TYPE_TAG_SLICE,
-            TYPE_ID_BUFFER2D => TYPE_TAG_BUFFER2D,
-            TYPE_ID_MEMORYVIEW => TYPE_TAG_MEMORYVIEW,
-            TYPE_ID_SET => TYPE_TAG_SET,
-            TYPE_ID_FROZENSET => TYPE_TAG_FROZENSET,
-            TYPE_ID_COMPLEX => TYPE_TAG_COMPLEX,
-            TYPE_ID_BIGINT => TYPE_TAG_INT,
-            TYPE_ID_FLOAT => TYPE_TAG_FLOAT,
-            _ => TYPE_TAG_ANY,
+            TYPE_ID_STRING => BuiltinTypeTag::Str,
+            TYPE_ID_BYTES => BuiltinTypeTag::Bytes,
+            TYPE_ID_BYTEARRAY => BuiltinTypeTag::ByteArray,
+            TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => BuiltinTypeTag::List,
+            TYPE_ID_TUPLE => BuiltinTypeTag::Tuple,
+            TYPE_ID_RANGE => BuiltinTypeTag::Range,
+            TYPE_ID_SLICE => BuiltinTypeTag::Slice,
+            TYPE_ID_BUFFER2D => BuiltinTypeTag::Buffer2D,
+            TYPE_ID_MEMORYVIEW => BuiltinTypeTag::MemoryView,
+            TYPE_ID_SET => BuiltinTypeTag::Set,
+            TYPE_ID_FROZENSET => BuiltinTypeTag::FrozenSet,
+            TYPE_ID_COMPLEX => BuiltinTypeTag::Complex,
+            TYPE_ID_BIGINT => BuiltinTypeTag::Int,
+            TYPE_ID_FLOAT => BuiltinTypeTag::Float,
+            _ => BuiltinTypeTag::Any,
         }
     }
 }

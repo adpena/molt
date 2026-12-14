@@ -1,36 +1,35 @@
 use crate::BuiltinExc;
 use crate::PyToken;
-#[cfg(test)]
-use crate::missing_bits;
 use crate::runtime_flags::{self, RuntimeFlag};
+#[cfg(test)]
+use crate::{missing_bits, to_i64};
 
-use molt_codegen_abi::GENERATOR_RESUME_RETURNED;
+use molt_codegen_abi::{
+    AsyncGeneratorAwaitable, AsyncGeneratorOpWord, AsyncGeneratorOperation, AsyncGeneratorPayload,
+    AsyncGeneratorResumeState, AsyncGeneratorSlot, FrameState, GENERATOR_CONTROL_BYTES,
+    GENERATOR_RESUME_RETURNED, GeneratorEdgeSlot, GeneratorNameSlot, SEQUENCE_STORAGE_WORD_BYTES,
+    TaskRuntimeKind, generator_state_ptr,
+};
 use molt_obj_model::MoltObject;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::builtins::exceptions::{ActivationExceptionScope, ActivationKind};
 use crate::object::accessors::resolve_obj_ptr;
 use crate::object::{
-    HEADER_FLAG_COROUTINE, ObjectAuxPreselection, object_init_poll_fn_unpublished,
-    object_init_shape_unpublished, object_init_state_unpublished, object_state,
-    task_shape_for_poll_fn,
+    HEADER_FLAG_COROUTINE, ObjectAuxPreselection, alloc_object_zeroed_unpublished_with_aux,
+    object_init_task_unpublished, object_state, task_shape_for_poll_fn,
 };
 use crate::{
-    ASYNCGEN_CONTROL_SIZE, ASYNCGEN_FINALIZER_OFFSET, ASYNCGEN_FIRSTITER_OFFSET,
-    ASYNCGEN_GEN_OFFSET, ASYNCGEN_OP_ACLOSE, ASYNCGEN_OP_ANEXT, ASYNCGEN_OP_ASEND,
-    ASYNCGEN_OP_ATHROW, ASYNCGEN_PENDING_OFFSET, ASYNCGEN_RUNNING_OFFSET, GEN_CONTROL_SIZE,
-    GEN_NAME_OFFSET, GEN_QUALNAME_OFFSET, GEN_SEND_OFFSET, GEN_STATE_OFFSET, GEN_THROW_OFFSET,
-    GEN_YIELD_FROM_OFFSET, HEADER_FLAG_CORO_RUNNING, HEADER_FLAG_CORO_STARTED,
-    HEADER_FLAG_TASK_DONE, MoltHeader, TASK_KIND_COROUTINE, TASK_KIND_FUTURE, TASK_KIND_GENERATOR,
+    HEADER_FLAG_CORO_RUNNING, HEADER_FLAG_CORO_STARTED, HEADER_FLAG_TASK_DONE, MoltHeader,
     TYPE_ID_ASYNC_GENERATOR, TYPE_ID_GENERATOR, TYPE_ID_OBJECT, TYPE_ID_TUPLE, alloc_exception,
-    alloc_object, alloc_object_with_aux, alloc_tuple, asyncgen_poll_fn_addr, call_callable1,
-    call_poll_fn, clear_exception, current_task_ptr, dec_ref_bits, exception_class_bits,
+    alloc_object, alloc_tuple, asyncgen_poll_fn_addr, call_callable1, call_poll_fn,
+    clear_exception, current_task_ptr, dec_ref_bits, exception_class_bits,
     exception_clear_reason_set, exception_pending, generator_raise_active, header_from_obj_ptr,
     inc_ref_bits, maybe_ptr_from_bits, molt_exception_clear_attached_body,
     molt_exception_last_pending_attached_body, molt_exception_set_last_attached_body,
     molt_raise_attached_body, obj_from_bits, object_mark_has_ptrs, object_type_id,
     pending_bits_i64, ptr_from_bits, raise_exception, register_task_execution, resolve_task_ptr,
-    runtime_state, set_generator_raise, to_i64, token_id_from_bits, type_name,
+    runtime_state, set_generator_raise, token_id_from_bits, type_name,
 };
 
 pub(crate) fn promise_trace_enabled() -> bool {
@@ -51,52 +50,16 @@ pub(crate) fn debug_current_task() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_DEBUG_CURRENT_TASK)
 }
 
-unsafe fn generator_slot_ptr(ptr: *mut u8, offset: usize) -> *mut u64 {
-    unsafe { ptr.add(offset) as *mut u64 }
-}
-
-/// Store an owned edge slot of the control region (send, throw, yield-from).
-unsafe fn generator_set_slot(_py: &PyToken<'_>, ptr: *mut u8, offset: usize, bits: u64) {
+/// Publish a borrowed value in an owned generator control edge.
+unsafe fn generator_set_slot(_py: &PyToken<'_>, ptr: *mut u8, slot: GeneratorEdgeSlot, bits: u64) {
     unsafe {
-        crate::object::payload_refs::store_borrowed(_py, ptr, offset, bits);
+        crate::object::payload_refs::store_borrowed(_py, ptr, slot.byte_offset(), bits);
     }
 }
 
-/// A stateful activation's lifecycle, ordered as CPython's frame state
-/// (`Include/internal/pycore_frame.h`, `gi_frame_state`): every state at or
-/// above `Completed` is terminal and never left.
-#[repr(u64)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum FrameState {
-    /// Made and never entered.
-    Created = 0,
-    /// Stopped at a yield or an await; its frame survives.
-    Suspended = 1,
-    /// Its body runs; no other resume may enter it.
-    Executing = 2,
-    /// Its body returned or raised, or it closed.
-    Completed = 3,
-    /// Cycle collection detached its frame.
-    Cleared = 4,
-}
-
-impl FrameState {
-    #[inline]
-    fn from_word(word: u64) -> Self {
-        match word {
-            0 => Self::Created,
-            1 => Self::Suspended,
-            2 => Self::Executing,
-            3 => Self::Completed,
-            4 => Self::Cleared,
-            _ => corrupt_generator_state(word),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_terminal(self) -> bool {
-        self >= Self::Completed
-    }
+#[inline]
+fn decode_generator_state(word: u64) -> FrameState {
+    FrameState::decode(word).unwrap_or_else(|| corrupt_generator_state(word))
 }
 
 #[cold]
@@ -106,17 +69,10 @@ fn corrupt_generator_state(word: u64) -> ! {
     std::process::abort()
 }
 
-/// The generator's state word: a raw atomic in the control region, never a
-/// boxed value and never an edge (`GEN_STATE_OFFSET`).
-#[inline]
-unsafe fn generator_state_word<'a>(ptr: *mut u8) -> &'a AtomicU64 {
-    unsafe { &*(ptr.add(GEN_STATE_OFFSET) as *const AtomicU64) }
-}
-
 /// The one lifecycle authority of a generator.
 #[inline]
 pub(crate) unsafe fn generator_state(ptr: *mut u8) -> FrameState {
-    FrameState::from_word(unsafe { generator_state_word(ptr) }.load(AtomicOrdering::Acquire))
+    decode_generator_state(unsafe { (*generator_state_ptr(ptr)).load(AtomicOrdering::Acquire) })
 }
 
 /// The frame state of a stateful activation: a generator's state word, or a
@@ -164,9 +120,9 @@ pub(crate) unsafe fn generator_suspended(ptr: *mut u8) -> bool {
 unsafe fn generator_complete(py: &PyToken<'_>, ptr: *mut u8, started: bool) {
     unsafe {
         crate::gil_assert();
-        let previous = generator_state_word(ptr)
+        let previous = (*generator_state_ptr(ptr))
             .fetch_max(FrameState::Completed as u64, AtomicOrdering::AcqRel);
-        if !FrameState::from_word(previous).is_terminal() {
+        if !decode_generator_state(previous).is_terminal() {
             crate::builtins::frames::activation_exit_bindings(py, ptr, started);
         }
     }
@@ -176,14 +132,14 @@ unsafe fn generator_complete(py: &PyToken<'_>, ptr: *mut u8, started: bool) {
 /// resume or finalizer re-enters the body. Bindings retire with the edges.
 pub(crate) unsafe fn generator_clear(ptr: *mut u8) {
     unsafe {
-        generator_state_word(ptr).fetch_max(FrameState::Cleared as u64, AtomicOrdering::AcqRel);
+        (*generator_state_ptr(ptr)).fetch_max(FrameState::Cleared as u64, AtomicOrdering::AcqRel);
     }
 }
 
 /// Put a generator in `state` directly, as a body or the runtime would.
 #[cfg(test)]
 pub(crate) unsafe fn generator_set_state_for_test(ptr: *mut u8, state: FrameState) {
-    unsafe { generator_state_word(ptr).store(state as u64, AtomicOrdering::Release) }
+    unsafe { (*generator_state_ptr(ptr)).store(state as u64, AtomicOrdering::Release) }
 }
 
 /// Why a resume did not enter the body.
@@ -204,10 +160,10 @@ struct GeneratorExecution {
 
 impl GeneratorExecution {
     unsafe fn enter(ptr: *mut u8) -> Result<Self, EntryRefusal> {
-        let word = unsafe { generator_state_word(ptr) };
+        let word = unsafe { &*generator_state_ptr(ptr) };
         let mut current = word.load(AtomicOrdering::Acquire);
         loop {
-            match FrameState::from_word(current) {
+            match decode_generator_state(current) {
                 from @ (FrameState::Created | FrameState::Suspended) => {
                     match word.compare_exchange_weak(
                         current,
@@ -247,33 +203,28 @@ impl Drop for GeneratorExecution {
             self.from
         };
         // A completed body already left Executing; that state stays.
-        let _ = unsafe { generator_state_word(self.ptr) }.compare_exchange(
-            FrameState::Executing as u64,
-            after as u64,
-            AtomicOrdering::AcqRel,
-            AtomicOrdering::Acquire,
-        );
+        let _ = unsafe {
+            (*generator_state_ptr(self.ptr)).compare_exchange(
+                FrameState::Executing as u64,
+                after as u64,
+                AtomicOrdering::AcqRel,
+                AtomicOrdering::Acquire,
+            )
+        };
     }
 }
 
 pub(crate) unsafe fn generator_yieldfrom_bits(ptr: *mut u8) -> u64 {
-    unsafe { *generator_slot_ptr(ptr, GEN_YIELD_FROM_OFFSET) }
-}
-
-/// The control slot holding a generator's `__name__` or `__qualname__`.
-pub(crate) fn generator_name_offset(name: crate::NameId) -> Option<usize> {
-    if name == crate::NameId::DunderName {
-        Some(GEN_NAME_OFFSET)
-    } else if name == crate::NameId::DunderQualname {
-        Some(GEN_QUALNAME_OFFSET)
-    } else {
-        None
-    }
+    unsafe { *GeneratorEdgeSlot::YieldFrom.at_payload(ptr) }
 }
 
 /// A generator name slot's value, retained.
-pub(crate) unsafe fn generator_name_bits(py: &PyToken<'_>, ptr: *mut u8, offset: usize) -> u64 {
-    let bits = unsafe { *generator_slot_ptr(ptr, offset) };
+pub(crate) unsafe fn generator_name_bits(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    slot: GeneratorNameSlot,
+) -> u64 {
+    let bits = unsafe { *slot.edge().at_payload(ptr) };
     inc_ref_bits(py, bits);
     bits
 }
@@ -284,7 +235,7 @@ pub(crate) unsafe fn generator_name_bits(py: &PyToken<'_>, ptr: *mut u8, offset:
 pub(crate) unsafe fn generator_set_name(
     py: &PyToken<'_>,
     ptr: *mut u8,
-    offset: usize,
+    slot: GeneratorNameSlot,
     value: Option<u64>,
 ) -> Result<(), ()> {
     let is_str = |bits: u64| {
@@ -293,11 +244,7 @@ pub(crate) unsafe fn generator_set_name(
             .is_some_and(|value| unsafe { object_type_id(value) } == crate::TYPE_ID_STRING)
     };
     let Some(value) = value.filter(|&bits| is_str(bits)) else {
-        let label = if offset == GEN_NAME_OFFSET {
-            "__name__"
-        } else {
-            "__qualname__"
-        };
+        let label = slot.name();
         raise_exception::<()>(
             py,
             BuiltinExc::TypeError,
@@ -306,7 +253,7 @@ pub(crate) unsafe fn generator_set_name(
         return Err(());
     };
     inc_ref_bits(py, value);
-    unsafe { crate::object::payload_refs::store_owned(py, ptr, offset, value) };
+    unsafe { crate::object::payload_refs::store_owned(py, ptr, slot.edge().byte_offset(), value) };
     Ok(())
 }
 
@@ -316,7 +263,7 @@ pub(crate) fn resolve_sleep_target(py: &PyToken<'_>, future_ptr: *mut u8) -> *mu
 
 unsafe fn generator_pending_throw(ptr: *mut u8) -> bool {
     unsafe {
-        let bits = *generator_slot_ptr(ptr, GEN_THROW_OFFSET);
+        let bits = *GeneratorEdgeSlot::Throw.at_payload(ptr);
         !obj_from_bits(bits).is_none()
     }
 }
@@ -430,15 +377,15 @@ fn task_new_with_context(
             poll_fn_addr, closure_size, kind_bits
         );
     }
-    let (type_id, is_coroutine) = match kind_bits {
-        TASK_KIND_FUTURE => (TYPE_ID_OBJECT, false),
-        TASK_KIND_COROUTINE => (TYPE_ID_OBJECT, true),
-        TASK_KIND_GENERATOR => (TYPE_ID_GENERATOR, false),
-        _ => {
+    let (type_id, is_coroutine) = match TaskRuntimeKind::decode(kind_bits) {
+        Some(TaskRuntimeKind::Future) => (TYPE_ID_OBJECT, false),
+        Some(TaskRuntimeKind::Coroutine) => (TYPE_ID_OBJECT, true),
+        Some(TaskRuntimeKind::Generator) => (TYPE_ID_GENERATOR, false),
+        None => {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "unknown task kind");
         }
     };
-    if type_id == TYPE_ID_GENERATOR && closure_size < GEN_CONTROL_SIZE {
+    if type_id == TYPE_ID_GENERATOR && closure_size < GENERATOR_CONTROL_BYTES as usize {
         return raise_exception::<_>(
             _py,
             BuiltinExc::TypeError,
@@ -452,17 +399,22 @@ fn task_new_with_context(
             "task allocation size overflow",
         );
     };
-    let ptr = if type_id == TYPE_ID_OBJECT {
-        alloc_object_with_aux(_py, total_size, type_id, ObjectAuxPreselection::Sidecar)
-    } else {
-        // Generator kinds select a sidecar from their type authority.
-        alloc_object(_py, total_size, type_id)
+    // The compiled poll locates its frame immediately before the GC head.
+    const _: () = {
+        assert!(crate::object::kind_reserves_gc_head(TYPE_ID_OBJECT));
+        assert!(crate::object::kind_reserves_gc_head(TYPE_ID_GENERATOR));
     };
+    let ptr = alloc_object_zeroed_unpublished_with_aux(
+        _py,
+        total_size,
+        type_id,
+        ObjectAuxPreselection::Sidecar,
+    );
     if ptr.is_null() {
         return MoltObject::none().bits();
     }
     unsafe {
-        let slots = closure_size / std::mem::size_of::<u64>();
+        let slots = closure_size / SEQUENCE_STORAGE_WORD_BYTES;
         if slots > 0 {
             let payload_ptr = ptr as *mut u64;
             for idx in 0..slots {
@@ -476,53 +428,44 @@ fn task_new_with_context(
         // any backend publishes captures into the payload.
         crate::object::object_mark_has_ptrs(_py, ptr);
         let function = frame.as_ref().map(|(function, _)| *function);
-        if !object_init_poll_fn_unpublished(ptr, poll_fn_addr)
-            || !object_init_shape_unpublished(ptr, task_shape_for_poll_fn(poll_fn_addr))
-            || !object_init_state_unpublished(ptr, 0)
-            || frame.is_some_and(|(function, namespace)| {
-                !crate::object::aux_header::object_init_frame_context_unpublished(
-                    _py,
-                    ptr,
-                    namespace,
-                    MoltObject::from_ptr(function).bits(),
-                )
-            })
-        {
-            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
-            if !crate::exception_pending(_py) {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::MemoryError,
-                    "task context allocation failed",
-                );
-            }
-            return MoltObject::none().bits();
-        }
         if is_coroutine {
             (*header).fetch_or_flags(HEADER_FLAG_COROUTINE);
         }
-        if type_id == TYPE_ID_GENERATOR && closure_size >= GEN_CONTROL_SIZE {
-            *generator_slot_ptr(ptr, GEN_SEND_OFFSET) = MoltObject::none().bits();
-            *generator_slot_ptr(ptr, GEN_THROW_OFFSET) = MoltObject::none().bits();
+        if type_id == TYPE_ID_GENERATOR && closure_size >= GENERATOR_CONTROL_BYTES as usize {
+            *GeneratorEdgeSlot::Send.at_payload(ptr) = MoltObject::none().bits();
+            *GeneratorEdgeSlot::Throw.at_payload(ptr) = MoltObject::none().bits();
             // The raw control words start their lifetimes before publication.
             std::ptr::write(
-                ptr.add(GEN_STATE_OFFSET).cast::<AtomicU64>(),
+                generator_state_ptr(ptr),
                 AtomicU64::new(FrameState::Created as u64),
             );
             // The payload loop above left both name slots None.
             if let Some(function) = function {
                 use crate::object::function_metadata::FunctionMetadataField;
-                for (field, offset) in [
-                    (FunctionMetadataField::Name, GEN_NAME_OFFSET),
-                    (FunctionMetadataField::QualName, GEN_QUALNAME_OFFSET),
+                for (field, slot) in [
+                    (FunctionMetadataField::Name, GeneratorEdgeSlot::Name),
+                    (FunctionMetadataField::QualName, GeneratorEdgeSlot::Qualname),
                 ] {
                     if let Some(bits) = field.load(function) {
                         inc_ref_bits(_py, bits);
-                        *generator_slot_ptr(ptr, offset) = bits;
+                        *slot.at_payload(ptr) = bits;
                     }
                 }
             }
         }
+        object_init_task_unpublished(ptr, poll_fn_addr, task_shape_for_poll_fn(poll_fn_addr));
+        if frame.is_some_and(|(function, namespace)| {
+            !crate::object::aux_header::object_init_frame_context_unpublished(
+                _py,
+                ptr,
+                namespace,
+                MoltObject::from_ptr(function).bits(),
+            )
+        }) {
+            dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
+            return MoltObject::none().bits();
+        }
+        crate::object::gc::gc_publish_initialized(_py, ptr);
     }
     if trace_alloc {
         eprintln!(
@@ -813,8 +756,8 @@ pub(crate) unsafe fn generator_send_step(
                 return Ok(GeneratorStep::Returned(MoltObject::none().bits()));
             }
         };
-        generator_set_slot(py, ptr, GEN_SEND_OFFSET, send_bits);
-        generator_set_slot(py, ptr, GEN_THROW_OFFSET, MoltObject::none().bits());
+        generator_set_slot(py, ptr, GeneratorEdgeSlot::Send, send_bits);
+        generator_set_slot(py, ptr, GeneratorEdgeSlot::Throw, MoltObject::none().bits());
         generator_run_body(py, ptr, execution)
     }
 }
@@ -900,9 +843,9 @@ pub(crate) unsafe fn generator_throw_step(
             dec_ref_bits(py, pending);
             return Err(());
         }
-        generator_set_slot(py, ptr, GEN_THROW_OFFSET, pending);
+        generator_set_slot(py, ptr, GeneratorEdgeSlot::Throw, pending);
         dec_ref_bits(py, pending);
-        generator_set_slot(py, ptr, GEN_SEND_OFFSET, MoltObject::none().bits());
+        generator_set_slot(py, ptr, GeneratorEdgeSlot::Send, MoltObject::none().bits());
         generator_run_body(py, ptr, execution)
     }
 }
@@ -1075,24 +1018,20 @@ pub(crate) fn molt_generator_close_method_attached_body(
     molt_generator_close_attached_body(_py, gen_bits)
 }
 
-unsafe fn asyncgen_slot_ptr(ptr: *mut u8, offset: usize) -> *mut u64 {
-    unsafe { ptr.add(offset) as *mut u64 }
-}
-
 pub(crate) unsafe fn asyncgen_gen_bits(ptr: *mut u8) -> u64 {
-    unsafe { *asyncgen_slot_ptr(ptr, ASYNCGEN_GEN_OFFSET) }
+    unsafe { *AsyncGeneratorSlot::Generator.at_payload(ptr) }
 }
 
 pub(crate) unsafe fn asyncgen_running_bits(ptr: *mut u8) -> u64 {
-    unsafe { *asyncgen_slot_ptr(ptr, ASYNCGEN_RUNNING_OFFSET) }
+    unsafe { *AsyncGeneratorSlot::Running.at_payload(ptr) }
 }
 
 pub(crate) unsafe fn asyncgen_pending_bits(ptr: *mut u8) -> u64 {
-    unsafe { *asyncgen_slot_ptr(ptr, ASYNCGEN_PENDING_OFFSET) }
+    unsafe { *AsyncGeneratorSlot::Pending.at_payload(ptr) }
 }
 
 pub(crate) unsafe fn asyncgen_finalizer_bits(ptr: *mut u8) -> u64 {
-    unsafe { *asyncgen_slot_ptr(ptr, ASYNCGEN_FINALIZER_OFFSET) }
+    unsafe { *AsyncGeneratorSlot::Finalizer.at_payload(ptr) }
 }
 
 /// A generator's finalizer is captured at first iteration, independent of the
@@ -1139,15 +1078,12 @@ pub(crate) unsafe fn asyncgen_needs_finalizer(ptr: *mut u8) -> bool {
 }
 
 pub(crate) unsafe fn asyncgen_firstiter_bits(ptr: *mut u8) -> u64 {
-    unsafe { *asyncgen_slot_ptr(ptr, ASYNCGEN_FIRSTITER_OFFSET) }
+    unsafe { *AsyncGeneratorSlot::Firstiter.at_payload(ptr) }
 }
 
 pub(crate) unsafe fn asyncgen_visit_owned_edges(ptr: *mut u8, mut visit: impl FnMut(u64)) {
-    unsafe {
-        visit(asyncgen_pending_bits(ptr));
-        visit(asyncgen_running_bits(ptr));
-        visit(asyncgen_gen_bits(ptr));
-        visit(asyncgen_finalizer_bits(ptr));
+    for slot in AsyncGeneratorSlot::OWNED {
+        visit(unsafe { *slot.at_payload(ptr) });
     }
 }
 
@@ -1155,21 +1091,10 @@ pub(crate) unsafe fn asyncgen_detach_owned_edges(
     ptr: *mut u8,
     sink: &mut crate::object::heap_lifecycle::DetachedEdgeSink,
 ) {
-    unsafe {
-        let pending = crate::object::payload_refs::take(ptr, ASYNCGEN_PENDING_OFFSET);
-        let running = crate::object::payload_refs::take(ptr, ASYNCGEN_RUNNING_OFFSET);
-        let generator_bits = crate::object::payload_refs::take(ptr, ASYNCGEN_GEN_OFFSET);
-        let finalizer = crate::object::payload_refs::take(ptr, ASYNCGEN_FINALIZER_OFFSET);
-        sink.detach_if_heap(pending);
-        sink.detach_if_heap(running);
-        sink.detach_if_heap(generator_bits);
-        sink.detach_if_heap(finalizer);
-    }
-}
-
-unsafe fn asyncgen_set_firstiter_bits(_py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
-    unsafe {
-        crate::object::payload_refs::store_borrowed(_py, ptr, ASYNCGEN_FIRSTITER_OFFSET, bits);
+    let edges = AsyncGeneratorSlot::OWNED
+        .map(|slot| unsafe { crate::object::payload_refs::take(ptr, slot.byte_offset()) });
+    for bits in edges {
+        sink.detach_if_heap(bits);
     }
 }
 
@@ -1183,13 +1108,23 @@ unsafe fn asyncgen_firstiter_called(ptr: *mut u8) -> bool {
 
 unsafe fn asyncgen_set_running_bits(_py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
     unsafe {
-        crate::object::payload_refs::store_borrowed(_py, ptr, ASYNCGEN_RUNNING_OFFSET, bits);
+        crate::object::payload_refs::store_borrowed(
+            _py,
+            ptr,
+            AsyncGeneratorSlot::Running.byte_offset(),
+            bits,
+        );
     }
 }
 
 unsafe fn asyncgen_set_pending_bits(_py: &PyToken<'_>, ptr: *mut u8, bits: u64) {
     unsafe {
-        crate::object::payload_refs::store_borrowed(_py, ptr, ASYNCGEN_PENDING_OFFSET, bits);
+        crate::object::payload_refs::store_borrowed(
+            _py,
+            ptr,
+            AsyncGeneratorSlot::Pending.byte_offset(),
+            bits,
+        );
     }
 }
 
@@ -1260,12 +1195,13 @@ unsafe fn asyncgen_call_firstiter_if_needed(
         if asyncgen_firstiter_called(asyncgen_ptr) {
             return None;
         }
-        asyncgen_set_firstiter_bits(_py, asyncgen_ptr, MoltObject::from_bool(true).bits());
+        *AsyncGeneratorSlot::Firstiter.at_payload(asyncgen_ptr) =
+            MoltObject::from_bool(true).bits();
         let [hook_bits, finalizer_bits] = asyncgen_hooks_snapshot(_py);
         crate::object::payload_refs::store_owned(
             _py,
             asyncgen_ptr,
-            ASYNCGEN_FINALIZER_OFFSET,
+            AsyncGeneratorSlot::Finalizer.byte_offset(),
             finalizer_bits,
         );
         if obj_from_bits(hook_bits).is_none() {
@@ -1316,15 +1252,14 @@ pub(crate) unsafe fn asyncgen_call_finalizer(py: &PyToken<'_>, ptr: *mut u8) {
     }
 }
 
-fn asyncgen_running_message(op: i64) -> &'static str {
+fn asyncgen_running_message(op: AsyncGeneratorOperation) -> &'static str {
     // CPython's asend type reports both of its operations as anext().
     match op {
-        ASYNCGEN_OP_ANEXT | ASYNCGEN_OP_ASEND => {
+        AsyncGeneratorOperation::Anext | AsyncGeneratorOperation::Asend => {
             "anext(): asynchronous generator is already running"
         }
-        ASYNCGEN_OP_ATHROW => "athrow(): asynchronous generator is already running",
-        ASYNCGEN_OP_ACLOSE => "aclose(): asynchronous generator is already running",
-        _ => "asynchronous generator is already running",
+        AsyncGeneratorOperation::Athrow => "athrow(): asynchronous generator is already running",
+        AsyncGeneratorOperation::Aclose => "aclose(): asynchronous generator is already running",
     }
 }
 
@@ -1332,35 +1267,21 @@ fn asyncgen_close_trace_enabled() -> bool {
     runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_ASYNCGEN_CLOSE)
 }
 
-// Async-generator operation awaitable payload: the generator, the operation
-// word and the operation argument (send value, thrown exception or None).
-const ASYNCGEN_AWAITABLE_GEN: usize = 0;
-const ASYNCGEN_AWAITABLE_OP: usize = 1;
-const ASYNCGEN_AWAITABLE_ARG: usize = 2;
-const ASYNCGEN_AWAITABLE_SLOTS: usize = 3;
-/// Set on the operation word when a Python `throw()` arrives before the first
-/// step. The first poll then throws the stored argument into the generator in
-/// place of the operation's own first step, and keeps the operation's result
-/// rules (CPython's INIT-state `gen_throw`).
-const ASYNCGEN_OP_THROWN: i64 = 1 << 2;
-
-unsafe fn asyncgen_awaitable_slot(ptr: *mut u8, index: usize) -> u64 {
-    unsafe { *(ptr as *mut u64).add(index) }
+unsafe fn asyncgen_awaitable_op(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+) -> Result<AsyncGeneratorOpWord, ()> {
+    let word = obj_from_bits(unsafe { (*ptr.cast::<AsyncGeneratorAwaitable>()).op });
+    word.as_int()
+        .and_then(AsyncGeneratorOpWord::decode)
+        .ok_or_else(|| {
+            raise_exception::<()>(py, BuiltinExc::TypeError, "invalid async generator op")
+        })
 }
 
-unsafe fn asyncgen_awaitable_op(ptr: *mut u8) -> i64 {
+unsafe fn asyncgen_awaitable_set_op(ptr: *mut u8, op: AsyncGeneratorOpWord) {
     unsafe {
-        to_i64(obj_from_bits(asyncgen_awaitable_slot(
-            ptr,
-            ASYNCGEN_AWAITABLE_OP,
-        )))
-        .unwrap_or(-1)
-    }
-}
-
-unsafe fn asyncgen_awaitable_set_op(ptr: *mut u8, op: i64) {
-    unsafe {
-        *(ptr as *mut u64).add(ASYNCGEN_AWAITABLE_OP) = MoltObject::from_int(op).bits();
+        (*ptr.cast::<AsyncGeneratorAwaitable>()).op = MoltObject::from_int(op.encode()).bits();
     }
 }
 
@@ -1370,10 +1291,14 @@ unsafe fn asyncgen_awaitable_replace_arg(py: &PyToken<'_>, ptr: *mut u8, value: 
         crate::object::payload_refs::store_owned(
             py,
             ptr,
-            ASYNCGEN_AWAITABLE_ARG * std::mem::size_of::<u64>(),
+            AsyncGeneratorAwaitable::ARG_OFFSET,
             value,
         );
     }
+}
+
+pub(crate) fn asyncgen_awaitable_unstarted(ptr: *mut u8) -> bool {
+    crate::object::object_state(ptr) == AsyncGeneratorResumeState::Unstarted as i64
 }
 
 /// CPython's reuse diagnostic for a finished operation awaitable, named by
@@ -1401,20 +1326,25 @@ pub(crate) unsafe fn asyncgen_awaitable_prime_send(
     value: u64,
 ) -> bool {
     unsafe {
-        let op = asyncgen_awaitable_op(ptr);
-        if matches!(op, ASYNCGEN_OP_ANEXT | ASYNCGEN_OP_ASEND) {
+        let Ok(op) = asyncgen_awaitable_op(py, ptr) else {
+            return false;
+        };
+        if op.operation.is_asend() && !op.primed_throw {
             asyncgen_awaitable_replace_arg(py, ptr, value);
-            asyncgen_awaitable_set_op(ptr, ASYNCGEN_OP_ASEND);
+            asyncgen_awaitable_set_op(
+                ptr,
+                AsyncGeneratorOpWord::new(AsyncGeneratorOperation::Asend),
+            );
             return true;
         }
-        let reports_state =
-            maybe_ptr_from_bits(asyncgen_awaitable_slot(ptr, ASYNCGEN_AWAITABLE_GEN))
-                .filter(|&asyncgen| object_type_id(asyncgen) == TYPE_ID_ASYNC_GENERATOR)
-                .is_some_and(|asyncgen| {
-                    !obj_from_bits(asyncgen_running_bits(asyncgen)).is_none()
-                        || maybe_ptr_from_bits(asyncgen_gen_bits(asyncgen))
-                            .is_some_and(|generator| generator_closed(generator))
-                });
+        let generator = (*ptr.cast::<AsyncGeneratorAwaitable>()).generator;
+        let reports_state = maybe_ptr_from_bits(generator)
+            .filter(|&asyncgen| object_type_id(asyncgen) == TYPE_ID_ASYNC_GENERATOR)
+            .is_some_and(|asyncgen| {
+                !obj_from_bits(asyncgen_running_bits(asyncgen)).is_none()
+                    || maybe_ptr_from_bits(asyncgen_gen_bits(asyncgen))
+                        .is_some_and(|generator| generator_closed(generator))
+            });
         if reports_state {
             return true;
         }
@@ -1436,22 +1366,23 @@ pub(crate) unsafe fn asyncgen_awaitable_prime_throw(
     py: &PyToken<'_>,
     ptr: *mut u8,
     arguments: u64,
-) {
+) -> Result<(), ()> {
     unsafe {
-        let op = asyncgen_awaitable_op(ptr) & !ASYNCGEN_OP_THROWN;
+        let op = asyncgen_awaitable_op(py, ptr)?.mark_thrown();
         asyncgen_awaitable_replace_arg(py, ptr, arguments);
-        asyncgen_awaitable_set_op(ptr, op | ASYNCGEN_OP_THROWN);
+        asyncgen_awaitable_set_op(ptr, op);
     }
+    Ok(())
 }
 
 unsafe fn asyncgen_future_new(
     _py: &PyToken<'_>,
     asyncgen_bits: u64,
-    op_kind: i64,
+    op_kind: AsyncGeneratorOperation,
     arg_bits: u64,
 ) -> u64 {
     unsafe {
-        let payload = (ASYNCGEN_AWAITABLE_SLOTS * std::mem::size_of::<u64>()) as u64;
+        let payload = std::mem::size_of::<AsyncGeneratorAwaitable>() as u64;
         let obj_bits = crate::molt_future_new_attached_body(_py, asyncgen_poll_fn_addr(), payload);
         if obj_from_bits(obj_bits).is_none() {
             return obj_bits;
@@ -1460,7 +1391,7 @@ unsafe fn asyncgen_future_new(
             return MoltObject::none().bits();
         };
         let classes = crate::builtin_classes(_py);
-        let class_bits = if matches!(op_kind, ASYNCGEN_OP_ANEXT | ASYNCGEN_OP_ASEND) {
+        let class_bits = if op_kind.is_asend() {
             classes.async_generator_asend
         } else {
             classes.async_generator_athrow
@@ -1478,12 +1409,15 @@ unsafe fn asyncgen_future_new(
                 "async generator awaitable class initialization failed",
             );
         }
-        let payload_ptr = obj_ptr as *mut u64;
-        *payload_ptr.add(ASYNCGEN_AWAITABLE_GEN) = asyncgen_bits;
-        *payload_ptr.add(ASYNCGEN_AWAITABLE_OP) = MoltObject::from_int(op_kind).bits();
-        *payload_ptr.add(ASYNCGEN_AWAITABLE_ARG) = arg_bits;
         inc_ref_bits(_py, asyncgen_bits);
         inc_ref_bits(_py, arg_bits);
+        obj_ptr
+            .cast::<AsyncGeneratorAwaitable>()
+            .write(AsyncGeneratorAwaitable {
+                generator: asyncgen_bits,
+                op: MoltObject::from_int(AsyncGeneratorOpWord::new(op_kind).encode()).bits(),
+                arg: arg_bits,
+            });
         obj_bits
     }
 }
@@ -1497,23 +1431,27 @@ pub(crate) fn molt_asyncgen_new_attached_body(_py: &crate::PyToken<'_>, gen_bits
             if object_type_id(gen_ptr) != TYPE_ID_GENERATOR {
                 return raise_exception::<_>(_py, BuiltinExc::TypeError, "expected generator");
             }
-            let total = std::mem::size_of::<MoltHeader>() + ASYNCGEN_CONTROL_SIZE;
+            let total =
+                std::mem::size_of::<MoltHeader>() + std::mem::size_of::<AsyncGeneratorPayload>();
             let ptr = alloc_object(_py, total, TYPE_ID_ASYNC_GENERATOR);
             if ptr.is_null() {
                 return MoltObject::none().bits();
             }
-            let payload_ptr = ptr as *mut u64;
-            *payload_ptr = gen_bits;
             inc_ref_bits(_py, gen_bits);
             // The async generator finalizes the frame it drives (its hook, or
             // close()); CPython has one object here, so the inner generator
             // never runs a finalizer of its own.
             (*header_from_obj_ptr(gen_ptr))
                 .fetch_or_flags(crate::object::HEADER_FLAG_FINALIZER_RAN);
-            *payload_ptr.add(1) = MoltObject::none().bits();
-            *payload_ptr.add(2) = MoltObject::none().bits();
-            *payload_ptr.add(3) = MoltObject::from_bool(false).bits();
-            *payload_ptr.add(4) = MoltObject::none().bits();
+            let none = MoltObject::none().bits();
+            ptr.cast::<AsyncGeneratorPayload>()
+                .write(AsyncGeneratorPayload {
+                    generator: gen_bits,
+                    running: none,
+                    pending: none,
+                    firstiter: MoltObject::from_bool(false).bits(),
+                    finalizer: none,
+                });
             object_mark_has_ptrs(_py, ptr);
             MoltObject::from_ptr(ptr).bits()
         }
@@ -1766,7 +1704,7 @@ pub(crate) fn molt_asyncgen_anext_attached_body(
             asyncgen_future_new(
                 _py,
                 asyncgen_bits,
-                ASYNCGEN_OP_ANEXT,
+                AsyncGeneratorOperation::Anext,
                 MoltObject::none().bits(),
             )
         }
@@ -1797,7 +1735,7 @@ pub(crate) fn molt_asyncgen_asend_attached_body(
             if let Some(raised) = asyncgen_call_firstiter_if_needed(_py, asyncgen_bits, ptr) {
                 return raised;
             }
-            asyncgen_future_new(_py, asyncgen_bits, ASYNCGEN_OP_ASEND, val_bits)
+            asyncgen_future_new(_py, asyncgen_bits, AsyncGeneratorOperation::Asend, val_bits)
         }
     })
 }
@@ -1826,7 +1764,12 @@ pub(crate) fn molt_asyncgen_athrow_attached_body(
             if let Some(raised) = asyncgen_call_firstiter_if_needed(_py, asyncgen_bits, ptr) {
                 return raised;
             }
-            asyncgen_future_new(_py, asyncgen_bits, ASYNCGEN_OP_ATHROW, exc_bits)
+            asyncgen_future_new(
+                _py,
+                asyncgen_bits,
+                AsyncGeneratorOperation::Athrow,
+                exc_bits,
+            )
         }
     })
 }
@@ -1856,8 +1799,14 @@ pub(crate) fn molt_asyncgen_aclose_attached_body(
             return MoltObject::none().bits();
         }
         let exc_bits = MoltObject::from_ptr(exc_ptr).bits();
-        let future_bits =
-            unsafe { asyncgen_future_new(_py, asyncgen_bits, ASYNCGEN_OP_ACLOSE, exc_bits) };
+        let future_bits = unsafe {
+            asyncgen_future_new(
+                _py,
+                asyncgen_bits,
+                AsyncGeneratorOperation::Aclose,
+                exc_bits,
+            )
+        };
         dec_ref_bits(_py, exc_bits);
         future_bits
     })
@@ -1917,19 +1866,18 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
             }
             let _header = header_from_obj_ptr(obj_ptr);
             let payload_bytes = crate::object::object_payload_size(obj_ptr);
-            if payload_bytes < ASYNCGEN_AWAITABLE_SLOTS * std::mem::size_of::<u64>() {
+            if payload_bytes < std::mem::size_of::<AsyncGeneratorAwaitable>() {
                 return MoltObject::none().bits() as i64;
             }
-            let asyncgen_bits = asyncgen_awaitable_slot(obj_ptr, ASYNCGEN_AWAITABLE_GEN);
-            let arg_bits = asyncgen_awaitable_slot(obj_ptr, ASYNCGEN_AWAITABLE_ARG);
-            let op_word = asyncgen_awaitable_op(obj_ptr);
             // A primed throw keeps the operation's result rules.
-            let thrown = op_word >= 0 && (op_word & ASYNCGEN_OP_THROWN) != 0;
-            let op = if thrown {
-                op_word & !ASYNCGEN_OP_THROWN
-            } else {
-                op_word
+            let Ok(op_word) = asyncgen_awaitable_op(_py, obj_ptr) else {
+                return <i64 as crate::builtins::exceptions::ExceptionSentinel>::exception_sentinel(
+                );
             };
+            let asyncgen_bits = (*obj_ptr.cast::<AsyncGeneratorAwaitable>()).generator;
+            let arg_bits = (*obj_ptr.cast::<AsyncGeneratorAwaitable>()).arg;
+            let thrown = op_word.primed_throw;
+            let op = op_word.operation;
             let Some(asyncgen_ptr) = maybe_ptr_from_bits(asyncgen_bits) else {
                 return raise_exception::<i64>(
                     _py,
@@ -1981,10 +1929,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                 );
             }
             let pending_bits = asyncgen_pending_bits(asyncgen_ptr);
-            if !thrown
-                && !obj_from_bits(pending_bits).is_none()
-                && matches!(op, ASYNCGEN_OP_ANEXT | ASYNCGEN_OP_ASEND)
-            {
+            if !thrown && !obj_from_bits(pending_bits).is_none() && op.is_asend() {
                 inc_ref_bits(_py, pending_bits);
                 asyncgen_clear_pending_bits(_py, asyncgen_ptr);
                 let raised = molt_raise_attached_body(_py, pending_bits);
@@ -1992,7 +1937,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                 return raised as i64;
             }
 
-            let step = if crate::object::object_state(obj_ptr) != 0 {
+            let step = if !asyncgen_awaitable_unstarted(obj_ptr) {
                 generator_resume_step(_py, gen_ptr)
             } else if thrown {
                 // A Python throw() before the first step goes into the
@@ -2000,15 +1945,15 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                 generator_throw_step(_py, gen_ptr, arg_bits)
             } else {
                 match op {
-                    ASYNCGEN_OP_ANEXT => {
+                    AsyncGeneratorOperation::Anext => {
                         if generator_closed(gen_ptr) {
                             if generator_pending_throw(gen_ptr) {
-                                let throw_bits = *generator_slot_ptr(gen_ptr, GEN_THROW_OFFSET);
+                                let throw_bits = *GeneratorEdgeSlot::Throw.at_payload(gen_ptr);
                                 inc_ref_bits(_py, throw_bits);
                                 generator_set_slot(
                                     _py,
                                     gen_ptr,
-                                    GEN_THROW_OFFSET,
+                                    GeneratorEdgeSlot::Throw,
                                     MoltObject::none().bits(),
                                 );
                                 let raised = molt_raise_attached_body(_py, throw_bits);
@@ -2023,7 +1968,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                             generator_send_step(_py, gen_ptr, MoltObject::none().bits())
                         }
                     }
-                    ASYNCGEN_OP_ASEND => {
+                    AsyncGeneratorOperation::Asend => {
                         if generator_closed(gen_ptr) {
                             if generator_pending_throw(gen_ptr) {
                                 // Bug-compatible projection: a closed body
@@ -2046,7 +1991,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                             generator_send_step(_py, gen_ptr, arg_bits)
                         }
                     }
-                    ASYNCGEN_OP_ATHROW => {
+                    AsyncGeneratorOperation::Athrow => {
                         if generator_closed(gen_ptr) {
                             if generator_pending_throw(gen_ptr) {
                                 return raise_exception::<i64>(
@@ -2059,7 +2004,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                         }
                         generator_throw_step(_py, gen_ptr, arg_bits)
                     }
-                    ASYNCGEN_OP_ACLOSE => {
+                    AsyncGeneratorOperation::Aclose => {
                         if asyncgen_close_trace_enabled() {
                             let pending_bits = asyncgen_pending_bits(asyncgen_ptr);
                             eprintln!(
@@ -2078,13 +2023,6 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                         }
                         generator_throw_step(_py, gen_ptr, arg_bits)
                     }
-                    _ => {
-                        return raise_exception::<i64>(
-                            _py,
-                            BuiltinExc::TypeError,
-                            "invalid async generator op",
-                        );
-                    }
                 }
             };
 
@@ -2094,9 +2032,12 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                     if running_bits == running_marker_bits {
                         asyncgen_clear_running_bits(_py, asyncgen_ptr);
                     }
-                    crate::object::object_set_state(obj_ptr, 0);
+                    crate::object::object_set_state(
+                        obj_ptr,
+                        AsyncGeneratorResumeState::Unstarted as i64,
+                    );
                     let exc_bits = molt_exception_last_pending_attached_body(_py);
-                    if op == ASYNCGEN_OP_ACLOSE {
+                    if op == AsyncGeneratorOperation::Aclose {
                         let terminal = obj_from_bits(exc_bits).as_ptr().is_some_and(|exc_ptr| {
                             crate::builtins::exceptions::exception_matches_kind(
                                 _py,
@@ -2123,18 +2064,21 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
 
             if let GeneratorStep::Pending = step {
                 asyncgen_set_running_bits(_py, asyncgen_ptr, running_marker_bits);
-                crate::object::object_set_state(obj_ptr, 1);
+                crate::object::object_set_state(
+                    obj_ptr,
+                    AsyncGeneratorResumeState::Resuming as i64,
+                );
                 return pending_bits_i64();
             }
 
             if running_bits == running_marker_bits {
                 asyncgen_clear_running_bits(_py, asyncgen_ptr);
             }
-            crate::object::object_set_state(obj_ptr, 0);
+            crate::object::object_set_state(obj_ptr, AsyncGeneratorResumeState::Unstarted as i64);
 
             match step {
                 GeneratorStep::Yielded(value) => {
-                    if op != ASYNCGEN_OP_ACLOSE {
+                    if op != AsyncGeneratorOperation::Aclose {
                         return value as i64;
                     }
                     dec_ref_bits(_py, value);
@@ -2143,7 +2087,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                         generator_set_slot(
                             _py,
                             gen_ptr,
-                            GEN_THROW_OFFSET,
+                            GeneratorEdgeSlot::Throw,
                             MoltObject::none().bits(),
                         );
                     }
@@ -2155,7 +2099,7 @@ pub(crate) unsafe fn molt_asyncgen_poll_attached_body(
                 }
                 GeneratorStep::Returned(value) => {
                     dec_ref_bits(_py, value);
-                    if op == ASYNCGEN_OP_ACLOSE {
+                    if op == AsyncGeneratorOperation::Aclose {
                         return MoltObject::none().bits() as i64;
                     }
                     // A generator that returns ends asend and athrow alike
@@ -2275,7 +2219,7 @@ mod asyncgen_lifetime_tests {
             let saved_version =
                 crate::object::ops_sys::runtime_target_python_info(runtime_state(py));
             for minor in [12, 13, 14] {
-                let mut version = saved_version.clone();
+                let mut version = saved_version;
                 version.minor = minor;
                 *runtime_state(py).sys_version_info.lock().unwrap() = Some(version);
                 HOOK_AUDIT_MODE.store(0, Ordering::Relaxed);
@@ -2461,8 +2405,8 @@ mod asyncgen_lifetime_tests {
             let inner = task_new_for_pending_invocation(
                 py,
                 0,
-                GEN_CONTROL_SIZE as u64,
-                TASK_KIND_GENERATOR,
+                GENERATOR_CONTROL_BYTES as u64,
+                TaskRuntimeKind::Generator.bits(),
             );
             assert!(!obj_from_bits(inner).is_none());
             let generator = molt_asyncgen_new_attached_body(py, inner);
@@ -2599,10 +2543,10 @@ mod suspension_reference_tests {
     impl Reference {
         fn offset(self) -> usize {
             match self {
-                Self::Send => GEN_SEND_OFFSET,
-                Self::Throw => GEN_THROW_OFFSET,
-                Self::Pending => ASYNCGEN_PENDING_OFFSET,
-                Self::Running => ASYNCGEN_RUNNING_OFFSET,
+                Self::Send => GeneratorEdgeSlot::Send.byte_offset(),
+                Self::Throw => GeneratorEdgeSlot::Throw.byte_offset(),
+                Self::Pending => AsyncGeneratorSlot::Pending.byte_offset(),
+                Self::Running => AsyncGeneratorSlot::Running.byte_offset(),
             }
         }
 
@@ -2610,8 +2554,8 @@ mod suspension_reference_tests {
             let inner = task_new_for_pending_invocation(
                 py,
                 0,
-                GEN_CONTROL_SIZE as u64,
-                TASK_KIND_GENERATOR,
+                GENERATOR_CONTROL_BYTES as u64,
+                TaskRuntimeKind::Generator.bits(),
             );
             match self {
                 Self::Send | Self::Throw => inner,
@@ -2626,7 +2570,8 @@ mod suspension_reference_tests {
         unsafe fn store(self, py: &PyToken<'_>, owner: *mut u8, value: u64) {
             unsafe {
                 match self {
-                    Self::Send | Self::Throw => generator_set_slot(py, owner, self.offset(), value),
+                    Self::Send => generator_set_slot(py, owner, GeneratorEdgeSlot::Send, value),
+                    Self::Throw => generator_set_slot(py, owner, GeneratorEdgeSlot::Throw, value),
                     Self::Pending => asyncgen_set_pending_bits(py, owner, value),
                     Self::Running => asyncgen_set_running_bits(py, owner, value),
                 }
@@ -2827,11 +2772,13 @@ mod frame_state_tests {
         let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
         let ptr = std::ptr::with_exposed_provenance_mut::<u8>(raw as usize);
-        let thrown = unsafe { *generator_slot_ptr(ptr, GEN_THROW_OFFSET) };
+        let thrown = unsafe { *GeneratorEdgeSlot::Throw.at_payload(ptr) };
         if !obj_from_bits(thrown).is_none() {
             return crate::with_attached_entry_nopanic!(__attached_py, py, {
                 inc_ref_bits(py, thrown);
-                unsafe { generator_set_slot(py, ptr, GEN_THROW_OFFSET, MoltObject::none().bits()) };
+                unsafe {
+                    generator_set_slot(py, ptr, GeneratorEdgeSlot::Throw, MoltObject::none().bits())
+                };
                 let raised = molt_raise_attached_body(py, thrown);
                 dec_ref_bits(py, thrown);
                 raised as i64
@@ -2859,8 +2806,8 @@ mod frame_state_tests {
         let bits = task_new_for_pending_invocation(
             py,
             address,
-            (GEN_CONTROL_SIZE + 8) as u64,
-            TASK_KIND_GENERATOR,
+            (GENERATOR_CONTROL_BYTES + 8) as u64,
+            TaskRuntimeKind::Generator.bits(),
         );
         (bits, obj_from_bits(bits).as_ptr().expect("generator"))
     }
@@ -2995,8 +2942,8 @@ mod frame_state_tests {
             let qualname = MoltObject::from_ptr(crate::alloc_string(py, b"qualname")).bits();
             unsafe {
                 generator_set_state_for_test(ptr, FrameState::Completed);
-                *generator_slot_ptr(ptr, GEN_NAME_OFFSET) = name;
-                *generator_slot_ptr(ptr, GEN_QUALNAME_OFFSET) = qualname;
+                *GeneratorEdgeSlot::Name.at_payload(ptr) = name;
+                *GeneratorEdgeSlot::Qualname.at_payload(ptr) = qualname;
             }
             let mut visited = Vec::new();
             unsafe { visit_owned_values(py, ptr, &mut |edge| visited.push(edge)) };
@@ -3011,9 +2958,9 @@ mod frame_state_tests {
             sink.release_all(py);
             unsafe {
                 assert_eq!(generator_state(ptr), FrameState::Cleared);
-                for offset in [GEN_NAME_OFFSET, GEN_QUALNAME_OFFSET] {
+                for slot in [GeneratorEdgeSlot::Name, GeneratorEdgeSlot::Qualname] {
                     assert_eq!(
-                        *generator_slot_ptr(ptr, offset),
+                        *slot.at_payload(ptr),
                         MoltObject::none().bits(),
                         "detachment takes each name slot"
                     );

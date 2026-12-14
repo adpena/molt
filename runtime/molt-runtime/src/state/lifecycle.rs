@@ -1,3 +1,4 @@
+use crate::RuntimeName;
 mod module_retirement;
 use crate::runtime_flags::{self, RuntimeFlag};
 use module_retirement::ModuleRetirement;
@@ -460,7 +461,7 @@ fn runtime_teardown_inner(_py: &PyToken<'_>, state: &RuntimeState, mode: Runtime
         trace_shutdown("reset_gc_control_state");
         state
             .gc
-            .reset(crate::object::ops_sys::runtime_target_minor(_py));
+            .reset(crate::object::ops_sys::runtime_target_python_info(state));
         trace_shutdown("reset_detached_sink_pool");
         crate::object::heap_lifecycle::reset_detached_sink_pool();
         trace_shutdown("clear_profile_epoch");

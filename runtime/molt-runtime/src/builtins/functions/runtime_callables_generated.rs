@@ -100,6 +100,7 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::exceptions::molt_exception_reduce;
     pub(crate) use crate::builtins::exceptions::molt_exception_setstate;
     pub(crate) use crate::builtins::exceptions::molt_exception_with_traceback;
+    pub(crate) use crate::builtins::exceptions::rendering::exception_group_repr;
     pub(crate) use crate::builtins::exceptions::rendering::exception_repr;
     pub(crate) use crate::builtins::exceptions::rendering::exception_str;
     pub(crate) use crate::builtins::exceptions::rendering::group_str;

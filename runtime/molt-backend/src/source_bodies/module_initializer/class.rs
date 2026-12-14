@@ -167,7 +167,7 @@ impl<'t> Emitter<'t> {
         {
             // Reuse the call binder for mapping expansion, preserving
             // duplicate-key failures and the order of explicit keywords.
-            let tag = self.int(molt_codegen_abi::object_lifecycle::TYPE_TAG_DICT);
+            let tag = self.int(molt_codegen_abi::BuiltinTypeTag::Dict as i64);
             let constructor = self.emit_value(OpKind::BuiltinType, [tag], Some(position));
             self.builder_call(
                 crate::source_bodies::BuilderTarget::Expanded(constructor),

@@ -5,7 +5,7 @@ use super::{
     Position, StatementExit,
 };
 
-use molt_codegen_abi::object_lifecycle::{TYPE_TAG_BYTEARRAY, TYPE_TAG_INT};
+use molt_codegen_abi::BuiltinTypeTag;
 use molt_python_identity::{PythonIdentity, builtin_identity};
 
 pub(super) struct Counted {
@@ -178,9 +178,9 @@ impl Emitter<'_> {
         Some((*data, byte))
     }
 
-    fn exact_type(&mut self, value: &str, tag: i64, pos: Position) -> String {
+    fn exact_type(&mut self, value: &str, tag: BuiltinTypeTag, pos: Position) -> String {
         let actual = self.emit_value(OpKind::TypeOf, [value.to_owned()], Some(pos));
-        let tag = self.int(tag);
+        let tag = self.int(tag as i64);
         let expected = self.emit_value(OpKind::BuiltinType, [tag], Some(pos));
         self.emit_value(OpKind::Is, [actual, expected], Some(pos))
     }
@@ -209,7 +209,7 @@ impl Emitter<'_> {
             let entry = self.begin_loop(pos);
             let buffer = self.speculative_home(data, pos);
             let start = self.speculative_home(plan.index, pos);
-            for (value, tag) in [(&buffer, TYPE_TAG_BYTEARRAY), (&start, TYPE_TAG_INT)] {
+            for (value, tag) in [(&buffer, BuiltinTypeTag::ByteArray), (&start, BuiltinTypeTag::Int)] {
                 let exact = self.exact_type(value, tag, pos);
                 self.require_iteration(exact, pos);
             }
@@ -245,7 +245,7 @@ impl Emitter<'_> {
         }
 
         let start = self.expression(plan.index)?.name;
-        let exact = self.exact_type(&start, TYPE_TAG_INT, pos);
+        let exact = self.exact_type(&start, BuiltinTypeTag::Int, pos);
         self.begin_if(exact, Some(pos));
         let before = self.homes.clone();
         let one = self.int(1);

@@ -30,9 +30,17 @@ from typing import (
 
 from molt import builtin_callables
 from molt._intrinsic_symbols import INTRINSIC_SIGNATURES
+from molt._wasm_abi_generated import (
+    BUILTIN_TYPE_TAGS,
+    GEN_CONTROL_SIZE,
+    GEN_RESUME_RETURNED,
+    GEN_SEND_OFFSET,
+    GEN_THROW_OFFSET,
+    GEN_YIELD_FROM_OFFSET,
+    wasm_runtime_callable_arity,
+)
 from molt._wasm_abi_generated import INT_MAX_INLINE as _INLINE_INT_MAX
 from molt._wasm_abi_generated import INT_MIN_INLINE as _INLINE_INT_MIN
-from molt._wasm_abi_generated import wasm_runtime_callable_arity
 from molt.compat import CompatibilityError, CompatibilityReporter
 from molt.frontend.cfg_analysis import CFGGraph, ControlMaps, build_cfg
 from molt.frontend.exception_kinds_generated import BUILTIN_EXCEPTION_NAMES
@@ -609,47 +617,6 @@ class ActiveException:
     # the raise and the handler is not left.
     handler_try_depth: int = 0
 
-
-# The generator control region's edge slots that compiled bodies read and
-# write (molt-runtime-constants owns the layout; its raw state and exception
-# depth words are runtime-only).
-GEN_SEND_OFFSET = 0
-GEN_THROW_OFFSET = 8
-GEN_YIELD_FROM_OFFSET = 32
-GEN_CONTROL_SIZE = 48
-# The resume label a generator body stores at its normal return: the poll
-# returns the value itself, and this label reports completion
-# (molt-codegen-abi GENERATOR_RESUME_RETURNED).
-GEN_RESUME_RETURNED = -(2**63)
-
-BUILTIN_TYPE_TAGS = {
-    "int": 1,
-    "float": 2,
-    "bool": 3,
-    "str": 5,
-    "bytes": 6,
-    "bytearray": 7,
-    "list": 8,
-    "tuple": 9,
-    "dict": 10,
-    "set": 17,
-    "frozenset": 18,
-    "range": 11,
-    "slice": 12,
-    "memoryview": 15,
-    "object": 100,
-    "type": 101,
-    "classmethod": 226,
-    "staticmethod": 227,
-    "property": 228,
-    # CPython: `super` is a builtin type. Model it as a builtin type tag so that
-    # `builtins.super` is a `type` object (not a function), and indirect calls like
-    # `alias = builtins.super; alias()` match CPython (raising when no `__class__`
-    # cell is present).
-    "super": 229,
-    "BaseException": 102,
-    "Exception": 103,
-}
 
 BUILTIN_LAYOUT_MIN = {
     "int": 16,

@@ -5,20 +5,20 @@ use super::*;
 fn namespace_catalog_preserves_portion_order_without_body_or_file_provenance() {
     let mut builder = BlobBuilder::new();
     builder
-        .row("alias", 0, None, Some(1), MODULE_KIND_ALIAS, 0)
+        .row("alias", 0, None, Some(1), RegistryKind::Alias.code(), 0)
         .row(
             "pkg",
             0,
             None,
             None,
-            MODULE_KIND_NAMESPACE_PARENT,
-            MODULE_FLAG_PACKAGE,
+            RegistryKind::NamespaceParent.code(),
+            RegistryFlag::Package.mask(),
         );
     let mut blob = builder.build();
     // Independent wire fixture: two length-prefixed directory strings.
     let portions = b"\x06\x00\x00\x00/a/pkg\x06\x00\x00\x00/b/pkg";
     blob[48..56].copy_from_slice(&(portions.len() as u64).to_le_bytes());
-    let row = MODULE_REGISTRY_HEADER_BYTES + MODULE_REGISTRY_ROW_BYTES;
+    let row = RegistryWireHeader::BYTES + RegistryWireRow::BYTES;
     blob[row + 40..row + 44].copy_from_slice(&(portions.len() as u32).to_le_bytes());
     blob.extend_from_slice(portions);
     let registry = parse_test_blob(&blob).unwrap();
@@ -40,12 +40,15 @@ fn namespace_catalog_preserves_portion_order_without_body_or_file_provenance() {
     }
     // Artifact corruption must fail at installation, before a finder reads it.
     for (offset, bytes) in [
-        (row + 24, vec![MODULE_KIND_SOURCE]),
+        (row + 24, vec![RegistryKind::Source.code()]),
         (
             row + 25,
-            vec![MODULE_FLAG_PACKAGE | MODULE_FLAG_HAS_LOCATION],
+            vec![RegistryFlag::Package.mask() | RegistryFlag::HasLocation.mask()],
         ),
-        (row + 25, vec![MODULE_FLAG_PACKAGE | MODULE_FLAG_HAS_BODY]),
+        (
+            row + 25,
+            vec![RegistryFlag::Package.mask() | RegistryFlag::HasBody.mask()],
+        ),
         (row + 36, 1u32.to_le_bytes().to_vec()),
         (row + 40, 0u32.to_le_bytes().to_vec()),
         (blob.len() - portions.len(), 0u32.to_le_bytes().to_vec()),
@@ -76,40 +79,63 @@ fn compiled_spec_projects_alias_provider_without_running_initializers() {
     let init = forbidden_initializer as *const () as usize as u64;
     let mut builder = BlobBuilder::new();
     builder
-        .row("alias", 0, None, Some(5), MODULE_KIND_ALIAS, 0)
-        .row("alias_again", 0, None, Some(0), MODULE_KIND_ALIAS, 0)
-        .row("builtin", init, None, None, MODULE_KIND_RUNTIME_BUILTIN, 0)
+        .row("alias", 0, None, Some(5), RegistryKind::Alias.code(), 0)
+        .row(
+            "alias_again",
+            0,
+            None,
+            Some(0),
+            RegistryKind::Alias.code(),
+            0,
+        )
+        .row(
+            "builtin",
+            init,
+            None,
+            None,
+            RegistryKind::RuntimeBuiltin.code(),
+            0,
+        )
         .row(
             "namespace_reserved",
             0,
             None,
             None,
-            MODULE_KIND_SOURCE,
-            MODULE_FLAG_PACKAGE,
+            RegistryKind::Source.code(),
+            RegistryFlag::Package.mask(),
         )
         .row(
             "no_body",
             0,
             None,
             None,
-            MODULE_KIND_SOURCE,
-            MODULE_FLAG_PACKAGE,
+            RegistryKind::Source.code(),
+            RegistryFlag::Package.mask(),
         )
         .row(
             "package",
             init,
             None,
             None,
-            MODULE_KIND_SOURCE,
-            MODULE_FLAG_PACKAGE | MODULE_FLAG_HAS_LOCATION | MODULE_FLAG_STDLIB_PROVIDER,
+            RegistryKind::Source.code(),
+            RegistryFlag::Package.mask()
+                | RegistryFlag::HasLocation.mask()
+                | RegistryFlag::StdlibProvider.mask(),
         )
-        .row("zz_static", init, None, None, MODULE_KIND_SOURCE, 0);
+        .row(
+            "zz_static",
+            init,
+            None,
+            None,
+            RegistryKind::Source.code(),
+            0,
+        );
     let mut blob = builder.build();
     // Literal independent image fields: only the terminal package row has
     // this origin. Alias row flags/origins intentionally differ.
     let origin = b"/catalog/package/__init__.py";
     blob[40..48].copy_from_slice(&(origin.len() as u64).to_le_bytes());
-    let row_start = MODULE_REGISTRY_HEADER_BYTES + 5 * MODULE_REGISTRY_ROW_BYTES;
+    let row_start = RegistryWireHeader::BYTES + 5 * RegistryWireRow::BYTES;
     blob[row_start + 32..row_start + 36].copy_from_slice(&(origin.len() as u32).to_le_bytes());
     blob.extend_from_slice(origin);
     let registry = parse_test_blob(&blob).expect("valid independent catalog");
@@ -183,15 +209,15 @@ fn selected_body_availability_uses_source_provider_role_including_alias_metadata
                 for is_stdlib in [false, true] {
                     let mut builder = BlobBuilder::new();
                     builder
-                        .row("alias", 0, None, Some(1), MODULE_KIND_ALIAS, 0)
+                        .row("alias", 0, None, Some(1), RegistryKind::Alias.code(), 0)
                         .row(
                             name,
                             body as *const () as usize as u64,
                             None,
                             None,
-                            MODULE_KIND_SOURCE,
+                            RegistryKind::Source.code(),
                             if is_stdlib {
-                                MODULE_FLAG_STDLIB_PROVIDER
+                                RegistryFlag::StdlibProvider.mask()
                             } else {
                                 0
                             },
@@ -202,7 +228,7 @@ fn selected_body_availability_uses_source_provider_role_including_alias_metadata
                     assert_eq!(spec.provider_name, name);
                     assert_eq!(spec.is_stdlib_provider, is_stdlib);
                     let before = BODY_CALLS.load(Ordering::SeqCst);
-                    dispatch_module_body(py, &registry, 1, body as *const () as usize as u64);
+                    dispatch_module_body(py, &registry, 1, registry.row(1).initializer);
                     if is_stdlib {
                         assert_eq!(BODY_CALLS.load(Ordering::SeqCst), before);
                         let error = crate::builtins::exceptions::ExceptionValue::adopt(

@@ -86,7 +86,7 @@ The runtime checks the real `MoltHeader` against the generated ABI at compilatio
 | Harness                              | Property                                                            |
 |--------------------------------------|---------------------------------------------------------------------|
 | `type_ids_are_unique`               | All 58 type IDs are distinct                                        |
-| `aux_kinds_and_class_word_tags_are_disjoint` | Aux and inline-class tag domains cannot alias                 |
+| `class_word_tags_are_disjoint`              | The class-word tag cannot enter the recovered handle          |
 | `immortal_flag_preserves_other_bits`| Setting IMMORTAL does not disturb other flag bits                    |
 | `atomic_fetch_or_preserves_disjoint_bits` | Flag publication preserves unrelated concurrent state          |
 | `atomic_fetch_and_consumes_one_flag` | Clearing one flag leaves every sibling bit intact                  |

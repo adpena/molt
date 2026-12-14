@@ -8,15 +8,12 @@ fn c_attribute_consumers_reject_non_string_names_before_callbacks() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil(|py| unsafe {
         let mut kind: PyTypeObject = std::mem::zeroed();
-        kind.ob_base.ob_base.ob_refcnt = 1;
+        kind.ob_base.ob_base.refcount.set(1);
         kind.tp_name = c"NamedAttributes".as_ptr();
         kind.tp_getattro = Some(attribute_get);
         kind.tp_setattro = Some(attribute_set);
         let mut receiver = Receiver {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             calls: 0,
             malformed: false,
         };
@@ -85,15 +82,12 @@ fn native_attribute_failures_reach_all_public_runtime_consumers() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil(|py| unsafe {
         let mut kind: PyTypeObject = std::mem::zeroed();
-        kind.ob_base.ob_base.ob_refcnt = 1;
+        kind.ob_base.ob_base.refcount.set(1);
         kind.tp_name = c"FailingNativeAttributes".as_ptr();
         kind.tp_getattro = Some(attribute_get);
         kind.tp_setattro = Some(attribute_set);
         let mut receiver = Receiver {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             calls: 0,
             malformed: false,
         };
@@ -181,8 +175,8 @@ fn native_attribute_failures_reach_all_public_runtime_consumers() {
         }
         dec_ref_bits(py, name);
         dec_ref_bits(py, bits);
-        assert_eq!(receiver.object.ob_refcnt, 1);
-        assert_eq!(kind.ob_base.ob_base.ob_refcnt, 1);
+        assert_eq!(receiver.object.refcount.get(), 1);
+        assert_eq!(kind.ob_base.ob_base.refcount.get(), 1);
     });
 }
 
@@ -215,15 +209,12 @@ fn legacy_attribute_slots_and_generic_calls_have_distinct_completion_contracts()
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil(|py| unsafe {
         let mut kind: PyTypeObject = std::mem::zeroed();
-        kind.ob_base.ob_base.ob_refcnt = 1;
+        kind.ob_base.ob_base.refcount.set(1);
         kind.tp_name = c"LegacyAttributes".as_ptr();
         kind.tp_setattr = Some(legacy_set);
         kind.tp_call = Some(legacy_callable_with_error);
         let mut receiver = Receiver {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             calls: 0,
             malformed: false,
         };
@@ -262,7 +253,7 @@ fn legacy_attribute_slots_and_generic_calls_have_distinct_completion_contracts()
             1
         );
         errors::PyErr_Clear();
-        assert_eq!(receiver.object.ob_refcnt, 1);
-        assert_eq!(kind.ob_base.ob_base.ob_refcnt, 1);
+        assert_eq!(receiver.object.refcount.get(), 1);
+        assert_eq!(kind.ob_base.ob_base.refcount.get(), 1);
     });
 }

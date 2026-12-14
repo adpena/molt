@@ -4,6 +4,7 @@ use super::raised_state::{
     RaisedSnapshot, discard_current_raised, release_raised, resolve_raised, take_raised,
 };
 use super::*;
+use crate::RuntimeName;
 use crate::{
     call_callable1, molt_is_callable_attached_body, molt_sys_stderr_attached_body,
     object_class_bits,
@@ -972,7 +973,12 @@ mod tests {
     fn begin_and_drop_restore_the_original_task_owned_exception() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let owner = crate::task_new_for_pending_invocation(_py, 0, 0, crate::TASK_KIND_FUTURE);
+            let owner = crate::task_new_for_pending_invocation(
+                _py,
+                0,
+                0,
+                molt_codegen_abi::TASK_KIND_FUTURE,
+            );
             let task = obj_from_bits(owner).as_ptr().expect("test task");
             {
                 let _scope = crate::CurrentTaskScope::enter(_py, task);

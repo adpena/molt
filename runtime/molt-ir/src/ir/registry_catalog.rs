@@ -40,14 +40,26 @@ pub struct ModuleRegistryCatalogRow {
 /// The compiler's packing authority at the input boundary. The IR library
 /// must not acquire a dependency on the runtime's concrete storage codec.
 pub trait RegistryCatalogPacker {
-    fn pack(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, String>;
+    type Error: std::fmt::Display;
+
+    fn pack(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Self::Error>;
 }
 
 pub(crate) struct NoRegistryPacker;
 
+pub(crate) struct RegistryRequiresCompiler;
+
+impl std::fmt::Display for RegistryRequiresCompiler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("logical module registry requires admission by the compiler")
+    }
+}
+
 impl RegistryCatalogPacker for NoRegistryPacker {
-    fn pack(_: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, String> {
-        Err("logical module registry requires admission by the compiler".into())
+    type Error = RegistryRequiresCompiler;
+
+    fn pack(_: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Self::Error> {
+        Err(RegistryRequiresCompiler)
     }
 }
 
@@ -61,14 +73,20 @@ impl<'de, P: RegistryCatalogPacker> Deserialize<'de> for ReadCatalog<P> {
     }
 }
 
+pub(crate) struct AmbiguousRegistryInput;
+
+impl std::fmt::Display for AmbiguousRegistryInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an IR header cannot carry both module_registry and module_catalog")
+    }
+}
+
 pub(crate) fn admit_single_registry<P>(
     packed: Option<ModuleRegistryIR>,
     catalog: Option<ReadCatalog<P>>,
-) -> Result<Option<ModuleRegistryIR>, String> {
+) -> Result<Option<ModuleRegistryIR>, AmbiguousRegistryInput> {
     match (packed, catalog) {
-        (Some(_), Some(_)) => {
-            Err("an IR header cannot carry both module_registry and module_catalog".into())
-        }
+        (Some(_), Some(_)) => Err(AmbiguousRegistryInput),
         (Some(registry), None) => Ok(Some(registry)),
         (None, Some(catalog)) => Ok(Some(catalog.0)),
         (None, None) => Ok(None),

@@ -14,12 +14,14 @@ fn main() {
     let type_factory = manifest.join("type_factory_probe.c");
     let linked_include = manifest.join("../molt-cpython-abi/include");
     let shared_abi_include = manifest.join("../../include/molt/shared");
+    let version_include = manifest.join("../../include/molt/python-versions/runtime");
     let public_include = manifest.join("../../include");
     let mut overlay = cc::Build::new();
     overlay
         .file(&source)
         .include(&linked_include)
         .include(&shared_abi_include)
+        .include(&version_include)
         .include(&public_include);
     c_codegen::apply_codegen_policy(&mut overlay, &target_os, &manifest, &out_dir);
     overlay.compile("molt_l7_overlay_probe");
@@ -67,6 +69,7 @@ fn main() {
             .file(consumer)
             .include(&linked_include)
             .include(&shared_abi_include)
+            .include(&version_include)
             .include(&public_include)
             .define(symbol, Some(name));
         c_codegen::apply_codegen_policy(&mut build, &target_os, &manifest, &out_dir);

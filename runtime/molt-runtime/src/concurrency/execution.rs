@@ -7,6 +7,9 @@
 //! boundary enters through the guards in this module.
 
 use super::{GilGuard, PyToken, gil_held};
+use molt_codegen_abi::{
+    ExecutionCustodyFacts, GilSuspensionToken, RetainedThreadDropToken, RuntimeExecutionToken,
+};
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -310,13 +313,7 @@ impl Drop for ShutdownDrainExecutionCustody {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RuntimeExecutionCustody {
-    clear_worker_state: bool,
-    established_cext_context: bool,
-    destroy_thread_state: bool,
-    established_attachment: bool,
-    resumed_attachment: bool,
-}
+pub(crate) struct RuntimeExecutionCustody(ExecutionCustodyFacts);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ExecutionCleanupPolicy {
@@ -326,16 +323,6 @@ enum ExecutionCleanupPolicy {
 }
 
 impl RuntimeExecutionCustody {
-    fn inherited() -> Self {
-        Self {
-            clear_worker_state: false,
-            established_cext_context: false,
-            destroy_thread_state: false,
-            established_attachment: false,
-            resumed_attachment: false,
-        }
-    }
-
     fn enter(acquired_outer_gil: bool, cleanup_policy: ExecutionCleanupPolicy) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
@@ -362,13 +349,11 @@ impl RuntimeExecutionCustody {
             .unwrap_or(BorrowedRuntimeThreadAttachment::Absent);
         if attachment != BorrowedRuntimeThreadAttachment::Absent {
             enter_c_extension_execution_context();
-            return Self {
-                clear_worker_state: false,
+            return Self(ExecutionCustodyFacts {
                 established_cext_context: true,
-                destroy_thread_state: false,
-                established_attachment: false,
                 resumed_attachment: attachment == BorrowedRuntimeThreadAttachment::Resumed,
-            };
+                ..ExecutionCustodyFacts::EMPTY
+            });
         }
         if !crate::state::runtime_state::runtime_is_initialized() {
             // Raw WASM entries still own logical nesting, but must not create
@@ -376,10 +361,10 @@ impl RuntimeExecutionCustody {
             if cfg!(target_arch = "wasm32") {
                 enter_c_extension_execution_context();
             }
-            return Self {
+            return Self(ExecutionCustodyFacts {
                 established_cext_context: cfg!(target_arch = "wasm32"),
-                ..Self::inherited()
-            };
+                ..ExecutionCustodyFacts::EMPTY
+            });
         }
         let created_by_boundary = molt_cpython_abi::api::object::attach_runtime_execution_thread(
             crate::state::runtime_state::runtime_state_for_gil()
@@ -390,7 +375,7 @@ impl RuntimeExecutionCustody {
             molt_cpython_abi::api::object::runtime_execution_thread_is_attached();
         let owns_outer_boundary = acquired_outer_gil || established_attachment;
         enter_c_extension_execution_context();
-        Self {
+        Self(ExecutionCustodyFacts {
             clear_worker_state: cleanup_policy != ExecutionCleanupPolicy::Preserve
                 && owns_outer_boundary,
             destroy_thread_state: established_attachment
@@ -402,14 +387,15 @@ impl RuntimeExecutionCustody {
             established_attachment,
             resumed_attachment: false,
             established_cext_context: true,
-        }
+        })
     }
 
     fn finish(self, py: &PyToken<'_>) {
+        let flags = self.0;
         cleanup_detach_then_release(
             || {
                 #[cfg(test)]
-                if self.clear_worker_state {
+                if flags.clear_worker_state {
                     RUNTIME_EXECUTION_CLEANUP_TEST_PANIC.with(|panic_next| {
                         if panic_next.replace(false) {
                             panic!("injected execution cleanup panic");
@@ -418,19 +404,19 @@ impl RuntimeExecutionCustody {
                 }
                 // An owned C record and runtime TLS reach quiescence together
                 // after detach; retained-state boundaries keep their policy.
-                if self.clear_worker_state && !self.destroy_thread_state {
+                if flags.clear_worker_state && !flags.destroy_thread_state {
                     crate::state::clear_worker_thread_state(py);
                 }
             },
             || {
-                if self.resumed_attachment {
+                if flags.resumed_attachment {
                     molt_cpython_abi::api::object::suspend_resumed_runtime_execution_thread();
                 }
-                if self.established_attachment {
+                if flags.established_attachment {
                     molt_cpython_abi::api::object::detach_runtime_execution_thread();
-                    if self.destroy_thread_state {
+                    if flags.destroy_thread_state {
                         molt_cpython_abi::api::object::clear_runtime_execution_thread_state(|| {
-                            self.clear_worker_state && crate::state::clear_worker_thread_state(py)
+                            flags.clear_worker_state && crate::state::clear_worker_thread_state(py)
                         });
                     }
                     #[cfg(test)]
@@ -443,7 +429,7 @@ impl RuntimeExecutionCustody {
             },
             || {
                 let leave_context = || {
-                    if self.established_cext_context {
+                    if flags.established_cext_context {
                         leave_c_extension_execution_context();
                     }
                 };
@@ -452,7 +438,7 @@ impl RuntimeExecutionCustody {
                 #[cfg(target_arch = "wasm32")]
                 finish_then_release(
                     || {
-                        if self.established_cext_context {
+                        if flags.established_cext_context {
                             {
                                 let tls = crate::state::execution_tls();
                                 let previous = tls.wasm_execution_depth.get();
@@ -467,29 +453,6 @@ impl RuntimeExecutionCustody {
                 leave_context();
             },
         );
-    }
-
-    fn encoded_bits(self) -> u64 {
-        u64::from(self.clear_worker_state)
-            | (u64::from(self.established_attachment) << 1)
-            | (u64::from(self.destroy_thread_state) << 2)
-            | (u64::from(self.established_cext_context) << 3)
-            | (u64::from(self.resumed_attachment) << 4)
-    }
-
-    fn from_encoded_bits(bits: u64) -> Self {
-        assert_eq!(
-            bits & !0b1_1111,
-            0,
-            "invalid encoded execution custody {bits}"
-        );
-        Self {
-            clear_worker_state: bits & 1 != 0,
-            established_attachment: bits & 2 != 0,
-            destroy_thread_state: bits & 4 != 0,
-            established_cext_context: bits & 8 != 0,
-            resumed_attachment: bits & 16 != 0,
-        }
     }
 }
 
@@ -571,11 +534,6 @@ struct OwnedExecution {
     custody: Option<RuntimeExecutionCustody>,
     active_lifecycle_lease: bool,
 }
-
-/// The encoded lane of a nested entry that borrowed its caller's custody. It
-/// lies outside the GIL lane byte and the custody and lease bits, so no owned
-/// lane can equal it.
-const BORROWED_EXECUTION_LANE: u64 = 1 << 14;
 
 impl RuntimeExecutionGuard {
     /// Enter a runtime call, lazily initializing only before acquiring the GIL.
@@ -757,42 +715,49 @@ impl RuntimeExecutionGuard {
         unsafe { PyToken::with_custody(self.tls) }
     }
 
-    pub(crate) fn into_encoded_lane(mut self) -> u64 {
+    pub(crate) fn into_token(mut self) -> RuntimeExecutionToken {
         let Some(owned) = self.owned.take() else {
-            return BORROWED_EXECUTION_LANE;
+            return RuntimeExecutionToken::Borrowed;
         };
         let OwnedExecution {
             gil,
             custody,
             active_lifecycle_lease,
         } = owned;
-        let custody = custody.unwrap_or_else(RuntimeExecutionCustody::inherited);
-        gil.into_encoded_lane()
-            | ((custody.encoded_bits() | (u64::from(active_lifecycle_lease) << 5)) << 8)
+        RuntimeExecutionToken::Owned {
+            gil: gil.into_token(),
+            custody: custody.map_or(ExecutionCustodyFacts::EMPTY, |custody| custody.0),
+            active_lifecycle_lease,
+        }
     }
 
-    /// Rebuild the exact guard returned by [`Self::into_encoded_lane`].
+    /// Rebuild the exact guard returned by [`Self::into_token`].
     ///
     /// # Safety
     ///
     /// `token` must be an unmatched token created on this thread and consumed
     /// exactly once.
-    pub(crate) unsafe fn from_encoded_lane(token: u64) -> Self {
+    pub(crate) unsafe fn from_token(token: RuntimeExecutionToken) -> Self {
         let tls = crate::state::execution_tls();
-        if token == BORROWED_EXECUTION_LANE {
+        let RuntimeExecutionToken::Owned {
+            gil,
+            custody,
+            active_lifecycle_lease,
+        } = token
+        else {
             return Self { tls, owned: None };
-        }
-        let gil = unsafe { GilGuard::from_encoded_lane(token & 0xff) };
-        let execution_bits = token >> 8;
-        assert_eq!(
-            execution_bits & !0b11_1111,
-            0,
-            "invalid encoded execution lane {execution_bits}"
-        );
-        let custody_bits = execution_bits & 0b1_1111;
-        let custody =
-            (custody_bits != 0).then(|| RuntimeExecutionCustody::from_encoded_bits(custody_bits));
-        Self::owned(tls, gil, custody, execution_bits & 0b10_0000 != 0)
+        };
+        let gil = unsafe { GilGuard::from_token(gil) };
+        let custody = (!custody.is_empty()).then_some(RuntimeExecutionCustody(custody));
+        Self::owned(tls, gil, custody, active_lifecycle_lease)
+    }
+
+    /// # Safety
+    ///
+    /// The word must carry the unmatched same-thread token from an ABI entry.
+    pub(crate) unsafe fn from_abi(word: u64) -> Self {
+        let token = RuntimeExecutionToken::from_abi(word).expect("invalid execution custody word");
+        unsafe { Self::from_token(token) }
     }
 }
 
@@ -828,7 +793,7 @@ impl RuntimeExecutionGuard {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn molt_runtime_execution_enter() -> u64 {
-    RuntimeExecutionGuard::enter().into_encoded_lane()
+    RuntimeExecutionGuard::enter().into_token().into_abi()
 }
 
 /// Leave the application execution boundary returned by
@@ -839,13 +804,15 @@ pub extern "C" fn molt_runtime_execution_leave(token: u64) {
     assert_ne!(token, 0, "missing runtime execution boundary token");
     // SAFETY: the browser/embedding boundary consumes the same-thread token
     // exactly once in a `finally` path.
-    drop(unsafe { RuntimeExecutionGuard::from_encoded_lane(token) });
+    drop(unsafe { RuntimeExecutionGuard::from_abi(token) });
 }
 
 /// Own normal execution custody for destruction of one exact retained C
 /// record. The C drain makes that existing record current; creating another
 /// record here would recurse into the ownership domain being destroyed.
-pub(crate) fn enter_retained_thread_state_drop(runtime_owner: u64) -> u64 {
+pub(crate) fn enter_retained_thread_state_drop(
+    runtime_owner: u64,
+) -> Option<RetainedThreadDropToken> {
     assert_ne!(
         runtime_owner, 0,
         "thread-state destruction requires its exact origin"
@@ -862,7 +829,7 @@ pub(crate) fn enter_retained_thread_state_drop(runtime_owner: u64) -> u64 {
                     crate::state::runtime_state::try_acquire_runtime_execution_lease(true)
                 else {
                     if !crate::state::runtime_state::runtime_is_initialized() {
-                        return 0;
+                        return None;
                     }
                     std::thread::yield_now();
                     continue;
@@ -876,7 +843,10 @@ pub(crate) fn enter_retained_thread_state_drop(runtime_owner: u64) -> u64 {
             });
         if matches_origin {
             enter_c_extension_execution_context();
-            return gil.into_encoded_lane() | (u64::from(active_lifecycle_lease) << 8);
+            return Some(RetainedThreadDropToken {
+                gil: gil.into_token(),
+                active_lifecycle_lease,
+            });
         }
         drop(gil);
         if active_lifecycle_lease {
@@ -884,10 +854,10 @@ pub(crate) fn enter_retained_thread_state_drop(runtime_owner: u64) -> u64 {
         }
         if resolved {
             // A different Ready runtime cannot license this record's payload.
-            return 0;
+            return None;
         }
         if !crate::state::runtime_state::runtime_is_initialized() {
-            return 0;
+            return None;
         }
     }
 }
@@ -896,18 +866,15 @@ pub(crate) fn enter_retained_thread_state_drop(runtime_owner: u64) -> u64 {
 ///
 /// # Safety
 ///
-/// `token` must be nonzero, current-thread owned, and consumed exactly once.
-pub(crate) unsafe fn leave_retained_thread_state_drop(token: u64) {
-    assert_ne!(token, 0, "missing retained thread-state drop custody");
-    assert_eq!(token & !0x1ff, 0, "invalid retained-state drop token");
-    let active_lifecycle_lease = token & 0x100 != 0;
-    let gil = unsafe { GilGuard::from_encoded_lane(token & 0xff) };
+/// `token` must be current-thread owned and consumed exactly once.
+pub(crate) unsafe fn leave_retained_thread_state_drop(token: RetainedThreadDropToken) {
+    let gil = unsafe { GilGuard::from_token(token.gil) };
     assert!(
         gil_held(),
         "thread-state finalizer returned without restoring the GIL"
     );
     leave_c_extension_execution_context();
-    if active_lifecycle_lease {
+    if token.active_lifecycle_lease {
         crate::state::runtime_state::release_runtime_execution_lease();
     }
     drop(gil);
@@ -930,7 +897,7 @@ pub(crate) struct CompiledScopeFrame {
     public_owns_persistent: bool,
     cext_depth: u32,
     persistent_owner: u64,
-    suspension: u64,
+    suspension: GilSuspensionToken,
     depends_on_persistent: bool,
 }
 
@@ -950,15 +917,15 @@ pub(crate) fn next_execution_identity(tls: &crate::state::ExecutionTls) -> u64 {
     next
 }
 
-fn current_suspension(tls: &crate::state::ExecutionTls) -> u64 {
+fn current_suspension(tls: &crate::state::ExecutionTls) -> GilSuspensionToken {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        tls.native_gil.suspension_identity()
+        tls.native_gil.suspension_token()
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = tls;
-        0
+        GilSuspensionToken::Logical
     }
 }
 
@@ -974,7 +941,7 @@ impl CompiledScopeFrame {
         let depends_on_persistent = persistent_owner != 0
             && tls.persistent_execution_owns_gil.get()
             && tls.gil_depth.get() == 1
-            && suspension == 0;
+            && suspension == GilSuspensionToken::Logical;
         let frame = Self {
             id,
             previous: tls.compiled_scope_top.get(),
@@ -1198,7 +1165,8 @@ pub(crate) fn inject_shutdown_drain_drop_panic() {
 pub(crate) fn release_persistent_runtime_execution() -> bool {
     let tls = crate::state::execution_tls();
     if tls.compiled_public_dependencies.get() != 0
-        || (tls.persistent_execution_owns_gil.get() && current_suspension(tls) != 0)
+        || (tls.persistent_execution_owns_gil.get()
+            && current_suspension(tls) != GilSuspensionToken::Logical)
     {
         return false;
     }
@@ -1234,9 +1202,9 @@ mod tests {
 
     #[test]
     fn compiled_refcount_admission_requires_full_live_execution_custody() {
-        use molt_codegen_abi::inline_refcount::CompiledRefcountAdmission;
+        use molt_codegen_abi::CompiledRefcountAdmission;
         let _test = crate::test_support::RuntimeTestTransaction::new();
-        let runtime = CompiledRefcountAdmission::Runtime as u64;
+        let runtime = CompiledRefcountAdmission::Runtime;
         assert_eq!(
             crate::state::execution_tls().refcount_admission.get(),
             runtime
@@ -1263,9 +1231,9 @@ mod tests {
             {
                 runtime
             } else if cfg!(debug_assertions) {
-                CompiledRefcountAdmission::AttachedFrameOwners as u64
+                CompiledRefcountAdmission::AttachedFrameOwners
             } else {
-                CompiledRefcountAdmission::AttachedPlain as u64
+                CompiledRefcountAdmission::AttachedPlain
             };
             assert_eq!(
                 crate::state::execution_tls().refcount_admission.get(),
@@ -1314,13 +1282,22 @@ mod tests {
                 "the first entry acquires its custody"
             );
             let depth = tls.gil_depth.get();
+            let word = outer.into_token().into_abi();
+            let malformed = word | (1 << (u64::BITS - 1));
+            // Refusing an invalid upper field must leave the admitted GIL unit live.
+            let refused = crate::test_support::catch_expected_unwind(|| {
+                drop(unsafe { RuntimeExecutionGuard::from_abi(malformed) });
+            });
+            assert!(refused.is_err());
+            assert_eq!(tls.gil_depth.get(), depth);
+            let outer = unsafe { RuntimeExecutionGuard::from_abi(word) };
             {
                 let nested = RuntimeExecutionGuard::enter();
                 assert!(nested.owned.is_none());
                 assert_eq!(tls.gil_depth.get(), depth, "a borrow adds no depth unit");
-                let lane = nested.into_encoded_lane();
-                assert_eq!(lane, BORROWED_EXECUTION_LANE);
-                let rebuilt = unsafe { RuntimeExecutionGuard::from_encoded_lane(lane) };
+                let lane = nested.into_token();
+                assert!(matches!(&lane, RuntimeExecutionToken::Borrowed));
+                let rebuilt = unsafe { RuntimeExecutionGuard::from_token(lane) };
                 assert!(rebuilt.owned.is_none());
             }
             assert_eq!(
@@ -1578,8 +1555,8 @@ mod tests {
     fn scoped_detach_panic_revokes_c_extension_execution_capability() {
         let _test = crate::test_support::RuntimeTestTransaction::new();
         let lease_baseline = crate::state::runtime_state::active_runtime_execution_lease_count();
-        let token = RuntimeExecutionGuard::enter_with_worker_cleanup().into_encoded_lane();
-        let guard = unsafe { RuntimeExecutionGuard::from_encoded_lane(token) };
+        let token = RuntimeExecutionGuard::enter_with_worker_cleanup().into_token();
+        let guard = unsafe { RuntimeExecutionGuard::from_token(token) };
         assert!(current_thread_has_c_extension_execution_context());
         assert!(
             molt_cpython_abi::api::object::runtime_execution_thread_is_attached(),
@@ -2082,9 +2059,9 @@ mod tests {
     #[test]
     fn wasm_logical_gil_and_execution_nesting_are_distinct() {
         let _test = crate::test_support::RuntimeTestTransaction::new();
-        use molt_codegen_abi::inline_refcount::CompiledRefcountAdmission;
+        use molt_codegen_abi::CompiledRefcountAdmission;
         let admission = || crate::state::execution_tls().refcount_admission.get();
-        let runtime = CompiledRefcountAdmission::Runtime as u64;
+        let runtime = CompiledRefcountAdmission::Runtime;
         assert_eq!(admission(), runtime);
         assert!(gil_held(), "single-threaded wasm owns the logical GIL");
         assert!(
@@ -2092,8 +2069,8 @@ mod tests {
             "logical always-held GIL must not fabricate an execution frame"
         );
         assert!(!current_thread_has_runtime_execution_custody());
-        let outer_token = RuntimeExecutionGuard::enter().into_encoded_lane();
-        let outer = unsafe { RuntimeExecutionGuard::from_encoded_lane(outer_token) };
+        let outer_token = RuntimeExecutionGuard::enter().into_token();
+        let outer = unsafe { RuntimeExecutionGuard::from_token(outer_token) };
         let record = unsafe { molt_cpython_abi::api::object::_PyThreadState_UncheckedGet() };
         assert!(!record.is_null());
         assert!(execution_is_nested());
@@ -2103,13 +2080,13 @@ mod tests {
         {
             runtime
         } else if cfg!(debug_assertions) {
-            CompiledRefcountAdmission::AttachedFrameOwners as u64
+            CompiledRefcountAdmission::AttachedFrameOwners
         } else {
-            CompiledRefcountAdmission::AttachedPlain as u64
+            CompiledRefcountAdmission::AttachedPlain
         };
         assert_eq!(admission(), attached);
-        let inner_token = RuntimeExecutionGuard::enter().into_encoded_lane();
-        let inner = unsafe { RuntimeExecutionGuard::from_encoded_lane(inner_token) };
+        let inner_token = RuntimeExecutionGuard::enter().into_token();
+        let inner = unsafe { RuntimeExecutionGuard::from_token(inner_token) };
         assert_eq!(
             unsafe { molt_cpython_abi::api::object::_PyThreadState_UncheckedGet() },
             record

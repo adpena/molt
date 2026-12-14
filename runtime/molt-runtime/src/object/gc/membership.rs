@@ -16,11 +16,13 @@
 //! are private.
 
 use super::{GcMembershipAdmission, PERMANENT_GENERATION};
+#[cfg(test)]
+use crate::object::MoltHeader;
 use crate::object::molt_vec::MoltVec;
-use crate::object::{MoltHeader, PtrSlot};
+use crate::object::{PtrSlot, header_from_obj_ptr};
 use molt_codegen_abi::{
-    GC_GENERATION_LISTS, GC_HEAD_BYTES, GC_HEAD_GENERATION_MASK, GC_HEAD_GENERATION_SHIFT, GC_HEAD_POSITION_SHIFT,
-    GC_HEAD_TRACKED,
+    GC_GENERATION_LISTS, GC_HEAD_BYTES, GC_HEAD_GENERATION_MASK, GC_HEAD_GENERATION_SHIFT,
+    GC_HEAD_POSITION_SHIFT, GC_HEAD_TRACKED,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,9 +40,9 @@ impl GcHead {
     #[inline(always)]
     unsafe fn of<'a>(slot: PtrSlot) -> &'a Self {
         unsafe {
-            &*slot
-                .0
-                .sub(std::mem::size_of::<MoltHeader>() + GC_HEAD_BYTES)
+            &*header_from_obj_ptr(slot.0)
+                .cast::<u8>()
+                .sub(GC_HEAD_BYTES)
                 .cast::<Self>()
         }
     }

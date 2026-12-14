@@ -1,3 +1,6 @@
+mod condition;
+pub use condition::*;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]

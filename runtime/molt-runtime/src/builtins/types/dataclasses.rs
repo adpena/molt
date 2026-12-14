@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::seq_access::snapshot;
 
 mod field_runtime;
@@ -9,7 +10,7 @@ mod initializer;
 mod initializer_spec_generated;
 mod projection;
 
-pub(crate) use initializer::{clone_code_init_plan, drop_code_init_plan};
+pub(crate) use initializer::InitPlan;
 pub use {
     initializer::molt_dataclasses_init, initializer::molt_dataclasses_init_globals,
     initializer::molt_dataclasses_init_trampoline, initializer::molt_dataclasses_set_init_template,

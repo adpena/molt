@@ -1,5 +1,6 @@
 use super::*;
 use crate::object::seq_access::PinnedSequenceSnapshot;
+use molt_codegen_abi::{CPYTHON_LONG_SMALL_MAX, CPYTHON_LONG_SMALL_MIN};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -255,8 +256,8 @@ impl<'a, 'py> Writer<'a, 'py> {
         Ok(())
     }
 
-    fn tag(&mut self, tag: Tag, flag: bool) -> Result<()> {
-        self.bytes(&[tag as u8 | if flag { 0x80 } else { 0 }])
+    fn tag(&mut self, tag: MarshalTag, flag: bool) -> Result<()> {
+        self.bytes(&[tag.encode(flag)])
     }
     fn i32(&mut self, value: i32) -> Result<()> {
         self.bytes(&value.to_le_bytes())
@@ -386,7 +387,7 @@ impl<'a, 'py> Writer<'a, 'py> {
             // The FOREIGN lifetime owns one physical C reference. Its runtime
             // owners and the remaining native owners jointly describe sharing;
             // snapshot/ingress pins are counted separately above.
-            let physical = unsafe { (*pointer).ob_refcnt };
+            let physical = unsafe { (*pointer).refcount.get() };
             if molt_cpython_abi::abi_types::is_immortal_refcnt(physical) {
                 return true;
             }
@@ -398,14 +399,13 @@ impl<'a, 'py> Writer<'a, 'py> {
 
     /// Return None after emitting an existing reference, else the first tag flag.
     fn reference(&mut self, bits: u64, kind: Kind, int: Option<&BigInt>) -> Result<Option<bool>> {
-        if self.version < 3 {
+        if !MarshalVersion::SharedReferences.is_supported_by(self.version) {
             return Ok(Some(false));
         }
         let identity = match kind {
-            Kind::Int => match int
-                .and_then(BigInt::to_i16)
-                .filter(|value| (-5..=256).contains(value))
-            {
+            Kind::Int => match int.and_then(BigInt::to_i16).filter(|&value| {
+                (CPYTHON_LONG_SMALL_MIN..=CPYTHON_LONG_SMALL_MAX).contains(&i64::from(value))
+            }) {
                 Some(value) => Identity::SmallInt(value),
                 None => return Ok(Some(false)),
             },
@@ -422,7 +422,7 @@ impl<'a, 'py> Writer<'a, 'py> {
                 return bad(self.py, "cannot marshal recursion slice objects");
             }
             let id = reference.id.0 as i32;
-            self.tag(Tag::Ref, false)?;
+            self.tag(MarshalTag::Ref, false)?;
             self.i32(id)?;
             return Ok(None);
         }
@@ -461,7 +461,7 @@ impl<'a, 'py> Writer<'a, 'py> {
         } else {
             value
         };
-        if self.version > 1 {
+        if MarshalVersion::BinaryNumbers.is_supported_by(self.version) {
             return self.bytes(&value.to_le_bytes());
         }
         let spec = crate::object::ops_format::FormatSpec {
@@ -480,13 +480,13 @@ impl<'a, 'py> Writer<'a, 'py> {
 
     fn write_integer(&mut self, value: &BigInt, flag: bool) -> Result<()> {
         if let Some(value) = value.to_i32() {
-            self.tag(Tag::Int, flag)?;
+            self.tag(MarshalTag::Int, flag)?;
             return self.i32(value);
         }
-        self.tag(Tag::Long, flag)?;
+        self.tag(MarshalTag::Long, flag)?;
         let (sign, words) = value.to_u32_digits();
         let bit_length = value.bits() as usize;
-        let count = bit_length.div_ceil(15);
+        let count = bit_length.div_ceil(MarshalLongDigit::BITS);
         let signed = i32::try_from(count).map_err(|_| {
             raise_exception::<()>(self.py, BuiltinExc::ValueError, "unmarshallable object");
         })?;
@@ -495,16 +495,16 @@ impl<'a, 'py> Writer<'a, 'py> {
         let mut available = 0;
         let mut next = 0;
         for _ in 0..count {
-            if available < 15 {
+            if available < MarshalLongDigit::BITS {
                 if next < words.len() {
                     accumulator |= (words[next] as u64) << available;
                     next += 1;
                 }
-                available += 32;
+                available += u32::BITS as usize;
             }
-            self.bytes(&((accumulator & 0x7fff) as u16).to_le_bytes())?;
-            accumulator >>= 15;
-            available -= 15;
+            self.bytes(&MarshalLongDigit::from_low_bits(accumulator).encode())?;
+            accumulator >>= MarshalLongDigit::BITS;
+            available -= MarshalLongDigit::BITS;
         }
         Ok(())
     }
@@ -544,13 +544,13 @@ impl<'a, 'py> Writer<'a, 'py> {
                     != 0,
             )
         };
-        if self.version >= 4 && bytes.is_ascii() {
+        if MarshalVersion::CompactAscii.is_supported_by(self.version) && bytes.is_ascii() {
             if bytes.len() < 256 {
                 self.tag(
                     if interned {
-                        Tag::ShortAsciiInterned
+                        MarshalTag::ShortAsciiInterned
                     } else {
-                        Tag::ShortAscii
+                        MarshalTag::ShortAscii
                     },
                     flag,
                 )?;
@@ -558,9 +558,9 @@ impl<'a, 'py> Writer<'a, 'py> {
             } else {
                 self.tag(
                     if interned {
-                        Tag::AsciiInterned
+                        MarshalTag::AsciiInterned
                     } else {
-                        Tag::Ascii
+                        MarshalTag::Ascii
                     },
                     flag,
                 )?;
@@ -568,10 +568,10 @@ impl<'a, 'py> Writer<'a, 'py> {
             }
         } else {
             self.tag(
-                if interned && self.version >= 3 {
-                    Tag::Interned
+                if interned && MarshalVersion::SharedReferences.is_supported_by(self.version) {
+                    MarshalTag::Interned
                 } else {
-                    Tag::Unicode
+                    MarshalTag::Unicode
                 },
                 flag,
             )?;
@@ -673,13 +673,23 @@ impl<'a, 'py> Writer<'a, 'py> {
         }
         let kind = kind(py, bits)?;
         match kind {
-            Kind::None => return self.tag(Tag::None, false),
+            Kind::None => return self.tag(MarshalTag::None, false),
             Kind::Bool(value) => {
-                return self.tag(if value { Tag::True } else { Tag::False }, false);
+                return self.tag(
+                    if value {
+                        MarshalTag::True
+                    } else {
+                        MarshalTag::False
+                    },
+                    false,
+                );
             }
-            Kind::StopIteration => return self.tag(Tag::StopIteration, false),
-            Kind::Ellipsis => return self.tag(Tag::Ellipsis, false),
-            Kind::Slice if self.version < 5 || target_minor(py) < 14 => {
+            Kind::StopIteration => return self.tag(MarshalTag::StopIteration, false),
+            Kind::Ellipsis => return self.tag(MarshalTag::Ellipsis, false),
+            Kind::Slice
+                if !MarshalVersion::Slice.is_supported_by(self.version)
+                    || target_minor(py) < 14 =>
+            {
                 return bad(py, "unmarshallable object");
             }
             _ => {}
@@ -696,10 +706,10 @@ impl<'a, 'py> Writer<'a, 'py> {
             Kind::Int => self.write_integer(int.as_ref().unwrap(), flag),
             Kind::Float => {
                 self.tag(
-                    if self.version > 1 {
-                        Tag::BinaryFloat
+                    if MarshalVersion::BinaryNumbers.is_supported_by(self.version) {
+                        MarshalTag::BinaryFloat
                     } else {
-                        Tag::Float
+                        MarshalTag::Float
                     },
                     flag,
                 )?;
@@ -708,7 +718,7 @@ impl<'a, 'py> Writer<'a, 'py> {
             Kind::Complex => {
                 let (real, imag) =
                     if let Some(ptr) = crate::builtins::numbers::complex_ptr_from_bits(bits) {
-                        let parts = unsafe { crate::builtins::numbers::complex_ref(ptr) };
+                        let parts = unsafe { crate::builtins::numbers::complex_parts(ptr) };
                         (parts.re, parts.im)
                     } else {
                         let parts = unsafe {
@@ -723,10 +733,10 @@ impl<'a, 'py> Writer<'a, 'py> {
                         (parts.real, parts.imag)
                     };
                 self.tag(
-                    if self.version > 1 {
-                        Tag::BinaryComplex
+                    if MarshalVersion::BinaryNumbers.is_supported_by(self.version) {
+                        MarshalTag::BinaryComplex
                     } else {
-                        Tag::Complex
+                        MarshalTag::Complex
                     },
                     flag,
                 )?;
@@ -739,7 +749,7 @@ impl<'a, 'py> Writer<'a, 'py> {
                     .map_err(|_| {
                         raise_exception::<()>(py, BuiltinExc::ValueError, "unmarshallable object");
                     })?;
-                self.tag(Tag::Bytes, flag)?;
+                self.tag(MarshalTag::Bytes, flag)?;
                 self.length(buffer.as_slice().len())?;
                 self.bytes(buffer.as_slice())
             }
@@ -747,25 +757,28 @@ impl<'a, 'py> Writer<'a, 'py> {
                 let values = self.snapshot(bits, kind)?;
                 let length = values.len();
                 match kind {
-                    Kind::Tuple if self.version >= 4 && length < 256 => {
-                        self.tag(Tag::SmallTuple, flag)?;
+                    Kind::Tuple
+                        if MarshalVersion::CompactAscii.is_supported_by(self.version)
+                            && length < 256 =>
+                    {
+                        self.tag(MarshalTag::SmallTuple, flag)?;
                         self.bytes(&[length as u8])?;
                     }
                     Kind::Tuple | Kind::List | Kind::Set | Kind::FrozenSet => {
                         let tag = match kind {
-                            Kind::Tuple => Tag::Tuple,
-                            Kind::List => Tag::List,
-                            Kind::Set => Tag::Set,
-                            _ => Tag::FrozenSet,
+                            Kind::Tuple => MarshalTag::Tuple,
+                            Kind::List => MarshalTag::List,
+                            Kind::Set => MarshalTag::Set,
+                            _ => MarshalTag::FrozenSet,
                         };
                         self.tag(tag, flag)?;
                         self.length(length)?;
                     }
                     Kind::Dict => {
-                        self.tag(Tag::Dict, flag)?;
+                        self.tag(MarshalTag::Dict, flag)?;
                         self.push(Action::Null { depth: depth + 1 })?;
                     }
-                    Kind::Slice => self.tag(Tag::Slice, flag)?,
+                    Kind::Slice => self.tag(MarshalTag::Slice, flag)?,
                     _ => unreachable!(),
                 }
                 if matches!(kind, Kind::Set | Kind::FrozenSet) {
@@ -968,7 +981,7 @@ impl<'a, 'py> Writer<'a, 'py> {
                     if depth > depth_limit(self.py) {
                         return bad(self.py, "object too deeply nested to marshal");
                     }
-                    self.tag(Tag::Null, false)?;
+                    self.tag(MarshalTag::Null, false)?;
                 }
                 Action::CompleteSlice(identity) => {
                     self.context().references.get_mut(&identity).unwrap().state =

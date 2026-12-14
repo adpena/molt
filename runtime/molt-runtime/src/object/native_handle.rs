@@ -35,6 +35,10 @@ impl sealed::Sealed for std::sync::Mutex<crate::builtins::array_mod::ArrayHandle
 unsafe impl NativeHandleNoMoltEdges for std::sync::Mutex<crate::builtins::array_mod::ArrayHandle> {}
 impl sealed::Sealed for crate::builtins::array_mod::ArrayBufferLease {}
 unsafe impl NativeHandleNoMoltEdges for crate::builtins::array_mod::ArrayBufferLease {}
+impl sealed::Sealed for crate::concurrency::locks::MoltCondition {}
+unsafe impl NativeHandleNoMoltEdges for crate::concurrency::locks::MoltCondition {}
+impl sealed::Sealed for crate::concurrency::locks::ConditionWait {}
+unsafe impl NativeHandleNoMoltEdges for crate::concurrency::locks::ConditionWait {}
 #[cfg(feature = "stdlib_crypto")]
 impl sealed::Sealed for std::sync::Mutex<molt_runtime_crypto::hashlib::HashHandle> {}
 #[cfg(feature = "stdlib_crypto")]

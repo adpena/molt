@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from molt.c_api_imports_generated import MODULE_BY_C_API_IMPORT
 from molt.python_module_names import canonical_python_module_name
 
 
@@ -353,8 +354,13 @@ def source_extension_runtime_python_imports(source_text: str) -> tuple[str, ...]
             declaration_start = pos + 1
         elif ch == "_" or ch.isalpha():
             end = _identifier_end(source_text, pos)
-            contract = _source_extension_runtime_import_callee(source_text[pos:end])
+            token = source_text[pos:end]
+            contract = _source_extension_runtime_import_callee(token)
             pos = end
+            module = MODULE_BY_C_API_IMPORT.get(token)
+            if module is not None:
+                names.add(module)
+                continue
             if contract is None or contract.name_kind != "c_string":
                 continue
             if contract.context == "init" and not (

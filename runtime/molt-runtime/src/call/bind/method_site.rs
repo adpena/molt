@@ -374,7 +374,7 @@ unsafe fn fill(
             return;
         }
         let header = &*header_from_obj_ptr(recv_ptr);
-        if header.aux_kind != molt_codegen_abi::HEADER_AUX_KIND_CLASS_INLINE {
+        if header.aux_kind != molt_codegen_abi::HeaderAuxKind::ClassInline {
             return;
         }
         let dict_offset = if info.allows_dict && !special {

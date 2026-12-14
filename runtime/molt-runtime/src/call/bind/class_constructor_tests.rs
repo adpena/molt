@@ -374,7 +374,19 @@ fn function_type_reconstructs_code_declaration_after_mutable_metadata_changes() 
                     0,
                 );
                 let source_bits = MoltObject::from_ptr(source).bits();
-                let code = alloc_code_obj(py, name, name, 1, none, empty, empty, 0, 0, 0);
+                let code = alloc_code_obj(
+                    py,
+                    crate::object::layout::CodeScopeKind::Function,
+                    name,
+                    name,
+                    1,
+                    none,
+                    empty,
+                    empty,
+                    0,
+                    0,
+                    0,
+                );
                 let code_bits = MoltObject::from_ptr(code).bits();
                 if packed {
                     let metadata = MoltObject::from_ptr(alloc_tuple(
@@ -516,6 +528,7 @@ fn function_type_code_declaration_preserves_mutable_native_string_subclasses() {
             for (qualname, doc) in [(mutable, MoltObject::none().bits()), (name, mutable)] {
                 let code = alloc_code_obj(
                     py,
+                    crate::object::layout::CodeScopeKind::Function,
                     name,
                     name,
                     1,

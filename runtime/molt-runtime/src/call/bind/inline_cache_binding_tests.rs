@@ -745,8 +745,8 @@ fn native_method_load_preserves_descriptor_identity_and_one_receiver_owner() {
                 crate::molt_set_attr_name_attached_body(py, class, getter_name, wrapper);
                 assert!(!exception_pending(py));
                 let loaded = site.load(py, receiver);
-                let modern =
-                    (molt_cpython_abi::hooks::hooks_or_stubs().target_python_at_least)(3, 14);
+                let modern = (molt_cpython_abi::hooks::hooks_or_stubs().target_python_version)()
+                    .at_least(3, 14);
                 if source == builtin_classes(py).tuple && !modern {
                     assert!(exception_pending(py));
                     assert_eq!(loaded.self_or_null, LoadedMethod::NULL);

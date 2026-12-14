@@ -16,6 +16,7 @@ build-inputs = [
   "../build_support",
   "../../src/molt/wasi_c_abi_protocol.txt",
   "../../include/molt/shared",
+  "../../include/molt/python-versions/runtime",
 ]
 
 [lib]
@@ -24,8 +25,6 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-# Enable SIMD-accelerated type-tag batch checking (x86_64 SSE4.1 / ARM NEON)
-simd = []
 # Enable dlopen-based loading of pre-built CPython .so extensions
 extension-loader = ["dep:libloading"]
 # Compile the shared calibration and execution-control authority only for

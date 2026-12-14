@@ -4958,6 +4958,21 @@ gates = [
   "python tools/check_ecosystem_compat.py",
 ]
 
+# --- Ledger dependency families ------------------------------------------
+[[rule]]
+name = "ledger-families"
+toolchains = ["python"]
+description = "The V1 ledger or its readers: every open row sits in one dependency family and every enforced family member has a finding program."
+globs = [
+  "docs/agent/V1_HANDOFF_FINDINGS.md",
+  "docs/design/findings_prior_art.md",
+  "tools/finding_status.py",
+  "tools/finding_coverage.py",
+]
+gates = [
+  "python tools/finding_coverage.py --check",
+]
+
 # --- Docs architecture / generated status blocks -------------------------
 [[rule]]
 name = "docs-architecture"

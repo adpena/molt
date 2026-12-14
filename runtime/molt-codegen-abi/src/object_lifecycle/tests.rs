@@ -9,45 +9,45 @@
 //! rewrites the moved member's head; count 0 counts allocations minus frees).
 
 use super::*;
+use crate::CompiledRefcountAdmission;
 use crate::GC_GENERATION_LISTS;
-use crate::inline_refcount::CompiledRefcountAdmission;
 use crate::test_machine::{Event, Machine};
 use crate::{
-    HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, HEADER_FLAG_GC_HEAD,
-    HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_TYPE_ID_REFCOUNT_SHIFT,
-    MOLT_REFCOUNT_ATOMIC, TYPE_ID_STRING,
+    HEADER_AUX_KIND_OFFSET, HEADER_FLAG_GC_HEAD, HEADER_FLAGS_AUX_KIND_SHIFT,
+    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_TYPE_ID_REFCOUNT_SHIFT, MOLT_REFCOUNT_ATOMIC,
+    TYPE_ID_STRING,
 };
 
 const CLASS: u64 = 0x1_0000;
 const BASE: u64 = 0x2_0000;
-const OBJECT: u64 = BASE + HEADER_SIZE_BYTES as u64;
+const OBJECT: u64 = BASE + (INLINE_AUX_WORD_BYTES + HEADER_SIZE_BYTES as usize) as u64;
 const COLD: u64 = 0xC01D;
-const BYTES: u64 = 32;
-/// `SIZE_CLASS_TABLE[SIZE_CLASS] == BYTES`.
-const SIZE_CLASS: u64 = 4;
+const SIZE_CLASS: u64 = 3;
+const ROOT_OBJECT_BYTES: u64 = crate::SIZE_CLASS_TABLE[SIZE_CLASS as usize] as u64;
 const GC: u64 = 0x4_0000;
 const MEMBERS: u64 = 0x5_0000;
 const MISSING_SLOT: u64 = 0x6_0000;
 const MISSING: u64 = 0x7_0000;
-/// A `Point` instance: two fields and the dictionary word, 48 object bytes.
-const POINT_BYTES: u64 = 48;
-const POINT_SIZE_CLASS: u64 = 6;
-/// A tracked object's data address: past its head and header.
-const TRACKED: u64 = BASE + (GC_HEAD_BYTES + HEADER_SIZE_BYTES as usize) as u64;
+/// A `Point` instance: two fields and the dictionary word, 40 object bytes.
+const POINT_SIZE_CLASS: u64 = 5;
+const POINT_BYTES: u64 = crate::SIZE_CLASS_TABLE[POINT_SIZE_CLASS as usize] as u64;
+/// A tracked object's data address, past its class word, GC head and header.
+const TRACKED: u64 =
+    BASE + (INLINE_AUX_WORD_BYTES + GC_HEAD_BYTES + HEADER_SIZE_BYTES as usize) as u64;
 
 fn boxed(address: u64) -> u64 {
     crate::box_ptr_bits(address) as u64
 }
 
 /// The plan of the root `object`: present, plain, inline-allocated,
-/// untracked, no fields, a 32-byte size class.
+/// untracked, no fields, a 24-byte size class and an 8-byte class word.
 fn root_plan() -> u64 {
     PLAN_PRESENT
         | PLAN_PLAIN
         | PLAN_INLINE_ALLOC
         | PLAN_UNTRACKED
         | (SIZE_CLASS << PLAN_SIZE_CLASS_SHIFT)
-        | (BYTES << PLAN_OBJECT_BYTES_SHIFT)
+        | (ROOT_OBJECT_BYTES << PLAN_OBJECT_BYTES_SHIFT)
 }
 
 /// The plan of a heap class with two fields: tracked instances.
@@ -160,13 +160,19 @@ impl Machine {
     }
 
     /// A live object at `OBJECT` with `flags`, `aux_kind` and `class_word`.
-    fn dying(&mut self, type_id: u32, flags: u32, aux_kind: u16, class_word: u64) {
+    fn dying(&mut self, type_id: u32, flags: u32, aux_kind: HeaderAuxKind, class_word: u64) {
         self.write_bytes(OBJECT, HEADER_TYPE_ID_OFFSET, type_id.into(), 4);
         self.write_bytes(OBJECT, HEADER_REFCOUNT_OFFSET, 1, 4);
         self.write_bytes(OBJECT, HEADER_FLAGS_OFFSET, flags.into(), 4);
-        self.write_bytes(OBJECT, HEADER_FLAGS_OFFSET + 4, SIZE_CLASS, 2);
-        self.write_bytes(OBJECT, HEADER_AUX_KIND_OFFSET, aux_kind.into(), 2);
-        self.write_word(OBJECT, HEADER_AUX_OFFSET, class_word);
+        self.write_bytes(OBJECT, crate::HEADER_SIZE_CLASS_OFFSET, SIZE_CLASS, 2);
+        self.write_bytes(OBJECT, HEADER_AUX_KIND_OFFSET, aux_kind.code().into(), 2);
+        if aux_kind == HeaderAuxKind::ClassInline {
+            self.write_word(
+                OBJECT,
+                crate::inline_aux_payload_offset(flags & HEADER_FLAG_GC_HEAD != 0),
+                class_word,
+            );
+        }
     }
 
     fn release_terminal(&mut self, profile: u64, terminal_release: u64) {
@@ -242,7 +248,7 @@ fn header_image_matches_the_runtime_allocation() {
     );
     assert_eq!(
         (second >> HEADER_FLAGS_AUX_KIND_SHIFT) as u16,
-        HEADER_AUX_KIND_CLASS_INLINE
+        HeaderAuxKind::ClassInline.code()
     );
 }
 
@@ -255,15 +261,18 @@ fn root_object_allocates_inline_with_its_header_and_class() {
     assert_eq!(
         m.events,
         std::vec![
-            Event::Call("heap_alloc", std::vec![BYTES]),
+            Event::Call(
+                "heap_alloc",
+                std::vec![ROOT_OBJECT_BYTES + INLINE_AUX_WORD_BYTES as u64]
+            ),
             Event::Retain(boxed(CLASS)),
         ]
     );
     let [first, second] = planned_header_words(SIZE_CLASS as u16, 0);
-    assert_eq!(m.read_bytes(BASE, 0, 8), first);
-    assert_eq!(m.read_bytes(BASE, 8, 8), second);
+    assert_eq!(m.read_bytes(BASE, 8, 8), first);
+    assert_eq!(m.read_bytes(BASE, 16, 8), second);
     assert_eq!(
-        m.read_bytes(BASE, 16, 8),
+        m.read_bytes(BASE, 0, 8),
         boxed(CLASS),
         "an owned class word"
     );
@@ -334,12 +343,7 @@ fn free_threaded_builds_take_the_runtime() {
 fn an_unobserved_plain_instance_frees_inline() {
     let mut m = Machine::default();
     m.class(root_plan());
-    m.dying(
-        TYPE_ID_OBJECT,
-        0,
-        HEADER_AUX_KIND_CLASS_INLINE,
-        boxed(CLASS),
-    );
+    m.dying(TYPE_ID_OBJECT, 0, HeaderAuxKind::ClassInline, boxed(CLASS));
     m.release_terminal(0, 0);
     assert_eq!(
         m.events,
@@ -352,7 +356,7 @@ fn an_unobserved_plain_instance_frees_inline() {
 
 /// Label, type id, flags, aux kind, class word, plan, profile word and
 /// terminal-release word of one dying object.
-type DeathCase = (&'static str, u32, u32, u16, u64, u64, u64, u64);
+type DeathCase = (&'static str, u32, u32, HeaderAuxKind, u64, u64, u64, u64);
 
 #[test]
 fn an_observable_death_takes_the_runtime() {
@@ -362,7 +366,7 @@ fn an_observable_death_takes_the_runtime() {
             "weakref",
             TYPE_ID_OBJECT,
             HEADER_FLAG_HAS_WEAKREF,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -372,7 +376,7 @@ fn an_observable_death_takes_the_runtime() {
             "c view",
             TYPE_ID_OBJECT,
             HEADER_FLAG_HAS_ABI_VIEW,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -382,7 +386,7 @@ fn an_observable_death_takes_the_runtime() {
             "scheduler retain",
             TYPE_ID_OBJECT,
             HEADER_FLAG_SPAWN_RETAIN,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -392,7 +396,7 @@ fn an_observable_death_takes_the_runtime() {
             "scoped storage",
             TYPE_ID_OBJECT,
             HEADER_FLAG_SCOPED,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -402,7 +406,7 @@ fn an_observable_death_takes_the_runtime() {
             "pointer fields and a dictionary",
             TYPE_ID_OBJECT,
             HEADER_FLAG_HAS_PTRS | crate::HEADER_FLAG_HAS_INSTANCE_DICT,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -412,7 +416,7 @@ fn an_observable_death_takes_the_runtime() {
             "accounted without a head",
             TYPE_ID_OBJECT,
             HEADER_FLAG_GC_ACCOUNTED,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -422,7 +426,7 @@ fn an_observable_death_takes_the_runtime() {
             "sidecar",
             TYPE_ID_OBJECT,
             0,
-            HEADER_AUX_KIND_SIDECAR,
+            HeaderAuxKind::Sidecar,
             boxed(CLASS),
             root_plan(),
             0,
@@ -432,7 +436,7 @@ fn an_observable_death_takes_the_runtime() {
             "borrowed class",
             TYPE_ID_OBJECT,
             0,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS) | HEADER_CLASS_WORD_BORROWED,
             root_plan(),
             0,
@@ -442,7 +446,7 @@ fn an_observable_death_takes_the_runtime() {
             "finalizer",
             TYPE_ID_OBJECT,
             0,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             finalizing,
             0,
@@ -452,7 +456,7 @@ fn an_observable_death_takes_the_runtime() {
             "terminal release active",
             TYPE_ID_OBJECT,
             0,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -462,7 +466,7 @@ fn an_observable_death_takes_the_runtime() {
             "profile counters on",
             TYPE_ID_OBJECT,
             0,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             1,
@@ -472,7 +476,7 @@ fn an_observable_death_takes_the_runtime() {
             "another kind",
             TYPE_ID_STRING,
             0,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
             root_plan(),
             0,
@@ -495,7 +499,7 @@ fn a_proven_plan_allocates_without_loading_or_testing_the_plan_word() {
     let object = m.allocate_from(boxed(CLASS), PlanSource::Proven(root_plan()), 0, BASE);
     assert_eq!(object, boxed(OBJECT));
     let [first, _] = planned_header_words(SIZE_CLASS as u16, 0);
-    assert_eq!(m.read_bytes(BASE, 0, 8), first);
+    assert_eq!(m.read_bytes(BASE, 8, 8), first);
     // A proven plan that refuses inline allocation is the runtime's at once.
     let mut m = Machine::default();
     let refused = PlanSource::Proven(root_plan() & !PLAN_INLINE_ALLOC);
@@ -513,7 +517,10 @@ fn a_heap_class_instance_allocates_and_joins_generation_zero() {
     assert_eq!(
         m.events,
         std::vec![
-            Event::Call("heap_alloc", std::vec![POINT_BYTES + GC_HEAD_BYTES as u64]),
+            Event::Call(
+                "heap_alloc",
+                std::vec![POINT_BYTES + (INLINE_AUX_WORD_BYTES + GC_HEAD_BYTES) as u64]
+            ),
             Event::Retain(boxed(CLASS)),
         ]
     );
@@ -521,14 +528,14 @@ fn a_heap_class_instance_allocates_and_joins_generation_zero() {
     let [first, second] = planned_header_words(POINT_SIZE_CLASS as u16, TRACKED_HEADER_FLAGS);
     assert_eq!(m.read_bytes(header, 0, 8), first);
     assert_eq!(m.read_bytes(header, 8, 8), second);
-    assert_eq!(m.read_bytes(header, 16, 8), boxed(CLASS));
+    assert_eq!(m.read_bytes(BASE, 0, 8), boxed(CLASS));
     // Both fields hold the missing word; the dictionary word is empty.
     assert_eq!(m.read_bytes(TRACKED, 0, 8), boxed(MISSING));
     assert_eq!(m.read_bytes(TRACKED, 8, 8), boxed(MISSING));
     assert_eq!(m.read_bytes(TRACKED, 16, 8), 0);
     // Admission: the head names generation 0, position 3; the entry holds the
     // object and the next ordinal; length, ordinal and count 0 advance.
-    assert_eq!(m.read_bytes(BASE, 0, 8), head_word(0, 3));
+    assert_eq!(m.read_bytes(BASE, 8, 8), head_word(0, 3));
     assert_eq!(m.read_bytes(MEMBERS + 3 * 16, 0, 8), TRACKED);
     assert_eq!(m.read_bytes(MEMBERS + 3 * 16, 8, 8), 42);
     assert_eq!(m.list_len(0), 4);
@@ -589,14 +596,14 @@ impl Machine {
         self.write_bytes(object, HEADER_TYPE_ID_OFFSET, TYPE_ID_OBJECT.into(), 4);
         self.write_bytes(object, HEADER_REFCOUNT_OFFSET, 1, 4);
         self.write_bytes(object, HEADER_FLAGS_OFFSET, TRACKED_HEADER_FLAGS.into(), 4);
-        self.write_bytes(object, HEADER_FLAGS_OFFSET + 4, POINT_SIZE_CLASS, 2);
+        self.write_bytes(object, crate::HEADER_SIZE_CLASS_OFFSET, POINT_SIZE_CLASS, 2);
         self.write_bytes(
             object,
             HEADER_AUX_KIND_OFFSET,
-            HEADER_AUX_KIND_CLASS_INLINE.into(),
+            HeaderAuxKind::ClassInline.code().into(),
             2,
         );
-        self.write_word(object, HEADER_AUX_OFFSET, boxed(CLASS));
+        self.write_word(object, crate::inline_aux_payload_offset(true), boxed(CLASS));
         self.member(generation, position, object, 100);
     }
 
@@ -627,7 +634,7 @@ fn a_member_leaves_its_list_and_the_moved_member_follows() {
         head_word(0, 1)
     );
     assert_eq!(
-        m.read_bytes(BASE, 0, 8),
+        m.read_bytes(BASE, 8, 8),
         0,
         "the freed head reads untracked"
     );
@@ -659,7 +666,7 @@ fn an_explicitly_untracked_accounted_object_only_returns_its_count() {
     m.class(point_plan());
     m.dying_member(TRACKED, 0, 0);
     // A C-API untrack cleared the head; the allocation stays accounted.
-    m.write_word(BASE, 0, 0);
+    m.write_word(BASE, 8, 0);
     m.write_word(GC, GC_RECORD_MEMBERS_OFFSET + 8, 0);
     m.release_at(TRACKED, 0, 0);
     assert_eq!(m.freed(), Some(TRACKED));
@@ -684,10 +691,13 @@ fn an_armed_retirement_watch_leaves_untracking_to_the_runtime() {
 fn plain_instance_plans_match_the_runtime_formula() {
     // The oracles: the root plan and the two-field plan written out above,
     // whose size classes are the table's.
-    assert_eq!(SIZE_CLASS_TABLE[SIZE_CLASS as usize] as u64, BYTES);
     assert_eq!(
-        SIZE_CLASS_TABLE[POINT_SIZE_CLASS as usize] as u64,
-        POINT_BYTES
+        ROOT_OBJECT_BYTES,
+        HEADER_SIZE_BYTES as u64 + crate::SEQUENCE_STORAGE_WORD_BYTES as u64
+    );
+    assert_eq!(
+        POINT_BYTES,
+        HEADER_SIZE_BYTES as u64 + 3 * crate::SEQUENCE_STORAGE_WORD_BYTES as u64
     );
     assert_eq!(plain_instance_plan(0, true) | PLAN_UNTRACKED, root_plan());
     assert_eq!(ROOT_OBJECT_PLAN, root_plan());
@@ -714,12 +724,7 @@ impl Machine {
 fn type_of_an_instance_is_its_inline_class_word() {
     let mut m = Machine::default();
     m.class(point_plan());
-    m.dying(
-        TYPE_ID_OBJECT,
-        0,
-        HEADER_AUX_KIND_CLASS_INLINE,
-        boxed(CLASS),
-    );
+    m.dying(TYPE_ID_OBJECT, 0, HeaderAuxKind::ClassInline, boxed(CLASS));
     assert_eq!(m.type_of(boxed(OBJECT)), boxed(CLASS));
     assert_eq!(m.events, std::vec![Event::Retain(boxed(CLASS))]);
     // A borrowed class edge names the same class.
@@ -728,7 +733,7 @@ fn type_of_an_instance_is_its_inline_class_word() {
     m.dying(
         TYPE_ID_OBJECT,
         0,
-        HEADER_AUX_KIND_CLASS_INLINE,
+        HeaderAuxKind::ClassInline,
         boxed(CLASS) | HEADER_CLASS_WORD_BORROWED,
     );
     assert_eq!(m.type_of(boxed(OBJECT)), boxed(CLASS));
@@ -739,40 +744,40 @@ fn type_of_anything_else_takes_the_runtime() {
     // An immediate, an object without an inline class (a builtin layout or a
     // sidecar), a native object, an empty class word and a class word that
     // names no class all belong to the runtime's `type(value)`.
-    let cases: [(&str, u64, u32, u16, u64); 5] = [
+    let cases: [(&str, u64, u32, HeaderAuxKind, u64); 5] = [
         (
             "immediate",
             crate::box_int_bits(7) as u64,
             TYPE_ID_OBJECT,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
         ),
         (
             "sidecar",
             boxed(OBJECT),
             TYPE_ID_OBJECT,
-            HEADER_AUX_KIND_SIDECAR,
+            HeaderAuxKind::Sidecar,
             boxed(CLASS),
         ),
         (
             "builtin",
             boxed(OBJECT),
             TYPE_ID_STRING,
-            crate::HEADER_AUX_KIND_NONE,
+            HeaderAuxKind::None,
             0,
         ),
         (
             "empty",
             boxed(OBJECT),
             TYPE_ID_OBJECT,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             0,
         ),
         (
             "foreign",
             boxed(OBJECT),
             crate::TYPE_ID_FOREIGN,
-            HEADER_AUX_KIND_CLASS_INLINE,
+            HeaderAuxKind::ClassInline,
             boxed(CLASS),
         ),
     ];
@@ -786,18 +791,13 @@ fn type_of_anything_else_takes_the_runtime() {
     // A class word whose object is not a class.
     let mut m = Machine::default();
     m.write_bytes(CLASS, HEADER_TYPE_ID_OFFSET, TYPE_ID_STRING.into(), 4);
-    m.dying(
-        TYPE_ID_OBJECT,
-        0,
-        HEADER_AUX_KIND_CLASS_INLINE,
-        boxed(CLASS),
-    );
+    m.dying(TYPE_ID_OBJECT, 0, HeaderAuxKind::ClassInline, boxed(CLASS));
     assert_eq!(m.type_of(boxed(OBJECT)), COLD);
 }
 
 #[test]
 fn builtin_object_reads_the_lent_class() {
-    let object_tag = crate::box_int_bits(BUILTIN_TAG_OBJECT) as u64;
+    let object_tag = crate::box_int_bits(crate::BuiltinTypeTag::Object as i64) as u64;
     let mut m = Machine::default();
     let run = |m: &mut Machine, tag: u64, lent: u64| {
         generate_builtin_type(m, tag, lent, |m| {
@@ -883,12 +883,7 @@ fn only_the_last_plainly_admitted_reference_frees_inline() {
     for (label, count, admission, storage) in cases {
         let mut m = Machine::default();
         m.class(root_plan());
-        m.dying(
-            TYPE_ID_OBJECT,
-            0,
-            HEADER_AUX_KIND_CLASS_INLINE,
-            boxed(CLASS),
-        );
+        m.dying(TYPE_ID_OBJECT, 0, HeaderAuxKind::ClassInline, boxed(CLASS));
         m.write_bytes(OBJECT, HEADER_REFCOUNT_OFFSET, count, 4);
         m.release_with(OBJECT, 0, 0, admission, storage);
         assert_eq!(m.events, std::vec![Event::Cold], "{label}");
@@ -906,7 +901,7 @@ fn dying_point(m: &mut Machine, first: u64, second: u64, flags: u32) {
     m.dying(
         TYPE_ID_OBJECT,
         HEADER_FLAG_HAS_PTRS | flags,
-        HEADER_AUX_KIND_CLASS_INLINE,
+        HeaderAuxKind::ClassInline,
         boxed(CLASS),
     );
     m.write_word(OBJECT, 0, first);

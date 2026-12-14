@@ -63,7 +63,11 @@ from molt.source_extension_link_inputs import (
     SourceExtensionLinkInputs,
     validate_source_extension_link_inputs,
 )
-from molt.target_python import _parse_target_python_version
+from molt.target_python import (
+    TargetPythonVersion,
+    _parse_target_python_version,
+    python_version_header_dir,
+)
 from molt.llvm_toolchain import apply_provisioned_wasm_toolchain
 from molt.source_root import compiler_source_root
 from molt.wasi_sdk_identity import WasiCAbiProjection, wasi_c_abi_projection
@@ -604,18 +608,44 @@ def _source_extension_include_dirs_for_abi_tier(
     *,
     molt_root: Path,
     abi_tier: str,
+    target: TargetPythonVersion | None,
 ) -> tuple[Path, ...]:
+    """The build's version-header directory for *target* (``None``: the
+    runtime's own build), then the tier's header homes; index 1 holds the
+    tier's ``Python.h``."""
     normalized = parse_source_extension_abi_tier(abi_tier)
     root = molt_root.resolve()
+    version = python_version_header_dir(root, target)
     if normalized == "cpython-abi":
         # One public header home per tier. Shared scalar/data-model primitives
         # are separate from the source-compat include root, so installing the
         # linked tier never exposes source transport or package-owned headers.
         return (
+            version,
             root / "runtime" / "molt-cpython-abi" / "include",
             root / "include" / "molt" / "shared",
         )
-    return (root / "include",)
+    return (version, root / "include")
+
+
+# `Python.h` includes the version tools/gen_host_capabilities.py generates.
+CPYTHON_ABI_VERSION_HEADER = "_molt_python_version.generated.h"
+
+
+def cpython_abi_header_version(
+    molt_root: Path, target: TargetPythonVersion
+) -> tuple[Path, str]:
+    """The header a cpython-abi build for *target* includes, and the version
+    it declares (``<unresolved>`` when it declares none)."""
+    header = python_version_header_dir(molt_root, target) / CPYTHON_ABI_VERSION_HEADER
+    text = header.read_text(encoding="utf-8")
+    major, minor = (
+        re.search(rf"^#define PY_{part}_VERSION ([0-9]+)$", text, re.MULTILINE)
+        for part in ("MAJOR", "MINOR")
+    )
+    if major is None or minor is None:
+        return header, "<unresolved>"
+    return header, f"{major.group(1)}.{minor.group(1)}"
 
 
 def _source_extension_python_header_for_abi_tier(
@@ -1015,38 +1045,14 @@ def _python_pc_text(
     abi_tier: str,
     python_version: str,
 ) -> str:
-    normalized_python_version = _normalize_source_extension_python_version(
-        python_version
+    target = _parse_target_python_version(
+        _normalize_source_extension_python_version(python_version)
     )
     prefix = _pc_path(molt_root)
     include_dirs = _source_extension_include_dirs_for_abi_tier(
-        molt_root=molt_root,
-        abi_tier=abi_tier,
+        molt_root=molt_root, abi_tier=abi_tier, target=target
     )
-    if parse_source_extension_abi_tier(abi_tier) == "cpython-abi":
-        python_header = include_dirs[0] / "Python.h"
-        header_text = python_header.read_text(encoding="utf-8")
-        major = re.search(
-            r"^#define PY_MAJOR_VERSION ([0-9]+)$",
-            header_text,
-            re.MULTILINE,
-        )
-        minor = re.search(
-            r"^#define PY_MINOR_VERSION ([0-9]+)$",
-            header_text,
-            re.MULTILINE,
-        )
-        header_version = (
-            f"{major.group(1)}.{minor.group(1)}"
-            if major is not None and minor is not None
-            else "<unresolved>"
-        )
-        if header_version != normalized_python_version:
-            raise ValueError(
-                f"CPython-ABI header {python_header} declares {header_version}, "
-                f"not requested Python {normalized_python_version}"
-            )
-    include_dir = _pc_path(include_dirs[0])
+    include_dir = _pc_path(include_dirs[1])
     cflags = " ".join(f"-I{_pc_path(path)}" for path in include_dirs)
     return (
         f"prefix={prefix}\n"
@@ -1055,7 +1061,7 @@ def _python_pc_text(
         "\n"
         "Name: Python\n"
         "Description: Molt Python C API for source-recompiled extensions\n"
-        f"Version: {normalized_python_version}\n"
+        f"Version: {target.short}\n"
         f"Cflags: {cflags}\n"
         "Libs:\n"
     )
@@ -1211,6 +1217,9 @@ def _materialize_source_extension_target_metadata_with_toolchain(
     include_dirs = _source_extension_include_dirs_for_abi_tier(
         molt_root=molt_root,
         abi_tier=resolved_abi_tier,
+        target=_parse_target_python_version(
+            _normalize_source_extension_python_version(python_version)
+        ),
     )
     missing_include_dirs = [path for path in include_dirs if not path.is_dir()]
     if missing_include_dirs:

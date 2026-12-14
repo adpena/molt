@@ -563,6 +563,7 @@ pub(crate) unsafe fn replace_capi_item(
     let slot = items.get_mut(index)?;
     inc_ref_bits(py, value_bits);
     let old_bits = std::mem::replace(slot, value_bits);
+    super::ops_hash::invalidate_tuple_hash(ptr);
     unsafe { adjust_tuple_contains_refs(ptr, &[old_bits], &[value_bits]) };
     Some(old_bits)
 }
@@ -590,6 +591,7 @@ pub(crate) unsafe fn replace_unique_item_owned(
     let items = unsafe { tuple_slice_mut(ptr) };
     let slot = items.get_mut(index)?;
     let old_bits = std::mem::replace(slot, value_bits);
+    super::ops_hash::invalidate_tuple_hash(ptr);
     unsafe { adjust_tuple_contains_refs(ptr, &[old_bits], &[value_bits]) };
     Some(old_bits)
 }
@@ -621,6 +623,7 @@ pub(crate) unsafe fn refill_result_cache<const N: usize>(
         inc_ref_bits(py, value);
     }
     let old = std::mem::replace(slots, values);
+    super::ops_hash::invalidate_tuple_hash(ptr);
     unsafe {
         adjust_tuple_contains_refs(ptr, &old, &values);
         // A collection may have demoted the cache while it held atomic items.
@@ -707,6 +710,7 @@ impl<'a, 'py> TupleCacheMutation<'a, 'py> {
             .expect("tuple mutation owner");
         unsafe {
             let old = std::mem::replace(&mut tuple_slice_mut(ptr)[index], value);
+            super::ops_hash::invalidate_tuple_hash(ptr);
             self.heap_edges -= usize::from(crate::object::refcount_opt::is_heap_ref(old));
             self.heap_edges += usize::from(crate::object::refcount_opt::is_heap_ref(value));
             let header = header_from_obj_ptr(ptr);

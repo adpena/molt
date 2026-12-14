@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BASE_LAYOUT = (
     'schema_version = 1\n[payload]\nwords = ["msg", "layout_kind"]\n'
-    '[[layout]]\nkind = "Base"\nroots = ["Base"]\nmembers = []\n'
+    '[[layout]]\nkind = "Base"\nc_record = "PyBaseExceptionObject"\nroots = ["Base"]\nmembers = []\n'
     '[[builtin]]\nname = "BaseException"\nbases = []\n'
 )
 

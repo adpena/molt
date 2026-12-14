@@ -122,6 +122,55 @@ def keyed_callback(_ref):
     return None
 
 
+class ReentrantHash:
+    def __init__(self, fail):
+        self.calls = 0
+        self.fail = fail
+
+    def __hash__(self):
+        self.calls += 1
+        if self.calls == 1:
+            print("reentrant-inner", hash(self.ref))
+            if self.fail:
+                raise ValueError("outer hash failed")
+            return 43
+        return 40 + self.calls
+
+
+def reentrant_hash(fail):
+    target = ReentrantHash(fail)
+    ref = target.ref = weakref.ref(target)
+    try:
+        print("reentrant-outer", hash(ref))
+    except ValueError as exc:
+        print("reentrant-error", str(exc))
+    print("reentrant-cached", hash(ref), target.calls)
+    del target
+    print("reentrant-dead", ref() is None, hash(ref))
+
+
+reentrant_hash(False)
+reentrant_hash(True)
+
+
+class LastHashOwner:
+    def __hash__(self):
+        last_hash_owner.clear()
+        return 71
+
+
+def observe_hash_after_death(ref):
+    try:
+        print("weakref-hash-at-death", ref() is None, hash(ref))
+    except TypeError as exc:
+        print("weakref-hash-at-death-error", str(exc))
+
+
+last_hash_owner = [LastHashOwner()]
+last_hash_ref = weakref.ref(last_hash_owner[0], observe_hash_after_death)
+print("weakref-hash-releases-target", hash(last_hash_ref))
+
+
 keyed_target = Box()
 keyed_key = object()
 keyed = weakref.KeyedRef(
@@ -293,6 +342,27 @@ class SlotBaseRef(weakref.ReferenceType):
 
 class SlotLeafRef(SlotBaseRef):
     __slots__ = ("b",)
+
+
+class SlotDictLeafRef(SlotLeafRef):
+    pass
+
+
+class LayoutHash:
+    def __hash__(self):
+        return 1234567
+
+
+layout_owner = LayoutHash()
+layout_ref = SlotDictLeafRef(layout_owner)
+layout_ref.a = "inherited"
+layout_ref.b = "leaf"
+layout_ref.note = "dictionary"
+print("weakref-layout-hash", hash(layout_ref), layout_ref.a, layout_ref.b, layout_ref.note)
+del layout_owner
+gc.collect()
+layout_ref.b = "updated"
+print("weakref-layout-dead", layout_ref() is None, hash(layout_ref), layout_ref.b, vars(layout_ref))
 
 
 slot_state = SlotLeafRef(original)

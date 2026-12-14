@@ -37,7 +37,9 @@ impl SimpleBackend {
             .declare_data(MODULE_REGISTRY_BLOB_SYMBOL, Linkage::Export, false, false)
             .unwrap_or_else(|e| panic!("failed to declare {MODULE_REGISTRY_BLOB_SYMBOL}: {e:?}"));
         let mut desc = DataDescription::new();
-        desc.set_align(8);
+        desc.set_align(
+            molt_codegen_abi::module_registry::RegistryWireRow::INIT_PTR_ALIGNMENT as u64,
+        );
         desc.define(registry.blob.clone().into_boxed_slice());
 
         // Address-only declarations must still use the correct linked ABI.
@@ -46,13 +48,8 @@ impl SimpleBackend {
         let mut extension_sig = canonical_sig.clone();
         extension_sig.params.push(AbiParam::new(types::I64));
         extension_sig.params.push(AbiParam::new(types::I64));
-        let extension_symbols: std::collections::BTreeSet<_> = registry
-            .rows
-            .iter()
-            .filter(|row| row.extension)
-            .filter_map(|row| row.init_symbol.as_deref())
-            .collect();
         for (offset, symbol) in &registry.relocs {
+            let row = crate::registry_initializer_at(registry, *offset, symbol);
             let physical_symbol = compiled_execution_symbol(symbol);
             let func_id = if let Some(cranelift_module::FuncOrDataId::Func(id)) =
                 self.module.get_name(&physical_symbol)
@@ -63,7 +60,7 @@ impl SimpleBackend {
                     &mut self.module,
                     symbol,
                     Linkage::Import,
-                    if extension_symbols.contains(symbol.as_str()) {
+                    if row.extension {
                         &extension_sig
                     } else {
                         &canonical_sig

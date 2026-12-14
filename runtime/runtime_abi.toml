@@ -112,11 +112,12 @@ fields = [
   { name = "flags", bytes = 4 },
   { name = "size_class", bytes = 2 },
   { name = "aux_kind", bytes = 2 },
-  { name = "aux", bytes = 8 },
 ]
 aux_kinds = ["none", "class_inline", "state_inline", "sidecar"]
 class_word_tag_bits = 3
 class_word_borrowed = 1
+refcount_dead = 0
+refcount_single_owner = 1
 refcount_custody_bit = 31
 compiled_refcount_window_bits = 30
 refcount_custody_flags = ["immortal", "has_abi_view", "deallocating"]
@@ -159,38 +160,1266 @@ flags = [
 [sequence_storage]
 word_bytes = 8
 vector_words = ["data", "len", "cap"]
+tracked_owner = ["charge", "placement", "mutation_lock"]
 tracked_prefix = ["mutation_epoch", "heap_edges"]
 tuple_words = ["len"]
 list_object_pointer_words = ["storage", "reserved"]
 specialized_list_object_pointer_words = ["storage"]
 list_object_trailer_words = 1
 
+[cell_storage]
+# One owned boxed handle, at the start of the payload.
+fields = ["value_bits"]
+alignment = 8
+
+[complex_storage]
+components = ["re", "im"]
+
+[marshal_wire]
+# CPython v3.15.2 Python/marshal.c and Include/cpython/marshal.h.
+reference_flag_bit = 7
+long_digit_bits = 15
+reference_limit = 2147483646
+versions = { BinaryNumbers = 2, SharedReferences = 3, CompactAscii = 4, Slice = 5, FrozenDict = 6 }
+defaults_by_python_minor = { "12" = "CompactAscii", "13" = "CompactAscii", "14" = "Slice", "15" = "Slice" }
+
+[marshal_wire.tags]
+Null = "0"
+None = "N"
+False = "F"
+True = "T"
+StopIteration = "S"
+Ellipsis = "."
+Int = "i"
+Int64 = "I"
+Long = "l"
+Float = "f"
+BinaryFloat = "g"
+Complex = "x"
+BinaryComplex = "y"
+Bytes = "s"
+Unicode = "u"
+Interned = "t"
+Ascii = "a"
+AsciiInterned = "A"
+ShortAscii = "z"
+ShortAsciiInterned = "Z"
+Tuple = "("
+SmallTuple = ")"
+List = "["
+Dict = "{"
+FrozenDict = "}"
+Set = "<"
+FrozenSet = ">"
+Ref = "r"
+Slice = ":"
+Code = "c"
+
+[inline_byte_storage]
+length_type = "usize"
+terminator = 0
+ascii_bits = 2
+side_cache_bit = 2
+ascii_states = { Unknown = 0, Ascii = 1, NonAscii = 2 }
+
+[memoryview_storage]
+fields = [
+  "owner_bits", "base_bits", "data", "offset", "len", "itemsize", "stride",
+  "readonly", "ndim", "released", "kind", "_pad", "format_bits", "shape_ptr",
+  "strides_ptr", "exports", "native_lease",
+]
+padding_bytes = 4
+kinds = [
+  "ordinary", "restricted_release", "callback_root", "callback_expired",
+  "callback_derived", "restricted_callback_root", "restricted_callback_expired",
+  "restricted_callback_derived",
+]
+
+[type_expression_storage]
+generic_alias = ["origin", "args"]
+union_type = ["args"]
+
+[context_trie_storage]
+branch_bits = 5
+bitmap = ["data", "children"]
+collision = ["hash", "len"]
+binding = ["key", "value"]
+cursor_frame = ["node", "next"]
+
+[context_payload_storage]
+entries = ["idle", "entered"]
+defaults = ["missing", "present"]
+iterator_kinds = ["keys", "values", "items"]
+properties = ["variable_name", "token_variable", "token_old_value"]
+token_flags = ["had_old", "used"]
+context = ["root", "previous", "len", "entered"]
+variable = ["name", "default", "hash", "has_default"]
+token = ["context", "variable", "old", "flags"]
+iterator = ["root", "mode", "cursor"]
+
+[dictionary_storage]
+alignment = 8
+minimum_slots = 8
+index_cells = ["u8", "u16", "u32", "u64"]
+header = ["slots", "extent", "width"]
+dict_row = ["key", "value", "hash"]
+set_row = ["key", "hash"]
+set_payload = ["entries", "table", "live", "fill"]
+dict_payload = ["keys", "live", "usable", "slots", "structure_epoch", "layout_epoch", "kind", "lock"]
+dict_payload_max_words = 8
+key_kinds = ["unicode", "general"]
+view_kinds = ["keys", "values", "items"]
+view_fields = ["dictionary"]
+
 [iterator_storage]
 prefix = ["target", "index"]
 forward = ["cached_tuple"]
 weak_container = ["expected_version", "projection"]
+hash_tail = [["expected", "usize"], ["remaining", "isize"]]
+hash_size_changed = "max_native_word"
 range = ["start", "stop", "step"]
+slice = ["start", "stop", "step"]
+
+[iterator_storage.weak]
+container_kinds = { key_dict = 1, value_dict = 2, set = 3 }
+projections = { keys = 1, values = 2, items = 3 }
+version_initial = 0
+version_reservations = ["unstarted", "finished"]
+slot_word_bytes = 4
+generation_initial = 1
+content_version_initial = 1
+
+[iterator_storage.cached]
+enumerate = [
+  ["iterator", "boxed"], ["index", "boxed"],
+  ["item", "tuple_pointer"], ["pair", "tuple_pointer"],
+]
+call_iter = [["callable", "boxed"], ["sentinel", "boxed"], ["pair", "tuple_pointer"]]
+map = [["function", "boxed"], ["iterators", "vector_pointer"], ["pair", "tuple_pointer"]]
+zip = [["iterators", "vector_pointer"], ["strict", "boxed"], ["result", "boxed"]]
+filter = [["function", "boxed"], ["iterator", "boxed"]]
+
+[tee_storage]
+capacity = 57
+cursor = ["block_bits", "index"]
+block = ["iterator_bits", "next_bits", "values", "len", "running"]
+pull_states = ["idle", "pulling"]
+
+[traceback_payload]
+words = ["code", "next", "globals", "binding_source", "builtins", "location", "location_owner"]
+owned = ["code", "next", "globals", "binding_source", "builtins", "location_owner"]
+
+[cpython_hook_enums.SysLookupPolicy]
+representation = "u32"
+doc = "Error policy selected by the public C API boundary, never inferred from\nan attribute name. PySysGetObject reports lookup errors as unraisable\nfrom Python 3.13; its ABI wrapper preserves/suppresses the indicator."
+variants = [
+  { name = "Propagate", value = 0 },
+  { name = "PySysGetObject", value = 1 },
+]
+
+[cpython_hook_enums.DictHashSource]
+representation = "u32"
+doc = "Dictionary lookup chooses its hash source explicitly. Supplied hashes are\nsigned Py_hash_t values widened to i64; no value is reserved as a sentinel."
+variants = [
+  { name = "Compute", value = 0 },
+  { name = "Supplied", value = 1 },
+]
+
+[cpython_hook_enums.AttributeAccess]
+representation = "u32"
+doc = "Normal lookup invokes user overrides; Generic selects descriptor/storage\nlookup directly. Mutation has its own protocol below."
+variants = [
+  { name = "Normal", value = 0 },
+  { name = "Generic", value = 1 },
+]
+
+[cpython_hook_enums.AttributeMutation]
+representation = "u32"
+doc = "Mutation has a separate default type protocol: it bypasses metaclass\noverrides while retaining namespace/cache publication. Generic is only the\nphysical descriptor/dictionary operation, including for class receivers."
+variants = [
+  { name = "Normal", value = 0 },
+  { name = "Generic", value = 1 },
+  { name = "TypeDefault", value = 2 },
+]
+
+[cpython_hook_enums.DescriptorProtocol]
+representation = "i32"
+doc = "Live descriptor slots of a managed value's Python type. Error is distinct\nfrom absence, and data-descriptor precedence does not require a get slot."
+variants = [
+  { name = "Error", value = -1 },
+  { name = "None", value = 0 },
+  { name = "Get", value = 1 },
+  { name = "Set", value = 2 },
+  { name = "GetSet", value = 3 },
+]
+
+[cpython_hook_enums.DescriptorMutationStatus]
+representation = "i32"
+variants = [
+  { name = "Error", value = -1 },
+  { name = "Missing", value = 0 },
+  { name = "Applied", value = 1 },
+]
+
+[cpython_hook_enums.TypeMetadataField]
+representation = "u32"
+doc = "Structural type fields, read without metaclass hooks or descriptor binding."
+variants = [
+  { name = "Name", value = 0 },
+  { name = "QualName", value = 1 },
+  { name = "Base", value = 2 },
+  { name = "Bases", value = 3 },
+  { name = "Mro", value = 4 },
+  { name = "SolidOwner", value = 5 },
+  { name = "SemanticFlags", value = 6, doc = "TYPE_SEMANTIC_FLAGS_MASK from exact-class declarations and latched abstract state." },
+  { name = "CreationDoc", value = 7, doc = "Exact immutable creation-time documentation, never mutable __doc__.\nMissing means captured absence. An owned string result exposes stable\nNUL-terminated str_data bytes; the class's existing terminal-lifetime\nedge anchors those bytes after the temporary result owner is released." },
+  { name = "NativeProtocolSlots", value = 8, doc = "Exact native class's own sequence/mapping declaration capabilities.\nInherited methods retain the resolved declaring type's physical slots.\nMissing means ordinary Python class policy, not an inherited native mask." },
+  { name = "CName", value = 9, doc = "Physical native tp_name, distinct from public name and qualified name." },
+  { name = "StructSequence", value = 10, doc = "Exact immutable native struct-sequence specification, or Missing." },
+  { name = "FullyQualifiedName", value = 11, doc = "CPython's `%T`: `module.qualname` for a heap type (no module for\n`builtins` or `__main__`), the type's own name otherwise. A new str." },
+]
+
+[cpython_hook_enums.TypeAttributeField]
+representation = "u32"
+decode = true
+doc = "Python-visible type attributes, including callback-capable annotations."
+variants = [
+  { name = "Class", value = 0 },
+  { name = "Name", value = 1 },
+  { name = "QualName", value = 2 },
+  { name = "Base", value = 3 },
+  { name = "Bases", value = 4 },
+  { name = "Mro", value = 5 },
+  { name = "Dictionary", value = 6 },
+  { name = "Annotations", value = 7 },
+  { name = "Annotate", value = 8 },
+  { name = "Doc", value = 9 },
+  { name = "TextSignature", value = 10 },
+  { name = "AbstractMethods", value = 11 },
+  { name = "Module", value = 12 },
+  { name = "Flags", value = 13 },
+]
+
+[cpython_hook_enums.ClassInfoOperation]
+representation = "u32"
+doc = "Python's generic class-info protocols, distinct from physical subtype tests."
+variants = [
+  { name = "Instance", value = 0 },
+  { name = "Subclass", value = 1 },
+]
+
+[cpython_hook_enums.MethodPart]
+representation = "C"
+doc = "Immutable fields borrowed from the canonical runtime method owner."
+variants = [
+  { name = "Function", value = 0 },
+  { name = "Receiver", value = 1 },
+]
+
+[cpython_hook_enums.CodeInspectionPart]
+representation = "u8"
+inventory = "METADATA"
+doc = "Metadata selected by the physical C code view. These selectors are internal\nto the runtime hook ABI and never become Python attribute spellings."
+variants = [
+  { name = "Bytecode", value = 0 },
+  { name = "Consts", value = 1 },
+  { name = "Names", value = 2 },
+  { name = "ExceptionTable", value = 3 },
+  { name = "Filename", value = 4 },
+  { name = "Name", value = 5 },
+  { name = "Qualname", value = 6 },
+  { name = "LineTable", value = 7 },
+  { name = "VarNames", value = 8 },
+  { name = "CellVars", value = 9 },
+  { name = "FreeVars", value = 10 },
+  { name = "LocalsPlusNames", value = 11 },
+  { name = "LocalsPlusKinds", value = 12 },
+]
+
+[cpython_hook_enums.FrameInspectionPart]
+representation = "u8"
+variants = [
+  { name = "Code", value = 0 },
+  { name = "Back", value = 1 },
+  { name = "Builtins", value = 2 },
+  { name = "Globals", value = 3 },
+  { name = "Locals", value = 4 },
+  { name = "Generator", value = 5 },
+  { name = "Line", value = 6 },
+  { name = "LastInstruction", value = 7 },
+]
+
+[cpython_hook_enums.MemoryViewSnapshotStatus]
+representation = "i32"
+variants = [
+  { name = "Error", value = -1 },
+  { name = "Live", value = 0 },
+  { name = "Released", value = 1 },
+]
+
+[cpython_hook_enums.ManagedGcAction]
+representation = "u32"
+doc = "Explicit controls and queries for a borrowed managed object identity.\nMembership and finalization remain owned by the runtime collector/header."
+variants = [
+  { name = "Track", value = 0 },
+  { name = "Untrack", value = 1 },
+  { name = "IsTracked", value = 2 },
+  { name = "IsFinalized", value = 3 },
+]
+
+[cpython_hook_enums.ForeignExecutionDomain]
+representation = "u32"
+doc = "What actually owns this foreign call's execution. An unavailable provider\ncannot manufacture an attached-runtime receipt."
+variants = [
+  { name = "Unavailable", value = 0 },
+  { name = "StandaloneHost", value = 1 },
+  { name = "AttachedRuntime", value = 2 },
+]
+
+[cpython_hook_enums.MarshalInputOwnership]
+representation = "u8"
+doc = "The C ingress borrows managed values; a foreign crossing can additionally\nown a temporary runtime wrapper. Marshal excludes only that transport pin\nfrom its observable reference-count decision."
+variants = [
+  { name = "Borrowed", value = 0 },
+  { name = "TemporaryWrapper", value = 1 },
+]
+
+[cpython_hook_enums.AttachedRuntimeContextKind]
+representation = "u32"
+decode = true
+doc = "Target projection used to construct an attached runtime-context capability.\nThis is deliberately not a boolean: native GIL, free-threaded attachment,\nand wasm single-thread custody have different future synchronization rules."
+variants = [
+  { name = "Detached", value = 0 },
+  { name = "NativeGil", value = 1 },
+  { name = "NativeFreeThreaded", value = 2 },
+  { name = "WasmSingleThread", value = 3 },
+]
+
+[cpython_hook_enums.PendingCallErrorKind]
+representation = "u32"
+decode = true
+variants = [
+  { name = "CallbackFailedWithoutException", value = 1 },
+  { name = "RuntimeContextDetached", value = 2 },
+]
+
+[cpython_hook_enums.DictOp]
+representation = "u32"
+debug = false
+decode = true
+doc = "Discriminants for [`RuntimeHooks::dict_op`]."
+variants = [
+  { name = "Copy", value = 0 },
+  { name = "Keys", value = 1 },
+  { name = "Values", value = 2 },
+  { name = "Items", value = 3 },
+  { name = "Clear", value = 4 },
+  { name = "MappingKeys", value = 5 },
+  { name = "MappingValues", value = 6 },
+  { name = "MappingItems", value = 7 },
+]
+
+[cpython_hook_enums.SetOp]
+representation = "u32"
+debug = false
+decode = true
+variants = [
+  { name = "Pop", value = 1 },
+  { name = "Clear", value = 2 },
+]
+
+[cpython_hook_enums.ExceptionField]
+representation = "u32"
+debug = false
+decode = true
+variants = [
+  { name = "Cause", value = 0 },
+  { name = "Context", value = 1 },
+  { name = "Traceback", value = 2 },
+  { name = "Args", value = 3 },
+]
+
+[cpython_hook_enums.ExceptionGroupRequest]
+representation = "u32"
+decode = true
+doc = "Requested constructor identity for [`RuntimeHooks::exception_group_admit`],\nderived from the exact native type object: the two builtin group types,\nor a subtype classified by its real `Exception` ancestry."
+variants = [
+  { name = "BaseExceptionGroup", value = 0 },
+  { name = "ExceptionGroup", value = 1 },
+  { name = "ExceptionSubclass", value = 2 },
+  { name = "BaseExceptionSubclass", value = 3 },
+]
+
+[cpython_hook_enums.NumberOperationMode]
+representation = "u32"
+decode = true
+doc = "Numeric protocol phase carried across the strict runtime hook boundary."
+variants = [
+  { name = "Normal", value = 0 },
+  { name = "InPlace", value = 1 },
+]
+
+[cpython_hook_enums.NumberBinaryOp]
+representation = "u32"
+debug = false
+decode = true
+doc = "Discriminants for [`RuntimeHooks::number_binary_op`]."
+variants = [
+  { name = "Add", value = 0 },
+  { name = "Subtract", value = 1 },
+  { name = "Multiply", value = 2 },
+  { name = "TrueDivide", value = 3 },
+  { name = "FloorDivide", value = 4 },
+  { name = "Remainder", value = 5 },
+  { name = "Lshift", value = 6 },
+  { name = "Rshift", value = 7 },
+  { name = "And", value = 8 },
+  { name = "Or", value = 9 },
+  { name = "Xor", value = 10 },
+  { name = "MatrixMultiply", value = 11 },
+]
+
+[cpython_hook_enums.NumberUnaryOp]
+representation = "u32"
+debug = false
+decode = true
+inventory = "ALL"
+doc = "Discriminants for [`RuntimeHooks::number_unary_op`]."
+variants = [
+  { name = "Negative", value = 0 },
+  { name = "Positive", value = 1 },
+  { name = "Absolute", value = 2 },
+  { name = "Invert", value = 3 },
+  { name = "Float", value = 4, doc = "PyNumber_Float / float(): exact identity, numeric slots, then text." },
+  { name = "FloatAsDouble", value = 5, doc = "PyFloat_AsDouble: float payload, then numeric slots, never text." },
+  { name = "Index", value = 6, doc = "Private _PyNumber_Index: validated owned integer; preserve subtypes." },
+  { name = "Long", value = 7, doc = "PyNumber_Long / int(): exact identity, numeric protocols, then text." },
+]
+
+[cpython_hook_records.ModuleGcCallbacks]
+derive = ["Clone", "Copy", "Default"]
+doc = "Callbacks copied only from a validated public PyModuleDef. The generic\nlibmolt module registration API accepts an opaque definition identity and\ntherefore supplies the empty callback set instead of dereferencing it."
+fields = [
+  { name = "traverse", type = "Option<crate::abi_types::PyGcTraverseProc>" },
+  { name = "clear", type = "Option<crate::abi_types::Inquiry>" },
+  { name = "free", type = "Option<crate::abi_types::ModuleFreeFunc>" },
+]
+
+[cpython_hook_records.CodeInspectionSnapshot]
+doc = "Complete immutable code metadata. A successful capture publishes one\nowned runtime reference for each slot. Failure publishes no edges."
+fields = [
+  { name = "objects", type = "[u64; CodeInspectionPart::METADATA.len()]" },
+  { name = "flags", type = "i32" },
+  { name = "argcount", type = "i32" },
+  { name = "posonlyargcount", type = "i32" },
+  { name = "kwonlyargcount", type = "i32" },
+  { name = "firstlineno", type = "i32" },
+  { name = "stacksize", type = "i32" },
+  { name = "nlocals", type = "i32" },
+  { name = "nlocalsplus", type = "i32" },
+  { name = "ncellvars", type = "i32" },
+  { name = "nfreevars", type = "i32" },
+]
+
+[cpython_hook_records.CodeInspectionInput]
+doc = "Borrowed metadata from a source-built C caller. The runtime retains these\nobjects only if it publishes a valid code inspection artifact."
+fields = [
+  { name = "argcount", type = "i32" },
+  { name = "posonlyargcount", type = "i32" },
+  { name = "kwonlyargcount", type = "i32" },
+  { name = "nlocals", type = "i32" },
+  { name = "flags", type = "i32" },
+  { name = "stacksize", type = "i32" },
+  { name = "firstlineno", type = "i32" },
+  { name = "bytecode", type = "u64" },
+  { name = "consts", type = "u64" },
+  { name = "names", type = "u64" },
+  { name = "varnames", type = "u64" },
+  { name = "freevars", type = "u64" },
+  { name = "cellvars", type = "u64" },
+  { name = "filename", type = "u64" },
+  { name = "name", type = "u64" },
+  { name = "qualname", type = "u64" },
+  { name = "linetable", type = "u64" },
+  { name = "exceptiontable", type = "u64" },
+]
+
+[cpython_hook_records.FrameThreadIdentity]
+derive = ["Clone", "Copy", "Debug", "Eq", "PartialEq"]
+fields = [
+  { name = "runtime", type = "u64" },
+  { name = "registration", type = "u64" },
+  { name = "record", type = "ExecutionThreadAddress" },
+]
+
+[cpython_hook_records.TracebackInspection]
+derive = ["Clone", "Copy", "Debug"]
+doc = "The two nonzero handles own references until projection finishes."
+fields = [
+  { name = "next", type = "u64" },
+  { name = "frame", type = "u64" },
+  { name = "lasti", type = "i32" },
+  { name = "lineno", type = "i32" },
+]
+
+[cpython_hook_records.ExceptionSnapshot]
+derive = ["Clone", "Copy", "Debug"]
+doc = "One atomic runtime/ABI transaction for the complete physical exception\nlayout. Base handles use `present_mask`; typed handles use field-order bits\nin `typed_present_mask` and `typed_handles`. A capture owns one reference\nto each present handle; a commit borrows every handle. Scalar typed fields\ntravel separately. Presence is determined only by the masks: a present\nobject handle may be zero (float +0.0). Absent payload slots must be zero.\n`os_error_written == -1` is CPython's missing\n`BlockingIOError.characters_written` sentinel."
+base_handles = ["dict", "args", "notes", "traceback", "context", "cause"]
+fields = [
+  { name = "present_mask", type = "u32" },
+  { name = "typed_present_mask", type = "u32" },
+  { name = "layout_kind", type = "u8" },
+  { name = "_reserved", type = "[u8; 3]" },
+  { name = "suppress_context", type = "u32" },
+  { name = "dict", type = "u64" },
+  { name = "args", type = "u64" },
+  { name = "notes", type = "u64" },
+  { name = "traceback", type = "u64" },
+  { name = "context", type = "u64" },
+  { name = "cause", type = "u64" },
+  { name = "typed_handles", type = "[u64; EXCEPTION_TYPED_MAX_FIELDS]" },
+  { name = "unicode_start", type = "isize" },
+  { name = "unicode_end", type = "isize" },
+  { name = "os_error_written", type = "isize" },
+]
+
+[cpython_hook_records.ByteArrayViewState]
+derive = ["Clone", "Copy", "Default"]
+doc = "The runtime retains this exact native bytes owner. Its allocated size\nincludes NUL capacity. Published bytearray records borrow the backing."
+fields = [
+  { name = "backing", type = "*mut crate::abi_types::PyBytesObject" },
+  { name = "len", type = "crate::abi_types::Py_ssize_t" },
+  { name = "exports", type = "crate::abi_types::Py_ssize_t" },
+]
+
+[cpython_hook_records.MemoryViewSnapshot]
+derive = ["Default"]
+doc = "Borrowed facts for preparing one memoryview projection under execution\ncustody. The runtime retains the exporter through its existing lease."
+fields = [
+  { name = "descriptor", type = "MoltBufferView" },
+  { name = "native_base", type = "*mut crate::abi_types::PyObject" },
+  { name = "format", type = "*const u8" },
+  { name = "format_len", type = "usize" },
+  { name = "exports", type = "isize" },
+  { name = "restricted", type = "bool" },
+]
+
+[cpython_hook_records.ForeignExecutionSnapshot]
+derive = ["Clone", "Copy", "Debug", "Eq", "PartialEq"]
+doc = "By-value custody identity at a foreign call. No heap registry or token\nallocation participates in capture/validation."
+fields = [
+  { name = "domain", type = "ForeignExecutionDomain" },
+  { name = "thread_record", type = "u64" },
+  { name = "runtime_identity", type = "u64" },
+  { name = "thread_state", type = "u64" },
+  { name = "suspension", type = "u64" },
+  { name = "compiled_scope", type = "u64" },
+  { name = "compiled_depth", type = "usize" },
+  { name = "persistent_owner", type = "u64" },
+  { name = "public_depth", type = "u32" },
+  { name = "public_owns_persistent", type = "bool" },
+  { name = "gil_depth", type = "usize" },
+  { name = "lease_depth", type = "usize" },
+  { name = "shutdown_depth", type = "u8" },
+  { name = "cext_depth", type = "u32" },
+  { name = "ensure_scope", type = "u64" },
+  { name = "saved_scope", type = "u64" },
+]
+
+[cpython_hook_records.ExceptionGroupAdmission]
+derive = ["Default"]
+doc = "Owned handles published together by [`RuntimeHooks::exception_group_admit`]."
+fields = [
+  { name = "message", type = "u64" },
+  { name = "exceptions", type = "u64" },
+  { name = "sequence_repr", type = "u64", doc = "Zero when the original sequence was a list or tuple." },
+]
+
+[cpython_hook_records.PendingExceptionClass]
+derive = ["Clone", "Copy", "Debug", "Eq", "PartialEq"]
+doc = "Non-consuming raised-class metadata. Managed class handles and native class\npointers borrow from the live raised instance and remain\nvalid while that state is pending; a native query needs no wrapper allocation."
+variants = [
+  { name = "None" },
+  { name = "Class", payload = "u64" },
+  { name = "NativeClass", payload = "*mut crate::abi_types::PyTypeObject" },
+]
+
+[cpython_hook_records.ExecutionThreadAddress]
+derive = ["Clone", "Copy", "Debug", "Eq", "PartialEq"]
+doc = "An exposed runtime-thread address, valid only during its C registration."
+transparent = "std::num::NonZeroU64"
+
+[cpython_hook_enums.HandleResultStatus]
+representation = "i32"
+decode = true
+variants = [
+  { name = "Error", value = -1 },
+  { name = "Missing", value = 0 },
+  { name = "Ok", value = 1 },
+]
+
+[cpython_hook_records.HandleResultWire]
+public = false
+derive = ["Clone", "Copy", "Debug"]
+fields = [
+  { name = "status", type = "i32", public = false },
+  { name = "reserved", type = "u32", public = false },
+  { name = "bits", type = "u64", public = false },
+]
+
+[cpython_hook_records.OwnedHandleResult]
+derive = ["Clone", "Copy", "Debug"]
+transparent = "HandleResultWire"
+
+[cpython_hook_records.BorrowedHandleResult]
+derive = ["Clone", "Copy", "Debug"]
+transparent = "HandleResultWire"
+
+[cpython_runtime_hooks]
+magic = 0x4d4f_4c54_484f_4f4b
+# Version 60 removes obsolete integer-read hooks; physical PyLong digits own reads.
+# Version 59 adds borrowed vector call ingress without dictionary transport.
+# Version 58 replaces ordinal dictionary reads with a physical cursor pointer.
+# Version 57 carries numeric operation mode and the runtime semantic target.
+# Version 56 added the NativeProtocolSlots type-metadata domain. Callback
+# domains are ABI even when the pointer-sized table layout is unchanged.
+# Version 61 adds the sole Context owner and cold static-shell admission.
+# Version 62 moves Unicode percent formatting to the sole runtime engine.
+# Version 65 exposes sealed managed scalar fields as borrowed payloads.
+# Version 67 removes physical buffer eligibility; semantic slots own the protocol.
+# Version 68 adds the native CName type-metadata domain, distinct from Name.
+# Version 69 on the retained branch borrowed the interpreter import dictionary.
+# Version 71 on the retained branch combined struct-sequence factories with
+# import-dictionary hooks absent from the then-current main-line Version 68 table.
+# Version 72 adds sealed struct-sequence factories and physical hidden tuple
+# storage to main's Version 68 table without reusing that distinct ABI identity.
+# Version 73 replaces the minor-only target query with a full-version predicate.
+# Version 74 joins interpreter dictionary/cache-only import hooks with Version 73's
+# struct-sequence factories and full-version target predicate.
+# Version 75 joins explicit C type invalidation to runtime type epochs.
+# Version 76 routes both public marshal C APIs through the shared runtime codec.
+# Version 77 (lane HF-198) binds exact-origin, two-domain native thread-exit destruction.
+# Version 78 joins Version 76's marshal codec with Version 77's thread-exit custody.
+# Version 79 binds the CPython 3.15 native type shell used by the callback arguments.
+# Version 80 binds the CPython 3.15 GIL split native refcount prefix.
+# Version 81 binds the CPython 3.15 thread and error-state C views.
+# Version 98 authenticates the callback order, signature, records and name catalogue.
+version = 98
+callback_carriers = [
+  { name = "DictPublishCallback", args = [["", "*mut std::ffi::c_void"]], result = "i32" },
+  { name = "ExtensionInitCallback", args = [], result = "*mut crate::abi_types::PyObject" },
+  { name = "SavedExceptionCallback", args = [["", "*mut std::ffi::c_void"]], result = "std::os::raw::c_int" },
+]
+callbacks = [
+  { name = "gil_ensure", args = [], result = "CGilState" },
+  { name = "gil_leave", args = [["state", "CGilState"]] },
+  { name = "gil_release", args = [] },
+  { name = "gil_restore", args = [] },
+  { name = "gil_check", args = [], result = "std::os::raw::c_int" },
+  { name = "operation_enter", args = [], result = "u64", doc = "Admit one internal ABI operation without ending its caller's thread\nstate. The nonzero token owns exactly this operation's lifetime/GIL\ncustody; it is distinct from an embedding PyGILState_Ensure boundary." },
+  { name = "operation_leave", args = [["token", "u64"]] },
+  { name = "foreign_execution_capture", args = [], result = "ForeignExecutionSnapshot" },
+  { name = "foreign_execution_validate", args = [["", "ForeignExecutionSnapshot"]], result = "i32" },
+  { name = "runtime_is_initialized", args = [], result = "std::os::raw::c_int" },
+  { name = "thread_state_drop_enter", args = [["runtime_owner", "u64"]], result = "u64", doc = "Acquire lifetime and normal GIL custody for this exact retained record.\nThe drain phase attaches that existing record before releasing managed\nedges; this hook must not create or substitute a thread-state record.\nReturns an opaque nonzero token consumed exactly once by\n`thread_state_drop_leave`." },
+  { name = "thread_state_drop_cleanup", args = [], result = "std::os::raw::c_int", doc = "Drain runtime TLS roots in the same fixed point as the retained C\nrecord, before its origin identity can be retired." },
+  { name = "thread_state_drop_leave", args = [["token", "u64"]] },
+  { name = "attached_runtime_context", args = [], result = "u32", doc = "Project the runtime's target-specific execution custody into one typed\nABI-stable capability discriminant. Pending calls require a non-detached\nprojection in addition to process-main identity." },
+  { name = "pending_call_error", args = [["reason", "u32"]], doc = "Finalize a pending-call failure at a runtime boundary: preserve an\nexisting runtime error, otherwise consume the exact C error, otherwise\nsynthesize the typed failure represented by `reason`." },
+  { name = "warning_emit", args = [["message", "u64"], ["category", "u64"], ["stacklevel", "i64"]], result = "std::os::raw::c_int", doc = "Emit a warning through the shared runtime warnings authority. Both handles\nare borrowed for this call; category is the actual class (never a name).\nReturns 0 on success or -1 with the selected warning/callback error." },
+  { name = "memory_error", args = [], notes = "── Allocation ────────────────────────────────────────────────────────────", doc = "Select a real owned MemoryError from the runtime's prepared reserve.\nThis replaces either incoming raised channel without allocating; public\ntake/fetch operations can transfer the instance under the same denial.\nCalling before runtime exception bootstrap is a fatal admission error." },
+  { name = "alloc_str", args = [["data", "*const u8"], ["len", "usize"]], optional = true, result = "u64", doc = "Allocate a string from an admitted non-NULL UTF-8/WTF-8 byte span.\nReturns owned handle bits, or 0 with the producer-selected error.\nConsumers forward failure; missing support selects SystemError." },
+  { name = "alloc_bytes", args = [["data", "*const u8"], ["len", "usize"]], result = "u64", doc = "Allocate bytes from a non-NULL span (including a zero-length span).\nReturns owned handle bits, or 0 with the producer-selected error.\nConsumers forward failure; missing support selects SystemError." },
+  { name = "alloc_bytearray", args = [["data", "*const u8"], ["len", "usize"]], result = "u64", doc = "Allocate the canonical managed bytearray backing. Null data requests\nzero-initialized storage of len bytes, including an out-of-length NUL.\nReturns owned handle bits, or 0 with the producer-selected error.\nSuccessful allocation admits an incoming error; it is not a Python call." },
+  { name = "numeric_identity_new", args = [["bits", "u64"]], optional = true, result = "OwnedHandleResult", doc = "Allocate an exact heap identity for an immediate int/float. This is a\nfresh C-origin boundary, not conversion: no user protocol is invoked.\nReturns an owned heap handle or Error; existing heap identities bypass it." },
+  { name = "scalar_payload_borrowed", args = [["bits", "u64"], ["kind", "crate::abi_types::MoltTypeTag"]], result = "BorrowedHandleResult", doc = "Borrow the immutable intrinsic field of a managed Int/Float\nsubclass. Complex subclasses retain native storage and report Missing.\nThe original admitted receiver must remain alive through use.\nMissing means no sealed scalar row; Error rejects an unsupported kind\nor an invalid payload. Successful reads allocate nothing.\nThis observes storage without conversion, callbacks, allocation or an\nidentity attachment. Exact scalar carriers have no subclass field." },
+  { name = "float_payload", args = [["bits", "u64"], ["out", "*mut f64"]], result = "std::os::raw::c_int", doc = "Extract the immutable payload of an exact heap float without conversion,\nallocation or callbacks. Returns 0 on success, -1 on a wrong kind." },
+  { name = "int_from_i64", args = [["value", "i64"]], result = "u64", doc = "Allocate an int object from a signed 64-bit value. Returns handle bits, 0 on failure." },
+  { name = "int_from_u64", args = [["value", "u64"]], result = "u64", doc = "Allocate an int object from an unsigned 64-bit value. Returns handle bits, 0 on failure." },
+  { name = "int_from_bytes", args = [["data", "*const u8"], ["len", "usize"], ["little_endian", "std::os::raw::c_int"], ["signed", "std::os::raw::c_int"]], result = "u64", doc = "Allocate an arbitrary-width int from a fixed-width byte string." },
+  { name = "int_to_bytes", args = [["bits", "u64"], ["data", "*mut u8"], ["len", "usize"], ["little_endian", "std::os::raw::c_int"], ["signed", "std::os::raw::c_int"]], result = "std::os::raw::c_int", doc = "Encode an arbitrary-width int. Returns `INT_BYTES_*`; overflow still\nfills the output with the low bytes." },
+  { name = "int_num_bits", args = [["bits", "u64"], ["out", "*mut usize"]], result = "std::os::raw::c_int", doc = "Absolute bit length. Returns 0 on success, -1 on invalid input." },
+  { name = "int_max_str_digits", args = [], result = "usize", doc = "Current `sys.get_int_max_str_digits()` authority; zero disables it." },
+  { name = "alloc_list", args = [], result = "u64", doc = "Allocate an empty list. Returns handle bits." },
+  { name = "alloc_list_presized", args = [["len", "usize"]], result = "u64", doc = "Allocate a list with its logical length established in one backing-store\nallocation. The ABI bridge owns the uninitialized-slot contract." },
+  { name = "list_append", args = [["list_bits", "u64"], ["item_bits", "u64"], ["item_ptr", "*mut crate::abi_types::PyObject"]], result = "std::os::raw::c_int", doc = "Append `item_bits` to the list at `list_bits`. `item_ptr` is the exact\noriginating C object when the append crossed from CPython, or NULL for\nruntime-only appends. Preserving this origin makes `lst[-1] is item`\nexact and avoids rematerializing scalar carriers." },
+  { name = "list_reserve_additional", args = [["list_bits", "u64"], ["additional", "usize"]], result = "std::os::raw::c_int", doc = "Reserve additional list capacity through the runtime backing owner.\nDoes not change length or element identity; returns 0 or -1 with an error." },
+  { name = "list_mutate_indices", args = [["list_bits", "u64"], ["indices", "*const usize"], ["count", "usize"], ["replacement", "*const u64"], ["future_pointers", "*const *mut crate::abi_types::PyObject"], ["future_len", "usize"]], result = "std::os::raw::c_int", doc = "Publish a fixed indexed replacement, or delete strictly increasing\nindices when replacement is NULL. The non-NULL replacement has count\nborrowed handles. Future pointers describe the exact complete C view." },
+  { name = "list_len", args = [["bits", "u64"]], result = "usize", doc = "Return the number of items in a list." },
+  { name = "list_item", args = [["bits", "u64"], ["i", "usize"]], result = "BorrowedHandleResult", doc = "Return a borrowed item, or `Missing` if out of range." },
+  { name = "list_set", args = [["list_bits", "u64"], ["i", "usize"], ["val_bits", "u64"]], result = "OwnedHandleResult", doc = "Store `val_bits` at index `i`, returning the previous owned occupant in\n`Ok(bits)`, or `Error` for an invalid receiver, index, or failed store.\nBacks the indexed `PyList_SetItem`/`SET_ITEM`\nstore: CPython stores directly (`Py_SETREF`), stealing the new reference\nand releasing the old — the ABI releases the old result and honors the steal." },
+  { name = "list_insert", args = [["list_bits", "u64"], ["where_", "isize"], ["item_bits", "u64"], ["item_ptr", "*mut crate::abi_types::PyObject"]], result = "std::os::raw::c_int", doc = "Insert `item_bits` before (clamped) index `where_` in the list, shifting\nsubsequent elements right. `item_ptr` preserves the exact originating C\nobject just like append. Returns 0 on success, -1 on any failed runtime\nor physical publication." },
+  { name = "list_sort", args = [["list_bits", "u64"]], result = "std::os::raw::c_int", doc = "Sort the list in place via the runtime comparison authority. Returns 0 on\nsuccess, -1 with a pending exception on error (uncomparable elements)." },
+  { name = "list_reverse", args = [["list_bits", "u64"]], result = "std::os::raw::c_int", doc = "Reverse the list in place. Returns 0 on success, -1 on a non-list." },
+  { name = "list_set_slice", args = [["list_bits", "u64"], ["ilow", "isize"], ["ihigh", "isize"], ["replacement", "*const u64"], ["replacement_len", "usize"], ["future_pointers", "*const *mut crate::abi_types::PyObject"], ["future_len", "usize"]], result = "std::os::raw::c_int", doc = "Replace `list[ilow:ihigh]` with one already-materialized borrowed slice.\nThe caller retains its element owners through publication. No user\niteration runs here; the exact C projection describes the same values.\nReturns 0 on success, -1 with a pending error on failure." },
+  { name = "alloc_tuple", args = [["n", "usize"]], optional = true, result = "u64", doc = "Allocate a tuple of exactly `n` uninitialized slots containing the\ncanonical runtime Missing singleton, never a valid float-zero value." },
+  { name = "tuple_set", args = [["bits", "u64"], ["i", "usize"], ["val_bits", "u64"], ["exact_pointer", "*mut crate::abi_types::PyObject"]], optional = true, result = "OwnedHandleResult", doc = "Set fixed slot `i` after the physical ABI owner admits its publication.\n`exact_pointer` is the stolen physical reference; NULL explicitly stores\nan uninitialized slot, and only then `val_bits` is ignored. Every real\nvalue (including float-zero bits) carries a non-NULL physical pointer.\nThe hook never grows the tuple. `Missing` is the successful transition\nfrom an uninitialized slot; `Ok(bits)` replaces an initialized\nslot and transfers its old runtime edge; `Error` is failure." },
+  { name = "tuple_len", args = [["bits", "u64"]], optional = true, result = "usize", doc = "Return the number of items in a tuple." },
+  { name = "tuple_hash_snapshot", args = [["bits", "u64"]], result = "crate::abi_types::Py_hash_t", doc = "Snapshot the declaring builtin hash cache without calling an item." },
+  { name = "tuple_hidden_len", args = [["bits", "u64"]], result = "usize", doc = "Exact hidden native struct-sequence extent; ordinary tuples return zero." },
+  { name = "tuple_item", args = [["bits", "u64"], ["i", "usize"]], optional = true, result = "BorrowedHandleResult", doc = "Return a borrowed physical item (including declared hidden fields), or `Missing` for an uninitialized/out-of-range slot." },
+  { name = "structseq_type_new", args = [["desc", "*const crate::abi_types::PyStructSequence_Desc"], ["static_type", "*mut crate::abi_types::PyTypeObject"]], result = "OwnedHandleResult", doc = "Native struct-sequence factory. A non-null static_type preserves that\ncaller-owned compact shell; NULL requests the ordinary heap projection.\nGeneric C declarations never gain a builtin Time/Stat/Forbidden role." },
+  { name = "structseq_new", args = [["type_bits", "u64"]], result = "OwnedHandleResult" },
+  { name = "type_runtime_slots", args = [["type_ptr", "*mut crate::abi_types::PyTypeObject"]], result = "bool", doc = "Exact runtime-owned external static slot storage. No name/flag inference." },
+  { name = "alloc_dict", args = [], result = "u64", doc = "Allocate an empty dict. Returns handle bits." },
+  { name = "mappingproxy_new", args = [["", "u64"]], result = "OwnedHandleResult", doc = "Construct the canonical runtime mappingproxy; mapping is borrowed." },
+  { name = "dict_resolve", args = [["bits", "u64"], ["merge_source", "u8"]], result = "BorrowedHandleResult", doc = "Resolve borrowed exact backing storage for dicts and managed dict subtypes.\nMissing means not a dict (or, with merge_source=1, overridden __iter__).\nError preserves the original lazy-backing allocation/storage exception." },
+  { name = "dict_mutate", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["val_bits", "u64"], ["delete", "u8"], ["publish", "Option<DictPublishCallback>"], ["context", "*mut std::ffi::c_void"]], result = "std::os::raw::c_int", doc = "Set/delete through the canonical deferred dictionary transaction. The\noptional callback publishes derived native facts after storage commit\nand before displaced key/value ownership can run Python finalizers.\nReturn 0 on success, 1 for absent deletion, or -1 with an exception." },
+  { name = "dict_get", args = [["dict_bits", "u64"], ["key_bits", "u64"], ["hash_source", "DictHashSource"], ["hash", "i64"]], result = "BorrowedHandleResult", doc = "Look up a key in admitted backing storage. Compute invokes its hash\nprotocol once; Supplied bypasses hashing and hashability checks. Equality\nfailures retain their original error; an absent key returns Missing." },
+  { name = "dict_pop", args = [["dict_bits", "u64"], ["key_bits", "u64"]], result = "OwnedHandleResult", doc = "Remove one key with one lookup; transfer its owned value or Missing." },
+  { name = "dict_len", args = [["bits", "u64"]], result = "usize", doc = "Return the number of entries in a dict." },
+  { name = "dict_snapshot", args = [["bits", "u64"], ["snapshot", "*mut crate::abi_types::DictViewState"]], result = "i32", doc = "Snapshot the borrowed combined storage while holding runtime execution custody." },
+  { name = "dict_next", args = [["dict_bits", "u64"], ["position", "*mut usize"], ["out_key", "*mut u64"], ["out_val", "*mut u64"]], result = "std::os::raw::c_int", doc = "Advance an insertion-ordered physical cursor past vacant dictionary rows.\nOn success, return 1 and publish the next position and borrowed key/value\nbits to non-null outputs. At exhaustion or for a non-dict, return 0 and\nleave every output unchanged. This hook allocates nothing and sets no\nexception. A complete walk costs O(physical extent), including holes." },
+  { name = "str_data", args = [["bits", "u64"], ["out_len", "*mut usize"]], result = "*const u8", notes = "── Data access ───────────────────────────────────────────────────────────", doc = "Return a pointer to the UTF-8 bytes of a string handle, writing the\nlength into `*out_len`. Pointer is valid until next GC cycle.\nReturns null on error." },
+  { name = "unicode_new", args = [["len", "usize"], ["maxchar", "u32"]], result = "OwnedHandleResult", doc = "Create exact Unicode construction storage with capacity for all Python\ncodepoints. The bridge owns the open-construction state until commit." },
+  { name = "unicode_commit", args = [["bits", "u64"], ["data", "*const u8"], ["len", "usize"]], result = "std::os::raw::c_int", doc = "Commit admitted Python text into reserved construction storage once." },
+  { name = "unicode_intern", args = [["bits", "u64"]], result = "OwnedHandleResult" },
+  { name = "unicode_interning", args = [["bits", "u64"]], result = "crate::abi_types::CUnicodeInterning" },
+  { name = "unicode_encode", args = [["bits", "u64"], ["encoding", "u64"], ["errors", "u64"]], result = "OwnedHandleResult", doc = "Canonical runtime codec path, including the requested error policy." },
+  { name = "bytes_data", args = [["bits", "u64"], ["out_len", "*mut usize"]], result = "*const u8", doc = "Return a pointer to the raw bytes of a bytes handle." },
+  { name = "bytes_commit", args = [["bits", "u64"], ["data", "*const u8"], ["len", "usize"]], result = "i32", doc = "Commit the C constructor's initialized tail into the reserved runtime bytes." },
+  { name = "bytes_hash_snapshot", args = [["bits", "u64"]], result = "crate::abi_types::Py_hash_t", doc = "Snapshot the immutable bytes cache without hashing the payload." },
+  { name = "bytes_hash_data", args = [["data", "*const u8"], ["len", "usize"]], result = "crate::abi_types::Py_hash_t", doc = "Hash a native extension's physical bytes using the same target seed." },
+  { name = "bytearray_snapshot", args = [["bits", "u64"], ["snapshot", "*mut ByteArrayViewState"]], result = "std::os::raw::c_int", doc = "Borrow the contents under runtime execution custody. The view must\ntake a counted export for any borrow extending past that custody." },
+  { name = "bytearray_resize", args = [["bits", "u64"], ["len", "usize"]], result = "std::os::raw::c_int", doc = "Resize canonical bytearray storage, rejecting length changes while exported." },
+  { name = "buffer_acquire", args = [["bits", "u64"], ["out_view", "*mut MoltBufferView"]], result = "std::os::raw::c_int", doc = "Acquire a typed strided buffer export owned by the runtime." },
+  { name = "buffer_release", args = [["view", "*mut MoltBufferView"]], result = "std::os::raw::c_int", doc = "Release a typed strided buffer export previously acquired from the runtime." },
+  { name = "object_get_attr", args = [["obj_bits", "u64"], ["name_bits", "u64"], ["access", "AttributeAccess"], ["dictionary", "*const u64"], ["suppress", "bool"]], result = "OwnedHandleResult", doc = "Return owned obj.name using the selected runtime attribute protocol.\nGeneric reads may replace only the instance-dictionary tier with the\nborrowed handle at `dictionary`; NULL uses the receiver's own storage.\nWith suppression, AttributeError becomes Missing; other errors survive." },
+  { name = "object_set_attr", args = [["obj_bits", "u64"], ["name_bits", "u64"], ["value_bits", "u64"], ["delete", "bool"], ["access", "AttributeMutation"]], result = "std::os::raw::c_int", doc = "Set or delete obj.name. The deletion flag is separate because a zero\nvalue payload is the valid float +0.0. Returns 0 on success, -1 on error." },
+  { name = "method_new", args = [["", "u64"], ["", "u64"]], optional = true, result = "OwnedHandleResult", doc = "C PyMethod_New policy: preserve func exactly, permit Python None receiver.\nBoth arguments borrow; success owns one canonical runtime method." },
+  { name = "method_part", args = [["", "u64"], ["", "MethodPart"]], result = "BorrowedHandleResult", doc = "Callback-free immutable field read; borrows while the method is alive." },
+  { name = "code_inspection", args = [["", "u64"], ["", "*mut CodeInspectionSnapshot"]], result = "i32" },
+  { name = "code_empty", args = [["", "*const u8"], ["", "usize"], ["", "*const u8"], ["", "usize"], ["", "i32"]], result = "OwnedHandleResult" },
+  { name = "code_from_metadata", args = [["", "*const CodeInspectionInput"]], result = "OwnedHandleResult" },
+  { name = "code_adaptive_bytes", args = [["", "u64"], ["", "*mut usize"]], result = "*const u8" },
+  { name = "code_class", args = [], result = "BorrowedHandleResult" },
+  { name = "frame_create", args = [["", "u64"], ["", "u64"], ["", "u64"]], result = "OwnedHandleResult" },
+  { name = "frame_inspection", args = [["", "u64"], ["", "FrameInspectionPart"]], result = "OwnedHandleResult" },
+  { name = "frame_thread_record", args = [], result = "u64" },
+  { name = "frame_from_thread", args = [["", "*mut crate::abi_types::PyThreadState"], ["", "FrameThreadIdentity"]], result = "OwnedHandleResult" },
+  { name = "traceback_create", args = [["", "u64"], ["", "u64"]], result = "OwnedHandleResult" },
+  { name = "traceback_inspection", args = [["", "u64"], ["", "*mut TracebackInspection"]], result = "i32" },
+  { name = "traceback_write_next", args = [["", "u64"], ["", "u64"]], result = "i32" },
+  { name = "traceback_print", args = [["", "u64"], ["", "u64"]], result = "i32" },
+  { name = "descriptor_protocol", args = [["bits", "u64"]], result = "DescriptorProtocol", doc = "Probe the managed descriptor's live type without binding or executing\nPython hooks. The C carrier's physical slots are not this authority." },
+  { name = "descriptor_get", args = [["descriptor", "u64"], ["receiver", "*const u64"], ["owner", "*const u64"]], result = "OwnedHandleResult", doc = "Bind through the runtime's descriptor authority. NULL operands mean\nabsent receiver/owner; every non-NULL payload, including zero, is a value." },
+  { name = "descriptor_set", args = [["descriptor", "u64"], ["receiver", "u64"], ["value", "*const u64"]], result = "DescriptorMutationStatus", doc = "NULL value requests deletion. Missing means no mutation protocol;\nfailure retains the descriptor body's exception instead of falling back." },
+  { name = "object_format", args = [["obj_bits", "u64"], ["spec_bits", "u64"]], result = "OwnedHandleResult", doc = "Return owned format(obj, spec), or `Error` with a pending exception." },
+  { name = "unicode_format", args = [["format_bits", "u64"], ["args_bits", "u64"]], result = "OwnedHandleResult", doc = "Explicit str percent formatting, bypassing a receiver's __mod__ override.\nBoth arguments are borrowed for this synchronous call; the result is owned." },
+  { name = "object_str", args = [["obj_bits", "u64"]], result = "OwnedHandleResult", doc = "Return owned str(obj) / repr(obj) through the runtime protocol, including\nsubclass overrides and exceptions. The ABI does not format value bytes." },
+  { name = "object_repr", args = [["obj_bits", "u64"]], result = "OwnedHandleResult" },
+  { name = "object_is_true", args = [["obj_bits", "u64"]], result = "std::os::raw::c_int", doc = "Python truth protocol, including subtype __bool__/__len__ overrides.\nReturns 0 or 1, or -1 with a pending exception." },
+  { name = "object_length", args = [["obj_bits", "u64"]], result = "isize", doc = "Python length protocol, including __index__ conversion and the signed\ntarget-pointer-width bound. Returns a nonnegative length, or -1 with a\npending exception. Physical container hooks do not implement this API." },
+  { name = "object_get_item", args = [["obj_bits", "u64"], ["key_bits", "u64"]], result = "OwnedHandleResult", doc = "Python subscription uses the live runtime class protocol, independently\nof the C carrier's physical slots and the receiver's storage tag." },
+  { name = "object_supports_subscript", args = [["obj_bits", "u64"]], result = "std::os::raw::c_int", doc = "Probe the actual subscription slot without binding a descriptor or\nconsulting instance attributes. Matches Python's mapping admission." },
+  { name = "object_set_item", args = [["obj_bits", "u64"], ["key_bits", "u64"], ["value", "*const u64"]], result = "std::os::raw::c_int", doc = "NULL value requests deletion; a non-NULL payload, including zero, is a\nPython value. Returns 0 on success or -1 with the original exception." },
+  { name = "object_get_iter", args = [["obj_bits", "u64"]], result = "OwnedHandleResult", doc = "Python iteration uses live runtime class lookup, never physical C slots." },
+  { name = "iter_check", args = [["obj_bits", "u64"]], result = "std::os::raw::c_int", doc = "Probe __next__ without binding its descriptor or calling user code." },
+  { name = "iter_next", args = [["iter_bits", "u64"], ["exhausted", "*mut std::os::raw::c_int"]], result = "OwnedHandleResult", doc = "Advance the runtime iterator and transfer one owned item or exhaustion\npayload. On success `*exhausted` is 0 for an item, 1 for completion.\nError keeps the pending exception. Zero bits is a valid float payload." },
+  { name = "sys_get_object_borrowed", args = [["name_data", "*const u8"], ["name_len", "usize"], ["policy", "SysLookupPolicy"]], result = "BorrowedHandleResult" },
+  { name = "import_module_dict_borrowed", args = [], result = "BorrowedHandleResult", doc = "Borrow the interpreter-owned import dictionary, including before sys\nbootstrap. Rebinding the public sys.modules attribute does not retarget it." },
+  { name = "import_get_module", args = [["name_bits", "u64"]], result = "OwnedHandleResult", doc = "Cache-only PyImport_GetModule lookup with target-version initialization\nprobing. Missing never loads a module; Ok transfers one owned reference." },
+  { name = "eval_get_builtins_borrowed", args = [], result = "BorrowedHandleResult", doc = "Resolve the current frame's effective builtins dict, or the interpreter\ndefault when no frame-specific override exists. Returns borrowed." },
+  { name = "classify_heap", args = [["bits", "u64"]], optional = true, result = "crate::abi_types::MoltTypeTag", notes = "── Type classification ───────────────────────────────────────────────────", doc = "Classify a heap handle into its generated physical carrier identity.\nUsed by `classify_handle` to fill in the SIMD type-tag table for heap types." },
+  { name = "object_hash", args = [["bits", "u64"]], result = "i64", doc = "Compute the CPython hash for a managed heap object. Returns `-1` only\nwith a pending exception; every real `-1` hash is normalized to `-2`." },
+  { name = "type_dict_borrowed", args = [["type_bits", "u64"]], result = "BorrowedHandleResult", doc = "Materialize and borrow the canonical dictionary of one runtime type.\nThe type retains the dictionary; the bridge projects this same object." },
+  { name = "type_metadata", args = [["type_bits", "u64"], ["field", "TypeMetadataField"]], result = "OwnedHandleResult", doc = "Return an owned current structural type field. Base may be missing;\nnames preserve their Python string bytes, including lone surrogates." },
+  { name = "type_lookup_borrowed", args = [["type_bits", "u64"], ["name_bits", "u64"], ["search_mro", "u8"]], result = "BorrowedHandleResult", doc = "Raw lookup in one declaring namespace, without descriptor binding or\ninheritance. Only the requested native member is materialized. C MRO\ntraversal retains its actual mixed foreign/runtime C3 order." },
+  { name = "type_modified", args = [["type_bits", "u64"]], doc = "Invalidate runtime observations of a managed type and its descendants.\nCallback-free and infallible; runs before native type watcher callbacks,\neven when the C view has no valid native version tag." },
+  { name = "builtin_slot_owner", args = [["descriptor", "u64"], ["name", "u16"]], result = "BorrowedHandleResult", doc = "Callback-free native declaration identity. A matching wrapper descriptor\nor constructor returns its borrowed declaring class; arbitrary Python\ncallables, including same-name functions, return Missing. Name selects a\ncanonical slot declaration, never an executable target registry." },
+  { name = "inc_ref", args = [["bits", "u64"]], notes = "── Reference counting ────────────────────────────────────────────────────", doc = "Increment the Molt reference count for a heap object." },
+  { name = "dec_ref", args = [["bits", "u64"]], doc = "Decrement the Molt reference count; deallocate if it reaches zero." },
+  { name = "ref_count", args = [["bits", "u64"]], optional = true, result = "usize", doc = "Return the current runtime strong-reference count for a heap object.\nImmortal objects return `molt_codegen_abi::IMMORTAL_REFCOUNT` widened\nto usize; this is independent of the target CPython refcount encoding." },
+  { name = "try_mark_abi_view", args = [["bits", "u64"], ["present", "std::os::raw::c_int"]], result = "std::os::raw::c_int", doc = "Mark or clear the runtime header's canonical ABI-view membership bit.\nRuntime refcount and GC hot paths use this as the lock-free negative\ntest before consulting bridge state.\nPublish or retire the canonical ABI-view fact. Publication fails when\nterminal deallocation has begun; retirement always succeeds." },
+  { name = "alloc_module", args = [["name_data", "*const u8"], ["name_len", "usize"]], result = "u64", notes = "── Module / C-extension support ─────────────────────────────────────────", doc = "Allocate a new Molt module object whose `__name__` is the UTF-8 string\nin `name_data[..name_len]`.  Returns module handle bits, 0 on failure." },
+  { name = "alloc_extension_module", args = [["name_data", "*const u8"], ["name_len", "usize"]], result = "u64", doc = "Single-phase PyModule_Create allocation, resolving the currently scoped\ninitializer's package context exactly once for a matching leaf name." },
+  { name = "module_get_dict_borrowed", args = [["module_bits", "u64"]], result = "BorrowedHandleResult", doc = "Return the runtime-owned module dict handle as a borrowed result." },
+  { name = "import_add_module_borrowed", args = [["name_data", "*const u8"], ["name_len", "usize"]], result = "BorrowedHandleResult", doc = "Atomically get or create `sys.modules[name]`, replacing an existing\nnon-module value with a fresh empty module. Returns borrowed." },
+  { name = "module_set_attr", args = [["module_bits", "u64"], ["name_data", "*const u8"], ["name_len", "usize"], ["value_bits", "u64"]], result = "std::os::raw::c_int", doc = "Set `module_bits.__dict__[name_data[..name_len]] = value_bits`.\n`module_bits` must be a Molt module handle.  Returns 0 on success, -1 on failure." },
+  { name = "module_capi_register", args = [["module_bits", "u64"], ["module_def_ptr", "usize"], ["module_state_size", "u64"], ["defer_state", "bool"], ["callbacks", "ModuleGcCallbacks"]], result = "std::os::raw::c_int", doc = "Register C-API module metadata. Multi-phase construction defers state\nallocation until execution; single-phase construction allocates now." },
+  { name = "module_capi_get_state", args = [["module_bits", "u64"]], result = "*mut u8", doc = "Return the runtime-owned C-API module state pointer for a module." },
+  { name = "module_capi_get_def", args = [["module_bits", "u64"]], result = "usize" },
+  { name = "module_state_add", args = [["module_bits", "u64"], ["module_def_ptr", "usize"]], result = "std::os::raw::c_int", doc = "Add `def -> module` to the process module-state registry." },
+  { name = "module_state_find", args = [["module_def_ptr", "usize"]], result = "BorrowedHandleResult", doc = "Find the borrowed module handle registered for a module definition\npointer. The registry retains its own strong reference." },
+  { name = "module_state_remove", args = [["module_def_ptr", "usize"]], result = "std::os::raw::c_int", doc = "Remove a module definition pointer from the module-state registry." },
+  { name = "module_exec_begin", args = [["module_bits", "u64"], ["module_def_ptr", "usize"]], result = "std::os::raw::c_int", doc = "Allocate state and mark execution before calling arbitrary slots.\n0 starts execution, 1 means already started, -1 is an error." },
+  { name = "register_c_function", args = [["meth_addr", "u64"], ["flags", "std::os::raw::c_int"], ["self_bits", "u64"], ["self_is_null", "bool"], ["defining_class_bits", "u64"], ["name_data", "*const u8"], ["name_len", "usize"]], optional = true, result = "u64", doc = "Register a `PyCFunction`-style C function pointer (`meth_addr`) as a\ncallable Molt function.  `flags` follows CPython's `METH_*` bitmask.\n`self_bits` and `defining_class_bits` are borrowed; the callable retains\nboth as traced edges. The defining class is required for `METH_METHOD`\nand must be canonical None for every other convention.\n`self_is_null` distinguishes an absent C receiver from Python None or\nany other legitimate boxed value (including floating-point zero).\n`name_data[..name_len]` is the function's `__name__`.  Returns the bits\nof the resulting owned Molt callable. Zero without an exception means\nthe convention is unsupported; zero with an exception is a construction\nfailure, and consumers must preserve it instead of taking a fallback." },
+  { name = "import_module", args = [["name_data", "*const u8"], ["name_len", "usize"]], result = "u64", doc = "Import the module named by the UTF-8 dotted path in\n`name_data[..name_len]` through the runtime import pipeline (package\ncustody, static extension registry, sys.modules cache).  Returns an\nowned module handle, or 0 on failure with the import error left in\nthe runtime pending-exception state." },
+  { name = "initialize_extension", args = [["init", "ExtensionInitCallback"], ["name_bits", "u64"], ["origin_bits", "u64"], ["spec_bits", "u64"], ["create_only", "bool"]], result = "OwnedHandleResult", doc = "Invoke PyInit under a scoped package context, then consume its result\nthrough the canonical create/publish/exec transaction. All handles are\nborrowed; the result is one owned module or an error." },
+  { name = "exception_pending", args = [], result = "std::os::raw::c_int", doc = "Return non-zero when the runtime holds a pending Python exception.\nLets ABI-side fallbacks avoid masking a real runtime error with a\nsynthetic \"without setting an exception\" message." },
+  { name = "pending_exception_class", args = [], result = "PendingExceptionClass", doc = "Borrow the current raised class without consuming its owner or\nmaterializing an exception instance or lazy traceback." },
+  { name = "object_richcompare", args = [["op", "i32"], ["left_bits", "u64"], ["right_bits", "u64"]], result = "OwnedHandleResult", doc = "Generic rich comparison for two observed managed values. `op` follows\nmolt-scalar's RichCompareOp ordinals; the result remains an owned arbitrary\nPython value. Runtime dispatch owns reflected subtype priority and the\nfinal identity/unsupported fallback. Declaring slots use shared kernels." },
+  { name = "object_richcompare_builtin", args = [["declaring_class_bits", "u64"], ["op", "i32"], ["left_bits", "u64"], ["right_bits", "u64"]], result = "OwnedHandleResult", doc = "Invoke one builtin declaring comparison slot, identified by its canonical\nruntime class identity. This bypasses outer operand overrides and returns\nowned NotImplemented for an unsupported peer; it never redispatches the\ncomplete binary operation back into the same declaring C slot." },
+  { name = "number_binary_op", args = [["op", "u32"], ["mode", "u32"], ["a_bits", "u64"], ["b_bits", "u64"]], result = "OwnedHandleResult", notes = "── Numeric protocol (PyNumber_*) ─────────────────────────────────────────\n\nThe runtime owns the single numeric authority: arbitrary-precision int\npromotion, float coercion, operator-overload dispatch, and CPython-shaped\nexception raising all live in `molt-lang-runtime`. The ABI MUST NOT\nreimplement arithmetic (that silently wraps at 64 bits and masks the\nexceptions CPython raises). These hooks route `PyNumber_*` straight to\nthat authority. Each returns an owned value on success or an explicit\nerror status with a pending exception. A successful zero is float +0.0.", doc = "Binary numeric op. `op` is a [`NumberBinaryOp`] discriminant. Returns\nan owned result, or `Error` with a pending exception." },
+  { name = "number_unary_op", args = [["op", "u32"], ["a_bits", "u64"]], result = "OwnedHandleResult", doc = "Unary numeric op. `op` is a [`NumberUnaryOp`] discriminant. Returns\nan owned result, or `Error` with a pending exception." },
+  { name = "number_power", args = [["mode", "u32"], ["a_bits", "u64"], ["b_bits", "u64"], ["mod_bits", "u64"]], result = "OwnedHandleResult", doc = "Ternary power `pow(base, exp, modulus)`. Only canonical None selects\ntwo-argument `base ** exp`; zero bits are the present float +0.0.\nReturns an owned result, or `Error` with a pending exception." },
+  { name = "target_python_version", args = [], result = "PythonVersionInfo", doc = "The admitted semantic target version, including its release metadata." },
+  { name = "dict_op", args = [["op", "u32"], ["dict_bits", "u64"]], result = "u64", notes = "── Mapping protocol (PyDict_*) ───────────────────────────────────────────\n\nThe runtime owns dict iteration (copy / keys / values / items). The ABI\nMUST NOT return an empty dict/list ignoring its argument — that is silent\ndata loss. This hook routes to the runtime dict authority. `op` is a\n[`DictOp`] discriminant. Returns result bits, or 0 with a pending exception\non error." },
+  { name = "set_op", args = [["op", "u32"], ["set_bits", "u64"]], result = "OwnedHandleResult" },
+  { name = "set_new", args = [["iterable", "BorrowedHandleResult"], ["frozen", "bool"]], result = "u64", notes = "── Set protocol (PySet_*) ────────────────────────────────────────────────\n\nThe runtime owns the single set authority (hash table, dedup, membership,\nfrozenset immutability, CPython-shaped exceptions) in\n`molt-lang-runtime`. The ABI MUST NOT fake a set with a list (no dedup, no\nhashed membership) or report every membership test as absent — both are\nsilent-wrong-answer. These hooks route `PySet_*` to that authority.", doc = "Allocate a set/frozenset. Missing omits the iterable; Ok carries every\nPython value, including float-zero bits. Returns 0 with a pending error\n(e.g. a non-iterable argument → TypeError)." },
+  { name = "set_size", args = [["set_bits", "u64"]], result = "std::os::raw::c_int", doc = "Return the number of elements in a set/frozenset, or -1 with a pending\nexception (SystemError) when `set_bits` is not a set/frozenset." },
+  { name = "set_contains", args = [["set_bits", "u64"], ["key_bits", "u64"]], result = "std::os::raw::c_int", doc = "Membership test. Returns 1 (present) / 0 (absent) / -1 with a pending\nexception on error (TypeError for an unhashable key, SystemError for a\nnon-set)." },
+  { name = "set_add", args = [["set_bits", "u64"], ["key_bits", "u64"]], result = "std::os::raw::c_int", doc = "Add `key_bits` to the set. Returns 0 on success, -1 with a pending\nexception on error (TypeError for an unhashable key, SystemError for a\nnon-set)." },
+  { name = "set_discard", args = [["set_bits", "u64"], ["key_bits", "u64"]], result = "std::os::raw::c_int", doc = "Remove `key_bits` from the set if present. Returns 1 (found and removed)\n/ 0 (absent) / -1 with a pending exception on error. Never raises\nKeyError (unlike `set.discard`)." },
+  { name = "object_dir", args = [["obj_bits", "u64"]], result = "OwnedHandleResult", notes = "── Object introspection (PyObject_Dir) ───────────────────────────────────\n\nThe runtime owns `dir(obj)` (MRO walk, `__dict__`, `__dir__`). The ABI MUST\nNOT return an empty list ignoring its argument. Returns a list handle, or 0\nwith a pending exception on error." },
+  { name = "object_call", args = [["callable_bits", "u64"], ["args_bits", "u64"], ["kwargs_bits", "u64"]], result = "OwnedHandleResult", notes = "── Call protocol (PyObject_Call) ─────────────────────────────────────────\n\nThe runtime owns the single call authority (`molt_call_bind`): compiled\nfunctions, types, bound methods, kwargs binding, and CPython-shaped\nexceptions all live there. Bridge proxies for Molt objects carry no\n`tp_call`, so `PyObject_Call` on a bridge-managed callable (e.g. numpy's\n`numpy.dtypes._add_dtype_helper`, a Molt-compiled function fetched via\n`PyObject_GetAttrString`) MUST route through this hook instead of failing\n\"'<proxy-type>' object is not callable\".", doc = "Call a Molt callable. `args_bits` is a Molt tuple handle of positional\narguments (0 = no positional args); `kwargs_bits` is a Molt dict handle\n(0 = no keyword args). Returns an owned result, or `Error` with the\nexception left in the runtime pending-exception state." },
+  { name = "object_vectorcall", args = [["callable_bits", "u64"], ["values", "*const u64"], ["positional_count", "usize"], ["names", "*const u64"], ["keyword_count", "usize"]], result = "OwnedHandleResult", doc = "Call with borrowed vector arguments without constructing a keyword dict.\n`values` contains positional values followed by keyword values; `names`\ncontains exactly `keyword_count` handles. Each pointer may be null only\nfor a zero-length span. Counts must fit a Rust slice, including the\nchecked positional-plus-keyword sum. The caller pins every input through\nreturn; the runtime owns dispatch, validation and C-API release ordering." },
+  { name = "object_is_callable", args = [["obj_bits", "u64"]], result = "std::os::raw::c_int", doc = "The same non-invoking predicate as Python callable(). A semantic class\nview does not carry the runtime's native tp_call layout." },
+  { name = "object_classinfo_match", args = [["operation", "ClassInfoOperation"], ["value_bits", "u64"], ["classinfo_bits", "u64"]], optional = true, result = "std::os::raw::c_int", doc = "Generic isinstance/issubclass authority, including class-info tuples and\nmetaclass hooks. Both inputs are borrowed. Returns 0/1 or -1 with the\ncallback/validation error left pending; it never casts class-info values\ninto physical PyTypeObject storage." },
+  { name = "foreign_new", args = [["c_ptr", "usize"]], result = "u64", notes = "── Foreign-object custody (C-extension objects into Molt) ────────────────\n\nWhen a genuine C-extension `PyObject*` (a numpy static type, an extension\ninstance, a descriptor, …) crosses *into* compiled Python, the bridge\nwraps it in a first-class Molt heap object (`TYPE_ID_FOREIGN`) so that\nMolt-side attribute access / calls resolve — the previous synthetic\n`0xA11C…` identity token was not a valid `MoltObject` bit pattern, so\n`DType.__name__` and friends failed to decode the handle. This hook\nallocates the wrapper; the runtime owns the `TYPE_ID_FOREIGN` heap type,\nits drop custody, and the getattr/setattr/call routing back through the\nobject's own CPython type slots (via `molt-cpython-abi` bridge functions).", doc = "Allocate a `TYPE_ID_FOREIGN` wrapper around the C `PyObject*` at address\n`c_ptr`. Returns the wrapper handle bits, or 0 on failure. The strong\nreference custody (`Py_INCREF` on the C object) is handled by the bridge\ncaller, not this hook." },
+  { name = "int_from_digits", args = [["digits", "*const u8"], ["len", "usize"], ["base", "u32"], ["negative", "std::os::raw::c_int"]], result = "u64", doc = "Construct one arbitrary-width integer from\nvalidated numeric digits in one owned allocation." },
+  { name = "int_from_f64_trunc", args = [["value", "f64"]], result = "u64" },
+  { name = "int_sign", args = [["bits", "u64"]], result = "std::os::raw::c_int" },
+  { name = "complex_parts", args = [["bits", "u64"], ["real", "*mut f64"], ["imag", "*mut f64"]], result = "std::os::raw::c_int" },
+  { name = "complex_from_doubles", args = [["real", "f64"], ["imag", "f64"]], result = "OwnedHandleResult" },
+  { name = "report_unraisable", args = [["context_bits", "u64"], ["type_bits", "u64"], ["value_bits", "u64"], ["traceback_bits", "u64"], ["message", "*const u8"], ["message_len", "usize"], ["err_msg", "*const u8"], ["err_msg_len", "usize"], ["has_err_msg", "std::os::raw::c_int"]], doc = "Report an already-captured C-API exception through the runtime's sole\nunraisable transaction. `message` is UTF-8 and borrowed for this call." },
+  { name = "exception_set_field", args = [["exception_bits", "u64"], ["field", "u32"], ["value_bits", "u64"], ["has_value", "std::os::raw::c_int"]], result = "std::os::raw::c_int", doc = "Replace one managed runtime exception field. Both handles are borrowed;\n`has_value == 0` means C NULL (clear cause/context/traceback). Returns\nzero on success and -1 when the exception or field value violates the\nfield contract. Cause/context C wrappers separately honor their stolen\ninput-reference contract." },
+  { name = "exception_get_field", args = [["exception_bits", "u64"], ["field", "u32"]], result = "OwnedHandleResult", doc = "Return one managed exception field as an owned handle. `Missing` means\na cleared cause/context/traceback; args always returns its tuple." },
+  { name = "runtime_class_borrowed", args = [["value_bits", "u64"]], optional = true, result = "BorrowedHandleResult", doc = "Borrow the actual runtime class of any managed value. Builtin classes\nreuse their bound static type objects; user classes reuse their managed\nType projections. This does not transfer a runtime reference." },
+  { name = "exception_layout_kind", args = [["exception_or_class_bits", "u64"]], result = "u8", doc = "Allocation-free physical layout discriminator for an exception instance\nor exception class. The bridge calls this before publishing either\nskeleton, so it must not allocate or re-enter the bridge. Returns an\n`ExceptionLayoutKind` discriminant; non-exception/unknown values return\n`u8::MAX` and fail closed." },
+  { name = "exception_snapshot", args = [["exception_bits", "u64"], ["out", "*mut ExceptionSnapshot"]], result = "std::os::raw::c_int", doc = "Capture and pin the complete runtime exception field state in one GIL\ntransaction.  On success every present field owns one handle reference." },
+  { name = "exception_commit_snapshot", args = [["exception_bits", "u64"], ["snapshot", "*const ExceptionSnapshot"]], result = "std::os::raw::c_int", doc = "Validate then publish the complete C sidecar state in one GIL\ntransaction.  No runtime field changes if validation fails." },
+  { name = "type_is_subtype", args = [["subclass_bits", "u64"], ["class_bits", "u64"]], result = "std::os::raw::c_int", doc = "Runtime MRO authority for managed type handles, including multiple\ninheritance that cannot be represented by a single C `tp_base` edge." },
+  { name = "take_pending_exception", args = [["actual_class_bits", "*mut u64"], ["traceback_bits", "*mut u64"]], result = "OwnedHandleResult", doc = "Detach the exact runtime-pending exception into the C indicator domain.\nThe result owns the exception instance. Each nonzero `actual_class_bits`\nand `traceback_bits` output independently owns one runtime reference,\nincluding on an error return; the consumer must release or transfer all\nthree owners. Native wrappers do not own their projected managed class\nor traceback handles. Zero is the intentional no-traceback sentinel." },
+  { name = "clear_pending_exception", args = [], doc = "Clear and release the runtime pending-exception indicator without\nprojecting it into the C domain." },
+  { name = "with_saved_pending_exception", args = [["callback", "SavedExceptionCallback"], ["context", "*mut std::ffi::c_void"]], doc = "Invoke `callback(context)` exactly once, synchronously, with the runtime\nraised state detached on the stack. Status 0 restores the exact incoming\nowner; status -1 retains the callback failure and ordinarily retires the\nincoming owner under it. Reserved errors already own their instances; handled\nstate stays live. Success must leave no callback error. The callback must\nnot unwind across C; neither callback nor context may escape this call." },
+  { name = "handled_exception_get", args = [], result = "OwnedHandleResult", doc = "Return the runtime's active handled exception (`sys.exception()`) as an\nowned handle. `Missing` means no exception is being handled." },
+  { name = "handled_exception_set", args = [["owned_exception_bits", "u64"]], result = "std::os::raw::c_int", doc = "Replace the runtime's active handled exception. Zero clears it; a\nnon-zero handle is owned by and always consumed by this call." },
+  { name = "native_gc_allocate", args = [["addr", "usize"]], optional = true, result = "std::os::raw::c_int", doc = "Publish a newly allocated native GC-capable node into the runtime's\nsingle mixed-node identity/epoch authority before it becomes tracked." },
+  { name = "managed_gc_control", args = [["bits", "u64"], ["action", "ManagedGcAction"]], result = "std::os::raw::c_int", doc = "Control a managed view's actual runtime object, never its physical C\nprojection. Mutations return 0 on success and -1 for invalid tracking;\nqueries return 0 or 1. Track requires an untracked GC-capable object;\nimmortal C roots remain untracked even after an explicit request.\nUntrack is idempotent. Neither operation changes allocation accounting,\nfinalizer state, reference ownership, or either pending error channel." },
+  { name = "managed_gc_traverse", args = [["bits", "u64"], ["visit", "crate::api::memory::NativeGcVisitProc"], ["context", "*mut std::ffi::c_void"]], result = "std::os::raw::c_int", doc = "Borrowed projection of the runtime's complete owned-edge inventory.\nManagedHandle edges may contain inline values; NativePointer edges retain\nphysical C identity. No callback runs while an owner storage lock is held." },
+  { name = "managed_gc_clear", args = [["bits", "u64"]], result = "std::os::raw::c_int", doc = "Run module clear, reserve and detach the canonical mutable subset, then\nrelease its owners. Preserve a nonzero callback result; allocation failure\nreturns -1 with an error before local payload mutation." },
+  { name = "native_gc_track", args = [["addr", "usize"]], result = "std::os::raw::c_int", doc = "Make an allocated native node a trial-deletion candidate. Managed bridge\nviews are never sent through this lane." },
+  { name = "native_gc_untrack", args = [["addr", "usize"]], doc = "Remove a native node from candidate traversal while retaining its\nruntime-owned allocation identity until deallocation." },
+  { name = "native_gc_defer", args = [["addr", "usize"], ["next", "usize"], ["restore_tracking", "bool"]], result = "std::os::raw::c_int", doc = "Link an existing native GC identity into the current thread's deferred\ndestruction chain without allocation, callbacks, or identity retirement.\nUntracks it and records whether resume must restore its tracked state.\nReturns 0, or -1 for invalid custody (a fatal caller invariant)." },
+  { name = "native_gc_resume", args = [["addr", "usize"]], result = "usize", doc = "Remove a queued identity's link and restore its saved tracking state.\nReturns the next address; invalid custody is fatal. No callbacks run." },
+  { name = "native_gc_deallocate", args = [["addr", "usize"]], doc = "Retire the native node identity immediately before its allocator frees\nthe address, preventing address-reuse/embedded-reinit ABA." },
+  { name = "native_gc_is_tracked", args = [["addr", "usize"]], result = "std::os::raw::c_int" },
+  { name = "native_gc_is_finalized", args = [["addr", "usize"]], result = "std::os::raw::c_int" },
+  { name = "native_gc_claim_finalizer", args = [["addr", "usize"]], result = "std::os::raw::c_int", doc = "Atomically claim a native node's one-shot finalizer. Returns 1 to the\ncaller that must run tp_finalize, 0 when already finalized/no longer\neligible, and -1 for an unknown native identity." },
+  { name = "gc_collect", args = [], result = "isize", doc = "Process both managed and native candidates in the runtime's one\ndeterministic, epoch-pinned trial-deletion graph." },
+  { name = "gc_enable", args = [], result = "std::os::raw::c_int" },
+  { name = "gc_disable", args = [], result = "std::os::raw::c_int" },
+  { name = "gc_is_enabled", args = [], result = "std::os::raw::c_int" },
+  { name = "check_signals", args = [], result = "std::os::raw::c_int", doc = "CPython `PyErr_CheckSignals`: run pending Python signal handlers when\ncalled on the registered main thread. Returns 0, or -1 with the\nhandler's exception pending in the runtime." },
+  { name = "set_interrupt", args = [["signum", "std::os::raw::c_int"]], result = "std::os::raw::c_int", doc = "CPython `PyErr_SetInterruptEx`: simulate a delivery of `signum`.\nAsync-signal-safe and callable without an attached thread state.\nReturns -1 for an out-of-range signal number, otherwise 0." },
+  { name = "set_async_exc", args = [["thread_id", "u64"], ["exception_bits", "u64"], ["present", "bool"]], result = "std::os::raw::c_int", doc = "CPython `PyThreadState_SetAsyncExc`: store the borrowed operand in\n`exception_bits` when `present`, or clear the named thread's slot.\nReturns the number of thread states modified (0 or 1). Requires the GIL." },
+  { name = "interrupt_occurred", args = [], result = "std::os::raw::c_int", doc = "CPython `PyOS_InterruptOccurred`: on the registered main thread, consume\na recorded SIGINT delivery. Returns 1 when one was recorded." },
+  { name = "notify_pending_calls", args = [], doc = "Wake the active process-main park after publishing a C pending call.\nCallable without the GIL or attached thread state; must not take a\nruntime mutex, allocate, execute a callback, or change errno." },
+  { name = "sequence_check", args = [["bits", "u64"]], result = "std::os::raw::c_int", doc = "CPython sequence admission through the runtime's raw type protocol.\nReturns 1 for a sequence, 0 otherwise, and -1 with a pending error." },
+  { name = "sequence_item", args = [["bits", "u64"], ["index", "isize"]], result = "OwnedHandleResult", doc = "Indexed sequence read, distinct from mapping subscription." },
+  { name = "object_length_hint", args = [["bits", "u64"], ["default", "isize"]], result = "isize", doc = "CPython length hint, including the supplied default and error sentinel." },
+  { name = "tuple_uses_length_hint", args = [], result = "bool", doc = "Shared target-version policy for tuple materialization's hint lookup." },
+  { name = "exception_group_admit", args = [["request", "u32"], ["type_name", "*const std::os::raw::c_char"], ["args_bits", "u64"], ["out", "*mut ExceptionGroupAdmission"]], result = "std::os::raw::c_int", doc = "CPython `BaseExceptionGroup_new` admission for a native allocation:\n`(message, exceptions)` argument shape, sequence admission,\n`PySequence_Tuple`, real item identity and the class decision for the\n[`ExceptionGroupRequest`] of the exact native type named `type_name`\n(`tp_name`). `args_bits` is a borrowed runtime tuple. Returns 0 to keep\nthe requested type or 1 to narrow to `ExceptionGroup`, with owned\nfield handles written to `out`; -1\nleaves the runtime exception pending and writes nothing." },
+  { name = "object_bytes", args = [["obj_bits", "u64"], ["special", "bool"]], result = "OwnedHandleResult", doc = "PyObject_Bytes protocol, sharing runtime byte construction without count semantics." },
+  { name = "memoryview_new", args = [["", "u64"]], result = "OwnedHandleResult" },
+  { name = "memoryview_release", args = [["", "u64"]], result = "OwnedHandleResult" },
+  { name = "memoryview_from_buffer", args = [["", "*const MoltBufferView"], ["", "*const std::ffi::c_char"], ["", "*const std::ffi::c_void"], ["", "bool"]], result = "OwnedHandleResult" },
+  { name = "memoryview_snapshot", args = [["", "u64"], ["", "*mut MemoryViewSnapshot"]], result = "MemoryViewSnapshotStatus", doc = "Snapshot storage without a user callback or owned edge transfer." },
+  { name = "private_c_heap_contains", args = [["pointer", "usize"]], result = "std::os::raw::c_int", doc = "Read-only membership in the existing source-buffer pointer registry.\nThese pointers have private storage, never a CPython PyObject prefix.\nThe callback releases all locks before returning and invokes no Python." },
+  { name = "slice_new", args = [["start", "u64"], ["stop", "u64"], ["step", "u64"]], result = "OwnedHandleResult", doc = "Construct the exact runtime slice from three borrowed, opaque values.\nNo __index__ call, coercion, or bounds normalization occurs here." },
+  { name = "slice_item", args = [["bits", "u64"], ["field", "usize"]], result = "BorrowedHandleResult", doc = "Borrow an exact slice field: 0=start, 1=stop, 2=step. Invalid input is\nError with an exception; zero bits remains a valid float-zero field." },
+  { name = "object_contains", args = [["container", "u64"], ["needle", "u64"]], result = "std::os::raw::c_int", doc = "Python containment protocol on borrowed operands: 1/0, or -1 with an\nexception. The runtime owns special lookup and builtin membership." },
+  { name = "marshal_write", args = [["", "u64"], ["", "i32"], ["", "MarshalInputOwnership"]], optional = true, result = "OwnedHandleResult", doc = "Marshal's sole runtime codec. ABI-only hosts without a runtime refuse\nthis capability; they cannot substitute another serialization format." },
+  { name = "marshal_read", args = [["", "*const u8"], ["", "usize"]], optional = true, result = "OwnedHandleResult" },
+  { name = "context_type_admit", args = [["", "usize"]], result = "i32", doc = "Context objects and bindings have one runtime owner. Optional values use\nan explicit presence flag; float +0.0 is a valid successful value.\nAdmit a known public Context static shell through its lazy class owner.\nZero means canonically bound; -1 means failure with a pending error." },
+  { name = "context_new", args = [], result = "OwnedHandleResult" },
+  { name = "context_copy_current", args = [], result = "OwnedHandleResult" },
+  { name = "context_copy", args = [["", "u64"]], result = "OwnedHandleResult" },
+  { name = "context_enter", args = [["", "u64"]], result = "i32" },
+  { name = "context_exit", args = [["", "u64"]], result = "i32" },
+  { name = "context_var_new", args = [["", "u64"], ["", "u64"], ["", "i32"]], result = "OwnedHandleResult" },
+  { name = "context_var_get", args = [["", "u64"], ["", "u64"], ["", "i32"]], result = "OwnedHandleResult" },
+  { name = "context_var_set", args = [["", "u64"], ["", "u64"]], result = "OwnedHandleResult" },
+  { name = "context_var_reset", args = [["", "u64"], ["", "u64"]], result = "i32" },
+]
+
+[cpython_unicode]
+hash_unset = -1
+kind = { one_byte = 1, two_byte = 2, four_byte = 4 }
+state = { interned = 2, kind = 3, compact = 1, ascii = 1, statically_allocated = 1 }
+interning = { not_interned = 0, interned_mortal = 1, interned_immortal = 2, interned_immortal_static = 3 }
+
+[cpython_sequence]
+hash_unset = -1
+iterator_send = { Return = 0, Error = -1, Next = 1 }
+
+[cpython_sequence.records]
+PyTupleObject = [
+  ["ob_base", "var_base"], ["ob_hash", "atomic_hash"], ["ob_item", "object_tail"],
+]
+PyListObject = [
+  ["ob_base", "var_base"], ["ob_item", "object_vector"], ["allocated", "ssize"],
+]
+PyBytesObject = [
+  ["ob_base", "var_base"], ["ob_shash", "atomic_hash"], ["ob_sval", "byte_tail"],
+]
+PySliceObject = [
+  ["ob_base", "object_base"], ["start", "object"], ["stop", "object"], ["step", "object"],
+]
+PyStructSequence_Field = [["name", "const_text"], ["doc", "const_text"]]
+PyStructSequence_Desc = [
+  ["name", "const_text"], ["doc", "const_text"], ["fields", "struct_sequence_fields"],
+  ["n_in_sequence", "int"],
+]
+
+[cpython_sequence.private_records]
+# CPython 3.15 Objects/iterobject.c: seqiterobject.
+PySeqIterObject = [["ob_base", "object_base"], ["it_index", "ssize"], ["it_seq", "object"]]
+
+[cpython_callables]
+vectorcall_spare_slot = "high_bit"
+method_flags = { varargs = 0x0001, keywords = 0x0002, noargs = 0x0004, o = 0x0008, class = 0x0010, static = 0x0020, coexist = 0x0040, fastcall = 0x0080, method = 0x0200, stackless = 0 }
+
+[cpython_callables.signatures]
+PyCFunction = ["PyCFunction", "object", "object"]
+PyCFunctionWithKeywords = ["PyCFunctionWithKeywords", "object", "object", "object"]
+PyCFunctionFast = ["PyCFunctionFast", "object", "read_only_vector", "ssize"]
+PyCFunctionFastWithKeywords = [
+  "PyCFunctionFastWithKeywords", "object", "read_only_vector", "ssize", "object",
+]
+PyCMethod = ["PyCMethod", "object", "type_pointer", "read_only_vector", "ssize", "object"]
+PyVectorcallFunc = ["vectorcallfunc", "object", "read_only_vector", "size", "object"]
+
+[cpython_callables.records]
+PyMethodDef = [
+  ["ml_name", "const_text"], ["ml_meth", "c_method_pointer"], ["ml_flags", "int"],
+  ["ml_doc", "const_text"],
+]
+PyCFunctionObject = [
+  ["ob_base", "object_base"], ["m_ml", "method_def_pointer"], ["m_self", "object"],
+  ["m_module", "object"], ["m_weakreflist", "object"], ["vectorcall", "vectorcall_pointer"],
+]
+PyCMethodObject = [["func", "c_function"], ["mm_class", "type_pointer"]]
+PyMethodObject = [
+  ["ob_base", "object_base"], ["im_func", "object"], ["im_self", "object"],
+  ["im_weakreflist", "object"], ["vectorcall", "vectorcall_pointer"],
+]
+
+[cpython_bridge_kinds]
+None = 0
+Bool = 1
+Int = 2
+Float = 3
+Str = 4
+Bytes = 5
+List = 6
+Tuple = 7
+Dict = 8
+Set = 9
+Type = 10
+Module = 11
+Complex = 13
+FrozenSet = 14
+Traceback = 15
+Exception = 16
+RuntimeCallable = 17
+MemoryView = 18
+Slice = 19
+BoundMethod = 20
+Code = 21
+Frame = 22
+ByteArray = 23
+Other = 255
+
+[cpython_bytearray.records]
+PyByteArrayObject = [
+  ["ob_base", "var_base"], ["ob_alloc", "ssize"], ["ob_bytes", "char_pointer"],
+  ["ob_start", "char_pointer"], ["ob_exports", "ssize"], ["ob_bytes_object", "object"],
+]
+
+[cpython_dict]
+unwatched = 0
+
+[cpython_dict.records]
+PyDictObject = [
+  ["ob_base", "object_base"], ["ma_used", "ssize"], ["_ma_watcher_tag", "u64"],
+  ["ma_keys", "dict_keys_pointer"], ["ma_values", "dict_values_pointer"],
+]
+
+[cpython_exceptions]
+# CPython 3.15 Include/cpython/pyerrors.h. Typed tails are in exception_kinds.toml.
+base = [
+  ["ob_base", "object"], ["dict", "pointer"], ["args", "pointer"], ["notes", "pointer"],
+  ["traceback", "pointer"], ["context", "pointer"], ["cause", "pointer"],
+  ["suppress_context", "char"],
+]
+
+[cpython_descriptors]
+wrapper_keywords = 1
+member_types = [
+  ["SHORT", 0], ["INT", 1], ["LONG", 2], ["FLOAT", 3], ["DOUBLE", 4],
+  ["STRING", 5], ["OBJECT", 6], ["CHAR", 7], ["BYTE", 8], ["UBYTE", 9],
+  ["USHORT", 10], ["UINT", 11], ["ULONG", 12], ["STRING_INPLACE", 13],
+  ["BOOL", 14], ["OBJECT_EX", 16], ["LONGLONG", 17], ["ULONGLONG", 18],
+  ["PYSSIZET", 19], ["NONE", 20],
+]
+member_flags = [
+  ["READONLY", "Py_READONLY", 0], ["AUDIT_READ", "Py_AUDIT_READ", 1],
+  ["WRITE_RESTRICTED", "_Py_WRITE_RESTRICTED", 2],
+  ["RELATIVE_OFFSET", "Py_RELATIVE_OFFSET", 3], ["AFTER_ITEMS", "_Py_AFTER_ITEMS", 4],
+]
+
+[cpython_descriptors.records]
+PyGetSetDef = [
+  ["name", "string"], ["get", "getter"], ["set", "setter"],
+  ["doc", "string"], ["closure", "void_pointer"],
+]
+PyMemberDef = [
+  ["name", "string"], ["type_", "member_type"], ["offset", "ssize"],
+  ["flags", "member_flags"], ["doc", "string"],
+]
+PyDescrObject = [
+  ["ob_base", "head"], ["d_type", "type_pointer"],
+  ["d_name", "object"], ["d_qualname", "object"],
+]
+PyMethodDescrObject = [
+  ["d_common", "descriptor"], ["d_method", "method_pointer"], ["vectorcall", "vectorcall"],
+]
+PyGetSetDescrObject = [["d_common", "descriptor"], ["d_getset", "getset_pointer"]]
+PyMemberDescrObject = [["d_common", "descriptor"], ["d_member", "member_pointer"]]
+PyWrapperBase = [
+  ["name", "string"], ["offset", "int"], ["function", "void_pointer"],
+  ["wrapper", "wrapper"], ["doc", "string"], ["flags", "int"], ["name_strobj", "object"],
+]
+PyWrapperDescrObject = [
+  ["d_common", "descriptor"], ["d_base", "wrapper_pointer"], ["d_wrapped", "void_pointer"],
+]
+PyMethodWrapperObject = [
+  ["ob_base", "head"], ["descr", "wrapper_descr_pointer"], ["self_", "object"],
+]
+
+[cpython_slots]
+id_floor = [3, 15]
+terminator = 0
+# Legacy stable IDs are indexed in their ABI order.
+type_ids = [
+  "Py_bf_getbuffer", "Py_bf_releasebuffer", "Py_mp_ass_subscript", "Py_mp_length", "Py_mp_subscript",
+  "Py_nb_absolute", "Py_nb_add", "Py_nb_and", "Py_nb_bool", "Py_nb_divmod",
+  "Py_nb_float", "Py_nb_floor_divide", "Py_nb_index", "Py_nb_inplace_add", "Py_nb_inplace_and",
+  "Py_nb_inplace_floor_divide", "Py_nb_inplace_lshift", "Py_nb_inplace_multiply", "Py_nb_inplace_or", "Py_nb_inplace_power",
+  "Py_nb_inplace_remainder", "Py_nb_inplace_rshift", "Py_nb_inplace_subtract", "Py_nb_inplace_true_divide", "Py_nb_inplace_xor",
+  "Py_nb_int", "Py_nb_invert", "Py_nb_lshift", "Py_nb_multiply", "Py_nb_negative",
+  "Py_nb_or", "Py_nb_positive", "Py_nb_power", "Py_nb_remainder", "Py_nb_rshift",
+  "Py_nb_subtract", "Py_nb_true_divide", "Py_nb_xor", "Py_sq_ass_item", "Py_sq_concat",
+  "Py_sq_contains", "Py_sq_inplace_concat", "Py_sq_inplace_repeat", "Py_sq_item", "Py_sq_length",
+  "Py_sq_repeat", "Py_tp_alloc", "Py_tp_base", "Py_tp_bases", "Py_tp_call",
+  "Py_tp_clear", "Py_tp_dealloc", "Py_tp_del", "Py_tp_descr_get", "Py_tp_descr_set",
+  "Py_tp_doc", "Py_tp_getattr", "Py_tp_getattro", "Py_tp_hash", "Py_tp_init",
+  "Py_tp_is_gc", "Py_tp_iter", "Py_tp_iternext", "Py_tp_methods", "Py_tp_new",
+  "Py_tp_repr", "Py_tp_richcompare", "Py_tp_setattr", "Py_tp_setattro", "Py_tp_str",
+  "Py_tp_traverse", "Py_tp_members", "Py_tp_getset", "Py_tp_free", "Py_nb_matrix_multiply",
+  "Py_nb_inplace_matrix_multiply", "Py_am_await", "Py_am_aiter", "Py_am_anext", "Py_tp_finalize",
+  "Py_am_send",
+]
+type_ids_reassigned = { Py_bf_getbuffer = 88, Py_bf_releasebuffer = 89, Py_mp_ass_subscript = 90, Py_mp_length = 91 }
+
+[cpython_type_spec]
+# CPython 3.15 Objects/typeobject.c configuration members and C type fields.
+offset_members = [
+  ["WeakList", "__weaklistoffset__", "tp_weaklistoffset", true],
+  ["Dictionary", "__dictoffset__", "tp_dictoffset", true],
+  ["Vectorcall", "__vectorcalloffset__", "tp_vectorcall_offset", false],
+]
+
+[cpython_type_spec.records]
+PyType_Slot = [["slot", "slot_code"], ["pfunc", "pointer"]]
+PyType_Spec = [
+  ["name", "string"], ["basicsize", "int"], ["itemsize", "int"],
+  ["flags", "unsigned_int"], ["slots", "slot_pointer"],
+]
+
+[cpython_module]
+# The legacy record accepts both the historical and 3.15 public identifiers.
+slot_ids = [
+  ["CREATE", "Py_mod_create", 1, 84], ["EXEC", "Py_mod_exec", 2, 85],
+  ["MULTIPLE_INTERPRETERS", "Py_mod_multiple_interpreters", 3, 86], ["GIL", "Py_mod_gil", 4, 87],
+]
+slot_values = [
+  ["MULTIPLE_INTERPRETERS_NOT_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED", 0],
+  ["MULTIPLE_INTERPRETERS_SUPPORTED", "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED", 1],
+  ["PER_INTERPRETER_GIL_SUPPORTED", "Py_MOD_PER_INTERPRETER_GIL_SUPPORTED", 2],
+  ["GIL_USED", "Py_MOD_GIL_USED", 0], ["GIL_NOT_USED", "Py_MOD_GIL_NOT_USED", 1],
+]
+
+[cpython_module.records]
+PyModuleDef_Slot = [["slot", "slot_code"], ["value", "slot_value"]]
+PyModuleDef_Base = [
+  ["ob_base", "head"], ["m_init", "init"], ["m_index", "ssize"], ["m_copy", "object"],
+]
+PyModuleDef = [
+  ["m_base", "base"], ["m_name", "string"], ["m_doc", "string"], ["m_size", "ssize"],
+  ["m_methods", "method_pointer"], ["m_slots", "slot_pointer"],
+  ["m_traverse", "traverse"], ["m_clear", "clear"], ["m_free", "free"],
+]
+
+[cpython_buffer]
+max_dimensions = 64
+format_capacity = 16
+geometry = ["shape", "strides", "suboffsets"]
+export_geometry = ["shape", "strides"]
+native_lease_first_owner = 1
+native_lease_owner_limit = "max_signed_native_word"
+memoryview_flags = { released = 1, c = 2, fortran = 4, scalar = 8, pil = 16, restricted = 32 }
+
+[cpython_buffer.flags]
+SIMPLE = [0]
+WRITABLE = [0x0001]
+WRITEABLE = ["WRITABLE"]
+FORMAT = [0x0004]
+ND = [0x0008]
+STRIDES = [0x0010, "ND"]
+C_CONTIGUOUS = [0x0020, "STRIDES"]
+F_CONTIGUOUS = [0x0040, "STRIDES"]
+ANY_CONTIGUOUS = [0x0080, "STRIDES"]
+INDIRECT = [0x0100, "STRIDES"]
+CONTIG_RO = ["ND"]
+CONTIG = ["ND", "WRITABLE"]
+STRIDED_RO = ["STRIDES"]
+STRIDED = ["STRIDES", "WRITABLE"]
+RECORDS_RO = ["STRIDES", "FORMAT"]
+RECORDS = ["STRIDES", "FORMAT", "WRITABLE"]
+FULL_RO = ["INDIRECT", "FORMAT"]
+FULL = ["INDIRECT", "FORMAT", "WRITABLE"]
+READ = [0x0100]
+WRITE = [0x0200]
+
+[cpython_buffer.records]
+Py_buffer = [
+  ["buf", "void_pointer"], ["obj", "object"], ["len", "ssize"],
+  ["itemsize", "ssize"], ["readonly", "int"], ["ndim", "int"],
+  ["format", "char_pointer"], ["shape", "dimensions_pointer"],
+  ["strides", "dimensions_pointer"], ["suboffsets", "dimensions_pointer"],
+  ["internal", "void_pointer"],
+]
+PyMemoryViewObject = [
+  ["ob_base", "var_base"], ["mbuf", "managed_buffer_pointer"],
+  ["hash", "ssize"], ["flags", "int"], ["exports", "ssize"],
+  ["view", "descriptor"], ["weakreflist", "object"], ["ob_array", "dimensions_tail"],
+]
+
+[cpython_buffer.private_records]
+PythonBufferExport = [
+  ["object", "object_head"], ["exporter", "object"], ["view", "descriptor"],
+]
+PyMoltBufferExportLease = [
+  ["owner", "molt_handle"], ["base", "molt_handle"], ["ndim", "uint32"],
+  ["_reserved", "uint32"], ["format", "molt_format"],
+]
+PyNativeMemoryViewExport = [["references", "atomic_native_word"], ["master", "descriptor"]]
+
+[cpython_buffer.molt_records]
+MoltBufferView = [
+  ["data", "byte_pointer"], ["len", "uint64"], ["backing_capacity", "uint64"],
+  ["readonly", "uint32"], ["ndim", "uint32"], ["itemsize", "uint64"],
+  ["offset", "intptr"], ["owner", "molt_handle"], ["base", "molt_handle"],
+  ["shape", "molt_dimensions"], ["strides", "molt_dimensions"], ["format", "molt_format"],
+]
+
+[cpython_capsule.records]
+PyCapsuleObject = [
+  ["ob_base", "object_base"], ["pointer", "void_pointer"], ["name", "const_text"],
+  ["context", "void_pointer"], ["destructor", "capsule_destructor"],
+  ["traverse_func", "native_traverse"], ["clear_func", "native_clear"],
+]
+
+[cpython_datetime]
+capsule_name = "datetime.datetime_CAPI"
+import_macro = "PyDateTime_IMPORT"
+date_fields = [["year", 2], ["month", 1], ["day", 1]]
+time_fields = [["hour", 1], ["minute", 1], ["second", 1], ["microsecond", 3]]
+hash_unset = -1
+
+[cpython_datetime.signatures]
+date = ["int", "int", "int", "type_pointer"]
+date_and_time = ["int", "int", "int", "int", "int", "int", "int", "object", "type_pointer"]
+time = ["int", "int", "int", "int", "object", "type_pointer"]
+delta = ["int", "int", "int", "int", "type_pointer"]
+timezone = ["object", "object"]
+datetime_timestamp = ["object", "object", "object"]
+date_timestamp = ["object", "object"]
+date_and_time_fold = ["int", "int", "int", "int", "int", "int", "int", "object", "int", "type_pointer"]
+time_fold = ["int", "int", "int", "int", "object", "int", "type_pointer"]
+
+[cpython_datetime.records]
+PyDateTime_Delta = [
+  ["ob_base", "object_base"], ["hashcode", "hash"], ["days", "int"],
+  ["seconds", "int"], ["microseconds", "int"],
+]
+PyDateTime_TZInfo = [["ob_base", "object_base"]]
+PyDateTime_Date = [
+  ["ob_base", "object_base"], ["hashcode", "hash"], ["hastzinfo", "char"],
+  ["data", "date_data"],
+]
+PyDateTime_Time = [
+  ["ob_base", "object_base"], ["hashcode", "hash"], ["hastzinfo", "char"],
+  ["data", "time_data"], ["fold", "byte"], ["tzinfo", "object"],
+]
+PyDateTime_DateTime = [
+  ["ob_base", "object_base"], ["hashcode", "hash"], ["hastzinfo", "char"],
+  ["data", "datetime_data"], ["fold", "byte"], ["tzinfo", "object"],
+]
+PyDateTime_TimeZone = [["ob_base", "object_base"], ["offset", "object"], ["name", "object"]]
+PyDateTime_CAPI = [
+  ["DateType", "type_pointer"], ["DateTimeType", "type_pointer"], ["TimeType", "type_pointer"],
+  ["DeltaType", "type_pointer"], ["TZInfoType", "type_pointer"], ["TimeZone_UTC", "object"],
+  ["Date_FromDate", "date"], ["DateTime_FromDateAndTime", "date_and_time"],
+  ["Time_FromTime", "time"], ["Delta_FromDelta", "delta"],
+  ["TimeZone_FromTimeZone", "timezone"], ["DateTime_FromTimestamp", "datetime_timestamp"],
+  ["Date_FromTimestamp", "date_timestamp"], ["DateTime_FromDateAndTimeAndFold", "date_and_time_fold"],
+  ["Time_FromTimeAndFold", "time_fold"],
+]
+
+[frame_bindings]
+words = [
+  "code", "state", "count", "source", "locals", "history", "location_pointer",
+  "location_frozen", "identity_owners", "frame_object", "back",
+]
+sources = { live_homes = 1, live_activation = 2, retired = 4, detached = 8, suspended_splice = 36 }
+optimized_bit = 4
+policy_shift = 8
+policy_flags = [
+  "pep667", "descending", "keeps_history", "releases_unstarted",
+  "clear_message_315", "unlinks_generator_caller",
+]
+plan_policy_shift = 32
+plan_optimized_bit = 63
 
 [buffer2d_storage]
 dimension_words = ["rows", "cols"]
+packed_element = "i64"
 boxed_tag = 1
 packed_tag = 2
 
-[c_heap_header]
-# Source-recompiled extension objects have a separate count and kind domain.
-fields = [
-  { rust = "magic", c = "magic", carrier = "u64" },
-  { rust = "refcnt", c = "refcnt", carrier = "u32" },
-  { rust = "kind", c = "kind", carrier = "kind" },
-  { rust = "type_ptr", c = "type", carrier = "type_pointer" },
-  { rust = "dealloc", c = "dealloc", carrier = "destructor" },
+[module_registry_records]
+header = [
+  ["magic", "u64"], ["schema", "u32"], ["count", "u32"], ["digest", "digest"],
+  ["names_length", "u64"], ["origins_length", "u64"], ["portions_length", "u64"],
+  ["globals_length", "u64"], ["roots_fingerprint", "u64"], ["manifest_fingerprint", "u64"],
+  ["phf_seed", "u64"], ["phf_buckets", "u32"], ["reserved", "u32"],
 ]
-magic = 0x4d4f4c54434f424a
-immortal = 0xffffffff
-kind_tag_shift = 8
-kind_tag_width = 8
-object_tag = 0x41
-type_tag = 0x54
+row = [
+  ["name_offset", "u32"], ["name_length", "u32"], ["init_ptr", "u64"],
+  ["parent", "u32"], ["alias_target", "u32"], ["kind", "u8"], ["flags", "u8"],
+  ["runtime_root", "u8"], ["reserved_tag", "u8"],
+  ["origin_offset", "u32"], ["origin_length", "u32"],
+  ["portions_offset", "u32"], ["portions_length", "u32"], ["reserved", "u32"],
+  ["globals_offset", "u32"], ["globals_length", "u32"],
+]
+displacement = [["first", "u32"], ["second", "u32"]]
+slot = [["row", "u32"]]
+name_length = [["length", "u32"]]
+
+[module_registry_policy]
+schema = 8
+magic = "MOLTMOD8"
+absent_module = 4294967295
+absent_root = 255
+kinds = { source = 0, extension = 1, alias = 2, namespace_parent = 3, runtime_builtin = 4 }
+flags = ["reinit_resurrect", "package", "has_body", "has_location", "stdlib_provider", "fixed"]
+module_states = { uninit = 0, initializing = 1, ready = 2, tombstone = 3, replaced = 4, retired = 6 }
+ready_word = "u64"
 
 [class_storage]
 words = [
@@ -208,13 +1437,76 @@ reference_order = [
   "dataclass_init_template", "struct_sequence",
 ]
 optional_tail = "struct_sequence"
+# The class's layout-policy scalar owns flags and three packed identities.
+layout_policy_fields = [["instance_shape", 8, 16], ["exception_root", 24, 8], ["instance_kind", 32, 32]]
+layout_policy_flags = ["NotBase", "Immutable", "InstanceKindExplicit", "InstanceShapeExplicit", "DefinitionFinished", "ExceptionRootExplicit", "DefinitionFinishing", "RuntimeRetiring"]
+# The class declaration word keeps object-owned policy and native capabilities.
+native_protocol_shift = 13
+native_protocol_slots = [
+  ["SequenceLength", "sequence"], ["SequenceConcat", "sequence"],
+  ["SequenceRepeat", "sequence"], ["SequenceItem", "sequence"],
+  ["SequenceAssignItem", "sequence"], ["SequenceContains", "sequence"],
+  ["SequenceInPlaceConcat", "sequence"], ["SequenceInPlaceRepeat", "sequence"],
+  ["MappingLength", "mapping"], ["MappingSubscript", "mapping"],
+  ["MappingAssignSubscript", "mapping"],
+]
+field_record = ["map", "rows"]
+field_row = ["name", "offset", "kind"]
+field_kinds = [["Inferred", "ordinary", 0], ["DeclaredSlot", "ordinary", 1], ["Int", "scalar", 2], ["Float", "scalar", 3]]
+slot_record = ["names", "policy"]
+slot_policy_flags = ["allows_dict", "allows_weakref", "variable_sized"]
+intrinsic_scalar_byte_offset = 0
+builtin_exception_shift = 32
+builtin_exception_bits = 16
+abstract_bit = 63
+has_subclass_bit = 62
+# CPython type flags read by match and collections.abc registration:
+# Py_TPFLAGS_SEQUENCE, Py_TPFLAGS_MAPPING and _Py_TPFLAGS_MATCH_SELF.
+pattern_flag_bits = [["sequence", 48], ["mapping", 49], ["match_self", 50]]
+
+[class_storage.scalar_words]
+cached_size = "atomic_usize"
+declarations = "declarations"
+definition = "atomic_u64"
+layout_policy = "layout_policy"
+layout_version = "atomic_u64"
+lifecycle_plan = "atomic_u64"
+native_next = "atomic_u64"
+
+[class_storage.declaration_bits]
+ExtensionLoader = 0
+IntrinsicLayout = 1
+IntValue = 2
+FloatValue = 3
+NativeSlotLayout = 4
+VariableSizedInstance = 5
+InstanceDictionary = 6
+InstanceWeakrefs = 7
+NativeNamespacePublished = 8
+BuiltinClass = 9
+StaticType = 10
+BuiltinException = 11
+SemanticPolicySealed = 12
+StructSequence = 24
+
+[builtin_type_tags]
+# Frontend-emitted class queries first, followed by runtime-only query results.
+retired = [16]
+tags = [
+  ["Int", 1, "int"], ["Float", 2, "float"], ["Bool", 3, "bool"],
+  ["Str", 5, "str"], ["Bytes", 6, "bytes"], ["ByteArray", 7, "bytearray"],
+  ["List", 8, "list"], ["Tuple", 9, "tuple"], ["Dict", 10, "dict"],
+  ["Set", 17, "set"], ["FrozenSet", 18, "frozenset"], ["Range", 11, "range"],
+  ["Slice", 12, "slice"], ["MemoryView", 15, "memoryview"],
+  ["Object", 100, "object"], ["Type", 101, "type"],
+  ["ClassMethod", 226, "classmethod"], ["StaticMethod", 227, "staticmethod"],
+  ["Property", 228, "property"], ["Super", 229, "super"],
+  ["BaseException", 102, "BaseException"], ["Exception", 103, "Exception"],
+  ["Any", 0, ""], ["None", 4, ""], ["Buffer2D", 14, ""], ["Complex", 19, ""],
+]
 
 # The entry is a native code address or a wasm table index. The writable
 # prefix before registered owns the class, function and right-aligned defaults.
-# Shape captures the receiver header's allocation class and auxiliary kind.
-# Version is the admitting class layout epoch. Dict is the instance dictionary
-# offset, or the no-dictionary sentinel. Registered marks teardown custody.
-# Name owns the interned attribute, initialized on the first miss.
 # Name length and lookup are immutable, followed by the UTF-8 name bytes.
 [method_site_storage]
 fields = [
@@ -247,11 +1539,21 @@ flag_bits = 16
 fields = ["size_class", "field_words", "object_bytes"]
 field_bits = 16
 
+[class_lifecycle_plan.builtin_anchors]
+phases = ["published", "breaking_cycles", "cycles_broken", "releasing", "released"]
+steps = [
+  ["begin_cycle_break", "cycle break"],
+  ["complete_cycle_break", "cycle break completion"],
+  ["begin_release", "release"],
+  ["complete_release", "release completion"],
+]
+
 [gc_layout]
 generations = 3
 generation_bits = 2
 tracked_bit = 0
 member_words = ["slot", "ordinal"]
+target_features = ["tracks_empty_dicts", "reports_collection_cost", "counts_trashcan_nesting"]
 
 [thread_record]
 # Each field after the exception byte begins an aligned execution word.
@@ -266,6 +1568,27 @@ entry_words = [
   "refcount_admission", "profile_enabled", "terminal_release", "object_class",
   "gc_record", "missing_slot",
 ]
+refcount_admission = { runtime = 0, attached_plain = 1, attached_frame_owners = 3 }
+
+[thread_record.pending_work_bits]
+signals = 0
+garbage_collection = 1
+pool_retirement = 2
+pending_calls = 3
+gil_drop_request = 4
+async_exception = 5
+
+[thread_record.execution_custody]
+gil_lane_bits = 8
+held_gil = 1
+logical_suspension = 0
+flags = [
+  "clear_worker_state",
+  "established_attachment",
+  "destroy_thread_state",
+  "established_cext_context",
+  "resumed_attachment",
+]
 
 [frame_record]
 # Header fields are in storage order, immediately before the homes base.
@@ -274,11 +1597,513 @@ flags = ["observed", "owned", "chunk_first", "stateful"]
 home = ["kind", "bits"]
 home_kinds = { unbound = 0, plain = 1, raw_int = 2, cell = 3, private_cell = 5 }
 home_reference_bit = 0
+retired_malformed_home_kind = -1
 entry_custody_adopts = 1
+spliced_home_key_spaces = { code_slot = 0, stateful_offset = 1 }
+
+[activation_layout]
+# The optional auxiliary prefix carries state and strong frame edges; raw
+# record words follow it. The runtime allocates and retires the tail.
+sidecar_words = [
+  "class_edge", "poll_fn", "state", "shape", "frame_globals", "frame_builtins",
+  "frame_code", "frame_awaited", "frame_locals_phase", "frame_bindings",
+  "frame_exceptions",
+]
+sidecar_tail = [
+  { name = "extent", storage = "target_extent" },
+  { name = "raised_exception", storage = "target_pointer" },
+  { name = "frame_function", storage = "boxed_word" },
+  { name = "frame_record", storage = "frame_record" },
+]
+generator_words = ["send", "throw", "state", "name", "yield_from", "qualname"]
+generator_edges = ["send", "throw", "name", "yield_from", "qualname"]
+generator_resume_returned = -9223372036854775808
+generator_states = ["created", "suspended", "executing", "completed", "cleared"]
+frame_locals_prestart_bit = 62
+frame_locals_initial_phase = 1
+task_kinds = ["future", "generator", "coroutine"]
+asyncgen_words = ["generator", "running", "pending", "firstiter", "finalizer"]
+asyncgen_owned = ["pending", "running", "generator", "finalizer"]
+asyncgen_awaitable_words = ["generator", "op", "arg"]
+asyncgen_ops = ["anext", "asend", "athrow", "aclose"]
+asyncgen_resume_states = ["unstarted", "resuming"]
+
+[activation_layout.async_io_payloads]
+AsyncFdWatcherPayload = ["registry", "fileno", "callback", "args", "events", "wait"]
+AsyncServerAcceptPayload = [
+  "sock", "callback", "loop_bits", "reader_ctor", "writer_ctor", "closed_probe", "fd", "wait",
+]
+AsyncSocketAcceptPayload = ["sock", "fd", "wait"]
+AsyncSocketConnectPayload = ["sock", "addr", "fd", "wait"]
+AsyncSocketReaderReadPayload = ["reader", "n", "fd", "wait"]
+AsyncSocketReaderReadlinePayload = ["reader", "fd", "wait"]
+AsyncSocketReceivePayload = ["sock", "size", "fd", "wait"]
+AsyncSocketReceiveIntoPayload = ["sock", "buf", "nbytes", "fd", "wait"]
+AsyncSocketSendAllPayload = ["sock", "data", "total", "dlen", "fd", "wait"]
+AsyncSocketSendToPayload = ["sock", "data", "addr", "fd", "wait"]
+AsyncStreamReadPayload = ["reader", "n", "wait"]
+AsyncStreamReadlinePayload = ["reader", "wait"]
+AsyncStreamSendAllPayload = ["stream", "data", "wait"]
+
+[activation_layout.io_wait]
+prefix = ["target", "events"]
+tail = ["timeout_or_deadline"]
+states = ["initial", "registered"]
+
+[activation_layout.io_readiness]
+events = ["read", "write", "error"]
+
+[activation_layout.fixed_payloads]
+AnextDefaultPayload = ["raw_awaitable", "default_value", "awaitable"]
+AsyncSleepPayload = ["delay_or_deadline", "result"]
+AwaitIteratorPayload = ["iterator", "yielded", "child", "thrown"]
+ContextlibAsyncGenEnterPayload = ["generator", "awaitable"]
+ContextlibAsyncGenExitPayload = [
+  "generator", "exc_type", "exception", "traceback", "awaitable", "mode", "normalized_exc",
+]
+ContextlibAsyncExitStackEnterPayload = ["handle", "manager", "awaitable"]
+ContextlibAsyncExitStackExitPayload = [
+  "handle", "cur_type", "cur_exc", "cur_tb", "received_exc", "suppressed",
+  "active_await", "active_kind", "cur_exc_owned",
+]
+CoroutineWrapperPayload = ["coroutine"]
+PromisePayload = ["completion"]
+
+[activation_layout.fixed_payload_states]
+AnextDefaultPhase = ["initial", "awaiting"]
+AsyncSleepPhase = ["initial", "registered"]
+ContextlibPollPhase = ["initial", "awaiting"]
+ContextlibAsyncGenExitMode = ["initial", "next", "throw"]
+ContextlibExitStackAwait = ["inactive", "exit", "callback"]
+PromiseCompletion = ["pending", "result", "exception"]
+
+[function_payload]
+prefix = [
+  "identity", "arity", "dict", "closure", "code", "trampoline",
+  "annotations", "annotate", "call_target", "globals", "mutation_version",
+  "builtins", "call_abi",
+]
+metadata = [
+  "name", "qual_name", "doc", "text_signature", "module", "self_value", "owner",
+  "defaults", "keyword_defaults", "argument_names", "positional_only",
+  "keyword_only_names", "varargs", "var_keywords", "bind_kind",
+]
+metadata_projections = ["builtins", "code", "globals"]
+retire_prefix = ["closure", "code", "annotations", "annotate", "globals", "builtins"]
+call_abi_kinds = ["positional", "lexical_closure_first", "opaque_context_first"]
+adopting_custody_bit = 8
+
+[code_payload]
+fields = [
+  "filename", "name", "firstlineno", "linetable", "varnames", "names",
+  "argcount", "posonlyargcount", "kwonlyargcount", "identity", "trampoline",
+  "callable_arity", "arg_names", "posonly", "kwonly", "vararg", "varkw",
+  "frame_slot", "execution_kind", "freevars", "cellvars", "call_abi",
+  "gpu_descriptor", "qualname", "doc", "auxiliary", "scope", "call_target",
+]
+owned = [
+  "filename", "name", "linetable", "varnames", "names", "arg_names", "posonly",
+  "kwonly", "vararg", "varkw", "freevars", "cellvars", "gpu_descriptor",
+  "qualname", "doc",
+]
+lexical = ["freevars", "cellvars"]
+signature = ["arg_names", "posonly", "kwonly", "vararg", "varkw"]
+scope_kinds = ["function", "module", "class_body"]
+
+[c_heap_header]
+# Source-recompiled extension objects have a separate count and kind domain.
+fields = [
+  { rust = "magic", c = "magic", carrier = "u64" },
+  { rust = "refcnt", c = "refcnt", carrier = "count" },
+  { rust = "kind", c = "kind", carrier = "kind" },
+  { rust = "type_ptr", c = "type", carrier = "type_pointer" },
+  { rust = "dealloc", c = "dealloc", carrier = "destructor" },
+]
+magic = 0x4d4f4c54434f424a
+dead = 0
+unique = 1
+immortal = 0xffffffff
+kind_tag_shift = 8
+kind_tag_width = 8
+object_tag = 0x41
+type_tag = 0x54
 
 [generated_object_identity]
-revision = 35
-fingerprint = "b95d411b1456ff40"
+revision = 82
+fingerprint = "e37d197b5aeed189"
+
+[namespace_storage]
+bindings = ["slots", "cells", "ready"]
+index_bytes = 4
+
+[class_shaped_storage]
+module_prefix = ["name_bits"]
+instance_tail = ["dict_bits"]
+dict_subclass_tail = ["backing_bits", "instance"]
+sentinel_prefix = ["name", "module", "representation"]
+mapping_proxy_prefix = ["mapping"]
+compiled_extension_loader_prefix = ["requested"]
+
+[class_shaped_storage.operator_getters]
+itemgetter = ["items"]
+attrgetter = ["attrs"]
+methodcaller = ["name", "args", "kwargs"]
+
+[class_shaped_storage.functools]
+partial = ["func", "args", "kwargs"]
+cmpkey = ["obj", "cmp"]
+lru = [
+  ["func", "boxed"], ["maxsize", "boxed"], ["typed", "boxed"], ["cache", "boxed"],
+  ["order", "order"], ["hits", "signed"], ["misses", "signed"], ["cache_info_type", "boxed"],
+]
+
+[class_shaped_storage.frames]
+object_tail = ["location_owner", "bindings"]
+bindings_tail = ["source", "trailing"]
+
+[class_shaped_storage.struct_sequence]
+spec_fields = ["names", "docs", "visible", "constructor", "name", "doc"]
+constructors = ["sequence", "forbidden", "stat", "time"]
+stat_visible = [
+  "mode", "ino", "dev", "nlink", "uid", "gid", "size",
+  "atime_seconds", "mtime_seconds", "ctime_seconds",
+]
+stat_hidden = ["atime", "mtime", "ctime", "atime_ns", "mtime_ns", "ctime_ns"]
+stat_time_defaults = [
+  ["atime_seconds", "atime"], ["mtime_seconds", "mtime"], ["ctime_seconds", "ctime"],
+]
+stat_platform = [
+  ["blksize", "posix_wasi"], ["blocks", "posix_wasi"], ["rdev", "posix_wasi"],
+  ["flags", "bsd"], ["gen", "bsd"], ["birthtime", "birthtime"],
+  ["birthtime_ns", "windows"], ["file_attributes", "windows"],
+  ["fstype", "solaris"], ["reparse_tag", "windows"],
+]
+time_visible = ["year", "mon", "mday", "hour", "min", "sec", "wday", "yday", "isdst"]
+time_hidden = ["zone", "gmtoff"]
+
+[class_shaped_storage.struct_sequence.stat_docs]
+mode = "protection bits"
+ino = "inode"
+dev = "device"
+nlink = "number of hard links"
+uid = "user ID of owner"
+gid = "group ID of owner"
+size = "total size, in bytes"
+atime_seconds = "integer time of last access"
+mtime_seconds = "integer time of last modification"
+ctime_seconds = "integer time of last change"
+atime = "time of last access"
+mtime = "time of last modification"
+ctime = "time of last change"
+atime_ns = "time of last access in nanoseconds"
+mtime_ns = "time of last modification in nanoseconds"
+ctime_ns = "time of last change in nanoseconds"
+blksize = "blocksize for filesystem I/O"
+blocks = "number of blocks allocated"
+rdev = "device type (if inode device)"
+flags = "user defined flags for file"
+gen = "generation number"
+birthtime = "time of creation"
+birthtime_ns = "time of creation in nanoseconds"
+file_attributes = "Windows file attribute bits"
+fstype = "Type of filesystem"
+reparse_tag = "Windows reparse tag"
+
+[native_descriptor_storage]
+references = ["owner", "name", "doc", "getter", "setter", "deleter"]
+flavors = [
+  "member", "get_set", "managed_slot", "instance_dictionary",
+  "callable_get_set", "root_metadata", "callable_member", "instance_weakref",
+]
+flavor_bits = 8
+operation_bits = 32
+family_bits = 8
+families = [
+  "no_selector", "struct_sequence", "callable", "root_metadata", "exception",
+  "wrapper", "numeric", "io", "partial", "sentinel", "context",
+]
+
+[native_descriptor_storage.selectors]
+NumericMember = { first = 1, cases = ["integer_real", "integer_imag", "integer_denominator", "float_real", "float_imag", "complex_real", "complex_imag"] }
+IoOperation = { first = 1, cases = ["dictionary", "closed", "name", "mode", "encoding", "errors", "newlines", "line_buffering", "write_through", "buffer", "closefd", "raw"] }
+PartialMember = { first = 0, cases = ["function", "arguments", "keywords", "dictionary"] }
+SentinelMember = { first = 0, cases = ["name", "module"] }
+WrapperMemberSelector = { first = 1, cases = [
+  "primary_reference", "setter", "deleter", "doc", "name", "abstract", "dictionary",
+  "lazy_metadata", "super_type", "super_receiver", "super_receiver_class",
+  "coroutine_running", "coroutine_frame", "coroutine_code", "coroutine_await",
+] }
+
+[wrapper_storage]
+function = ["function"]
+bound_method = ["function", "receiver", "module"]
+property_references = ["getter", "setter", "deleter", "doc", "name"]
+property_scalars = ["getter_doc"]
+super_references = ["type_bits", "receiver", "receiver_class"]
+
+[cpython_refcount]
+# CPython 3.15 Include/{object,refcount}.h, GIL C object view.
+native_fields = [
+  { name = "count", c = "ob_refcnt", bytes = 4 },
+  { name = "overflow", c = "ob_overflow", bytes = 2 },
+  { name = "flags", c = "ob_flags", bytes = 2 },
+]
+immortal_minimum_64 = 0x80000000
+immortal_initial_64 = 0xc0000000
+immortal_minimum_32 = 0x40000000
+immortal_initial_32 = 0x50000000
+static_immortal_initial_32 = 0x70000000
+static_flags_64 = 5
+
+[cpython_long]
+# CPython 3.15 Include/{cpython/longintrepr,internal/pycore_long}.h.
+digit_bytes = 4
+digit_bits = 30
+signs = ["positive", "zero", "negative"]
+sign_bits = 2
+small_integer_bit = 2
+small_negative_count = 5
+small_nonnegative_count = 1025
+
+[cpython_scalar]
+comparison_codes = [
+  ["Lt", "Py_LT", 0], ["Le", "Py_LE", 1], ["Eq", "Py_EQ", 2],
+  ["Ne", "Py_NE", 3], ["Gt", "Py_GT", 4], ["Ge", "Py_GE", 5],
+]
+module_api_version = 1013
+converter_cleanup = 0x20000
+print_raw = 1
+
+[cpython_scalar.gc_edge]
+tags = { ManagedHandle = 0, NativePointer = 1 }
+tag_bytes = 1
+reserved_bytes = 7
+payload_bytes = 8
+
+[cpython_scalar.records]
+# CPython 3.15 Include/object.h and Include/cpython/{longintrepr,floatobject,complexobject}.h.
+PyObject = [["refcount", "c_refcount"], ["ob_type", "type_pointer"]]
+PyVarObject = [["ob_base", "object_head"], ["ob_size", "ssize"]]
+PyLongValue = [["lv_tag", "long_tag"], ["ob_digit", "digit_tail"]]
+PyLongObject = [["ob_base", "object_head"], ["long_value", "long_value"]]
+PyFloatObject = [["ob_base", "object_head"], ["ob_fval", "double"]]
+Py_complex = [["real", "double"], ["imag", "double"]]
+PyComplexObject = [["ob_base", "object_head"], ["cval", "complex_pair"]]
+
+[cpython_type]
+# CPython 3.15 Include/object.h, GIL type flags.
+zero_flags = ["Py_TPFLAGS_DEFAULT", "Py_TPFLAGS_CHECKTYPES", "Py_TPFLAGS_HAVE_NEWBUFFER"]
+
+[cpython_type.flag_bits]
+Py_TPFLAGS_MANAGED_WEAKREF = 3
+Py_TPFLAGS_MANAGED_DICT = 4
+Py_TPFLAGS_SEQUENCE = 5
+Py_TPFLAGS_MAPPING = 6
+Py_TPFLAGS_DISALLOW_INSTANTIATION = 7
+Py_TPFLAGS_IMMUTABLETYPE = 8
+Py_TPFLAGS_HEAPTYPE = 9
+Py_TPFLAGS_BASETYPE = 10
+Py_TPFLAGS_HAVE_VECTORCALL = 11
+Py_TPFLAGS_READY = 12
+Py_TPFLAGS_READYING = 13
+Py_TPFLAGS_HAVE_GC = 14
+Py_TPFLAGS_METHOD_DESCRIPTOR = 17
+Py_TPFLAGS_HAVE_VERSION_TAG = 18
+Py_TPFLAGS_VALID_VERSION_TAG = 19
+Py_TPFLAGS_IS_ABSTRACT = 20
+_Py_TPFLAGS_MATCH_SELF = 22
+Py_TPFLAGS_ITEMS_AT_END = 23
+Py_TPFLAGS_LONG_SUBCLASS = 24
+Py_TPFLAGS_LIST_SUBCLASS = 25
+Py_TPFLAGS_TUPLE_SUBCLASS = 26
+Py_TPFLAGS_BYTES_SUBCLASS = 27
+Py_TPFLAGS_UNICODE_SUBCLASS = 28
+Py_TPFLAGS_DICT_SUBCLASS = 29
+Py_TPFLAGS_BASE_EXC_SUBCLASS = 30
+Py_TPFLAGS_TYPE_SUBCLASS = 31
+
+[cpython_type.signatures]
+unaryfunc = ["object", "object"]
+binaryfunc = ["object", "object", "object"]
+ternaryfunc = ["object", "object", "object", "object"]
+inquiry = ["int", "object"]
+lenfunc = ["ssize", "object"]
+ssizeargfunc = ["object", "object", "ssize"]
+ssizessizeargfunc = ["object", "object", "ssize", "ssize"]
+ssizeobjargproc = ["int", "object", "ssize", "object"]
+ssizessizeobjargproc = ["int", "object", "ssize", "ssize", "object"]
+objobjargproc = ["int", "object", "object", "object"]
+objobjproc = ["int", "object", "object"]
+destructor = ["void", "object"]
+reprfunc = ["object", "object"]
+richcmpfunc = ["object", "object", "object", "int"]
+getattrfunc = ["object", "object", "legacy_text"]
+setattrfunc = ["int", "object", "legacy_text", "object"]
+getattrofunc = ["object", "object", "object"]
+setattrofunc = ["int", "object", "object", "object"]
+descrgetfunc = ["object", "object", "object", "object"]
+descrsetfunc = ["int", "object", "object", "object"]
+hashfunc = ["hash", "object"]
+visitproc = ["int", "object", "opaque"]
+traverseproc = ["int", "object", "visitproc", "opaque"]
+newfunc = ["object", "type_pointer", "object", "object"]
+allocfunc = ["object", "type_pointer", "ssize"]
+initproc = ["int", "object", "object", "object"]
+freefunc = ["void", "opaque"]
+getiterfunc = ["object", "object"]
+iternextfunc = ["object", "object"]
+getter = ["object", "object", "opaque"]
+setter = ["int", "object", "object", "opaque"]
+sendfunc = ["send_result", "object", "object", "object_out"]
+getbufferproc = ["int", "object", "buffer_pointer", "int"]
+releasebufferproc = ["void", "object", "buffer_pointer"]
+_Py_iteritemfunc = ["index_pair", "object", "ssize"]
+
+[cpython_type.records]
+PyObjectIndexPair = [["object", "object"], ["index", "ssize"]]
+PyNumberMethods = [
+  ["nb_add", "binaryfunc"], ["nb_subtract", "binaryfunc"], ["nb_multiply", "binaryfunc"],
+  ["nb_remainder", "binaryfunc"], ["nb_divmod", "binaryfunc"], ["nb_power", "ternaryfunc"],
+  ["nb_negative", "unaryfunc"], ["nb_positive", "unaryfunc"], ["nb_absolute", "unaryfunc"],
+  ["nb_bool", "inquiry"], ["nb_invert", "unaryfunc"], ["nb_lshift", "binaryfunc"],
+  ["nb_rshift", "binaryfunc"], ["nb_and", "binaryfunc"], ["nb_xor", "binaryfunc"],
+  ["nb_or", "binaryfunc"], ["nb_int", "unaryfunc"], ["nb_reserved", "opaque"],
+  ["nb_float", "unaryfunc"], ["nb_inplace_add", "binaryfunc"],
+  ["nb_inplace_subtract", "binaryfunc"], ["nb_inplace_multiply", "binaryfunc"],
+  ["nb_inplace_remainder", "binaryfunc"], ["nb_inplace_power", "ternaryfunc"],
+  ["nb_inplace_lshift", "binaryfunc"], ["nb_inplace_rshift", "binaryfunc"],
+  ["nb_inplace_and", "binaryfunc"], ["nb_inplace_xor", "binaryfunc"],
+  ["nb_inplace_or", "binaryfunc"], ["nb_floor_divide", "binaryfunc"],
+  ["nb_true_divide", "binaryfunc"], ["nb_inplace_floor_divide", "binaryfunc"],
+  ["nb_inplace_true_divide", "binaryfunc"], ["nb_index", "unaryfunc"],
+  ["nb_matrix_multiply", "binaryfunc"], ["nb_inplace_matrix_multiply", "binaryfunc"],
+]
+PySequenceMethods = [
+  ["sq_length", "lenfunc"], ["sq_concat", "binaryfunc"], ["sq_repeat", "ssizeargfunc"],
+  ["sq_item", "ssizeargfunc"], ["was_sq_slice", "opaque"], ["sq_ass_item", "ssizeobjargproc"],
+  ["was_sq_ass_slice", "opaque"], ["sq_contains", "objobjproc"],
+  ["sq_inplace_concat", "binaryfunc"], ["sq_inplace_repeat", "ssizeargfunc"],
+]
+PyMappingMethods = [["mp_length", "lenfunc"], ["mp_subscript", "binaryfunc"], ["mp_ass_subscript", "objobjargproc"]]
+PyBufferProcs = [["bf_getbuffer", "getbufferproc"], ["bf_releasebuffer", "releasebufferproc"]]
+PyAsyncMethods = [["am_await", "unaryfunc"], ["am_aiter", "unaryfunc"], ["am_anext", "unaryfunc"], ["am_send", "sendfunc"]]
+PyTypeObject = [
+  ["ob_base", "var_head"], ["tp_name", "const_text"], ["tp_basicsize", "ssize"],
+  ["tp_itemsize", "ssize"], ["tp_dealloc", "destructor"], ["tp_vectorcall_offset", "ssize"],
+  ["tp_getattr", "getattrfunc"], ["tp_setattr", "setattrfunc"], ["tp_as_async", "async_pointer"],
+  ["tp_repr", "reprfunc"], ["tp_as_number", "number_pointer"], ["tp_as_sequence", "sequence_pointer"],
+  ["tp_as_mapping", "mapping_pointer"], ["tp_hash", "hashfunc"], ["tp_call", "ternaryfunc"],
+  ["tp_str", "reprfunc"], ["tp_getattro", "getattrofunc"], ["tp_setattro", "setattrofunc"],
+  ["tp_as_buffer", "buffer_procs_pointer"], ["tp_flags", "ulong"], ["tp_doc", "const_text"],
+  ["tp_traverse", "traverseproc"], ["tp_clear", "inquiry"], ["tp_richcompare", "richcmpfunc"],
+  ["tp_weaklistoffset", "ssize"], ["tp_iter", "getiterfunc"], ["tp_iternext", "iternextfunc"],
+  ["tp_methods", "method_def_pointer"], ["tp_members", "member_def_pointer"],
+  ["tp_getset", "getset_def_pointer"], ["tp_base", "type_pointer"], ["tp_dict", "object"],
+  ["tp_descr_get", "descrgetfunc"], ["tp_descr_set", "descrsetfunc"], ["tp_dictoffset", "ssize"],
+  ["tp_init", "initproc"], ["tp_alloc", "allocfunc"], ["tp_new", "newfunc"], ["tp_free", "freefunc"],
+  ["tp_is_gc", "inquiry"], ["tp_bases", "object"], ["tp_mro", "object"], ["tp_cache", "object"],
+  ["tp_subclasses", "opaque"], ["tp_weaklist", "object"], ["tp_del", "destructor"],
+  ["tp_version_tag", "uint"], ["tp_finalize", "destructor"], ["tp_vectorcall", "vectorcall"],
+  ["tp_watched", "byte"], ["tp_versions_used", "u16"], ["_tp_iteritem", "_Py_iteritemfunc"],
+]
+SpecializationCache = [["getitem", "object"], ["getitem_version", "u32"], ["init", "object"]]
+PyHeapTypeObject = [
+  ["ht_type", "type_object"], ["as_async", "async"], ["as_number", "number"],
+  ["as_mapping", "mapping"], ["as_sequence", "sequence"], ["as_buffer", "buffer_procs"],
+  ["ht_name", "object"], ["ht_slots", "object"], ["ht_qualname", "object"],
+  ["ht_cached_keys", "dict_keys_pointer"], ["ht_module", "object"], ["_ht_tpname", "text"],
+  ["ht_token", "opaque"], ["_spec_cache", "specialization_cache"],
+]
+
+[cpython_inspection]
+# GIL views from CPython 3.15 Include/cpython/{code,traceback}.h.
+code_unit_bytes = 2
+localsplus_flags = [
+  ["arg_pos", 0x02], ["arg_kw", 0x04], ["arg_var", 0x08], ["hidden", 0x10],
+  ["local", 0x20], ["cell", 0x40], ["free", 0x80],
+]
+code_cache = [
+  ["_co_code", "object"], ["_co_varnames", "object"],
+  ["_co_cellvars", "object"], ["_co_freevars", "object"],
+]
+code = [
+  ["ob_base", "var_head"],
+  ["co_consts", "object"], ["co_names", "object"], ["co_exceptiontable", "object"],
+  ["co_flags", "int"], ["co_argcount", "int"], ["co_posonlyargcount", "int"],
+  ["co_kwonlyargcount", "int"], ["co_stacksize", "int"], ["co_firstlineno", "int"],
+  ["co_nlocalsplus", "int"], ["co_framesize", "int"], ["co_nlocals", "int"],
+  ["co_ncellvars", "int"], ["co_nfreevars", "int"], ["co_version", "uint32"],
+  ["co_localsplusnames", "object"], ["co_localspluskinds", "object"],
+  ["co_filename", "object"], ["co_name", "object"], ["co_qualname", "object"],
+  ["co_linetable", "object"], ["co_weakreflist", "object"],
+  ["co_executors", "executors"], ["_co_cached", "code_cache"],
+  ["_co_instrumentation_version", "uintptr"], ["_co_monitoring", "code_monitoring"],
+  ["_co_unique_id", "ssize"], ["_co_firsttraceable", "int"], ["co_extra", "void_pointer"],
+  ["co_code_adaptive", "byte_tail"],
+]
+traceback = [
+  ["ob_base", "object_head"], ["tb_next", "traceback"], ["tb_frame", "frame"],
+  ["tb_lasti", "int"], ["tb_lineno", "int"],
+]
+
+[cpython_thread_state]
+# CPython 3.15 Include/cpython/pystate.h, public GIL record without Py_STATS.
+mutex_bytes = 1
+gil_states = ["LOCKED", "UNLOCKED"]
+critical_section = [
+  ["_cs_prev", "uintptr"], ["_cs_mutex", "mutex"],
+]
+critical_section2 = [
+  ["_cs_base", "critical_section"], ["_cs_mutex2", "mutex"],
+]
+tss_initialized = 1
+tss_uninitialized = 0
+lock_nonblocking = 0
+lock_blocking = 1
+debugger_path_bytes = 512
+attachment_states = ["detached", "attached"]
+status_flags = [
+  "initialized", "bound", "unbound", "bound_gilstate",
+  "active", "finalizing", "cleared", "finalized",
+]
+fields = [
+  ["prev", "thread"], ["next", "thread"], ["interp", "interpreter"],
+  ["eval_breaker", "uintptr"], ["_status", "status"], ["holds_gil", "int"],
+  ["gil_requested", "int"], ["_whence", "int"], ["state", "attachment"],
+  ["py_recursion_remaining", "int"], ["py_recursion_limit", "int"],
+  ["recursion_headroom", "int"], ["tracing", "int"], ["what_event", "int"],
+  ["current_frame", "interpreter_frame"], ["base_frame", "interpreter_frame"],
+  ["last_profiled_frame", "interpreter_frame"], ["last_profiled_frame_seq", "uintptr"],
+  ["c_profilefunc", "trace"], ["c_tracefunc", "trace"],
+  ["c_profileobj", "object"], ["c_traceobj", "object"],
+  ["current_exception", "object"], ["exc_info", "error_stack_pointer"],
+  ["dict", "object"], ["gilstate_counter", "int"], ["async_exc", "object"],
+  ["thread_id", "ulong"], ["native_thread_id", "ulong"],
+  ["delete_later", "object"], ["critical_section", "uintptr"],
+  ["coroutine_origin_tracking_depth", "int"], ["async_gen_firstiter", "object"],
+  ["async_gen_finalizer", "object"], ["context", "object"],
+  ["context_ver", "u64"], ["id", "u64"],
+  ["datastack_chunk", "chunk"], ["datastack_top", "object_pointer"],
+  ["datastack_limit", "object_pointer"], ["datastack_cached_chunk", "chunk"],
+  ["exc_state", "error_stack"], ["current_executor", "object"],
+  ["jit_exit", "jit_exit"], ["dict_global_version", "u64"],
+  ["threading_local_key", "object"], ["threading_local_sentinel", "object"],
+  ["remote_debugger_support", "debugger"], ["ensure", "ensure"],
+]
+
+[cpython_source_records]
+# CPython 3.15 Include/cpython/{compile,object,objimpl,pymem}.h.
+allocator_domains = ["RAW", "MEM", "OBJ"]
+identifier_unassigned = -1
+
+[cpython_source_records.records]
+PyCompilerFlags = [["cf_flags", "int"], ["cf_feature_version", "int"]]
+_Py_Identifier = [["string", "cstr"], ["index", "ssize"], ["mutex", "opaque_mutex"]]
+PyObjectArenaAllocator = [["ctx", "pointer"], ["alloc", "allocate"], ["free", "free_arena"]]
+PyMemAllocatorEx = [
+  ["ctx", "pointer"], ["malloc", "allocate"], ["calloc", "allocate_zeroed"],
+  ["realloc", "resize"], ["free", "free"],
+]
 
 [[import]]
 name = "type_call"
@@ -6095,34 +7920,9 @@ import_name = "function_defaults_version"
 args = ["local:0"]
 
 [[op_loop_runtime_call]]
-kind = "module_cache_set"
-import_name = "module_cache_set"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "module_cache_del"
-import_name = "module_cache_del"
-args = ["local:0"]
-
-[[op_loop_runtime_call]]
 kind = "frame_context_set"
 import_name = "frame_context_set"
 args = ["local:0", "local:1", "local:2"]
-
-[[op_loop_runtime_call]]
-kind = "module_set_attr"
-import_name = "module_set_attr"
-args = ["local:0", "local:1", "local:2"]
-
-[[op_loop_runtime_call]]
-kind = "module_del_global"
-import_name = "module_del_global"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "module_del_global_if_present"
-import_name = "module_del_global_if_present"
-args = ["local:0", "local:1"]
 
 [[op_loop_runtime_call]]
 kind = "abs"
@@ -8396,6 +10196,11 @@ value = 15
 
 # Existing public WASM socket ABI coordinate; native publication is independent.
 
+[wasm_socket_address_layout]
+prefix = [["family", 2], ["port", 2]]
+ipv4 = [["octets", 4]]
+ipv6 = [["flowinfo", 4], ["scope_id", 4], ["octets", 16]]
+
 [[wasm_socket_constant]]
 name = "AF_UNIX"
 kind = "address_family"
@@ -9112,6 +10917,10 @@ name = "dict_update_method"
 
 [[runtime_callable]]
 name = "dict_values_method"
+
+[[runtime_callable]]
+name = "exception_group_repr"
+path = "crate::builtins::exceptions::rendering::exception_group_repr"
 
 [[runtime_callable]]
 name = "exception_repr"

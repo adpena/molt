@@ -36,7 +36,7 @@ unsafe extern "C" fn runtime_clear_pending() {
 }
 
 unsafe extern "C" fn runtime_with_saved_pending(
-    callback: unsafe extern "C" fn(*mut std::ffi::c_void) -> std::ffi::c_int,
+    callback: molt_cpython_abi::hooks::SavedExceptionCallback,
     context: *mut std::ffi::c_void,
 ) {
     let incoming = PARTIAL_PENDING.with(|state| state.replace(false));
@@ -58,20 +58,20 @@ fn class_bits(index: usize) -> u64 {
     MoltObject::from_ptr((&raw const CLASS_ANCHORS[index]).cast_mut().cast::<u8>()).bits()
 }
 
-unsafe extern "C" fn text_classify(bits: u64) -> u8 {
+unsafe extern "C" fn text_classify(bits: u64) -> MoltTypeTag {
     if (0..2).any(|index| class_bits(index) == bits) {
-        MoltTypeTag::Type as u8
+        MoltTypeTag::Type
     } else if support::fake_strings::contains(bits) {
-        MoltTypeTag::Str as u8
+        MoltTypeTag::Str
     } else {
-        MoltTypeTag::Other as u8
+        MoltTypeTag::Other
     }
 }
 
 unsafe extern "C" fn text_runtime_class(bits: u64) -> BorrowedHandleResult {
     match unsafe { text_classify(bits) } {
-        tag if tag == MoltTypeTag::Type as u8 => BorrowedHandleResult::ok(class_bits(0)),
-        tag if tag == MoltTypeTag::Str as u8 => {
+        MoltTypeTag::Type => BorrowedHandleResult::ok(class_bits(0)),
+        MoltTypeTag::Str => {
             let error = CLASS_CALLBACK_ERROR.load(Ordering::SeqCst) as *mut PyObject;
             if !error.is_null() {
                 unsafe { errors::PyErr_SetRaisedException(object::Py_NewRef(error)) };

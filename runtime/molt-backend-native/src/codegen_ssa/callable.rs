@@ -369,12 +369,7 @@ impl<'a> TaskTrampoline<'a> {
         let trampoline = TrampolineKind::for_task(kind)
             .unwrap_or_else(|| panic!("callable task_kind cannot be future: {symbol}"));
         let layout = crate::task_layout(kind);
-        layout.validate_closure_size(
-            closure_size,
-            arity,
-            has_closure,
-            crate::GENERATOR_CONTROL_BYTES,
-        );
+        layout.validate_closure_size(closure_size, arity, has_closure);
         Some(Self {
             symbol,
             abi,

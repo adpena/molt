@@ -15,24 +15,18 @@
 //! ([`molt_spliced_frame_pop_attached_body`]). None of these allocates a
 //! Python object or refuses a pending exception: they run on exception edges.
 //!
-//! A binding's key is a code slot (`CODE_SLOT`: a synchronous callee's home
-//! index) or a payload offset of a generator or coroutine binding
-//! (`STATEFUL_OFFSET`), mapped through the poll's registered locals layout. A
+//! A binding's key is a synchronous callee's home index or a payload offset
+//! of a generator or coroutine binding, mapped through the poll's registered locals layout. A
 //! location below zero is unknown; the frame then reports its code's first
 //! site. A `missing` value leaves its binding unbound.
 
-use molt_codegen_abi::{FRAME_HOME_BITS_WORD, FRAME_HOME_PLAIN, FRAME_HOME_WORDS};
+use molt_codegen_abi::{FrameBindingHome, FrameHomeKind, SplicedHomeKeySpace};
 
 use super::bindings::FramePlan;
 use super::locations::LocationId;
 use super::records::{self, FrameRecord};
 use crate::object::layout::{function_builtins_bits, function_code_bits, function_globals_bits};
 use crate::{PyToken, TYPE_ID_FUNCTION, inc_ref_bits, obj_from_bits, object_type_id};
-
-/// The key of a code slot binding.
-const CODE_SLOT: i64 = 0;
-/// The key of a stateful activation's payload-offset binding.
-const STATEFUL_OFFSET: i64 = 1;
 
 fn int(bits: u64) -> Option<i64> {
     crate::to_i64(obj_from_bits(bits))
@@ -102,14 +96,18 @@ pub(crate) fn molt_spliced_frame_finish_attached_body(_py: &PyToken<'_>, payload
 }
 
 /// The code slot `key` names in a frame of `code_bits`.
-fn code_slot(py: &PyToken<'_>, key_space: i64, key: i64, code_bits: u64) -> Option<usize> {
+fn code_slot(
+    py: &PyToken<'_>,
+    key_space: SplicedHomeKeySpace,
+    key: i64,
+    code_bits: u64,
+) -> Option<usize> {
     match key_space {
-        CODE_SLOT => usize::try_from(key).ok(),
-        STATEFUL_OFFSET => {
+        SplicedHomeKeySpace::CodeSlot => usize::try_from(key).ok(),
+        SplicedHomeKeySpace::StatefulOffset => {
             let offset = usize::try_from(key).ok()?;
             super::activation::spliced_offset_slot(py, code_bits, offset)
         }
-        _ => None,
     }
 }
 
@@ -135,7 +133,10 @@ fn bind(py: &PyToken<'_>, key_space_bits: u64, key_bits: u64, value: u64) {
         return;
     };
     let code = record.code_bits();
-    let (Some(key_space), Some(key)) = (int(key_space_bits), int(key_bits)) else {
+    let key_space = int(key_space_bits)
+        .and_then(|key_space| u8::try_from(key_space).ok())
+        .and_then(SplicedHomeKeySpace::from_abi);
+    let (Some(key_space), Some(key)) = (key_space, int(key_bits)) else {
         return;
     };
     if crate::is_missing_bits(py, value) || obj_from_bits(code).as_ptr().is_none() {
@@ -150,15 +151,12 @@ fn bind(py: &PyToken<'_>, key_space_bits: u64, key_bits: u64, value: u64) {
     };
     inc_ref_bits(py, value);
     unsafe {
-        let home = (record.base() as *mut u64).add(slot * FRAME_HOME_WORDS);
+        let home = (record.base() as *mut FrameBindingHome).add(slot);
         // A well-formed state binds each home once; release a repeated key's
         // earlier binding rather than leak it.
-        let previous_kind = *home as i64;
-        let previous = *home.add(FRAME_HOME_BITS_WORD);
-        home.write(FRAME_HOME_PLAIN as u64);
-        home.add(FRAME_HOME_BITS_WORD).write(value);
-        if previous_kind == FRAME_HOME_PLAIN {
-            crate::dec_ref_bits(py, previous);
+        let previous = home.replace(FrameBindingHome::new(FrameHomeKind::Plain, value));
+        if previous.kind() == Some(FrameHomeKind::Plain) {
+            crate::dec_ref_bits(py, previous.bits);
         }
     }
 }

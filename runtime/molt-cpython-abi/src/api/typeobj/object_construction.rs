@@ -3,6 +3,7 @@
 use super::*;
 use crate::abi_types::*;
 use crate::api::{abstract_sequence, mapping, object, refcount::OwnedPyObject, sequences, strings};
+use molt_codegen_abi::NameId;
 
 unsafe fn excess_args(
     args: *mut PyObject,
@@ -64,7 +65,7 @@ unsafe fn reject_abstract(tp: *mut PyTypeObject) -> bool {
         }
         let methods = OwnedPyObject::from_owned(object::PyObject_GetAttrString(
             tp.cast(),
-            c"__abstractmethods__".as_ptr(),
+            NameId::DunderAbstractmethods.as_c_str().as_ptr(),
         ));
         if methods.as_ptr().is_null() {
             return true;
@@ -168,9 +169,9 @@ pub(crate) unsafe extern "C" fn object_richcompare(
     operation: c_int,
 ) -> *mut PyObject {
     unsafe {
-        match operation {
-            CMP_EQ if receiver == other => cmp_bool_result(true),
-            CMP_NE => {
+        match RichCompareOp::from_i32(operation) {
+            Some(RichCompareOp::Eq) if receiver == other => cmp_bool_result(true),
+            Some(RichCompareOp::Ne) => {
                 let tp = crate::bridge::semantic_type(receiver);
                 if tp.is_null() {
                     return ptr::null_mut();
@@ -178,7 +179,8 @@ pub(crate) unsafe extern "C" fn object_richcompare(
                 let Some(compare) = (*tp).tp_richcompare else {
                     return richcmp_not_implemented();
                 };
-                let result = OwnedPyObject::from_owned(compare(receiver, other, CMP_EQ));
+                let result =
+                    OwnedPyObject::from_owned(compare(receiver, other, RichCompareOp::Eq as c_int));
                 if result.as_ptr().is_null() {
                     return ptr::null_mut();
                 }
@@ -264,7 +266,7 @@ pub(super) unsafe fn is_new_wrapper(descriptor: *mut PyObject) -> bool {
 }
 
 static mut NEW_METHOD: PyMethodDef = PyMethodDef {
-    ml_name: c"__new__".as_ptr(),
+    ml_name: NameId::DunderNew.as_c_str().as_ptr(),
     ml_meth: Some(unsafe {
         std::mem::transmute::<
             unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> *mut PyObject,
@@ -280,7 +282,10 @@ pub(super) unsafe fn add_new_wrapper(tp: *mut PyTypeObject) -> c_int {
         if (*tp).tp_new.is_none() {
             return 0;
         }
-        let existing = mapping::_PyDict_GetItemStringWithError((*tp).tp_dict, c"__new__".as_ptr());
+        let existing = mapping::_PyDict_GetItemStringWithError(
+            (*tp).tp_dict,
+            NameId::DunderNew.as_c_str().as_ptr(),
+        );
         if descriptors::pending() {
             return -1;
         }
@@ -295,6 +300,10 @@ pub(super) unsafe fn add_new_wrapper(tp: *mut PyTypeObject) -> c_int {
         if wrapper.as_ptr().is_null() {
             return -1;
         }
-        mapping::PyDict_SetItemString((*tp).tp_dict, c"__new__".as_ptr(), wrapper.as_ptr())
+        mapping::PyDict_SetItemString(
+            (*tp).tp_dict,
+            NameId::DunderNew.as_c_str().as_ptr(),
+            wrapper.as_ptr(),
+        )
     }
 }

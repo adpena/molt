@@ -30,14 +30,14 @@ fn int(value: i64) -> u64 {
 /// whose source is a sequence iterator over `range(start, stop)` at `next`.
 fn reader(index: u64, len: u64, running: u64, start: i64, stop: i64, next: u64) -> Machine {
     let mut m = Machine::default();
-    m.write_word(READER, CURSOR_BLOCK_OFFSET, boxed(BLOCK));
-    m.write_word(READER, CURSOR_INDEX_OFFSET, index);
-    m.write_word(BLOCK, BLOCK_ITERATOR_OFFSET, boxed(ITER));
+    m.write_word(READER, TEE_CURSOR_BLOCK_OFFSET, boxed(BLOCK));
+    m.write_word(READER, TEE_CURSOR_INDEX_OFFSET, index);
+    m.write_word(BLOCK, TEE_BLOCK_ITERATOR_OFFSET, boxed(ITER));
     for at in 0..len {
-        m.write_word(BLOCK, BLOCK_VALUES_OFFSET + 8 * at as i32, SHARED);
+        m.write_word(BLOCK, TEE_BLOCK_VALUES_OFFSET + 8 * at as i32, SHARED);
     }
-    m.write_word(BLOCK, BLOCK_LEN_OFFSET, len);
-    m.write_word(BLOCK, BLOCK_RUNNING_OFFSET, running);
+    m.write_word(BLOCK, TEE_BLOCK_LEN_OFFSET, len);
+    m.write_word(BLOCK, TEE_BLOCK_RUNNING_OFFSET, running);
     m.write_u32(ITER, HEADER_TYPE_ID_OFFSET, TYPE_ID_ITER);
     m.write_word(ITER, ITER_TARGET_OFFSET, boxed(RANGE));
     m.write_word(ITER, ITER_INDEX_OFFSET, next);
@@ -59,8 +59,8 @@ impl Machine {
     /// (reader index, block length, source index)
     fn state(&self) -> (u64, u64, u64) {
         (
-            self.word(READER, CURSOR_INDEX_OFFSET),
-            self.word(BLOCK, BLOCK_LEN_OFFSET),
+            self.word(READER, TEE_CURSOR_INDEX_OFFSET),
+            self.word(BLOCK, TEE_BLOCK_LEN_OFFSET),
             self.word(ITER, ITER_INDEX_OFFSET),
         )
     }
@@ -80,7 +80,7 @@ fn the_leading_reader_pulls_the_sources_next_item_into_the_block() {
     let item = int(103);
     assert_eq!(m.next(ListLocking::Gil), item);
     assert_eq!(m.state(), (4, 4, 4));
-    assert_eq!(m.word(BLOCK, BLOCK_VALUES_OFFSET + 8 * 3), item);
+    assert_eq!(m.word(BLOCK, TEE_BLOCK_VALUES_OFFSET + 8 * 3), item);
     // The block owns one reference and the caller another.
     assert_eq!(m.events, [Event::Retain(item)]);
 }
@@ -114,10 +114,10 @@ fn a_free_threaded_build_takes_the_runtime_step() {
 
 #[test]
 fn the_layout_is_the_types() {
-    assert_eq!(CURSOR_BLOCK_OFFSET, 0);
-    assert_eq!(CURSOR_INDEX_OFFSET, 8);
-    assert_eq!(BLOCK_ITERATOR_OFFSET, 0);
-    assert_eq!(BLOCK_VALUES_OFFSET, 16);
-    assert_eq!(BLOCK_LEN_OFFSET, 16 + 8 * TEE_BLOCK_CAPACITY as i32);
-    assert_eq!(BLOCK_RUNNING_OFFSET, BLOCK_LEN_OFFSET + 8);
+    assert_eq!(TEE_CURSOR_BLOCK_OFFSET, 0);
+    assert_eq!(TEE_CURSOR_INDEX_OFFSET, 8);
+    assert_eq!(TEE_BLOCK_ITERATOR_OFFSET, 0);
+    assert_eq!(TEE_BLOCK_VALUES_OFFSET, 16);
+    assert_eq!(TEE_BLOCK_LEN_OFFSET, 16 + 8 * TEE_BLOCK_CAPACITY as i32);
+    assert_eq!(TEE_BLOCK_RUNNING_OFFSET, TEE_BLOCK_LEN_OFFSET + 8);
 }

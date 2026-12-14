@@ -3,6 +3,7 @@ use crate::object::{dec_ref_bits, header_from_obj_ptr};
 use molt_cpython_abi::abi_types::{PyObject, PyTypeObject, PyVarObject};
 use molt_cpython_abi::api::{errors, memory};
 use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
+use molt_cpython_abi::{NativeGcEdge, NativeGcEdgeWire};
 use molt_obj_model::MoltObject;
 use std::ffi::c_void;
 use std::os::raw::c_int;
@@ -59,7 +60,7 @@ unsafe extern "C" fn visit_builtin_edge(object: *mut PyObject, raw: *mut c_void)
 
 unsafe extern "C" fn native_subtype_traverse(
     _object: *mut PyObject,
-    _visitor: *mut c_void,
+    _visitor: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
     _context: *mut c_void,
 ) -> c_int {
     0
@@ -97,7 +98,7 @@ fn builtin_gc_slots_share_runtime_edges_and_reject_opaque_native_storage() {
                 pfunc: native_subtype_traverse as *const () as *mut c_void,
             },
             PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: std::ptr::null_mut(),
             },
         ];
@@ -143,11 +144,7 @@ fn builtin_gc_slots_share_runtime_edges_and_reject_opaque_native_storage() {
             stop: 73,
         };
         assert_eq!(
-            traverse(
-                view,
-                visit_builtin_edge as *const () as *mut c_void,
-                (&raw mut witness).cast()
-            ),
+            traverse(view, Some(visit_builtin_edge), (&raw mut witness).cast()),
             73
         );
         assert_eq!(
@@ -159,11 +156,7 @@ fn builtin_gc_slots_share_runtime_edges_and_reject_opaque_native_storage() {
         witness.stop = 0;
         witness.clear_source = true;
         assert_eq!(
-            traverse(
-                view,
-                visit_builtin_edge as *const () as *mut c_void,
-                (&raw mut witness).cast()
-            ),
+            traverse(view, Some(visit_builtin_edge), (&raw mut witness).cast()),
             0
         );
         assert_eq!(
@@ -205,19 +198,17 @@ fn public_traversal_omits_internal_owners_but_keeps_physical_edges_and_errors() 
         // even when an ABI view was acquired before this traversal.
         for (pointer, visible) in [(hidden_view, false), (ordinary_view, true)] {
             assert_eq!(
-                crate::object::gc::public_gc_edge_is_visible(molt_cpython_abi::NativeGcEdge {
-                    kind: molt_cpython_abi::NativeGcEdgeKind::NativePointer as u8,
-                    reserved: [0; 7],
-                    value: pointer.addr() as u64,
-                }),
+                crate::object::gc::public_gc_edge_is_visible(NativeGcEdge::NativePointer(
+                    std::ptr::NonNull::new(pointer).unwrap(),
+                )),
                 visible
             );
         }
         let mut physical = Vec::new();
         assert_eq!(
             crate::object::heap_lifecycle::visit_owned_gc_edges(py, source, &mut |edge| {
-                if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8 {
-                    physical.push(edge.value);
+                if let NativeGcEdge::ManagedHandle(bits) = edge {
+                    physical.push(bits);
                 }
             }),
             0
@@ -246,7 +237,7 @@ fn public_traversal_omits_internal_owners_but_keeps_physical_edges_and_errors() 
         assert_eq!(
             memory::molt_managed_gc_traverse(
                 source_view,
-                visit_builtin_edge as *const () as *mut c_void,
+                Some(visit_builtin_edge),
                 (&raw mut witness).cast(),
             ),
             73
@@ -259,7 +250,7 @@ fn public_traversal_omits_internal_owners_but_keeps_physical_edges_and_errors() 
         assert_eq!(
             memory::molt_managed_gc_traverse(
                 source_view,
-                visit_builtin_edge as *const () as *mut c_void,
+                Some(visit_builtin_edge),
                 (&raw mut witness).cast(),
             ),
             0
@@ -270,7 +261,7 @@ fn public_traversal_omits_internal_owners_but_keeps_physical_edges_and_errors() 
         assert_eq!(
             memory::molt_managed_gc_traverse(
                 hidden_view,
-                visit_builtin_edge as *const () as *mut c_void,
+                Some(visit_builtin_edge),
                 (&raw mut witness).cast(),
             ),
             0
@@ -280,11 +271,11 @@ fn public_traversal_omits_internal_owners_but_keeps_physical_edges_and_errors() 
             "a private source never reveals its contents"
         );
         unsafe extern "C" fn record_managed_edge(
-            edge: molt_cpython_abi::NativeGcEdge,
+            edge: NativeGcEdgeWire,
             context: *mut c_void,
         ) -> c_int {
-            if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8 {
-                unsafe { &mut *context.cast::<Vec<u64>>() }.push(edge.value);
+            if let NativeGcEdge::ManagedHandle(bits) = edge.decode().expect("admitted GC edge") {
+                unsafe { &mut *context.cast::<Vec<u64>>() }.push(bits);
             }
             0
         }
@@ -424,7 +415,7 @@ fn native_list_clear_and_terminal_retirement_preserve_distinct_callback_phases()
             assert_eq!(
                 PyList_Type.tp_traverse.unwrap()(
                     list.as_ptr(),
-                    visit_builtin_edge as *const () as *mut c_void,
+                    Some(visit_builtin_edge),
                     (&raw mut traversal).cast()
                 ),
                 73
@@ -436,7 +427,7 @@ fn native_list_clear_and_terminal_retirement_preserve_distinct_callback_phases()
             assert_eq!(
                 PyList_Type.tp_traverse.unwrap()(
                     list.as_ptr(),
-                    visit_builtin_edge as *const () as *mut c_void,
+                    Some(visit_builtin_edge),
                     (&raw mut traversal).cast()
                 ),
                 0
@@ -459,7 +450,7 @@ fn native_list_clear_and_terminal_retirement_preserve_distinct_callback_phases()
                     sequences::PyList_GetItem(list.as_ptr(), 0),
                     replacement.as_ptr()
                 );
-                assert_eq!((*replacement.as_ptr()).ob_refcnt, 2);
+                assert_eq!((*replacement.as_ptr()).refcount.get(), 2);
                 assert_ne!(memory::PyObject_GC_IsTracked(list.as_ptr()), 0);
                 drop(list);
             } else {
@@ -475,7 +466,7 @@ fn native_list_clear_and_terminal_retirement_preserve_distinct_callback_phases()
             }
             let observed = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
             assert_eq!(observed.as_ptr(), prior.as_ptr());
-            assert_eq!((*replacement.as_ptr()).ob_refcnt, 1);
+            assert_eq!((*replacement.as_ptr()).refcount.get(), 1);
             assert!(!crate::object::gc::native_gc_is_enrolled(address));
             assert!(!crate::exception_pending(py));
         }
@@ -510,7 +501,7 @@ fn native_list_self_and_mixed_cycles_share_runtime_collector_identity() {
                 // collapse to one traversal edge during cycle deduction.
                 assert_eq!(sequences::PyList_Append(native, native), 0);
                 assert_eq!(sequences::PyList_Append(native, native), 0);
-                assert_eq!((*native).ob_refcnt, 3);
+                assert_eq!((*native).refcount.get(), 3);
             }
             refcount::Py_DECREF(native);
             assert_eq!(
@@ -541,7 +532,7 @@ static MODULE_STATE_OBSERVED: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn module_state_traverse(
     object: *mut PyObject,
-    visitor: *mut c_void,
+    visitor: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
     context: *mut c_void,
 ) -> c_int {
     let state = unsafe { molt_cpython_abi::api::modules::PyModule_GetState(object) }
@@ -565,9 +556,8 @@ unsafe extern "C" fn module_state_traverse(
     }
     let edge = unsafe { (*state).edge };
     if !edge.is_null() {
-        let visit: unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int =
-            unsafe { std::mem::transmute(visitor) };
-        let status = unsafe { visit(edge, context) };
+        let visitor = visitor.expect("module traversal includes a visitor");
+        let status = unsafe { visitor(edge, context) };
         if status != 0 {
             return status;
         }
@@ -632,13 +622,16 @@ fn module_gc_callbacks_share_state_ownership_through_clear_and_terminal_free() {
         MODULE_CLEAR_CALLS.store(0, Ordering::SeqCst);
         MODULE_FREE_CALLS.store(0, Ordering::SeqCst);
         let mut definition: PyModuleDef = std::mem::zeroed();
-        definition.m_base.ob_base.ob_refcnt = 1;
+        definition.m_base.ob_base.refcount.set(1);
         definition.m_name = c"module_gc_callback_owner".as_ptr();
         definition.m_size = std::mem::size_of::<ModuleGcState>() as Py_ssize_t;
-        definition.m_traverse = module_state_traverse as *const () as *mut c_void;
-        definition.m_clear = module_state_clear as *const () as *mut c_void;
-        definition.m_free = module_state_free as *const () as *mut c_void;
-        let module = molt_cpython_abi::api::modules::PyModule_Create2(&raw mut definition, 1013);
+        definition.m_traverse = Some(module_state_traverse);
+        definition.m_clear = Some(module_state_clear);
+        definition.m_free = Some(module_state_free);
+        let module = molt_cpython_abi::api::modules::PyModule_Create2(
+            &raw mut definition,
+            molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
+        );
         assert!(!module.is_null());
         let bits = GLOBAL_BRIDGE.managed_handle_for_pyobj(module).unwrap();
         let state =
@@ -659,7 +652,7 @@ fn module_gc_callbacks_share_state_ownership_through_clear_and_terminal_free() {
         assert_eq!(
             PyModule_Type.tp_traverse.unwrap()(
                 module,
-                visit_builtin_edge as *const () as *mut c_void,
+                Some(visit_builtin_edge),
                 (&raw mut witness).cast()
             ),
             0
@@ -671,8 +664,8 @@ fn module_gc_callbacks_share_state_ownership_through_clear_and_terminal_free() {
                 py,
                 crate::obj_from_bits(bits).as_ptr().unwrap(),
                 &mut |found| {
-                    if found.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8
-                        && Some(found.value) == GLOBAL_BRIDGE.managed_handle_for_pyobj(edge)
+                    if let NativeGcEdge::ManagedHandle(bits) = found
+                        && Some(bits) == GLOBAL_BRIDGE.managed_handle_for_pyobj(edge)
                     {
                         graph_matches += 1;
                     }
@@ -707,12 +700,12 @@ fn module_gc_callbacks_share_state_ownership_through_clear_and_terminal_free() {
 
 fn module_gc_definition() -> molt_cpython_abi::abi_types::PyModuleDef {
     let mut definition: molt_cpython_abi::abi_types::PyModuleDef = unsafe { std::mem::zeroed() };
-    definition.m_base.ob_base.ob_refcnt = 1;
+    definition.m_base.ob_base.refcount.set(1);
     definition.m_name = c"module_gc_callback_failure".as_ptr();
     definition.m_size = std::mem::size_of::<ModuleGcState>() as isize;
-    definition.m_traverse = module_state_traverse as *const () as *mut c_void;
-    definition.m_clear = module_state_clear as *const () as *mut c_void;
-    definition.m_free = module_state_free as *const () as *mut c_void;
+    definition.m_traverse = Some(module_state_traverse);
+    definition.m_clear = Some(module_state_clear);
+    definition.m_free = Some(module_state_free);
     definition
 }
 
@@ -724,7 +717,10 @@ fn module_gc_callback_failures_keep_namespace_and_release_snapshot_pins() {
         MODULE_CLEAR_CALLS.store(0, Ordering::SeqCst);
         MODULE_FREE_CALLS.store(0, Ordering::SeqCst);
         let mut definition = module_gc_definition();
-        let module = molt_cpython_abi::api::modules::PyModule_Create2(&raw mut definition, 1013);
+        let module = molt_cpython_abi::api::modules::PyModule_Create2(
+            &raw mut definition,
+            molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
+        );
         assert!(!module.is_null());
         let bits = GLOBAL_BRIDGE.managed_handle_for_pyobj(module).unwrap();
         let ptr = crate::obj_from_bits(bits).as_ptr().unwrap();
@@ -747,7 +743,7 @@ fn module_gc_callback_failures_keep_namespace_and_release_snapshot_pins() {
         assert_eq!(
             PyModule_Type.tp_traverse.unwrap()(
                 module,
-                visit_builtin_edge as *const () as *mut c_void,
+                Some(visit_builtin_edge),
                 (&raw mut witness).cast()
             ),
             -67
@@ -827,8 +823,10 @@ fn module_traversal_can_remove_the_last_registry_root_in_every_graph_consumer() 
         for consumer in 0..4 {
             MODULE_FREE_CALLS.store(0, Ordering::SeqCst);
             let mut definition = module_gc_definition();
-            let module =
-                molt_cpython_abi::api::modules::PyModule_Create2(&raw mut definition, 1013);
+            let module = molt_cpython_abi::api::modules::PyModule_Create2(
+                &raw mut definition,
+                molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
+            );
             assert!(!module.is_null());
             let bits = GLOBAL_BRIDGE.managed_handle_for_pyobj(module).unwrap();
             let ptr = crate::obj_from_bits(bits).as_ptr().unwrap();
@@ -861,7 +859,7 @@ fn module_traversal_can_remove_the_last_registry_root_in_every_graph_consumer() 
                     assert_eq!(
                         PyModule_Type.tp_traverse.unwrap()(
                             module,
-                            visit_builtin_edge as *const () as *mut c_void,
+                            Some(visit_builtin_edge),
                             (&raw mut witness).cast()
                         ),
                         0
@@ -901,7 +899,10 @@ fn module_state_cycle_reclaims_aliased_runtime_and_c_owners_once() {
         MODULE_CLEAR_CALLS.store(0, Ordering::SeqCst);
         MODULE_FREE_CALLS.store(0, Ordering::SeqCst);
         let mut definition = module_gc_definition();
-        let module = molt_cpython_abi::api::modules::PyModule_Create2(&raw mut definition, 1013);
+        let module = molt_cpython_abi::api::modules::PyModule_Create2(
+            &raw mut definition,
+            molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
+        );
         assert!(!module.is_null());
         let state =
             molt_cpython_abi::api::modules::PyModule_GetState(module).cast::<ModuleGcState>();
@@ -970,8 +971,11 @@ fn module_shutdown_pins_the_original_cohort_through_recursive_free() {
         for (index, (definition, module)) in
             definitions.iter_mut().zip(modules.iter_mut()).enumerate()
         {
-            definition.m_free = module_shutdown_free as *const () as *mut c_void;
-            *module = molt_cpython_abi::api::modules::PyModule_Create2(definition, 1013);
+            definition.m_free = Some(module_shutdown_free);
+            *module = molt_cpython_abi::api::modules::PyModule_Create2(
+                definition,
+                molt_cpython_abi::abi_types::C_PYTHON_MODULE_API_VERSION,
+            );
             assert!(!(*module).is_null());
             MODULE_SHUTDOWN_EXTERNAL_OWNERS[index].store((*module).addr(), Ordering::SeqCst);
         }
@@ -1144,7 +1148,7 @@ fn c_gc_finalized_query_survives_untracking_and_retracking_real_finalization() {
 
 unsafe extern "C" fn empty_native_traverse(
     _object: *mut PyObject,
-    _visit: *mut c_void,
+    _visit: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
     _context: *mut c_void,
 ) -> c_int {
     0
@@ -1156,7 +1160,11 @@ fn both_c_headers_use_native_gc_allocation_and_the_runtime_collector() {
     molt_cpython_abi_test_support::link();
     with_gil(|py| unsafe {
         let mut native_type: PyTypeObject = std::mem::zeroed();
-        native_type.ob_base.ob_base.ob_refcnt = molt_cpython_abi::abi_types::IMMORTAL_REFCNT;
+        native_type
+            .ob_base
+            .ob_base
+            .refcount
+            .set(molt_cpython_abi::abi_types::IMMORTAL_REFCNT);
         native_type.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         native_type.tp_name = c"GcAllocationProbe".as_ptr();
         native_type.tp_basicsize = std::mem::size_of::<PyVarObject>() as isize;

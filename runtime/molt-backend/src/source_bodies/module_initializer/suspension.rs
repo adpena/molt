@@ -5,8 +5,8 @@ use super::task::{TaskLayout, TaskLocal, TaskLocals};
 use super::{BodyRefusal, Emitter, Lowered, NamespaceEmission, Operand, StatementExit};
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::{
-    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GEN_YIELD_FROM_OFFSET, GENERATOR_CONTROL_BYTES,
-    GENERATOR_RESUME_RETURNED,
+    GEN_SEND_OFFSET, GEN_THROW_OFFSET, GEN_YIELD_FROM_OFFSET, GENERATOR_RESUME_RETURNED,
+    SEQUENCE_STORAGE_WORD_BYTES,
 };
 use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
 use molt_discovery::{Constant, Node, NodeId, Position};
@@ -67,8 +67,10 @@ impl<'t> Emitter<'t> {
         };
         let filename = namespace.input.filename;
         let constructor = TaskLayout::constructor(contract.execution)?;
-        let first = i64::from(constructor.payload_base_offset(GENERATOR_CONTROL_BYTES));
-        let lexical_start = first + i64::from(!context.freevars.is_empty()) * 8;
+        let has_closure = !context.freevars.is_empty();
+        let first = i64::from(constructor.payload_base_offset());
+        let word = SEQUENCE_STORAGE_WORD_BYTES as i64;
+        let lexical_start = constructor.required_closure_size(0, has_closure);
         let local_names = contract
             .parameters
             .iter()
@@ -89,14 +91,13 @@ impl<'t> Emitter<'t> {
             .collect::<Vec<_>>();
         let prepared_iterator = (matches!(tree.node(plan.owner), Node::GeneratorExp { .. })
             && source.target().minor() >= 15)
-            .then_some(lexical_start + 8);
+            .then_some(lexical_start + word);
         let next_offset = constructor.required_closure_size(
             local_names.len() + usize::from(prepared_iterator.is_some()),
-            !context.freevars.is_empty(),
-            GENERATOR_CONTROL_BYTES,
+            has_closure,
         );
         let lexical_offsets: Vec<i64> = (lexical_start..next_offset)
-            .step_by(8)
+            .step_by(SEQUENCE_STORAGE_WORD_BYTES)
             .filter(|&offset| Some(offset) != prepared_iterator)
             .collect();
         let task_locals = local_names
@@ -137,7 +138,7 @@ impl<'t> Emitter<'t> {
         // ActivationExceptionScope owns the baseline for the entire activation.
         // Re-entering it at every poll would pin any suspended except level.
         emit.stateful = Some(StatefulFrame {
-            closure: (!context.freevars.is_empty()).then_some(first),
+            closure: has_closure.then_some(first),
             free_cells: plan.code.freevars.clone(),
             local_cells: plan.code.cellvars.clone(),
             lexical_offsets,

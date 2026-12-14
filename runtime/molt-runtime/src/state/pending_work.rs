@@ -1,23 +1,8 @@
 //! Eval-breaker summary for a runtime or attached thread. Sources publish their own work before setting
 //! a bit; this summary never owns callbacks, objects, or their lifetimes.
 
-use molt_codegen_abi::PendingWorkWord;
+use molt_codegen_abi::{PendingWorkKind, PendingWorkWord};
 use std::sync::atomic::Ordering;
-
-#[derive(Clone, Copy)]
-#[repr(u32)]
-pub(crate) enum PendingWorkKind {
-    Signals = 1,
-    GarbageCollection = 2,
-    PoolRetirement = 4,
-    PendingCalls = 8,
-    /// A thread waited a switch interval for the GIL (CPython
-    /// `_PY_GIL_DROP_REQUEST_BIT`); the holder's next poll hands it over.
-    GilDropRequest = 16,
-    /// A thread holds an asynchronous exception (CPython
-    /// `_PY_ASYNC_EXCEPTION_BIT`); the thread state owns the operand.
-    AsyncException = 32,
-}
 
 /// One aligned word lent to compiled code by its execution record. The
 /// execution lease retains the owning runtime across callbacks, isolate
@@ -33,7 +18,7 @@ impl PendingWork {
     /// Async-signal-safe; callers must publish the source before notifying.
     #[inline]
     pub(crate) fn request(&self, kind: PendingWorkKind) {
-        self.0.fetch_or(kind as u32, Ordering::Release);
+        self.0.fetch_or(kind.mask(), Ordering::Release);
     }
 
     /// Call only after the service attempt, then recheck the source *after*
@@ -41,7 +26,7 @@ impl PendingWork {
     /// source recheck; a producer after it either is found or sets the bit
     /// itself. Never replace this with a load followed by a summary store.
     pub(crate) fn serviced(&self, kind: PendingWorkKind, remains: impl FnOnce() -> bool) {
-        self.0.fetch_and(!(kind as u32), Ordering::AcqRel);
+        self.0.fetch_and(!kind.mask(), Ordering::AcqRel);
         if remains() {
             self.request(kind);
         }
@@ -50,7 +35,8 @@ impl PendingWork {
     /// Clear `kind` and report whether it was requested. For a request with
     /// no source to recheck: a producer after the RMW sets the bit again.
     pub(crate) fn take(&self, kind: PendingWorkKind) -> bool {
-        self.0.fetch_and(!(kind as u32), Ordering::AcqRel) & kind as u32 != 0
+        let mask = kind.mask();
+        self.0.fetch_and(!mask, Ordering::AcqRel) & mask != 0
     }
 
     pub(crate) fn word_ptr(&self) -> *const PendingWorkWord {

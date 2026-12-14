@@ -1,6 +1,7 @@
 // Binary pickle byte-reader, integer/float/string decoders, and attr helpers.
 
 use super::*;
+use crate::RuntimeName;
 
 pub(crate) fn pickle_read_u8(
     data: &[u8],

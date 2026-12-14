@@ -28,6 +28,7 @@ def runtime_call_rows(data: dict) -> list[dict]:
     requirement_masks = runtime_kind_requirement_masks(data)
     target_masks = target_runtime_requirement_masks(data)
     projected: set[str] = set()
+    terminal_functions: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
             raise OpKindTableError("runtime_call row must be a table")
@@ -46,6 +47,12 @@ def runtime_call_rows(data: dict) -> list[dict]:
             "molt_"
         ):
             raise OpKindTableError(f"runtime call {kind!r}: invalid runtime function")
+        if "tir_opcode" in row:
+            if row["function"] in terminal_functions:
+                raise OpKindTableError(
+                    f"runtime call {kind!r}: multiple typed opcodes for one runtime entry"
+                )
+            terminal_functions.add(row["function"])
         if not isinstance(row[effect_key], str) or row[effect_key] not in {
             opcode["name"] for opcode in data["opcode"]
         }:
@@ -144,6 +151,14 @@ def render_runtime_calls(data: dict, abi: dict) -> str:
         "    pub const fn from_opcode(opcode: crate::tir::ops::OpCode) -> Option<Self> { match opcode {\n",
         *(
             f"crate::tir::ops::OpCode::{row['tir_opcode']} => Some(Self::{variant(row['kind'])}),\n"
+            for row in rows
+            if "tir_opcode" in row
+        ),
+        "_ => None, } }\n",
+        "    /// The source operation's semantic facts, used after terminal lowering.\n",
+        "    pub const fn terminal_opcode(function: RuntimeFn) -> Option<crate::tir::ops::OpCode> { match function {\n",
+        *(
+            f"RuntimeFn::{variant(row['function'].removeprefix('molt_'))} => Some(crate::tir::ops::OpCode::{row['tir_opcode']}),\n"
             for row in rows
             if "tir_opcode" in row
         ),

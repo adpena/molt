@@ -428,8 +428,9 @@ fn format_qualified_type_name_in_context(
         }
         if let Some(module) = module_name
             && (!module.is_empty() || context == QualifiedTypeNameContext::Diagnostic)
-            && module != b"builtins"
-            && (context == QualifiedTypeNameContext::Repr || module != b"__main__")
+            && module != crate::NameId::Builtins.as_c_str().to_bytes()
+            && (context == QualifiedTypeNameContext::Repr
+                || module != crate::NameId::DunderMain.as_c_str().to_bytes())
         {
             let mut out = module;
             for bytes in [b".".as_slice(), qualname.as_slice()] {
@@ -1212,7 +1213,9 @@ pub(crate) extern "C" fn list_repr_slot(__context: u64, bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(storage) = crate::object::ops_list::list_receiver(py, bits, "__repr__") else {
+        let Some(storage) =
+            crate::object::list_storage::ListStorage::admit(py, bits, crate::NameId::DunderRepr)
+        else {
             return MoltObject::none().bits();
         };
         if !storage.promote() {
@@ -1386,7 +1389,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
                 };
             }
             if type_id == TYPE_ID_COMPLEX {
-                let value = *complex_ref(ptr);
+                let value = complex_parts(ptr);
                 return format_complex(value.re, value.im).into();
             }
             if type_id == TYPE_ID_BYTES {
@@ -1840,12 +1843,12 @@ mod tests {
                 assert!(!first.is_null());
                 assert_eq!(sequences::PyTuple_SetItem(tuple, 0, first), 0);
                 let bits = GLOBAL_BRIDGE.molt_handle_for_pyobj(tuple).unwrap().bits();
-                assert_eq!((*tuple).ob_refcnt, 1, "C ownership alone is unique");
+                assert_eq!((*tuple).refcount.get(), 1, "C ownership alone is unique");
                 assert_eq!(refcount(bits), 1, "only the stable C-view hold exists");
                 let view = super::decode_value_list(py, obj_from_bits(bits)).unwrap();
                 let original = view[0];
                 assert_eq!(
-                    (*tuple).ob_refcnt,
+                    (*tuple).refcount.get(),
                     2,
                     "the live runtime pin adds the borrowed-view bias"
                 );
@@ -1868,7 +1871,7 @@ mod tests {
                 assert_eq!(sequences::PyTuple_GetItem(tuple, 0), first);
                 drop(view);
                 assert_eq!(
-                    (*tuple).ob_refcnt,
+                    (*tuple).refcount.get(),
                     1,
                     "retiring the runtime pin removes the borrowed-view bias"
                 );
@@ -1878,7 +1881,7 @@ mod tests {
                 let view = super::decode_value_list(py, obj_from_bits(bits)).unwrap();
                 assert_eq!(crate::to_i64(obj_from_bits(view[0])), Some(9));
                 drop(view);
-                assert_eq!((*tuple).ob_refcnt, 1);
+                assert_eq!((*tuple).refcount.get(), 1);
                 assert_eq!(refcount(bits), 1);
                 c_refs::Py_DECREF(tuple);
                 assert!(!crate::exception_pending(py));
@@ -3809,7 +3812,7 @@ pub(crate) fn format_with_spec(
     if let Some(ptr) = obj.as_ptr() {
         unsafe {
             if object_type_id(ptr) == TYPE_ID_COMPLEX {
-                let value = *complex_ref(ptr);
+                let value = complex_parts(ptr);
                 return format_complex_with_spec(_py, obj, value, spec).map(FormatOutput::from);
             }
         }

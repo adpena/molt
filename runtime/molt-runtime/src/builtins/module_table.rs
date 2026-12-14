@@ -15,9 +15,10 @@
 //! in the same ordinary dictionary without requiring a compiled registry row.
 //! Native relocations and the WASM ModuleId dispatcher enter this same state
 //! machine. No target-specific module storage or protocol is introduced.
-use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::exceptions::ExceptionValue;
 use crate::runtime_flags::{self, RuntimeFlag};
+use crate::{BuiltinExc, NameId};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -34,32 +35,15 @@ use crate::{
 };
 
 use molt_codegen_abi::module_registry::{
-    GlobalNames, MODULE_FLAG_HAS_BODY, MODULE_KIND_ALIAS, MODULE_KIND_EXTENSION,
-    MODULE_KIND_NAMESPACE_PARENT, MODULE_KIND_RUNTIME_BUILTIN, MODULE_KIND_SOURCE,
-    MODULE_REGISTRY_HEADER_BYTES, MODULE_REGISTRY_ROW_BYTES, RegistryImage, RegistryLayout,
-    phf_hashes,
+    AdmittedRegistryRow, GlobalNames, NO_MODULE_ID, RegistryFlag, RegistryImage,
+    RegistryInitializerWord, RegistryKind, RegistryLayout, RegistryLayoutError, RegistryWireHeader,
+    RegistryWireNameLength, phf_hashes, split_name,
 };
 
 #[cfg(test)]
-use molt_codegen_abi::module_registry::{MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_SCHEMA_VERSION};
-
-const NO_MODULE_ID: u32 = u32::MAX;
-const NO_RUNTIME_ROOT: u8 = 0xFF;
-
-#[allow(dead_code)] // consumed by the PR4 extension-snapshot reinit lane
-const MODULE_FLAG_REINIT_RESURRECT: u8 = 0x01;
-const MODULE_FLAG_PACKAGE: u8 = 0x02;
-const MODULE_FLAG_HAS_LOCATION: u8 = 0x08;
-const MODULE_FLAG_STDLIB_PROVIDER: u8 = 0x10;
-/// No code in the program can change what importing the row yields
-/// (bedrock §13 D1, M4). Only a Fixed row's ready word is ever set.
-const MODULE_FLAG_FIXED: u8 = 0x20;
-const MODULE_FLAG_KNOWN_MASK: u8 = MODULE_FLAG_REINIT_RESURRECT
-    | MODULE_FLAG_PACKAGE
-    | MODULE_FLAG_HAS_BODY
-    | MODULE_FLAG_HAS_LOCATION
-    | MODULE_FLAG_STDLIB_PROVIDER
-    | MODULE_FLAG_FIXED;
+use molt_codegen_abi::module_registry::{
+    MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_SCHEMA_VERSION, NO_RUNTIME_ROOT, RegistryWireRow,
+};
 
 // The application supplies this physical definition at static link time;
 // this is not a separately namespaced host import.
@@ -69,24 +53,71 @@ unsafe extern "C" {
     fn molt_isolate_import(context: u64, module_id: u64) -> u64;
 }
 
-// ─── Module state machine (design §4.1) ─────────────────────────────────────
+use molt_codegen_abi::{ModuleLifecycleState, ModuleReadyWord, NamespaceRegistryRow};
 
-const STATE_UNINIT: u8 = 0;
-const STATE_INITIALIZING: u8 = 1;
-const STATE_READY: u8 = 2;
-const STATE_TOMBSTONE: u8 = 3;
-const STATE_REPLACED: u8 = 4;
-// ─── Registry (per-process, installed by the app bootstrap) ────────────────
+#[repr(transparent)]
+struct ModuleLifecycleWord(AtomicU8);
 
-#[derive(Clone, Copy)]
-pub(crate) struct RegistryRow {
-    pub(crate) init_ptr: u64,
-    pub(crate) parent: Option<u32>,
-    pub(crate) alias_target: Option<u32>,
-    pub(crate) kind: u8,
-    #[allow(dead_code)] // reinit policy flags; resurrect lane lands in PR4
-    pub(crate) module_flags: u8,
+impl ModuleLifecycleWord {
+    fn new() -> Self {
+        Self(AtomicU8::new(ModuleLifecycleState::Uninit.code()))
+    }
+
+    fn load(&self, order: Ordering) -> ModuleLifecycleState {
+        Self::decode(self.0.load(order))
+    }
+
+    fn store(&self, state: ModuleLifecycleState, order: Ordering) {
+        self.0.store(state.code(), order);
+    }
+
+    #[cfg(test)]
+    fn swap(&self, state: ModuleLifecycleState, order: Ordering) -> ModuleLifecycleState {
+        Self::decode(self.0.swap(state.code(), order))
+    }
+
+    fn compare_exchange(
+        &self,
+        current: ModuleLifecycleState,
+        next: ModuleLifecycleState,
+        success: Ordering,
+        failure: Ordering,
+    ) -> bool {
+        self.0
+            .compare_exchange(current.code(), next.code(), success, failure)
+            .is_ok()
+    }
+
+    fn decode(code: u8) -> ModuleLifecycleState {
+        ModuleLifecycleState::from_abi(code).expect("module state storage only admits typed writes")
+    }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ModuleNamespaceRole {
+    ProgramEntry,
+    Sys,
+    Builtins,
+}
+
+impl ModuleNamespaceRole {
+    pub(crate) const fn name(self) -> NameId {
+        match self {
+            Self::ProgramEntry => NameId::DunderMain,
+            Self::Sys => NameId::Sys,
+            Self::Builtins => NameId::Builtins,
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        let id = NameId::from_bytes(name.as_bytes())?;
+        [Self::ProgramEntry, Self::Sys, Self::Builtins]
+            .into_iter()
+            .find(|role| role.name() == id)
+    }
+}
+
+// ─── Registry (per-process, installed by the app bootstrap) ────────────────
 
 /// Borrowed metadata from the installed immutable registry; no module owner.
 #[derive(Debug, PartialEq, Eq)]
@@ -113,10 +144,11 @@ impl NamespacePortions {
             if remaining.is_empty() {
                 return None;
             }
-            let len = u32::from_le_bytes(remaining[..4].try_into().unwrap()) as usize;
-            let portion = std::str::from_utf8(&remaining[4..4 + len])
+            let (portion, tail) =
+                split_name(remaining).expect("namespace portions validated at registry install");
+            let portion = std::str::from_utf8(portion)
                 .expect("namespace portions validated at registry install");
-            remaining = &remaining[4 + len..];
+            remaining = tail;
             Some(portion)
         })
     }
@@ -124,27 +156,19 @@ impl NamespacePortions {
 
 #[derive(Debug)]
 pub(crate) struct ModuleRegistry {
-    base: *const u8,
     count: u32,
     image: RegistryImage<'static>,
-    origins_off: usize,
-    origins_len: usize,
-    portions_off: usize,
-    portions_len: usize,
     phf_seed: u64,
     phf_buckets: u32,
-    phf_disps_off: usize,
-    phf_slots_off: usize,
     digest: [u8; 16],
     /// The application's ready block: `count` words in program data (IC2).
     /// Null only for a registry with no rows.
-    ready: *const AtomicU64,
+    ready: *const ModuleReadyWord,
     /// The row of each `RuntimeRoot` this build admitted (D6), else
-    /// `NO_ROOT_ROW`. Filled once at install from the `runtime_root` column.
+    /// `NO_MODULE_ID`. Filled once at install from the `runtime_root` column.
     root_rows: [u32; RuntimeRoot::COUNT],
+    program_entry: molt_codegen_abi::NamespaceRegistryRow,
 }
-
-const NO_ROOT_ROW: u32 = u32::MAX;
 
 // The blob is immutable static data in the executable image.
 unsafe impl Send for ModuleRegistry {}
@@ -159,20 +183,6 @@ impl ModuleRegistry {
         &self.digest
     }
 
-    fn row_base(&self, id: u32) -> *const u8 {
-        debug_assert!(id < self.count);
-        let row_offset = MODULE_REGISTRY_HEADER_BYTES + (id as usize) * MODULE_REGISTRY_ROW_BYTES;
-        unsafe { self.base.add(row_offset) }
-    }
-
-    fn read_u32(addr: *const u8) -> u32 {
-        unsafe { addr.cast::<u32>().read_unaligned() }
-    }
-
-    fn read_u64(addr: *const u8) -> u64 {
-        unsafe { addr.cast::<u64>().read_unaligned() }
-    }
-
     fn name_bytes(&self, id: u32) -> &'static [u8] {
         self.image.name_bytes(id).expect("validated registry row")
     }
@@ -181,34 +191,28 @@ impl ModuleRegistry {
     fn phf_candidate(&self, name: &[u8]) -> u32 {
         let (g, h1, h2) = phf_hashes(name, self.phf_seed, self.count);
         let bucket = (g % u64::from(self.phf_buckets)) as usize;
-        let disp = unsafe { self.base.add(self.phf_disps_off + bucket * 8) };
-        let d1 = u64::from(Self::read_u32(disp));
-        let d2 = u64::from(Self::read_u32(unsafe { disp.add(4) }));
+        let displacement = self.image.displacement(bucket);
+        let d1 = u64::from(displacement.first);
+        let d2 = u64::from(displacement.second);
         let slot = ((h2 + h1 * d1 + d2) % u64::from(self.count)) as usize;
-        Self::read_u32(unsafe { self.base.add(self.phf_slots_off + slot * 4) })
+        self.image.slot(slot)
     }
 
     /// Row `id`'s ready word (IC2): a borrowed pointer to its dictionary
     /// entry while the row is done, else zero.
-    pub(crate) fn ready_word(&self, id: u32) -> &'static AtomicU64 {
+    fn ready_word(&self, id: u32) -> &'static ModuleReadyWord {
         debug_assert!(id < self.count);
         unsafe { &*self.ready.add(id as usize) }
     }
 
     pub(crate) fn is_fixed(&self, id: u32) -> bool {
-        self.row(id).module_flags & MODULE_FLAG_FIXED != 0
-    }
-
-    /// The RuntimeRoot index row `id` serves, if any (bedrock §13 D6).
-    fn runtime_root_of(&self, id: u32) -> Option<u8> {
-        let root = unsafe { self.row_base(id).add(26).read() };
-        (root != NO_RUNTIME_ROOT).then_some(root)
+        self.row(id).module_flags.contains(RegistryFlag::Fixed)
     }
 
     /// The row of `root`, when this build admitted its module.
     pub(crate) fn root_row(&self, root: RuntimeRoot) -> Option<u32> {
         let id = self.root_rows[root as usize];
-        (id != NO_ROOT_ROW).then_some(id)
+        (id != NO_MODULE_ID).then_some(id)
     }
 
     pub(crate) fn name_of(&self, id: u32) -> &'static str {
@@ -220,27 +224,20 @@ impl ModuleRegistry {
     /// registers the entry under it. Unlike an import, a failing entry is never
     /// retracted from `sys.modules`: `PyRun` keeps `sys.modules["__main__"]`.
     pub(crate) fn is_program_entry(&self, id: u32) -> bool {
-        self.name_of(id) == "__main__"
+        self.program_entry.index() == Some(id as usize)
     }
 
     pub(crate) fn origin_of(&self, id: u32) -> &'static str {
-        debug_assert!(id < self.count);
-        let row = self.row_base(id);
-        let origin_off = Self::read_u32(unsafe { row.add(28) }) as usize;
-        let origin_len = Self::read_u32(unsafe { row.add(32) }) as usize;
-        let bytes = unsafe {
-            std::slice::from_raw_parts(self.base.add(self.origins_off + origin_off), origin_len)
-        };
+        let bytes = self.image.origin_bytes(id).expect("validated registry row");
         std::str::from_utf8(bytes).expect("module registry origins validated at install")
     }
 
     fn portions_of(&self, id: u32) -> NamespacePortions {
-        let row = self.row_base(id);
-        let off = Self::read_u32(unsafe { row.add(36) }) as usize;
-        let len = Self::read_u32(unsafe { row.add(40) }) as usize;
-        NamespacePortions(unsafe {
-            std::slice::from_raw_parts(self.base.add(self.portions_off + off), len)
-        })
+        NamespacePortions(
+            self.image
+                .portions_bytes(id)
+                .expect("validated registry row"),
+        )
     }
 
     /// The global slot layout of row `id`.
@@ -248,18 +245,8 @@ impl ModuleRegistry {
         self.image.global_names(id).expect("validated registry row")
     }
 
-    pub(crate) fn row(&self, id: u32) -> RegistryRow {
-        debug_assert!(id < self.count);
-        let row = self.row_base(id);
-        let parent = Self::read_u32(unsafe { row.add(16) });
-        let alias_target = Self::read_u32(unsafe { row.add(20) });
-        RegistryRow {
-            init_ptr: Self::read_u64(unsafe { row.add(8) }),
-            parent: (parent != NO_MODULE_ID).then_some(parent),
-            alias_target: (alias_target != NO_MODULE_ID).then_some(alias_target),
-            kind: unsafe { row.add(24).read() },
-            module_flags: unsafe { row.add(25).read() },
-        }
+    pub(crate) fn row(&self, id: u32) -> AdmittedRegistryRow {
+        self.image.row(id).expect("validated registry row")
     }
 
     /// String → ModuleId, the runtime's one string-to-id map (IC5): the
@@ -275,7 +262,7 @@ impl ModuleRegistry {
     fn execution_target_id(&self, mut id: u32) -> u32 {
         loop {
             let row = self.row(id);
-            if row.kind != MODULE_KIND_ALIAS {
+            if row.kind != RegistryKind::Alias {
                 return id;
             }
             id = row
@@ -300,179 +287,112 @@ impl ModuleRegistry {
         let row = self.row(id);
         Some(CompiledModuleSpec {
             provider_name: self.name_of(id),
-            is_stdlib_provider: row.module_flags & MODULE_FLAG_STDLIB_PROVIDER != 0,
-            has_body: row.module_flags & MODULE_FLAG_HAS_BODY != 0,
+            is_stdlib_provider: row.module_flags.contains(RegistryFlag::StdlibProvider),
+            has_body: row.module_flags.contains(RegistryFlag::HasBody),
             origin: self.origin_of(id),
-            is_package: row.module_flags & MODULE_FLAG_PACKAGE != 0,
-            has_location: row.module_flags & MODULE_FLAG_HAS_LOCATION != 0,
-            namespace_portions: (row.kind == MODULE_KIND_NAMESPACE_PARENT)
+            is_package: row.module_flags.contains(RegistryFlag::Package),
+            has_location: row.module_flags.contains(RegistryFlag::HasLocation),
+            namespace_portions: (row.kind == RegistryKind::NamespaceParent)
                 .then(|| self.portions_of(id)),
         })
     }
 
-    fn parse(blob: *const u8, ready: *const AtomicU64) -> Result<Self, String> {
+    fn parse(blob: *const u8, ready: *const ModuleReadyWord) -> Result<Self, RegistryInstallError> {
         if blob.is_null() {
-            return Err("module registry blob pointer is null".to_string());
+            return Err(RegistryInstallError::NullBlob);
         }
         let base = blob;
         // The existing linker entry owns a complete immutable image. Only
         // the fixed header is read before calculating the checked byte span.
-        let header = unsafe { std::slice::from_raw_parts(base, MODULE_REGISTRY_HEADER_BYTES) };
-        let layout = RegistryLayout::read(header).map_err(|error| error.to_string())?;
+        let header = unsafe { std::slice::from_raw_parts(base, RegistryWireHeader::BYTES) };
+        let layout = RegistryLayout::read(header)?;
         let count = layout.count;
         let roots_fingerprint = layout.roots_fingerprint;
         let manifest_fingerprint = layout.manifest_fingerprint;
         if roots_fingerprint != RUNTIME_ROOTS_FINGERPRINT
             || manifest_fingerprint != crate::intrinsics::INTRINSIC_MANIFEST_FINGERPRINT
         {
-            return Err(format!(
-                "module registry intrinsic fingerprints (roots 0x{roots_fingerprint:016x}, \
-                 manifest 0x{manifest_fingerprint:016x}) do not match the runtime's \
-                 (0x{:016x}, 0x{:016x}); the binary and runtime come from different \
-                 molt builds",
-                RUNTIME_ROOTS_FINGERPRINT,
-                crate::intrinsics::INTRINSIC_MANIFEST_FINGERPRINT,
-            ));
+            return Err(RegistryInstallError::Fingerprints {
+                roots: roots_fingerprint,
+                manifest: manifest_fingerprint,
+            });
         }
         if count != 0 && ready.is_null() {
-            return Err("module registry ready block pointer is null".to_string());
+            return Err(RegistryInstallError::NullReady);
         }
-        if !ready.cast::<u8>().addr().is_multiple_of(8) {
-            return Err("module registry ready block is not 8-aligned".to_string());
+        if !ready.addr().is_multiple_of(ModuleReadyWord::ALIGNMENT) {
+            return Err(RegistryInstallError::ReadyAlignment);
         }
         let total_len = layout.image_size();
         if total_len > isize::MAX as usize || base.addr().checked_add(total_len).is_none() {
-            return Err("module registry address range overflow".to_string());
+            return Err(RegistryInstallError::AddressOverflow);
         }
-        let image = RegistryImage::parse(unsafe { std::slice::from_raw_parts(base, total_len) })
-            .map_err(|error| error.to_string())?;
+        let image = RegistryImage::parse(unsafe { std::slice::from_raw_parts(base, total_len) })?;
         let phf_buckets = layout.phf_buckets;
-        let phf_disps_off = layout.phf_displacements.start;
-        let phf_slots_off = layout.phf_slots.start;
         let mut registry = Self {
-            base,
             count,
             image,
-            origins_off: layout.origins.start,
-            origins_len: layout.origins.len(),
-            portions_off: layout.portions.start,
-            portions_len: layout.portions.len(),
             phf_seed: layout.phf_seed,
             phf_buckets,
-            phf_disps_off,
-            phf_slots_off,
             digest: layout.digest,
             ready,
-            root_rows: [NO_ROOT_ROW; RuntimeRoot::COUNT],
+            root_rows: [NO_MODULE_ID; RuntimeRoot::COUNT],
+            program_entry: molt_codegen_abi::NamespaceRegistryRow::EMPTY,
         };
         // Validate every row once so all later reads are infallible.
         for id in 0..count {
-            let row_base = registry.row_base(id);
             let name = registry.name_of(id);
-            let origin_off = Self::read_u32(unsafe { row_base.add(28) }) as usize;
-            let origin_len = Self::read_u32(unsafe { row_base.add(32) }) as usize;
-            if origin_off
-                .checked_add(origin_len)
-                .is_none_or(|end| end > registry.origins_len)
-            {
-                return Err(format!(
-                    "module registry row {id} origin span exceeds the origin table"
-                ));
-            }
-            let origin_bytes = unsafe {
-                std::slice::from_raw_parts(
-                    registry.base.add(registry.origins_off + origin_off),
-                    origin_len,
-                )
-            };
-            std::str::from_utf8(origin_bytes)
-                .map_err(|_| format!("module registry row {id} origin is not UTF-8"))?;
-            let row = registry.row(id);
-            let portion_off = Self::read_u32(unsafe { row_base.add(36) }) as usize;
-            let portion_len = Self::read_u32(unsafe { row_base.add(40) }) as usize;
-            if portion_off
-                .checked_add(portion_len)
-                .is_none_or(|end| end > registry.portions_len)
-            {
-                return Err(format!(
-                    "module registry row {id} portions span exceeds the portions table"
-                ));
-            }
-            let mut portions = registry.portions_of(id).0;
+            let origin_bytes = registry.image.origin_bytes(id)?;
+            std::str::from_utf8(origin_bytes).map_err(|_| RegistryInstallError::OriginUtf8(id))?;
+            let row = registry.image.row(id)?;
+            let portion_bytes = registry.image.portions_bytes(id)?;
+            let mut portions = portion_bytes;
             while !portions.is_empty() {
-                let Some(length) = portions.get(..4) else {
-                    return Err(format!("module registry row {id} truncated portion length"));
-                };
-                let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
-                portions = &portions[4..];
-                let Some(portion) = portions.get(..length) else {
-                    return Err(format!("module registry row {id} truncated portion"));
+                if portions.len() < RegistryWireNameLength::BYTES {
+                    return Err(RegistryInstallError::PortionLength(id));
+                }
+                let Some((portion, tail)) = split_name(portions) else {
+                    return Err(RegistryInstallError::PortionTruncated(id));
                 };
                 if portion.is_empty() || std::str::from_utf8(portion).is_err() {
-                    return Err(format!(
-                        "module registry row {id} portion is empty or not UTF-8"
-                    ));
+                    return Err(RegistryInstallError::PortionInvalid(id));
                 }
-                portions = &portions[length..];
+                portions = tail;
             }
-            if let Some(root) = registry.runtime_root_of(id) {
+            if let Some(root) = row.runtime_root {
                 let Some(root) = RuntimeRoot::from_index(root).filter(|root| root.name() == name)
                 else {
-                    return Err(format!(
-                        "module registry row {id} runtime root {root} does not name it"
-                    ));
+                    return Err(RegistryInstallError::RootIdentity { id, root });
                 };
                 registry.root_rows[root as usize] = id;
             }
-            if row.kind == MODULE_KIND_NAMESPACE_PARENT {
-                if portion_len == 0
-                    || origin_len != 0
-                    || row.init_ptr != 0
+            if row.kind == RegistryKind::NamespaceParent {
+                if portion_bytes.is_empty()
+                    || !origin_bytes.is_empty()
+                    || !row.initializer.is_empty()
                     || row.alias_target.is_some()
-                    || row.module_flags & !MODULE_FLAG_FIXED != MODULE_FLAG_PACKAGE
+                    || row.module_flags.without(RegistryFlag::Fixed).code()
+                        != RegistryFlag::Package.mask()
                 {
-                    return Err(format!(
-                        "module registry namespace row {id} requires portions and no origin, location or body"
-                    ));
+                    return Err(RegistryInstallError::NamespaceShape(id));
                 }
-            } else if portion_len != 0 {
-                return Err(format!(
-                    "module registry non-namespace row {id} carries portions"
-                ));
-            }
-            if row.module_flags & !MODULE_FLAG_KNOWN_MASK != 0 {
-                return Err(format!(
-                    "module registry row {id} has unknown flags 0x{:02x}",
-                    row.module_flags
-                ));
+            } else if !portion_bytes.is_empty() {
+                return Err(RegistryInstallError::NonNamespacePortions(id));
             }
             if let Some(parent) = row.parent
                 && parent >= count
             {
-                return Err(format!("module registry row {id} parent out of range"));
+                return Err(RegistryInstallError::ParentRange(id));
             }
-            match row.kind {
-                MODULE_KIND_ALIAS => {
-                    let Some(target) = row.alias_target else {
-                        return Err(format!("module registry alias row {id} has no target"));
-                    };
-                    if target >= count {
-                        return Err(format!(
-                            "module registry alias row {id} target out of range"
-                        ));
-                    }
-                    if row.init_ptr != 0 {
-                        return Err(format!(
-                            "module registry alias row {id} carries an init pointer"
-                        ));
-                    }
+            if row.kind == RegistryKind::Alias {
+                let Some(target) = row.alias_target else {
+                    return Err(RegistryInstallError::AliasMissing(id));
+                };
+                if target >= count {
+                    return Err(RegistryInstallError::AliasRange(id));
                 }
-                MODULE_KIND_SOURCE
-                | MODULE_KIND_EXTENSION
-                | MODULE_KIND_NAMESPACE_PARENT
-                | MODULE_KIND_RUNTIME_BUILTIN => {}
-                other => {
-                    return Err(format!("module registry row {id} has unknown kind {other}"));
+                if !row.initializer.is_empty() {
+                    return Err(RegistryInstallError::AliasInitializer(id));
                 }
             }
         }
@@ -483,13 +403,11 @@ impl ModuleRegistry {
             let mut current = id;
             for depth in 0..=count {
                 let row = registry.row(current);
-                if row.kind != MODULE_KIND_ALIAS {
+                if row.kind != RegistryKind::Alias {
                     break;
                 }
                 if depth == count {
-                    return Err(format!(
-                        "module registry alias chain from row {id} does not terminate"
-                    ));
+                    return Err(RegistryInstallError::AliasCycle(id));
                 }
                 current = row.alias_target.expect("alias target validated above");
             }
@@ -497,31 +415,122 @@ impl ModuleRegistry {
         // The perfect hash must place every row at itself, so `id_of` needs
         // only one name comparison and never reads outside the tables.
         for bucket in 0..phf_buckets as usize {
-            let disp = unsafe { base.add(phf_disps_off + bucket * 8) };
-            if count != 0
-                && (Self::read_u32(disp) >= count
-                    || Self::read_u32(unsafe { disp.add(4) }) >= count)
-            {
-                return Err(format!(
-                    "module registry perfect hash bucket {bucket} displacement out of range"
-                ));
+            let displacement = registry.image.displacement(bucket);
+            if count != 0 && (displacement.first >= count || displacement.second >= count) {
+                return Err(RegistryInstallError::HashDisplacement(bucket));
             }
         }
         for slot in 0..count as usize {
-            if Self::read_u32(unsafe { base.add(phf_slots_off + slot * 4) }) >= count {
-                return Err(format!(
-                    "module registry perfect hash slot {slot} out of range"
-                ));
+            if registry.image.slot(slot) >= count {
+                return Err(RegistryInstallError::HashSlot(slot));
             }
         }
         for id in 0..count {
             if registry.phf_candidate(registry.name_bytes(id)) != id {
-                return Err(format!(
-                    "module registry perfect hash does not resolve row {id} to itself"
-                ));
+                return Err(RegistryInstallError::HashRow(id));
             }
         }
+        if let Some(id) = registry.id_of(ModuleNamespaceRole::ProgramEntry.name().as_str()) {
+            registry.program_entry = molt_codegen_abi::NamespaceRegistryRow::new(id as usize)
+                .expect("registry has admitted its entry row");
+        }
         Ok(registry)
+    }
+}
+
+#[derive(Debug)]
+enum RegistryInstallError {
+    Layout(RegistryLayoutError),
+    Fingerprints { roots: u64, manifest: u64 },
+    NullBlob,
+    NullReady,
+    ReadyAlignment,
+    AddressOverflow,
+    OriginUtf8(u32),
+    PortionLength(u32),
+    PortionTruncated(u32),
+    PortionInvalid(u32),
+    RootIdentity { id: u32, root: u8 },
+    NamespaceShape(u32),
+    NonNamespacePortions(u32),
+    ParentRange(u32),
+    AliasMissing(u32),
+    AliasRange(u32),
+    AliasInitializer(u32),
+    AliasCycle(u32),
+    HashDisplacement(usize),
+    HashSlot(usize),
+    HashRow(u32),
+}
+
+impl From<RegistryLayoutError> for RegistryInstallError {
+    fn from(error: RegistryLayoutError) -> Self {
+        Self::Layout(error)
+    }
+}
+
+impl std::fmt::Display for RegistryInstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Layout(error) => error.fmt(f),
+            Self::Fingerprints { roots, manifest } => write!(
+                f,
+                "module registry intrinsic fingerprints (roots 0x{roots:016x}, \
+                 manifest 0x{manifest:016x}) do not match the runtime's \
+                 (0x{:016x}, 0x{:016x}); the binary and runtime come from different \
+                 molt builds",
+                RUNTIME_ROOTS_FINGERPRINT,
+                crate::intrinsics::INTRINSIC_MANIFEST_FINGERPRINT,
+            ),
+            Self::NullBlob => f.write_str("module registry blob pointer is null"),
+            Self::NullReady => f.write_str("module registry ready block pointer is null"),
+            Self::ReadyAlignment => write!(
+                f,
+                "module registry ready block is not {}-aligned",
+                ModuleReadyWord::ALIGNMENT,
+            ),
+            Self::AddressOverflow => f.write_str("module registry address range overflow"),
+            Self::OriginUtf8(id) => write!(f, "module registry row {id} origin is not UTF-8"),
+            Self::PortionLength(id) => {
+                write!(f, "module registry row {id} truncated portion length")
+            }
+            Self::PortionTruncated(id) => write!(f, "module registry row {id} truncated portion"),
+            Self::PortionInvalid(id) => {
+                write!(f, "module registry row {id} portion is empty or not UTF-8")
+            }
+            Self::RootIdentity { id, root } => write!(
+                f,
+                "module registry row {id} runtime root {root} does not name it"
+            ),
+            Self::NamespaceShape(id) => write!(
+                f,
+                "module registry namespace row {id} requires portions and no origin, location or body"
+            ),
+            Self::NonNamespacePortions(id) => {
+                write!(f, "module registry non-namespace row {id} carries portions")
+            }
+            Self::ParentRange(id) => write!(f, "module registry row {id} parent out of range"),
+            Self::AliasMissing(id) => write!(f, "module registry alias row {id} has no target"),
+            Self::AliasRange(id) => write!(f, "module registry alias row {id} target out of range"),
+            Self::AliasInitializer(id) => {
+                write!(f, "module registry alias row {id} carries an init pointer")
+            }
+            Self::AliasCycle(id) => write!(
+                f,
+                "module registry alias chain from row {id} does not terminate"
+            ),
+            Self::HashDisplacement(bucket) => write!(
+                f,
+                "module registry perfect hash bucket {bucket} displacement out of range"
+            ),
+            Self::HashSlot(slot) => {
+                write!(f, "module registry perfect hash slot {slot} out of range")
+            }
+            Self::HashRow(id) => write!(
+                f,
+                "module registry perfect hash does not resolve row {id} to itself"
+            ),
+        }
     }
 }
 
@@ -532,12 +541,12 @@ static INSTALLED_REGISTRY: OnceLock<ModuleRegistry> = OnceLock::new();
 /// violations fail the process immediately (a mixed-artifact binary must never
 /// reach an import).
 ///
-/// Requires: `blob` is a schema-7 image; `ready` points at the blob's `count`
+/// Requires: `blob` is the current generated registry image; `ready` points at its `count`
 /// zeroed, 8-aligned words in program data that live for the process
 /// (`molt_module_ready`, emitted beside the blob).
 #[unsafe(no_mangle)]
 pub extern "C" fn molt_module_registry_install(blob: *const u8, ready: *mut u64) -> u64 {
-    match ModuleRegistry::parse(blob, ready.cast::<AtomicU64>().cast_const()) {
+    match ModuleRegistry::parse(blob, ready.cast::<ModuleReadyWord>().cast_const()) {
         Ok(registry) => {
             let digest = *registry.digest();
             let installed = INSTALLED_REGISTRY.get_or_init(|| registry);
@@ -563,7 +572,7 @@ pub(crate) fn module_registry() -> Option<&'static ModuleRegistry> {
 
 impl ModuleRegistry {
     /// The whole ready block, one word per row.
-    fn ready_words(&self) -> &'static [AtomicU64] {
+    fn ready_words(&self) -> &'static [ModuleReadyWord] {
         if self.count == 0 {
             return &[];
         }
@@ -592,7 +601,12 @@ pub(crate) fn module_execution_target_name(name: &str) -> Option<&'static str> {
 pub(crate) fn module_execution_target_has_body(name: &str) -> Option<bool> {
     let registry = module_registry()?;
     let id = registry.execution_target_id(registry.id_of(name)?);
-    Some(registry.row(id).module_flags & MODULE_FLAG_HAS_BODY != 0)
+    Some(
+        registry
+            .row(id)
+            .module_flags
+            .contains(RegistryFlag::HasBody),
+    )
 }
 
 /// The registry alias row `name` names (`math.integer`). CPython's provider
@@ -607,7 +621,12 @@ pub(crate) fn module_alias_id(name: &str) -> Option<u32> {
 pub(crate) fn module_catalog_is_package(name: &str) -> Option<bool> {
     let registry = module_registry()?;
     let id = registry.id_of(name)?;
-    Some(registry.row(id).module_flags & MODULE_FLAG_PACKAGE != 0)
+    Some(
+        registry
+            .row(id)
+            .module_flags
+            .contains(RegistryFlag::Package),
+    )
 }
 
 pub(crate) fn module_catalog_origin(name: &str) -> Option<&'static str> {
@@ -624,8 +643,6 @@ pub(crate) fn module_catalog_name_by_origin(origin: &str) -> Option<&'static str
 }
 
 // ─── ModuleTable (one per isolate, design §4.1) ─────────────────────────────
-
-const STATE_RETIRED: u8 = 6;
 
 /// One interpreter-owned sys namespace, distinct from mutable import views.
 /// Zero is uninitialized; None is terminal retirement. Only the current
@@ -740,11 +757,12 @@ pub(crate) fn publish_interpreter_sys_for_test(py: &PyToken<'_>, bits: u64) -> u
     let index = module_id_of("sys").unwrap() as usize;
     let previous = table.initialization().slots[index].swap(0, Ordering::AcqRel);
     let prior_spec = table.initialization().specs[index].swap(0, Ordering::AcqRel);
-    table.initialization().states[index].store(STATE_INITIALIZING, Ordering::Release);
+    table.initialization().states[index]
+        .store(ModuleLifecycleState::Initializing, Ordering::Release);
     let name = crate::dynamic_attr_name_bits(py, b"sys").unwrap();
     let result = crate::builtins::modules::molt_module_cache_set_attached_body(py, name, bits);
     dec_ref_bits(py, name);
-    table.initialization().states[index].store(STATE_READY, Ordering::Release);
+    table.initialization().states[index].store(ModuleLifecycleState::Ready, Ordering::Release);
     let completed = table.initialization().slots[index].swap(0, Ordering::AcqRel);
     let completed_spec = table.initialization().specs[index].swap(prior_spec, Ordering::AcqRel);
     if completed_spec != 0 && !is_none_bits(completed_spec) {
@@ -770,7 +788,7 @@ pub(crate) fn publish_interpreter_sys_for_test(py: &PyToken<'_>, bits: u64) -> u
 pub(crate) struct InterpreterSysTestSnapshot {
     namespace: u64,
     builtins: u64,
-    table: Option<(u8, u64, u64)>,
+    table: Option<(ModuleLifecycleState, u64, u64)>,
     /// The owned public `sys` entry, `None` when the canonical dictionary
     /// has none (or does not exist yet).
     public: Option<u64>,
@@ -785,7 +803,8 @@ impl InterpreterSysTestSnapshot {
         let table = state.module_table.get().and_then(|table| {
             let index = module_id_of("sys")? as usize;
             Some((
-                table.initialization().states[index].swap(STATE_UNINIT, Ordering::AcqRel),
+                table.initialization().states[index]
+                    .swap(ModuleLifecycleState::Uninit, Ordering::AcqRel),
                 table.initialization().slots[index].swap(0, Ordering::AcqRel),
                 table.initialization().specs[index].swap(0, Ordering::AcqRel),
             ))
@@ -823,7 +842,7 @@ impl InterpreterSysTestSnapshot {
             .swap(self.builtins, Ordering::AcqRel);
         let current_table = state.module_table.get().and_then(|table| {
             let index = module_id_of("sys")? as usize;
-            let (status, bits, spec) = self.table.unwrap_or((STATE_UNINIT, 0, 0));
+            let (status, bits, spec) = self.table.unwrap_or((ModuleLifecycleState::Uninit, 0, 0));
             table.initialization().states[index].store(status, Ordering::Release);
             Some((
                 table.initialization().slots[index].swap(bits, Ordering::AcqRel),
@@ -876,7 +895,7 @@ struct ModuleInitialization {
     /// The source compilation unit's constant tuple. Owned until this
     /// interpreter retires, independent of sys.modules and re-execution.
     constants: Box<[AtomicU64]>,
-    states: Box<[AtomicU8]>,
+    states: Box<[ModuleLifecycleWord]>,
     slots: Box<[AtomicU64]>,
     /// Original specs retained only through their active initializer's finally.
     /// Zero awaits compiler admission; None marks admission in progress.
@@ -900,7 +919,7 @@ impl ModuleTable {
             let n = module_registry().expect("compiled module registry").count() as usize;
             ModuleInitialization {
                 constants: (0..n).map(|_| AtomicU64::new(0)).collect(),
-                states: (0..n).map(|_| AtomicU8::new(STATE_UNINIT)).collect(),
+                states: (0..n).map(|_| ModuleLifecycleWord::new()).collect(),
                 slots: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 specs: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 keys: (0..n).map(|_| AtomicU64::new(0)).collect(),
@@ -1382,7 +1401,8 @@ pub(crate) fn take_module_roots_for_shutdown(
             if keep(registry.name_of(index as u32), bits) {
                 continue;
             }
-            table.initialization().states[index].store(STATE_RETIRED, Ordering::Release);
+            table.initialization().states[index]
+                .store(ModuleLifecycleState::Retired, Ordering::Release);
             let bits = slot.swap(0, Ordering::AcqRel);
             if bits != 0 {
                 detached.push(bits);
@@ -1467,7 +1487,8 @@ fn initializing_publication_slot(_py: &PyToken<'_>, name: &str) -> Option<&'stat
     let id = module_id_of(name)?;
     let table = module_table(_py)?;
     let idx = id as usize;
-    (table.initialization().states[idx].load(Ordering::Acquire) == STATE_INITIALIZING
+    (table.initialization().states[idx].load(Ordering::Acquire)
+        == ModuleLifecycleState::Initializing
         && initializer_owner(table, idx) == crate::concurrency::current_thread_id()
         && table.initialization().slots[idx].load(Ordering::Acquire) == 0)
         .then_some(&table.initialization().slots[idx])
@@ -1489,7 +1510,8 @@ pub(crate) fn publish_initializing_namespace(_py: &PyToken<'_>, name: &str, bits
         return;
     };
     let index = id as usize;
-    if table.initialization().states[index].load(Ordering::Acquire) != STATE_INITIALIZING
+    if table.initialization().states[index].load(Ordering::Acquire)
+        != ModuleLifecycleState::Initializing
         || initializer_owner(table, index) != crate::concurrency::current_thread_id()
     {
         return;
@@ -1498,11 +1520,16 @@ pub(crate) fn publish_initializing_namespace(_py: &PyToken<'_>, name: &str, bits
     if slot.load(Ordering::Acquire) == bits {
         return;
     }
-    if name == "sys" && !runtime_state(_py).interpreter_sys.publish(_py, bits) {
-        return;
-    }
-    if name == "builtins" {
-        runtime_state(_py).interpreter_builtins.publish(_py, bits);
+    match ModuleNamespaceRole::from_name(name) {
+        Some(ModuleNamespaceRole::Sys) => {
+            if !runtime_state(_py).interpreter_sys.publish(_py, bits) {
+                return;
+            }
+        }
+        Some(ModuleNamespaceRole::Builtins) => {
+            runtime_state(_py).interpreter_builtins.publish(_py, bits)
+        }
+        Some(ModuleNamespaceRole::ProgramEntry) | None => {}
     }
     inc_ref_bits(_py, bits);
     let displaced = slot.swap(bits, Ordering::AcqRel);
@@ -1523,7 +1550,7 @@ pub(crate) fn publish_extension_result(py: &PyToken<'_>, name: &str, bits: u64) 
     };
     let idx = id as usize;
     match table.initialization().states[idx].load(Ordering::Acquire) {
-        STATE_INITIALIZING => {
+        ModuleLifecycleState::Initializing => {
             if initializer_owner(table, idx) != crate::concurrency::current_thread_id() {
                 return 0;
             }
@@ -1554,7 +1581,7 @@ pub(crate) fn detach_cache_publication(
     };
     let idx = id as usize;
     let state = table.initialization().states[idx].load(Ordering::Acquire);
-    if state != STATE_INITIALIZING
+    if state != ModuleLifecycleState::Initializing
         || initializer_owner(table, idx) != crate::concurrency::current_thread_id()
     {
         return 0;
@@ -1584,11 +1611,11 @@ fn module_table_view_replace_deferred(_py: &PyToken<'_>, id: u32, _bits: u64) ->
         return 0;
     };
     let idx = id as usize;
-    if table.initialization().states[idx].load(Ordering::Acquire) == STATE_RETIRED {
+    if table.initialization().states[idx].load(Ordering::Acquire) == ModuleLifecycleState::Retired {
         return 0;
     }
     let previous = table.initialization().slots[idx].swap(0, Ordering::AcqRel);
-    table.initialization().states[idx].store(STATE_REPLACED, Ordering::Release);
+    table.initialization().states[idx].store(ModuleLifecycleState::Replaced, Ordering::Release);
     previous
 }
 
@@ -1599,10 +1626,10 @@ pub(crate) fn module_table_view_tombstone(_py: &PyToken<'_>, id: u32) {
         return;
     };
     let idx = id as usize;
-    if table.initialization().states[idx].load(Ordering::Acquire) == STATE_RETIRED {
+    if table.initialization().states[idx].load(Ordering::Acquire) == ModuleLifecycleState::Retired {
         return;
     }
-    table.initialization().states[idx].store(STATE_TOMBSTONE, Ordering::Release);
+    table.initialization().states[idx].store(ModuleLifecycleState::Tombstone, Ordering::Release);
     let previous = table.initialization().slots[idx].swap(0, Ordering::AcqRel);
     // The dictionary mutation is already authoritative. Only a displaced
     // initializer owner can remain here; no shadow store is consulted.
@@ -1617,7 +1644,7 @@ pub(crate) fn module_table_view_tombstone(_py: &PyToken<'_>, id: u32) {
 /// remains with its scoped name lease and is never moved into row metadata.
 pub(crate) struct ModuleExecutionSnapshot {
     id: u32,
-    state: u8,
+    state: ModuleLifecycleState,
     bits: u64,
     spec: u64,
 }
@@ -1739,7 +1766,7 @@ pub(crate) fn execute_private_body(py: &PyToken<'_>, name: &str) -> Result<(), u
         return Ok(());
     };
     let row = registry.row(id);
-    if row.kind == MODULE_KIND_EXTENSION {
+    if row.kind == RegistryKind::Extension {
         return Err(raise_exception::<u64>(
             py,
             BuiltinExc::ImportError,
@@ -1749,7 +1776,8 @@ pub(crate) fn execute_private_body(py: &PyToken<'_>, name: &str) -> Result<(), u
     if module_table(py)
         .and_then(|table| table.initialization.get())
         .is_some_and(|initialization| {
-            initialization.states[id as usize].load(Ordering::Acquire) == STATE_RETIRED
+            initialization.states[id as usize].load(Ordering::Acquire)
+                == ModuleLifecycleState::Retired
         })
     {
         return Err(raise_exception::<_>(
@@ -1758,14 +1786,14 @@ pub(crate) fn execute_private_body(py: &PyToken<'_>, name: &str) -> Result<(), u
             "module namespace has been retired during runtime shutdown",
         ));
     }
-    if row.module_flags & MODULE_FLAG_HAS_BODY == 0 {
+    if !row.module_flags.contains(RegistryFlag::HasBody) {
         return Ok(());
     }
     let Some(_depth) = enter_import_recursion(py) else {
         return Err(none_bits());
     };
     let _context = InitializerContext::enter(py, id, InitializerKind::Execution);
-    dispatch_module_body(py, registry, id, row.init_ptr);
+    dispatch_module_body(py, registry, id, row.initializer);
     if exception_pending(py) {
         Err(none_bits())
     } else {
@@ -1800,28 +1828,25 @@ impl<'a, 'py> RegisteredSpecImport<'a, 'py> {
         let owner = crate::concurrency::current_thread_id();
         let outer = loop {
             let state = table.initialization().states[index].load(Ordering::Acquire);
-            if state == STATE_RETIRED {
+            if state == ModuleLifecycleState::Retired {
                 return Err(raise_exception::<_>(
                     py,
                     BuiltinExc::ImportError,
                     "module namespace has been retired during runtime shutdown",
                 ));
             }
-            if state == STATE_INITIALIZING {
+            if state == ModuleLifecycleState::Initializing {
                 // The caller already holds the all-name execution lease, so
                 // a live outer initializer here necessarily belongs to it.
                 debug_assert_eq!(initializer_owner(table, index), owner);
                 break Some(detach_initializer(table, id));
             }
-            if table.initialization().states[index]
-                .compare_exchange(
-                    state,
-                    STATE_INITIALIZING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
+            if table.initialization().states[index].compare_exchange(
+                state,
+                ModuleLifecycleState::Initializing,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 break None;
             }
         };
@@ -1901,7 +1926,8 @@ pub(crate) fn molt_module_initialization_spec_attached_body(
         let table = ordinary.and_then(|_| module_table(py));
         if let (Some(id), Some(table)) = (ordinary, table) {
             let index = id as usize;
-            if table.initialization().states[index].load(Ordering::Acquire) != STATE_INITIALIZING
+            if table.initialization().states[index].load(Ordering::Acquire)
+                != ModuleLifecycleState::Initializing
                 || initializer_owner(table, index) != crate::concurrency::current_thread_id()
                 || table.initialization().slots[index].load(Ordering::Acquire) != module
             {
@@ -2165,7 +2191,8 @@ pub(crate) fn resolve_cached_module_with<'a, 'py>(
     let bootstrap = row.is_some_and(|(id, table)| {
         let index = id as usize;
         let spec = table.initialization().specs[index].load(Ordering::Acquire);
-        table.initialization().states[index].load(Ordering::Acquire) == STATE_INITIALIZING
+        table.initialization().states[index].load(Ordering::Acquire)
+            == ModuleLifecycleState::Initializing
             && table.initialization().slots[index].load(Ordering::Acquire) == observed.bits()
             && (spec == 0 || is_none_bits(spec))
     });
@@ -2238,7 +2265,7 @@ fn initializing_namespace_bits(_py: &PyToken<'_>, name: &str) -> Option<u64> {
     let idx = id as usize;
     if !matches!(
         table.initialization().states[idx].load(Ordering::Acquire),
-        STATE_INITIALIZING
+        ModuleLifecycleState::Initializing
     ) || initializer_owner(table, idx) != crate::concurrency::current_thread_id()
     {
         return None;
@@ -2462,7 +2489,10 @@ fn row_cache_lookup(
 /// commits clear the word again on any replacement or removal (D2a). A row
 /// with a writer keeps a zero word, so its imports keep the protocol.
 fn publish_ready_word(py: &PyToken<'_>, registry: &'static ModuleRegistry, id: u32, bits: u64) {
-    if bits == 0 || is_none_bits(bits) || !registry.is_fixed(id) {
+    let Some(value) = std::num::NonZeroU64::new(bits) else {
+        return;
+    };
+    if is_none_bits(bits) || !registry.is_fixed(id) {
         return;
     }
     // The block is process-global and each isolate owns its own module
@@ -2472,13 +2502,15 @@ fn publish_ready_word(py: &PyToken<'_>, registry: &'static ModuleRegistry, id: u
     if runtime_state(py).policy().thread_isolated {
         return;
     }
-    if registry.ready_word(id).load(Ordering::Relaxed) == bits {
+    if registry.ready_word(id).load(Ordering::Relaxed) == Some(value) {
         return;
     }
     let Some(table) = module_table(py) else {
         return;
     };
-    if table.initialization().states[id as usize].load(Ordering::Acquire) != STATE_READY {
+    if table.initialization().states[id as usize].load(Ordering::Acquire)
+        != ModuleLifecycleState::Ready
+    {
         return;
     }
     let Some(dictionary) = existing_module_dictionary(py) else {
@@ -2502,7 +2534,7 @@ fn publish_ready_word(py: &PyToken<'_>, registry: &'static ModuleRegistry, id: u
             registry.ready_words(),
             row,
             id,
-            bits,
+            value,
         )
     };
 }
@@ -2562,7 +2594,7 @@ fn module_ensure_inner(
         return raise_exception::<_>(_py, BuiltinExc::SystemError, "module table unavailable");
     };
     let idx = id as usize;
-    if table.initialization().states[idx].load(Ordering::Acquire) == STATE_RETIRED {
+    if table.initialization().states[idx].load(Ordering::Acquire) == ModuleLifecycleState::Retired {
         if let Some(crate::builtins::modules::PublicModuleCache::Present(bits)) = observed {
             dec_ref_bits(_py, bits);
         }
@@ -2607,7 +2639,7 @@ fn module_ensure_inner(
             }
             crate::builtins::modules::PublicModuleCache::Missing => {
                 let state = table.initialization().states[idx].load(Ordering::Acquire);
-                if !parent_ready && state != STATE_INITIALIZING {
+                if !parent_ready && state != ModuleLifecycleState::Initializing {
                     if !ensure_parent_ready(_py, &row) {
                         return none_bits();
                     }
@@ -2627,7 +2659,10 @@ fn module_ensure_inner(
                 }
                 // Completed initialization metadata cannot revive an absent
                 // dictionary entry; re-enter the existing initializer admission.
-                if matches!(state, STATE_READY | STATE_REPLACED) {
+                if matches!(
+                    state,
+                    ModuleLifecycleState::Ready | ModuleLifecycleState::Replaced
+                ) {
                     module_table_view_tombstone(_py, id);
                     if exception_pending(_py) {
                         return none_bits();
@@ -2637,7 +2672,7 @@ fn module_ensure_inner(
                 false
             }
         };
-        if row.kind == MODULE_KIND_ALIAS {
+        if row.kind == RegistryKind::Alias {
             // Aliases own no init and no separate transaction: resolve the
             // target, co-publish under the alias row (design §4.3).
             let target = row.alias_target.expect("alias target validated at install");
@@ -2649,20 +2684,20 @@ fn module_ensure_inner(
             return bits;
         }
         match table.initialization().states[idx].load(Ordering::Acquire) {
-            STATE_READY | STATE_REPLACED => {
+            ModuleLifecycleState::Ready | ModuleLifecycleState::Replaced => {
                 module_table_view_tombstone(_py, id);
                 continue;
             }
-            STATE_INITIALIZING => {
+            ModuleLifecycleState::Initializing => {
                 // Missing publication admits a fresh recursive ordinary
                 // import under the already-held reentrant name lease.
                 debug_assert_eq!(initializer_owner(table, idx), self_tid);
                 let outer = detach_initializer(table, id);
-                let result = run_init_transaction(_py, registry, table, id, row.init_ptr);
+                let result = run_init_transaction(_py, registry, table, id, row.initializer);
                 restore_module_execution(_py, Some(outer));
                 return result;
             }
-            STATE_TOMBSTONE => {
+            ModuleLifecycleState::Tombstone => {
                 if !parent_ready {
                     if !ensure_parent_ready(_py, &row) {
                         return none_bits();
@@ -2673,20 +2708,17 @@ fn module_ensure_inner(
                 }
                 // The existing initializer owns reconstruction: source bodies
                 // rerun, while extension_init applies the phase-specific rule.
-                if table.initialization().states[idx]
-                    .compare_exchange(
-                        STATE_TOMBSTONE,
-                        STATE_INITIALIZING,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_err()
-                {
+                if !table.initialization().states[idx].compare_exchange(
+                    ModuleLifecycleState::Tombstone,
+                    ModuleLifecycleState::Initializing,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
                     continue;
                 }
-                return run_init_transaction(_py, registry, table, id, row.init_ptr);
+                return run_init_transaction(_py, registry, table, id, row.initializer);
             }
-            STATE_UNINIT => {
+            ModuleLifecycleState::Uninit => {
                 // Parent-first must precede the child's state transition.  If
                 // the parent imports this child while building its metadata,
                 // the recursive child ensure may win and publish it; our CAS
@@ -2701,38 +2733,38 @@ fn module_ensure_inner(
                     // Refresh public child state before claiming execution.
                     continue;
                 }
-                if table.initialization().states[idx]
-                    .compare_exchange(
-                        STATE_UNINIT,
-                        STATE_INITIALIZING,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_err()
-                {
+                if !table.initialization().states[idx].compare_exchange(
+                    ModuleLifecycleState::Uninit,
+                    ModuleLifecycleState::Initializing,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
                     continue;
                 }
-                return run_init_transaction(_py, registry, table, id, row.init_ptr);
+                return run_init_transaction(_py, registry, table, id, row.initializer);
             }
-            other => {
+            retired @ ModuleLifecycleState::Retired => {
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::SystemError,
-                    &format!("module table state {other} is not a known ModuleState"),
+                    &format!(
+                        "module table state {} is not a known ModuleState",
+                        retired.code()
+                    ),
                 );
             }
         }
     }
 }
 
-fn ensure_parent_ready(_py: &PyToken<'_>, row: &RegistryRow) -> bool {
+fn ensure_parent_ready(_py: &PyToken<'_>, row: &AdmittedRegistryRow) -> bool {
     let Some(parent) = row.parent else {
         return true;
     };
     // Namespace rows own no initializer. A bootstrap import of a compiled
     // child still creates its namespace parent through the public spec protocol.
     let registry = module_registry().expect("compiled parent registry");
-    let parent_bits = if registry.row(parent).kind == MODULE_KIND_NAMESPACE_PARENT {
+    let parent_bits = if registry.row(parent).kind == RegistryKind::NamespaceParent {
         let Some(name) = crate::dynamic_attr_name_bits(_py, registry.name_of(parent).as_bytes())
         else {
             return false;
@@ -2764,10 +2796,10 @@ fn run_init_transaction(
     registry: &'static ModuleRegistry,
     table: &'static ModuleTable,
     id: u32,
-    init_ptr: u64,
+    initializer: RegistryInitializerWord,
 ) -> u64 {
     let _context = InitializerContext::enter(py, id, InitializerKind::Import);
-    let result = run_init_transaction_body(py, registry, table, id, init_ptr);
+    let result = run_init_transaction_body(py, registry, table, id, initializer);
     finish_import_state(py, table, id);
     if exception_pending(py) {
         dec_ref_bits(py, result);
@@ -2785,11 +2817,11 @@ fn finish_import_state(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {
     finish_initializing_spec(py, table, id);
     let index = id as usize;
     let _ = table.initialization().states[index].compare_exchange(
-        STATE_INITIALIZING,
+        ModuleLifecycleState::Initializing,
         if exception_pending(py) {
-            STATE_UNINIT
+            ModuleLifecycleState::Uninit
         } else {
-            STATE_READY
+            ModuleLifecycleState::Ready
         },
         Ordering::AcqRel,
         Ordering::Acquire,
@@ -2807,34 +2839,47 @@ fn finish_import_state(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {
 /// The canonical extension provider and its relocated extension thunk.
 pub(crate) struct CompiledExtension {
     registry: &'static ModuleRegistry,
-    requested: u32,
-    provider: u32,
+    requested: NamespaceRegistryRow,
+    provider: NamespaceRegistryRow,
 }
 
 pub(crate) fn compiled_extension(name: &str) -> Option<CompiledExtension> {
     let registry = module_registry()?;
-    compiled_extension_for_id(registry.id_of(name)?)
+    let requested = NamespaceRegistryRow::new(registry.id_of(name)? as usize)?;
+    CompiledExtension::admit(registry, requested)
 }
 
-pub(crate) fn compiled_extension_for_id(requested: u32) -> Option<CompiledExtension> {
-    let registry = module_registry()?;
-    if requested >= registry.count() {
-        return None;
-    }
-    let provider = registry.execution_target_id(requested);
-    let row = registry.row(provider);
-    (row.kind == MODULE_KIND_EXTENSION && row.module_flags & MODULE_FLAG_HAS_BODY != 0).then_some(
-        CompiledExtension {
-            registry,
-            requested,
-            provider,
-        },
-    )
+pub(crate) fn compiled_extension_for_row(
+    requested: NamespaceRegistryRow,
+) -> Option<CompiledExtension> {
+    CompiledExtension::admit(module_registry()?, requested)
 }
 
 impl CompiledExtension {
-    pub(crate) fn requested_id(&self) -> u32 {
+    fn admit(registry: &'static ModuleRegistry, requested: NamespaceRegistryRow) -> Option<Self> {
+        let id = requested.index()? as u32;
+        if id >= registry.count() {
+            return None;
+        }
+        let provider_id = registry.execution_target_id(id);
+        let row = registry.row(provider_id);
+        if row.kind != RegistryKind::Extension || !row.module_flags.contains(RegistryFlag::HasBody)
+        {
+            return None;
+        }
+        Some(Self {
+            registry,
+            requested,
+            provider: NamespaceRegistryRow::new(provider_id as usize)?,
+        })
+    }
+
+    pub(crate) fn requested_row(&self) -> NamespaceRegistryRow {
         self.requested
+    }
+
+    fn provider_id(&self) -> u32 {
+        self.provider.index().expect("admitted extension provider") as u32
     }
 
     pub(crate) fn is_alias(&self) -> bool {
@@ -2849,17 +2894,19 @@ impl CompiledExtension {
                 "static extension create_module requires its spec",
             );
         }
+        let provider = self.provider_id();
         if self.is_alias() {
             // A registered alias shares the canonical extension object. It
             // never runs a second PyInit using the alias's spec.
-            return module_ensure(py, self.provider);
+            return module_ensure(py, provider);
         }
-        dispatch_extension(py, self.registry, self.provider, spec, none_bits())
+        dispatch_extension(py, self.registry, provider, spec, none_bits())
     }
 
     pub(crate) fn exec(&self, py: &PyToken<'_>, module: u64) -> u64 {
+        let provider = self.provider_id();
         if self.is_alias() {
-            let provider = self.registry.name_of(self.provider);
+            let provider = self.registry.name_of(provider);
             let Ok(Some(existing)) = module_lookup(py, provider) else {
                 if exception_pending(py) {
                     return none_bits();
@@ -2888,7 +2935,7 @@ impl CompiledExtension {
                 "static extension exec_module requires a module",
             );
         }
-        let result = dispatch_extension(py, self.registry, self.provider, none_bits(), module);
+        let result = dispatch_extension(py, self.registry, provider, none_bits(), module);
         molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, result));
         none_bits()
     }
@@ -2902,8 +2949,8 @@ fn dispatch_extension(
     module: u64,
 ) -> u64 {
     let row = registry.row(provider);
-    let Some(target) =
-        crate::provenance::abi::function_ptr(row.init_ptr).filter(|target| !target.is_null())
+    let Some(target) = crate::provenance::abi::function_ptr(row.initializer.bits())
+        .filter(|target| !target.is_null())
     else {
         return raise_exception::<u64>(
             py,
@@ -2923,7 +2970,12 @@ fn dispatch_extension(
 }
 
 /// Sole native/WASM body invocation; callers own distinct publication roles.
-fn dispatch_module_body(_py: &PyToken<'_>, _registry: &ModuleRegistry, id: u32, init_ptr: u64) {
+fn dispatch_module_body(
+    _py: &PyToken<'_>,
+    _registry: &ModuleRegistry,
+    id: u32,
+    _initializer: RegistryInitializerWord,
+) {
     // Module bodies do not have the ordinary function-entry prologue. Their
     // explicit raises may clear only their own handlers, preserving the caller
     // that catches a failed recursive import and may then use bare raise.
@@ -2933,7 +2985,10 @@ fn dispatch_module_body(_py: &PyToken<'_>, _registry: &ModuleRegistry, id: u32, 
     // SourceFileLoader aliases/alternate filesystem paths. The role is a
     // catalog fact; the fixed program-entry row is a distinct direct-source
     // capability rather than an advertised named stdlib provider.
-    if _registry.row(id).module_flags & MODULE_FLAG_STDLIB_PROVIDER != 0
+    if _registry
+        .row(id)
+        .module_flags
+        .contains(RegistryFlag::StdlibProvider)
         && let Some(absence) = crate::builtins::platform::known_import_absence(_py, name)
     {
         crate::builtins::platform::raise_known_import_absence(_py, absence);
@@ -2944,7 +2999,7 @@ fn dispatch_module_body(_py: &PyToken<'_>, _registry: &ModuleRegistry, id: u32, 
     // entry and retains a temporary initializer owner before the body runs.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(init_target) = crate::provenance::abi::function_ptr(init_ptr) else {
+        let Some(init_target) = crate::provenance::abi::function_ptr(_initializer.bits()) else {
             return raise_exception::<()>(
                 _py,
                 BuiltinExc::ImportError,
@@ -2973,14 +3028,15 @@ fn run_init_transaction_body(
     registry: &'static ModuleRegistry,
     table: &'static ModuleTable,
     id: u32,
-    init_ptr: u64,
+    initializer: RegistryInitializerWord,
 ) -> u64 {
     let idx = id as usize;
     let name = registry.name_of(id);
     if trace_ensure() {
         eprintln!(
-            "module ensure init: id={id} name={name} init_ptr=0x{init_ptr:x} \
+            "module ensure init: id={id} name={name} init_ptr=0x{:x} \
              pending_before={}",
+            initializer.bits(),
             exception_pending(_py)
         );
     }
@@ -3017,7 +3073,7 @@ fn run_init_transaction_body(
     }
 
     let row = registry.row(id);
-    if row.module_flags & MODULE_FLAG_HAS_BODY == 0 {
+    if !row.module_flags.contains(RegistryFlag::HasBody) {
         // Fail closed, exact CPython message so the importlib fallback ladder
         // (spec/runtime-roots imports) keeps its dynamic-path semantics; the
         // admission channel is the runtime import dispatch set (invariant I11).
@@ -3034,11 +3090,11 @@ fn run_init_transaction_body(
         return error;
     }
 
-    if row.kind == MODULE_KIND_EXTENSION {
+    if row.kind == RegistryKind::Extension {
         let result = dispatch_extension(_py, registry, id, none_bits(), none_bits());
         dec_ref_bits(_py, result);
     } else {
-        dispatch_module_body(_py, registry, id, init_ptr);
+        dispatch_module_body(_py, registry, id, initializer);
     }
 
     if exception_pending(_py) {
@@ -3117,7 +3173,7 @@ fn publish_alias(_py: &PyToken<'_>, registry: &'static ModuleRegistry, id: u32, 
     let idx = id as usize;
     if matches!(
         table.initialization().states[idx].load(Ordering::Acquire),
-        STATE_READY | STATE_RETIRED
+        ModuleLifecycleState::Ready | ModuleLifecycleState::Retired
     ) {
         return;
     }
@@ -3133,7 +3189,7 @@ fn publish_alias(_py: &PyToken<'_>, registry: &'static ModuleRegistry, id: u32, 
     };
     dec_ref_bits(_py, key);
     if let Ok(retired) = retired {
-        table.initialization().states[idx].store(STATE_READY, Ordering::Release);
+        table.initialization().states[idx].store(ModuleLifecycleState::Ready, Ordering::Release);
         drop(retired);
     }
 }

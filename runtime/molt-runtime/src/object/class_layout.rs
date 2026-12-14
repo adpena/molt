@@ -9,45 +9,16 @@ use super::layout::{ClassSlotDeclaration, class_slot_declaration};
 use crate::BuiltinExc;
 use crate::object::ops_compare::string_storage_equal;
 use crate::*;
+use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
+use molt_codegen_abi::{
+    CLASS_FIELD_RECORD_WORDS, CLASS_FIELD_ROW_WORDS, CLASS_INTRINSIC_SCALAR_OFFSET,
+    ClassFieldRecordSlot, ClassFieldRowSlot, class_field_record, class_field_row,
+};
 use std::collections::{HashMap, HashSet};
-use std::mem::size_of;
 
-const WORD: usize = size_of::<u64>();
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ScalarValueKind {
-    Int,
-    Float,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ClassFieldKind {
-    Inferred,
-    DeclaredSlot,
-    Intrinsic(ScalarValueKind),
-}
+molt_codegen_abi::define_class_field_kinds!();
 
 impl ClassFieldKind {
-    fn encode(self) -> u64 {
-        MoltObject::from_int(match self {
-            Self::Inferred => 0,
-            Self::DeclaredSlot => 1,
-            Self::Intrinsic(ScalarValueKind::Int) => 2,
-            Self::Intrinsic(ScalarValueKind::Float) => 3,
-        })
-        .bits()
-    }
-
-    pub(crate) fn decode(bits: u64) -> Option<Self> {
-        match obj_from_bits(bits).as_int()? {
-            0 => Some(Self::Inferred),
-            1 => Some(Self::DeclaredSlot),
-            2 => Some(Self::Intrinsic(ScalarValueKind::Int)),
-            3 => Some(Self::Intrinsic(ScalarValueKind::Float)),
-            _ => None,
-        }
-    }
-
     pub(crate) fn is_declared_slot(self) -> bool {
         self == Self::DeclaredSlot
     }
@@ -221,7 +192,8 @@ impl<'guard> SlotAdmission<'guard> {
                         );
                         return Err(());
                     }
-                    if bytes == b"__dict__" {
+                    let name = NameId::from_bytes(bytes);
+                    if name == Some(NameId::DunderDict) {
                         if !may_add_dict || add_dict {
                             raise_exception::<()>(
                                 py,
@@ -232,7 +204,7 @@ impl<'guard> SlotAdmission<'guard> {
                         }
                         add_dict = true;
                     }
-                    if bytes == b"__weakref__" {
+                    if name == Some(NameId::DunderWeakref) {
                         if !may_add_weak || add_weak {
                             raise_exception::<()>(
                                 py,
@@ -318,7 +290,7 @@ fn shared_instance_descriptor_bits(
             py,
             crate::builtins::types::NativeDescriptorSpec {
                 flavor,
-                operation: 0,
+                operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                 owner: builtin_classes(py).object,
                 name,
                 doc: none,
@@ -504,7 +476,10 @@ unsafe fn is_storage_slot(name: u64) -> bool {
     unsafe {
         let ptr = obj_from_bits(name).as_ptr().expect("validated slot name");
         let text = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
-        text != b"__dict__" && text != b"__weakref__"
+        !matches!(
+            NameId::from_bytes(text),
+            Some(NameId::DunderDict | NameId::DunderWeakref)
+        )
     }
 }
 
@@ -651,30 +626,47 @@ pub(crate) unsafe fn projection_parts(record: u64) -> (u64, u64) {
             .as_ptr()
             .expect("sealed physical record");
         super::seq_access::with_immutable_tuple_slice(record, |parts| {
-            assert_eq!(parts.len(), 2, "invalid physical record");
-            (parts[0], parts[1])
+            let parts: &[u64; CLASS_FIELD_RECORD_WORDS] =
+                parts.try_into().expect("invalid physical record");
+            (
+                parts[ClassFieldRecordSlot::Map as usize],
+                parts[ClassFieldRecordSlot::Rows as usize],
+            )
         })
         .expect("physical record must be an exact tuple")
     }
 }
 
 #[inline]
-pub(crate) unsafe fn decode_row(row: &[u64]) -> ClassField {
-    assert_eq!(row.len(), 3);
+fn row_offset(row: &[u64; CLASS_FIELD_ROW_WORDS]) -> usize {
+    obj_from_bits(row[ClassFieldRowSlot::Offset as usize])
+        .as_int()
+        .and_then(|value| usize::try_from(value).ok())
+        .expect("sealed field offset")
+}
+
+#[inline]
+pub(crate) fn decode_row(row: &[u64; CLASS_FIELD_ROW_WORDS]) -> ClassField {
     ClassField {
-        name: row[0],
-        offset: obj_from_bits(row[1])
+        name: row[ClassFieldRowSlot::Name as usize],
+        offset: row_offset(row),
+        kind: obj_from_bits(row[ClassFieldRowSlot::Kind as usize])
             .as_int()
-            .and_then(|value| usize::try_from(value).ok())
-            .expect("sealed field offset"),
-        kind: ClassFieldKind::decode(row[2]).expect("sealed field kind"),
+            .and_then(ClassFieldKind::from_code)
+            .expect("sealed field kind"),
     }
+}
+
+pub(crate) fn field_rows(words: &[u64]) -> &[[u64; CLASS_FIELD_ROW_WORDS]] {
+    let (rows, incomplete) = words.as_chunks();
+    assert!(incomplete.is_empty(), "invalid physical rows");
+    rows
 }
 
 /// Scoped physical rows; count and traversal consume the same immutable view.
 #[derive(Clone)]
 pub(crate) struct ClassFields<'rows> {
-    rows: std::slice::Iter<'rows, [u64; 3]>,
+    rows: std::slice::Iter<'rows, [u64; CLASS_FIELD_ROW_WORDS]>,
 }
 
 impl ClassFields<'_> {
@@ -688,7 +680,7 @@ impl Iterator for ClassFields<'_> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.rows.next().map(|row| unsafe { decode_row(row) })
+        self.rows.next().map(decode_row)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -710,19 +702,10 @@ pub(crate) unsafe fn field_at_offset(class: *mut u8, offset: usize) -> Option<Cl
         let (_, rows) = projection_parts(super::layout::class_field_layout_bits(class));
         let rows = obj_from_bits(rows).as_ptr().expect("sealed row tuple");
         super::seq_access::with_immutable_tuple_slice(rows, |rows| {
-            assert_eq!(rows.len() % 3, 0, "invalid physical rows");
-            let mut low = 0;
-            let mut high = rows.len() / 3;
-            while low < high {
-                let mid = low + (high - low) / 2;
-                let field = decode_row(&rows[mid * 3..mid * 3 + 3]);
-                match field.offset.cmp(&offset) {
-                    std::cmp::Ordering::Less => low = mid + 1,
-                    std::cmp::Ordering::Greater => high = mid,
-                    std::cmp::Ordering::Equal => return Some(field),
-                }
-            }
-            None
+            let rows = field_rows(rows);
+            rows.binary_search_by_key(&offset, row_offset)
+                .ok()
+                .map(|index| decode_row(&rows[index]))
         })
         .expect("sealed row tuple")
     }
@@ -752,15 +735,13 @@ pub(crate) unsafe fn with_fields<R>(
         let (_, rows) = projection_parts(record);
         let rows = obj_from_bits(rows).as_ptr().expect("sealed row tuple");
         super::seq_access::with_immutable_tuple_slice(rows, |rows| {
-            assert_eq!(rows.len() % 3, 0, "invalid physical rows");
+            let rows = field_rows(rows);
             if rows.is_empty() {
                 return read(ClassFields::empty());
             }
             let _record_owner = super::seq_access::pin_tuple(py, record_ptr)
                 .expect("physical record must be an exact tuple");
-            read(ClassFields {
-                rows: rows.as_chunks::<3>().0.iter(),
-            })
+            read(ClassFields { rows: rows.iter() })
         })
         .expect("sealed row tuple")
     }
@@ -784,7 +765,7 @@ pub(crate) unsafe fn consecutive_inferred_suffix(
             let mut previous = offset;
             for field in rows {
                 if !field.kind.is_inferred()
-                    || previous.checked_add(size_of::<u64>()) != Some(field.offset)
+                    || previous.checked_add(SEQUENCE_STORAGE_WORD_BYTES) != Some(field.offset)
                 {
                     return None;
                 }
@@ -884,7 +865,9 @@ unsafe fn next_offset(py: &PyToken<'_>, rows: &[ClassField], prefix: usize) -> R
         .map(|field| field.offset)
         .max()
         .map_or(Some(prefix), |offset| {
-            offset.checked_add(WORD).map(|end| end.max(prefix))
+            offset
+                .checked_add(SEQUENCE_STORAGE_WORD_BYTES)
+                .map(|end| end.max(prefix))
         });
     end.ok_or_else(|| overflow(py))
 }
@@ -1015,7 +998,7 @@ pub(crate) unsafe fn prepare<'guard>(
             );
             rows.push(ClassField {
                 name: MoltObject::none().bits(),
-                offset: 0,
+                offset: CLASS_INTRINSIC_SCALAR_OFFSET,
                 kind: ClassFieldKind::Intrinsic(scalar),
             });
         }
@@ -1166,7 +1149,7 @@ pub(crate) unsafe fn prepare<'guard>(
             } else {
                 size_hint.unwrap_or(0)
             })
-            .max(WORD);
+            .max(SEQUENCE_STORAGE_WORD_BYTES);
         i64::try_from(size).map_err(|_| overflow(py))?;
         // Physical ordering is stable for initialization, GC and assignment.
         // Save visible name choices before sorting: own slots override inherited.
@@ -1237,7 +1220,7 @@ pub(crate) unsafe fn prepare<'guard>(
                 py,
                 crate::builtins::types::NativeDescriptorSpec {
                     flavor: super::layout::NativeDescriptorFlavor::ManagedSlot,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner: class_bits,
                     name,
                     doc: MoltObject::none().bits(),
@@ -1298,7 +1281,7 @@ pub(crate) unsafe fn prepare<'guard>(
                     py,
                     crate::builtins::types::NativeDescriptorSpec {
                         flavor,
-                        operation: 0,
+                        operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                         owner: class_bits,
                         name,
                         doc: MoltObject::none().bits(),
@@ -1314,20 +1297,23 @@ pub(crate) unsafe fn prepare<'guard>(
                 }
             }
         }
-        let mut encoded = Vec::with_capacity(rows.len() * 3);
+        let mut encoded = Vec::with_capacity(rows.len() * CLASS_FIELD_ROW_WORDS);
         for field in &rows {
-            encoded.extend([
+            encoded.extend(class_field_row(
                 field.name,
                 MoltObject::from_int(i64::try_from(field.offset).map_err(|_| overflow(py))?).bits(),
-                field.kind.encode(),
-            ]);
+                MoltObject::from_int(field.kind.code()).bits(),
+            ));
         }
         let rows_ptr = alloc_tuple(py, &encoded);
         if rows_ptr.is_null() {
             return Err(());
         }
         let _rows_owner = crate::PtrDropGuard::new(py, rows_ptr);
-        let record_ptr = alloc_tuple(py, &[map, MoltObject::from_ptr(rows_ptr).bits()]);
+        let record_ptr = alloc_tuple(
+            py,
+            &class_field_record(map, MoltObject::from_ptr(rows_ptr).bits()),
+        );
         if record_ptr.is_null() {
             return Err(());
         }
@@ -1358,7 +1344,8 @@ unsafe fn scalar_value_field(class: *mut u8, kind: ScalarValueKind) -> Option<Cl
         {
             return None;
         }
-        field_at_offset(class, 0).filter(|field| field.kind == ClassFieldKind::Intrinsic(kind))
+        field_at_offset(class, CLASS_INTRINSIC_SCALAR_OFFSET)
+            .filter(|field| field.kind == ClassFieldKind::Intrinsic(kind))
     }
 }
 
@@ -1374,7 +1361,8 @@ pub(crate) fn scalar_value_bits(obj: MoltObject, kind: ScalarValueKind) -> Optio
         }
         let class = obj_from_bits(object_class_bits(ptr)).as_ptr()?;
         let field = scalar_value_field(class, kind)?;
-        if field.offset.checked_add(WORD)? > super::object_payload_size(ptr) {
+        if field.offset.checked_add(SEQUENCE_STORAGE_WORD_BYTES)? > super::object_payload_size(ptr)
+        {
             return None;
         }
         Some(ptr.add(field.offset).cast::<u64>().read())
@@ -1418,21 +1406,18 @@ mod tests {
         crate::with_gil_entry_nopanic!(py, {
             unsafe {
                 let mut meta: PyTypeObject = std::mem::zeroed();
-                meta.ob_base.ob_base.ob_refcnt = 1;
+                meta.ob_base.ob_base.refcount.set(1);
                 meta.ob_base.ob_base.ob_type = &raw mut PyType_Type;
                 meta.tp_base = &raw mut PyType_Type;
                 meta.tp_name = c"NativeIdentityMeta".as_ptr();
                 meta.tp_is_gc = PyType_Type.tp_is_gc;
                 let mut class: PyTypeObject = std::mem::zeroed();
-                class.ob_base.ob_base.ob_refcnt = 1;
+                class.ob_base.ob_base.refcount.set(1);
                 class.ob_base.ob_base.ob_type = &raw mut meta;
                 class.tp_base = &raw mut PyBaseObject_Type;
                 class.tp_name = c"NativeIdentityObject".as_ptr();
                 class.tp_basicsize = std::mem::size_of::<PyObject>() as Py_ssize_t;
-                let mut value = PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut class,
-                };
+                let mut value = PyObject::new(1, &raw mut class);
                 let class_bits = GLOBAL_BRIDGE
                     .molt_value_for_pyobj((&raw mut class).cast())
                     .unwrap();
@@ -1452,9 +1437,9 @@ mod tests {
                 assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
                 dec_ref_bits(py, value_bits);
                 dec_ref_bits(py, class_bits);
-                assert_eq!(value.ob_refcnt, 1);
-                assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
-                assert_eq!(meta.ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!(value.refcount.get(), 1);
+                assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
+                assert_eq!(meta.ob_base.ob_base.refcount.get(), 1);
             }
         });
     }
@@ -2125,7 +2110,10 @@ mod tests {
                 assert_eq!(*tail, backing);
                 with_fields(py, class_ptr, |fields| {
                     for field in fields {
-                        assert!(field.offset + WORD <= tail as usize - ptr as usize);
+                        assert!(
+                            field.offset + SEQUENCE_STORAGE_WORD_BYTES
+                                <= tail as usize - ptr as usize
+                        );
                     }
                 });
                 // Corrupt non-dictionary storage must be reported, never replaced

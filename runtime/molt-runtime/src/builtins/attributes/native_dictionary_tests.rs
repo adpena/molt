@@ -706,7 +706,7 @@ fn native_spec_constructors_publish_own_module_separately_from_defining_module()
             assert!(!provider.as_ptr().is_null());
             for constructor in 0..4 {
                 let mut slots = [PyType_Slot {
-                    slot: 0,
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                     pfunc: ptr::null_mut(),
                 }];
                 let mut spec = PyType_Spec {
@@ -802,7 +802,7 @@ fn native_spec_module_preserves_descriptors_and_retires_warning_failures() {
                     pfunc: GETSETS.as_ptr().cast_mut().cast(),
                 },
                 PyType_Slot {
-                    slot: 0,
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                     pfunc: ptr::null_mut(),
                 },
             ];
@@ -833,9 +833,9 @@ fn native_spec_module_preserves_descriptors_and_retires_warning_failures() {
 
             let provider = OwnedPyObject::from_owned(modules::PyModule_New(c"provider".as_ptr()));
             assert!(!provider.as_ptr().is_null());
-            let provider_refs = (*provider.as_ptr()).ob_refcnt;
+            let provider_refs = (*provider.as_ptr()).refcount.get();
             let mut no_slots = [PyType_Slot {
-                slot: 0,
+                slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                 pfunc: ptr::null_mut(),
             }];
             let mut undotted = PyType_Spec {
@@ -882,7 +882,7 @@ fn native_spec_module_preserves_descriptors_and_retires_warning_failures() {
                         b"builtin type NoModule has no __module__ attribute"
                     );
                     assert_eq!(
-                        (*provider.as_ptr()).ob_refcnt,
+                        (*provider.as_ptr()).refcount.get(),
                         provider_refs,
                         "failed post-readiness publication releases the defining-module owner"
                     );
@@ -935,7 +935,7 @@ fn native_type_metadata_and_c_mappingproxy_share_runtime_descriptors() {
                         .cast(),
                 },
                 PyType_Slot {
-                    slot: 0,
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                     pfunc: ptr::null_mut(),
                 },
             ];
@@ -1552,8 +1552,12 @@ fn type_abstract_state_is_local_latched_and_updates_only_existing_c_views() {
             assert_ne!((*view).tp_flags & Py_TPFLAGS_IS_ABSTRACT, 0);
             let mut heap_alias: Box<molt_cpython_abi::abi_types::PyHeapTypeObject> =
                 Box::new(std::mem::zeroed());
-            heap_alias.ht_type.ob_base.ob_base.ob_refcnt =
-                molt_cpython_abi::abi_types::IMMORTAL_REFCNT;
+            heap_alias
+                .ht_type
+                .ob_base
+                .ob_base
+                .refcount
+                .set(molt_cpython_abi::abi_types::IMMORTAL_REFCNT);
             heap_alias.ht_type.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_HEAPTYPE;
             let heap_alias_pointer = (&raw mut heap_alias.ht_type).cast();
             GLOBAL_BRIDGE
@@ -1591,7 +1595,11 @@ fn type_abstract_state_is_local_latched_and_updates_only_existing_c_views() {
                 .borrowed_handle_to_new_pyobj(static_class)
                 .cast::<PyTypeObject>();
             let mut alias: Box<PyTypeObject> = Box::new(std::mem::zeroed());
-            alias.ob_base.ob_base.ob_refcnt = molt_cpython_abi::abi_types::IMMORTAL_REFCNT;
+            alias
+                .ob_base
+                .ob_base
+                .refcount
+                .set(molt_cpython_abi::abi_types::IMMORTAL_REFCNT);
             alias.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_IMMUTABLETYPE;
             let alias_pointer = (&mut *alias as *mut PyTypeObject).cast();
             GLOBAL_BRIDGE
@@ -2082,7 +2090,7 @@ fn type_module_reads_own_heap_storage_and_static_native_name() {
                 0
             );
             let mut native: PyTypeObject = std::mem::zeroed();
-            native.ob_base.ob_base.ob_refcnt = 1;
+            native.ob_base.ob_base.refcount.set(1);
             native.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             native.tp_dict = dictionary.as_ptr();
             for (name, expected) in [

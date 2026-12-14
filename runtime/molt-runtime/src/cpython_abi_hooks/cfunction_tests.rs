@@ -135,7 +135,7 @@ unsafe fn keyword_pair(name: *mut PyObject, value: *mut PyObject) -> (String, i6
 unsafe fn capture_vector(
     receiver: *mut PyObject,
     class: *mut PyTypeObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     count: usize,
     names: *mut PyObject,
 ) -> *mut PyObject {
@@ -184,13 +184,21 @@ unsafe extern "C" fn noargs(receiver: *mut PyObject, _args: *mut PyObject) -> *m
     }
 }
 
-unsafe extern "C" fn one(receiver: *mut PyObject, mut arg: *mut PyObject) -> *mut PyObject {
-    unsafe { capture_vector(receiver, ptr::null_mut(), &raw mut arg, 1, ptr::null_mut()) }
+unsafe extern "C" fn one(receiver: *mut PyObject, arg: *mut PyObject) -> *mut PyObject {
+    unsafe {
+        capture_vector(
+            receiver,
+            ptr::null_mut(),
+            &raw const arg,
+            1,
+            ptr::null_mut(),
+        )
+    }
 }
 
 unsafe extern "C" fn fastcall(
     receiver: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     count: Py_ssize_t,
 ) -> *mut PyObject {
     unsafe {
@@ -206,7 +214,7 @@ unsafe extern "C" fn fastcall(
 
 unsafe extern "C" fn fastcall_keywords(
     receiver: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     count: Py_ssize_t,
     names: *mut PyObject,
 ) -> *mut PyObject {
@@ -216,11 +224,11 @@ unsafe extern "C" fn fastcall_keywords(
 unsafe extern "C" fn method(
     receiver: *mut PyObject,
     class: *mut PyTypeObject,
-    args: *mut *mut PyObject,
-    count: usize,
+    args: *const *mut PyObject,
+    count: Py_ssize_t,
     names: *mut PyObject,
 ) -> *mut PyObject {
-    unsafe { capture_vector(receiver, class, args, count, names) }
+    unsafe { capture_vector(receiver, class, args, count as usize, names) }
 }
 
 unsafe extern "C" fn varargs(receiver: *mut PyObject, args: *mut PyObject) -> *mut PyObject {
@@ -392,7 +400,7 @@ fn runtime_builtin_callable_has_safe_semantic_vectorcall_storage() {
         let bits = crate::builtins::functions::lookup_builtin_name(py, "len")
             .expect("builtin lookup succeeds")
             .expect("canonical len builtin");
-        assert_eq!(hook_classify_heap(bits), MoltTypeTag::RuntimeCallable as u8);
+        assert_eq!(hook_classify_heap(bits), MoltTypeTag::RuntimeCallable);
         let callable = molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(bits);
         assert!(!callable.is_null());
         assert_eq!((*callable).ob_type, &raw mut MoltManaged_Type);
@@ -448,10 +456,7 @@ fn runtime_builtin_callable_has_safe_semantic_vectorcall_storage() {
             .bits();
         let bound_bits = crate::molt_bound_method_new_attached_body(py, bits, value_bits);
         assert!(!crate::exception_pending(py));
-        assert_eq!(
-            hook_classify_heap(bound_bits),
-            MoltTypeTag::RuntimeCallable as u8
-        );
+        assert_eq!(hook_classify_heap(bound_bits), MoltTypeTag::RuntimeCallable);
         let bound = molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(bound_bits);
         assert!(!bound.is_null());
         let bound_vector = ptr::read_unaligned(
@@ -1039,7 +1044,7 @@ fn cext_method_accepts_and_preserves_physical_extension_defining_class() {
     unsafe extern "C" fn return_class(
         _receiver: *mut PyObject,
         class: *mut PyTypeObject,
-        _args: *mut *mut PyObject,
+        _args: *const *mut PyObject,
         _count: usize,
         _names: *mut PyObject,
     ) -> *mut PyObject {
@@ -1047,7 +1052,7 @@ fn cext_method_accepts_and_preserves_physical_extension_defining_class() {
     }
     with_gil(|_| unsafe {
         let mut class: Box<PyTypeObject> = Box::new(std::mem::zeroed());
-        class.ob_base.ob_base.ob_refcnt = 1;
+        class.ob_base.ob_base.refcount.set(1);
         class.ob_base.ob_base.ob_type = &raw mut molt_cpython_abi::abi_types::PyType_Type;
         class.tp_name = c"extension.DefiningClass".as_ptr();
         let class_ptr = &raw mut *class;
@@ -1100,7 +1105,8 @@ fn cext_method_accepts_and_preserves_physical_extension_defining_class() {
         molt_cpython_abi::api::refcount::Py_DECREF(raw_result);
         molt_cpython_abi::api::refcount::Py_DECREF(callable);
         assert_eq!(
-            class.ob_base.ob_base.ob_refcnt, 1,
+            class.ob_base.ob_base.refcount.get(),
+            1,
             "both class custody edges must retire"
         );
     });
@@ -1118,7 +1124,7 @@ pub(super) fn record_vector_hook_entry() {
 }
 unsafe extern "C" fn ingress_vector_override(
     _callable: *mut PyObject,
-    _values: *mut *mut PyObject,
+    _values: *const *mut PyObject,
     _nargsf: usize,
     _names: *mut PyObject,
 ) -> *mut PyObject {
@@ -2064,12 +2070,8 @@ fn abi_operation_custody_preserves_pending_channels_without_embedding_cleanup() 
             let bits = crate::MoltObject::from_ptr(prior).bits();
             let prior =
                 refcount::OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(bits));
-            let trace_class = crate::obj_from_bits(crate::builtin_classes(py).traceback)
-                .as_ptr()
-                .unwrap();
             let trace = refcount::OwnedPyObject::from_owned(
-                GLOBAL_BRIDGE
-                    .owned_handle_to_pyobj(crate::alloc_instance_for_class(py, trace_class)),
+                GLOBAL_BRIDGE.owned_handle_to_pyobj(super::native_test_fixture::traceback_bits(py)),
             );
             assert!(!prior.as_ptr().is_null() && !trace.as_ptr().is_null());
             assert_eq!(
@@ -2215,7 +2217,7 @@ fn capi_numeric_origins_survive_method_container_and_attribute_owners() {
                 if floating {
                     numeric::PyFloat_FromDouble(1.25)
                 } else {
-                    numeric::PyLong_FromLong(1000)
+                    numeric::PyLong_FromLong(1100)
                 }
             };
             let first = new();

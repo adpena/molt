@@ -47,7 +47,7 @@ fn take_reports_and_clears_only_its_own_request() {
     assert!(!word.take(PendingWorkKind::GilDropRequest));
     assert_eq!(
         word.0.load(Ordering::Relaxed),
-        PendingWorkKind::Signals as u32
+        PendingWorkKind::Signals.mask()
     );
 }
 
@@ -98,7 +98,7 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
         };
         enqueue();
         assert_ne!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
             0
         );
         let origin = crate::state::runtime_state::RuntimeWorkerOrigin::new(state);
@@ -123,7 +123,7 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
             "a worker cannot dispatch the main thread's C call"
         );
         assert_ne!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
             0,
             "a worker cannot clear main-thread-only work"
         );
@@ -135,14 +135,14 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
         }
         assert_eq!(CALLBACKS.load(Ordering::Relaxed), 1);
         assert_eq!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
             0
         );
 
         enqueue();
         // Mutation control: remove just the producer's notification. Real
         // queued work remains, but the inline word gate cannot discover it.
-        word.fetch_and(!(PendingWorkKind::PendingCalls as u32), Ordering::AcqRel);
+        word.fetch_and(!PendingWorkKind::PendingCalls.mask(), Ordering::AcqRel);
         if word.load(Ordering::Relaxed) != 0 {
             crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(
                 py,
@@ -218,7 +218,7 @@ fn interrupt_publication_reaches_inline_gate_before_exception_is_raised() {
         );
         assert!(!crate::exception_pending(py));
         assert_ne!(
-            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals as u32,
+            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals.mask(),
             0
         );
         assert_eq!(
@@ -235,7 +235,7 @@ fn interrupt_publication_reaches_inline_gate_before_exception_is_raised() {
         );
         crate::builtins::exceptions::molt_exception_clear_attached_body(py);
         assert_eq!(
-            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals as u32,
+            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals.mask(),
             0
         );
     });
@@ -256,14 +256,14 @@ fn allocation_pressure_notifies_the_inline_gate_and_service_collects_it() {
         assert_eq!(state.gc.generation_stats()[0].collections, before);
         assert_ne!(
             state.pending_work.0.load(Ordering::Relaxed)
-                & PendingWorkKind::GarbageCollection as u32,
+                & PendingWorkKind::GarbageCollection.mask(),
             0
         );
         crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(py);
         assert_eq!(state.gc.generation_stats()[0].collections, before + 1);
         assert_eq!(
             state.pending_work.0.load(Ordering::Relaxed)
-                & PendingWorkKind::GarbageCollection as u32,
+                & PendingWorkKind::GarbageCollection.mask(),
             0
         );
         for ptr in roots {

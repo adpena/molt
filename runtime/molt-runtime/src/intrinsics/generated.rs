@@ -2812,12 +2812,12 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_concurrent_wait),
     },
     IntrinsicSpec {
-        name: "molt_condition_drop",
-        symbol: "molt_condition_drop",
+        name: "molt_condition_cancel_wait",
+        symbol: "molt_condition_cancel_wait",
         arity: 1,
         defaults: &[],
         public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_condition_drop),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_condition_cancel_wait),
     },
     IntrinsicSpec {
         name: "molt_condition_new",
@@ -2836,12 +2836,20 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_condition_notify),
     },
     IntrinsicSpec {
-        name: "molt_condition_wait",
-        symbol: "molt_condition_wait",
+        name: "molt_condition_register",
+        symbol: "molt_condition_register",
+        arity: 1,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_condition_register),
+    },
+    IntrinsicSpec {
+        name: "molt_condition_wait_registered",
+        symbol: "molt_condition_wait_registered",
         arity: 2,
         defaults: &[],
         public: None,
-        callable: Some(crate::builtins::functions::RuntimeCallable::molt_condition_wait),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_condition_wait_registered),
     },
     IntrinsicSpec {
         name: "molt_configparser_add_section",
@@ -3946,6 +3954,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_datetime_as_int),
+    },
+    IntrinsicSpec {
+        name: "molt_datetime_capi",
+        symbol: "molt_datetime_capi",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_datetime_capi),
     },
     IntrinsicSpec {
         name: "molt_datetime_combine",
@@ -18925,4 +18941,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x86ba5d97e9c27191;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xbea2ba2f138d10c3;

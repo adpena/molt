@@ -13,6 +13,7 @@
 use super::unraisable::sys_attr_bits;
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{call_callable1, call_callable3, molt_set_attr_name_attached_body};
 

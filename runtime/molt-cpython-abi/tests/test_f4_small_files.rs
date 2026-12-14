@@ -368,14 +368,12 @@ fn object_init_increfs_heap_type() {
     let _abi_test = install();
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
     ty.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_HEAPTYPE;
-    ty.ob_base.ob_base.ob_refcnt = 5;
-    let mut obj = PyObject {
-        ob_refcnt: 0,
-        ob_type: ptr::null_mut(),
-    };
+    ty.ob_base.ob_base.refcount.set(5);
+    let mut obj = PyObject::new(0, ptr::null_mut());
     unsafe { molt_cpython_abi::api::memory::PyObject_Init(&mut obj, &mut ty) };
     assert_eq!(
-        ty.ob_base.ob_base.ob_refcnt, 6,
+        ty.ob_base.ob_base.refcount.get(),
+        6,
         "a HEAPTYPE instance owns a reference to its type"
     );
 }
@@ -405,7 +403,7 @@ fn recursive_call_guard_trips_with_recursion_error() {
 
 unsafe extern "C" fn resurrecting_finalizer(op: *mut PyObject) {
     // Simulate a finalizer storing a new reference to the dying object.
-    unsafe { (*op).ob_refcnt += 1 };
+    unsafe { (*op).refcount.set((*op).refcount.get() + 1) };
 }
 
 #[test]
@@ -413,10 +411,7 @@ fn finalizer_resurrection_aborts_the_free() {
     let _abi_test = install();
     let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
     ty.tp_finalize = Some(resurrecting_finalizer);
-    let mut obj = PyObject {
-        ob_refcnt: 0,
-        ob_type: &mut ty,
-    };
+    let mut obj = PyObject::new(0, &mut ty);
     let rc = unsafe { molt_cpython_abi::api::memory::PyObject_CallFinalizerFromDealloc(&mut obj) };
     assert_eq!(
         rc, -1,
@@ -521,20 +516,17 @@ unsafe extern "C" fn fake_bf_getbuffer(
 
 fn foreign_buffer_type() -> *mut PyTypeObject {
     let procs = Box::new(molt_cpython_abi::abi_types::PyBufferProcs {
-        bf_getbuffer: fake_bf_getbuffer as *mut std::ffi::c_void,
-        bf_releasebuffer: ptr::null_mut(),
+        bf_getbuffer: Some(fake_bf_getbuffer),
+        bf_releasebuffer: None,
     });
     let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
     ty.tp_name = c"Exporter".as_ptr();
-    ty.tp_as_buffer = Box::into_raw(procs).cast();
+    ty.tp_as_buffer = Box::into_raw(procs);
     Box::into_raw(ty)
 }
 
 fn foreign_instance(ty: *mut PyTypeObject) -> *mut PyObject {
-    Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    }))
+    Box::into_raw(Box::new(PyObject::new(1, ty)))
 }
 
 #[test]
@@ -765,9 +757,22 @@ fn timezone_utc_singleton_and_range_check() {
     );
     assert_eq!(
         utc,
-        &raw mut molt_cpython_abi::abi_types::PyDateTime_TimeZone_UTC_Object,
+        (&raw mut molt_cpython_abi::abi_types::PyDateTime_TimeZone_UTC_Object).cast(),
         "zero offset with no name must reuse the UTC singleton"
     );
+    unsafe {
+        use molt_cpython_abi::abi_types::{PyDateTime_Delta, PyDateTime_TimeZone};
+        let offset = (*utc.cast::<PyDateTime_TimeZone>())
+            .offset
+            .cast::<PyDateTime_Delta>();
+        assert!(!offset.is_null());
+        assert_eq!(
+            ((*offset).days, (*offset).seconds, (*offset).microseconds),
+            (0, 0, 0)
+        );
+        molt_cpython_abi::api::refcount::Py_DECREF(utc);
+        molt_cpython_abi::api::refcount::Py_DECREF(zero);
+    }
     // A 25-hour offset is out of range.
     unsafe { err_clear() };
     let big = unsafe {
@@ -787,7 +792,10 @@ fn timezone_utc_singleton_and_range_check() {
     };
     assert!(bad.is_null());
     assert!(unsafe { err_set() });
-    unsafe { err_clear() };
+    unsafe {
+        err_clear();
+        molt_cpython_abi::api::refcount::Py_DECREF(big);
+    }
 }
 
 #[test]
@@ -891,7 +899,7 @@ fn capsule_import_miss_sets_import_error() {
 }
 
 #[test]
-fn capsule_import_registry_fast_path_still_resolves() {
+fn capsule_import_rejects_a_named_capsule_without_a_module_binding() {
     let _abi_test = install();
     let mut data = 42u32;
     let capsule = unsafe {
@@ -905,9 +913,10 @@ fn capsule_import_registry_fast_path_still_resolves() {
     unsafe { err_clear() };
     let p =
         unsafe { molt_cpython_abi::api::capsule::PyCapsule_Import(c"regmod._CAPI".as_ptr(), 0) };
-    assert_eq!(
-        p,
-        (&mut data as *mut u32).cast(),
-        "registry fast path preserved"
-    );
+    assert!(p.is_null());
+    assert!(unsafe { err_set() });
+    unsafe {
+        err_clear();
+        molt_cpython_abi::api::refcount::Py_DECREF(capsule);
+    }
 }

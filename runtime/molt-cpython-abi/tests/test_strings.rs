@@ -36,8 +36,9 @@ unsafe extern "C" fn fail_allocation(_data: *const u8, _len: usize) -> u64 {
     0
 }
 
-unsafe extern "C" fn unicode_target_at_least(major: i64, minor: i64) -> bool {
-    UNICODE_TARGET.with(std::cell::Cell::get) >= (major, minor)
+unsafe extern "C" fn unicode_target_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    support::fixture_python_version(UNICODE_TARGET.with(std::cell::Cell::get))
 }
 
 fn init() -> support::AbiTestThreadStateTransaction {
@@ -47,7 +48,7 @@ fn init() -> support::AbiTestThreadStateTransaction {
     FAILED_ALLOCATION_CALLS.with(|calls| calls.set(0));
     let mut hooks = support::stub_runtime_hooks();
     support::fake_runtime::wire(&mut hooks);
-    hooks.target_python_at_least = unicode_target_at_least;
+    hooks.target_python_version = unicode_target_version;
     hooks.alloc_str = Some(alloc_string);
     hooks.alloc_bytes = fail_allocation;
     hooks.alloc_bytearray = fail_allocation;
@@ -549,7 +550,7 @@ fn native_bytearray_foreign_subtype_uses_physical_prefix_and_rejects_short_layou
         subtype.tp_free = Some(memory::PyObject_Free);
         let object =
             memory::PyObject_Calloc(1, std::mem::size_of::<PyByteArrayObject>()).cast::<PyObject>();
-        (*object).ob_refcnt = 1;
+        (*object).refcount.set(1);
         (*object).ob_type = &mut subtype;
         assert_eq!(strings::PyByteArray_Check(object), 1);
         assert_eq!(strings::PyByteArray_CheckExact(object), 0);
@@ -565,10 +566,7 @@ fn native_bytearray_foreign_subtype_uses_physical_prefix_and_rejects_short_layou
         refcount::Py_DECREF(object);
 
         subtype.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
-        let mut short = PyObject {
-            ob_refcnt: 1,
-            ob_type: &mut subtype,
-        };
+        let mut short = PyObject::new(1, &mut subtype);
         assert_eq!(strings::PyByteArray_Check(&mut short), 1);
         assert!(strings::PyByteArray_AsString(&mut short).is_null());
         assert!(!errors::PyErr_Occurred().is_null());
@@ -609,21 +607,18 @@ unsafe fn foreign_bytearray_fixture(
     }
     .cast::<molt_cpython_abi::abi_types::PyByteArrayObject>();
     assert!(!object.is_null());
-    let bytes = unsafe { molt_cpython_abi::api::memory::PyMem_Calloc(1, len as usize + 1) }
-        .cast::<std::ffi::c_char>();
-    assert!(!bytes.is_null());
     unsafe {
         molt_cpython_abi::api::memory::PyObject_Init(
             object.cast(),
             &raw mut molt_cpython_abi::abi_types::PyByteArray_Type,
         );
+        assert_eq!(
+            molt_cpython_abi::api::strings::PyByteArray_Resize(object.cast(), len),
+            0
+        );
         if len != 0 {
-            std::ptr::copy_nonoverlapping(data, bytes, len as usize);
+            std::ptr::copy_nonoverlapping(data, (*object).ob_start, len as usize);
         }
-        (*object).ob_base.ob_size = len;
-        (*object).ob_alloc = len + 1;
-        (*object).ob_bytes = bytes;
-        (*object).ob_start = bytes;
     }
     object.cast()
 }
@@ -874,7 +869,7 @@ fn unicode_exports_follow_each_selected_target_without_sticky_state() {
         [(15, 1, 1, 0), (12, 0, 0, 1), (14, 1, 1, 1), (13, 1, 0, 1)]
     {
         if !molt_lang_obj_model::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS
-            .contains(&format!("3.{minor}").as_str())
+            .contains(&(3, minor))
         {
             continue;
         }
@@ -888,7 +883,7 @@ fn unicode_exports_follow_each_selected_target_without_sticky_state() {
     let unsupported =
         molt_lang_obj_model::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS
             .iter()
-            .map(|version| version.split_once('.').unwrap().1.parse::<i64>().unwrap())
+            .map(|&(_, minor)| minor)
             .max()
             .unwrap()
             + 1;

@@ -58,6 +58,8 @@ from tests.runtime_build_identity_helper import (
     runtime_wasi_c_abi_plan,
 )
 from molt import llvm_toolchain
+from molt import target_python_policy
+from molt.target_python import python_version_header_dir
 from molt.wasi_sysroot import normalize_wasi_sysroot
 from molt.source_extension_link_inputs import SourceExtensionLinkInputs
 from tests.cli.native_link_test_support import (
@@ -80,6 +82,19 @@ from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 ROOT = Path(__file__).resolve().parents[2]
+# The cpython-abi headers declare the default target version; a request at
+# that tier names it.
+CPYTHON_ABI_PYTHON = target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
+
+
+_RUNTIME_VERSION_HEADERS = python_version_header_dir(ROOT.resolve(), None)
+
+
+def _c_include_flags(abi_tier: str) -> list[str]:
+    roots = cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
+        molt_root=ROOT, abi_tier=abi_tier, target=None
+    )
+    return [f"-I{root}" for root in roots]
 
 
 def _source_extension_target_plan(
@@ -2682,7 +2697,7 @@ def test_direct_build_audits_and_reseals_extracted_wheel(
             abi_tier="cpython-abi",
             target="wasm",
             molt_abi=_default_molt_c_api_version(ROOT),
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             deterministic=True,
         )
         == 0
@@ -2696,7 +2711,7 @@ def test_direct_build_audits_and_reseals_extracted_wheel(
         module="pkg.demoext",
         source_plan_target="pkg.demoext",
         expected_target_triple=manifest["target_triple"],
-        expected_target_python=_parse_target_python_version("3.12"),
+        expected_target_python=_parse_target_python_version(CPYTHON_ABI_PYTHON),
         expected_package_version="0.1.0",
         python_exports=["pkg.demoext"],
         capabilities=["fs.read"],
@@ -3508,7 +3523,7 @@ def test_extension_metadata_materializes_meson_cross_and_python_pc(
     rc = cli_commands.extension_metadata(
         target="wasm",
         out_dir=str(out_dir),
-        python_version="3.12",
+        python_version=CPYTHON_ABI_PYTHON,
         abi_tier="cpython-abi",
         json_output=True,
         verbose=False,
@@ -3525,7 +3540,7 @@ def test_extension_metadata_materializes_meson_cross_and_python_pc(
     assert payload["data"]["abi"]["tier"] == "cpython-abi"
     assert payload["data"]["python"] == {
         "implementation": "cpython",
-        "version": "3.12",
+        "version": CPYTHON_ABI_PYTHON,
     }
     assert payload["data"]["schema_version"] == 6
     assert payload["data"]["build_toolchain"]["commands"] == {
@@ -3569,9 +3584,9 @@ def test_extension_metadata_materializes_meson_cross_and_python_pc(
     assert payload["data"]["paths"]["python_pc"] == str(
         out_dir / "pkgconfig" / "python3.pc"
     )
-    assert "Version: 3.12" in (out_dir / "pkgconfig" / "python3.pc").read_text(
-        encoding="utf-8"
-    )
+    assert f"Version: {CPYTHON_ABI_PYTHON}" in (
+        out_dir / "pkgconfig" / "python3.pc"
+    ).read_text(encoding="utf-8")
     assert "wasm32" in (out_dir / "meson.cross").read_text(encoding="utf-8")
     assert (out_dir / "source-extension-target-metadata.json").is_file()
 
@@ -3629,7 +3644,7 @@ def test_source_extension_metadata_materializes_host_native_tool_family(
             molt_root=ROOT,
             out_dir=tmp_path / "native-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -3735,7 +3750,7 @@ def test_native_target_metadata_commands_drive_real_extension_build(
             molt_root=ROOT,
             out_dir=tmp_path / "native-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -3929,7 +3944,7 @@ def test_source_extension_freestanding_metadata_needs_no_wasi_or_libc(
             molt_root=ROOT,
             out_dir=tmp_path / "freestanding-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -4009,7 +4024,7 @@ def test_freestanding_metadata_commands_drive_compile_and_relocatable_link(
             molt_root=ROOT,
             out_dir=tmp_path / "freestanding-metadata",
             target_plan=target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
         )
     )
@@ -6242,7 +6257,7 @@ def test_python_header_parse_tuple_and_keywords_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6424,7 +6439,7 @@ def test_python_header_buffer_descriptor_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6548,7 +6563,7 @@ def test_python_header_type_module_declarations_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6605,11 +6620,15 @@ def test_source_compat_tier_does_not_ship_numpy_overlay() -> None:
             cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
                 molt_root=ROOT,
                 abi_tier="source-compat",
+                target=None,
             )
         )
     )
 
-    assert source_compat_dirs == ((ROOT / "include").resolve(),)
+    assert source_compat_dirs == (
+        _RUNTIME_VERSION_HEADERS,
+        (ROOT / "include").resolve(),
+    )
     forbidden_overlay_paths = (
         ROOT / "include" / "numpy",
         ROOT / "include" / "_numpyconfig.h",
@@ -6675,7 +6694,7 @@ def test_source_compat_tier_does_not_shadow_package_numpy_headers(
             clang,
             "-std=c11",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-I",
             str(package_include),
             "-fsyntax-only",
@@ -6719,7 +6738,7 @@ def test_datetime_header_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6748,28 +6767,18 @@ def test_datetime_header_overlay_is_not_a_fail_open_stub() -> None:
     assert "return 0;" not in header, (
         "a *_Check still unconditionally returns 0 (fail-open)"
     )
-    # The 15-field CPython 3.12 PyDateTime_CAPI must be present, in order.
-    for field in (
-        "DateType",
-        "DateTimeType",
-        "TimeType",
-        "DeltaType",
-        "TZInfoType",
-        "TimeZone_UTC",
-        "Date_FromDate",
-        "DateTime_FromDateAndTime",
-        "Time_FromTime",
-        "Delta_FromDelta",
-        "TimeZone_FromTimeZone",
-        "DateTime_FromTimestamp",
-        "Date_FromTimestamp",
-        "DateTime_FromDateAndTimeAndFold",
-        "Time_FromTimeAndFold",
-    ):
-        assert field in header, f"PyDateTime_CAPI is missing the {field} field"
-    # PyDateTime_IMPORT resolves the capsule the runtime publishes.
-    assert '"datetime.datetime_CAPI"' in header
-    assert "PyCapsule_Import(PyDateTime_CAPSULE_NAME" in header
+    # The two transports include the same generated 3.15 capsule table.
+    layout_path = "_molt_datetime_abi.generated.h"
+    assert layout_path in header
+    linked = (
+        ROOT / "runtime" / "molt-cpython-abi" / "include" / "datetime.h"
+    ).read_text(encoding="utf-8")
+    assert layout_path in linked
+    layout = (ROOT / "include" / "molt" / "shared" / layout_path).read_text(
+        encoding="utf-8"
+    )
+    assert '"datetime.datetime_CAPI"' in layout
+    assert "PyCapsule_Import(PyDateTime_CAPSULE_NAME" in layout
     # Every check tests the real type via the capsule, and PyTime_Check exists.
     for check in (
         "PyDate_Check",
@@ -6831,7 +6840,7 @@ def test_datetime_header_overlay_capi_struct_and_checks_compile(tmp_path: Path) 
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6880,8 +6889,7 @@ def test_datetime_header_cpython_abi_tier_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'runtime' / 'molt-cpython-abi' / 'include'}",
-            f"-I{ROOT / 'include' / 'molt' / 'shared'}",
+            *_c_include_flags("cpython-abi"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6908,10 +6916,15 @@ def test_source_extension_cpython_abi_tier_is_single_self_complete_authority() -
             cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
                 molt_root=ROOT,
                 abi_tier="cpython-abi",
+                target=None,
             )
         )
     )
-    assert cpython_abi_dirs == (abi_authority, ROOT / "include" / "molt" / "shared")
+    assert cpython_abi_dirs == (
+        _RUNTIME_VERSION_HEADERS,
+        abi_authority,
+        ROOT / "include" / "molt" / "shared",
+    )
     assert repo_root_include not in cpython_abi_dirs
 
     # The ABI authority must be self-complete for a generic C extension: the
@@ -6928,10 +6941,11 @@ def test_source_extension_cpython_abi_tier_is_single_self_complete_authority() -
             cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
                 molt_root=ROOT,
                 abi_tier="source-compat",
+                target=None,
             )
         )
     )
-    assert source_compat_dirs == (repo_root_include,)
+    assert source_compat_dirs == (_RUNTIME_VERSION_HEADERS, repo_root_include)
 
 
 @pytest.mark.parametrize("installed", [False, True], ids=["source-tree", "installed"])
@@ -6948,11 +6962,14 @@ def test_cpython_abi_authority_self_complete_without_repo_include_smoke(
     clang = shutil.which("clang")
     if clang is None:
         pytest.skip("clang is required for the CPython-ABI authority smoke test")
-    abi_authority = ROOT / "runtime" / "molt-cpython-abi" / "include"
-    shared = ROOT / "include" / "molt" / "shared"
+    roots = cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
+        molt_root=ROOT, abi_tier="cpython-abi", target=None
+    )
     if installed:
-        abi_authority = Path(shutil.copytree(abi_authority, tmp_path / "sdk" / "abi"))
-        shared = Path(shutil.copytree(shared, tmp_path / "primitives"))
+        roots = tuple(
+            Path(shutil.copytree(root, tmp_path / "sdk" / str(index)))
+            for index, root in enumerate(roots)
+        )
     source = tmp_path / "cpython_abi_self_complete_smoke.c"
     source.write_text(
         "\n".join(
@@ -7003,8 +7020,7 @@ def test_cpython_abi_authority_self_complete_without_repo_include_smoke(
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{abi_authority}",
-            f"-I{shared}",
+            *(f"-I{root}" for root in roots),
             "-fsyntax-only",
             str(source),
         ],
@@ -7103,6 +7119,7 @@ def test_l7_numeric_headers_expose_one_external_authority(
                 "-Werror",
                 f"-I{include_root}",
                 f"-I{source_authority / 'molt' / 'shared'}",
+                f"-I{source_authority / _RUNTIME_VERSION_HEADERS.relative_to(ROOT.resolve() / 'include')}",
                 "-fsyntax-only",
                 str(source),
             ],
@@ -7194,8 +7211,6 @@ _Static_assert(SIZEOF_INT == sizeof(int), "int width");
 _Static_assert(SIZEOF_LONG_LONG == sizeof(long long), "long long width");
 _Static_assert(SIZEOF_SIZE_T == sizeof(size_t), "size_t width");
 typedef intptr_t Py_ssize_t;
-typedef uint32_t digit;
-typedef struct {{ double real, imag; }} Py_complex;
 #include <_numeric_scalar_abi.h>
 #include <_gil_state_abi.h>
 _Static_assert(sizeof(PyObject) == 2 * SIZEOF_VOID_P, "object head");
@@ -7253,6 +7268,7 @@ def test_cpython_abi_tier_does_not_shadow_package_numpy_headers(
         cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
             molt_root=ROOT,
             abi_tier="cpython-abi",
+            target=None,
         )
     )
     # The tier must expose no numpy/* header of its own.

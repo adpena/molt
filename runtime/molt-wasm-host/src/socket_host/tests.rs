@@ -70,7 +70,7 @@ fn socket_host_option_coordinate_and_error_payload_execute_actual_imports() {
         drop(server);
         let socket = Socket::from(client);
         socket.set_nonblocking(true).unwrap();
-        poll_socket(&socket, 1, 1000).unwrap();
+        poll_socket(&socket, IoEvents::from_bits(1), 1000).unwrap();
         let handle = store.data_mut().socket_manager.insert(socket);
         memory.write(&mut store, 64, &[0xa5; 4]).unwrap();
         let result = if capacity == 4 {
@@ -98,6 +98,23 @@ fn socket_host_option_coordinate_and_error_payload_execute_actual_imports() {
         let refused = std::net::TcpStream::connect(address).unwrap_err();
         assert_eq!(map_io_error(&refused).code(), 111);
     }
+}
+
+#[test]
+fn socket_host_ipv6_address_preserves_flow_and_scope_wire_fields() {
+    let bytes = [
+        10, 0, 0x39, 0x30, 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55, 0xfe, 0x80, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ];
+    let addr = decode_sockaddr(&bytes).unwrap();
+    let Some(SocketAddr::V6(address)) = addr.as_socket() else {
+        panic!("the IPv6 address wire decoded as another family");
+    };
+    assert_eq!(address.port(), 12345);
+    assert_eq!(address.flowinfo(), 0x1122_3344);
+    assert_eq!(address.scope_id(), 0x5566_7788);
+    assert_eq!(address.ip().to_string(), "fe80::1");
+    assert_eq!(encode_sockaddr(&addr).unwrap(), bytes);
 }
 
 #[test]

@@ -77,7 +77,7 @@ impl LazyCode {
         module: &mut JITModule,
         dispatch: FuncId,
         definition: NativeFinalFunction,
-    ) -> Result<Entry, String> {
+    ) -> Result<Entry, JitCompileError> {
         let signature = module
             .declarations()
             .get_function_decl(dispatch)
@@ -85,7 +85,7 @@ impl LazyCode {
             .clone();
         let body = module
             .declare_anonymous_function(&signature)
-            .map_err(|err| err.to_string())?;
+            .map_err(JitCompileError::module)?;
         let address = Box::new(AtomicUsize::new(0));
         let mut thunk = module.make_context();
         thunk.func.signature = signature.clone();
@@ -97,7 +97,7 @@ impl LazyCode {
         resolver_signature.returns.push(AbiParam::new(pointer));
         let resolver = module
             .declare_function(MATERIALIZE_SYMBOL, Linkage::Import, &resolver_signature)
-            .map_err(|err| err.to_string())?;
+            .map_err(JitCompileError::module)?;
 
         let mut context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut thunk.func, &mut context);
@@ -140,7 +140,7 @@ impl LazyCode {
         builder.finalize(module.target_config());
         module
             .define_function(dispatch, &mut thunk)
-            .map_err(|err| err.to_string())?;
+            .map_err(JitCompileError::module)?;
         Ok(Entry {
             address,
             pending: Some((body, definition)),
@@ -244,19 +244,23 @@ impl ReadyCode {
                 module.isa(),
                 cached,
             )
-            .map_err(|error| JitCompileError::Lowering(vec![error]))
+            .map_err(|cause| JitCompileError::Assembly(Box::new(cause)))
         }?;
-        let finalize_error =
-            |error| JitCompileError::Finalize(format!("`{}`: {error}", compiled.name));
-        module
-            .define_function_bytes(
-                body_id,
-                compiled.alignment,
-                &compiled.code,
-                &compiled.relocs,
-            )
-            .map_err(finalize_error)?;
-        module.finalize_definitions().map_err(finalize_error)?;
+        let publication = match module.define_function_bytes(
+            body_id,
+            compiled.alignment,
+            &compiled.code,
+            &compiled.relocs,
+        ) {
+            Ok(()) => module.finalize_definitions(),
+            failure => failure,
+        };
+        if let Err(cause) = publication {
+            return Err(JitCompileError::Module {
+                function: Some(compiled.name),
+                cause: Box::new(cause),
+            });
+        }
         let address = module.get_finalized_function(body_id) as usize;
         // Publish after code and its relocations are executable on all cores.
         entry.address.store(address, Ordering::Release);

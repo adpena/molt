@@ -161,7 +161,7 @@ fn isprintable(py: &PyToken<'_>, bytes: &[u8]) -> bool {
 fn string_predicate(
     py: &PyToken<'_>,
     hay_bits: u64,
-    method: &str,
+    method: NameId,
     classify: impl FnOnce(&PyToken<'_>, &[u8]) -> bool,
 ) -> u64 {
     let Some(hay_ptr) = validate_string_receiver(py, hay_bits, method) else {
@@ -178,67 +178,67 @@ pub(crate) fn molt_string_isidentifier_attached_body(
     hay_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isidentifier", is_identifier_bytes)
+        string_predicate(py, hay_bits, NameId::Isidentifier, is_identifier_bytes)
     })
 }
 
 pub(crate) fn molt_string_isdigit_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isdigit", isdigit)
+        string_predicate(py, hay_bits, NameId::Isdigit, isdigit)
     })
 }
 
 pub(crate) fn molt_string_isdecimal_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isdecimal", isdecimal)
+        string_predicate(py, hay_bits, NameId::Isdecimal, isdecimal)
     })
 }
 
 pub(crate) fn molt_string_isnumeric_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isnumeric", isnumeric)
+        string_predicate(py, hay_bits, NameId::Isnumeric, isnumeric)
     })
 }
 
 pub(crate) fn molt_string_isspace_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isspace", isspace)
+        string_predicate(py, hay_bits, NameId::Isspace, isspace)
     })
 }
 
 pub(crate) fn molt_string_isalpha_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isalpha", isalpha)
+        string_predicate(py, hay_bits, NameId::Isalpha, isalpha)
     })
 }
 
 pub(crate) fn molt_string_isalnum_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isalnum", isalnum)
+        string_predicate(py, hay_bits, NameId::Isalnum, isalnum)
     })
 }
 
 pub(crate) fn molt_string_islower_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "islower", islower)
+        string_predicate(py, hay_bits, NameId::Islower, islower)
     })
 }
 
 pub(crate) fn molt_string_isupper_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isupper", isupper)
+        string_predicate(py, hay_bits, NameId::Isupper, isupper)
     })
 }
 
 pub(crate) fn molt_string_isascii_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isascii", isascii)
+        string_predicate(py, hay_bits, NameId::Isascii, isascii)
     })
 }
 
 pub(crate) fn molt_string_istitle_attached_body(_py: &crate::PyToken<'_>, hay_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "istitle", istitle)
+        string_predicate(py, hay_bits, NameId::Istitle, istitle)
     })
 }
 
@@ -247,7 +247,7 @@ pub(crate) fn molt_string_isprintable_attached_body(
     hay_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        string_predicate(py, hay_bits, "isprintable", isprintable)
+        string_predicate(py, hay_bits, NameId::Isprintable, isprintable)
     })
 }
 
@@ -294,7 +294,7 @@ mod predicate_contract_tests {
             // An unpublished target answers with the default target's Unicode
             // data: U+1C89 is upper from Unicode 16 (CPython 3.14).
             let default_minor =
-                molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.1;
+                molt_obj_model::python_version_generated::DEFAULT_TARGET_PYTHON_VERSION.minor;
             transaction.with_target_python(py, None, || {
                 assert_eq!(
                     obj_from_bits(molt_string_isupper_attached_body(py, cyrillic)).as_bool(),

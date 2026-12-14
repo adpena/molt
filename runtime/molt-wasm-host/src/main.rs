@@ -15,7 +15,9 @@ use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{Read, Write};
 use std::mem::MaybeUninit;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpStream};
+use std::net::TcpStream;
+#[cfg(test)]
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
@@ -95,9 +97,6 @@ struct Limits {
 const MAX_DB_FRAME_SIZE: usize = 64 * 1024 * 1024;
 const CANCEL_POLL_MS: u64 = 10;
 const CANCEL_POLL_BATCH: usize = 256;
-const IO_EVENT_READ: u32 = 1;
-const IO_EVENT_WRITE: u32 = 1 << 1;
-const IO_EVENT_ERROR: u32 = 1 << 2;
 
 #[cfg(unix)]
 const HOST_POLLIN: i16 = libc::POLLIN;

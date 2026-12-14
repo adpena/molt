@@ -15,38 +15,12 @@ use crate::{
     MoltObject, PyToken, dec_ref_bits, exception_pending, inc_ref_bits, obj_from_bits,
     raise_exception,
 };
+use molt_codegen_abi::ContextProperty;
 pub use native::*;
 use std::cell::Cell;
 
-#[repr(C)]
-struct Context {
-    root: u64,
-    previous: u64,
-    len: u64,
-    entered: u64,
-}
-#[repr(C)]
-struct Variable {
-    name: u64,
-    default: u64,
-    hash: i64,
-    has_default: u64,
-}
-#[repr(C)]
-struct Token {
-    context: u64,
-    variable: u64,
-    old: u64,
-    flags: u64,
-}
-#[repr(C)]
-struct ContextIterator {
-    root: u64,
-    mode: u64,
-    cursor: trie::Cursor,
-}
-const HAD_OLD: u64 = 1;
-const USED: u64 = 2;
+molt_codegen_abi::define_context_payloads!(trie::Cursor);
+
 thread_local! {
     // A zero current pointer means no Context has been materialized. Contexts
     // entered on this thread own the previous edge; TLS owns only the head.
@@ -89,25 +63,15 @@ pub(crate) fn is_context(bits: u64) -> bool {
         object_type_id(p) == TYPE_ID_OBJECT && object_shape_id(p) == ObjectShapeId::Context
     })
 }
-unsafe fn context(bits: u64) -> &'static mut Context {
-    unsafe {
-        &mut *obj_from_bits(bits)
-            .as_ptr()
-            .expect("Context")
-            .cast::<Context>()
-    }
+fn context_ptr(bits: u64) -> *mut Context {
+    obj_from_bits(bits).as_ptr().expect("Context").cast()
 }
-unsafe fn variable(bits: u64) -> &'static Variable {
-    unsafe {
-        &*obj_from_bits(bits)
-            .as_ptr()
-            .expect("ContextVar")
-            .cast::<Variable>()
-    }
+fn variable_ptr(bits: u64) -> *const Variable {
+    obj_from_bits(bits).as_ptr().expect("ContextVar").cast()
 }
 fn var_hash(bits: u64) -> u32 {
-    let hash = unsafe { variable(bits).hash } as u64;
-    (hash ^ (hash >> 32)) as u32
+    let hash = unsafe { (*variable_ptr(bits)).hash } as u64;
+    (hash ^ (hash >> u32::BITS)) as u32
 }
 fn alloc_unpublished<T>(py: &PyToken<'_>, class: u64) -> Option<*mut u8> {
     if class == 0 || exception_pending(py) {
@@ -142,7 +106,7 @@ pub(crate) fn new_context(py: &PyToken<'_>) -> Option<u64> {
             root: 0,
             previous: 0,
             len: 0,
-            entered: 0,
+            entered: ContextEntryState::Idle,
         },
     )
 }
@@ -158,8 +122,9 @@ pub(crate) fn current(py: &PyToken<'_>) -> Option<u64> {
         // attachment and TLS are separate physical owners of the same object.
         crate::async_rt::cancellation::materialize_task_context(py, task as *mut u8, bits);
         unsafe {
-            context(bits).entered = 1;
-            context(bits).previous = DORMANT_PREVIOUS.with(|v| v.replace(0));
+            let ctx = context_ptr(bits);
+            (*ctx).entered = ContextEntryState::Entered;
+            (*ctx).previous = DORMANT_PREVIOUS.with(|v| v.replace(0));
         }
     }
     CURRENT.with(|v| v.set(bits));
@@ -168,22 +133,22 @@ pub(crate) fn current(py: &PyToken<'_>) -> Option<u64> {
 pub(crate) fn copy_context(py: &PyToken<'_>, source: u64) -> Option<u64> {
     checked(py, source, ObjectShapeId::Context, "Context")?;
     let (root, len) = unsafe {
-        let c = context(source);
-        (owned(py, c.root), c.len)
+        let c = context_ptr(source);
+        (owned(py, (*c).root), (*c).len)
     };
-    let _pin = (root != 0).then(|| PtrDropGuard::new(py, obj_from_bits(root).as_ptr().unwrap()));
+    let mut pin = (root != 0).then(|| PtrDropGuard::new(py, obj_from_bits(root).as_ptr().unwrap()));
     let out = alloc(
         py,
         context_class(py),
         Context {
-            root: 0,
+            root,
             previous: 0,
             len,
-            entered: 0,
+            entered: ContextEntryState::Idle,
         },
     )?;
-    unsafe {
-        context(out).root = owned(py, root);
+    if let Some(pin) = &mut pin {
+        pin.release();
     }
     Some(out)
 }
@@ -196,7 +161,8 @@ pub(crate) fn enter(py: &PyToken<'_>, bits: u64) -> bool {
         return false;
     }
     unsafe {
-        if context(bits).entered != 0 {
+        let ctx = context_ptr(bits);
+        if (*ctx).entered == ContextEntryState::Entered {
             raise_exception::<()>(
                 py,
                 BuiltinExc::RuntimeError,
@@ -205,8 +171,8 @@ pub(crate) fn enter(py: &PyToken<'_>, bits: u64) -> bool {
             return false;
         }
         inc_ref_bits(py, bits);
-        context(bits).previous = CURRENT.with(|v| v.replace(bits));
-        context(bits).entered = 1;
+        (*ctx).previous = CURRENT.with(|v| v.replace(bits));
+        (*ctx).entered = ContextEntryState::Entered;
     }
     true
 }
@@ -215,7 +181,8 @@ pub(crate) fn exit(py: &PyToken<'_>, bits: u64) -> bool {
         return false;
     }
     unsafe {
-        if context(bits).entered == 0 {
+        let ctx = context_ptr(bits);
+        if (*ctx).entered == ContextEntryState::Idle {
             raise_exception::<()>(
                 py,
                 BuiltinExc::RuntimeError,
@@ -231,8 +198,8 @@ pub(crate) fn exit(py: &PyToken<'_>, bits: u64) -> bool {
             );
             return false;
         }
-        let previous = std::mem::replace(&mut context(bits).previous, 0);
-        context(bits).entered = 0;
+        let previous = (&raw mut (*ctx).previous).replace(0);
+        (*ctx).entered = ContextEntryState::Idle;
         CURRENT.with(|v| v.set(previous));
     }
     dec_ref_bits(py, bits);
@@ -285,7 +252,11 @@ pub(crate) fn new_variable(py: &PyToken<'_>, name: u64, default: Option<u64>) ->
             name: owned(py, name),
             default: default.map_or(0, |b| owned(py, b)),
             hash,
-            has_default: u64::from(default.is_some()),
+            has_default: if default.is_some() {
+                ContextDefaultState::Present
+            } else {
+                ContextDefaultState::Missing
+            },
         });
         crate::object::gc::gc_publish_initialized(py, p);
     }
@@ -302,18 +273,17 @@ pub(crate) fn get_variable(
     let found = if current == 0 {
         None
     } else {
-        trie::lookup(unsafe { context(current).root }, var, var_hash(var))
+        trie::lookup(unsafe { (*context_ptr(current)).root }, var, var_hash(var))
     };
-    let value = found.or(default).or_else(|| unsafe {
-        let v = variable(var);
-        (v.has_default != 0).then_some(v.default)
-    });
+    let value = found
+        .or(default)
+        .or_else(|| unsafe { (*variable_ptr(var)).default_bits() });
     Some(value.map(|bits| owned(py, bits)))
 }
 pub(crate) fn set_variable(py: &PyToken<'_>, var: u64, value: u64) -> Option<u64> {
     checked(py, var, ObjectShapeId::ContextVar, "ContextVar")?;
     let ctx = current(py)?;
-    let old = trie::lookup(unsafe { context(ctx).root }, var, var_hash(var));
+    let old = trie::lookup(unsafe { (*context_ptr(ctx)).root }, var, var_hash(var));
     owned(py, ctx);
     let _context_pin = PtrDropGuard::new(py, obj_from_bits(ctx).as_ptr().unwrap());
     let _old_pin = old.and_then(|bits| {
@@ -324,31 +294,31 @@ pub(crate) fn set_variable(py: &PyToken<'_>, var: u64, value: u64) -> Option<u64
     });
     // Token construction MUST succeed before association. It holds the actual
     // Context identity and the old value independently of later reset/GC.
-    let token = alloc(
-        py,
-        token_class(py),
-        Token {
-            context: 0,
-            variable: 0,
-            old: 0,
-            flags: 0,
-        },
-    )?;
-    let mut pin = PtrDropGuard::new(py, obj_from_bits(token).as_ptr().unwrap());
+    let token_ptr = alloc_unpublished::<Token>(py, token_class(py))?;
+    let token = MoltObject::from_ptr(token_ptr).bits();
+    let mut pin = PtrDropGuard::new(py, token_ptr);
     unsafe {
-        let t = &mut *obj_from_bits(token).as_ptr().unwrap().cast::<Token>();
-        t.context = owned(py, ctx);
-        t.variable = owned(py, var);
-        t.old = old.map_or(0, |b| owned(py, b));
-        t.flags = if old.is_some() { HAD_OLD } else { 0 };
+        token_ptr.cast::<Token>().write(Token {
+            context: owned(py, ctx),
+            variable: owned(py, var),
+            old: old.map_or(0, |bits| owned(py, bits)),
+            flags: ContextTokenFlags::new(old.is_some()),
+        });
+        crate::object::gc::gc_publish_initialized(py, token_ptr);
     }
-    let root = trie::assoc(py, unsafe { context(ctx).root }, var, value, var_hash(var))?;
+    let root = trie::assoc(
+        py,
+        unsafe { (*context_ptr(ctx)).root },
+        var,
+        value,
+        var_hash(var),
+    )?;
     let prior = unsafe {
-        let c = context(ctx);
+        let c = context_ptr(ctx);
         if old.is_none() {
-            c.len += 1;
+            (*c).len += 1;
         }
-        std::mem::replace(&mut c.root, root)
+        (&raw mut (*c).root).replace(root)
     };
     release(py, prior);
     pin.release();
@@ -363,9 +333,9 @@ pub(crate) fn reset_variable(py: &PyToken<'_>, var: u64, token: u64) -> bool {
     };
     let (ctx, tvar, old, flags) = unsafe {
         let t = &*p.cast::<Token>();
-        (t.context, t.variable, t.old, t.flags)
+        (t.context, t.variable, t.old_bits(), t.flags)
     };
-    if flags & USED != 0 {
+    if flags.used() {
         raise_exception::<()>(
             py,
             BuiltinExc::RuntimeError,
@@ -393,11 +363,11 @@ pub(crate) fn reset_variable(py: &PyToken<'_>, var: u64, token: u64) -> bool {
         return false;
     }
     unsafe {
-        (*p.cast::<Token>()).flags |= USED;
+        (*p.cast::<Token>()).flags.mark_used();
     }
-    let prior = unsafe { context(ctx).root };
+    let prior = unsafe { (*context_ptr(ctx)).root };
     let had = trie::lookup(prior, var, var_hash(var)).is_some();
-    let root = if flags & HAD_OLD != 0 {
+    let root = if let Some(old) = old {
         trie::assoc(py, prior, var, old, var_hash(var))
     } else {
         if !had {
@@ -410,12 +380,12 @@ pub(crate) fn reset_variable(py: &PyToken<'_>, var: u64, token: u64) -> bool {
         return false;
     };
     unsafe {
-        let c = context(ctx);
-        c.root = root;
-        if flags & HAD_OLD != 0 && !had {
-            c.len += 1;
-        } else if flags & HAD_OLD == 0 && had {
-            c.len -= 1;
+        let c = context_ptr(ctx);
+        (*c).root = root;
+        if old.is_some() && !had {
+            (*c).len += 1;
+        } else if old.is_none() && had {
+            (*c).len -= 1;
         }
     }
     release(py, prior);
@@ -513,9 +483,9 @@ pub(crate) fn clear_thread_context(py: &PyToken<'_>) -> bool {
     let mut cursor = current;
     while cursor != 0 {
         let prior = unsafe {
-            let c = context(cursor);
-            c.entered = 0;
-            std::mem::replace(&mut c.previous, 0)
+            let c = context_ptr(cursor);
+            (*c).entered = ContextEntryState::Idle;
+            (&raw mut (*c).previous).replace(0)
         };
         release(py, cursor);
         cursor = prior;
@@ -538,16 +508,16 @@ pub(crate) unsafe fn contextvars_visit_owned_edges(
             ObjectShapeId::ContextVar => {
                 let v = &*p.cast::<Variable>();
                 visit(v.name);
-                if v.has_default != 0 {
-                    visit(v.default);
+                if let Some(default) = v.default_bits() {
+                    visit(default);
                 }
             }
             ObjectShapeId::ContextToken => {
                 let t = &*p.cast::<Token>();
                 visit(t.context);
                 visit(t.variable);
-                if t.flags & HAD_OLD != 0 {
-                    visit(t.old);
+                if let Some(old) = t.old_bits() {
+                    visit(old);
                 }
             }
             ObjectShapeId::ContextIterator => visit((*p.cast::<ContextIterator>()).root),
@@ -567,23 +537,23 @@ pub(crate) unsafe fn contextvars_clear_cycle_edges(
                 root: 0,
                 previous: 0,
                 len: 0,
-                entered: 0,
+                entered: ContextEntryState::Idle,
             }),
             ObjectShapeId::ContextVar => p.cast::<Variable>().write(Variable {
                 name: 0,
                 default: 0,
                 hash: 0,
-                has_default: 0,
+                has_default: ContextDefaultState::Missing,
             }),
             ObjectShapeId::ContextToken => p.cast::<Token>().write(Token {
                 context: 0,
                 variable: 0,
                 old: 0,
-                flags: USED,
+                flags: ContextTokenFlags::CLEARED,
             }),
             ObjectShapeId::ContextIterator => p.cast::<ContextIterator>().write(ContextIterator {
                 root: 0,
-                mode: 0,
+                mode: ContextIteratorKind::Keys,
                 cursor: trie::Cursor::new(0),
             }),
             _ => unreachable!("wrong Context shape"),
