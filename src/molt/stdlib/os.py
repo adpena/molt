@@ -1800,8 +1800,6 @@ supports_follow_symlinks = {
 # These are needed for type annotations and internal helpers but must not appear
 # in the module __dict__ as non-underscore public names.
 # ---------------------------------------------------------------------------
-# Literal keys lower to module global deletes, so the namespace stays static
-# module cells (HF-844).
 globals().pop("TYPE_CHECKING", None)
 globals().pop("Any", None)
 globals().pop("Iterator", None)

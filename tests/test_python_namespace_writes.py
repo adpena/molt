@@ -12,7 +12,6 @@ import pytest
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
     admitted_namespace_summary,
-    own_namespace_literal_delete,
     decode_python_namespace_write,
     python_namespace_write_payload,
 )
@@ -1613,24 +1612,6 @@ def test_code_object_reads_are_code_rows(source: str, rows: int) -> None:
 )
 def test_own_namespace_reach_is_any_use(source: str, line: int) -> None:
     assert _summary(source, None).own_namespace_line == line
-
-
-@pytest.mark.parametrize(
-    ("source", "name"),
-    [
-        ("globals().pop('_require_intrinsic', None)\n", "_require_intrinsic"),
-        ("globals().pop('x', 'fallback')\n", "x"),
-        ("globals().pop(name, None)\n", None),
-        ("globals().pop('x', None).y\n", None),
-        ("del_ = globals().pop('x', None)\n", None),
-        ("globals(1).pop('x', None)\n", None),
-        ("vars().pop('x', None)\n", None),
-        ("globals().pop('x', default=None)\n", None),
-    ],
-)
-def test_own_namespace_literal_delete_spelling(source: str, name: str | None) -> None:
-    deletion = own_namespace_literal_delete(ast.parse(source).body[0])
-    assert (deletion.name if deletion is not None else None) == name
 
 
 @pytest.mark.parametrize(

@@ -437,61 +437,6 @@ fn literal_module_name(tree: &Tree, node: Option<NodeId>, target: TargetMinor) -
         .then(|| key.into())
 }
 
-/// `own_namespace_literal_delete`: the `"name"` of a module-scope
-/// `globals().pop("name", <constant>)` statement.
-pub fn own_namespace_literal_delete(tree: &Tree, statement: NodeId) -> Option<&str> {
-    let Node::Expr { value } = tree.node(statement) else {
-        return None;
-    };
-    let (func, args, keywords) = call_parts(tree, *value)?;
-    let Node::Attribute {
-        value: receiver,
-        attr,
-        ..
-    } = tree.node(func)
-    else {
-        return None;
-    };
-    if &**attr != "pop"
-        || !keywords.is_empty()
-        || args.len() != 2
-        || !matches!(tree.node(args[1]), Node::Constant { .. })
-    {
-        return None;
-    }
-    let (inner, inner_args, inner_keywords) = call_parts(tree, *receiver)?;
-    if name_id(tree, inner) != Some("globals")
-        || !inner_args.is_empty()
-        || !inner_keywords.is_empty()
-    {
-        return None;
-    }
-    literal_string(tree, Some(args[0]))
-}
-
-/// `module_binds_name`.
-fn module_binds_name(tree: &Tree, name: &str, annotation_execution: AnnotationExecution) -> bool {
-    let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return false;
-    };
-    let empty: [Box<str>; 0] = [];
-    if lexical::scope_declarations(tree, body, &empty, annotation_execution)
-        .bound
-        .contains(name)
-    {
-        return true;
-    }
-    tree.walk(Tree::ROOT)
-        .into_iter()
-        .any(|node| match tree.node(node) {
-            Node::Global { names } => names.iter().any(|item| &**item == name),
-            Node::ImportFrom { names, .. } => names.iter().any(
-                |&alias| matches!(tree.node(alias), Node::Alias { name, .. } if &**name == "*"),
-            ),
-            _ => false,
-        })
-}
-
 /// `_star_local_names`: lexical names module IMPORT_STAR cannot initialize.
 fn star_local_names(tree: &Tree, annotation_execution: AnnotationExecution) -> HashSet<NodeId> {
     enum Item {
@@ -1287,7 +1232,6 @@ struct Collector<'t> {
     own_namespace_line: u32,
     mapping_flow: Option<MappingFlow>,
     local_definitions: HashMap<(NodeId, Box<str>), bool>,
-    globals_rebound: Option<bool>,
     write_index: HashMap<WriteKey, usize>,
     writes: Vec<WriteRow>,
     initialized_at: Option<HashMap<NodeId, Vec<Box<str>>>>,
@@ -1311,7 +1255,6 @@ impl<'t> Collector<'t> {
             own_namespace_line: 0,
             mapping_flow: None,
             local_definitions: HashMap::new(),
-            globals_rebound: None,
             write_index: HashMap::new(),
             writes: Vec::new(),
             initialized_at: None,
@@ -2781,9 +2724,6 @@ impl<'t> Collector<'t> {
                 }
             }
             "globals" | "vars" | "locals" if args.is_empty() => {
-                if func == "globals" && self.literal_own_delete(site) {
-                    return;
-                }
                 if func == "globals" || site.module_scope {
                     self.reaches_own_namespace(node);
                     self.own_namespace_use(site);
@@ -2796,45 +2736,6 @@ impl<'t> Collector<'t> {
             "exec" | "eval" if args.len() < 2 => self.reflects_own_namespace(node),
             _ => {}
         }
-    }
-
-    /// `_literal_own_delete`.
-    fn literal_own_delete(&mut self, site: Site) -> bool {
-        let tree = self.tree;
-        if !site.module_scope || site.callback_deferred {
-            return false;
-        }
-        let Some(method) = site.parent else {
-            return false;
-        };
-        let Node::Attribute { value, .. } = tree.node(method) else {
-            return false;
-        };
-        if *value != site.node {
-            return false;
-        }
-        let Some(call) = site.grandparent else {
-            return false;
-        };
-        if !call_parts(tree, call).is_some_and(|(func, _, _)| func == method) {
-            return false;
-        }
-        let Some(statement) = tree.parent(call) else {
-            return false;
-        };
-        if !tree.node(statement).is_stmt()
-            || own_namespace_literal_delete(tree, statement).is_none()
-        {
-            return false;
-        }
-        if self.globals_rebound.is_none() {
-            self.globals_rebound = Some(module_binds_name(
-                tree,
-                "globals",
-                self.annotation_execution,
-            ));
-        }
-        !self.globals_rebound.expect("computed above")
     }
 
     /// `_consumer`: the expression as its consumer sees it.

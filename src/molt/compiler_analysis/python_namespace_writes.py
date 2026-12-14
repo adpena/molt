@@ -22,7 +22,6 @@ the binding solve moves (HF-938 S). Design:
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeAlias, cast, get_args
@@ -455,53 +454,6 @@ def python_package_name(module: str, *, is_package: bool) -> str:
     """The ``__package__`` a module of this identity executes with."""
 
     return module if is_package else module.rpartition(".")[0]
-
-
-def _literal_string(node: ast.expr | None) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    return None
-
-
-class LiteralNamespaceDelete(NamedTuple):
-    name: str
-    globals_read: ast.Name
-
-
-def own_namespace_literal_delete(statement: ast.stmt) -> LiteralNamespaceDelete | None:
-    """The operands of a ``globals().pop("name", <constant>)`` statement.
-
-    With its value discarded, the statement equals ``del name`` that tolerates
-    an unbound name (HF-844). The frontend lowers it to that module global
-    delete at module scope, where the builtin ``globals`` is proven, so the
-    statement reaches no namespace mapping. The Rust summary applies the same
-    predicate (``own_namespace_literal_delete`` in ``namespace_summary.rs``);
-    the summary differential keeps the two spellings equal until lowering's
-    binding query moves (HF-938).
-    """
-    if not isinstance(statement, ast.Expr):
-        return None
-    call = statement.value
-    if not (
-        isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "pop"
-        and not call.keywords
-        and len(call.args) == 2
-        and isinstance(call.args[1], ast.Constant)
-    ):
-        return None
-    receiver = call.func.value
-    if not (
-        isinstance(receiver, ast.Call)
-        and isinstance(receiver.func, ast.Name)
-        and receiver.func.id == "globals"
-        and not receiver.args
-        and not receiver.keywords
-    ):
-        return None
-    name = _literal_string(call.args[0])
-    return None if name is None else LiteralNamespaceDelete(name, receiver.func)
 
 
 def refine_namespace_writes(
