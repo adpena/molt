@@ -295,6 +295,10 @@ def _receipt_for(
         gates=gates,
         waived=[display(gate.command) for gate in precheck.waived],
         postsubmit_only=precheck.postsubmit_only,
+        deferred=[
+            f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
+            for item in precheck.deferred
+        ],
         status=(
             landing_receipt.ReceiptStatus.FAILED
             if failures

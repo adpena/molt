@@ -7963,13 +7963,17 @@ toolchains = ["absent-shell"]
         _lane(work, "red", {"value.py": "VALUE = 1\n"})
         lane = work.parent / "lane-red"
         monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
-        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_FAIL
-        assert _remote_main(work) == base
+        # A deferral is not a failure: with no gate failed and no red
+        # failure left unrun, the landing lands and names the deferral.
         tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
-        receipt = landing_receipt.receipt_path(
-            drv._git_common_directory(lane), tree=tree, base=base
-        ).with_suffix(".failed.json")
-        assert "toolchain absent-shell" in receipt.read_text(encoding="utf-8")
+        common = drv._git_common_directory(lane)
+        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_OK
+        assert _remote_main(work) != base
+        receipt = landing_receipt.read_receipt(common, tree=tree, base=base)
+        assert receipt is not None
+        assert [entry.split(": ")[:2] for entry in receipt["deferred"]] == [
+            ["deferred", "shell-cell"]
+        ]
         assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
         assert not forbidden.exists()
         return
@@ -12801,6 +12805,39 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
     )
     with pytest.raises(CandidateFailure):
         trunk_landing.admit_result(receipt_for(landing), landing, config=_gate_config())
+
+
+def test_a_deferred_gate_is_not_a_failure_on_a_red_main(tmp_path: Path) -> None:
+    """A gate deferred to a cell this host lacks names its cell in the receipt
+    and the report; with no gate failed, the landing is not failed."""
+    from tools.molt_dev_land_fast import _receipt_for
+    from tools.molt_dev_policy import Deferred, PrecheckBudget
+    from tools.molt_dev_precheck import GateRun, PrecheckResult, keep_going_report
+    from tools.proof_plan import CellId
+
+    ran = SelectedGate("echo ran", ("python",))
+    deferred = Deferred(SelectedGate("echo far", ("sdk",)), (), CellId("far-cell"))
+    result = PrecheckResult(
+        (ran,),
+        None,
+        PrecheckBudget(60.0),
+        (GateRun("static", tmp_path, (ran,)),),
+        deferred=(deferred,),
+    )
+    assert not result.failed
+    table, failed = keep_going_report(result)
+    assert not failed
+    assert "deferred | - | - | far-cell: echo far" in table
+    receipt = _receipt_for(
+        result,
+        base="b" * 40,
+        tree="a" * 40,
+        head="c" * 40,
+        controller=None,
+        started_at="t",
+    )
+    assert receipt["status"] == "passed"
+    assert receipt["deferred"] == ["deferred: far-cell: echo far"]
 
 
 def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
