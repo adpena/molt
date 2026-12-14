@@ -1110,6 +1110,17 @@ bound does not need a second transition system in Quint. A future effect
 model should exercise re-entry and exception ownership before abstracting
 those protocols. The new Lean statements await execution in a Lean cell.
 
+#### Scaling the reference into the test oracle (design, 2026-12-13)
+
+Status: proposed, awaiting owner ruling. On 2026-12-07 the owner approved a
+small reference interpreter in Rust as a test oracle only. It never ships and
+never serves as a product fallback. This section scales the existing
+`cfg(test)` reference above into that oracle. It adds no second executor and
+no second semantics. It settles where op meaning comes from, how the runtime
+enters, the scope and refusals, the three clients, the share of differential
+programs the oracle can check without a backend, what it deletes, and the
+landable slices.
+
 #### Additional prior art
 
 Reviewed as design sources only. No external source or dependency was
