@@ -7223,11 +7223,14 @@ def test_cpython_abi_authority_self_complete_without_repo_include_smoke(
     clang = shutil.which("clang")
     if clang is None:
         pytest.skip("clang is required for the CPython-ABI authority smoke test")
-    abi_authority = ROOT / "runtime" / "molt-cpython-abi" / "include"
-    shared = ROOT / "include" / "molt" / "shared"
+    roots = cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
+        molt_root=ROOT, abi_tier="cpython-abi", target=None
+    )
     if installed:
-        abi_authority = Path(shutil.copytree(abi_authority, tmp_path / "sdk" / "abi"))
-        shared = Path(shutil.copytree(shared, tmp_path / "primitives"))
+        roots = tuple(
+            Path(shutil.copytree(root, tmp_path / "sdk" / str(index)))
+            for index, root in enumerate(roots)
+        )
     source = tmp_path / "cpython_abi_self_complete_smoke.c"
     source.write_text(
         "\n".join(
@@ -7278,8 +7281,7 @@ def test_cpython_abi_authority_self_complete_without_repo_include_smoke(
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{abi_authority}",
-            f"-I{shared}",
+            *(f"-I{root}" for root in roots),
             "-fsyntax-only",
             str(source),
         ],
