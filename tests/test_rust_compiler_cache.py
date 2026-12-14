@@ -52,7 +52,7 @@ def artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_farm_caches_share_the_small_device_budget(
+def test_farm_gates_run_rustc_directly_with_a_device_bounded_compile_cache(
     artifact: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt.dx import RunContext
@@ -69,7 +69,6 @@ def test_farm_caches_share_the_small_device_budget(
                 "MOLT_EXT_ROOT": str(artifact),
                 "MOLT_CACHE": str(artifact / ".molt_cache"),
                 "MOLT_TARGET_ROOT": str(tools),
-                "MOLT_RUST_COMPILER_CACHE": "kache",
             }
         )
 
@@ -87,14 +86,12 @@ def test_farm_caches_share_the_small_device_budget(
     assert first["CARGO_TARGET_DIR"] != second["CARGO_TARGET_DIR"]
     assert first["CARGO_TARGET_DIR"] == first["MOLT_DIFF_CARGO_TARGET_DIR"]
     assert Path(first["CARGO_TARGET_DIR"]).is_relative_to(artifact / "tmp" / "first")
-    cargo, _ = normalize_cargo_environment(first, cwd=tmp_path)
-    other, _ = normalize_cargo_environment(second, cwd=tmp_path)
-    assert (
-        cargo["KACHE_CACHE_DIR"] == other["KACHE_CACHE_DIR"] == str(artifact / ".kache")
-    )
-    kache_bytes = int(cargo["KACHE_MAX_SIZE"])
-    assert kache_bytes == 15_339_168_914
-    assert int(float(first["MOLT_CACHE_MAX_GB"]) * gib) + kache_bytes == 25 * gib
+    # HF-1028: a provisioned kache is never selected for a farm gate.
+    cargo, policies = normalize_cargo_environment(first, cwd=tmp_path)
+    assert "rust-compiler-cache-kache" not in policies
+    assert not any(name.startswith("KACHE_") for name in cargo)
+    assert "RUSTC_WRAPPER" not in cargo
+    assert int(float(first["MOLT_CACHE_MAX_GB"]) * gib) == 25 * gib
 
 
 def _environment(**extra: str) -> dict[str, str]:

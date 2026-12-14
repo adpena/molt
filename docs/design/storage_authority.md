@@ -694,7 +694,8 @@ the storage settings are streamlined, standardized and typed.
      collector runs before the floor admits or refuses. When the collector
      still falls short and no other slot is building, it empties the kache
      store and the compile cache with every slot lock held (owner rule,
-     2026-12-10). A Cargo child pays the build floor at its own spawn
+     2026-12-10). Farm gates run rustc directly (HF-1028), so a farm kache
+     store holds only bytes from before 2026-12-14 and this empties it. A Cargo child pays the build floor at its own spawn
      (`guarded_cargo_volumes`), so a pytest gate that builds nothing pays
      none, and on Darwin it admits above any Lima run's reserved bound
      instead of refusing while one is held;
