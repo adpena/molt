@@ -660,25 +660,18 @@ The TIR dumps give the reasons:
   `LoopIndexStart`/`LoopIndexNext` fusion emits an `i64` header argument with
   `lt` and `add`. `range_devirt` has nothing left to do.
 - `for x in xs: total += x` arrives as the `vec_sum` carrier, and
-<<<<<<< ours
   `[i for i in range(n)]` as `list_from_range`. No loop remains. These
   benchmark-shaped fusions pre-empt the general passes.
-=======
-  `[i for i in range(n)]` as `list_from_range`. No loop remains.
->>>>>>> theirs
 - A plain `for x in xs:` loop fails `iter_devirt`'s candidate check three
   ways. The iterator is a `Copy` carrier with origin `iter`, not `GetIter`.
   `IterNextUnboxed` sits in the block after the `LoopHeader`, followed by a
   `check_exception`, and the `CondBranch` on its `done` result comes three
   blocks later. The list comes from a `list_new` carrier, not `BuildList`.
 - So `bce` sees no devirtualized index and no symbolic length.
-<<<<<<< ours
 - No pass test noticed, because each builds the shape its pass expects.
   The reference oracle's fired check now owns this
   ([25_op_kind_registry.md](25_op_kind_registry.md), "What the fired check
   found on day zero").
-=======
->>>>>>> theirs
 
 On main, the Rust front half lowers `for` only in stateful bodies, so every
 loop above came from the Python front end. The Rust `for_loop` on the
@@ -919,11 +912,7 @@ by CR final-value replacement, and both then cost 0 per iteration).
 | bounded fill, `bytearray` | `BytearrayFillRange` | `strb`, `add`, `cmp`, `b.lt` (LLVM: `memset`) | 4 (LLVM ≈ 0.1/byte) | ≈ 0.1/byte | over the bar on Cranelift |
 
 The "Today" column is what the front-end fusions and the generic iterator
-<<<<<<< ours
 cost, corrected 2026-12-13 to the shapes the census observed. No row reaches `range_devirt`, `iter_devirt` or `bce` today (10.1
-=======
-cost. No row reaches `range_devirt`, `iter_devirt` or `bce` today (10.1
->>>>>>> theirs
 census), so every target assumes slice 1 makes the IR reach them first.
 
 Two rows miss the bar and stay open in the ledger. The list sum pays the tag
