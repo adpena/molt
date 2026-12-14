@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Literal
 from molt._public_objects_generated import PUBLIC_CALL_SIGNATURES, PUBLIC_OBJECTS
 
 
@@ -323,6 +324,92 @@ for _runtime, _call in PUBLIC_CALL_SIGNATURES.items():
     )
 
 
+@dataclass(frozen=True)
+class OverloadArgument:
+    """The call's positional argument ``index``, converted as declared.
+
+    ``"index"`` is ``operator.index``: the producer converts every argument it
+    cannot prove an exact int before the operation, so the operation's
+    operands are exact ints by construction. ``"object"`` passes the value.
+    """
+
+    index: int
+    conversion: Literal["index", "object"]
+
+
+@dataclass(frozen=True)
+class OverloadConstant:
+    """A constant operand for a parameter the call omits; ``None`` is None."""
+
+    value: int | None
+
+
+@dataclass(frozen=True)
+class ClassOverload:
+    """One exact positional arity and the operation it lowers to."""
+
+    arity: int
+    operation: str
+    operands: tuple[OverloadArgument | OverloadConstant, ...]
+
+
+@dataclass(frozen=True)
+class BuiltinClassSignature:
+    """The call signature of a builtin class whose construction is one
+    operation per arity. ``keywords="none"``: the class takes no keyword.
+    Every row drives the runtime's class call. The generator checks arities
+    are contiguous and each argument appears once, in call order."""
+
+    python_name: str
+    keywords: Literal["none"]
+    overloads: tuple[ClassOverload, ...]
+
+
+def _index(position: int) -> OverloadArgument:
+    return OverloadArgument(position, "index")
+
+
+def _object(position: int) -> OverloadArgument:
+    return OverloadArgument(position, "object")
+
+
+BUILTIN_CLASS_SIGNATURES: tuple[BuiltinClassSignature, ...] = (
+    BuiltinClassSignature(
+        "range",
+        "none",
+        (
+            ClassOverload(
+                1, "range_new", (OverloadConstant(0), _index(0), OverloadConstant(1))
+            ),
+            ClassOverload(2, "range_new", (_index(0), _index(1), OverloadConstant(1))),
+            ClassOverload(3, "range_new", (_index(0), _index(1), _index(2))),
+        ),
+    ),
+    BuiltinClassSignature(
+        "slice",
+        "none",
+        (
+            ClassOverload(
+                1,
+                "slice_new",
+                (OverloadConstant(None), _object(0), OverloadConstant(None)),
+            ),
+            ClassOverload(
+                2, "slice_new", (_object(0), _object(1), OverloadConstant(None))
+            ),
+            ClassOverload(3, "slice_new", (_object(0), _object(1), _object(2))),
+        ),
+    ),
+)
+
+
+def builtin_class_signature(name: str) -> BuiltinClassSignature:
+    for signature in BUILTIN_CLASS_SIGNATURES:
+        if signature.python_name == name:
+            return signature
+    raise LookupError(f"builtin_callables declares no {name} class signature")
+
+
 def builtin_func_declared_arity(spec: BuiltinFuncSpec) -> int:
     arity = len(spec.params) + len(spec.pos_or_kw_params) + len(spec.kwonly_params)
     if spec.vararg is not None:
@@ -333,6 +420,12 @@ def builtin_func_declared_arity(spec: BuiltinFuncSpec) -> int:
 
 
 __all__ = [
+    "BUILTIN_CLASS_SIGNATURES",
+    "BuiltinClassSignature",
+    "ClassOverload",
+    "OverloadArgument",
+    "OverloadConstant",
+    "builtin_class_signature",
     "BuiltinFuncSpec",
     "BUILTIN_FUNC_SPECS",
     "BuiltinBindingPolicy",
