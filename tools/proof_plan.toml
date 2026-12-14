@@ -4284,6 +4284,17 @@ gates = []
 pytest = ["tests/test_driver_layout.py", "tests/test_browser_asset_closure.py", "tests/test_driver_cloudflare_verify.py", "tests/test_driver_cloudflare_worker.py"]
 
 [[rule]]
+name = "determinism-perf"
+toolchains = ["python"]
+description = "Check Wasm source extension floating-point flags and relaxed SIMD policy."
+globs = [
+  "tools/determinism_perf_gate.py",
+  "src/molt/cli/source_extensions.py",
+  "wasm/target_feature_manifest.json",
+]
+gates = ["python tools/determinism_perf_gate.py"]
+
+[[rule]]
 name = "frontend-python"
 toolchains = ["python", "uv"]
 description = "Frontend lowering / stdlib Python: type check + verified-subset + dynamic policy."
