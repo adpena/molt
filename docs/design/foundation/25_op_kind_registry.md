@@ -1449,10 +1449,15 @@ stores them as `BuildRecord.late_tir`, with `PassId` imported from
 Open losses, each a source not yet wired, never a claim that nothing
 fired. They are the next slice's work list, owner Worker C, in this order:
 
-1. **Host paths.** Bodies and the module registry may hold host paths, so
-   equal digests across hosts are not yet proven. A keyed result reused
-   across hosts is wrong until the digest is checked host-free. This goes
-   first.
+1. **Host paths (closed 2026-12-14).** Toolchain modules report
+   `/__molt__/...` paths (spec 0025, section 2.3), so bodies and the module
+   registry name no checkout. `test_checkout_independent_objects.py` builds
+   two programs from two checkout roots and asserts equal late-TIR digests
+   beside equal objects. A program module keeps its absolute path, as
+   CPython reports it, so a moved program has a different digest: the
+   program's path is an input, the checkout's is not. Every one-shot
+   backend run now reports its emission origin, as a daemon run does, so
+   the digest reaches the build record on both paths.
 2. **Unreported firings.** The module-phase re-optimizations, the drop
    phase and the cleanup pipeline discard their `PassRun`s.
 3. **Over-approximation.** The set counts functions that dead-function
