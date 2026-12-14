@@ -3,7 +3,6 @@
 //! ordinary module location publisher consumes the end-line facts after assembly.
 mod calls;
 mod comprehensions;
-mod loops;
 mod module_initializer;
 mod patterns;
 mod protected;
@@ -1204,16 +1203,7 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        if !is_async
-            && orelse.is_empty()
-            && let Some(split) = self.split_count(target, iter, body)
-        {
-            return self.emit_split_count(split, target, iter, body, pos);
-        }
         let iterator = self.acquire_iterator(iter, is_async, pos)?;
-        if !is_async && let Some(reduction) = self.reduction(target, iter, body) {
-            self.reduce_chunks(reduction, &iterator, pos);
-        }
         let entry = self.begin_iteration(target, &iterator, is_async, pos)?;
         self.finish_loop(body, orelse, entry, Some(iterator), pos)
     }
@@ -1278,21 +1268,6 @@ impl<'t> Emitter<'t> {
     }
 
     fn while_loop(
-        &mut self,
-        test: NodeId,
-        body: &[NodeId],
-        orelse: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
-        if orelse.is_empty()
-            && let Some(plan) = self.counted_loop(test, body)
-        {
-            return self.emit_counted_loop(plan, test, body, pos);
-        }
-        self.ordinary_while(test, body, orelse, pos)
-    }
-
-    fn ordinary_while(
         &mut self,
         test: NodeId,
         body: &[NodeId],
@@ -1685,14 +1660,6 @@ impl<'t> Emitter<'t> {
         Ok(())
     }
 
-    /// A guard may inspect a fast local ahead of the source operation only
-    /// if the read cannot raise or observe a callback. Check both dictionary
-    /// and key by slot, not by the spelling of the target expression.
-    fn stable_slot(&self, id: NodeId) -> Option<usize> {
-        let slot = self.fast_slot(id)?;
-        (self.homes[slot] != Home::MaybeUnbound).then_some(slot)
-    }
-
     fn fast_slot(&self, id: NodeId) -> Option<usize> {
         if self.class_namespace.is_some() || self.stateful.is_some() {
             return None;
@@ -1739,98 +1706,7 @@ impl<'t> Emitter<'t> {
         .then_some((*value, *pairs))
     }
 
-    fn increment_operands(
-        &self,
-        targets: &[NodeId],
-        value: NodeId,
-        loop_key: Option<usize>,
-    ) -> Option<[NodeId; 3]> {
-        let [target] = targets else { return None };
-        let Node::Subscript {
-            value: dest,
-            slice: index,
-            ..
-        } = self.tree.node(*target)
-        else {
-            return None;
-        };
-        let Node::BinOp {
-            left,
-            op: Operator::Add,
-            right,
-        } = self.tree.node(value)
-        else {
-            return None;
-        };
-        let Node::Call {
-            func,
-            args,
-            keywords,
-        } = self.tree.node(*left)
-        else {
-            return None;
-        };
-        let Node::Attribute {
-            value: receiver,
-            attr,
-            ..
-        } = self.tree.node(*func)
-        else {
-            return None;
-        };
-        let [key, default] = args.as_slice() else {
-            return None;
-        };
-        if !keywords.is_empty()
-            || DictLookup::from_source(attr) != Some(DictLookup::Get)
-            || !matches!(self.tree.node(*default), Node::Constant { value: Constant::Int(n) } if n.as_i64() == Some(0))
-            || self.stable_slot(*dest)? != self.stable_slot(*receiver)?
-            || self.fast_slot(*index)? != self.fast_slot(*key)?
-        {
-            return None;
-        }
-        if let Some(slot) = loop_key {
-            if self.fast_slot(*key)? != slot
-                || self.fast_slot(*receiver)? == slot
-                || self.fast_slot(*right) == Some(slot)
-            {
-                return None;
-            }
-        } else {
-            self.stable_slot(*key)?;
-        }
-        match self.tree.node(*right) {
-            Node::Constant {
-                value: Constant::True | Constant::False,
-            } => {}
-            Node::Constant {
-                value: Constant::Int(n),
-            } if n
-                .as_i64()
-                .is_some_and(|n| (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(&n)) => {}
-            _ => {
-                self.stable_slot(*right)?;
-            }
-        }
-        Some([*receiver, *key, *right])
-    }
-
     fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
-        // Successful admission proves exact dict, string key and integer
-        // arithmetic without callbacks. On decline no effect committed.
-        let increment = self.increment_operands(targets, value, None);
-        if let Some([receiver, key, delta]) = increment {
-            let dict = self.expression(receiver)?;
-            let key = self.expression(key)?;
-            let step = self.expression(delta)?;
-            let done = self.emit_value(
-                OpKind::DictStrIntInc,
-                [dict.name, key.name, step.name],
-                Some(pos),
-            );
-            let declined = self.emit_value(OpKind::Not, [done], Some(pos));
-            self.begin_if(declined, Some(pos));
-        }
         let result = self.captured_expression(value)?;
         for &target in targets {
             self.assign_target(target, result.name.clone(), pos)?;
@@ -1839,9 +1715,6 @@ impl<'t> Emitter<'t> {
             && let Some(slot) = self.fast_slot(*target)
         {
             self.homes[slot] = Home::Stored(value);
-        }
-        if increment.is_some() {
-            self.push(OpIR::new(OpKind::EndIf), Some(pos));
         }
         Ok(())
     }

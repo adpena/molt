@@ -31,35 +31,9 @@ impl Emitter<'_> {
                     }
                     Node::Constant {
                         value: Constant::Str(_),
-                    } if args.len() == 1 && method != Some(ContainerMethod::Split) => (
-                        match method {
-                            Some(ContainerMethod::Join) => OpKind::StringJoin,
-                            Some(ContainerMethod::Startswith) => OpKind::StringStartswith,
-                            Some(ContainerMethod::Endswith) => OpKind::StringEndswith,
-                            _ => return Ok(None),
-                        },
-                        false,
-                    ),
-                    Node::Constant {
-                        value: Constant::Bytes(_),
-                    } if args.len() == 1 => (
-                        match method {
-                            Some(ContainerMethod::Startswith) => OpKind::BytesStartswith,
-                            Some(ContainerMethod::Endswith) => OpKind::BytesEndswith,
-                            _ => return Ok(None),
-                        },
-                        false,
-                    ),
-                    Node::Constant {
-                        value: Constant::Str(_),
-                    } if method == Some(ContainerMethod::Split) && args.len() <= 2 => (
-                        if args.len() == 2 {
-                            OpKind::StringSplitMax
-                        } else {
-                            OpKind::StringSplit
-                        },
-                        args.is_empty(),
-                    ),
+                    } if args.len() == 1 && method == Some(ContainerMethod::Join) => {
+                        (OpKind::StringJoin, false)
+                    }
                     _ => return Ok(None),
                 };
                 let mut operands = vec![self.captured_expression(*value)?.name];
