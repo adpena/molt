@@ -15,10 +15,7 @@ use super::facts::BranchlessFacts;
 /// branchless add, which only pays off where a mispredicted branch costs more
 /// than the extra arithmetic.
 pub fn run(func: &mut TirFunction, tti: &TargetInfo) -> PassStats {
-    let mut stats = PassStats {
-        name: "branchless_count",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     if !tti.is_profitable_branchless_rewrite() {
         return stats;

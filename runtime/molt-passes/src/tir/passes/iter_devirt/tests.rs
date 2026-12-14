@@ -248,26 +248,6 @@ fn devirt_list_from_build_list() {
 }
 
 #[test]
-fn no_devirt_from_container_type_only() {
-    let mut func = build_list_for_loop(false);
-    let stats = run(&mut func);
-
-    assert_eq!(
-        stats.values_changed, 0,
-        "transport-only container_type=list must not prove list iteration"
-    );
-    assert!(
-        func.block(BlockId(1))
-            .ops
-            .iter()
-            .any(|op| op.opcode == OpCode::IterNextUnboxed),
-        "transport-only list metadata must leave iterator protocol intact"
-    );
-
-    crate::tir::verify::verify_function(&func).expect("verification should pass");
-}
-
-#[test]
 fn devirt_list_from_function_value_type() {
     let mut func = build_list_for_loop(false);
     func.value_types

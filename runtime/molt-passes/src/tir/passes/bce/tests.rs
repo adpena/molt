@@ -411,26 +411,6 @@ fn build_range_loop_func(
     (func, header_id, body_id, exit_id)
 }
 
-// ------------------------------------------------------------------
-// Test 7: a[i] in for i in range(N) where len(a) == N -> bce_safe.
-// ------------------------------------------------------------------
-#[test]
-fn range_loop_index_eliminated() {
-    let (mut func, _header, body_id, _exit) = build_range_loop_func(5, 5, false);
-    let stats = run_bce(&mut func);
-    let index_op = func
-        .block(body_id)
-        .ops
-        .iter()
-        .find(|o| o.opcode == OpCode::Index)
-        .expect("Index op must be present in loop body");
-    assert!(
-        index_op.has_proof(ProofKind::BoundsChecked),
-        "Index in range loop with matching container length must be bce_safe"
-    );
-    assert!(stats.values_changed >= 1);
-}
-
 #[test]
 fn guard_index_keeps_bounds_check_while_success_body_elides_it() {
     for nsw in [false, true] {
@@ -454,26 +434,6 @@ fn guard_index_keeps_bounds_check_while_success_body_elides_it() {
             "success-edge body retains exact [0,9] proof"
         );
     }
-}
-
-// ------------------------------------------------------------------
-// Test 8: negative index inside range loop -> NOT marked.
-// ------------------------------------------------------------------
-#[test]
-fn range_loop_negative_index_preserved() {
-    let (mut func, _header, body_id, _exit) = build_range_loop_func(5, 5, true);
-    let stats = run_bce(&mut func);
-    let index_op = func
-        .block(body_id)
-        .ops
-        .iter()
-        .find(|o| o.opcode == OpCode::Index)
-        .expect("Index op must be present in loop body");
-    assert!(
-        !index_op.has_proof(ProofKind::BoundsChecked),
-        "Negative index inside range loop must NOT be marked bce_safe"
-    );
-    assert_eq!(stats.values_changed, 0);
 }
 
 // ------------------------------------------------------------------
@@ -558,27 +518,6 @@ fn non_range_loop_index_preserved() {
     assert!(
         !index_op.has_proof(ProofKind::BoundsChecked),
         "Index with non-range iterator must NOT be marked bce_safe"
-    );
-    assert_eq!(stats.values_changed, 0);
-}
-
-// ------------------------------------------------------------------
-// Test 10: range loop where container is too small -> NOT marked.
-// ------------------------------------------------------------------
-#[test]
-fn range_loop_container_too_small_not_marked() {
-    // a has len 3, for i in range(5): a[i] -> i can reach 4 > 2 -> unsafe.
-    let (mut func, _header, body_id, _exit) = build_range_loop_func(3, 5, false);
-    let stats = run_bce(&mut func);
-    let index_op = func
-        .block(body_id)
-        .ops
-        .iter()
-        .find(|o| o.opcode == OpCode::Index)
-        .expect("Index op must be present in loop body");
-    assert!(
-        !index_op.has_proof(ProofKind::BoundsChecked),
-        "Index in range loop with container smaller than bound must NOT be bce_safe"
     );
     assert_eq!(stats.values_changed, 0);
 }

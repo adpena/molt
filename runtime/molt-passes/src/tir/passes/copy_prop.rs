@@ -59,10 +59,7 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
 
 /// Replace uses of removable copies with their canonical sources, then retire unused copies.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "copy_prop",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let copy_map = build_forwarding_map(func, removable_copy_source);
     if copy_map.is_empty() {

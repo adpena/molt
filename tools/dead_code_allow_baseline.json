@@ -1,5 +1,5 @@
 {
-  "baseline_total": 53,
+  "baseline_total": 50,
   "entries": [
     {
       "id": "runtime/build_support/variadic_exports.rs::allow_dead_code::fn:render_rust_anchors",
@@ -20,16 +20,6 @@
       "id": "runtime/molt-cext-discovery/src/lib.rs::allow_dead_code::mod:cargo_test_artifacts",
       "owner": "runtime-test-support",
       "waiver": "shared test-support source runtime/test_support/cargo_test_artifacts.rs, compiled into independent test crates; discovery uses the captured-child artifact subset"
-    },
-    {
-      "id": "runtime/molt-cpython-abi/src/api/datetime.rs::allow_dead_code::const:_",
-      "owner": "runtime-authority-closure",
-      "waiver": "legacy dead-code mask; owner must wire or delete"
-    },
-    {
-      "id": "runtime/molt-cpython-abi/src/hooks.rs::allow_dead_code::struct:RuntimeHooks",
-      "owner": "runtime-authority-closure",
-      "waiver": "legacy dead-code mask; owner must wire or delete"
     },
     {
       "id": "runtime/molt-cpython-abi/src/lib.rs::allow_dead_code::inner",
@@ -92,11 +82,6 @@
       "waiver": "test-support source compiled into several test crates; each crate uses a subset"
     },
     {
-      "id": "runtime/molt-cpython-abi/tests/support/mod.rs::allow_dead_code::fn:enter_abi_test",
-      "owner": "runtime-authority-closure",
-      "waiver": "test-support source compiled into several test crates; each crate uses a subset"
-    },
-    {
       "id": "runtime/molt-cpython-abi/tests/support/mod.rs::allow_dead_code::fn:enter_runtime_class_abi_test",
       "owner": "runtime-authority-closure",
       "waiver": "test-support source compiled into several test crates; each crate uses a subset"
@@ -105,6 +90,16 @@
       "id": "runtime/molt-cpython-abi/tests/support/mod.rs::allow_dead_code::fn:take_current_error_text",
       "owner": "runtime-authority-closure",
       "waiver": "test-support source compiled into several test crates; each crate uses a subset"
+    },
+    {
+      "id": "runtime/molt-cpython-abi/tests/support/mod.rs::allow_dead_code::const:MORTAL_LONG",
+      "owner": "runtime-test-support",
+      "waiver": "shared test-support source compiled into each molt-cpython-abi integration-test binary; each binary uses a subset (5 of them use it)"
+    },
+    {
+      "id": "runtime/molt-cpython-abi/tests/support/mod.rs::allow_dead_code::fn:fixture_python_version",
+      "owner": "runtime-test-support",
+      "waiver": "shared test-support source compiled into each molt-cpython-abi integration-test binary; each binary uses a subset (7 of them use it)"
     },
     {
       "id": "runtime/molt-gpu/src/device/ane.rs::allow_dead_code::struct:IOSurfaceBuffer",
@@ -145,16 +140,6 @@
       "id": "runtime/molt-launcher/tests/entrypoint.rs::allow_dead_code::mod:cargo_test_artifacts",
       "owner": "runtime-authority-closure",
       "waiver": "shared test-support source runtime/test_support/cargo_test_artifacts.rs, included into several crates; each uses a subset"
-    },
-    {
-      "id": "runtime/molt-runtime/src/builtins/module_table.rs::allow_dead_code::const:MODULE_FLAG_REINIT_RESURRECT",
-      "owner": "runtime-authority-closure",
-      "waiver": "legacy dead-code mask; owner must wire or delete"
-    },
-    {
-      "id": "runtime/molt-runtime/src/builtins/module_table.rs::allow_dead_code::field:module_flags",
-      "owner": "runtime-authority-closure",
-      "waiver": "legacy dead-code mask; owner must wire or delete"
     },
     {
       "id": "runtime/molt-runtime/src/builtins/select.rs::allow_dead_code::field:events",

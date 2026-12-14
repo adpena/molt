@@ -102,10 +102,7 @@ pub(crate) struct SiteOutcome {
 }
 
 pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "pair_unpack",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let (plans, outcomes) = analyze(func);
     for plan in &plans {
         apply(func, plan, &mut stats);

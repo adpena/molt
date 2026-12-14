@@ -662,10 +662,7 @@ pub(crate) fn reaching_locations(func: &TirFunction) -> HashMap<(BlockId, usize)
 // ---------------------------------------------------------------------------
 
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "frame_location_placement",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let has_publication = func.blocks().any(|block| {
         block
             .ops

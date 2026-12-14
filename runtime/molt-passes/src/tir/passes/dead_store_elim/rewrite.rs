@@ -7,7 +7,6 @@ use crate::tir::passes::typed_slot_access;
 pub(super) fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let plan = typed_slot_access::for_function(func, am);
     let stats = PassStats {
-        name: "dead_store_elim",
         ops_removed: plan.dead_stores.len(),
         ..Default::default()
     };

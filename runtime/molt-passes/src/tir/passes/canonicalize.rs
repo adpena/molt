@@ -43,10 +43,7 @@ use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "canonicalize",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let exact_scalar_types = crate::tir::type_refine::extract_exact_scalar_map(func);
 
     // Build constant map: ValueId → i64 for ConstInt, ValueId → bool for ConstBool.

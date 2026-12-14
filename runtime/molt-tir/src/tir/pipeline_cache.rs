@@ -1378,10 +1378,10 @@ fn optimize_tir_input(
         eprintln!("{}", super::printer::print_function(&tir_func));
     }
     if tir_stats {
-        for s in &stats {
+        for super::passes::PassRun { pass, stats: s } in &stats {
             eprintln!(
                 "[TIR] {}: {} values changed, {} attrs changed, {} removed, {} added",
-                s.name, s.values_changed, s.attrs_changed, s.ops_removed, s.ops_added
+                pass, s.values_changed, s.attrs_changed, s.ops_removed, s.ops_added
             );
         }
     }

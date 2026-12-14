@@ -883,10 +883,7 @@ fn build_uses(
 /// only that value's uses, so the solve is O(edges + uses) lattice steps, each
 /// costing at most one `ConstVal` comparison (bounded by MAX_COMPOUND_ELEMENTS).
 pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "sccp",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let lattice = {
         let mut solver = Solver::new(func);

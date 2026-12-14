@@ -139,10 +139,7 @@ pub fn run(
     func: &mut TirFunction,
     am: &mut AnalysisManager,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "poll_strip_mining",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let trace = crate::tir::pass_manager::trace_func_enabled(environment, &func.name);
     for (header, plan) in plans(environment, func, am) {
         if trace {

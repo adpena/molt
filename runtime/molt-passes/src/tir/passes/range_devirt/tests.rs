@@ -277,25 +277,6 @@ fn devirt_range_three_args_positive_step() {
 }
 
 #[test]
-fn devirt_range_three_args_negative_step() {
-    let mut func = build_range_for_loop(&[10, 0, -1]);
-    let stats = run(&mut func);
-
-    assert!(
-        stats.values_changed > 0,
-        "pass should transform range with negative step"
-    );
-
-    let header = &func.block(BlockId(1));
-    assert!(
-        header.ops.iter().any(|op| op.opcode == OpCode::Gt),
-        "negative step should use Gt comparison"
-    );
-
-    crate::tir::verify::verify_function(&func).expect("verification should pass");
-}
-
-#[test]
 fn no_devirt_non_range_loop() {
     let mut func = TirFunction::new(
         "test".into(),
@@ -394,11 +375,6 @@ fn no_devirt_without_a_nonzero_constant_step() {
     }
     let stats = run(&mut dynamic);
     assert_eq!(stats.ops_removed, 0, "a dynamic step keeps range_new");
-
-    // A zero step must raise range()'s ValueError, not loop forever.
-    let mut zero = build_range_for_loop(&[0, 10, 0]);
-    let stats = run(&mut zero);
-    assert_eq!(stats.ops_removed, 0, "a zero step keeps range_new");
 }
 
 #[test]

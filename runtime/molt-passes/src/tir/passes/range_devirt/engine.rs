@@ -5,10 +5,7 @@ use super::candidate::{RangeBounds, find_candidates};
 use super::transform::{apply_transform, remove_if_unused};
 
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "range_devirt",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let candidates: Vec<_> = find_candidates(func)
         .into_iter()
