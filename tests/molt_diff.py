@@ -4733,6 +4733,11 @@ def run_diff(
                 "top_build": rss_top_build,
             },
         }
+        results_path = _diff_results_jsonl_path()
+        if results_path is not None and results_path.is_file():
+            summary["keyed_results"] = keyed_results.summary(
+                keyed_results.load(results_path).values()
+            )
         if failures_output is None:
             env_path = os.environ.get("MOLT_DIFF_FAILURES", "").strip()
             if env_path:

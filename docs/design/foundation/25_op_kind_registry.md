@@ -1401,19 +1401,22 @@ reader; `tools/keyed_results.py` owns the key.
   emission origin's late-TIR digest, the runtime content identity and the
   link-input observation. A build-record hit replays the same payload
   from `result_json`. The key is the SHA-256 of the program's source
-  bytes, the late-TIR digest, the runtime and link identities, the host
-  class and the cell (backend, target Python, build and stdlib
-  profiles). A build that reports no late-TIR facts leaves its row
+  bytes and root-relative path, the late-TIR digest, the runtime and link
+  identities, the host class and the cell (backend, target Python, build
+  and stdlib profiles). A build that reports no late-TIR facts leaves its row
   unkeyed, a named loss, never a guessed key.
 - **Reader.** The landing compares the candidate's keyed rows with the
   base's: no key that passes on base may fail on the candidate, and an
   expected-failure pin holds only for a program that fails on base.
   `python tools/keyed_results.py RESULTS` prints the keyed, must-pass and
   failing counts; `--base BASE_RESULTS` adds the landing rule.
-- **Known limit.** Bodies still hold host paths (open loss 1 below), so
-  a key is valid only on the host class that wrote it, and the key
-  carries that class. When Worker C's host-free digest check lands,
-  delete `host_class` from the key in the same change.
+- **Known limit.** 909055747 took checkout and toolchain paths out of the
+  digest, but the program's own absolute path is still inside it, so an
+  in-tree program gets a different digest per worktree. Until that ends,
+  a key is valid only on the host class that wrote it, and the key carries
+  that class. When the digest carries the root-relative path plus an
+  observes-path bit (Worker C's next slice), replace `host_class` in the
+  same change with the program root, a key part only when that bit is set.
 - **No time trigger.** A run writes rows; nothing runs on a schedule.
 
 For "same digest implies the same program behaviour on a given backend

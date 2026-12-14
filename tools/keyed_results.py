@@ -27,8 +27,15 @@ bind_repository_imports(__file__)
 
 from molt.cli.output import read_json_payload  # noqa: E402
 
-# The cell fields a backend row already carries; the key binds them.
-CELL_FIELDS = ("backend", "compiler_target_python", "build_profile", "stdlib_profile")
+# Fields a backend row already carries; the key binds them. ``file`` is the
+# program's root-relative path, so the key names the program by content and path.
+CELL_FIELDS = (
+    "file",
+    "backend",
+    "compiler_target_python",
+    "build_profile",
+    "stdlib_profile",
+)
 IDENTITY_FIELDS = (
     "program_sha256",
     "late_tir_digest",
@@ -40,8 +47,10 @@ PASS = "pass"
 
 
 def host_class() -> str:
-    """Bodies still hold host paths, so a key is valid only on the host class
-    that wrote it. Delete this field when the late-TIR host-path check lands."""
+    """The digest still holds the program's absolute path, so a key is valid
+    only on the host class that wrote it. When the digest carries the
+    root-relative path and an observes-path bit, replace this field with the
+    program root, present only when that bit is set."""
     return f"{platform.system().lower()}-{platform.machine().lower()}"
 
 
