@@ -945,7 +945,7 @@ programs, interleaved against its base per `docs/BENCHMARKING.md`.
 | Bachmann, Wang, Zima, "Chains of Recurrences: a Method to Expedite the Evaluation of Closed-form Functions", ISSAC 1994, 242-249 | The CR form | Paper; ideas only |
 | Zima, "Simplification and Optimization Transformations of Chains of Recurrences", ISSAC 1995, 42-50; Kislenkov, Mitrofanov, Zima, ISSAC 1998 | CR simplification; multivariate CRs | Paper |
 | van Engelen, "Efficient Symbolic Analysis for Optimizing Compilers", CC 2001, LNCS 2027, 118-132 | CR algebra for induction variables | Paper |
-| Gerlek, Stoltz, Wolfe, "Beyond Induction Variables", TOPLAS 17(1), 1995, 85-122 | SSA-driven sequence classes (polynomial, geometric, periodic, wrap-around) | Paper; author list from memory, title and venue checked |
+| Gerlek, Stoltz, Wolfe, "Beyond Induction Variables", TOPLAS 17(1), 1995, 85-122 | SSA-driven sequence classes (polynomial, geometric, periodic, wrap-around) | Paper; title, venue, volume, pages 85-122 and DOI 10.1145/200994.201003 verified; Gerlek as author and Wolfe as adviser verified through Gerlek's thesis; Stoltz as co-author not verified |
 | LLVM `ScalarEvolution.cpp` and `LoopIdiomRecognize` | Reference implementation; cites the CR papers | Apache-2.0 with LLVM exception; ideas only, no code copied |
 | Pottenger, Eigenmann, "Idiom Recognition in the Polaris Parallelizing Compiler", ICS 1995, 444-448 | Reduction and induction recognition by pattern | Paper |
 | Ginsbach, O'Boyle, "Discovery and Exploitation of General Reductions: a Constraint Based Approach", CGO 2017, 269-280 | General and histogram reductions | Paper |
@@ -996,21 +996,18 @@ Rejected alternatives:
   writer; where one exists, exact versioning (`checked_int_loops`, the
   hoisted check) keeps a correct slow path without speculation.
 
-### 10.9 Decisions for the owner
+### 10.9 Decisions (ruled 2026-12-13, integrator)
 
-1. **Bulk fill primitive.** Recommended: none. The fill stays a loop of
-   unchecked `StoreIndex`; LLVM turns it into `memset`, and Cranelift misses
-   the 2x bar on long fills. The census finds 0 Lib, SQLGlot or Django sites
-   and 2 benchmark sites. The alternative is one `fill_range(storage, start,
-   count, value)` primitive with byte and word widths and one shared
-   generator, which TIR cannot express today.
-2. **Published containers under free threading.** Recommended: a published
-   container's length is a fresh version at every read, so its loops keep
-   per-access bounds checks. The alternative proves length stability inside
-   a critical section that the program holds; it needs a lock fact that does
-   not exist yet.
-3. **Frame-local writers.** Recommended: premise 6 refuses only functions a
-   writer can reach by the call graph, read from HF-901's fact. The
-   alternative refuses every function in a program that holds any writer,
-   which is simpler and loses the loop facts of whole programs that use
-   `sys.settrace` once.
+1. **No bulk-fill primitive.** Bounded fill stays a loop of unchecked
+   `StoreIndex`. The census finds 0 Lib, SQLGlot or Django sites and 2
+   benchmark sites. LLVM turns the loop into `memset`. The Cranelift miss of
+   the 2x bar on long fills is a measured row in the ledger, not a reason for
+   a new emitter family.
+2. **A published container's length is a fresh version at every read.** Its
+   loops keep per-access bounds checks. The future premise that would lift
+   this is a lock or ownership fact: a proof that the loop holds the
+   container's critical section, or owns the container exclusively, for the
+   whole loop. No such fact exists today.
+3. **Frame-local writers refuse only reachable functions.** Premise 6 refuses
+   a function only when a frame-locals writer can reach one of its frames
+   through the call graph. HF-901's whole-program fact is the one authority.
