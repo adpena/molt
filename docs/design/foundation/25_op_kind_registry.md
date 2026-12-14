@@ -1264,7 +1264,13 @@ These stay as backend cells:
 **Slices.** Each slice lands alone. Each names its proof and its
 deletion.
 
-1. **Text fixtures and fired assertions** (days). Convert the three loop
+1. **Text fixtures and fired assertions** (days). The first commit makes
+   pass identity a closed type. Today a pass is a `&'static str` in
+   `FnPass`, `PassStats` and the pass-delta JSONL. One registry generates
+   `PassId` for Rust and for the build-record schema enum. The fired bit
+   comes from each pass's `PassStats` per function. That one source
+   feeds the per-function JSONL, the program-level `passes_fired` field
+   and the incidence matrix. The program digest lands beside it. Then convert the three loop
    passes' tests to canonical text fixtures, with a fired assertion on
    each. Add the length-writer witness and control as text. Execution
    stays in the existing scalar domain, and list ops refuse with a typed
@@ -1272,7 +1278,8 @@ deletion.
    (`copy origin=iter`, then `iter_next_unboxed` after the header) fails
    the fired assertion on main, and stays red with its ledger row until
    recognition is fixed. The canonical `GetIter` fixture passes.
-   Deletion: the 2,492 builder lines, net of fixtures.
+   Deletion: the 2,492 builder lines, net of fixtures, and every pass
+   test the matrix shows redundant.
 2. **The runtime host.** Add a test-only crate linking `molt-runtime`.
    Bind `RuntimeFn` through typed ABI signatures, with one isolate per
    execution and the object correspondence from "Beyond immutable
@@ -1280,10 +1287,11 @@ deletion.
    injected cached length is found at `iter_devirt`. Deletion:
    `numeric_entry` and the reverse-mapped arms.
 3. **Differential semantics on the in-scope corpus.** Each landing
-   dumps late TIR for the 1,038 programs and runs the oracle at every
-   pass position, against the CPython output already pinned. A
-   program's backend result is a keyed fact: program digest, compiler
-   identity, backend and cell (owner approval, 2026-12-13). Whoever runs
+   reads each program's late-TIR digest. Where it changed, the landing
+   runs the oracle at every pass position against the CPython output
+   already pinned. A
+   program's backend result is a keyed fact: late-TIR digest, backend,
+   link and runtime identity, and cell (owner approval, 2026-12-13). Whoever runs
    the program writes it, and the landing reads it. Worker B builds that
    table; this design reads it and adds no second one. The landing runs
    a backend only for a key with no entry. No time trigger runs anything.
@@ -1300,6 +1308,121 @@ deletion.
    `fuzz_compiler_shrink.py`. The rest of the 2,865-line Python fuzz
    stack retires when the Rust generator matches its coverage, by owner
    ruling.
+
+**The incidence matrix.** The fired bit per pass, function and program
+is a 0/1 matrix `M[pass, (program, function)]`. About 52 passes run in
+the pipeline today. A zero row is a dead pass; the census found three.
+Two programs with the same fired set add no pass coverage to each
+other. The smallest program set that exercises every live pass is a set
+cover. Greedy cover stays within `ln d + 1` of the optimum, where `d` is
+the largest fired set. With about 52 passes, an exact integer program
+over 3,471 programs is also cheap, so take the exact answer. The matrix
+is a product of slice 1. What it may delete differs by suite:
+
+- Pass tests exist to exercise one pass. A pass test whose fixture
+  fires the same set as another fixture, and checks no other
+  observation, is redundant. The matrix names it, and the slice deletes
+  it.
+- Differential programs check semantics, not passes. A fired set never
+  justifies deleting one. The matrix selects instead. When a change
+  touches pass `P`, only programs with a 1 in row `P` need the oracle
+  for that pass's claim.
+
+I found prior art for selection by changed code (RTS++, by Fu,
+Misailovic and Gligoric, for C++ through LLVM), for set-cover suite
+minimization (Harrold, Gupta and Soffa), and for fuzzing guided by
+optimization paths (OptFuzz, USENIX Security 2024; WhiteFox). I found no
+published test selection or suite reduction keyed on which optimization
+pass fired. Three generic searches are not proof that none exists.
+
+**Bodies as the end state.** The north-star count is ops with a
+late-TIR body: 22 of 158 today. Each body serves three roles at once:
+
+- what the oracle runs;
+- what passes inline;
+- what a solver can check a rewrite against.
+
+The prior work bounds where Molt need not:
+
+- weval (Fallin and Bernstein, arXiv 2411.10559, PLDI 2025) applies the
+  first Futamura projection ahead of time. It derives compiled code from
+  an interpreter, one source of truth, with 2.17 times on SpiderMonkey's
+  interpreter tier. Truffle does the same at run time. Molt's bodies are
+  that single source already, and the oracle is their interpreter.
+- Crocus (Cranelift ISLE; NSF PAR record) verifies lowering rules with
+  SMT. Every ISLE term needs a hand-written specification. Molt's
+  specification is the body itself, so no second specification exists
+  to drift. I did not confirm the ASPLOS 2024 venue.
+- Alive2 bounds loops and memory, and avoids false alarms.
+- First-Class Verification Dialects for MLIR (Fehr, Fan, Pompougnac,
+  Regehr, Grosser; PLDI 2025) gives five dialects semantics as dialects,
+  and found five upstream miscompilations.
+- Trivet (arXiv 2609.19583) checks LLVM rewrites in Lean with LLM-written
+  proofs. It covers symbolic bit widths and loops beyond Alive2's reach,
+  and the Lean kernel checks every verdict.
+
+What a closed, typed world lets Molt check exactly:
+
+- Python integers are unbounded, so integer rewrites hold over the
+  integers, with no bit-width bound.
+- Whole-program reachability names every callee, so no call is a havoc.
+- Exact class facts remove dynamic dispatch from the checked region.
+
+A rewrite is exact only when every op it touches has a body. The 106
+runtime-entry ops stay uninterpreted functions, with the registry's
+effects. The named end state: symbolic validation of each rewrite rule
+against the op bodies it touches, by the abstract instance of the same
+body. The first small step is
+`value_range_const_fold_rules` for Add, Sub and Mul. Check them against
+the `molt-scalar` kernel over all i64 inputs, using the Lean statements
+already written for `Runtime/WasmNative.lean` once a Lean cell runs
+them. Each new body widens the region where validation is exact.
+
+**Program digest and early cutoff.** Slice 1 makes the pass manager emit
+two facts per build:
+
+- A per-pass fired bit per function.
+- One program digest over the canonical post-pass TIR.
+
+Both go through the existing build-record schema. Worker B owns the
+consumer: keyed test results with early cutoff and blast radius.
+
+For "same digest implies the same program behaviour on a given backend
+and runtime" to hold, the digest covers:
+
+- The canonical HF-1069 bytes of every reached function after the last
+  pass. That includes the facts lowering reads: representation, proofs,
+  inline-int marks and exception regions.
+- The source-site rows, because tracebacks and line numbers are
+  observable.
+- The constant pool, class and object layouts, module and global slot
+  tables, module initialization order and the entry function.
+- Each runtime entry by its typed `RuntimeFn` id, plus the runtime ABI
+  revision.
+- The target plan that late expansion read. Its effect is already in
+  the bytes, and its id makes that explicit.
+
+It holds no pointer, address, path, time or host name. Two runs on any
+hosts give the same bytes.
+
+The digest does not cover these, and each is a separate key part:
+
+- The backend and its options, which select instructions after late TIR.
+- Link inputs: the runtime archive identity, C extensions and linker.
+- The runtime build.
+- The execution environment: argv, environment, stdin and capabilities.
+
+Link inputs stay out of the digest, so the digest means "same TIR"
+exactly. The oracle reads only TIR. A runtime rebuild or a linker change
+must invalidate backend results, but not oracle results. If link inputs
+were in the digest, every runtime edit would discard every oracle
+result.
+
+The oracle and the cache compose:
+
+- Unchanged digest: skip the oracle and the backend.
+- Changed digest: run the oracle first. Run a backend only when its key
+  (digest, backend, link and runtime identity, cell) has no result.
 
 **What the fired check found on day zero.** On main 2eee884196, with the
 Python front end and Cranelift, `range_devirt`, `iter_devirt` and `bce`
