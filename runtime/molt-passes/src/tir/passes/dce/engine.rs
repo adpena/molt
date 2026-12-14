@@ -23,10 +23,7 @@ use super::uses::build_use_counts;
 ///
 /// Returns statistics about the changes made.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "dce",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let has_eh = func.has_exception_handling;
     let value_types = crate::tir::type_refine::extract_exact_scalar_map(func);

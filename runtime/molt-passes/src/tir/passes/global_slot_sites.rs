@@ -84,10 +84,7 @@ fn canonicalize_initialized_read(op: &mut TirOp) -> bool {
 /// (promotion has already read these ops by their slot) and drops are not
 /// inserted.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "global_slot_sites",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let used: HashSet<ValueId> = func
         .blocks()
         .flat_map(|block| {

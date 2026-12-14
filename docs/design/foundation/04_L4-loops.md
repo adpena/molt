@@ -643,6 +643,44 @@ What exists in `runtime/molt-passes/src/tir/passes` (keep and extend):
 | `checked_int_loops` | HF-857: loop versioning with exact transfer for exact-int accumulators. |
 | `loop_unroll`, `licm`, `strength_reduction`, `branchless_count`, `poll_strip_mining` | Consumers of the facts above. |
 
+**Firing census (2026-12-13).** "Keep and extend" assumed these passes act on
+real IR. Most do not. One farm build per program (Cranelift, Python front end,
+main `2eee884196`) counted, per pass, the functions it changed:
+
+| Program | Functions | With loop roles | `range_devirt` | `iter_devirt` | `bce` | `checked_int_loops` | `licm` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bench_range_iter.py` | 146 | 6 | 0 | 0 | 0 | 1 | 2 |
+| `bench_sum_list.py` | 146 | 6 | 0 | 0 | 0 | 0 | 3 |
+| `list_length_writer_during_iter.py` | 156 | 15 | 0 | 0 | 0 | 2 | 12 |
+| `sqlglot_pipeline.py` | 1,354 | 85 | 0 | 0 | 0 | 9 | 48 |
+
+The TIR dumps give the reasons:
+
+- `for i in range(n)` arrives already counted: the front end's
+  `LoopIndexStart`/`LoopIndexNext` fusion emits an `i64` header argument with
+  `lt` and `add`. `range_devirt` has nothing left to do.
+- `for x in xs: total += x` arrives as the `vec_sum` carrier, and
+  `[i for i in range(n)]` as `list_from_range`. No loop remains. These
+  benchmark-shaped fusions pre-empt the general passes.
+- A plain `for x in xs:` loop fails `iter_devirt`'s candidate check three
+  ways. The iterator is a `Copy` carrier with origin `iter`, not `GetIter`.
+  `IterNextUnboxed` sits in the block after the `LoopHeader`, followed by a
+  `check_exception`, and the `CondBranch` on its `done` result comes three
+  blocks later. The list comes from a `list_new` carrier, not `BuildList`.
+- So `bce` sees no devirtualized index and no symbolic length.
+- No pass test noticed, because each builds the shape its pass expects.
+  The reference oracle's fired check now owns this
+  ([25_op_kind_registry.md](25_op_kind_registry.md), "What the fired check
+  found on day zero").
+
+On main, the Rust front half lowers `for` only in stateful bodies, so every
+loop above came from the Python front end. The Rust `for_loop` on the
+front-half lane emits the same `Iter` carrier, with no `check_exception`
+between `IterNext` and the break (read from source, not built). The
+expected counts in 10.5 therefore assume slice 1 first makes the IR reach
+these passes: one iterator protocol shape from both front ends, and the
+front-half fusions retired.
+
 What is defective or dead:
 
 - **Length facts ignore position (HF-204).** `value_range/lengths.rs` records
@@ -839,11 +877,15 @@ by CR final-value replacement, and both then cost 0 per iteration).
 
 | Loop | Today | Target body | Target | C | Ratio |
 | --- | --- | --- | ---: | ---: | ---: |
-| `for i in range(n): total += i` | 361 (`call_anatomy.md` 2.3); branchy body 2.09G/30M ≈ 70 on LLVM (stage 6) | `add`, `add`, `cmp`, `b.lt`; poll amortized by `poll_strip_mining` | 4-5 | 4 | ≤1.25 |
-| `for x in xs: total += x`, exact `list[int]` | generic iterator | `ldr`, tag test (2), unbox, `adds`, `b.vs`, index `add`, `cmp`, `b.lt` | 9 | 4 | 2.25 |
+| `for i in range(n): total += i` | `LoopIndexStart`/`LoopIndexNext` fusion, already counted; 361 (`call_anatomy.md` 2.3); branchy body 2.09G/30M ≈ 70 on LLVM (stage 6) | `add`, `add`, `cmp`, `b.lt`; poll amortized by `poll_strip_mining` | 4-5 | 4 | ≤1.25 |
+| `for x in xs: total += x`, exact `list[int]` | `vec_sum` carrier (front-end fusion); a loop with any other body takes the generic iterator | `ldr`, tag test (2), unbox, `adds`, `b.vs`, index `add`, `cmp`, `b.lt` | 9 | 4 | 2.25 |
 | `ord(s[i])` over ASCII `str` | `OrdAt` fusion | `ldrb`, `add`, `add`, `cmp`, `b.lt` | 5 | 4 | 1.25 |
 | `d[k] += 1`, exact `str` key | two hash lookups | one find-or-insert, cached hash | ≈ 25 | ≈ 15-20 | ≤1.7 |
 | bounded fill, `bytearray` | `BytearrayFillRange` | `strb`, `add`, `cmp`, `b.lt` (LLVM: `memset`) | 4 (LLVM ≈ 0.1/byte) | ≈ 0.1/byte | over the bar on Cranelift |
+
+The "Today" column is what the front-end fusions and the generic iterator
+cost, corrected 2026-12-13 to the shapes the census observed. No row reaches `range_devirt`, `iter_devirt` or `bce` today (10.1
+census), so every target assumes slice 1 makes the IR reach them first.
 
 Two rows miss the bar and stay open in the ledger. The list sum pays the tag
 test until a list storage fact proves every element an inline int; that fact

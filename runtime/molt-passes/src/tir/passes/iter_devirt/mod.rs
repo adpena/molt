@@ -50,10 +50,7 @@ use candidate::find_candidates;
 use transform::apply_transform;
 
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "iter_devirt",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let candidates = find_candidates(func);
     if candidates.is_empty() {

@@ -13,10 +13,7 @@ use crate::tir::passes::value_range::{ValueRange, compute_in_with_scalar_facts};
 
 /// All pipelines preserve heap destruction and use the same pairing contract.
 pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    let mut stats = PassStats {
-        name: "refcount_elim",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     // Most pre-drop bodies do not yet contain a retain or release. Their
     // ownership analyses have no consumer in this pass.
     let mut has_rc = false;

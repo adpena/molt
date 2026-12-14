@@ -12,7 +12,10 @@ use std::process::Command;
 /// the object under test. Signatures and arguments remain fixture-authored.
 pub fn bind_execution_abi_source(source: &str) -> String {
     let source = if source.contains("@THREAD_RECORD_STORAGE@") {
-        source.replace("@THREAD_RECORD_STORAGE@", &thread_record_fixture_source())
+        source.replace(
+            "@THREAD_RECORD_STORAGE@",
+            &thread_record_fixture_source(source),
+        )
     } else {
         source.to_owned()
     };
@@ -57,7 +60,9 @@ pub fn bind_execution_abi_source(source: &str) -> String {
     })
 }
 
-fn thread_record_fixture_source() -> String {
+/// The record type and the accessors `provider` calls, so no emitted item is
+/// dead in any provider.
+fn thread_record_fixture_source(provider: &str) -> String {
     use molt_codegen_abi::{
         CompiledRefcountAdmission, NO_VIRTUAL_EXCEPTION_DEPTH, SEQUENCE_STORAGE_WORD_BYTES,
         THREAD_RECORD_BYTES, THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
@@ -76,6 +81,8 @@ fn thread_record_fixture_source() -> String {
         ("limit", "u64", THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET),
     ];
     let accessors = fields
+        .into_iter()
+        .filter(|(name, _, _)| provider.contains(&format!("FixtureThreadRecord::{name}(")))
         .map(|(name, storage, offset)| {
             format!(
                 r#"
@@ -85,13 +92,12 @@ fn thread_record_fixture_source() -> String {
 "#
             )
         })
-        .join("");
+        .collect::<String>();
     let word_bytes = size_of::<u64>();
     format!(
         r#"
 #[repr(C, align({alignment}))]
 struct FixtureThreadRecord([u64; {words}]);
-#[allow(dead_code)]
 impl FixtureThreadRecord {{
     const fn new() -> Self {{
         let mut words = [0; {words}];

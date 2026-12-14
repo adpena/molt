@@ -56,10 +56,7 @@ fn direct_symbol(op: &TirOp) -> Option<(molt_ir::tir::names::TirNameId, NativeCa
 
 /// Rewrite direct-symbol calls in `func`.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "native_call_expansion",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let blocks: Vec<_> = func.block_ids().collect();
     for block in blocks {
         if !func

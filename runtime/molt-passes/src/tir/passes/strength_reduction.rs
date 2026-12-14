@@ -18,10 +18,7 @@ use crate::tir::values::ValueId;
 
 /// Run the strength reduction pass on `func`, returning statistics.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "strength_reduction",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     // Phase 1: Build a map from ValueId -> (ConstInt value, TirType) for all constant ops.
     let mut const_map: HashMap<ValueId, i64> = HashMap::default();

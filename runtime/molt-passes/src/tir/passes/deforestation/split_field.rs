@@ -43,10 +43,7 @@ pub fn run_split_field_reads(
     environment: &BackendEnvironment,
     func: &mut TirFunction,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "split_field_reads",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if environment
         .get(BackendEnv::MOLT_DISABLE_SPLIT_FIELD_DEFOREST)
         .is_some()

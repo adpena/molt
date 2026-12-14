@@ -137,10 +137,7 @@ pub fn run(
     func: &mut TirFunction,
     am: &mut AnalysisManager,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "mem_gvn",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     // Only direct typed-slot loads can consume the reaching definitions here.
     // The diagnostic also inspects other memory operations.

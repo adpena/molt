@@ -43,10 +43,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 }
 
 fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
-    let mut stats = PassStats {
-        name: "check_exception_elim",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let facts = super::super::value_identity::ScalarFacts::new(func);
     let fresh_stores =
@@ -127,7 +124,6 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
 /// default pipeline's run.
 pub fn run_post_drop(func: &mut TirFunction) -> PassStats {
     let mut stats = run_with_pending(func, false);
-    stats.name = "check_exception_elim_post_drop";
     if stats.ops_removed > 0 {
         let reachable = super::super::reachability::metadata_preserving_reachable_blocks(func);
         stats.ops_removed += func

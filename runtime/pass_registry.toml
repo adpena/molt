@@ -1,0 +1,128 @@
+# The TIR pass registry: the one authority for pass identity.
+#
+# tools/gen_backend_protocol.py renders `PassId` for Rust
+# (runtime/molt-passes/src/tir/pass_id_generated.rs). Each row is one pass a
+# pipeline slot runs; its index is its position here. A pipeline slot names a
+# pass by `PassId`, never by a string. The spelling serves diagnostics and the
+# pass-delta records only. Add a row with the slot that runs it, and delete it
+# with the last slot.
+
+[[pass]]
+name = "tuple_unroll"
+
+[[pass]]
+name = "range_devirt"
+
+[[pass]]
+name = "local_raise_transfer"
+
+[[pass]]
+name = "iter_devirt"
+
+[[pass]]
+name = "pair_unpack"
+
+[[pass]]
+name = "tuple_scalarize"
+
+[[pass]]
+name = "loop_unroll"
+
+[[pass]]
+name = "canonicalize"
+
+[[pass]]
+name = "unboxing"
+
+[[pass]]
+name = "canonicalize_post"
+
+[[pass]]
+name = "gvn"
+
+[[pass]]
+name = "licm"
+
+[[pass]]
+name = "refcount_elim"
+
+[[pass]]
+name = "dead_store_elim"
+
+[[pass]]
+name = "mem_gvn"
+
+[[pass]]
+name = "sroa"
+
+[[pass]]
+name = "sccp"
+
+[[pass]]
+name = "strength_reduction"
+
+[[pass]]
+name = "slice_reverse"
+
+[[pass]]
+name = "branchless_count"
+
+[[pass]]
+name = "bce"
+
+[[pass]]
+name = "async_work_poll"
+
+[[pass]]
+name = "frame_home_forwarding"
+
+[[pass]]
+name = "check_exception_elim"
+
+[[pass]]
+name = "checked_int_loops"
+
+[[pass]]
+name = "copy_prop"
+
+[[pass]]
+name = "dce"
+
+[[pass]]
+name = "verify_after_gvn"
+
+[[pass]]
+name = "poll_strip_mining"
+
+[[pass]]
+name = "check_exception_elim_pre_drop"
+
+[[pass]]
+name = "frame_home_placement_owned"
+
+[[pass]]
+name = "partial_escape"
+
+[[pass]]
+name = "drop_insertion"
+
+[[pass]]
+name = "refcount_elim_post"
+
+[[pass]]
+name = "materialized_tuple_fields"
+
+[[pass]]
+name = "quiet_releases"
+
+[[pass]]
+name = "block_arg_prune_post_drop"
+
+[[pass]]
+name = "check_exception_elim_post_drop"
+
+[[pass]]
+name = "frame_home_placement"
+
+[[pass]]
+name = "frame_location_placement"

@@ -403,7 +403,8 @@ def test_variable_gc_edges_use_one_prereserved_detach_sink() -> None:
         1
     ].split("pub(crate) unsafe fn clear_cycle_edges", 1)[0]
     assert "detach_if_heap" in generator_clear
-    assert "GEN_CONTROL_SIZE..payload_size" in generator_clear
+    assert "GENERATOR_CONTROL_BYTES as usize..payload_size" in generator_clear
+    assert "for slot in generator_capture_slots(ptr)" in generator_clear
     delete_garbage = _rust_function(gc, "collect_generation")
     clear_node = _rust_function(gc, "clear_node")
     runtime_clear = clear_node.split("GcNode::Runtime(ptr) =>", 1)[1].split(
@@ -763,7 +764,10 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
 
     assert "pub(crate) struct CanonicalObjectCache" in builders
     assert "canonical_objects: CanonicalObjectCache" in runtime_state_source
-    assert "alloc_interned_string(_py, s.as_bytes())" in sys_ext
+    assert "crate::object::builders::intern_string_owned(_py, source)" in sys_ext
+    owned_intern = _rust_function(builders, "intern_string_owned")
+    assert "alloc_interned_string(py, bytes)" in owned_intern
+    assert "runtime_state(py).canonical_objects" in owned_intern
     assert "clear_builder_singletons(_py, state)" in lifecycle
     for deleted in (
         "EMPTY_TUPLE_PTR",
@@ -781,7 +785,9 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
         "pub(crate) fn alloc_bytearray", 1
     )[0]
     assert "std::collections::HashSet" not in clear and "released.insert" not in clear
-    assert "singleton_ptrs" in clear and "interned.into_values()" in clear
+    compact_clear = re.sub(r"\s+", "", clear)
+    assert "singleton_ptrs" in clear and "interned.into_values()" in compact_clear
+    assert "entry.custody==InternedStringCustody::PoolImmortal" in compact_clear
 
 
 def test_raw_object_publication_is_explicit_on_every_backend_representation() -> None:
@@ -818,8 +824,8 @@ def test_raw_object_publication_is_explicit_on_every_backend_representation() ->
     assert "initialize_flags_gc_unpublished" not in arena_alloc
     scoped_allocator = _rust_function(allocator, "alloc_scoped_boxed_object")
     size_check = scoped_allocator.index("boxed_object_total_size(py, payload_bits)")
-    plan_check = scoped_allocator.index("object_allocation_plan(total_size,")
-    allocation = scoped_allocator.index("allocate(plan.alloc_size)")
+    plan_check = scoped_allocator.index("object_allocation_plan(total_size)")
+    allocation = scoped_allocator.index("allocate(layout.size())")
     assert size_check < plan_check < allocation
     plan_refusal = scoped_allocator[plan_check:allocation]
     assert "record_memory_error_without_allocation(py)" in plan_refusal

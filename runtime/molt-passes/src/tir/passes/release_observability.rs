@@ -615,10 +615,7 @@ pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<Valu
 /// insertion placed them: a frame observer cannot run there, so a lazy home
 /// need not be current (design 79, part 3).
 pub fn prove_quiet_releases(func: &mut TirFunction) -> super::PassStats {
-    let mut stats = super::PassStats {
-        name: "quiet_releases",
-        ..Default::default()
-    };
+    let mut stats = super::PassStats::default();
     let quiet = release_unobservable_instances(func);
     if quiet.is_empty() {
         return stats;
