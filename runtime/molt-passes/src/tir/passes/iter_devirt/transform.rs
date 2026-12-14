@@ -9,24 +9,14 @@ use molt_ir::tir::op_routing::OpRouting;
 use super::PassStats;
 use super::candidate::ListLoopCandidate;
 
-/// Where the devirtualized loop reads the list's length.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum LengthRead {
-    /// Once, in the setup block: no op in the loop may write the list.
-    Cached,
-    /// In the header at every step, as CPython's list iterator does.
-    EachStep,
-}
-
 /// Apply the list iterator devirtualization transform to a single candidate.
 pub(super) fn apply_transform(
     func: &mut TirFunction,
     c: &ListLoopCandidate,
-    length: LengthRead,
     stats: &mut PassStats,
 ) {
-    // 1. Build the backend-supported receiver-valued len op. Allocate a fresh
-    //    result; iterator uses are removed by the loop rewrite.
+    // 1. Replace GetIter with the backend-supported receiver-valued len op.
+    //    Allocate a fresh result; iterator uses are removed by the loop rewrite.
     let len_val = func.fresh_value();
     func.value_types.insert(len_val, TirType::I64);
     let mut len_op =
@@ -43,23 +33,13 @@ pub(super) fn apply_transform(
     func.value_types.insert(one_val, TirType::I64);
     let one_op = make_const_int(one_val, 1);
 
-    let mut header_len_op = None;
     if let Some(block) = func.get_block_mut(c.setup_block) {
-        // Replace GetIter with the constants, preceded by len when cached.
-        match length {
-            LengthRead::Cached => {
-                block.ops[c.get_iter_idx] = len_op;
-                block.ops.insert(c.get_iter_idx + 1, zero_op);
-                block.ops.insert(c.get_iter_idx + 2, one_op);
-                stats.ops_added += 2; // len replaces GetIter (net 0), plus 2 new consts
-            }
-            LengthRead::EachStep => {
-                block.ops[c.get_iter_idx] = zero_op;
-                block.ops.insert(c.get_iter_idx + 1, one_op);
-                stats.ops_added += 1; // zero replaces GetIter (net 0), plus one const
-                header_len_op = Some(len_op);
-            }
-        }
+        // Replace GetIter with len + constants.
+        // Insert len_op at the GetIter position, then constants after.
+        block.ops[c.get_iter_idx] = len_op;
+        block.ops.insert(c.get_iter_idx + 1, zero_op);
+        block.ops.insert(c.get_iter_idx + 2, one_op);
+        stats.ops_added += 2; // len replaces GetIter (net 0), plus 2 new consts
     }
 
     // 2. Modify setup block terminator to pass zero_val (initial index) as
@@ -93,11 +73,6 @@ pub(super) fn apply_transform(
 
         header.ops[c.iter_next_idx] = cmp_op;
         stats.values_changed += 1;
-        // Read the length in the header, before the comparison, at every step.
-        if let Some(len_op) = header_len_op {
-            header.ops.insert(c.iter_next_idx, len_op);
-            stats.ops_added += 1;
-        }
 
         // Flip CondBranch polarity: cond_val=true means "in bounds" (continue),
         // so then_block should be body and else_block should be exit.

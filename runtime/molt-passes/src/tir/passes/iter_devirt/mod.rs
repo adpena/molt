@@ -38,8 +38,9 @@
 //!
 //! CPython's list iterator reads the length at every step. The loop above
 //! reads it once only when no op in the loop body may write the list's
-//! storage, by MemorySSA ([`first_container_writer`]); otherwise the header
-//! reads `len` before each comparison and the refusal is recorded (HF-204).
+//! storage, by MemorySSA ([`first_container_writer`]); otherwise the pass
+//! leaves the loop on the generic iterator and records the typed
+//! `LoopFactRefusal` (HF-204).
 
 mod candidate;
 mod source;
@@ -55,7 +56,7 @@ use super::PassStats;
 use super::length_writer::{LoopFactRefusal, first_container_writer, report_refusal};
 use super::memory_ssa::MemorySSA;
 use candidate::find_candidates;
-use transform::{LengthRead, apply_transform};
+use transform::apply_transform;
 
 pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let mut stats = PassStats::default();
@@ -97,13 +98,12 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
             );
         }
     }
+    // A refused loop keeps the generic iterator, which reads the length at
+    // every step as CPython's list iterator does.
     for (candidate, refusal) in plans {
-        let length = if refusal.is_some() {
-            LengthRead::EachStep
-        } else {
-            LengthRead::Cached
-        };
-        apply_transform(func, &candidate, length, &mut stats);
+        if refusal.is_none() {
+            apply_transform(func, &candidate, &mut stats);
+        }
     }
 
     stats

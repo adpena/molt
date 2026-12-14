@@ -965,8 +965,9 @@ programs, interleaved against its base per `docs/BENCHMARKING.md`.
 1. **Length versions and the inequality graph (closes HF-204's length part).**
    Replace `value_range/lengths.rs`'s tables and `symbolic_lt_bound`/`len_of`
    with length versions and the graph. `iter_devirt` admits a list only when
-   no length writer is in the loop; otherwise it reads `len` at each step, as
-   CPython does. The IR verifier rederives each `BoundsChecked` fact (HF-204's
+   no length writer is in the loop; otherwise the loop keeps the generic
+   iterator, which reads `len` at each step as CPython does, and the pass
+   records a typed `LoopFactRefusal`. The IR verifier rederives each `BoundsChecked` fact (HF-204's
    end condition). Proof: `iterator_mutation_during_iter.py`,
    `list_slice_lifecycle.py`, `finalizer_loop_append_release.py`, and
    HF-204's `xs[n - 1]` after `xs.pop()` only if no existing case catches
