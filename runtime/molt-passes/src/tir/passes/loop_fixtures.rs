@@ -51,3 +51,48 @@ fn loop_passes_fire_as_recorded() {
     }
     assert!(wrong.is_empty(), "fixtures disagree: {wrong:?}");
 }
+
+/// Scaffolding: explain the BCE refusals. Removed in the next commit.
+#[test]
+fn dump_bce_refusals() {
+    use super::memory_ssa::MemorySSA;
+    use super::value_range::ValueRange;
+    use crate::tir::analysis::AnalysisManager;
+    use crate::tir::ops::OpCode;
+    let cases: Vec<Value> = serde_json::from_str(CASES).expect("fixture JSON");
+    for case in &cases {
+        let name = case["case"].as_str().unwrap();
+        if !name.starts_with("bce_while") {
+            continue;
+        }
+        let func = parse_function_text(&case["function"].to_string(), &|_| None).unwrap();
+        let mut am = AnalysisManager::new();
+        let vr = am.get::<ValueRange>(&func).clone();
+        let memory = am.get::<MemorySSA>(&func).clone();
+        for (bid, block) in func.block_entries() {
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                let role = (
+                    memory.def_at(bid, op_idx),
+                    memory.reaching_def_for_use(bid, op_idx),
+                );
+                let witness = if matches!(op.opcode, OpCode::Index | OpCode::StoreIndex) {
+                    format!(
+                        "{:?}",
+                        vr.index_bound_witness(bid, op.operands[0], op.operands[1])
+                    )
+                } else {
+                    String::new()
+                };
+                let access = role
+                    .0
+                    .or(role.1)
+                    .and_then(|v| memory.access(v))
+                    .map(|a| format!("{a:?}"));
+                println!(
+                    "BCEDUMP\t{name}\t{bid:?}.{op_idx}\t{:?}\t{role:?}\t{witness}\t{access:?}",
+                    op.opcode
+                );
+            }
+        }
+    }
+}
