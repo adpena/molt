@@ -609,6 +609,31 @@ pub fn refine_fresh_hash_aggregate(
     }
 }
 
+/// The exact result type of sequence repetition: `xs * n` or `n * xs`, where
+/// `xs` is an exact `list` and `n` an exact `int` or `bool`, runs no code and
+/// produces a fresh exact `list`. `None` for any other operation.
+pub fn sequence_repeat_result<'a>(
+    op: &TirOp,
+    exact_type: impl Fn(ValueId) -> Option<&'a TirType>,
+) -> Option<TirType> {
+    let (OpCode::Mul, [lhs, rhs], [_]) = (op.opcode, op.operands.as_slice(), op.results.as_slice())
+    else {
+        return None;
+    };
+    let exact = |value: ValueId| exact_type(value).map(TirType::semantic_type);
+    let count = |value: ValueId| {
+        matches!(
+            exact(value),
+            Some(TirType::I64 | TirType::BigInt | TirType::Bool)
+        )
+    };
+    match (exact(*lhs), exact(*rhs)) {
+        (Some(list @ TirType::List(_)), _) if count(*rhs) => Some(list.clone()),
+        (_, Some(list @ TirType::List(_))) if count(*lhs) => Some(list.clone()),
+        _ => None,
+    }
+}
+
 /// A container read that runs no code: `len(c)` of an exact `list`, `tuple`,
 /// `str` or `bytes`, or `c[i]` of an exact `list` or `tuple` at an exact `int`
 /// index. Neither dispatches `__len__` or `__getitem__`; the indexed read may

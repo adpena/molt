@@ -200,7 +200,7 @@ impl AliasAnalysisResult {
         // builtin sequence produces exactly that type: a proof, unlike an
         // annotation. `BuildList` is one today; `BuildTuple`'s type depends
         // on its operands, so it waits for a tuple result-type fact.
-        let exact_sequences = func
+        let mut exact_sequences: HashMap<ValueId, crate::tir::types::TirType> = func
             .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| opcode_is_escape_alloc_site_table(op.opcode))
@@ -219,9 +219,34 @@ impl AliasAnalysisResult {
                 .then(|| (aliases.root(*result), ty))
             })
             .collect();
+        // Repetition of an exact list by an exact int is an exact list too
+        // (`[0] * n`). Close the set over chains in any block order.
+        let exact_scalar_types = crate::tir::type_refine::extract_exact_scalar_map(func);
+        loop {
+            let found: Vec<_> = func
+                .blocks()
+                .flat_map(|block| &block.ops)
+                .filter_map(|op| {
+                    let root = aliases.root(*op.results.first()?);
+                    if exact_sequences.contains_key(&root) {
+                        return None;
+                    }
+                    let ty = crate::tir::op_semantics::sequence_repeat_result(op, |value| {
+                        exact_scalar_types
+                            .get(&value)
+                            .or_else(|| exact_sequences.get(&aliases.root(value)))
+                    })?;
+                    Some((root, ty))
+                })
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            exact_sequences.extend(found);
+        }
 
         Self {
-            exact_scalar_types: crate::tir::type_refine::extract_exact_scalar_map(func).into(),
+            exact_scalar_types: exact_scalar_types.into(),
             aliases,
             escape,
             alloc_roots,
