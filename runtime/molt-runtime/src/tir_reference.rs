@@ -1041,9 +1041,9 @@ fn length_after_alias_append_observes_the_writer() {
 fn guest_output_survives_optimization() -> Result<(), String> {
     use molt_passes::tir::{TargetInfo, replay_document};
     use std::fs::File;
-    use std::io::{self, Seek, Write};
+    use std::io::{self, BufRead, Read, Seek, Write};
     use std::os::fd::AsFd;
-    use std::os::unix::fs::FileExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
 
     // The memory guard already provides two seekable anonymous files.
     // Positional reads leave their write offsets alone. Neither libtest
@@ -1090,11 +1090,31 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 expected.len()
             )));
         }
+        // Matching writes to the guard's private anonymous captures no
+        // longer carry evidence. Bound their size by the largest execution,
+        // leaving libtest output and any mismatching write intact.
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if len > 0 && metadata.is_file() && metadata.nlink() == 0 {
+            file.set_len(start).map_err(|e| e.to_string())?;
+            file.seek(io::SeekFrom::Start(start))
+                .map_err(|e| e.to_string())?;
+        }
         Ok(None)
     }
 
-    let (path, stdout, stderr, exit): (String, String, String, i32) =
-        serde_json::from_reader(io::stdin().lock()).map_err(|error| error.to_string())?;
+    let mut stream = io::stdin().lock();
+    let mut header = String::new();
+    stream.read_line(&mut header).map_err(|e| e.to_string())?;
+    let (path, exit, stdout_len): (String, i32, usize) =
+        serde_json::from_str(&header).map_err(|e| e.to_string())?;
+    let mut expected = Vec::new();
+    stream
+        .read_to_end(&mut expected)
+        .map_err(|e| e.to_string())?;
+    drop(stream);
+    let (stdout, stderr) = expected
+        .split_at_checked(stdout_len)
+        .ok_or("truncated expected output")?;
     let input = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let document = molt_ir::BackendIrDocument::from_json_str(&input)?;
     drop(input);
@@ -1146,8 +1166,8 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             // Include writes from finalizers and the runtime's atexit phase.
             io::stdout().flush().map_err(|e| e.to_string())?;
             io::stderr().flush().map_err(|e| e.to_string())?;
-            if let Some(reason) = compare(out, stdout.as_bytes(), "stdout")?
-                .or(compare(err, stderr.as_bytes(), "stderr")?)
+            if let Some(reason) = compare(out, stdout, "stdout")?
+                .or(compare(err, stderr, "stderr")?)
                 .or_else(|| {
                     (exit != actual_exit)
                         .then(|| format!("expected exit {exit}, got {actual_exit}"))

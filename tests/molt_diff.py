@@ -93,10 +93,15 @@ def _summary_exit_code(summary: Mapping[str, Any]) -> int:
     """
     if summary["guard_signal"] is not None:
         return 128 + summary["guard_signal"]
+    errors = summary["not_run"]
+    if "tir" in summary:
+        # A policy skip or an expected failure cannot qualify an execution.
+        tir = summary["tir"]
+        errors = max(errors, tir["selected"] - tir["agreed"] - summary["failed"])
     return fail_closed_proof_exit_code(
         executed=summary["total"],
         failed=summary["failed"],
-        errors=summary["not_run"],
+        errors=errors,
     )
 
 
@@ -1665,6 +1670,7 @@ def _diff_worker(
     return {
         "path": file_path,
         "status": record["resolved_status"],
+        "tir": record.get("tir"),
         "guard_signal": record["guard_signal"],
         "stdout": buffer_out.getvalue(),
         "stderr": buffer_err.getvalue(),
@@ -1775,6 +1781,7 @@ def _diff_run_single(
     return {
         "path": file_path,
         "status": record["resolved_status"],
+        "tir": record.get("tir"),
         "guard_signal": record["guard_signal"],
         "stdout": buffer_out.getvalue(),
         "stderr": buffer_err.getvalue(),
@@ -3522,7 +3529,12 @@ def _replay_tir(
     if not binary.is_file():
         return refuse(f"missing runtime test image {binary}")
     context.budget.check()
-    request = (str(document), expected.stdout, expected.stderr, expected.returncode)
+    # Keep raw CPython bytes. JSON strings cannot represent the surrogate
+    # escapes used by the differential adapters for non-UTF-8 output.
+    out = expected.stdout.encode("utf-8", "surrogateescape")
+    err = expected.stderr.encode("utf-8", "surrogateescape")
+    header = (str(document), expected.returncode, len(out))
+    request = b"".join((json.dumps(header).encode("utf-8"), b"\n", out, err))
     try:
         process = harness_memory_guard.guarded_completed_process_to_tempfiles(
             [
@@ -3534,7 +3546,7 @@ def _replay_tir(
                 "tir_reference::guest_output_survives_optimization",
             ],
             prefix="MOLT_DIFF",
-            input=json.dumps(request).encode("utf-8"),
+            input=request,
             cwd=_repo_root(),
             env=context.environment,
             limits=_diff_memory_guard_limits(context.environment),
@@ -4204,8 +4216,28 @@ def diff_test(
                 any_unavailable = True
                 print(f"[TIR] {file_path} missing native build observation")
             else:
-                first = trace.first_difference(tuple(differing_backends))
+                observed = tuple(
+                    name
+                    for name in differing_backends
+                    if not per_backend[name].timed_out
+                    and not per_backend[name].build_failed
+                    and per_backend[name].stdout is not None
+                )
+                first = trace.first_difference(observed)
                 record["tir"] = {
+                    "agreed": (
+                        trace.observations > 0
+                        and trace.error is None
+                        and trace.difference is None
+                        and not differing_backends
+                        and len(per_backend) == len(targets)
+                        and all(
+                            row.stdout is not None
+                            and not row.build_failed
+                            and not row.timed_out
+                            for row in per_backend.values()
+                        )
+                    ),
                     "first_difference": first,
                     "observations": trace.observations,
                     "opcodes": trace.opcodes,
@@ -4438,6 +4470,7 @@ def run_diff(
         _prune_stale_build_locks()
     results: list[tuple[str, str]] = []
     duration_by_path: dict[str, float] = {}
+    tir_by_path: dict[str, dict] = {}
     selected_targets = (target,) if isinstance(target, Path) else tuple(target)
     test_files = list(
         test_policy.collect_test_files(selected_targets, pattern=_diff_glob())
@@ -4597,6 +4630,8 @@ def run_diff(
                         path = payload["path"]
                         status = payload["status"]
                         assert isinstance(path, str) and isinstance(status, str)
+                        if isinstance(trace := payload.get("tir"), dict):
+                            tir_by_path[path] = trace
                         duration_by_path[path] = float(payload["duration_s"])
                         results.append((path, status))
                         if log_handle is not None:
@@ -4675,6 +4710,8 @@ def run_diff(
                             path = result["path"]
                             status = result["status"]
                             assert isinstance(path, str) and isinstance(status, str)
+                            if isinstance(trace := result.get("tir"), dict):
+                                tir_by_path[path] = trace
                             duration_by_path[path] = float(result["duration_s"])
                             completed += 1
                             results.append((path, status))
@@ -4816,7 +4853,26 @@ def run_diff(
                 run_id, limit if _diff_measure_rss() else 0, phase="build"
             )
         ]
+        if tir_reference is not None:
+            agreed = sum(row["agreed"] for row in tir_by_path.values())
+            reached = sorted(
+                {op for row in tir_by_path.values() for op in row["opcodes"]}
+            )
+            print(
+                f"[TIR] {agreed}/{len(test_files)} agreed on every requested target, {len(reached)} distinct opcodes executed"
+            )
         summary = {
+            **(
+                {
+                    "tir": {
+                        "selected": len(test_files),
+                        "agreed": agreed,
+                        "opcodes": reached,
+                    }
+                }
+                if tir_reference is not None
+                else {}
+            ),
             "discovered": discovered,
             "total": total,
             "passed": passed,
@@ -4833,6 +4889,7 @@ def run_diff(
                     "path": test_policy.normalize_repo_relative(path),
                     "status": status,
                     "duration_s": duration_by_path[path],
+                    **({"tir": tir_by_path[path]} if path in tir_by_path else {}),
                     **(
                         {"guard_signal": signal_by_path[path]}
                         if path in signal_by_path
