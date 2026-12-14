@@ -83,9 +83,21 @@ pub fn print_function(func: &TirFunction) -> String {
 /// One decline line: `decline <reader> @<site> [callee] <reason>`.
 fn print_decline(decline: &super::decline::Decline) -> String {
     use super::decline::Decline;
-    let site = |site: super::decline::DeclineSite| {
-        site.0
-            .map_or_else(|| "?".to_owned(), |index| index.to_string())
+    let site = |site: super::decline::DeclineSite| match site {
+        super::decline::DeclineSite::Source(key) => {
+            let part = |field: Option<u32>| {
+                field.map_or_else(|| "?".to_owned(), |value| value.to_string())
+            };
+            format!(
+                "{}:{}-{}:{}{}",
+                key.line,
+                part(key.col),
+                part(key.end_line),
+                part(key.end_col),
+                key.kind.map_or_else(String::new, |kind| format!(" {kind}"))
+            )
+        }
+        super::decline::DeclineSite::FunctionDeclaration => "function".to_owned(),
     };
     match decline {
         Decline::Bind(bind) => format!(

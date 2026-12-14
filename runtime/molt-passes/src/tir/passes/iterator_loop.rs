@@ -53,7 +53,7 @@ use crate::tir::op_kinds_generated::{RangeDevirtRole, opcode_range_devirt_role_t
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 use molt_ir::OpKind;
-use molt_ir::tir::decline::{DeclineSite, StepLoopRefusal};
+use molt_ir::tir::decline::{DeclineSite, IteratorReader, StepLoopRefusal};
 
 use super::value_identity::forwarded_python_value_source;
 
@@ -355,8 +355,14 @@ impl DefUse {
     }
 
     /// Whether the step at `step` is the only operation that advances or
-    /// reads the iterator `root` (fact 4 of the module documentation).
-    fn sole_consumer(&self, func: &TirFunction, root: ValueId, step: (BlockId, usize)) -> bool {
+    /// reads the iterator `root` (fact 4 of the module documentation); if
+    /// not, the first reader that shares it.
+    fn sole_consumer(
+        &self,
+        func: &TirFunction,
+        root: ValueId,
+        step: (BlockId, usize),
+    ) -> Result<(), IteratorReader> {
         let aliases = self.aliases(func, root);
         let mut steps = 0usize;
         for &value in &aliases {
@@ -375,20 +381,24 @@ impl DefUse {
                             || matches!(op.opcode, OpCode::Is | OpCode::IsNot)
                             || op.runtime == Some(RuntimeFn::SplicedFrameBindHome);
                         if !observes {
-                            return false;
+                            return Err(IteratorReader::Op(op.opcode));
                         }
                     }
                     Use::Edge { target, index, .. } => {
                         let carried = func.block(target).args.get(index).map(|p| p.id);
                         if !carried.is_some_and(|param| aliases.contains(&param)) {
-                            return false;
+                            return Err(IteratorReader::UnboundEdge);
                         }
                     }
-                    Use::Terminator { .. } => return false,
+                    Use::Terminator { .. } => return Err(IteratorReader::Terminator),
                 }
             }
         }
-        steps == 1
+        if steps == 1 {
+            Ok(())
+        } else {
+            Err(IteratorReader::StepTwice)
+        }
     }
 }
 
@@ -592,9 +602,9 @@ impl StepLoopFacts {
             return Err(Refusal::IteratorNotConstructed);
         }
         // Fact 4: nothing else advances or reads it.
-        if !self.def_use.sole_consumer(func, iterator, (block, index)) {
-            return Err(Refusal::IteratorShared);
-        }
+        self.def_use
+            .sole_consumer(func, iterator, (block, index))
+            .map_err(Refusal::IteratorShared)?;
         Ok(StepLoop {
             header,
             latches,

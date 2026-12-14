@@ -8,19 +8,62 @@
 //! reader adds a variant here; it never keeps a second counter.
 
 use molt_python_identity::PythonIdentity;
+use molt_python_text::source_key::{SourceKey, SourceKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The source operation a decline is about: the SimpleIR op index the TIR op
-/// came from, when the lift recorded one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct DeclineSite(pub Option<u32>);
+/// Where a decline happened, keyed by Python source so it joins with every
+/// other source-keyed observation (`ClassFactDecline`, the front half's
+/// facts). An op a pass synthesizes inherits the key of the op it came from
+/// (`TirOp::inherit_source_from`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeclineSite {
+    /// The op's source key, as far as the op carries it.
+    Source(PartialSourceKey),
+    /// The op has no source origin. The key is the declaration of the
+    /// function that owns the store.
+    FunctionDeclaration,
+}
 
 impl DeclineSite {
     pub fn of(op: &super::ops::TirOp) -> Self {
-        Self(
-            op.source_op_index()
-                .and_then(|index| u32::try_from(index).ok()),
-        )
+        op.source_site().map_or(Self::FunctionDeclaration, |site| {
+            Self::Source(PartialSourceKey {
+                line: site.line,
+                col: site.col,
+                end_line: None,
+                end_col: site.end_col,
+                kind: None,
+            })
+        })
+    }
+}
+
+/// A [`SourceKey`] built from what a TIR op carries today: its line and
+/// columns. The end line and node class are absent until every TIR op
+/// carries a full `SourceKey`. An absent field is `None`, never a zero, and
+/// a join goes through [`PartialSourceKey::exact`], so a partial key cannot
+/// match a full one by accident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PartialSourceKey {
+    pub line: u32,
+    pub col: Option<u32>,
+    pub end_line: Option<u32>,
+    pub end_col: Option<u32>,
+    #[serde(serialize_with = "serialize_kind")]
+    #[serde(deserialize_with = "deserialize_kind")]
+    pub kind: Option<SourceKind>,
+}
+
+impl PartialSourceKey {
+    /// The full key, or `None` while any field is absent.
+    pub fn exact(self) -> Option<SourceKey> {
+        Some(SourceKey {
+            line: self.line,
+            col: self.col?,
+            end_line: self.end_line?,
+            end_col: self.end_col?,
+            kind: self.kind?,
+        })
     }
 }
 
@@ -113,7 +156,20 @@ pub enum StepLoopRefusal {
     /// The iterator is not one constructor outside the loop.
     IteratorNotConstructed,
     /// Something other than the step advances or reads the iterator.
-    IteratorShared,
+    IteratorShared(IteratorReader),
+}
+
+/// The first reader, in value and use order, that shares a step's iterator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IteratorReader {
+    /// An operation that neither forwards nor only observes the iterator.
+    Op(super::ops::OpCode),
+    /// A block terminator.
+    Terminator,
+    /// An edge that passes the iterator to a missing block argument.
+    UnboundEdge,
+    /// The step reads the iterator more than once.
+    StepTwice,
 }
 
 /// The function's declines, each once.
@@ -157,4 +213,22 @@ fn deserialize_identity<'de, D: Deserializer<'de>>(
         .copied()
         .filter(|identity| *identity as u16 == raw)
         .ok_or_else(|| serde::de::Error::custom(format!("unknown Python identity {raw}")))
+}
+
+fn serialize_kind<S: Serializer>(
+    kind: &Option<SourceKind>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    kind.map(SourceKind::as_str).serialize(serializer)
+}
+
+fn deserialize_kind<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SourceKind>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|name| {
+            SourceKind::from_name(&name)
+                .ok_or_else(|| serde::de::Error::custom(format!("unknown source class {name}")))
+        })
+        .transpose()
 }

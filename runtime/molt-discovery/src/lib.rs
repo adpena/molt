@@ -32,6 +32,7 @@ pub mod value;
 
 pub use module_names::{ModuleNames, module_names};
 pub use molt_python_text::python_string::PythonString;
+pub use molt_python_text::source_classes;
 pub use ruff_python_ast::{BoolOp, CmpOp, ConversionFlag, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, SourceKind, Tree};

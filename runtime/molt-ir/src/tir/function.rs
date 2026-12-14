@@ -132,6 +132,16 @@ pub struct TirFunction {
 }
 
 impl TirFunction {
+    /// Roll the body back to `snapshot`, an earlier clone of this function,
+    /// and keep every decline recorded since. A decline observes a refusal;
+    /// undoing a rewrite does not undo the refusal. The store only grows, so
+    /// the current store holds the snapshot's.
+    pub fn restore(&mut self, snapshot: TirFunction) {
+        let declines = std::mem::take(&mut self.declines);
+        *self = snapshot;
+        self.declines = declines;
+    }
+
     pub fn names(&self) -> &TirNameInterner {
         &self.names
     }
