@@ -2,8 +2,8 @@
 //! A direct descriptor needs an exact receiver. A builtin call stays generic
 //! here: TIR binds it through the module's proved builtin mask.
 use super::{
-    Constant, ContainerMethod, DictLookup, Emitter, Lowered, Node, NodeId, OpKind, Operand,
-    Position, ScopeId, Storage,
+    Constant, DictLookup, Emitter, Lowered, Node, NodeId, OpKind, Operand, Position, ScopeId,
+    Storage,
 };
 
 impl Emitter<'_> {
@@ -21,18 +21,12 @@ impl Emitter<'_> {
                 } else {
                     self.reaching_value(*value)
                 };
-                let method = ContainerMethod::from_source(attr);
                 let (operation, needs_default) = match tree.node(literal) {
                     Node::Dict { .. }
                         if DictLookup::from_source(attr) == Some(DictLookup::Get)
                             && matches!(args.len(), 1 | 2) =>
                     {
                         (OpKind::DictGet, args.len() == 1)
-                    }
-                    Node::Constant {
-                        value: Constant::Str(_),
-                    } if args.len() == 1 && method == Some(ContainerMethod::Join) => {
-                        (OpKind::StringJoin, false)
                     }
                     _ => return Ok(None),
                 };
