@@ -1291,6 +1291,7 @@ def _prerequisite_assessment(
     current_paths = {
         stdlib._module_entry(logical)[0]: path for logical, path in namespace
     }
+    logical_paths = {path: logical for logical, path in namespace}
     needs_status = any(
         names & current_paths.keys()
         for change, names, _ in changes
@@ -1341,7 +1342,9 @@ def _prerequisite_assessment(
                     upstream_kind=expected_kind,
                     upstream_source=source,
                     current_status=status,
-                    current_path=stdlib._display_path(path) if path else None,
+                    current_path=stdlib._display_path(logical_paths[path])
+                    if path
+                    else None,
                     current_kind=current_kind,
                     current_sha256=identities[path].sha256 if path else None,
                     status_assessed=assessed,
@@ -1384,15 +1387,18 @@ def _prerequisite_assessment(
             identity, label="source assessment input", hash_content=True
         )
     source_rows = [
-        {"path": stdlib._display_path(path), "sha256": identity.sha256}
+        {
+            "path": stdlib._display_path(logical_paths.get(path, path)),
+            "sha256": identity.sha256,
+        }
         for path, identity in identities.items()
     ]
     return {
         "analysis_target": analysis_target.short,
         "current_namespace_sha256": _sha256(
-            json.dumps([stdlib._display_path(path) for path in namespace]).encode(
-                "utf-8"
-            )
+            json.dumps(
+                [stdlib._display_path(logical) for logical, _ in namespace]
+            ).encode("utf-8")
         ),
         "status_analysis_used": needs_status,
         "current_source_inputs": source_rows,
