@@ -2948,8 +2948,8 @@ impl<'t> Collector<'t> {
                 _ => false,
             });
             if immediate {
-                if let Some(name) = name {
-                    self.initializer_write(&name);
+                if let Some(name) = &name {
+                    self.initializer_write(name);
                 } else if let Some(keys) = self.escape_keys(site) {
                     for key in keys {
                         self.initializer_write(&key);
