@@ -329,6 +329,9 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
+            profile = host.workspace_budget
+            guest_floor = profile.reserve.bytes if profile else floor
+            margin = 0 if profile else transient
             growth = demand.backing_bytes(host)
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
@@ -369,9 +372,9 @@ def place_run(
                 score = placement_score(
                     host,
                     state,
-                    numbered=demand.shared,
-                    floor=floor,
-                    scratch=transient,
+                    numbered=demand.numbered(host),
+                    floor=guest_floor,
+                    scratch=margin,
                     memory=memory,
                     cpus=cpus,
                 )
@@ -387,7 +390,8 @@ def place_run(
                 requested_cpus=cpus,
                 growth_bytes=growth,
                 reclaim_first=bool(score[0]),
-                guest_margin_after_scratch=state.free_bytes - floor - transient,
+                reserve_bytes=guest_floor,
+                guest_margin_after_scratch=state.free_bytes - guest_floor - margin,
                 wait_resources=bool(score[2]),
                 wait_target=bool(score[3]),
                 score=score,
@@ -397,7 +401,6 @@ def place_run(
         purpose=purpose.value,
         rank=purpose.slot_rank,
         target=demand.access.value,
-        floor_bytes=floor,
         candidates=facts,
     )
     if not scores:
@@ -1083,11 +1086,14 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
             trunk_loop.write_json(output / "receipt.json", result)
             return 0
 
+        worker_host = trunk_loop.record_host(record) if slot_fd is not None else None
+
         def recover_farm_capacity(environment: Mapping[str, str]) -> None:
             from molt.disk_capacity import reclaim_target_bytes
 
+            assert worker_host is not None
             trunk_loop.collect_farm_targets(
-                trunk_loop.record_host(record),
+                worker_host,
                 required_free_bytes=reclaim_target_bytes(environment),
                 environ=environment,
                 held_slot_fd=slot_fd,
@@ -1178,8 +1184,11 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 output_dir=output,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 measured_memory=measured_memory,
+                check_farm_reserve=(lambda: trunk_loop.check_reserve(worker_host))
+                if worker_host is not None and worker_host.workspace_budget is not None
+                else None,
                 recover_farm_capacity=recover_farm_capacity
-                if slot_fd is not None
+                if worker_host is not None and worker_host.workspace_budget is None
                 else None,
                 # A standalone exec may already have committed effects. Only
                 # its caller can decide whether to repeat the command.

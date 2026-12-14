@@ -589,57 +589,14 @@ minimum can fit while parallel phases lose most of their workers. Rank the
 limiting resource even between two otherwise idle hosts. This is a placement
 estimate. The actual grant and the original deadline remain authoritative.
 
-On 12 December 2026 placement 25d3340b and postsubmit d3988423 both
-took slots on WSL. Changed crates then had 26,509,070,336 bytes free and
-Clippy had 26,082,574,336 against a 26,843,545,600 byte minimum. For a
-numbered writer, placement marks an occupied host as waiting if another
-build's declared growth would cross that minimum. At the front of the
-existing ticket queue, remeasure the stage filesystem and probe every
-numbered slot. Each holder publishes its declared growth beside its slot
-lock when admitted. Charge that growth for every held slot, written or
-not: Cargo writes after admission, so free space alone let two builds
-both pass and then cross the floor together. A record counts only while
-its slot lock is held, so it dies with the run and needs no expiry. A
-held slot without a readable record charges an unknown amount and
-permits no overlap. Overlap needs the floor plus the newcomer's growth
-beyond the charged total. A free slot short of that room reclaims once
-(`collect_farm_targets`: farm scratch, compile caches, the product-store
-budget, idle slot targets), then runs or refuses with the numbers. It never
-waits for room: on 13 December precheck 59d5116e waited 2,368 s of a
-2,768 s landing for a 48,318,382,080 byte floor beside a post-submit
-charged its cold 21,474,836,480 bytes. Placement applies the same room rule
-(`trunk_loop.overlap_room`) to the declared growth it reads in the same
-probe. Release the probes before provisioning. A lone writer can still
-reach the collector, even below the build minimum. Command-free recovery
-and target-free Linux work still need no numbered slot, and their
-scratch is not charged here. `formal/quint/molt_farm_admission.qnt`
-models two writers with delayed growth and checks that overlapping
-writers keep the floor once declared growth is written.
-
-A building run's growth is the largest of the host's last eight measured
-building runs, each the free bytes the run took from admission to its end
-(`trunk-worker.measured-growth`). With no measurement it is the inventory's
-cold `proof_build_gb`. Emptying the compile caches deletes the record, since
-the next build is cold. That run's two Cargo gates took 2,165,084,160 and
-2,022,952,960 bytes; the cold charge was ten times that. The measurement is
-end minus admission, not a peak. A concurrent peer's writes inflate it and a
-concurrent reclaim deflates it. Each Cargo child's own launch admission
-still requires the build minimum.
-
-This guest accounting is separate from the Lima backing reservation
-(`BuildVolume.reserve_lima`). That one charges the Mac's APFS container,
-measured on the controller and released by the terminal run record. The
-slot record charges the guest filesystem the worker measures, on WSL and
-in the Lima guest alike.
-
-Rollout. Older controllers write no slot record and still admit a later
-peer by free space alone. A newer worker treats their held slots as
-unknown and waits. An older worker ignores the records. Ticket names changed with the bounded head start: a new name
-begins with the 20-digit priority, an old one with its rank. An old
-rank-0 ticket sorts before every new ticket. An old rank-1 ticket sorts
-after them, so an old postsubmit waiter can wait out its full timeout
-while newer arrivals pass. Replace every farm host's worker before
-relying on either ordering or the overlap check.
+At 340b4c415b two slots charged the same 42,270,760,960 byte disk
+delta. The guest had 85,596,336,128 bytes free and still refused.
+At 4be7c8ab8e the ticket holder took slot 1 alongside a live proof
+in slot 0. No history of device changes enters the slot decision.
+The [storage budget](storage_authority.md) owns the workspace limit
+and backing reserve. Until allocation, keep the separate Lima backing
+reservation on the Mac. A slot released by one service cannot authorize
+deletion of another service's files.
 
 A probe is advisory. The worker holds the service lifetime lock through
 descendant closure, rechecks actual capacity and acquires live CPU and memory

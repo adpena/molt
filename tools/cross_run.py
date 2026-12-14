@@ -116,7 +116,7 @@ TOOLS_ROOT = REPO / "tools"
 from tools import harness_memory_guard  # noqa: E402
 from molt.dx import ARTIFACT_ROOT_ENV, artifact_root  # noqa: E402
 from molt.temporary_artifacts import OwnedTemporaryDirectory  # noqa: E402
-from molt.storage_settings import GIB, HOST_STORAGE  # noqa: E402
+from molt.storage_settings import GIB, HOST_STORAGE, FarmBudget  # noqa: E402
 
 VALID_SHELLS = ("bash", "sh", "powershell")
 VALID_TRANSPORTS = ("ssh", "docker")
@@ -434,6 +434,10 @@ class Host:
     proof_cells: tuple[str, ...] = ()
     proof_cargo_output_root: str | None = None
     proof_metadata_root: str | None = None
+
+    @property
+    def workspace_budget(self) -> FarmBudget | None:
+        return HOST_STORAGE.wsl if self.wsl_distribution else None
 
     @property
     def is_windows(self) -> bool:

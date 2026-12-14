@@ -470,6 +470,7 @@ class GateRuntime:
     retry_failures: bool = True
     capacity_recovery_lock: LockType = field(default_factory=threading.Lock)
     failed_capacity_roots: set[Path] = field(default_factory=set)
+    check_farm_reserve: Callable[[], None] | None = None
     recover_farm_capacity: Callable[[Mapping[str, str]], None] | None = None
 
     def backend_cargo_profile(
@@ -823,6 +824,9 @@ def _admit_gate_launch_capacity(
     environment: GateEnvironment,
     shown: str,
 ) -> tuple[DiskCapacityProbe, ...]:
+    if runtime.check_farm_reserve is not None:
+        runtime.check_farm_reserve()
+        return ()
     if not paths:
         return ()
     from molt.disk_capacity import DiskCapacityError, require_build_capacity
