@@ -12624,6 +12624,50 @@ def test_remote_landing_admission_rejects_substituted_or_partial_success(field, 
         trunk_landing.admit_result(receipt, request, config=_gate_config())
 
 
+def test_farm_client_waits_for_holders_and_refuses_anything_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host held by another run frees when that run ends, so the client
+    waits, bounded; a refusal with no such end raises at once."""
+    from tools import trunk_landing
+    from tools.cross_run import FarmPurpose
+
+    outcomes: list[object] = [
+        trunk_landing.FarmHeld("held"),
+        trunk_landing.FarmHeld("held"),
+        ("molt-linux", {}),
+    ]
+
+    def place(*_args: object) -> tuple[str, dict]:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(trunk_landing, "place_run", place)
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    placed = trunk_landing.place_when_free(
+        tmp_path, FarmPurpose.EXEC, [], clock=lambda: now[0], sleep=sleep
+    )
+    assert placed == ("molt-linux", {})
+    assert slept == [trunk_landing.FARM_HOLDER_POLL_SECONDS] * 2
+    outcomes[:] = [DriverError("no room")]
+    with pytest.raises(DriverError, match="no room"):
+        trunk_landing.place_when_free(tmp_path, FarmPurpose.EXEC, [], sleep=sleep)
+    assert len(slept) == 2
+    outcomes[:] = [trunk_landing.FarmHeld("held")] * 200
+    with pytest.raises(trunk_landing.FarmHeld):
+        trunk_landing.place_when_free(
+            tmp_path, FarmPurpose.EXEC, [], clock=lambda: now[0], sleep=sleep
+        )
+
+
 def test_farm_placement_uses_live_resources_before_stable_ties(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

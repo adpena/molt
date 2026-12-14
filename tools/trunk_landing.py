@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 from zipfile import BadZipFile
 
@@ -286,6 +287,37 @@ def placement_score(
     )
 
 
+class FarmHeld(DriverError):
+    """Every eligible host refused only because a run holds it: the refusal
+    ends when that run ends, so the client may wait (``place_when_free``)."""
+
+
+# The longest a client waits for holders to finish: one post-submit run.
+FARM_HOLDER_WAIT_SECONDS = 3600
+FARM_HOLDER_POLL_SECONDS = 30
+
+
+def place_when_free(
+    repo: Path,
+    purpose: FarmPurpose,
+    gates: Sequence[SelectedGate],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[str, dict]:
+    """Place the run, waiting while every eligible host is held by another
+    run, up to FARM_HOLDER_WAIT_SECONDS. Any other refusal raises at once."""
+    deadline = clock() + FARM_HOLDER_WAIT_SECONDS
+    while True:
+        try:
+            return place_run(repo, purpose, gates)
+        except FarmHeld:
+            if clock() >= deadline:
+                raise
+            print("farm: every eligible host is held; waiting", flush=True)
+            sleep(FARM_HOLDER_POLL_SECONDS)
+
+
 def place_run(
     repo: Path, purpose: FarmPurpose, gates: Sequence[SelectedGate]
 ) -> tuple[str, dict]:
@@ -329,7 +361,9 @@ def place_run(
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
                     facts[host.name] = dict(
-                        asdict(state), refused="postsubmit active or holder unknown"
+                        asdict(state),
+                        refused="postsubmit active or holder unknown",
+                        held=True,
                     )
                     continue
                 if any(
@@ -345,6 +379,7 @@ def place_run(
                             growth_bytes=growth,
                             landing_margin=landing_margin,
                             refused="worker growth crosses the active landing build floor",
+                            held=True,
                         )
                         continue
             backing = None
@@ -413,7 +448,8 @@ def place_run(
         candidates=facts,
     )
     if not scores:
-        raise DriverError(
+        held = bool(facts) and all(fact.get("held") for fact in facts.values())
+        raise (FarmHeld if held else DriverError)(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
     _, selected = min(scores)
@@ -769,7 +805,7 @@ def _remote_run(
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
-    host, placement = place_run(repo, purpose, gates)
+    host, placement = place_when_free(repo, purpose, gates)
     try:
         return _run_remote(
             repo,
