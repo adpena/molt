@@ -27,7 +27,7 @@ from molt.python_identity_common import canonical_absolute_path
 from molt.cli.static_archive_identity import open_static_archive_members
 from molt.exact_json import canonical_json_sha256
 from molt.python_native_dependency_custody import _elf_dependencies, elf_interpreter
-from molt.tool_releases import load_tool_releases, open_pinned_archive
+from molt.tool_releases import ToolDiscovery, load_tool_releases, open_pinned_archive
 from molt.toolchain_identity import (
     StableRegularFileHandle,
     capture_stable_regular_file,
@@ -724,6 +724,37 @@ def compilation_runtime_inventory(
         # Multiple logical lanes can consume the same physical runtime cell.
         selected[cell["id"]] = catalog[cell["id"]]
     return {**compiler.runtime, "cells": [selected[key] for key in sorted(selected)]}
+
+
+def stage_managed_tool(root: Path, tool: ToolDiscovery) -> None:
+    """Project one attested binary release into the immutable guest tree."""
+    from molt.tool_releases import (
+        TOOL_ATTESTATION_FILENAME,
+        discover_tool,
+        tool_companions,
+        tool_prefix,
+    )
+
+    if tool.release.entrypoint is not None:
+        raise ValueError("a package tree needs its own sealed projection")
+    managed = root / "app/managed"
+    prefix = tool_prefix(managed, tool.release)
+    for source in (
+        tool.executable,
+        *tool_companions(tool.prefix, tool.release),
+        tool.prefix / TOOL_ATTESTATION_FILENAME,
+    ):
+        destination = prefix / source.relative_to(tool.prefix)
+        stage_file(
+            root,
+            destination.relative_to(root).as_posix(),
+            source,
+            executable=source.name != TOOL_ATTESTATION_FILENAME,
+            max_bytes=source.stat().st_size,
+        )
+    selected = discover_tool(tool.release, managed)
+    if selected is None or selected.executable_sha256 != tool.executable_sha256:
+        raise ValueError("managed tool changed during sealed projection")
 
 
 def stage_compilation_inputs(
