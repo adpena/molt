@@ -678,6 +678,7 @@ pub(crate) fn molt_select_constants_attached_body(_py: &crate::PyToken<'_>) -> u
 
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
+            push_const!("EPOLL_CLOEXEC", libc::EPOLL_CLOEXEC as i64);
             push_const!("EPOLLIN", libc::EPOLLIN as i64);
             push_const!("EPOLLPRI", libc::EPOLLPRI as i64);
             push_const!("EPOLLOUT", libc::EPOLLOUT as i64);
@@ -769,20 +770,22 @@ pub(crate) fn molt_select_epoll_attached_body(
         if let Err(err) = require_select_capability(_py, crate::OperationId::SelectEpoll) {
             return err;
         }
-        if to_i64(obj_from_bits(sizehint_bits)).is_none() {
-            return raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "sizehint must be an integer",
-            );
+        let Some(sizehint) = crate::builtins::numbers::index_c_int_from_obj(_py, sizehint_bits) else {
+            return MoltObject::none().bits();
+        };
+        let Some(flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits) else {
+            return MoltObject::none().bits();
+        };
+        if sizehint != -1 && sizehint <= 0 {
+            return raise_exception::<u64>(_py, BuiltinExc::ValueError, "negative sizehint");
         }
-        if to_i64(obj_from_bits(flags_bits)).is_none() {
-            return raise_exception::<u64>(_py, BuiltinExc::TypeError, "flags must be an integer");
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if flags != 0 && flags != libc::EPOLL_CLOEXEC {
+            return raise_exception::<u64>(_py, BuiltinExc::OSError, "invalid flags");
         }
-        match select_construct_private_object(_py, b"_EpollObject") {
-            Ok(bits) => bits,
-            Err(bits) => bits,
-        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = flags;
+        molt_select_selector_new_attached_body(_py, int_bits_from_i64(_py, SELECT_KIND_EPOLL))
     })
 }
 

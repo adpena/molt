@@ -14,7 +14,6 @@ _IO_EVENT_WRITE = 1 << 1
 _IO_EVENT_ERROR = 1 << 2
 
 _SELECT_KIND_POLL = 0
-_SELECT_KIND_EPOLL = 1
 _SELECT_KIND_KQUEUE = 2
 _SELECT_KIND_DEVPOLL = 3
 
@@ -112,6 +111,7 @@ if _HAS_POLL:
 
 if _HAS_EPOLL:
     for _name in (
+        "EPOLL_CLOEXEC",
         "EPOLLIN",
         "EPOLLPRI",
         "EPOLLOUT",
@@ -274,11 +274,6 @@ class _PollLikeObject(_SelectorBackend):
         super().__init__(kind)
 
 
-class _EpollObject(_PollLikeObject):
-    def __init__(self) -> None:
-        super().__init__(_SELECT_KIND_EPOLL)
-
-
 class _DevpollObject(_PollLikeObject):
     def __init__(self) -> None:
         super().__init__(_SELECT_KIND_DEVPOLL)
@@ -392,7 +387,7 @@ def _poll_like_wait(
 
 
 def _epoll_wait(
-    self: _EpollObject,
+    self: epoll,
     timeout: float = -1.0,
     maxevents: int = -1,
 ) -> list[tuple[int, int]]:
@@ -469,7 +464,6 @@ _PollObject.register = _poll_like_register  # type: ignore[method-assign]
 _PollObject.unregister = _poll_like_unregister  # type: ignore[method-assign]
 _PollObject.modify = _poll_like_modify  # type: ignore[method-assign]
 _PollObject.poll = _poll_like_wait  # type: ignore[method-assign]
-_EpollObject.poll = _epoll_wait  # type: ignore[method-assign]
 if _HAS_KQUEUE:
     kqueue.control = _kqueue_control  # type: ignore[method-assign]
 
@@ -488,7 +482,13 @@ if _HAS_POLL:
 
 
 if _HAS_EPOLL:
-    epoll = _MOLT_SELECT_EPOLL
+
+    class epoll(_PollLikeObject):
+        def __init__(self, sizehint: int = -1, flags: int = 0) -> None:
+            self._handle = _MOLT_SELECT_EPOLL(sizehint, flags)
+            self._closed = False
+
+        poll = _epoll_wait
 
 
 if _HAS_DEVPOLL:
