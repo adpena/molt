@@ -18,10 +18,10 @@
 
 ## Progress Summary (Generated)
 - Total audited modules: `952`
-- `intrinsic-backed`: `39`
+- `intrinsic-backed`: `38`
 - `intrinsic-partial`: `163`
 - `intrinsic-support`: `26`
-- `python-compiled`: `349`
+- `python-compiled`: `350`
 - `stub`: `375`
 - `policy-gate`: `0`
 
@@ -29,7 +29,7 @@
 ### P0 queue (Phase 2: concurrency substrate)
 - `socket`: `intrinsic-backed`
 - `select`: `intrinsic-backed`
-- `selectors`: `intrinsic-backed`
+- `selectors`: `python-compiled`
 - `threading`: `intrinsic-partial`
 - `asyncio`: `intrinsic-partial`
 
@@ -102,7 +102,6 @@
 - `quopri`
 - `secrets`
 - `select`
-- `selectors`
 - `socket`
 - `struct`
 - `sysconfig`
@@ -594,6 +593,7 @@
 - `re._compiler`
 - `re._constants`
 - `re._parser`
+- `selectors`
 - `shelve`
 - `site`
 - `smtplib`
