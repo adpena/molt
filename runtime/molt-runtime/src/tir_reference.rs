@@ -7,11 +7,11 @@ use crate::test_support::RuntimeTestTransaction;
 use crate::{PyToken, alloc_string, dec_ref_bits, exception_pending};
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use molt_ir::tir::call_targets::direct_boxed_runtime;
-use molt_ir::tir::ops::OpPayload;
+use molt_ir::tir::ops::{OpPayload, Unpack};
 use molt_obj_model::MoltObject;
 use molt_passes::tir::{
-    Completion, ConstVal, Effect, ExecutionHost, OpCode, TirFunction, TirModule, TirOp, TirType,
-    execute_with,
+    Completion, ConstVal, Effect, ExecutionHost, OpCode, TirFunction, TirOp, TirType,
+    execute_terminal,
 };
 
 // Rust checks each concrete function signature against its ABI row.
@@ -102,6 +102,41 @@ impl ExecutionHost for Invocation<'_, '_> {
         op: &TirOp,
         args: &[Object],
     ) -> Result<Effect<Object, ()>, String> {
+        if let Some(shape) = Unpack::of(op) {
+            let [sequence] = args else {
+                return Err("unpack requires one borrowed source".into());
+            };
+            let mut outputs = vec![MoltObject::none().bits(); op.results.len()];
+            let address = crate::provenance::abi::expose_address(outputs.as_mut_ptr());
+            // SAFETY: the verifier and the shared shape bind the count to
+            // this writable range. The runtime rolls back partial writes.
+            let status = unsafe {
+                match shape {
+                    Unpack::Exact => crate::object::ops::molt_unpack_sequence_attached_body(
+                        self.py,
+                        sequence.0,
+                        outputs.len() as u64,
+                        address,
+                    ),
+                    Unpack::Star { before, after } => {
+                        crate::object::ops::molt_unpack_star_attached_body(
+                            self.py,
+                            sequence.0,
+                            before as u64,
+                            after as u64,
+                            address,
+                        )
+                    }
+                }
+            };
+            dec_ref_bits(self.py, status);
+            if exception_pending(self.py) {
+                return Err("pending exception during unpack".into());
+            }
+            return Ok(Effect::Many(
+                outputs.into_iter().map(|bits| self.adopt(bits)).collect(),
+            ));
+        }
         self.operands.clear();
         self.operands.extend(args.iter().map(|word| word.0));
         if let Some(constructor) = op.fixed_sequence_constructor() {
@@ -164,7 +199,17 @@ fn length_after_alias_append_observes_the_writer() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let [list, item, alias, before, ignored, after] = std::array::from_fn(|_| {
+    let [
+        list,
+        item,
+        pair,
+        unpacked,
+        value,
+        alias,
+        before,
+        ignored,
+        after,
+    ] = std::array::from_fn(|_| {
         let id = body.fresh_value();
         body.value_types.insert(id, TirType::DynBox);
         id
@@ -173,23 +218,39 @@ fn length_after_alias_append_observes_the_writer() {
     entry.ops = vec![
         TirOp::new(OpCode::BuildList, vec![], vec![list]),
         TirOp::new(OpCode::ConstInt, vec![], vec![item]).with_payload(OpPayload::Int(7)),
-        TirOp::new(OpCode::Copy, vec![list], vec![alias]),
+        TirOp::new(OpCode::BuildTuple, vec![list, item], vec![pair]),
+        TirOp::new(OpCode::UnpackSequence, vec![pair], vec![unpacked, value]),
+        TirOp::new(OpCode::Copy, vec![unpacked], vec![alias]),
         TirOp::new(OpCode::CallRuntime, vec![list], vec![before]).with_runtime(RuntimeFn::Len),
-        TirOp::new(OpCode::CallRuntime, vec![alias, item], vec![ignored])
+        TirOp::new(OpCode::CallRuntime, vec![alias, value], vec![ignored])
             .with_runtime(RuntimeFn::ListAppend),
         TirOp::new(OpCode::CallRuntime, vec![list], vec![after]).with_runtime(RuntimeFn::Len),
     ];
     entry.terminator = molt_passes::tir::Terminator::Return {
         values: vec![before, after],
     };
-    let module = TirModule::with_own_table("alias", vec![body]);
+    let headers = [
+        molt_ir::FunctionIR {
+            name: "external".into(),
+            is_extern: true,
+            ..Default::default()
+        },
+        molt_ir::FunctionIR {
+            name: body.name.clone(),
+            params: body.param_names.clone(),
+            return_abi: body.return_abi,
+            ..Default::default()
+        },
+    ];
+    let table = molt_ir::FunctionTable::of(&headers);
+    let wire = molt_ir::tir::serialize::serialize_tir_function(&body, &table).unwrap();
     RuntimeTestTransaction::with_explicit_capabilities("", |py| {
         let mut host = Invocation {
             py,
             owned: Vec::new(),
             operands: Vec::new(),
         };
-        let outcome = execute_with(&module, module.ids[0], &mut host, &[], 64, |_| {})
+        let outcome = execute_terminal(&headers, vec![None, Some(wire)], &mut host, 64, |_| {})
             .expect("execute the length writer");
         let Completion::Return(words) = outcome else {
             panic!("unexpected exception")

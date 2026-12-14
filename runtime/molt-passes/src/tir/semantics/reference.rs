@@ -79,6 +79,7 @@ pub enum Effect<W, E> {
     Done,
     One(W),
     Pair(W, W),
+    Many(Vec<W>),
     Raised(E),
 }
 
@@ -347,6 +348,9 @@ impl<'a, W: Clone> Verified<'a, W> {
                         values.insert(*id, result);
                         values.insert(*flag, overflow);
                     }
+                    (ids, Effect::Many(words)) if ids.len() == words.len() => {
+                        values.extend(ids.iter().copied().zip(words));
+                    }
                     _ => return Err(format!("invalid result count at {next:?}/{index}")),
                 }
             }
@@ -437,6 +441,40 @@ pub fn execute_with<H: ExecutionHost>(
     observe: impl FnMut(OpCode),
 ) -> Result<Completion<H::Word, H::Exception>, String> {
     Verified::linked(module, entry)?.interpret(host, inputs, fuel, observe)
+}
+
+/// Relocate the same terminal rows as the native and JIT readers. The
+/// entry is selected by the document contract. Never invoke a declaration
+/// as a local body, synthesize one for an external, or rerun a pass here.
+#[cfg(feature = "reference")]
+pub fn execute_terminal<H: ExecutionHost>(
+    declarations: &[crate::FunctionIR],
+    wires: Vec<Option<impl AsRef<[u8]>>>,
+    host: &mut H,
+    fuel: usize,
+    observe: impl FnMut(OpCode),
+) -> Result<Completion<H::Word, H::Exception>, String> {
+    let mut functions = Vec::with_capacity(wires.len());
+    let mut entry = None;
+    molt_ir::tir::serialize::read_terminal_functions(
+        declarations,
+        wires,
+        |id, declaration, body| {
+            if let Some(body) = body {
+                if declaration.name == molt_ir::PROGRAM_ENTRY_SYMBOL {
+                    entry = Some(id);
+                }
+                functions.push((id, body));
+            }
+        },
+    )?;
+    let entry = entry.ok_or("missing local program entry")?;
+    let module = TirModule::from_document(
+        molt_ir::PROGRAM_ENTRY_SYMBOL,
+        molt_ir::FunctionTable::of(declarations),
+        functions,
+    );
+    execute_with(&module, entry, host, &[], fuel, observe)
 }
 
 /// Callers compare before and after observations independently of pass statistics.

@@ -13,7 +13,7 @@ use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use super::builder::{CodegenBuilder, SiteBody};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{OpCode, OpPayload, TirOp};
+use crate::tir::ops::{OpCode, TirOp, Unpack};
 use crate::tir::types::TirType;
 
 /// One borrowed word range in an entry array this operation owns: its
@@ -454,32 +454,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             OpKind::UnpackSequence | OpKind::UnpackStar => self.unpack_op(b, op),
             _ => false,
         }
-    }
-}
-
-/// Which unpack entry an unpack op calls.
-#[derive(Clone, Copy)]
-enum Unpack {
-    /// `UnpackSequence`: exactly one target per result.
-    Exact,
-    /// `UnpackStar`: `before` targets, the starred list, then `after`.
-    Star { before: usize, after: usize },
-}
-
-impl Unpack {
-    /// The shape of `op`, or None for a malformed op. The verifier admits a
-    /// star only on `UnpackStar`; an exact unpack is the opcode or, for an
-    /// op the lift preserved, its origin kind.
-    fn of(op: &TirOp) -> Option<Self> {
-        if let OpPayload::Star(shape) = op.payload {
-            return Some(Self::Star {
-                before: shape.before as usize,
-                after: shape.after(op.results.len())?,
-            });
-        }
-        (matches!(op.payload, OpPayload::None)
-            && (op.opcode == OpCode::UnpackSequence || op.origin == Some(OpKind::UnpackSequence)))
-        .then_some(Self::Exact)
     }
 }
 

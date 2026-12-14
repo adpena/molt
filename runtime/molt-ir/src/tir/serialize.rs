@@ -576,6 +576,46 @@ pub fn deserialize_tir_function(
     bind_function(artifact, resolve).ok()
 }
 
+/// Read terminal TIR from a declaration-only document. Every operand that
+/// refers to a function is relocated against the complete row order, even
+/// when its target is external. A consumed wire can be dropped immediately.
+/// Clients own the destination and discard it on the first failed row.
+pub fn read_terminal_functions(
+    declarations: &[crate::FunctionIR],
+    wires: Vec<Option<impl AsRef<[u8]>>>,
+    mut accept: impl FnMut(crate::FunctionId, &crate::FunctionIR, Option<TirFunction>),
+) -> Result<(), String> {
+    if declarations.len() != wires.len() {
+        return Err("terminal body row count differs from the declaration table".into());
+    }
+    let by_symbol = crate::function_table::function_ids_by_symbol(declarations);
+    if by_symbol.len() != declarations.len() || declarations.iter().any(|row| !row.ops.is_empty()) {
+        return Err("terminal declarations have source operations or duplicate symbols".into());
+    }
+    for (position, (declaration, wire)) in declarations.iter().zip(wires).enumerate() {
+        let body = match (declaration.is_extern, wire) {
+            (true, None) => None,
+            (false, Some(bytes)) => Some(
+                deserialize_tir_function(bytes.as_ref(), &|name| by_symbol.get(name).copied())
+                    .filter(|body| {
+                        body.name == declaration.name
+                            && body.return_abi == declaration.return_abi
+                            && body.param_names == declaration.params
+                    })
+                    .ok_or_else(|| format!("invalid terminal body for `{}`", declaration.name))?,
+            ),
+            _ => {
+                return Err(format!(
+                    "terminal body ownership differs for `{}`",
+                    declaration.name
+                ));
+            }
+        };
+        accept(crate::FunctionId::from_index(position), declaration, body);
+    }
+    Ok(())
+}
+
 /// Lossless, editable text. The caller supplies the same symbol table as for
 /// cache publication. Integer float bits survive JSON, even for NaNs and -0.
 pub fn print_function_text(

@@ -1240,6 +1240,33 @@ pub fn alloc_task_operands<T>(operands: &[T]) -> (&T, &[T]) {
         .expect("alloc_task names the function whose code the task runs")
 }
 
+/// Which unpack entry an unpack op calls.
+#[derive(Clone, Copy)]
+pub enum Unpack {
+    /// `UnpackSequence`: exactly one target per result.
+    Exact,
+    /// `UnpackStar`: `before` targets, the starred list, then `after`.
+    Star { before: usize, after: usize },
+}
+
+impl Unpack {
+    /// The shape of `op`, or None for a malformed op. The verifier admits a
+    /// star only on `UnpackStar`; an exact unpack is the opcode or, for an
+    /// op the lift preserved, its origin kind.
+    pub fn of(op: &TirOp) -> Option<Self> {
+        if let OpPayload::Star(shape) = op.payload {
+            return Some(Self::Star {
+                before: shape.before as usize,
+                after: shape.after(op.results.len())?,
+            });
+        }
+        (matches!(op.payload, OpPayload::None)
+            && (op.opcode == OpCode::UnpackSequence
+                || op.origin == Some(crate::OpKind::UnpackSequence)))
+        .then_some(Self::Exact)
+    }
+}
+
 impl TirOp {
     pub fn flags(&self) -> TirOpFlags {
         self.flags
