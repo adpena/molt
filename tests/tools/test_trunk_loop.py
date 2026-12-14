@@ -1305,6 +1305,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
             )
             record["landing"] = {"purpose": purpose.value}
         (runs / run_id / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        marker = trunk_loop._open_run_marker(runs / run_id / "run.json")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"c0ffee/farm/runs/{run_id}/run.json", encoding="utf-8")
     collected: list[str] = []
     cancelled: list[str] = []
     retired: list[str] = []

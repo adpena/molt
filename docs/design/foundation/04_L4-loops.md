@@ -614,3 +614,400 @@ canonicalization + multi-arg-header unroll generalization → unblocks loop_unro
 WITH (a)/(b) so the passes are non-inert and the observation path is exercised by
 real differential tests (the exception-mid-loop soundness case). The gate fix is a
 ~30-line change trivially re-applied as the last step of (c).
+
+## 10. Closed-world loop analysis: the end state (2026-12-13)
+
+**Status: design, not built.** This section replaces every loop fusion that the
+front half recognized by syntax: the split-count kernel, the bounded bytearray
+fill, the counted `while`, the sum, product, minimum and maximum reductions and
+the dictionary-get increment. A census of pinned CPython 3.15.2 `Lib` (612
+files), SQLGlot 30.24.0 and Django 6.1.2 found 0 to 5 sites of each shape; the
+general forms have 90 to 1,252 Lib sites. One TIR analysis owns loop facts. It
+proves them from closed-world premises, so the fast loop carries no guard.
+
+The analysis extends the scalar evolution and value-range analyses that
+already exist. It adds no second optimizer for the same facts. Sections 1-9
+above stay HF-573's history; this section owns the end state.
+
+### 10.1 What exists, what is defective, what this replaces
+
+What exists in `runtime/molt-passes/src/tir/passes` (keep and extend):
+
+| Pass or analysis | Role today |
+| --- | --- |
+| `scev` (`ScevExpr`, `TripCount` in `molt-ir/src/tir/numeric_facts.rs:443-492`) | Affine `AddRec {start, +, step}` per header argument. Refuses a degree-2 recurrence (soundness rule 3) and any increment without `NoSignedWrap` (rule 1). |
+| `value_range` | Intervals from SCEV, edge-scoped guard narrowing, container lengths and `len(c)` symbols. |
+| `counted_loop` | The one `CountedLoop` descriptor for `for i in range(...)`. |
+| `range_devirt`, `iter_devirt` | Remove the iterator protocol from `range` and exact-list loops. |
+| `bce` | Thin consumer: marks `ProofKind::BoundsChecked` from value-range queries. |
+| `checked_int_loops` | HF-857: loop versioning with exact transfer for exact-int accumulators. |
+| `loop_unroll`, `licm`, `strength_reduction`, `branchless_count`, `poll_strip_mining` | Consumers of the facts above. |
+
+What is defective or dead:
+
+- **Length facts ignore position (HF-204).** `value_range/lengths.rs` records
+  a `BuildList` length and a `len(c)` symbol once per function. A later `pop`
+  does not end either fact. `bce` has no length-writer check, so the first
+  loop shape it fires on can make an unchecked read out of bounds.
+- **`iter_devirt` reads the length once.** It replaces `GetIter` with one
+  `len` in the setup block (`iter_devirt/transform.rs:18-24`) and admits any
+  exact list defined outside the loop. CPython's list iterator reads the
+  length at every step. A body that appends or pops changes the trip count in
+  CPython and not in Molt. This is HF-204's defect in a second producer.
+- **The fact depends on the representation.** SCEV rule 1 forms an `AddRec`
+  only from an increment flagged `NoSignedWrap`. A Python `int` add never
+  wraps, so the recurrence is exact over the integers whatever the carrier.
+  The flag answers a different question: does the value fit `i64`?
+- **IV strength reduction (section 3.6) was never built.**
+- **`vectorize.rs` is deleted.** `05_L2-simd.md` still cites it as live.
+
+What this replaces:
+
+- The front-half fusions: `LoopIndexStart`/`LoopIndexNext`, `VecSum`,
+  `VecProd`, `VecMin`, `VecMax`, `BytearrayFillRange`, `DictStrIntInc`,
+  `StringSplitWsDictInc`, `StringSplitSepDictInc` and `OrdAt`. Each is a
+  syntactic recognizer in `runtime/molt-backend/src/source_bodies/loops.rs`,
+  `source_bodies.rs` or `source_bodies/calls.rs`, with a Python twin and a
+  backend lowering in `molt-backend-native/src/codegen_ssa` or the generated
+  runtime-call map.
+- The position-blind tables in `value_range/lengths.rs` and the once-read
+  length in `iter_devirt`.
+- The `NoSignedWrap` precondition on `AddRec`.
+
+### 10.2 Facts and lattices
+
+All three facts live in one cached analysis, `LoopFacts`, keyed on the loop
+forest. `scev` and `value_range` become its two halves; no consumer reads a
+copy.
+
+**Chains of recurrences.** Each exact-int SSA value in a loop gets a chain
+of recurrences (CR) over that loop, after Bachmann, Wang and Zima:
+`{φ0, ⊙1, φ1, ..., ⊙k, φk}` with each `⊙` in `{+, *}`. `{s, +, c}` is an
+affine induction variable. `total += i` over `{0, +, 1}` is
+`{t0, +, 0, +, 1}`, a degree-2 polynomial. `x *= 2` is `{x0, *, 2}`. In a
+nest, a coefficient may itself be a CR of an outer loop (multivariate CRs,
+Kislenkov, Mitrofanov and Zima). The algebra (CR addition, multiplication by
+an invariant, CR times CR) follows van Engelen's rules.
+
+The per-value lattice is `⊥ < Constant < Invariant(v) < CR(k) < ⊤`, with
+length `k` capped at 3. The fixpoint initializes header arguments to `⊥`,
+evaluates blocks of each loop in reverse postorder, inner loops first, and
+joins at headers: equal forms stay; any two different forms, a form longer
+than 3, or a coefficient that varies in the loop go to `⊤`.
+
+Termination: every transfer function is monotone, and a value changes at most
+twice (`⊥` to one form, that form to `⊤`), because a join of two distinct
+forms goes straight to `⊤`. The worklist therefore runs at most `2·V` value
+changes, and each change revisits only that value's users.
+
+Soundness: the CR is a fact about mathematical integers. It needs only that
+each operand is an exact `int` (or `bool`, whose `+` and `*` return exact
+`int`) and that each operator is the builtin one (10.3). It does not need
+`NoSignedWrap`. Whether the value fits `i64` is a separate range question
+(premise 5), answered from the CR and the trip count.
+
+**Reductions.** A reduction is a header argument `r` with one preheader
+incoming `r0` and, on every back edge, `r' = r ⊕ x`, where the loop uses `r`
+only as the left operand of that `⊕`. The operator comes from one closed
+table:
+
+| `⊕` on exact operands | Associative | Commutative | Kind |
+| --- | --- | --- | --- |
+| `int +`, `int *` | yes, exact over Z | yes | `Reassociable` |
+| `min`, `max` on `int` | yes | yes | `Reassociable` |
+| `min`, `max` on `float` | no: NaN order decides | no | `Ordered` |
+| `float +`, `float *` | no | yes | `Ordered` |
+| `str +` | yes | no | `Ordered` |
+| `d[k] += 1`, `d[k] = d.get(k, 0) + 1` with exact `str` or `int` keys | per key | yes | `Histogram` |
+
+The lattice per header argument is `⊥ < Reduction{op, kind} < ⊤`, joined like
+the CR lattice and with the same termination argument. A scalar loop needs
+neither associativity nor commutativity to keep the accumulator raw. A
+`Reassociable` kind also licenses interleaved accumulators and the SIMD
+widening that `05_L2-simd.md` owns. `Ordered` forbids both. Histograms follow
+Ginsbach and O'Boyle's general reductions.
+
+**Inequality graph for bounds.** After Bodík, Gupta and Sarkar (ABCD): the
+nodes are exact-int SSA values and length versions; an edge `a → b` with
+weight `c` states `b ≤ a + c`. Sources of edges: edge-scoped guards (an `Lt`
+true edge gives `i ≤ n - 1` in the dominated region), CR monotonicity with
+the trip count, and `0 ≤ len@v ≤ isize::MAX`. The query `i < len(c)` is a
+demand-driven shortest-path test from `len(c)@v` to `i` with weight at most
+`-1`. The graph replaces `value_range`'s `symbolic_lt_bound` and `len_of`
+maps, which are its one-edge special case.
+
+A **length version** `len(c)@v` is an SSA name for the length of container
+`c` at a program point. Each possible length write to `c` begins a new
+version (10.6). A fact about `len(c)@v` holds only where `v` reaches. This is
+HF-204's position-aware length.
+
+### 10.3 Closed-world premises: proof, not guard
+
+Each fact is a proof because a whole-program premise names every possible
+writer. When a writer exists, the pass refuses the fact and records a typed
+`LoopFactRefusal` (one closed enum, spelled like `InlineWhyNot` in
+`call_facts/model.rs:170`). The fact graph reports it at the loop's source
+site in this form:
+
+```text
+loop-facts: refused <fact> for <value> at <file>:<line>: <refusal> (<writer> at <file>:<line>)
+```
+
+| # | Premise | Fact it licenses | Possible writer: the pass refuses | `LoopFactRefusal` |
+| --- | --- | --- | --- | --- |
+| 1 | `range`, `len`, `enumerate`, `zip`, `sum`, `min`, `max`, `ord` reach the loop through a proven builtin load (the `IdentityMask` in `molt-python-identity`; `call_binding/builtin_loads.rs`) | The trip count, the element source and the reduction operator | A store to the module global of that name, `builtins.<name> = ...`, `del`, or a `globals()` mapping write that discovery records for the name | `BuiltinRebound` |
+| 2 | Each operand has an exact type from typed SSA (`exact_result_proof`): `int`, `bool`, `float`, `str`, `list`, `bytearray`, `dict` | Operator meaning, element type, no Python callback | A type fact that joins a subclass or a user class; the refusal names the producer of the inexact fact | `InexactOperand` |
+| 3 | Builtin operators are fixed. CPython itself rejects attribute stores on builtin types; spec 0216 excludes runtime monkeypatching of user classes | `⊕` is the table row, not a dispatch | For a user class only: a store to the class dictionary of a dunder the loop uses (`C.__add__ = f`, `setattr(C, ...)`) that reaches the class | `OperatorWriter` |
+| 4 | No other writer changes the container's length between the length read and the use: the container does not escape to a call whose effect summary may write it, to a global, a cell, a heap object or another thread | `len(c)@v` holds in the loop; a bounds check hoists | A length-writing op on `c` or an alias in the loop (`append`, `extend`, `insert`, `pop`, `remove`, `clear`, `del c[...]`, a slice store, in-place `+=` or `*=`); a call with a may-write summary; publication to a thread-visible location. `str`, `bytes` and `tuple` have no length writer | `LengthWriter`, `Published` |
+| 5 | The IV stays in `i64` with no per-iteration check: from the CR `{s, +, k}` and the trip count, the analysis computes the last body value and the final failed-guard value `last + k` in `i128`; both lie in `i64` | A raw `i64` carrier with plain `add` | No writer: the refusal names the producer of an unbounded `start`, `stop` or `step` (for example `int(text)`). The loop then takes one preheader test or `checked_int_loops` versioning, never a check per iteration | `UnboundedBound` |
+| 6 | No frame-local writer reaches a frame of this function: no `frame.f_locals` store (a write-through proxy since PEP 667), no `sys.settrace` or `sys.monitoring` registration whose callback can write locals. The whole-program frame-locals writer fact of HF-901 is the one authority; this pass reads it | The IV and accumulator live only in SSA inside the loop | A reachable `f_locals` store or trace or monitoring registration, by call-graph reachability to this function | `FrameWriter` |
+
+Premise 5 is where `len`-derived bounds pay: `range(len(xs))` has
+`0 ≤ stop ≤ isize::MAX < i64::MAX`, so no test exists at all. Today
+`iter_devirt` uses this argument for its own `+1` counter
+(`iter_devirt/transform.rs:131-143`).
+
+### 10.4 Transformations as late-TIR bodies
+
+Each transformation emits late TIR over primitives that every backend already
+lowers: block arguments, `Add`, `Lt`, `CondBranch`, `Index` and `StoreIndex`
+carrying `BoundsChecked`, `IsInlineInt`, `UnboxInlineInt`, `CheckedAdd` and
+the exact-transfer edges of `checked_int_loops`. None adds an emitter family.
+
+**Counted loop.** The `range_devirt` shape, with the IV as a raw `i64` header
+argument when premise 5 holds:
+
+```text
+preheader:  br H(s_raw, acc0, ...)
+H(iv, acc, ...):  c = Lt(iv, stop_raw); cond_br c, Body, Exit
+Body:  ...; iv' = Add(iv, k); br H(iv', acc', ...)
+```
+
+The IV is boxed only where a use needs a Python object. `LoopIndexStart` and
+`LoopIndexNext` have no remaining producer and leave the op table. The counted
+`while i < n:` loop is the same shape; no recognizer for it exists.
+
+**Reduction.** The accumulator becomes a raw `i64` or `f64` header argument.
+It is boxed once on each loop exit and on each exception edge where it is
+live (10.6). For an exact-int `+` without a proven range, the update is
+`CheckedAdd` with exact transfer, which `checked_int_loops` already emits.
+`sum(xs)` over an exact `list` is the `iter_devirt` loop plus this
+reduction, inlined from the builtin's late-TIR body; `VecSum` and its
+siblings have no remaining producer.
+
+**Bounded fill.** `for i in range(a, b): buf[i] = v` with `buf` an exact
+`bytearray` or `list`, `v` invariant and premise 4: the hoisted bounds check
+below proves every store, and the body becomes one unchecked `StoreIndex`.
+LLVM's loop-idiom pass turns that loop into `memset`. Cranelift keeps the
+loop. TIR has no bulk-store primitive. Decision 1 rules on adding one.
+
+**Hoisted bounds check.** For `Index(c, f)` or `StoreIndex(c, f, x)` where `f`
+is `{a, +, k}` over a counted loop with trip count `n` and `len(c)@v` is
+invariant in the loop: the preheader computes the first and last index in
+`i128` and tests `0 ≤ min ∧ max < len(c)@v`. The test is exact (if and only
+if every access is in bounds), has no effect and cannot raise. On success the
+fast loop runs with every access marked `BoundsChecked`. On failure the
+original loop runs unchanged and raises `IndexError` at the first
+out-of-bounds iteration, or wraps a negative index as Python does. The
+versioning reuses `region_clone` and the shared SSA updater, as
+`checked_int_loops` does.
+
+### 10.5 Clients in census order
+
+The census (pinned CPython 3.15.2 `Lib` without tests, SQLGlot 30.24.0,
+Django 6.1.2, and the 96 micro-benchmarks in `bench/` and
+`tests/benchmarks/`) counts general forms, not the fused shapes:
+
+| Client | Lib | SQLGlot | Django | Bench | Fact |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `for ... in range(...)` | 197 | 11 | 39 | 46 | CR, premise 5 |
+| `for` with an accumulator | 90 | 10 | 39 | 37 | Reduction |
+| Augmented assignment to a name (any site) | 1,252 | 89 | 326 | 175 | CR or reduction when in a loop |
+| Subscript augmented assignment (`d[k] += 1`) | 96 | 13 | 22 | 11 | Histogram |
+| Affine `while` | 18 | 3 | 3 | 69 | CR |
+| `d[k] = d.get(k, 0) + 1` | 4 | 0 | 1 | 0 | Histogram |
+| `ord(s[i])` | 4 | 0 | 0 | 3 | CR index into immutable `str` |
+| `sum(...)` of a loop (benchmark free rider) | 5 | 0 | 0 | 8 | Reduction |
+| Bounded `bytearray` fill (free rider) | 0 | 0 | 0 | 2 | Hoisted bounds check |
+| `split()` count (free rider) | 0 | 0 | 0 | 0 | Histogram over a split loop |
+
+Expected retired instructions per iteration on arm64, from the instruction
+sequence each body lowers to; slice proofs measure them. The C reference is
+`clang -O2` on the same loop with the same per-iteration work (clang replaces
+a pure sum by its closed form; so does this design when no observer exists,
+by CR final-value replacement, and both then cost 0 per iteration).
+
+| Loop | Today | Target body | Target | C | Ratio |
+| --- | --- | --- | ---: | ---: | ---: |
+| `for i in range(n): total += i` | 361 (`call_anatomy.md` 2.3); branchy body 2.09G/30M ≈ 70 on LLVM (stage 6) | `add`, `add`, `cmp`, `b.lt`; poll amortized by `poll_strip_mining` | 4-5 | 4 | ≤1.25 |
+| `for x in xs: total += x`, exact `list[int]` | generic iterator | `ldr`, tag test (2), unbox, `adds`, `b.vs`, index `add`, `cmp`, `b.lt` | 9 | 4 | 2.25 |
+| `ord(s[i])` over ASCII `str` | `OrdAt` fusion | `ldrb`, `add`, `add`, `cmp`, `b.lt` | 5 | 4 | 1.25 |
+| `d[k] += 1`, exact `str` key | two hash lookups | one find-or-insert, cached hash | ≈ 25 | ≈ 15-20 | ≤1.7 |
+| bounded fill, `bytearray` | `BytearrayFillRange` | `strb`, `add`, `cmp`, `b.lt` (LLVM: `memset`) | 4 (LLVM ≈ 0.1/byte) | ≈ 0.1/byte | over the bar on Cranelift |
+
+Two rows miss the bar and stay open in the ledger. The list sum pays the tag
+test until a list storage fact proves every element an inline int; that fact
+belongs to the list layout owner, not to this analysis. The Cranelift fill
+misses until decision 1 is ruled.
+
+### 10.6 Invalidation, exception order and frame state
+
+What ends a fact:
+
+- **A length version ends** at any op from premise 4's writer list on `c` or
+  on a value that may alias `c`, at any call whose effect summary may write a
+  container reachable from its arguments, and at publication. After
+  publication, every read of the length is its own version: another thread
+  or an opaque call may write it. A finalizer cannot reach an unpublished
+  container, so releases inside the loop do not end the version
+  (`finalizer_loop_append_release.py` is the differential that watches this).
+- **A CR ends** at a header argument with a second distinct incoming value,
+  including re-entry through an exception edge (`value_range/tests.rs`
+  already checks that bypass and re-entry license no hull), and at a
+  premise-6 writer. The cold slow loop of `checked_int_loops` is irreducible
+  and gets no facts.
+- **A reduction ends** when the loop uses the accumulator anywhere except the
+  update. The value keeps its CR or checked carrier.
+
+How a transformed loop keeps exception order and frame state:
+
+- No transformation reorders, adds or removes an op that can raise. Every
+  `CheckException`, call and store keeps its place.
+- A raw IV or accumulator crosses an exception edge as a raw value and is
+  boxed at the landing, before the handler or the traceback can read it.
+  Python ints are exact, so the boxed value equals the value CPython holds
+  after the same number of updates. The frame home for `i` and `total` is
+  written on those edges and at loop exit only; `frame_home_loop_observation.py`
+  checks the observable state.
+- The hoisted bounds check is exact and effect-free. When it fails, the
+  unmodified loop runs, every earlier iteration's effects happen, and the
+  first out-of-bounds access raises at its own source line.
+- Interleaved accumulators (`Reassociable` only) give the same final value
+  over Z. Each partial sum keeps its exact transfer, so a bigint result is
+  exact. Floats are never reassociated.
+
+### 10.7 Slices
+
+Each slice lands alone, deletes what it replaces in the same change, and
+proves itself with a differential family plus instructions retired on named
+programs, interleaved against its base per `docs/BENCHMARKING.md`.
+
+1. **Length versions and the inequality graph (closes HF-204's length part).**
+   Replace `value_range/lengths.rs`'s tables and `symbolic_lt_bound`/`len_of`
+   with length versions and the graph. `iter_devirt` admits a list only when
+   no length writer is in the loop; otherwise it reads `len` at each step, as
+   CPython does. The IR verifier rederives each `BoundsChecked` fact (HF-204's
+   end condition). Proof: `iterator_mutation_during_iter.py`,
+   `list_slice_lifecycle.py`, `finalizer_loop_append_release.py`, and
+   HF-204's `xs[n - 1]` after `xs.pop()` only if no existing case catches
+   it; instructions on `bench_sum_list.py` and `bench_range_iter.py`.
+   Deletes: the position-blind tables. No Python twin owns this.
+2. **Chains of recurrences over Z and premise 5.** `ScevExpr` becomes the CR
+   form; `NoSignedWrap` leaves the fact and stays a representation flag;
+   counted `for` and `while` loops get raw IVs with no per-iteration check.
+   Proof: `builtins_symbol_range_4d55af37.py`, `counted_loop_unroll.py`,
+   `counted_loop_unroll_exception.py`, `checked_loop_unproven_bound.py`
+   (premise 5 refused), `callback_frame_locals_writer.py` (premise 6), plus range bounds near `i64::MAX` and negative steps if no
+   case covers them; instructions on `bench_sum.py`,
+   `bench_deeply_nested_loop.py` and `bench_loop_invariant_shift.py`.
+   Deletes: `LoopIndexStart`/`LoopIndexNext` and their lowering, the
+   counted-loop arms of `source_bodies/loops.rs`, and the counted-loop parts
+   of `src/molt/frontend/lowering/loop_lowering.py` and
+   `src/molt/frontend/visitors/statement_control_flow.py`.
+3. **Reductions and histograms.** The reduction fact, raw accumulators with
+   edge boxing, `sum`/`min`/`max`/`prod` as late-TIR bodies over the
+   `iter_devirt` loop, and histogram updates as one find-or-insert runtime
+   call. Proof: `builtin_reductions.py`, `fused_loop_semantics.py`,
+   `checked_loop_inline_bound.py`, plus bigint overflow mid-sum, NaN
+   order for float `min`/`max` and an accumulator read in a handler if no
+   case covers them; instructions on `bench_sum_list.py` and
+   `bench_counter_words.py`. Deletes: `VecSum`, `VecProd`, `VecMin`,
+   `VecMax`, `DictStrIntInc`, `StringSplitWsDictInc`, `StringSplitSepDictInc`
+   with their op rows and lowering, the reduction and split arms of
+   `source_bodies/loops.rs` and `source_bodies.rs`,
+   `src/molt/frontend/visitors/call_reductions.py`, and the dict-increment
+   parts of `statement_assignments.py` and
+   `serialization_collection_ops.py`.
+4. **Hoisted bounds checks and bounded fill.** Loop versioning on the exact
+   preheader test; `ord(s[i])` as `Index` plus `ord` on an exact `str`.
+   Proof: `bytes_bytearray_ops.py`, `builtin_chr_ord.py`,
+   `checked_loop_short_ascii.py`, plus an out-of-bounds index at iteration
+   `k` after visible effects if no case covers it; instructions on the
+   bench fill and `ord` programs. Deletes: `BytearrayFillRange` and `OrdAt`
+   with their lowering, the remaining arms of `source_bodies/loops.rs` and
+   `source_bodies/calls.rs`, `serialization_loop_string_async_ops.py`, and
+   the `ord` part of `call_dispatch_builtin_scalar.py`.
+
+### 10.8 Sources, prior art and rejected alternatives
+
+| Source | Use here | License or access |
+| --- | --- | --- |
+| Bachmann, Wang, Zima, "Chains of Recurrences: a Method to Expedite the Evaluation of Closed-form Functions", ISSAC 1994, 242-249 | The CR form | Paper; ideas only |
+| Zima, "Simplification and Optimization Transformations of Chains of Recurrences", ISSAC 1995, 42-50; Kislenkov, Mitrofanov, Zima, ISSAC 1998 | CR simplification; multivariate CRs | Paper |
+| van Engelen, "Efficient Symbolic Analysis for Optimizing Compilers", CC 2001, LNCS 2027, 118-132 | CR algebra for induction variables | Paper |
+| Gerlek, Stoltz, Wolfe, "Beyond Induction Variables", TOPLAS 17(1), 1995, 85-122 | SSA-driven sequence classes (polynomial, geometric, periodic, wrap-around) | Paper; title, venue, volume, pages 85-122 and DOI 10.1145/200994.201003 verified; Gerlek as author and Wolfe as adviser verified through Gerlek's thesis; Stoltz as co-author not verified |
+| LLVM `ScalarEvolution.cpp` and `LoopIdiomRecognize` | Reference implementation; cites the CR papers | Apache-2.0 with LLVM exception; ideas only, no code copied |
+| Pottenger, Eigenmann, "Idiom Recognition in the Polaris Parallelizing Compiler", ICS 1995, 444-448 | Reduction and induction recognition by pattern | Paper |
+| Ginsbach, O'Boyle, "Discovery and Exploitation of General Reductions: a Constraint Based Approach", CGO 2017, 269-280 | General and histogram reductions | Paper |
+| Bodík, Gupta, Sarkar, "ABCD: Eliminating Array Bounds Checks on Demand", PLDI 2000, 321-333 | The inequality graph and demand-driven query | Paper |
+| Würthinger, Wimmer, Mössenböck, PPPJ 2007; Science of Computer Programming 74, 2009 | Bounds-check elimination with loop hoisting, backed by deoptimization | Paper |
+| Alive2, PLDI 2021 | Bounded translation validation; it checks loops only to an unroll bound | Paper; tool MIT |
+
+Work from 2023-2026 I found, and what each must speculate that Molt proves:
+
+- **Codon** (CC 2023) compiles a static Python dialect. Its `int` is 64-bit
+  and wraps, so it gains the raw IV by changing semantics. Molt keeps exact
+  ints and proves the range (premise 5) or versions with exact transfer.
+- **mypyc** native `i64` wraps without a check; its `int` is arbitrary
+  precision and pays a tagged check per operation. Molt proves the fit from
+  the CR and trip count, or checks once per loop.
+- **LPython** (SciPy 2024) runs loop unrolling and vectorization as
+  ASR-to-ASR passes over type-annotated code. It assumes annotations; Molt's
+  types come from whole-program typed SSA.
+- **Static basic-block versioning for AOT Scheme** (ECOOP 2024) removes type
+  and bounds checks by versioning blocks on runtime types, with a version
+  limit. Molt's closed world proves most of those types, so a version exists
+  only where a writer exists.
+- **Concrete type inference with ML and SMT** (OOPSLA 2023) and **Ductape**
+  (SAS 2025) infer types for AOT compilation of dynamic programs; neither
+  claims a closed world for builtins or operators.
+- **JIT systems** (HotSpot, PyPy, V8) guard builtin identity, operator
+  meaning and container length, and deoptimize on a miss. Molt names each
+  possible writer instead (10.3), so the fast loop carries no guard, and a
+  refusal is a compile-time diagnostic, not a runtime exit.
+- **Verified scalar evolution:** my search found no mechanized proof of CR
+  or SCEV algebra. Trivet (arXiv 2609.19583) validates LLVM rewrites in Lean
+  but gives no unbounded guarantee for loops. Molt's route is HF-1029's: the
+  IR verifier rederives each check-removing fact, and the checked profile
+  runs each fact's witness. The CR rewrite rules belong in
+  `formal/lean/MoltTIR` next to the TIR model.
+
+Rejected alternatives:
+
+- **Polyhedral model (Polly, Pluto).** It handles affine nests with static
+  control. Python loops carry calls, exceptions and dynamic containers;
+  the census finds almost no affine array nests outside NumPy, which ships
+  its own kernels.
+- **AST or syntax idioms (the deleted fusions).** Each fires on one spelling
+  and has 0-5 Lib sites. The general facts cover the 90-1,252 sites of the
+  same mechanisms, on every backend, and keep one authority.
+- **Runtime speculation with deoptimization.** It needs guards, side exits
+  and frame reconstruction on a miss. The closed world already names every
+  writer; where one exists, exact versioning (`checked_int_loops`, the
+  hoisted check) keeps a correct slow path without speculation.
+
+### 10.9 Decisions (ruled 2026-12-13, integrator)
+
+1. **No bulk-fill primitive.** Bounded fill stays a loop of unchecked
+   `StoreIndex`. The census finds 0 Lib, SQLGlot or Django sites and 2
+   benchmark sites. LLVM turns the loop into `memset`. The Cranelift miss of
+   the 2x bar on long fills is a measured row in the ledger, not a reason for
+   a new emitter family.
+2. **A published container's length is a fresh version at every read.** Its
+   loops keep per-access bounds checks. The future premise that would lift
+   this is a lock or ownership fact: a proof that the loop holds the
+   container's critical section, or owns the container exclusively, for the
+   whole loop. No such fact exists today.
+3. **Frame-local writers refuse only reachable functions.** Premise 6 refuses
+   a function only when a frame-locals writer can reach one of its frames
+   through the call graph. HF-901's whole-program fact is the one authority.
