@@ -1260,12 +1260,10 @@ def _prerequisite_assessment(
 
     syntax_owner = ROOT / "src/molt/compiler_analysis/python_syntax.py"
 
-    def namespace_paths() -> tuple[Path, ...]:
-        return tuple(
-            path
-            for path in sorted(stdlib.STDLIB_ROOT.rglob("*.py"))
-            if not path.name.startswith(".")
-        )
+    analysis_target = _parse_target_python_version(DEFAULT_TARGET_PYTHON_SHORT_VERSION)
+
+    def namespace_paths() -> tuple[tuple[Path, Path], ...]:
+        return tuple(stdlib._provider_sources(analysis_target))
 
     left = set(before.modules) | set(before.py_modules)
     right = set(after.modules) | set(after.py_modules)
@@ -1290,7 +1288,9 @@ def _prerequisite_assessment(
         ),
     )
     namespace = namespace_paths()
-    current_paths = {stdlib._module_name(path): path for path in namespace}
+    current_paths = {
+        stdlib._module_entry(logical)[0]: path for logical, path in namespace
+    }
     needs_status = any(
         names & current_paths.keys()
         for change, names, _ in changes
@@ -1302,7 +1302,7 @@ def _prerequisite_assessment(
     # Absence needs only namespace membership; removed names need physical
     # retention facts. Added/changed status needs the full namespace, once.
     paths = (
-        (*namespace, stdlib.STDLIB_FULL_COVERAGE_MANIFEST, numeric.SOURCE)
+        (*current_paths.values(), stdlib.STDLIB_FULL_COVERAGE_MANIFEST, numeric.SOURCE)
         if needs_status
         else (*removed_paths, numeric.SOURCE)
     )
@@ -1310,7 +1310,6 @@ def _prerequisite_assessment(
         path: capture_stable_regular_file(path, label="source assessment input")[0]
         for path in paths
     }
-    analysis_target = _parse_target_python_version(DEFAULT_TARGET_PYTHON_SHORT_VERSION)
     statuses = stdlib.stdlib_module_statuses(analysis_target) if needs_status else {}
     contexts = numeric.load_policy(numeric.SOURCE)
     if namespace_paths() != namespace:
