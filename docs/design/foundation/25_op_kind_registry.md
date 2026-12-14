@@ -1349,10 +1349,13 @@ The prior work bounds where Molt need not:
   an interpreter, one source of truth, with 2.17 times on SpiderMonkey's
   interpreter tier. Truffle does the same at run time. Molt's bodies are
   that single source already, and the oracle is their interpreter.
-- Crocus (Cranelift ISLE; NSF PAR record) verifies lowering rules with
-  SMT. Every ISLE term needs a hand-written specification. Molt's
-  specification is the body itself, so no second specification exists
-  to drift. I did not confirm the ASPLOS 2024 venue.
+- Crocus ("Lightweight, Modular Verification for WebAssembly-to-Native
+  Instruction Selection", VanHattum, Pardeshi, Fallin, Sampson, Brown;
+  ASPLOS 2024, doi 10.1145/3617232.3624862) verifies Cranelift ISLE
+  lowering rules with SMT. Every ISLE term needs a hand-written
+  specification. Molt's specification is the body itself, so no second
+  specification exists to drift. Arrival (OOPSLA 2025) extends it to
+  nearly all AArch64 rules reachable from Wasm core.
 - Alive2 bounds loops and memory, and avoids false alarms.
 - First-Class Verification Dialects for MLIR (Fehr, Fan, Pompougnac,
   Regehr, Grosser; PLDI 2025) gives five dialects semantics as dialects,
