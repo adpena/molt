@@ -12431,7 +12431,9 @@ def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
     if route == "queue":
         replay = failed_gate(SelectedGate(commands[0], ()))
         monkeypatch.setattr(
-            molt_dev_queue, "main_red_failures", lambda _paths: (replay,)
+            molt_dev_queue,
+            "main_red_verdict",
+            lambda _paths: molt_dev_queue.RedVerdict("a" * 40, (replay,)),
         )
         head = _git(work, "rev-parse", "HEAD").stdout.strip()
         paths, requests = _enqueue(drv, work, head)
@@ -17508,6 +17510,16 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
         MainFailure(FailureKind.TEST, "tests/test_x.py::test_y"),
     )
     assert "RED at a" in (queue.main_health_report(paths) or "")
+    # A verdict is a fact about its commit: a landing that passed its
+    # failures and reached main discharges it before its own post-submit.
+    verdict = queue.main_red_verdict(paths)
+    queue.record_red_repair(paths, verdict._replace(failures=()), repair="r")
+    assert queue.main_red_failures(paths)
+    queue.record_red_repair(paths, verdict, repair="r")
+    assert queue.main_red_failures(paths) == ()
+    assert queue.main_health_report(paths) is None
+    record("c", "red", "2026-11-30T01:30:00+00:00", ["tests/test_x.py::test_z"])
+    assert queue.main_health_report(paths) is not None
     record("b", "green", "2026-11-30T02:00:00+00:00", [])
     record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])
     assert queue.main_red_failures(paths) == ()

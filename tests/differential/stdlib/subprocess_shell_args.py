@@ -1,3 +1,4 @@
+# MOLT_ENV: MOLT_CAPABILITIES=fs,env,time,random,process.exec
 """Purpose: differential coverage for subprocess shell=True and args validation."""
 
 import subprocess

@@ -1261,9 +1261,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A landing whose collector lease is free is cancelled. Postsubmit and
-    detached measurements remain collectable. A legacy run is
-    collected once without waiting after ORPHANED_RUN_AGE, and left alone
-    before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
+    detached measurements remain collectable. A launched run is collected
+    once without waiting ORPHANED_RUN_AGE after its launch, and left
+    alone before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
     preparing run whose starter lease is free and that never tried a launch
     is abandoned and retired; a live starter or a tried launch keeps it."""
@@ -1295,7 +1295,7 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
             "state": state,
             "created_at": created.isoformat(),
         }
-        if run_id == "launching":
+        if state == "launched" or run_id == "launching":
             record["launch_attempted_at"] = created.isoformat()
         if run_id in {"orphan", "attached", "postsubmit"}:
             purpose = (
@@ -1305,6 +1305,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
             )
             record["landing"] = {"purpose": purpose.value}
         (runs / run_id / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        marker = trunk_loop._open_run_marker(runs / run_id / "run.json")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"c0ffee/farm/runs/{run_id}/run.json", encoding="utf-8")
     collected: list[str] = []
     cancelled: list[str] = []
     retired: list[str] = []

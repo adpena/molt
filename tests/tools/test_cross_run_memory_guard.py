@@ -2540,9 +2540,14 @@ def test_sweep_retires_only_terminal_unretired_runs_of_its_host(tmp_path, monkey
             # A run record is born with its creation time; the live run is
             # young, so the orphan sweep leaves it to its collector.
             "created_at": datetime.now(UTC).isoformat(),
+            "launch_attempted_at": datetime.now(UTC).isoformat(),
         }
         if retired:
             record["remote_retirement"] = {"status": retired}
+        else:
+            marker = trunk_loop._open_run_marker(directory / "run.json")
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{'1' * 40}/farm/runs/{name}/run.json", encoding="utf-8")
         (directory / "run.json").write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(
         trunk_loop,

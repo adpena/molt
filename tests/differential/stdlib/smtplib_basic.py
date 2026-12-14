@@ -44,18 +44,21 @@ thread = threading.Thread(target=server.serve_forever)
 thread.daemon = True
 thread.start()
 
-host, port = server.server_address
-client = smtplib.SMTP(host, port, timeout=2)
-code, _ = client.helo()
-print(code)
-code, _ = client.mail("sender@example.com")
-print(code)
-code, _ = client.rcpt("rcpt@example.com")
-print(code)
-code, _ = client.data("Subject: test\r\n\r\nBody\r\n")
-print(code)
-client.quit()
-
-server.shutdown()
-server.server_close()
-thread.join()
+try:
+    host, port = server.server_address
+    client = smtplib.SMTP(host, port, timeout=2)
+    code, _ = client.helo()
+    print(code)
+    code, _ = client.mail("sender@example.com")
+    print(code)
+    code, _ = client.rcpt("rcpt@example.com")
+    print(code)
+    code, _ = client.data("Subject: test\r\n\r\nBody\r\n")
+    print(code)
+    client.quit()
+finally:
+    server.shutdown()
+    thread.join(timeout=5.0)
+    server.server_close()
+    if thread.is_alive():
+        raise TimeoutError("server did not stop after shutdown")

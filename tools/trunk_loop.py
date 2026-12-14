@@ -178,6 +178,21 @@ def _release_terminal_holds(backing: BuildVolume, runs: Path, host: str) -> None
             _release_lima_reservation(path, record)
 
 
+# One marker per run whose host allocations are not yet retired, under
+# <artifact root>/evidence/trunk-loop/open-runs/<host>/<run id>. A run's
+# creation writes it and its retirement deletes it, so a start reads only
+# open runs: the record glob cost 0.95 s over 1,748 molt-linux records
+# (2026-12-14) and Linux starts skipped it, so collected exec runs whose
+# collector died kept 13 GB of stages there.
+OPEN_RUNS: Final = "open-runs"
+
+
+def _open_run_marker(record_path: Path) -> Path:
+    # record: <trunk-loop>/<controller>/<host>/runs/<run id>/run.json
+    trunk, host = record_path.parents[4], record_path.parents[2].name
+    return trunk / OPEN_RUNS / host / record_path.parent.name
+
+
 def _write_run_record(path: Path, record: dict) -> None:
     write_json(path, record)
     if not RUN_TRANSITIONS[RunState(record["state"])]:
@@ -968,6 +983,7 @@ CANCEL_GRACE_S: Final = 20
 TERMINAL_RECORD: Final = "terminal.json"
 SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
 # Bound admission and every command, even after its collector disappears.
+# A launched run ends this long after its `launch_attempted_at`.
 ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
@@ -1581,9 +1597,11 @@ def start(
     host = selected_host(
         args.inventory, args.host, args.cell, landing=landing is not None
     )
-    # Gate requests retire their own completed run after collection.
-    if landing is None and host.os is not cross.HostOS.LINUX:
-        retire_terminal_runs(host.name, repo=repo)
+    # Every start retires the host's open terminal runs: a collector that
+    # died after collection left its run open. Gate requests leave
+    # live-state runs to their collectors. A launched run past the deadline
+    # its launch recorded is polled by any start.
+    retire_terminal_runs(host.name, repo=repo, orphans=landing is None)
     subject = exact_commit(args.commit, repo)
     controller = exact_commit("HEAD", repo)
     # The controller must be committed: copying dirty source would make the
@@ -1663,6 +1681,12 @@ def start(
         )
         if backing is not None:
             record["lima_backing_device"] = backing.device
+        marker = _open_run_marker(record_path)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            record_path.relative_to(record_path.parents[4]).as_posix(),
+            encoding="utf-8",
+        )
         _write_run_record(record_path, record)
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
@@ -1721,7 +1745,11 @@ def start(
             _write_run_record(record_path, record)
             raise
         # From here a worker may exist, so a dead starter no longer abandons.
-        record["launch_attempted_at"] = datetime.now(UTC).isoformat()
+        # Its end is set now: the service deadline bounds the worker, so a
+        # run still launched ORPHANED_RUN_AGE after this stamp is ended by
+        # the next start.
+        launched = datetime.now(UTC)
+        record["launch_attempted_at"] = launched.isoformat()
         write_json(record_path, record)
         try:
             if host.launcher == cross.DetachedLauncher.WSL_SESSION:
@@ -2816,6 +2844,7 @@ def retire_remote_run(
         )
     previous = record.get("remote_retirement") or {}
     if previous.get("status") == RemoteRetirement.RETIRED:
+        _open_run_marker(record_path).unlink(missing_ok=True)
         return RemoteRetirement.RETIRED
     try:
         status, detail = _retire_allocations(record_path, record, inventory=inventory)
@@ -2827,7 +2856,9 @@ def retire_remote_run(
         "detail": detail,
     }
     write_json(record_path, record)
-    if status is not RemoteRetirement.RETIRED:
+    if status is RemoteRetirement.RETIRED:
+        _open_run_marker(record_path).unlink(missing_ok=True)
+    else:
         print(
             f"trunk-loop: {record['run_id']} retirement {status}: {detail}", flush=True
         )
@@ -2996,13 +3027,16 @@ def retire_terminal_runs(
     repo: Path = _REPO_ROOT,
     inventory: tuple[cross_run.Host, ...] | None = None,
     now: datetime | None = None,
+    orphans: bool = True,
 ) -> dict[str, RemoteRetirement]:
-    """The owned retry: retire every terminal run of ``host_name`` not yet retired.
+    """The owned retry: retire every open terminal run of ``host_name``.
 
-    A landing without its collector has no publisher, so the sweep cancels
+    Only open runs are read (``OPEN_RUNS``). ``orphans`` also resolves
+    live-state runs whose owner is gone; gate requests leave those to their
+    collectors. A landing without its collector has no publisher, so the sweep cancels
     it to free the worker slot. Postsubmit and detached measurements stay
-    available for collection. After ``ORPHANED_RUN_AGE``, the sweep polls
-    those runs and legacy runs once without waiting. A preparing run whose
+    available for collection. ORPHANED_RUN_AGE after its launch, any start
+    polls a launched run once without waiting. A preparing run whose
     starter lease is free and that never tried a launch lost its starter
     before any worker could exist: the sweep abandons it. Every terminal
     state retires below.
@@ -3011,9 +3045,18 @@ def retire_terminal_runs(
 
     outcomes = {}
     now = now or datetime.now(UTC)
-    pattern = f"evidence/trunk-loop/*/{host_name}/runs/*/run.json"
-    for record_path in sorted(artifact_root(repo).glob(pattern)):
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+    trunk = artifact_root(repo) / "evidence" / "trunk-loop"
+    for marker in sorted((trunk / OPEN_RUNS / host_name).glob("*")):
+        record_path = trunk / marker.read_text(encoding="utf-8")
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            print(
+                f"trunk-loop: open run {marker.name} has no record; "
+                "its host allocations cannot be retired from here",
+                file=sys.stderr,
+            )
+            continue
         if record.get("schema") != SCHEMA:
             continue
         state = record.get("state")
@@ -3032,25 +3075,27 @@ def retire_terminal_runs(
                 )
                 continue
         if state == RunState.LAUNCHED:
-            aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
+            launched = datetime.fromisoformat(record["launch_attempted_at"])
+            ended = now > launched + ORPHANED_RUN_AGE
             request = record.get("landing")
             try:
                 if (
-                    alive is False
+                    orphans
+                    and alive is False
                     and request is not None
                     and authorities().FarmPurpose(request["purpose"])
                     is not authorities().FarmPurpose.POSTSUBMIT
                 ):
                     with collector_lease(record_path):
                         _cancel_leased(record_path, reason="its collector exited")
-                elif alive is not True and aged:
+                elif alive is not True and ended:
                     collect(record_path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
-        elif state == RunState.PREPARING and alive is False:
+        elif orphans and state == RunState.PREPARING and alive is False:
             # The starter writes the record before the OS frees its lease, so
             # this read is its last word.
             record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -3121,7 +3166,8 @@ def start_retirement(record_path: Path, *, inventory_path: Path) -> None:
 
 
 def slot_cargo_target(custody_root: Path, slot: int) -> Path:
-    """The recorded resident target for collection or non-Linux workers.
+    """The resident target of a non-Linux worker's slot. A Linux run holding
+    the slot retires it: Linux builds in the stage's own target.
 
     Cargo names a path package's artifacts by its path relative to the
     workspace root, so two run worktrees at different commits produce the same
@@ -4474,6 +4520,18 @@ def worker(record_path: Path) -> int:
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
+            if slot.index is not None:
+                # A Linux run builds in its stage's own target, so the slot's
+                # resident target has no writer. The slot lock's holder ends it.
+                from molt.file_publication import durable_remove_path
+
+                custody = Path(record["host"]["custody_root"])
+                resident = slot_cargo_target(custody, slot.index).parents[1]
+                if resident.exists():
+                    durable_remove_path(resident)
+                    print(
+                        f"{host.name}: retired resident target {resident}", flush=True
+                    )
         from molt.file_publication import resolve_owned_path
 
         if slot.index is not None and not inherited_slot:

@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net.listen
+# MOLT_ENV: MOLT_CAPABILITIES=net.listen,net.socket,net.bind
 """Purpose: differential coverage for SO_REUSEADDR/SO_REUSEPORT."""
 
 import socket

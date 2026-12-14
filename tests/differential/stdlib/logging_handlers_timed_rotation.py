@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read,os.getpid
+# MOLT_ENV: MOLT_CAPABILITIES=fs.read,fs.write,env.read,os.getpid,time.wall
 """Purpose: differential coverage for logging handlers timed rotation."""
 
 import logging
