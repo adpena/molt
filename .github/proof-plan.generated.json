@@ -9608,6 +9608,7 @@
       "local.installed-compiler-distribution.pytest": "none",
       "local.installed-compiler-distribution.pytest-select-0": "none",
       "local.intrinsic-registry.pytest": "none",
+      "local.ledger-families.0": "none",
       "local.maintained-regalloc-moves.0": "shared",
       "local.maintained-zlib-counters.0": "shared",
       "local.maintained-zlib-counters.1": "shared",
@@ -9778,6 +9779,7 @@
       "local.installed-compiler-distribution.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_installed_compiler.py tests/cli/test_installed_runtime.py tests/cli/test_installed_toolchain_rules.py tests/tools/test_release_installed_distribution.py tests/tools/test_release_native_build.py",
       "local.installed-compiler-distribution.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -m 'not slow' tests/tools/test_release_supply_chain.py",
       "local.intrinsic-registry.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_gen_intrinsics.py tests/test_frontend_builtin_call_lowering.py::test_intrinsic_alias_preserves_declaration_and_canonical_executable tests/test_frontend_builtin_call_lowering.py::test_intrinsic_lowering_uses_isolated_python_package_without_runtime_sources tests/test_frontend_builtin_call_lowering.py::test_frontend_intrinsic_function_objects_use_runtime_default_authority tests/test_frontend_builtin_call_lowering.py::test_frontend_builtin_func_specs_are_wasm_manifest_backed tests/test_stdlib_intrinsic_registry.py tests/test_stdlib_inspect_coroutine_marking.py tests/cli/test_required_features_reachability.py tests/cli/test_wasm_runtime_exports.py tests/cli/test_cli_lowering_cache_tooling_scope.py::test_unkeyed_edits_keep_the_key_and_keyed_edits_change_it",
+      "local.ledger-families.0": "python tools/finding_coverage.py --check",
       "local.maintained-regalloc-moves.0": "cargo test --locked --profile dev-fast -p regalloc2@0.15.2 --lib",
       "local.maintained-zlib-counters.0": "cargo test --locked --profile dev-fast -p zlib-rs@0.6.8 --lib --no-default-features --features rust-allocator,std,ZLIB_DEBUG -- counter_wrap --nocapture --test-threads=1",
       "local.maintained-zlib-counters.1": "python tools/run_runtime_test_gate.py --policy zlib-wasi --profile dev-fast --build-timeout-seconds 300 --child-timeout-seconds 120",
@@ -10681,6 +10683,25 @@
           "tools/check_ecosystem_compat.py"
         ],
         "name": "ecosystem-compat",
+        "toolchains": [
+          "python"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.ledger-families.0"
+        ],
+        "description": "The V1 ledger or its readers: every open row sits in one dependency family and every enforced family member has a finding program.",
+        "gates": [
+          "python tools/finding_coverage.py --check"
+        ],
+        "globs": [
+          "docs/agent/V1_HANDOFF_FINDINGS.md",
+          "docs/design/findings_prior_art.md",
+          "tools/finding_status.py",
+          "tools/finding_coverage.py"
+        ],
+        "name": "ledger-families",
         "toolchains": [
           "python"
         ]
@@ -13778,6 +13799,9 @@
         "python",
         "rustc",
         "rustfmt"
+      ],
+      "local.ledger-families.0": [
+        "python"
       ],
       "local.maintained-regalloc-moves.0": [
         "rustc",
