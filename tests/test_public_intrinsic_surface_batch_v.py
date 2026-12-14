@@ -10,10 +10,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 _PROBE = f"""
-import enum
 import importlib.util
 import sys
-import types
 from tests.stdlib_intrinsic_registry import install_registry
 
 
@@ -27,15 +25,6 @@ def _load_module(name, path_text):
 
 
 install_registry({{
-    "molt_http_parse_header_pairs": lambda data: [("Host", "example.test")],
-    "molt_http_server_handle_one_request": lambda handler: False,
-    "molt_http_server_send_response": lambda handler, code, message=None: None,
-    "molt_http_server_send_response_only": lambda handler, code, message=None: None,
-    "molt_http_server_send_header": lambda handler, keyword, value: None,
-    "molt_http_server_end_headers": lambda handler: None,
-    "molt_http_server_send_error": lambda handler, code, message=None: None,
-    "molt_http_server_version_string": lambda server_version, sys_version: f"{{server_version}} {{sys_version}}".strip(),
-    "molt_http_server_date_time_string": lambda timestamp=None: "Thu, 01 Jan 1970 00:00:00 GMT",
     "molt_gc_collect": lambda generation=2: generation,
     "molt_gc_enable": lambda: None,
     "molt_gc_disable": lambda: None,
@@ -66,28 +55,9 @@ install_registry({{
     "molt_pprint_isrecursive": lambda obj: False,
 }})
 
-http_pkg = types.ModuleType("http")
-
-
-class HTTPStatus(enum.IntEnum):
-    NOT_IMPLEMENTED = 501
-
-
-http_pkg.HTTPStatus = HTTPStatus
-sys.modules["http"] = http_pkg
-
-server_mod = _load_module("molt_test_http_server", {str(STDLIB_ROOT / "http" / "server.py")!r})
 gc_mod = _load_module("molt_test_gc", {str(STDLIB_ROOT / "gc.py")!r})
 pprint_mod = _load_module("molt_test_pprint", {str(STDLIB_ROOT / "pprint.py")!r})
-handler = types.SimpleNamespace(server_version="BaseHTTP/0.6", sys_version="")
-
 checks = {{
-    "http_server": (
-        server_mod.parse_headers(b"Host: example.test\\r\\n\\r\\n").get("host") == "example.test"
-        and server_mod.BaseHTTPRequestHandler.version_string(handler) == "BaseHTTP/0.6"
-        and "molt_stdlib_probe" not in server_mod.__dict__
-        and "molt_http_server_handle_one_request" not in server_mod.__dict__
-    ),
     "gc": (
         gc_mod.collect(1) == 1
         and gc_mod.get_threshold() == (700, 10, 10)
@@ -127,6 +97,5 @@ def test_public_intrinsic_surface_batch_v() -> None:
             checks[key] = value
     assert checks == {
         "gc": "True",
-        "http_server": "True",
         "pprint": "True",
     }

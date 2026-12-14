@@ -72,6 +72,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_7",
             "encodings.utf_8",
             "http.client",
+            "http.server",
         )
     ),
     "3.13.18": frozenset(
@@ -146,6 +147,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_7",
             "encodings.utf_8",
             "http.client",
+            "http.server",
         )
     ),
     "3.14.10": frozenset(
@@ -221,6 +223,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_7",
             "encodings.utf_8",
             "http.client",
+            "http.server",
         )
     ),
     "3.15.2": frozenset(
@@ -296,6 +299,7 @@ CPYTHON_SOURCE_MODULES = {
             "encodings.utf_7",
             "encodings.utf_8",
             "http.client",
+            "http.server",
         )
     ),
 }

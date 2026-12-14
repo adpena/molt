@@ -287,6 +287,10 @@
         "runtime_imports": [
           "encodings.idna"
         ]
+      },
+      "http/server.py": {
+        "sha256": "12f8db637047c12ec053bfaa6671ad1cb7ca9ca8d1dae82b562e5866c5b02990",
+        "git_object": "19fe157d6524287fa341e1ca275d3c7843491390"
       }
     }
   },
@@ -578,6 +582,10 @@
         "runtime_imports": [
           "encodings.idna"
         ]
+      },
+      "http/server.py": {
+        "sha256": "932345b6f01a84ad7757a47c6b64017ea60712275fbf546d756887cfa955d402",
+        "git_object": "b3e865f67f15ecd7ba8f0dec35ef4b5f3745a184"
       }
     }
   },
@@ -873,6 +881,10 @@
         "runtime_imports": [
           "encodings.idna"
         ]
+      },
+      "http/server.py": {
+        "sha256": "ace1320105a1f21b09b4c50179af8d4cdbda95cd4f82cb5f4527de4cd5ab8551",
+        "git_object": "118e039aef3be397fdd75ea88f619c448b48e76c"
       }
     }
   },
@@ -1168,6 +1180,10 @@
         "runtime_imports": [
           "encodings.idna"
         ]
+      },
+      "http/server.py": {
+        "sha256": "5b9c88fe8af9ef7655d9c9a2a41832e4b09107e8f0f05ea7359b7d0f8d39fb31",
+        "git_object": "095b5744bd12fc675892b2231ac8032ec5c18045"
       }
     }
   }

@@ -438,3 +438,6 @@ The UTF entry points share the typed encoder and count source code points. UTF-7
 
 A pinned ordinary child is admissible only if normal resolution selected its SDK parent. For HTTP, the connection timeout sentinel distinguishes an omitted argument from explicit blocking mode. The tunnel witness bounds both accept and receive so a failed client cannot strand a peer.
 [CPython client](https://github.com/python/cpython/blob/main/Lib/http/client.py) (PSF-2.0) and [Go deadlines](https://go.dev/src/net/net.go) (BSD-3-Clause) informed the choice. Increasing a process watchdog cannot release a blocked socket operation.
+
+Response framing must let the reader identify the end of the body. The [CPython handler](https://github.com/python/cpython/blob/main/Lib/http/server.py) (PSF-2.0) defaults to HTTP/1.0, so a lengthless response ends at EOF. [Go’s server](https://github.com/golang/go/blob/master/src/net/http/server.go) (BSD-3-Clause) and the [HTTP survey](https://arxiv.org/abs/1408.2751) illustrate the persistence tradeoff.
+Use the pinned server alongside the pinned client. Forcing close at the client would break valid persistent responses. Socket file owners retain the descriptor independently of poller references.

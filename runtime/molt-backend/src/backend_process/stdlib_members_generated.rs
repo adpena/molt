@@ -211,6 +211,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.12.16", "http.client") => {
             Some("c2c0694155837d72fc710a4138e5d1e53ae1a652b117a2e23a5b1b0db527a0f9")
         }
+        ("3.12.16", "http.server") => {
+            Some("12f8db637047c12ec053bfaa6671ad1cb7ca9ca8d1dae82b562e5866c5b02990")
+        }
         ("3.13.18", "encodings.cp037") => {
             Some("fda6ca994d710e4e0c760e0204c29a4273fc0f14ebe3169306d2eb54c9953f58")
         }
@@ -420,6 +423,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.13.18", "http.client") => {
             Some("d12e0060428b8389389db2244f9e1bd7fccae1450d43f74bce91b782498c300a")
+        }
+        ("3.13.18", "http.server") => {
+            Some("932345b6f01a84ad7757a47c6b64017ea60712275fbf546d756887cfa955d402")
         }
         ("3.14.10", "encodings._win_cp_codecs") => {
             Some("a10ef385d2096ff10a4ed00e7adfb7750fefcd10aa8eea1b573846145c9abad7")
@@ -634,6 +640,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         ("3.14.10", "http.client") => {
             Some("426efb3157421094db809b674002f15d53f6916a4b4049293a3c431552310790")
         }
+        ("3.14.10", "http.server") => {
+            Some("ace1320105a1f21b09b4c50179af8d4cdbda95cd4f82cb5f4527de4cd5ab8551")
+        }
         ("3.15.2", "encodings._win_cp_codecs") => {
             Some("a10ef385d2096ff10a4ed00e7adfb7750fefcd10aa8eea1b573846145c9abad7")
         }
@@ -846,6 +855,9 @@ pub(super) fn member_sha256(release: &str, module: &str) -> Option<&'static str>
         }
         ("3.15.2", "http.client") => {
             Some("f4506633b5fe4fe06add63d9e32ab5e6e7cda84ec1df365da7faa5c1315fdbc5")
+        }
+        ("3.15.2", "http.server") => {
+            Some("5b9c88fe8af9ef7655d9c9a2a41832e4b09107e8f0f05ea7359b7d0f8d39fb31")
         }
         _ => None,
     }
