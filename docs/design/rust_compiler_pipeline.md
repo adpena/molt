@@ -1206,6 +1206,56 @@ The 1,000× target still requires matched product builds. Measure function
 validation separately from rebuilding its test binary and from compiling
 a product.
 
+#### Following a call across a transformation (HF-821)
+
+Use the result of a program's entry row as the observation, including the
+ordered output, pending exception and exit when it calls the runtime. The
+current test host can compare returned immutable values and unhandled
+numeric exceptions. A missing host effect is a refusal. Never count that
+program as agreeing or blame the next stage that can execute it.
+
+The stepper borrows the module for one immutable phase. It resolves
+`FunctionId` through `TirModule::body_index` and binds the operands through
+`static_call().bind()`, just as the inliner does. The function table can
+contain externs and its order can differ from the order of bodies. The
+inliner fixture exchanges the two rows' positions in the body vector to
+exercise that distinction. One suspended call owns the caller's sparse
+registers, block and instruction position. Return binds the result tuple
+in parallel and resumes after the call. All frames spend the same fuel.
+Reaching the same callee twice verifies it once per borrowed module.
+A new phase invalidates the entire borrow.
+
+The module driver exposes its actual mutating boundaries to a typed
+observer. Function passes carry their registry identity and occurrence,
+including the cleanup pipeline. Reduction retains the first differing
+boundary and the exact original and changed values. A restore or a later
+canceling rewrite cannot erase an earlier difference. A disagreement
+before the first pass still needs independent evidence to distinguish
+frontend translation from an incorrect shared operation definition.
+The runtime boundary must consume the actual `RuntimeFn` and its
+generated context, machine signature, ownership and exception contract.
+Keep mutable handles out of SCCP's immutable lattice. Missing closure
+environments, callbacks and exception continuations remain refusals.
+
+The existing compiler fuzzer admits the target's pinned CPython once per
+campaign. It uses the differential comparison law on losslessly decoded
+stdout, stderr and status. The old stdout-only decision accepted a guest
+that exited 1 after the same output as a successful reference. A smaller
+source is retained only with its own reproduced observations. The hourly
+rate counts completed comparisons and distinct mismatching output pairs
+over campaign wall time, excluding subsequent reduction. Two different
+defects can produce the same pair. This metric does not count root causes.
+
+The pass fuzzer uses the canonical text reader for generated graphs and
+saved witnesses. Local definitions and block arguments supply operands,
+edges carry the target's argument count, and return keeps a computed
+value live. Verification and representation checks alone provide no
+output evidence. The scalar translation test pairs generated Python
+and TIR, including compositions whose second operation reads a value
+live across the first expansion. Keep the compiled Python check independent
+of the TIR evaluator.
+
+
 Purity: each rule row is a function of (node, its module's symbol table, tables), plus the settled
 import provider for `Import` rows and the module slot table for global routes, both per-module
 inputs. Ids are keyed by symbol-table block, never by a global counter; constants intern in a

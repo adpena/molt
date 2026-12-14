@@ -3,6 +3,7 @@
 
 use super::{ConstVal as Value, evaluate_builtin_call, evaluate_op, literal, truth};
 use crate::BuiltinExc;
+use crate::tir::PassId;
 use crate::tir::call_targets::static_call;
 use crate::tir::op_kinds_generated::{
     ALL_OPCODES, SccpConstantSeedRule, opcode_canonical_kind_table,
@@ -546,7 +547,11 @@ impl<'a> Observations<'a> {
         }
     }
 
-    fn mismatch(&self, phase: &str, body: &TirFunction) -> Option<(usize, Outcome)> {
+    fn mismatch(
+        &self,
+        phase: impl std::fmt::Display,
+        body: &TirFunction,
+    ) -> Option<(usize, Outcome)> {
         let expr = self.expression;
         let mut verified = Verified::new(body).unwrap_or_else(|e| panic!("{phase} {expr}: {e}"));
         for (index, (args, expected)) in self.inputs.iter().zip(&self.expected).enumerate() {
@@ -572,13 +577,13 @@ impl<'a> Observations<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Point {
-    Transport,
+    SimpleIrRoundTrip,
     Optimization(PassBoundary),
     Lowering(LoweringBoundary),
     Exit,
 }
 
-type Observer<'a> = dyn FnMut(Point, &'static str, &TirFunction) + 'a;
+type Observer<'a> = dyn FnMut(Point, &TirFunction) + 'a;
 
 fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer<'_>) {
     // Project and lift before late expansion. The transport has its own
@@ -603,19 +608,19 @@ fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer
         execution_context: body.execution_context,
     };
     let lifted = crate::tir::lower_from_simple::lower_to_tir(&env, &simple);
-    observe(Point::Transport, "SimpleIR", &lifted);
+    observe(Point::SimpleIrRoundTrip, &lifted);
     build_default_pipeline(target.clone()).run_inner_with_options(
         &env,
         body,
         false,
         false,
-        |point, label, f| observe(Point::Optimization(point), label, f),
+        |point, f| observe(Point::Optimization(point), f),
     );
     let targets = guarded_targets(body, None, &Default::default());
-    lower_observed(&env, body, target, &targets, |point, label, f| {
-        observe(Point::Lowering(point), label, f)
+    lower_observed(&env, body, target, &targets, |point, f| {
+        observe(Point::Lowering(point), f)
     });
-    observe(Point::Exit, "late exit", body);
+    observe(Point::Exit, body);
 }
 
 struct Disagreement<'a> {
@@ -639,7 +644,7 @@ impl Disagreement<'_> {
             return false;
         }
         let mut verdict = None;
-        replay(&mut candidate.clone(), &mut |point, _, body| {
+        replay(&mut candidate.clone(), &mut |point, body| {
             if verdict.is_none() {
                 match execute(body) {
                     Ok(result) if result == *self.expected => {}
@@ -723,8 +728,8 @@ fn validate(
 ) -> Vec<Outcome> {
     let baseline = Observations::new(body, inputs, expression);
     let original = body.clone();
-    transform(body, &target, &mut |point, phase, func| {
-        if let Some((index, observed)) = baseline.mismatch(phase, func) {
+    transform(body, &target, &mut |point, func| {
+        if let Some((index, observed)) = baseline.mismatch(format_args!("{point:?}"), func) {
             let inputs = &inputs[index];
             let expected = &baseline.expected[index];
             let failed = Disagreement {
@@ -737,7 +742,7 @@ fn validate(
             let text = print_function_text(&reduced, &Default::default())
                 .unwrap_or_else(|reason| format!("cannot relocate reduced function: {reason:?}"));
             panic!(
-                "{point:?} {phase} {expression} {inputs:?}: expected {expected:?}, observed {observed:?}\n{target:?}\n{text}"
+                "{point:?} {expression} {inputs:?}: expected {expected:?}, observed {observed:?}\n{target:?}\n{text}"
             );
         }
     });
@@ -788,17 +793,35 @@ fn text_sccp_preserves_negative_zero() {
                 op.payload = crate::tir::ops::OpPayload::float(0.0);
             }
         }
-        check(Point::Optimization(PassBoundary::Applied(1)), "fold", f);
+        check(
+            Point::Optimization(PassBoundary::Applied {
+                position: 1,
+                pass: PassId::Sccp,
+            }),
+            f,
+        );
     };
     let wrong = Outcome::Return(vec![Value::Float(0.0)]);
     let mut mismatch = Disagreement {
-        point: Point::Optimization(PassBoundary::Applied(0)),
+        point: Point::Optimization(PassBoundary::Applied {
+            position: 0,
+            pass: PassId::Sccp,
+        }),
         inputs: &[],
         expected: &before[0],
         observed: &wrong,
     };
     assert!(!mismatch.reproduces(&body, &corrupt));
-    mismatch.point = Point::Optimization(PassBoundary::Applied(1));
+    // A different pipeline can put a different pass in the same slot.
+    mismatch.point = Point::Optimization(PassBoundary::Applied {
+        position: 1,
+        pass: PassId::Gvn,
+    });
+    assert!(!mismatch.reproduces(&body, &corrupt));
+    mismatch.point = Point::Optimization(PassBoundary::Applied {
+        position: 1,
+        pass: PassId::Sccp,
+    });
     assert!(mismatch.reproduces(&body, &corrupt));
     let reduced = mismatch.reduce(&body, corrupt);
     assert_eq!(reduced.block(reduced.entry_block).ops.len(), 1);
@@ -951,7 +974,7 @@ fn generated_scalar_translation() {
     let mut late = 0;
     let mut reached = molt_ir::deterministic_hash::HashSet::default();
     let table = molt_ir::FunctionTable::default();
-    for (index, (code, symbol, select)) in [
+    let operators = [
         (Add, "+"),
         (Sub, "-"),
         (Mul, "*"),
@@ -972,37 +995,53 @@ fn generated_scalar_translation() {
         (InplaceAdd, "+="),
         (InplaceSub, "-="),
         (InplaceMul, "*="),
-    ]
-    .into_iter()
-    .flat_map(|(code, symbol)| {
+    ];
+    // Compose operations closed over small integral inputs. The inner
+    // result and an original argument meet again after the expansion's
+    // control-flow join. An incorrect live-in can survive every isolated
+    // binary case. Keep the domain closed even for two multiplications.
+    let integral = operators.into_iter().filter(|&(code, _)| {
+        code.arithmetic().map(OpCode::from) == Some(code)
+            || opcode_canonical_kind_table(code)
+                .and_then(molt_ir::OpKind::bitwise)
+                .is_some()
+    });
+    let compositions = integral.clone().flat_map(|(code, symbol)| {
+        integral
+            .clone()
+            .map(move |outer| (code, symbol, false, Some(outer)))
+    });
+    let singles = operators.into_iter().flat_map(|(code, symbol)| {
         let comparison = opcode_canonical_kind_table(code)
             .and_then(molt_ir::OpKind::rich_comparison)
             .is_some();
-        std::iter::once((code, symbol, false)).chain(comparison.then_some((code, symbol, true)))
-    })
-    .enumerate()
-    {
+        std::iter::once((code, symbol, false, None))
+            .chain(comparison.then_some((code, symbol, true, None)))
+    });
+    for (index, (code, symbol, select, outer)) in singles.chain(compositions).enumerate() {
         let mut domain = small.to_vec();
-        if !matches!(code, Mul | InplaceMul | Shl) {
+        if outer.is_none() && !matches!(code, Mul | InplaceMul | Shl) {
             domain.extend_from_slice(&full);
         }
-        if matches!(
-            code,
-            Add | Sub
-                | Mul
-                | InplaceAdd
-                | InplaceSub
-                | InplaceMul
-                | Div
-                | FloorDiv
-                | Mod
-                | Eq
-                | Ne
-                | Lt
-                | Le
-                | Gt
-                | Ge
-        ) {
+        if outer.is_none()
+            && matches!(
+                code,
+                Add | Sub
+                    | Mul
+                    | InplaceAdd
+                    | InplaceSub
+                    | InplaceMul
+                    | Div
+                    | FloorDiv
+                    | Mod
+                    | Eq
+                    | Ne
+                    | Lt
+                    | Le
+                    | Gt
+                    | Ge
+            )
+        {
             domain.extend_from_slice(&floats);
         }
         // NaN is an unordered value. Keep the Python comparison
@@ -1036,6 +1075,22 @@ fn generated_scalar_translation() {
         } else if select {
             observe_selection(&mut original, result);
         }
+        let expression = if let Some((outer_code, outer_symbol)) = outer {
+            let output = original.fresh_value();
+            original.value_types.insert(output, TirType::DynBox);
+            let block = original.block_mut(original.entry_block);
+            block.ops.push(TirOp::new(
+                outer_code,
+                vec![result, ValueId(0)],
+                vec![output],
+            ));
+            block.terminator = Terminator::Return {
+                values: vec![output],
+            };
+            format!("(x {symbol} y) {outer_symbol} x")
+        } else {
+            format!("x {symbol} y")
+        };
         let initial_blocks = original.block_count();
         let text = print_function_text(&original, &table).unwrap();
         let mut body = parse_function_text(&text, &|_| None).unwrap();
@@ -1044,13 +1099,13 @@ fn generated_scalar_translation() {
             &mut body,
             &inputs,
             TargetInfo::native_release_fast(),
-            symbol,
+            &expression,
         );
         let llvm = validate(
             &mut original,
             &inputs,
             TargetInfo::llvm_release_fast(),
-            symbol,
+            &expression,
         );
         assert_eq!(llvm, expected);
         assert!(
@@ -1083,7 +1138,7 @@ fn generated_scalar_translation() {
             println!("PY>         first, second = y, x");
             println!("PY>     return truth, first, second");
         } else {
-            println!("PY> def binary_{index}(x, y): return x {symbol} y");
+            println!("PY> def binary_{index}(x, y): return {expression}");
         }
         println!("PY> for x, y, want in (");
         for (args, answer) in inputs.iter().zip(expected) {
@@ -1117,7 +1172,7 @@ fn generated_scalar_translation() {
             println!("PY>         result = '{}'", kind.name());
         }
         println!("PY>     print({index}, repr(x), repr(y), repr(result))");
-        println!("PY>     assert repr(result) == repr(want), (x, '{symbol}', y, result, want)");
+        println!("PY>     assert repr(result) == repr(want), (x, '{expression}', y, result, want)");
     }
     let exercised = ALL_OPCODES
         .iter()

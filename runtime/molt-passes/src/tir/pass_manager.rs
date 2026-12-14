@@ -114,17 +114,17 @@ pub enum Mutates {
 /// the same name and snapshot restoration is conditional on reported deltas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PassBoundary {
-    Applied(usize),
+    Applied { position: usize, pass: PassId },
     Restored,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoweringBoundary {
-    Native,
-    Identity,
-    Expanded,
-    Placed,
-    Calls,
+    NativeCallExpansion,
+    ForwardedIdentity,
+    FastPathExpansion,
+    IteratorPlacement,
+    PositionalRuntimeCalls,
     ScalarEdges,
     Cleanup(PassBoundary),
 }
@@ -241,7 +241,7 @@ impl PassManager {
         environment: &BackendEnvironment,
         func: &mut TirFunction,
     ) -> Vec<PassRun> {
-        self.run_inner_with_options(environment, func, false, true, |_, _, _| {})
+        self.run_inner_with_options(environment, func, false, true, |_, _| {})
     }
 
     /// Pipeline body with the per-pass analysis self-check explicitly
@@ -253,7 +253,7 @@ impl PassManager {
         func: &mut TirFunction,
         verify_analysis: bool,
     ) -> Vec<PassRun> {
-        self.run_inner_with_options(environment, func, verify_analysis, false, |_, _, _| {})
+        self.run_inner_with_options(environment, func, verify_analysis, false, |_, _| {})
     }
 
     // A zero-sized observer in product builds. Tests observe the actual
@@ -264,7 +264,7 @@ impl PassManager {
         func: &mut TirFunction,
         verify_analysis: bool,
         force_translation_validation: bool,
-        mut observe: impl FnMut(PassBoundary, &'static str, &TirFunction),
+        mut observe: impl FnMut(PassBoundary, &TirFunction),
     ) -> Vec<PassRun> {
         // Snapshot BEFORE any mutation so unchanged pipelines lower the
         // original IR structurally without pass-induced metadata drift.
@@ -312,7 +312,13 @@ impl PassManager {
             let started = std::time::Instant::now();
             let mut stat = p.run(environment, func, &mut am, &self.target_info);
             stat.elapsed = started.elapsed();
-            observe(PassBoundary::Applied(position), p.id().as_str(), func);
+            observe(
+                PassBoundary::Applied {
+                    position,
+                    pass: p.id(),
+                },
+                func,
+            );
             if trace_this {
                 eprintln!(
                     "[TIR-PASS] {} after {}: blocks={} ops={} changed={} removed={} added={} facts={} elapsed={:.2?}",
@@ -410,7 +416,7 @@ impl PassManager {
         let total_changes: usize = stats.iter().map(|run| run.stats.total_changes()).sum();
         if total_changes == 0 {
             *func = snapshot;
-            observe(PassBoundary::Restored, "restore", func);
+            observe(PassBoundary::Restored, func);
         }
 
         if has_loop_role && dump_tir {
@@ -766,7 +772,7 @@ pub(crate) fn run_late_lowering_with_targets(
     target_info: &TargetInfo,
     targets: &passes::fast_path_expansion::GuardedTargets,
 ) -> bool {
-    lower_observed(environment, func, target_info, targets, |_, _, _| {})
+    lower_observed(environment, func, target_info, targets, |_, _| {})
 }
 
 pub(super) fn lower_observed(
@@ -774,7 +780,7 @@ pub(super) fn lower_observed(
     func: &mut TirFunction,
     target_info: &TargetInfo,
     targets: &passes::fast_path_expansion::GuardedTargets,
-    mut observe: impl FnMut(LoweringBoundary, &'static str, &TirFunction),
+    mut observe: impl FnMut(LoweringBoundary, &TirFunction),
 ) -> bool {
     use Mutates::*;
     // The stage reads the linkage rows of this function's guarded targets, so
@@ -782,21 +788,21 @@ pub(super) fn lower_observed(
     // A native callable becomes its primitives first; it never splits a
     // block and needs no cleanup of its own.
     let native = passes::native_call_expansion::run(func).total_changes();
-    observe(LoweringBoundary::Native, "native", func);
+    observe(LoweringBoundary::NativeCallExpansion, func);
     let identity = passes::value_identity::fold_forwarded_identity(func);
-    observe(LoweringBoundary::Identity, "identity", func);
+    observe(LoweringBoundary::ForwardedIdentity, func);
     let expanded = passes::fast_path_expansion::run(environment, func, targets).total_changes();
-    observe(LoweringBoundary::Expanded, "expanded", func);
+    observe(LoweringBoundary::FastPathExpansion, func);
     let placed = passes::fast_path_expansion::mark_iter_steps(environment, func).total_changes();
-    observe(LoweringBoundary::Placed, "placed", func);
+    observe(LoweringBoundary::IteratorPlacement, func);
     // Iterator placement diagnostics follow GetIter back to its producer.
     let calls = passes::native_call_expansion::lower_positional_runtime_calls(func);
-    observe(LoweringBoundary::Calls, "calls", func);
+    observe(LoweringBoundary::PositionalRuntimeCalls, func);
     if expanded == 0 && !func.code_temperature.inline_fast_paths() {
         return native != 0 || identity || placed != 0 || calls;
     }
     let scalar_edges = passes::fast_path_expansion::prepare_scalar_edges(func);
-    observe(LoweringBoundary::ScalarEdges, "scalar_edges", func);
+    observe(LoweringBoundary::ScalarEdges, func);
     if expanded == 0 {
         return native != 0 || identity || placed != 0 || scalar_edges != 0 || calls;
     }
@@ -819,7 +825,7 @@ pub(super) fn lower_observed(
         func,
         environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS),
         false,
-        |boundary, name, f| observe(LoweringBoundary::Cleanup(boundary), name, f),
+        |boundary, f| observe(LoweringBoundary::Cleanup(boundary), f),
     );
     true
 }
