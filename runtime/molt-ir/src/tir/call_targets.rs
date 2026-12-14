@@ -30,6 +30,83 @@ impl TirOp {
             .ok_or(function)
     }
 
+    /// The target must admit both construction and subsequent invocation.
+    /// Validate it before resolving a mutable public name, even on a hit.
+    pub fn builtin_callable(
+        &self,
+    ) -> Result<
+        (
+            RuntimeFn,
+            u64,
+            crate::runtime_callable_abi_generated::RuntimeCallableTrampolineAbi,
+        ),
+        String,
+    > {
+        let function = self
+            .runtime
+            .ok_or("builtin_func has no admitted runtime entry")?;
+        let Some((key, trampoline)) = function
+            .callable()
+            .and_then(|callable| callable.trampoline.map(|abi| (callable.key, abi)))
+        else {
+            return Err(format!(
+                "builtin_func target `{}` has no runtime callable ABI; use func_new for compiled functions",
+                function.symbol()
+            ));
+        };
+        let arity = self.payload.callable_arity().unwrap_or(0);
+        if usize::try_from(arity) != Ok(function.params()) {
+            return Err(format!(
+                "builtin_func arity mismatch for `{}`: manifest requires {}, got {arity}",
+                function.symbol(),
+                function.params()
+            ));
+        }
+        Ok((function, key, trampoline))
+    }
+
+    /// Both forms consume the builder. An ordinary call also adopts the
+    /// callable. Expanded arguments retain their own keyword mapping.
+    pub fn builder_call(&self) -> Option<(crate::OpKind, RuntimeFn)> {
+        use crate::OpKind;
+        let kind = self.origin?;
+        if self.opcode != OpCode::Call || self.operands.len() < 2 {
+            return None;
+        }
+        let borrowed = match kind {
+            OpKind::CallBind => RuntimeFn::CallBindIc,
+            OpKind::CallIndirect => RuntimeFn::CallIndirectIc,
+            _ => return None,
+        };
+        Some((
+            kind,
+            if self.operand_custody(0) == crate::ir::ParameterCustody::Transferred {
+                RuntimeFn::CallBindIcOwned
+            } else {
+                borrowed
+            },
+        ))
+    }
+
+    pub fn is_positional_source_call(&self) -> bool {
+        use crate::OpKind;
+        self.opcode == OpCode::CallClassCandidate
+            || (self.opcode == OpCode::Call
+                && matches!(self.origin, Some(OpKind::CallFunc | OpKind::CallFunction))
+                && !self.operands.is_empty())
+    }
+
+    pub fn runtime_candidate_key(&self) -> u64 {
+        self.definition_facts()
+            .runtime_candidate
+            .map_or(0, |candidate| {
+                candidate
+                    .callable()
+                    .expect("verified runtime candidate")
+                    .key
+            })
+    }
+
     /// Both the preserved SimpleIR constructor and first-class TIR pass
     /// the same contiguous range of borrowed object words to the runtime.
     pub fn fixed_sequence_constructor(&self) -> Option<RuntimeFn> {

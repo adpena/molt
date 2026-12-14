@@ -1156,6 +1156,16 @@ pub struct BuiltinCallView<'a, T> {
 }
 
 impl<'a, T> BuiltinCallView<'a, T> {
+    /// The frontend has already composed the displayed objects and
+    /// delimiters. Each operand is a borrowed call to this entry.
+    pub fn display_entry(&self) -> Option<crate::runtime_fn_generated::RuntimeFn> {
+        matches!(
+            self.wire_kind,
+            crate::OpKind::Print | crate::OpKind::BuiltinPrint
+        )
+        .then_some(crate::runtime_fn_generated::RuntimeFn::PrintObj)
+    }
+
     pub fn named_target(&self) -> Option<&'a str> {
         match &self.target {
             BuiltinCallTarget::Named(name) => Some(*name),
@@ -1603,6 +1613,38 @@ impl TirOp {
         match self.payload {
             OpPayload::FieldOffset(offset) => Some(offset),
             _ => None,
+        }
+    }
+
+    /// Explicit object credit, including source lifetime boundaries and
+    /// preserved aliases. The balance table alone describes optimizer pairs.
+    pub fn reference_effect(&self) -> super::op_kinds_generated::RefcountBalanceRole {
+        use super::op_kinds_generated::{
+            RefcountBalanceRole, copy_kind_mints_owned_alias_ref_table,
+            opcode_refcount_balance_role_table,
+        };
+        use crate::OpKind;
+        match (self.opcode, self.origin) {
+            (OpCode::DelBoundary, _) | (OpCode::Copy, Some(OpKind::Release)) => {
+                RefcountBalanceRole::Decrement
+            }
+            (OpCode::Copy, Some(kind))
+                if kind == OpKind::Borrow || copy_kind_mints_owned_alias_ref_table(kind) =>
+            {
+                RefcountBalanceRole::Increment
+            }
+            _ => opcode_refcount_balance_role_table(self.opcode),
+        }
+    }
+
+    /// Frame operations can retain their source identity on a Copy.
+    pub fn frame_dispatch_kind(&self) -> Option<crate::OpKind> {
+        if self.opcode == OpCode::FrameSetLocation {
+            Some(crate::OpKind::FrameSetLocation)
+        } else if self.opcode == OpCode::Copy {
+            self.origin
+        } else {
+            None
         }
     }
 

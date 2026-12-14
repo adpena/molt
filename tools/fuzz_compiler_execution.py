@@ -3,12 +3,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from molt import python_interpreter
 from molt.cli.output import build_output_path, json_command_failure, read_json_payload
 from molt.python_environment_identity import PythonIdentityVerifier
 from tools.compat.backends import BackendResult
+from tools.compat.comparison import Outputs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,6 +87,7 @@ def run_fuzz_targets(
     profile: str,
     timeout: float,
     targets: tuple[str, ...],
+    reference: tuple[Path, Outputs] | None = None,
 ) -> dict[str, BackendResult]:
     """Use the corpus adapters, compiler selection and per-target deadlines."""
     from tests import molt_diff
@@ -97,6 +100,8 @@ def run_fuzz_targets(
     context = molt_diff._backend_execution_context(
         source_path, oracle, profile, None, budget=budget
     )
+    if reference is not None:
+        context = replace(context, reference=reference)
     results: dict[str, BackendResult] = {}
     for name in targets:
         result = molt_diff._run_backend_for_diff(

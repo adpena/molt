@@ -103,7 +103,7 @@ pub(super) fn admits_constant_result(op: &TirOp) -> bool {
     op.has_valid_shape() && op.results.len() == 1
 }
 
-pub(super) fn literal(op: &TirOp, rule: SccpConstantSeedRule) -> Option<ConstVal> {
+pub fn literal(op: &TirOp, rule: SccpConstantSeedRule) -> Option<ConstVal> {
     match rule {
         SccpConstantSeedRule::None => None,
         SccpConstantSeedRule::IntPayload => op.payload.int_value().map(ConstVal::Int),

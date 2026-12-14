@@ -2,7 +2,6 @@
 //! `docs/design/foundation/codegen_walker.md`, W2 and W3): the one dispatch
 //! table from terminal TIR to the codegen builder on every target.
 
-use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use std::cell::{Cell, RefCell};
@@ -233,11 +232,8 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             }
             OpCode::BoxVal => self.box_op(b, op),
             OpCode::UnboxVal => self.unbox_op(b, op),
-            OpCode::IncRef => self.refcount_op(b, op, RefcountOperation::Retain),
-            // Surviving Python lifetime boundaries share terminal release
-            // with inserted drops. Raw carriers have no runtime heap owner.
-            OpCode::DelBoundary | OpCode::DecRef => {
-                self.refcount_op(b, op, RefcountOperation::Release)
+            OpCode::IncRef | OpCode::DelBoundary | OpCode::DecRef => {
+                assert!(self.apply_reference_effect(b, op));
             }
             OpCode::LoadAttr
             | OpCode::ProbeInlineField

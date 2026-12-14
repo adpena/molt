@@ -8,8 +8,8 @@
 
 use crate::tir::op_kinds_generated::ProofKind;
 use molt_codegen_abi::list_item::ItemContainers;
-use molt_codegen_abi::literal_cell::LiteralKind;
 use molt_ir::OpKind;
+use molt_ir::literal_cell::LiteralKind;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use super::builder::{CodegenBuilder, MachineKind, RichCompareOp, SiteBody};

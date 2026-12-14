@@ -224,6 +224,11 @@ def main() -> int:
         default=[],
         help="Safe-mode differential targets, as in molt_diff (e.g. native,llvm,wasm).",
     )
+    parser.add_argument(
+        "--tir-reference",
+        action="store_true",
+        help="Replay the native compiler input with this checkout's runtime test image",
+    )
     parser.add_argument("--count", "-n", type=int, default=100)
     parser.add_argument("--seed", "-s", type=int, default=None)
     parser.add_argument("--output-dir", "--out-dir", "-o", type=str, default=None)
@@ -253,6 +258,9 @@ def main() -> int:
         targets = tuple(normalize_targets(args.target))
     except ValueError as exc:
         parser.error(str(exc))
+    if args.tir_reference:
+        if args.generate_only or args.mode != "safe" or "native" not in targets:
+            parser.error("--tir-reference requires a safe comparison including native")
     if args.seed is None:
         args.seed = int(time.time()) % (2**31)
         _log(f"Using auto-generated seed: {args.seed}")
@@ -289,8 +297,14 @@ def main() -> int:
     if args.mode == "safe":
         started = time.monotonic()
         oracle = resolve_fuzz_oracle()
+        tir_reference = None
+        if args.tir_reference:
+            from tests.molt_diff import build_tir_reference
+
+            tir_reference = build_tir_reference()
         summary = run_safe_fuzzer(
             targets=targets,
+            tir_reference=tir_reference,
             oracle=oracle,
             count=args.count,
             seed=args.seed,
@@ -333,6 +347,7 @@ def main() -> int:
                     original_lines = len(r.source.splitlines())
                     shrunk = _shrink_program(
                         targets=targets,
+                        tir_reference=tir_reference,
                         oracle=oracle,
                         result=r,
                         profile=args.build_profile,

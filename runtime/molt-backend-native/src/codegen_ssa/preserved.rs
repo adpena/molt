@@ -4,7 +4,6 @@
 //! its lowering; a kind no table claims is left to the backend's own routing
 //! until its family moves here.
 
-use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_ir::OpKind;
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 
@@ -127,10 +126,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 if op.operands.is_empty() {
                     return false;
                 }
-                if kind == OpKind::Borrow
-                    || crate::tir::op_kinds_generated::copy_kind_mints_owned_alias_ref_table(kind)
-                {
-                    self.refcount_op(b, op, RefcountOperation::Retain);
+                if self.apply_reference_effect(b, op) {
                     return true;
                 }
                 debug_assert!(
@@ -145,8 +141,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 if op.operands.is_empty() {
                     return false;
                 }
-                self.refcount_op(b, op, RefcountOperation::Release);
-                true
+                self.apply_reference_effect(b, op)
             }
             OpKind::ClassDef => self.class_def_op(b, op),
             // The pending exception, owned by the runtime: an async-work poll

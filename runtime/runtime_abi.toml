@@ -3188,6 +3188,7 @@ callable_arity = 4
 
 [[import]]
 name = "function_init_compiled"
+code_slot_prefix = "slot"
 type = 9
 return_contract = "owned_object"
 
@@ -3345,6 +3346,7 @@ callable_arity = 1
 
 [[import]]
 name = "namespace_code_compiled"
+code_slot_prefix = "slot"
 type = 4
 return_contract = "owned_object"
 
@@ -4019,17 +4021,19 @@ callable_arity = 9
 
 [[import]]
 name = "code_slot_set"
+code_slot_prefix = "slot"
 type = 4
-runtime_name = "molt_code_slot_set"
-callable_arity = 3
+return_contract = "owned_object"
 
 [[import]]
 name = "code_slots_init"
+code_slot_prefix = "count"
 type = 2
+return_contract = "owned_object"
 
 [[import]]
 name = "frame_locals_set"
-return_contract = "owned_object"
+boxed_call = true
 type = 2
 
 # The attached context is captured once by a real host execution boundary.
@@ -4090,6 +4094,7 @@ boxed_call = true
 
 [[import]]
 name = "print_obj"
+boxed_call = true
 type = 1
 
 [[import]]

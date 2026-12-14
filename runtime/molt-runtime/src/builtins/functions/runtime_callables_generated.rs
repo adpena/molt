@@ -963,10 +963,10 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_sys::molt_len_builtin;
 }
 
-/// Only ordinary object arguments enter these attached calls.
+/// Only object arguments and typed code-slot prefixes enter these calls.
 /// Polls and raw helpers have different argument or result custody.
 #[cfg(test)]
-macro_rules! attached_boxed_targets {
+macro_rules! attached_word_targets {
     ($visit:ident) => { $visit! {
         AbcBootstrap() -> u64 = "molt_abc_bootstrap__molt_context_66fa900595616b00",
         AbcGetCacheToken() -> u64 = "molt_abc_get_cache_token__molt_context_66fa900595616b00",
@@ -2262,9 +2262,11 @@ macro_rules! attached_boxed_targets {
         FrameClassLocalsSet(a0) -> u64 = "molt_frame_class_locals_set__molt_context_66fa900595616b00",
         FrameContextSet(a0, a1, a2) -> u64 = "molt_frame_context_set__molt_context_66fa900595616b00",
         FrameLocalsBegin() -> u64 = "molt_frame_locals_begin__molt_context_66fa900595616b00",
+        FrameLocalsSet(a0) -> u64 = "molt_frame_locals_set__molt_context_66fa900595616b00",
         FrozensetAdd(a0, a1) -> u64 = "molt_frozenset_add__molt_context_66fa900595616b00",
         FuncNewBuiltinNamed(a0, a1, a2, a3, a4) -> u64 = "molt_func_new_builtin_named__molt_context_66fa900595616b00",
         FunctionDefaultsVersion(a0) -> u64 = "molt_function_defaults_version__molt_context_66fa900595616b00",
+        FunctionInitCompiled(a0, a1, a2, a3, a4, a5, a6) -> u64 = "molt_function_init_compiled__molt_context_66fa900595616b00",
         FunctionInitMetadataPacked(a0, a1, a2, a3) -> u64 = "molt_function_init_metadata_packed__molt_context_66fa900595616b00",
         FunctionNewUnreachable(a0) -> u64 = "molt_function_new_unreachable__molt_context_66fa900595616b00",
         FunctionSetBuiltin(a0) -> u64 = "molt_function_set_builtin__molt_context_66fa900595616b00",
@@ -3124,6 +3126,7 @@ macro_rules! attached_boxed_targets {
         MultiprocessingCodecLoads(a0) -> u64 = "molt_multiprocessing_codec_loads__molt_context_66fa900595616b00",
         #[cfg(feature = "stdlib_collections")]
         NamedtupleValidateFields(a0, a1, a2) -> u64 = "molt_namedtuple_validate_fields__molt_context_66fa900595616b00",
+        NamespaceCodeCompiled(a0, a1, a2) -> u64 = "molt_namespace_code_compiled__molt_context_66fa900595616b00",
         NamespaceDel(a0, a1) -> u64 = "molt_namespace_del__molt_context_66fa900595616b00",
         NamespaceEntryGet(a0, a1, a2) -> u64 = "molt_namespace_entry_get__molt_context_66fa900595616b00",
         NamespaceGet(a0, a1, a2) -> u64 = "molt_namespace_get__molt_context_66fa900595616b00",
@@ -3401,6 +3404,7 @@ macro_rules! attached_boxed_targets {
         PprintSafeRepr(a0, a1, a2) -> u64 = "molt_pprint_safe_repr__molt_context_66fa900595616b00",
         PrintBuiltin(a0, a1, a2, a3, a4) -> u64 = "molt_print_builtin__molt_context_66fa900595616b00",
         PrintNewline() -> () = "molt_print_newline__molt_context_66fa900595616b00",
+        PrintObj(a0) -> () = "molt_print_obj__molt_context_66fa900595616b00",
         ProcessDrop(a0) -> u64 = "molt_process_drop__molt_context_66fa900595616b00",
         ProcessIpcChild() -> u64 = "molt_process_ipc_child__molt_context_66fa900595616b00",
         ProcessIpcSpawn(a0, a1, a2) -> u64 = "molt_process_ipc_spawn__molt_context_66fa900595616b00",
@@ -4629,7 +4633,7 @@ macro_rules! attached_boxed_targets {
     } };
 }
 #[cfg(test)]
-pub(crate) use attached_boxed_targets;
+pub(crate) use attached_word_targets;
 
 /// The one key table of runtime polls: every target resolves a poll
 /// key here (HF-699 K1, K4).

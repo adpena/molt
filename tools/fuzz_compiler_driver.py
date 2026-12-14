@@ -62,6 +62,7 @@ def run_safe_fuzzer(
     timeout: float,
     verbose: bool,
     targets: tuple[str, ...] = ("native",),
+    tir_reference: Path | None = None,
 ) -> FuzzSummary:
     summary = FuzzSummary()
     env = fuzz_build_env()
@@ -87,6 +88,7 @@ def run_safe_fuzzer(
                 program_id=i,
                 seed=program_seed,
                 targets=targets,
+                tir_reference=tir_reference,
                 profile=profile,
                 timeout=timeout,
                 env=env,

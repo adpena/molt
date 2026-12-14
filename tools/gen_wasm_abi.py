@@ -768,15 +768,47 @@ def render_runtime_fn_rs(data: dict) -> str:
             "}\n",
         ]
     )
+    # The first operand of these helpers is a program coordinate. A
+    # machine word here never grants the Python positional-call contract.
+    lines.extend(
+        [
+            "/// The code-slot operand preceding a helper's borrowed objects.\n",
+            "pub const fn code_slot_prefix(kind: molt_ir::OpKind) -> Option<crate::code_slots::CodeSlotPrefix> {\n",
+            "    match kind {\n",
+        ]
+    )
+    prefix_width = 0
+    by_name = {row["runtime_name"]: row for row in specs}
+    for entry in data["runtime_import"]:
+        if "code_slot_prefix" not in entry:
+            continue
+        role = entry["code_slot_prefix"]
+        symbol = _runtime_export_name(entry)
+        spec = by_name[symbol]
+        if (
+            role not in {"slot", "count"}
+            or spec["form"] != "helper"
+            or spec["result"] != "owned_object"
+            or execution[symbol]["context"] != "Attached"
+            or not spec["params"]
+            or spec["machine_params"] != ["i64"] * spec["params"]
+            or (role == "count" and spec["params"] != 1)
+        ):
+            raise ValueError(f"{symbol}: incompatible code-slot helper")
+        prefix_width = max(prefix_width, spec["params"])
+        lines.append(
+            f"        {_rust_op_kind(entry['name'])} => Some(crate::code_slots::CodeSlotPrefix::{role.title()}),\n"
+        )
+    lines.extend(["        _ => None,\n", "    }\n", "}\n\n"])
+    lines.append(f"pub const CODE_SLOT_MAX_WORDS: usize = {prefix_width};\n\n")
     # A fixed sequence takes a borrowed range, not positional objects.
     # Carry preserved and first-class constructors on the same import.
     constructors: dict[str, str] = {}
-    specs_by_name = {spec["runtime_name"]: spec for spec in specs}
     for entry in data["runtime_import"]:
         if "fixed_sequence_kinds" not in entry:
             continue
         symbol = _runtime_export_name(entry)
-        spec = specs_by_name[symbol]
+        spec = by_name[symbol]
         kinds = entry["fixed_sequence_kinds"]
         if (
             not isinstance(kinds, list)
@@ -1223,22 +1255,27 @@ def _builtin_binding_policy_rs() -> list[str]:
 def _attached_boxed_invocations(data: dict) -> list[str]:
     """The test image links the exact entries a boxed call would import."""
     execution = {row["symbol"]: row for row in runtime_execution_specs(data)}
+    prefixed = {
+        _runtime_export_name(row)
+        for row in data["runtime_import"]
+        if "code_slot_prefix" in row
+    }
     cfgs = {
         _runtime_export_name(row): row.get("runtime_cfg")
         for row in data["runtime_import"]
     }
     lines = [
-        "/// Only ordinary object arguments enter these attached calls.\n",
+        "/// Only object arguments and typed code-slot prefixes enter these calls.\n",
         "/// Polls and raw helpers have different argument or result custody.\n",
         "#[cfg(test)]\n",
-        "macro_rules! attached_boxed_targets {\n",
+        "macro_rules! attached_word_targets {\n",
         "    ($visit:ident) => { $visit! {\n",
     ]
     for spec in runtime_fn_specs(data):
         name = spec["runtime_name"]
         entry = execution[name]
         if (
-            spec["form"] != "boxed"
+            (spec["form"] != "boxed" and name not in prefixed)
             or spec["result"] == "poll_result"
             or entry["context"] != "Attached"
         ):
@@ -1259,7 +1296,7 @@ def _attached_boxed_invocations(data: dict) -> list[str]:
             "    } };\n",
             "}\n",
             "#[cfg(test)]\n",
-            "pub(crate) use attached_boxed_targets;\n\n",
+            "pub(crate) use attached_word_targets;\n\n",
         ]
     )
     return lines

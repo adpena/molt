@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 
 from tools.fuzz_compiler_core import evaluate_safe_source
 from tools.fuzz_compiler_types import FuzzResult
@@ -28,6 +29,7 @@ def _shrink_program(
     env: dict[str, str],
     tmpdir: str,
     targets: tuple[str, ...] = ("native",),
+    tir_reference: Path | None = None,
 ) -> FuzzResult:
     """Keep the last actual execution reproducing the original observations."""
     best = result
@@ -37,6 +39,7 @@ def _shrink_program(
             return None
         probe_result = evaluate_safe_source(
             targets=targets,
+            tir_reference=tir_reference,
             oracle=oracle,
             program_id=result.program_id,
             seed=result.seed,

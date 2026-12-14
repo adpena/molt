@@ -42,16 +42,6 @@ impl<S: Copy> ActiveFrame<S> {
 
 pub(crate) type UnownedHomeReleases = HashSet<(BlockId, usize)>;
 
-fn frame_dispatch_kind(op: &TirOp) -> Option<OpKind> {
-    if op.opcode == OpCode::FrameSetLocation {
-        Some(OpKind::FrameSetLocation)
-    } else if op.opcode == OpCode::Copy {
-        op.origin
-    } else {
-        None
-    }
-}
-
 /// A function without an entry can borrow its caller's homes. A runtime-linked
 /// entry owns a record too, but its exit uses the runtime ABI.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,7 +95,7 @@ impl FrameLayout {
         let mut entry = FrameEntry::Absent;
         let mut homes: Option<u64> = None;
         for op in func.blocks().flat_map(|block| &block.ops) {
-            let kind = frame_dispatch_kind(op);
+            let kind = op.frame_dispatch_kind();
             match kind {
                 Some(OpKind::TraceEnterSlot) => {
                     let declared = match op.frame_entry_value() {
@@ -478,7 +468,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
         use super::value_table::HeldCarrier;
         use molt_codegen_abi as abi;
         use molt_ir::runtime_fn_generated::RuntimeFn;
-        let Some(kind) = frame_dispatch_kind(op) else {
+        let Some(kind) = op.frame_dispatch_kind() else {
             return false;
         };
         let index = match kind {

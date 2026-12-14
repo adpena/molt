@@ -1210,9 +1210,11 @@ a product.
 
 Use the result of a program's entry row as the observation, including the
 ordered output, pending exception and exit when it calls the runtime. The
-current test host can compare returned immutable values and unhandled
-numeric exceptions. A missing host effect is a refusal. Never count that
-program as agreeing or blame the next stage that can execute it.
+immutable host compares returned values and unhandled numeric exceptions.
+The runtime test image supplies object identity, mutation, frames, calls
+and output for the entries admitted by their typed ABI. A missing host
+effect is a refusal. Never count that program as agreeing or blame the
+next stage that can execute it.
 
 The stepper borrows the module for one immutable phase. It resolves
 `FunctionId` through `TirModule::body_index` and binds the operands through
@@ -1224,6 +1226,37 @@ registers, block and instruction position. Return binds the result tuple
 in parallel and resumes after the call. All frames spend the same fuel.
 Reaching the same callee twice verifies it once per borrowed module.
 A new phase invalidates the entire borrow.
+
+The shared boundary matters at startup. On the 3,472-file differential
+selection at `75a95b058e`, the local 3.12 frontend parsed 3,465 programs.
+Every parsed entry started with code-slot initialization and reached
+module creation, namespace code, a code-slot write and frame entry in
+its first 18 operations. Seven syntax errors remain outside this
+planning sample. This count measures frontend demand only.
+
+`code_slot_prefix` in `runtime_abi.toml` separates a raw program slot or
+count from borrowed Python objects. Both the walker and the test image
+consume `TirOp::code_slot_call`. The invocation reads the same code-slot
+bindings that the frontend supplied to the linker. A raw coordinate must
+never enter Python argument binding just because it occupies an i64.
+The same restriction excludes a trampoline's argument-vector pointer.
+Literal cells share the payload decoder and runtime fill, including
+surrogatepass strings. The test image retires each frame on return or
+refusal. An exception observer transfers only its handler payload. The
+physical result of a checked invocation stays outside that payload.
+
+`tests/molt_diff.py --tir-reference` and safe generation in
+`tools/fuzz_compiler.py` select the runtime libtest artifact once through
+the runtime gate's Cargo metadata and image checks. The native build
+publishes its input through `--emit-ir`. Each observation starts a new
+runtime transaction, uses the program exit boundary and compares the
+output through shutdown. A matching run requires the exit status and both
+streams from every selected target. Trace collection is opt-in and adds
+no runtime dependency to a compiler build. Unresolved raw trampolines,
+unbound providers and suspended frames still need executable ownership.
+An initial discrepancy identifies the frontend-to-TIR boundary. A shared
+runtime defect remains possible until a smaller independent witness
+separates it from the frontend.
 
 The module driver exposes its actual mutating boundaries to a typed
 observer. Function passes carry their registry identity and occurrence,

@@ -56,6 +56,8 @@ from typing import TYPE_CHECKING, Callable, Literal, Protocol
 if TYPE_CHECKING:
     import ctypes
 
+    from tools.compat.comparison import Outputs
+
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
 from molt.llvm_toolchain import (
@@ -109,6 +111,28 @@ _ALLOCATION_FAILURE_LINE = re.compile(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class TirObservation:
+    """A refusal cannot identify a wrong pass or establish agreement."""
+
+    observations: int
+    opcodes: tuple[str, ...]
+    difference: str | None
+    error: str | None
+
+    def first_difference(self, backends: tuple[str, ...]) -> str | None:
+        """Only attribute a backend after every TIR boundary agreed."""
+        if self.difference is not None:
+            return self.difference
+        if self.error is not None or not self.observations or not backends:
+            return None
+        return "backend " + ", ".join(backends)
+
+    @classmethod
+    def refused(cls, reason: str) -> TirObservation:
+        return cls(0, (), None, reason)
+
+
 @dataclass(frozen=True)
 class BackendResult:
     """One backend's outcome for a single test.
@@ -132,6 +156,8 @@ class BackendResult:
     child_stderr: str | None = None
     # The build identity a keyed result row carries (tools/keyed_results.py).
     build_identity: tuple[tuple[str, str], ...] | None = None
+
+    tir: TirObservation | None = None
 
     def __post_init__(self) -> None:
         # Preserve the child stream before adapters append build stdout,
@@ -443,6 +469,8 @@ class BackendExecutionContext:
     environment: Mapping[str, str]
     budget: ItemBudget
     compiler_environment_root: Path | None = None
+    reference: tuple[Path, Outputs] | None = None
+    tir_input: Path | None = None
     stdlib_profile: Literal["micro", "full"] | None = field(init=False)
 
     def __post_init__(self) -> None:

@@ -27,6 +27,7 @@ def fuzz_one_safe(
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
+    tir_reference: Path | None = None,
 ) -> FuzzResult:
     return evaluate_safe_source(
         oracle=oracle,
@@ -34,6 +35,7 @@ def fuzz_one_safe(
         seed=seed,
         source=generated_source(seed),
         targets=targets,
+        tir_reference=tir_reference,
         profile=profile,
         timeout=timeout,
         env=env,
@@ -53,6 +55,7 @@ def evaluate_safe_source(
     env: dict[str, str],
     verbose: bool,
     tmpdir: str,
+    tir_reference: Path | None = None,
 ) -> FuzzResult:
     """Run *source* under CPython and Molt and classify the outcome.
 
@@ -92,11 +95,29 @@ def evaluate_safe_source(
                 elapsed_sec=time.monotonic() - t0,
             )
 
-        results = run_fuzz_targets(source_path, oracle, profile, timeout, targets)
         reference = Outputs(cp_stdout, cp_stderr, cp_rc)
+        results = run_fuzz_targets(
+            source_path,
+            oracle,
+            profile,
+            timeout,
+            targets,
+            reference=(tir_reference, reference) if tir_reference is not None else None,
+        )
         observations: list[tuple[str, Outputs]] = []
         differences: list[str] = []
         incomplete: list[str] = []
+        trace = None
+        differing_backends: list[str] = []
+        if tir_reference is not None:
+            native = results.get("native")
+            trace = native.tir if native is not None else None
+            if trace is None:
+                incomplete.append("TIR: missing native observation")
+            elif trace.difference is not None:
+                differences.append(f"TIR: {trace.error}")
+            elif trace.error is not None:
+                incomplete.append(f"TIR: {trace.error}")
         first = None
         for name, result in results.items():
             if result.timed_out or result.build_failed or result.stdout is None:
@@ -108,11 +129,16 @@ def evaluate_safe_source(
             observations.append((name, actual))
             verdict = compare_outputs(reference, actual, stderr_mode="exact")
             if not verdict.equal:
+                differing_backends.append(name)
                 if first is None:
                     first = actual
                 differences.append(
                     f"{name}: {verdict.detail} (exit {actual.returncode})"
                 )
+        if trace is not None and (
+            stage := trace.first_difference(tuple(differing_backends))
+        ):
+            differences.insert(0, f"first difference at {stage}")
         if incomplete:
             status = (
                 "timeout"
@@ -120,7 +146,7 @@ def evaluate_safe_source(
                 else "build_error"
             )
         elif first is None:
-            status = "pass"
+            status = "mismatch" if differences else "pass"
         else:
             status = "mismatch" if first.returncode == cp_rc else "molt_run_error"
         displayed = first or (observations[0][1] if observations else None)

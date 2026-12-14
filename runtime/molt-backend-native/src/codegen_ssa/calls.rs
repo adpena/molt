@@ -384,15 +384,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let entry = b.runtime_callee(RuntimeFn::CallClassCandidateOwned);
             b.call(entry, &[callable, args, nargs, slot, code])
         } else {
-            let key = op
-                .definition_facts()
-                .runtime_candidate
-                .map_or(0, |candidate| {
-                    candidate
-                        .callable()
-                        .expect("verified runtime candidate")
-                        .key
-                });
+            let key = op.runtime_candidate_key();
             let key = b.constant(key);
             let key = b.word_value(key);
             let entry = b.runtime_callee(RuntimeFn::CallFuncOwned);
@@ -439,7 +431,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let name = self.func.names().resolve(name);
             let literal = super::constants::literal(
                 b,
-                molt_codegen_abi::literal_cell::LiteralKind::Str,
+                molt_ir::literal_cell::LiteralKind::Str,
                 name.as_bytes(),
             );
             spilled.push(b.expect_word(literal));
@@ -483,10 +475,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal("class call candidate requires its captured callable");
             return;
         }
-        if op.opcode == OpCode::CallClassCandidate
-            || (matches!(origin, Some(OpKind::CallFunc | OpKind::CallFunction))
-                && !op.operands.is_empty())
-        {
+        if op.is_positional_source_call() {
             // An ordinary source call adopted its callable and arguments.
             let result = if op.argument_custody().is_some() {
                 self.call_func_owned_runtime(b, op)
@@ -497,21 +486,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.bind_owned(b, op, result);
             return;
         }
-        if matches!(origin, Some(OpKind::CallBind | OpKind::CallIndirect)) && op.operands.len() >= 2
-        {
-            let (lane, function) = if origin == Some(OpKind::CallIndirect) {
-                ("call_indirect", RuntimeFn::CallIndirectIc)
-            } else {
-                ("call_bind", RuntimeFn::CallBindIc)
-            };
-            // An ordinary call (a stack-form builder) adopted its callable as
-            // well as the builder; one owned entry serves both spellings.
-            let owned_callable = op.operand_custody(0) == ParameterCustody::Transferred;
-            let function = if owned_callable {
-                RuntimeFn::CallBindIcOwned
-            } else {
-                function
-            };
+        if let Some((kind, function)) = op.builder_call() {
+            let lane = kind.as_str();
+            let owned_callable = function == RuntimeFn::CallBindIcOwned;
             let result = self.builder_consuming_call(
                 b,
                 op.operands[0],
@@ -1256,12 +1233,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal("malformed CallBuiltin identity or argument contract");
             return;
         };
-        if matches!(call.wire_kind, OpKind::Print | OpKind::BuiltinPrint) {
+        if let Some(display) = call.display_entry() {
             // The frontend joined a multi-argument print into one display
             // string with explicit newline behavior. Each argument is
             // borrowed by its print call; a failed box skips every later
             // print.
-            let print = b.runtime_callee(RuntimeFn::PrintObj);
+            let print = b.runtime_callee(display);
             let view = self.operands();
             let mut custody = view.begin(b, call.arguments, "print");
             for &argument in call.arguments {

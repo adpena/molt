@@ -9,6 +9,7 @@ import platform
 import re
 import signal
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -1643,6 +1644,7 @@ def _diff_worker(
     targets: tuple[str, ...] = ("native",),
     target_python: str | TargetPythonVersion | None = None,
     item_budget: compat_backends.ItemBudget | None = None,
+    tir_reference: Path | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
 ) -> dict[str, object]:
     _install_worker_orphan_guard()
@@ -1657,6 +1659,7 @@ def _diff_worker(
             targets=targets,
             target_python=target_python,
             item_budget=item_budget,
+            tir_reference=tir_reference,
             compiler_frontend=compiler_frontend,
         )
     return {
@@ -1751,6 +1754,7 @@ def _diff_run_single(
     item_budget: compat_backends.ItemBudget | None = None,
     *,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
+    tir_reference: Path | None = None,
 ) -> dict[str, object]:
     started = time.monotonic()
     buffer_out = io.StringIO()
@@ -1765,6 +1769,7 @@ def _diff_run_single(
             targets=targets,
             target_python=target_python,
             item_budget=item_budget,
+            tir_reference=tir_reference,
             compiler_frontend=compiler_frontend,
         )
     return {
@@ -2964,7 +2969,9 @@ def _run_molt_owned(
     build_timeout = budget.policy.phase("native", "build")
     rss_limit_kb = _diff_fail_rss_kb()
     build_rc = 0
-    batch_requested = _diff_batch_compile_server_enabled()
+    batch_requested = (
+        execution_context.tir_input is None and _diff_batch_compile_server_enabled()
+    )
     batch_request_timeout = _diff_batch_compile_server_request_timeout(build_timeout)
     if batch_requested:
         try:
@@ -3033,6 +3040,8 @@ def _run_molt_owned(
             # The payload carries the build identity of the keyed result.
             "--json",
         ]
+        if execution_context.tir_input is not None:
+            build_cmd.extend(["--emit-ir", str(execution_context.tir_input)])
         build_cmd.extend(["--python-version", execution_context.target_python.short])
         # Grant standard capabilities for CPython parity in differential tests.
         # Without these, compiled binaries cannot access the filesystem (tempfile,
@@ -3454,6 +3463,120 @@ def _compat_backend_registry() -> dict[str, compat_backends.BackendAdapter]:
     return _COMPAT_BACKEND_REGISTRY
 
 
+def build_tir_reference() -> Path:
+    """Select the exact runtime libtest image once for the whole campaign."""
+    from tools import run_runtime_test_gate as gate
+    from tools.runtime_test_gate_plan import argument_parser
+
+    cargo = os.environ.get("CARGO", "cargo")
+    metadata = gate.COMMANDS.run(
+        [cargo, "metadata", "--locked", "--format-version=1", "--no-deps"],
+        cwd=_repo_root(),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=True,
+        encoding="utf-8",
+    )
+    with tempfile.TemporaryDirectory(prefix="molt-tir-build-") as directory:
+        build = gate.cargo_build(
+            [
+                cargo,
+                "test",
+                "--locked",
+                "--profile",
+                "dev-fast",
+                "-p",
+                "molt-runtime",
+                "--lib",
+                "--no-run",
+                "--message-format=json-render-diagnostics",
+            ],
+            Path(directory),
+            argument_parser().get_default("build_timeout_seconds"),
+        )
+        if build.returncode:
+            raise RuntimeError(
+                f"runtime test image failed to build ({build.returncode})\n{build.stderr}"
+            )
+        artifact = gate.lifecycle_artifact(
+            build.stdout,
+            metadata.stdout,
+            package="molt-runtime",
+            target="molt_runtime",
+            kind="rlib",
+        )
+        return Path(artifact["executable"]).resolve(strict=True)
+
+
+def _replay_tir(
+    binary: Path,
+    document: Path,
+    expected: compat_comparison.Outputs,
+    context: compat_backends.BackendExecutionContext,
+) -> compat_backends.TirObservation:
+    """Run the sole runtime test in the same guarded capture used by the guest."""
+    refuse = compat_backends.TirObservation.refused
+    if not document.is_file() or expected.stdout is None:
+        return refuse("missing backend input or CPython output")
+    if not binary.is_file():
+        return refuse(f"missing runtime test image {binary}")
+    context.budget.check()
+    request = (str(document), expected.stdout, expected.stderr, expected.returncode)
+    try:
+        process = harness_memory_guard.guarded_completed_process_to_tempfiles(
+            [
+                str(binary),
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "tir_reference::guest_output_survives_optimization",
+            ],
+            prefix="MOLT_DIFF",
+            input=json.dumps(request).encode("utf-8"),
+            cwd=_repo_root(),
+            env=context.environment,
+            limits=_diff_memory_guard_limits(context.environment),
+            timeout=context.budget.limit(
+                context.budget.policy.phase("native", "first_run")
+            ),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return refuse(str(exc))
+    reports = [
+        line[4:] for line in process.stderr.splitlines() if line.startswith(b"TIR ")
+    ]
+    if len(reports) != 1:
+        detail = process.stderr[-1024:].decode("utf-8", "replace")
+        return refuse(
+            f"expected one TIR observation, exit {process.returncode}: {detail}"
+        )
+    try:
+        payload = json.loads(reports[0])
+        count = payload["observations"]
+        opcodes = payload["opcodes"]
+        error = payload["error"]
+        difference = payload["difference"]
+        if (
+            type(count) is not int
+            or count < 0
+            or not isinstance(opcodes, list)
+            or not all(isinstance(op, str) for op in opcodes)
+            or (
+                difference is not None
+                and (not isinstance(difference, str) or not difference)
+            )
+            or (error is not None and (not isinstance(error, str) or not error))
+            or (error is None and (difference is not None or count == 0))
+            or process.returncode != (0 if error is None else 101)
+        ):
+            return refuse("inconsistent interpreter observation or process exit")
+        return compat_backends.TirObservation(count, tuple(opcodes), difference, error)
+    except (ValueError, TypeError, KeyError) as error:
+        return refuse(f"invalid interpreter observation: {error}")
+
+
 def _run_backend_for_diff(
     *,
     backend: str,
@@ -3473,7 +3596,26 @@ def _run_backend_for_diff(
         if not availability.available:
             print(f"[UNCALIBRATED] {file_path} ({backend}: {availability.reason})")
             return availability
-        result = adapter.build_and_run(file_path, context=context)
+        if backend == "native" and context.reference is not None:
+            binary, expected = context.reference
+            with tempfile.TemporaryDirectory(
+                dir=_diff_tmp_root(context.environment)
+            ) as root:
+                document = Path(root) / "input.json"
+                result = adapter.build_and_run(
+                    file_path, context=replace(context, tir_input=document)
+                )
+                if not (
+                    result.timed_out
+                    or result.infrastructure_failure
+                    or result.resource_failure
+                    or result.guard_signal
+                ):
+                    result = replace(
+                        result, tir=_replay_tir(binary, document, expected, context)
+                    )
+        else:
+            result = adapter.build_and_run(file_path, context=context)
     except compat_backends.ItemBudgetExpired as error:
         return error.result()
     # Apply the fault-injection seam once, preserving all execution metadata.
@@ -3728,6 +3870,7 @@ def diff_test(
     target_python: str | TargetPythonVersion | None = None,
     item_budget: compat_backends.ItemBudget | None = None,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
+    tir_reference: Path | None = None,
 ) -> dict[str, object]:
     """Run one differential test across `targets` and return its outcome record.
 
@@ -3833,8 +3976,8 @@ def diff_test(
             record["exclusion_reason"] = reason
             return
 
-        stdout_mode = meta.stdout_mode
-        stderr_mode = meta.stderr_mode
+        stdout_mode = "exact" if tir_reference is not None else meta.stdout_mode
+        stderr_mode = "exact" if tir_reference is not None else meta.stderr_mode
 
         print(f"Testing {file_path} against {_python_command_display(python_exe)}...")
         cpython = run_cpython(file_path, python_exe, budget=item_budget)
@@ -3947,11 +4090,19 @@ def diff_test(
             )
             return verdict.equal, verdict.detail
 
-        any_cpython_fail = False
+        differing_backends: list[str] = []
         any_timeout = False
         any_unavailable = False
         any_infrastructure_failure = False
         per_backend: dict[str, compat_backends.BackendResult] = {}
+        if tir_reference is not None:
+            execution_context = replace(
+                execution_context,
+                reference=(
+                    tir_reference,
+                    compat_comparison.Outputs(cp_out, cp_err, cp_ret),
+                ),
+            )
         for backend in eligible_targets:
             outcome = _run_backend_for_diff(
                 backend=backend,
@@ -4030,7 +4181,7 @@ def diff_test(
             if ok:
                 _emit_backend_pass(file_path, backend, single=len(targets) == 1)
             else:
-                any_cpython_fail = True
+                differing_backends.append(backend)
                 _emit_backend_fail(
                     file_path, backend, cp_out, cp_err, cp_ret, outcome, detail
                 )
@@ -4045,6 +4196,34 @@ def diff_test(
                 outcome,
                 execution_context,
             )
+
+        if tir_reference is not None:
+            native = per_backend.get("native")
+            trace = native.tir if native is not None else None
+            if trace is None:
+                any_unavailable = True
+                print(f"[TIR] {file_path} missing native build observation")
+            else:
+                first = trace.first_difference(tuple(differing_backends))
+                record["tir"] = {
+                    "first_difference": first,
+                    "observations": trace.observations,
+                    "opcodes": trace.opcodes,
+                    "difference": trace.difference,
+                    "error": trace.error,
+                }
+                print(
+                    f"[TIR] {file_path} {trace.observations} matching observations {trace.error or ''}"
+                )
+                if first:
+                    print(f"[TIR] {file_path} first difference at {first}")
+                    record["raw_status"] = record["resolved_status"] = "fail"
+                    record["reason_tag"] = (
+                        "tir_difference" if trace.difference else "backend_difference"
+                    )
+                    return
+                if trace.error is not None:
+                    any_unavailable = True
 
         # Infrastructure failures are not expected language divergences. Resolve
         # them before any semantic/xfail overlay, including cross-backend checks.
@@ -4090,7 +4269,7 @@ def diff_test(
             record["reason_tag"] = tag
             return
 
-        if any_cpython_fail:
+        if differing_backends:
             return _finalize_status("fail")
         return _finalize_status("pass")
 
@@ -4133,6 +4312,7 @@ def _parallel_diff_results(
     new_budget: Callable[[], compat_backends.ItemBudget],
     admits: Callable[[], bool] = lambda: True,
     compiler_frontend: compat_backends.CompilerFrontend | None = None,
+    tir_reference: Path | None = None,
 ) -> Iterator[dict[str, object]]:
     """Bound admission, stop replenishing on failure, and retain running results."""
     trip_outcome = _memory_guard_trip_outcome if trip_outcome is None else trip_outcome
@@ -4157,6 +4337,7 @@ def _parallel_diff_results(
                 targets,
                 target_python,
                 new_budget(),
+                tir_reference,
                 compiler_frontend,
             )
             pending[future] = str(file_path)
@@ -4209,6 +4390,7 @@ def run_diff(
     warm_cache: bool = False,
     deadline_s: float | None = None,
     oracle_version: str | None = None,
+    tir_reference: Path | None = None,
 ) -> dict:
     admission = _AdmissionDeadline.for_run(deadline_s, targets)
     diff_output_layout.admit(
@@ -4406,6 +4588,7 @@ def run_diff(
                             targets,
                             compiler_target_python,
                             admission.new_budget(),
+                            tir_reference=tir_reference,
                             compiler_frontend=compiler_frontend,
                         )
                         if payload["guard_signal"] is not None:
@@ -4483,6 +4666,7 @@ def run_diff(
                             trip_outcome=suite_trip_outcome,
                             admits=admission.admits,
                             new_budget=admission.new_budget,
+                            tir_reference=tir_reference,
                             compiler_frontend=compiler_frontend,
                         ):
                             if result["guard_signal"] is not None:
@@ -4825,6 +5009,11 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument(
+        "--tir-reference",
+        action="store_true",
+        help="Replay the native compiler input with this checkout's runtime test image",
+    )
+    parser.add_argument(
         "--target",
         action="append",
         default=[],
@@ -4922,6 +5111,15 @@ if __name__ == "__main__":
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
 
+    if args.tir_reference:
+        if "native" not in backend_targets:
+            parser.error("--tir-reference requires native among --target")
+        if (
+            args.python_version
+            != python_interpreter.parse_target_python_version(None).short
+        ):
+            parser.error("--tir-reference requires the pinned CPython target")
+
     target_paths: list[str] = list(args.file)
     for list_path in args.files_from:
         try:
@@ -4949,6 +5147,7 @@ if __name__ == "__main__":
         Path(args.failures_output).expanduser() if args.failures_output else None
     )
 
+    tir_reference = build_tir_reference() if args.tir_reference else None
     if target_paths:
         targets = [Path(path) for path in target_paths]
         try:
@@ -4957,6 +5156,7 @@ if __name__ == "__main__":
                 python_exe,
                 build_profile=build_profile,
                 targets=backend_targets,
+                tir_reference=tir_reference,
                 target_python=args.molt_target_python,
                 jobs=args.jobs,
                 log_dir=log_dir,
@@ -4989,6 +5189,7 @@ if __name__ == "__main__":
             python_exe,
             build_profile=build_profile,
             targets=backend_targets,
+            tir_reference=tir_reference,
             target_python=args.molt_target_python,
             jobs=args.jobs,
             log_dir=log_dir,

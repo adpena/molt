@@ -60,7 +60,23 @@ pub trait ExecutionHost {
     type Word: Clone;
     type Exception;
 
-    fn materialize(&mut self, value: Value) -> Result<Self::Word, String>;
+    /// The dynamic extent of an activation includes its nested calls.
+    /// On refusal the host retires any outstanding activations on drop.
+    fn enter_activation(&mut self) {}
+
+    fn copy_value(&mut self, _op: &TirOp, value: &Self::Word) -> Result<Self::Word, String> {
+        Ok(value.clone())
+    }
+    fn return_activation(&mut self) {}
+
+    /// On an unwind the physical result is not the logical result. The
+    /// caller can inspect it only at the checked invocation boundary.
+    fn unwind(&self) -> Result<(Self::Word, Self::Exception), String> {
+        Err("host has no pending exception".into())
+    }
+
+    fn materialize(&mut self, op: &TirOp, rule: SccpConstantSeedRule)
+    -> Result<Self::Word, String>;
 
     fn apply(
         &mut self,
@@ -81,6 +97,8 @@ pub enum Effect<W, E> {
     Pair(W, W),
     Many(Vec<W>),
     Raised(E),
+    /// The check took its exceptional edge. It may also bind a pending word.
+    Taken(W),
 }
 
 struct Immutable;
@@ -89,8 +107,8 @@ impl ExecutionHost for Immutable {
     type Word = Value;
     type Exception = NumericFault;
 
-    fn materialize(&mut self, value: Value) -> Result<Value, String> {
-        Ok(value)
+    fn materialize(&mut self, op: &TirOp, rule: SccpConstantSeedRule) -> Result<Value, String> {
+        literal(op, rule).ok_or_else(|| format!("unsupported immutable literal {rule:?}"))
     }
 
     fn predicate(&self, value: &Value) -> Option<bool> {
@@ -271,6 +289,7 @@ impl<'a, W: Clone> Verified<'a, W> {
         let args = &mut self.arguments;
         let mut callers = Vec::<Caller<'_, W>>::new();
         let mut transfer = Transfer::Edge(body.entry_block, inputs.to_vec());
+        host.enter_activation();
         'dispatch: loop {
             let (next, start) = match transfer {
                 Transfer::Edge(next, incoming) => {
@@ -312,6 +331,7 @@ impl<'a, W: Clone> Verified<'a, W> {
                         call: index,
                         values: std::mem::take(values),
                     });
+                    host.enter_activation();
                     body = callee;
                     transfer = Transfer::Edge(body.entry_block, incoming);
                     continue 'dispatch;
@@ -321,13 +341,19 @@ impl<'a, W: Clone> Verified<'a, W> {
                     args.push(lookup(values, id)?);
                 }
                 let seed = opcode_sccp_constant_seed_rule_table(op.opcode);
-                let effect = if seed != SccpConstantSeedRule::None {
-                    literal(op, seed)
-                        .ok_or_else(|| format!("invalid or unsupported literal {seed:?}"))
-                        .and_then(|value| host.materialize(value))
-                        .map(Effect::One)
+                let effect = if seed != SccpConstantSeedRule::None
+                    || crate::tir::op_kinds_generated::opcode_owned_literal_payload_kind_table(
+                        op.opcode,
+                    )
+                    .is_some()
+                {
+                    if op.results.is_empty() {
+                        Ok(Effect::Done)
+                    } else {
+                        host.materialize(op, seed).map(Effect::One)
+                    }
                 } else if crate::tir::passes::value_identity::copy_value_source(op).is_some() {
-                    Ok(Effect::One(args[0].clone()))
+                    host.copy_value(op, &args[0]).map(Effect::One)
                 } else {
                     host.apply(body, op, args)
                 }
@@ -339,6 +365,30 @@ impl<'a, W: Clone> Verified<'a, W> {
                 })?;
                 observe(op.opcode);
                 match (&op.results[..], effect) {
+                    (ids, Effect::Taken(pending)) => {
+                        use molt_ir::tir::dominators::{
+                            checked_exception_observer, exception_label_to_block,
+                        };
+                        let target = checked_exception_observer(op, |label| {
+                            exception_label_to_block(body).get(&label).copied()
+                        })
+                        .ok_or_else(|| {
+                            format!("missing exceptional successor at {next:?}/{index}")
+                        })?;
+                        match ids {
+                            [] => {}
+                            [id] => {
+                                values.insert(*id, pending);
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "invalid exception result at {next:?}/{index}"
+                                ));
+                            }
+                        }
+                        transfer = Transfer::Edge(target, read(values, op.exception_payload())?);
+                        continue 'dispatch;
+                    }
                     (_, Effect::Raised(fault)) => {
                         if std::iter::once(body)
                             .chain(callers.iter().map(|caller| caller.body))
@@ -365,10 +415,27 @@ impl<'a, W: Clone> Verified<'a, W> {
                 }
             }
             let (target, args) = match &block.terminator {
-                Terminator::Return { values: ids } => {
-                    let returned = read(values, ids)?;
+                exit @ (Terminator::Return { .. } | Terminator::Unwind) => {
+                    let returned = if let Terminator::Return { values: ids } = exit {
+                        Completion::Return(read(values, ids)?)
+                    } else {
+                        let (word, fault) = host.unwind()?;
+                        if callers.is_empty() {
+                            Completion::Raised(fault)
+                        } else {
+                            Completion::Return(if body.return_abi.returns_value() {
+                                vec![word]
+                            } else {
+                                Vec::new()
+                            })
+                        }
+                    };
+                    host.return_activation();
                     let Some(caller) = callers.pop() else {
-                        return Ok(Completion::Return(returned));
+                        return Ok(returned);
+                    };
+                    let Completion::Return(returned) = returned else {
+                        unreachable!("nested unwinds return a physical result");
                     };
                     let call = &caller.body.block(caller.block).ops[caller.call];
                     if returned.len() != call.results.len() {
@@ -412,7 +479,7 @@ impl<'a, W: Clone> Verified<'a, W> {
                         .find(|(k, _, _)| *k == key)
                         .map_or((*default, default_args), |(_, dest, args)| (*dest, args))
                 }
-                Terminator::StateDispatch { .. } | Terminator::Unwind | Terminator::Unreachable => {
+                Terminator::StateDispatch { .. } | Terminator::Unreachable => {
                     return Err(format!(
                         "unsupported exit at {next:?}: {:?}",
                         block.terminator
@@ -446,7 +513,7 @@ impl Verified<'_, Value> {
 #[cfg(feature = "reference")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramStage {
-    Lift,
+    Frontend,
     RefineInput(FunctionId),
     Optimize(FunctionId, crate::tir::pass_manager::PassBoundary),
     RefineOutput(FunctionId),
@@ -482,7 +549,11 @@ impl ProgramView<'_> {
 pub fn replay_document(
     document: molt_ir::BackendIrDocument,
     target: &TargetInfo,
-    mut compare: impl FnMut(ProgramStage, ProgramView<'_>) -> Result<(), String>,
+    mut compare: impl FnMut(
+        ProgramStage,
+        ProgramView<'_>,
+        &molt_ir::code_slots::CodeSlotBindings,
+    ) -> Result<(), String>,
 ) -> Result<(), String> {
     use crate::tir::module_phase::{ModuleBoundary, ModuleInputs, run_module_observed};
     use crate::tir::passes::call_binding::bind_captured_calls;
@@ -519,10 +590,10 @@ pub fn replay_document(
             .collect(),
     );
     let mut check = |stage: ProgramStage, view: ProgramView<'_>| {
-        compare(stage, view).map_err(|reason| format!("{stage:?}: {reason}"))
+        compare(stage, view, &document.code_slots).map_err(|reason| format!("{stage:?}: {reason}"))
     };
     check(
-        ProgramStage::Lift,
+        ProgramStage::Frontend,
         ProgramView {
             module: &module,
             entry,

@@ -31,7 +31,8 @@ impl CodeSlotUse {
     pub(crate) fn of(index: usize, op: &crate::OpIR) -> Option<Self> {
         let class = op.cold().class_definition.as_ref();
         let code = op.kind.program_slot_kind() == Some(ProgramSlotKind::Code);
-        let count = op.kind == crate::OpKind::CodeSlotsInit;
+        let count =
+            crate::runtime_fn_generated::code_slot_prefix(op.kind) == Some(CodeSlotPrefix::Count);
         if class.is_none() && !code && !count {
             return None;
         }
@@ -183,13 +184,60 @@ pub enum ProgramSlotKind {
     Module,
 }
 
+/// A raw word before the borrowed object arguments. Only the program
+/// owns slot numbering. Never derive the slot from the function position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeSlotPrefix {
+    Count,
+    Slot,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CodeSlotWord<'a> {
+    Count(u64),
+    Slot(&'a str),
+}
+
+impl crate::tir::ops::TirOp {
+    pub fn code_slot_call<'a>(
+        &self,
+        names: &'a crate::tir::names::TirNameInterner,
+    ) -> Option<(crate::runtime_fn_generated::RuntimeFn, CodeSlotWord<'a>)> {
+        use crate::runtime_fn_generated::{code_slot_prefix, preserved_op_runtime_fn};
+        use crate::tir::ops::{OpCode, OpPayload};
+        if self.opcode != OpCode::Copy {
+            return None;
+        }
+        let kind = self.origin?;
+        let prefix = code_slot_prefix(kind)?;
+        let function = preserved_op_runtime_fn(kind)?;
+        if self.operands.len() + 1 != function.params() {
+            return None;
+        }
+        let word = match prefix {
+            CodeSlotPrefix::Count => {
+                let OpPayload::CodeSlotCount(count) = self.payload else {
+                    return None;
+                };
+                CodeSlotWord::Count(count)
+            }
+            CodeSlotPrefix::Slot => CodeSlotWord::Slot(self.name(names)?),
+        };
+        Some((function, word))
+    }
+}
+
 impl crate::OpKind {
     pub const fn program_slot_kind(self) -> Option<ProgramSlotKind> {
         match self {
-            Self::CodeSlotSet
-            | Self::NamespaceCodeCompiled
-            | Self::FunctionInitCompiled
-            | Self::TraceEnterSlot => Some(ProgramSlotKind::Code),
+            Self::TraceEnterSlot => Some(ProgramSlotKind::Code),
+            _ if matches!(
+                crate::runtime_fn_generated::code_slot_prefix(self),
+                Some(CodeSlotPrefix::Slot)
+            ) =>
+            {
+                Some(ProgramSlotKind::Code)
+            }
             Self::ModuleSlot | Self::StaticCellBase => Some(ProgramSlotKind::Module),
             _ => None,
         }
