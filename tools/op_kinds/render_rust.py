@@ -48,6 +48,7 @@ from .render_rust_analysis import (
     _render_counted_loop_comparison_roles,
     _render_module_slot_promotion_roles,
     _render_operand_independent_result_type,
+    _render_text_conversion_exact_str,
     _render_range_devirt_role,
     _render_repr_raw_i64_seed_rules,
     _render_residual_tir_semantic_roles,
@@ -464,6 +465,7 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(_render_predicate_semantics(opcodes, data))
     out.append(render_primitive_effects_rs(data))
     out.append(_render_operand_independent_result_type(opcodes))
+    out.append(_render_text_conversion_exact_str(data))
     out.append("\n")
     out.append(_render_type_refine_attr_result_type_rule(opcodes, data))
     out.append("\n")

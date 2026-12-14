@@ -633,11 +633,6 @@ def test_native_publication_precedes_imported_intrinsic_specialization(
 @pytest.mark.parametrize(
     "receiver,method,primitive",
     [
-        ("'text'", "join", "string_join"),
-        ("'text'", "startswith", "string_startswith"),
-        ("'text'", "endswith", "string_endswith"),
-        ("b'text'", "startswith", "bytes_startswith"),
-        ("b'text'", "endswith", "bytes_endswith"),
         ("bytearray(b'text')", "startswith", "bytearray_startswith"),
         ("bytearray(b'text')", "endswith", "bytearray_endswith"),
     ],

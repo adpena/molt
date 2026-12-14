@@ -42,6 +42,39 @@ fn text_protocol_results_do_not_mint_exact_string_or_alias_operand_facts() {
     }
 }
 
+#[test]
+fn text_conversion_of_an_exact_builtin_operand_is_an_exact_str() {
+    // An exact int, bool, float or str operand uses its type's builtin
+    // __str__/__repr__ slot, which builds an exact str. AsciiFromObj and
+    // StringFormat are not in the catalog fact and stay opaque.
+    for (kind, expected) in [
+        (molt_ir::OpKind::StrFromObj, true),
+        (molt_ir::OpKind::ReprFromObj, true),
+        (molt_ir::OpKind::AsciiFromObj, false),
+    ] {
+        for operand in [
+            TirOp::const_int(123, ValueId(0)),
+            TirOp::const_bool(true, ValueId(0)),
+            TirOp::const_str("EXACT", ValueId(0)),
+        ] {
+            let mut func = single_block_func(
+                vec![
+                    operand,
+                    make_op(OpCode::Copy, vec![ValueId(0)], vec![ValueId(1)]).with_origin(kind),
+                ],
+                2,
+            );
+            refine_types(&mut func);
+            let exact = extract_exact_scalar_map(&func);
+            assert_eq!(
+                exact.get(&ValueId(1)) == Some(&TirType::Str),
+                expected,
+                "{kind:?}: {exact:?}"
+            );
+        }
+    }
+}
+
 fn scalar_home_store(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(OpCode::Copy, operands, results)
         .with_origin(molt_ir::OpKind::FrameHomeStore)

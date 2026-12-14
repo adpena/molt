@@ -22,6 +22,13 @@ comparison_warning_pairs = [
     ["Bytes", "Str"], ["Bytes", "I64"], ["Bytes", "BigInt"], ["Bytes", "Bool"],
 ]
 
+# Builtin types whose __str__ and __repr__ are the builtin slots. A text
+# conversion (`kinds`) of a value whose exact type is one of these returns an
+# exact str: CPython's slot builds a fresh str, and a container's element hooks
+# may run but cannot change the result's type. A result-type fact only: it
+# grants no effect fact, since element hooks are user code.
+text_conversion_exact_str = { kinds = ["str_from_obj", "repr_from_obj"], tir_types = ["I64", "BigInt", "F64", "Bool", "None", "Str", "Bytes", "List", "Dict", "Set", "Tuple"] }
+
 # Exact primitive operation effects, shared by Rust passes and the Python
 # frontend. I64 denotes semantic unbounded int, not a physical carrier. Missing
 # operand combinations remain impure; in particular ~Bool retains warnings.

@@ -33765,6 +33765,29 @@ pub fn opcode_operand_independent_result_tir_type(
     opcode_operand_independent_result_type_table(opcode, result_index)
         .map(OperandIndependentResultType::to_tir_type)
 }
+/// A text conversion of an operand whose exact type has the builtin
+/// __str__/__repr__ slot returns an exact str (result type only; no effect fact).
+pub fn text_conversion_result_is_exact_str(
+    origin: Option<OpKind>,
+    operand: &crate::tir::types::TirType,
+) -> bool {
+    use crate::tir::types::TirType;
+    matches!(origin, Some(OpKind::StrFromObj | OpKind::ReprFromObj))
+        && matches!(
+            operand.semantic_type(),
+            TirType::I64
+                | TirType::BigInt
+                | TirType::F64
+                | TirType::Bool
+                | TirType::None
+                | TirType::Str
+                | TirType::Bytes
+                | TirType::List(..)
+                | TirType::Dict(..)
+                | TirType::Set(..)
+                | TirType::Tuple(..)
+        )
+}
 
 /// Type-refine attr-derived result-type rule by opcode. This table owns
 /// the opcode membership for result types determined by op attrs rather

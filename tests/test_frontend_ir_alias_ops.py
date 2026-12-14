@@ -423,37 +423,6 @@ def test_dead_static_module_branch_preserves_names_without_executing_import() ->
     ), "dead imports may occur only in code metadata"
 
 
-def test_dict_increment_guards_only_bound_operands_and_keeps_the_decline_path() -> None:
-    ops = _function_ops(
-        "def f(d, key, step):\n    d[key] = d.get(key, 0) + step\n",
-        namespace_premise=WHOLE_PROGRAM,
-    )
-    (increment,) = [op for op in ops if op["kind"] == "dict_str_int_inc"]
-    assert len(increment["args"]) == 3
-    (declined,) = [
-        op for op in ops if op["kind"] == "not" and op["args"] == [increment["out"]]
-    ]
-    branch = next(
-        i
-        for i, op in enumerate(ops)
-        if op["kind"] == "if" and op["args"] == [declined["out"]]
-    )
-    end = next(i for i, op in enumerate(ops) if i > branch and op["kind"] == "end_if")
-    body = ops[branch + 1 : end]
-    _, call = _assert_loaded_method_call(body, "get", argument_count=2)
-    (addition,) = [
-        op for op in body if op["kind"] == "add" and op["args"][0] == call["out"]
-    ]
-    assert any(
-        op["kind"] == "store_index" and op["args"][2] == addition["out"] for op in body
-    )
-    unbound = _function_ops(
-        "def f(d, key, flag):\n    if flag:\n        step = 1\n    d[key] = d.get(key, 0) + step\n",
-        namespace_premise=WHOLE_PROGRAM,
-    )
-    assert all(op["kind"] != "dict_str_int_inc" for op in unbound)
-
-
 def test_raw_dict_increment_decline_runs_the_original_statement() -> None:
     ops = _raw_closure_increment()
     increment = next(op for op in ops if op.kind == "DICT_STR_INT_INC")

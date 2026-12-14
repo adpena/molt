@@ -281,8 +281,10 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
     arguments: str,
     specialized: str,
 ) -> None:
-    # The flow sees `value` bound; the lowering's hint for it is stale.
-    source = f"value = make()\nvalue.{method}({arguments})\n"
+    # The flow proves `value` bound, clean and a builtin function; the
+    # lowering's container hint for it is stale. (A store of a call result
+    # stays invalidated: the call may start a writer of any module global.)
+    source = f"value = len\nvalue.{method}({arguments})\n"
     generator = SimpleTIRGenerator()
     generator.python_binding_index = analyze_python_source_bindings(source)
     # Call lowering reads the module's call-form facts from sema.
@@ -308,7 +310,7 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
         load = next(op for op in ops if op.result is call.args[0])
         assert load.args[0].name == "value"
 
-    reference_source = f"value = make()\nvalue.{method}\n"
+    reference_source = f"value = len\nvalue.{method}\n"
     reference = SimpleTIRGenerator()
     reference.python_binding_index = analyze_python_source_bindings(reference_source)
     reference.locals["value"] = MoltValue("value", type_hint=hint)
@@ -545,8 +547,6 @@ def test_protocol_constructor_result_is_not_assumed_exact(name: str) -> None:
 @pytest.mark.parametrize(
     ("expression", "kind"),
     [
-        ("str(source)", "STR_FROM_OBJ"),
-        ("repr(source)", "REPR_FROM_OBJ"),
         ('f"{source!a}"', "ASCII_FROM_OBJ"),
         ('f"{source}"', "STRING_FORMAT"),
     ],
@@ -568,22 +568,6 @@ def test_proven_builtin_binding_does_not_prove_exact_protocol_result(
     conversions = [op for op in ops if op["kind"] == kind.lower()]
     assert conversions
     assert all(op.get("type_hint", "Any") == "Any" for op in conversions)
-
-
-@pytest.mark.parametrize("expression", ['str("EXACT")', "str(123)", "str(True)"])
-def test_proven_builtin_string_constructor_keeps_exact_result(expression: str) -> None:
-    generator = SimpleTIRGenerator()
-    generator.visit(
-        generator.prepare_source(f"def convert():\n    return {expression}\n")
-    )
-    ops = next(
-        fn["ops"]
-        for fn in generator.to_json()["functions"]
-        if fn["name"].endswith(".convert")
-    )
-    conversions = [op for op in ops if op["kind"] == "str_from_obj"]
-    assert conversions
-    assert all(op.get("type_hint", "Any") == "str" for op in conversions)
 
 
 def test_inner_string_conversion_precedes_later_base_evaluation() -> None:

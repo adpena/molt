@@ -88,6 +88,39 @@ from .frontend_validate import (
 )
 
 
+# TirType variants a builtin-type fact may name: unit variants, then the
+# container variants whose element types the fact ignores.
+TIR_UNIT_TYPES = frozenset({"I64", "F64", "Bool", "None", "Str", "Bytes", "BigInt"})
+TIR_CONTAINER_TYPES = frozenset({"List", "Dict", "Set", "Tuple"})
+
+
+def _validate_text_conversion_exact_str(data: dict) -> None:
+    fact = data.get("text_conversion_exact_str")
+    if not isinstance(fact, dict) or set(fact) != {"kinds", "tir_types"}:
+        raise OpKindTableError(
+            "text_conversion_exact_str must have exactly kinds and tir_types"
+        )
+    kinds, types = fact["kinds"], fact["tir_types"]
+    if (
+        not isinstance(kinds, list)
+        or not kinds
+        or len(set(kinds)) != len(kinds)
+        or not set(kinds) <= registered_simpleir_kinds(data)
+    ):
+        raise OpKindTableError(
+            "text_conversion_exact_str.kinds must be distinct registered kinds"
+        )
+    if (
+        not isinstance(types, list)
+        or not types
+        or len(set(types)) != len(types)
+        or not set(types) <= TIR_UNIT_TYPES | TIR_CONTAINER_TYPES
+    ):
+        raise OpKindTableError(
+            "text_conversion_exact_str.tir_types must be distinct known TirType variants"
+        )
+
+
 def load_table(table_path: Path = TABLE) -> dict:
     """Load and structurally validate ``op_kinds.toml``.
 
@@ -127,6 +160,7 @@ def load_table(table_path: Path = TABLE) -> dict:
                         f"comparison scalar domain {name}: duplicate/invalid {key}"
                     )
                 seen.add(value)
+    _validate_text_conversion_exact_str(data)
     opcodes = data.get("opcode", [])
     if not opcodes:
         raise OpKindTableError("table has no [[opcode]] rows")
