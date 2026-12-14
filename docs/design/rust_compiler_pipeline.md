@@ -1336,8 +1336,14 @@ read or store removes another operation scan. The layout participates in
 publication admission. Changed referenced indices and newly resolved
 misses change the executable bytes and therefore the lowering key.
 The module record authenticates the slot-bearing observations with those
-bytes. Constructor and receiver relocations belong to the declaration
-owner independently of whether the namespace has slots.
+bytes. Rust source bodies carry no constructor or receiver relocations.
+A call of a module-global name and a field of the first parameter or of a
+constructed object stay generic operations (`call_func`,
+`get_attr_generic_obj`, `set_attr_generic_obj`). Each such site publishes
+a decline that names the missing fact (`call_target` or `field_layout`),
+and the build diagnostics count them under `class_fact_declines` (owner
+decision 2026-12-13, HF-1188). Class layouts and constructor plans move
+into Rust discovery's closed-world declarations; then these sites bind.
 
 The paired runs at `f5d66dff8e` and `595815cf98` used the same Linux
 x86-64 host, SQLGlot fixture and TPC-H input, Python 3.12.16 driver,

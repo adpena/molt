@@ -153,6 +153,11 @@ def _run_backend_pipeline(
             "closed_world_binding_fallbacks"
         ] = list(prepared_backend_ir.binding_diagnostics)
         prepared_frontend_run_ticket.frontend_parallel_details[
+            "class_fact_declines"
+        ] = dict(
+            prepared_frontend_pipeline_bundle.integration_state.class_fact_declines
+        )
+        prepared_frontend_run_ticket.frontend_parallel_details[
             "static_module_cells"
         ] = prepared_backend_ir.static_cell_diagnostics
         prepared_frontend_run_ticket.frontend_parallel_details[

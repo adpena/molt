@@ -457,6 +457,9 @@ class _FrontendIntegrationState:
     # (call_anatomy.md 4.5, "Constructors"); published with the closed-world
     # binding diagnostics, never kept as per-function assembly metadata.
     constructor_fallbacks: list[str] = field(default_factory=list)
+    # Generic sites in Rust source bodies, by the class fact Rust lacks
+    # (field_layout or call_target); HF-1188 owns their end.
+    class_fact_declines: dict[str, int] = field(default_factory=dict)
     # HF-220: the module that owns each class statement symbol, and the first
     # module whose stamp or layout guard names each symbol.
     class_definition_owners: dict[str, str] = field(default_factory=dict)

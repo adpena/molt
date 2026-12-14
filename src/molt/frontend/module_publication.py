@@ -70,6 +70,7 @@ class FunctionAssemblyMetadata(TypedDict, total=False):
     gpu_body_origin: dict[str, Any]
     app_callable_bindings: list[dict[str, Any]]
     constructor_fallbacks: list[str]
+    class_fact_declines: dict[str, int]
 
 
 _FUNCTION_METADATA_FIELDS = frozenset(FunctionAssemblyMetadata.__annotations__)
@@ -203,6 +204,14 @@ def parse_function_metadata(
             and all(isinstance(line, str) for line in row["constructor_fallbacks"])
         ):
             raise ValueError(f"invalid constructor fallbacks for function {symbol!r}")
+        if "class_fact_declines" in row and not (
+            isinstance(row["class_fact_declines"], dict)
+            and all(
+                fact in {"field_layout", "call_target"} and type(count) is int
+                for fact, count in row["class_fact_declines"].items()
+            )
+        ):
+            raise ValueError(f"invalid class fact declines for function {symbol!r}")
     return cast(dict[str, FunctionAssemblyMetadata], payload)
 
 

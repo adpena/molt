@@ -16,7 +16,7 @@ pub use module_initializer::{
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
-pub use publication::{AllocationRows, FieldRows, SourceFrameBody, SourceOperationFacts};
+pub use publication::{SourceFrameBody, SourceOperationFacts};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,32 +85,37 @@ pub struct CallableBody {
     /// Only the uses in `captures` require a graph choice about ownership.
     pub reads: Vec<SourceKey>,
     pub captures: Vec<CaptureSite>,
-    pub calls: Vec<DeclarationCall>,
-    pub fields: Vec<ReceiverField>,
+    pub declines: Vec<DeclinedClassFact>,
     pub ops: Vec<SourceOp>,
     pub nested: Option<Box<NestedBody>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_module_imports: Vec<ImportDependency>,
 }
 
-/// Declaration facts settle after source emission. These are relocation
-/// slots, never guesses about the value returned by a global lookup.
-pub struct DeclarationCall {
-    pub row: usize,
-    pub call: SourceKey,
-    pub read: SourceKey,
-    pub binding: String,
-    pub positional: Option<usize>,
-    pub scratch: String,
+/// A call of a module-global name or an attribute of the first parameter or
+/// of a constructed object: a site that a fact Rust does not hold yet (the
+/// callee's entry or constructor plan, or the class field layout) could make
+/// direct. It stays a
+/// generic call or attribute operation, and the build names the loss.
+pub struct DeclinedClassFact {
+    pub line: Option<u32>,
+    pub missing: MissingClassFact,
+    pub name: String,
 }
 
-pub struct ReceiverField {
-    pub row: usize,
-    /// None denotes the first entry operand. A call denotes the unique
-    /// reaching constructor expression, before any class proof is applied.
-    pub constructor: Option<SourceKey>,
-    pub attribute: String,
-    pub scratch: String,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MissingClassFact {
+    FieldLayout,
+    CallTarget,
+}
+
+impl MissingClassFact {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FieldLayout => "field_layout",
+            Self::CallTarget => "call_target",
+        }
+    }
 }
 
 /// A lexical operand may need an owned value across callbacks. The module's
@@ -300,7 +305,7 @@ struct Selection {
 #[derive(Clone, Copy)]
 enum FieldReceiver {
     FirstParameter,
-    Constructed(SourceKey),
+    Constructed,
 }
 
 /// A target after its receiver and key have been evaluated. Augmented
@@ -458,8 +463,7 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
-    calls: Vec<DeclarationCall>,
-    fields: Vec<ReceiverField>,
+    declines: Vec<DeclinedClassFact>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
@@ -479,7 +483,7 @@ struct Emitter<'t> {
     stateful: Option<module_initializer::StatefulFrame<'t>>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     // Only the ordinary declaration owner can bind constructor and field sites.
-    record_relocations: bool,
+    diagnose_class_facts: bool,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
@@ -541,8 +545,7 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
-            calls: Vec::new(),
-            fields: Vec::new(),
+            declines: Vec::new(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
@@ -557,7 +560,7 @@ impl<'t> Emitter<'t> {
             type_names: Vec::new(),
             stateful: None,
             callable_scope: None,
-            record_relocations: false,
+            diagnose_class_facts: false,
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
             module_imports,
@@ -651,7 +654,7 @@ impl<'t> Emitter<'t> {
         for name in &variables[parameters.len()..] {
             emitter.local_slot(name);
         }
-        emitter.record_relocations = context.is_none();
+        emitter.diagnose_class_facts = context.is_none();
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(NO_FRAME_FAILURE);
@@ -748,8 +751,7 @@ impl<'t> Emitter<'t> {
             locals: emitter.locals,
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
-            calls: emitter.calls,
-            fields: emitter.fields,
+            declines: emitter.declines,
             ops: emitter.ops,
             nested: None,
             used_global_slots: emitter.used_global_slots,
@@ -1781,7 +1783,7 @@ impl<'t> Emitter<'t> {
     // Capture provenance with the receiver, before an augmented RHS can
     // rebind its home. The store still targets the originally loaded object.
     fn field_receiver(&self, receiver: NodeId) -> Option<FieldReceiver> {
-        if !self.record_relocations || !self.inline_slots.is_empty() {
+        if !self.diagnose_class_facts || !self.inline_slots.is_empty() {
             return None;
         }
         let slot = self.fast_slot(receiver)?;
@@ -1790,24 +1792,23 @@ impl<'t> Emitter<'t> {
             Home::Stored(value)
                 if !self.writable_frame && matches!(self.tree.node(value), Node::Call { .. }) =>
             {
-                Some(FieldReceiver::Constructed(self.tree.source_key(value)))
+                Some(FieldReceiver::Constructed)
             }
             _ => None,
         }
     }
 
     fn receiver_field(&mut self, receiver: Option<FieldReceiver>, attr: &str) {
-        let constructor = match receiver {
-            Some(FieldReceiver::FirstParameter) => None,
-            Some(FieldReceiver::Constructed(site)) => Some(site),
-            None => return,
-        };
-        let scratch = self.temp();
-        self.fields.push(ReceiverField {
-            row: self.ops.len(),
-            constructor,
-            attribute: attr.to_owned(),
-            scratch,
+        if receiver.is_some() {
+            self.decline(MissingClassFact::FieldLayout, attr);
+        }
+    }
+
+    fn decline(&mut self, missing: MissingClassFact, name: &str) {
+        self.declines.push(DeclinedClassFact {
+            line: self.current_line,
+            missing,
+            name: name.to_owned(),
         });
     }
 

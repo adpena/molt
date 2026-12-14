@@ -100,6 +100,7 @@ class _GeneratorProtocolAttrs(Protocol):
     class_annotation_items: list[tuple[str, ast.expr, int]]
     class_cell_rebound: set[ClassId]
     class_definition_pending: set[ClassId]
+    class_fact_declines: dict[str, dict[str, int]]
     class_method_values: dict[ClassId, dict[str, MethodValues]]
     class_value_names: dict[ClassId, str]
     classes: dict[ClassId, ClassView]
@@ -150,4 +151,3 @@ class _GeneratorProtocolAttrs(Protocol):
     global_dict_value_hints: dict[str, TypeHint]
     global_elem_hints: dict[str, TypeHint]
     global_imported_attr_names: dict[str, str]
-    global_imported_module_attr_mutations: set[tuple[str, str]]

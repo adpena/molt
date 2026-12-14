@@ -830,6 +830,8 @@ class SerializationMixin(
                 metadata["constructor_fallbacks"] = list(
                     self.constructor_fallbacks[name]
                 )
+            if name in self.class_fact_declines:
+                metadata["class_fact_declines"] = dict(self.class_fact_declines[name])
             if name == "molt_main" and self.is_entry_module:
                 metadata["app_callable_bindings"] = [
                     dict(self.app_callable_bindings[binding_name])

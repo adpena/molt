@@ -117,6 +117,7 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
+    global_imported_module_attr_mutations: set[tuple[str, str]]
     global_imported_module_provenance: dict[str, frozenset[str]]
     global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
@@ -315,10 +316,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> TypeHint | None: ...
 
     def _bind_source_callable(
-        self,
-        node: ast.FunctionDef | ast.Lambda,
-        parameters: list[str],
-        receiver_class: ClassId | None,
+        self, node: ast.FunctionDef | ast.Lambda, parameters: list[str]
     ) -> None: ...
 
     def _binding_read_needs_home(self, binding_invalidated: bool | None) -> bool: ...
@@ -1699,7 +1697,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         parameters: list[str],
         *,
         generated: bool = ...,
-        receiver_class: ClassId | None = ...,
     ) -> SourceCallableDecision: ...
 
     def _enter_exception_stack(self) -> None: ...
