@@ -1846,11 +1846,11 @@ def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
 
 
 def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]:
-    """The recorded failing tests ``head`` still contains. A test whose file
-    ``head`` deletes, or whose node id collection of ``head`` does not find
-    (parameter cases included), is resolved by removal: it is printed and
-    retired, never selected (pytest would exit 5 on it). The work tree must
-    hold ``head``'s tracked content, because collection imports it."""
+    """Select recorded failures still present in the tree of ``head``.
+
+    Recent failures can predate the base. Collection decides which nodes
+    can run, including parameter cases. It cannot attribute a deletion.
+    """
     if not names:
         return ()
     if git._run(["diff", "--quiet", head, "--"], check=False).returncode != 0:
@@ -1868,11 +1868,6 @@ def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]
     nodes = sorted({name for name in names if "::" in name} - removed)
     if nodes:
         removed |= _uncollected_tests(git.repo, nodes)
-    for name in names:
-        if name in removed:
-            print(
-                f"    red failure {name} resolved by removal at {head[:12]}", flush=True
-            )
     return tuple(name for name in names if name not in removed)
 
 
@@ -1881,8 +1876,7 @@ def red_failures_left(
 ) -> tuple[MainFailure, ...]:
     """The red main's failures ``gates`` leave unrun on ``head``.
 
-    A test that ``head`` removed is fixed by the removal (``live_red_tests``);
-    every other uncovered failure blocks the push (stop the line).
+    Every uncovered gate or still-present test blocks the push.
     """
     uncovered = uncovered_red_failures(red, gates)
     live = set(live_red_tests(git, head, [f.name for f in uncovered if f.gate is None]))
