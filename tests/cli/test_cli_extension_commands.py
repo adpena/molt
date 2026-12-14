@@ -58,6 +58,7 @@ from tests.runtime_build_identity_helper import (
 )
 from molt import llvm_toolchain
 from molt import target_python_policy
+from molt.target_python import python_version_header_dir
 from molt.wasi_sysroot import normalize_wasi_sysroot
 from molt.source_extension_link_inputs import SourceExtensionLinkInputs
 from tests.cli.native_link_test_support import (
@@ -84,6 +85,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # The cpython-abi headers declare the default target version; a request at
 # that tier names it.
 CPYTHON_ABI_PYTHON = target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
+
+
+_RUNTIME_VERSION_HEADERS = python_version_header_dir(ROOT.resolve(), None)
 
 
 def _c_include_flags(abi_tier: str) -> list[str]:
@@ -6882,7 +6886,10 @@ def test_source_compat_tier_does_not_ship_numpy_overlay() -> None:
         )
     )
 
-    assert source_compat_dirs == ((ROOT / "include").resolve(),)
+    assert source_compat_dirs == (
+        _RUNTIME_VERSION_HEADERS,
+        (ROOT / "include").resolve(),
+    )
     forbidden_overlay_paths = (
         ROOT / "include" / "numpy",
         ROOT / "include" / "_numpyconfig.h",
@@ -7174,7 +7181,11 @@ def test_source_extension_cpython_abi_tier_is_single_self_complete_authority() -
             )
         )
     )
-    assert cpython_abi_dirs == (abi_authority, ROOT / "include" / "molt" / "shared")
+    assert cpython_abi_dirs == (
+        _RUNTIME_VERSION_HEADERS,
+        abi_authority,
+        ROOT / "include" / "molt" / "shared",
+    )
     assert repo_root_include not in cpython_abi_dirs
 
     # The ABI authority must be self-complete for a generic C extension: the
@@ -7195,7 +7206,7 @@ def test_source_extension_cpython_abi_tier_is_single_self_complete_authority() -
             )
         )
     )
-    assert source_compat_dirs == (repo_root_include,)
+    assert source_compat_dirs == (_RUNTIME_VERSION_HEADERS, repo_root_include)
 
 
 @pytest.mark.parametrize("installed", [False, True], ids=["source-tree", "installed"])
@@ -7367,6 +7378,7 @@ def test_l7_numeric_headers_expose_one_external_authority(
                 "-Werror",
                 f"-I{include_root}",
                 f"-I{source_authority / 'molt' / 'shared'}",
+                f"-I{source_authority / _RUNTIME_VERSION_HEADERS.relative_to(ROOT.resolve() / 'include')}",
                 "-fsyntax-only",
                 str(source),
             ],
