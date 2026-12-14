@@ -21,7 +21,10 @@ if TYPE_CHECKING:
     from molt.cli.python_import_resolution import LocalPythonModuleResolver
     from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
 
-from molt._python_release_generated import CPYTHON_C_MODULES, STDLIB_ABSENT_BY_TARGET
+from molt._python_release_generated import (
+    CPYTHON_C_MODULES,
+    ABSENT_STDLIB_ROOTS_BY_TARGET,
+)
 from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
 from molt.backend_protocol_generated import StdlibMember
 from molt.cli import module_source as _module_source
@@ -929,7 +932,10 @@ class _ModuleResolutionCache:
         from molt.uv_environment import managed_stdlib_root
 
         release = target_release_request(self.target_python).selector
-        if module in STDLIB_ABSENT_BY_TARGET[self.target_python.short]:
+        if (
+            module.partition(".")[0]
+            in ABSENT_STDLIB_ROOTS_BY_TARGET[self.target_python.short]
+        ):
             return None
         if module not in CPYTHON_SOURCE_MODULES[release]:
             return self._python_resolver([root]).source_for_module(module)
@@ -1041,8 +1047,8 @@ class _ModuleResolutionCache:
                     return alias_locations
         if module_name.startswith("molt.stdlib."):
             if (
-                module_name.removeprefix("molt.stdlib.")
-                in STDLIB_ABSENT_BY_TARGET[self.target_python.short]
+                module_name.removeprefix("molt.stdlib.").partition(".")[0]
+                in ABSENT_STDLIB_ROOTS_BY_TARGET[self.target_python.short]
             ):
                 return ()
             return self._python_resolver([stdlib_root]).package_locations(
@@ -1488,7 +1494,10 @@ def _roots_for_module(
 ) -> list[Path]:
     # A release difference removes only the SDK candidate. User sources and
     # explicitly mapped roots still resolve under normal Python precedence.
-    if module_name in STDLIB_ABSENT_BY_TARGET[target_python.short]:
+    if (
+        module_name.partition(".")[0]
+        in ABSENT_STDLIB_ROOTS_BY_TARGET[target_python.short]
+    ):
         return [root for root in roots if root != stdlib_root]
     if _is_stdlib_module(module_name, stdlib_allowlist):
         if module_name == "test.tokenizedata" or module_name.startswith(

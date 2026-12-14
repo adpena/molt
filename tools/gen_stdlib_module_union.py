@@ -389,16 +389,16 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
         rows.append("            " + _format_tuple(names, indent=16))
         rows.append("        ),")
     rows.extend(("    }", ")", ""))
-    # The SDK is installed as a union. Project only its version differences,
-    # including retired submodules of surviving packages.
-    available = {}
-    for version, snapshot in snapshots.items():
-        data = version_data(snapshot)
-        available[version] = set(data.modules).union(data.py_modules)
-    union = set().union(*available.values())
+    # sys.stdlib_module_names owns the roots. Children can be published
+    # by package execution without a file of their own (collections.abc).
+    available = {
+        version: set(parse_stdlib_module_names(snapshot.header_lines))
+        for version, snapshot in snapshots.items()
+    }
+    union = set.union(*available.values())
     rows.extend(
         (
-            "STDLIB_ABSENT_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
+            "ABSENT_STDLIB_ROOTS_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
             "    {",
         )
     )
