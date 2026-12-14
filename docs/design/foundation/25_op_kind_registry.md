@@ -1112,7 +1112,7 @@ those protocols. The new Lean statements await execution in a Lean cell.
 
 #### Scaling the reference into the test oracle (design, 2026-12-13)
 
-Status: proposed, awaiting owner ruling. On 2026-12-07 the owner approved a
+Status: ruled 2026-12-13 (decisions at the end). On 2026-12-07 the owner approved a
 small reference interpreter in Rust as a test oracle only. It never ships and
 never serves as a product fallback. This section scales the existing
 `cfg(test)` reference above into that oracle. It adds no second executor and
@@ -1133,9 +1133,12 @@ have nothing to generate from for those 106. The registry holds
 signatures and effects, not behaviour. So the oracle interprets
 primitives only. It expands each op through its one late body, and it
 calls the op's real runtime entry for everything else. It adds no
-semantics of its own. Each op that gains a late body moves from the
-runtime column to the primitive column without a change to the oracle.
-The census command is the opcode classifier in the evidence note below.
+semantics of its own. **The oracle judges passes. CPython judges
+semantics.** Its coverage of op meaning grows only as HF-1080 moves
+meaning into bodies. The baseline to move is 22 bodies, 30 primitives
+and 106 runtime entries. Each op that gains a late body leaves the
+runtime column without a change to the oracle. The census command is
+the opcode classifier in the evidence note below.
 
 **The runtime.** Call the real Rust runtime in process. A modeled core
 would be a second semantics for 106 opcodes, the drift HF-1080 removes.
@@ -1149,6 +1152,11 @@ the generated numeric source, and `molt-jit` links `molt-runtime-core`.
 The host lives in one test-only crate that depends on `molt-passes` and
 the `molt-runtime` rlib. It binds each `RuntimeFn` through the ABI
 generator's typed signature, as "Beyond immutable observations" requires.
+Its end: it stays while pass tests exist and is deleted with the last
+one. Its bound: no product crate may depend on it. `runtime/crate_graph.toml`
+is the authority. Today it declares layers and edges, but no crate that
+nothing may depend on. Slice 2 adds that declaration and its check to the
+existing crate-graph audit, so a product edge into the host fails there.
 
 **Scope.** The oracle executes late TIR, after `fast_path_expansion` and
 before codegen. That is the last body every backend shares. Earlier
@@ -1194,8 +1202,15 @@ share of programs in scope.
 
 **The number.** I classified the 3,442 top-level programs under
 `tests/differential` by reading each AST, with uv CPython `-I` and
-nothing executed. The brief's 3,320 does not match the tree; the
-difference is unexplained. First match wins:
+nothing executed. The real collector,
+`tools/compat/test_policy.py::collect_test_files`, selects 3,471 on the
+same tree. The `stdlib/TESTS.txt` manifest adds 29 programs from
+subdirectories. The 3,320 figure comes from the 2026-12-13 native
+control run on fixtures from 64d9a0b46b, whose tree held 3,444
+top-level programs. That run selected a subset. The 134 entries of
+`tools/suite_honesty/differential_expectations.json` and 16
+`expect_fail` headers would explain about 150 of the 153-program gap.
+I did not verify that against the run's selection. First match wins:
 
 | Class | Programs | Share | Rule |
 |---|---:|---:|---|
@@ -1214,6 +1229,15 @@ bound is 27.5–29.1 hours, if every gate-hour were differential time.
 Slice 3 measures the real share and the cost of the late-TIR dump that
 replaces codegen and link.
 
+The linked class needs few distinct builds. Its 2,048 programs import
+393 distinct stdlib module sets, and 278 sets have one program. Keyed
+also by `MOLT_ENV` and a program's own package, they need 467 builds.
+If programs with the same key link into one binary, 467 binaries
+replace 2,048, which is 4.4 times fewer. The largest groups hold 698,
+150 and 135 programs. Each program still needs its own entry with fresh
+module state, exit status and stderr inside the shared binary. The
+census script is the third in the evidence note.
+
 **What it deletes, and what stays.** The oracle deletes these:
 
 - The hand-built `TirFunction` builders in the `iter_devirt`, `bce` and
@@ -1221,7 +1245,8 @@ replaces codegen and link.
 - `numeric_entry` and the `CallRuntime` arms in `semantics/reference.rs`.
   They map a runtime callee back to an opcode, and the real entry
   replaces them.
-- The per-landing native run of the 1,038 in-scope programs.
+- The per-landing native build and run of the 1,038 in-scope programs,
+  except where the keyed result table has no entry.
 - The statement-level shrinker in `tools/fuzz_compiler_shrink.py` (110
   lines). It cannot name an SSA use, and the SSA reducer above replaces
   it.
@@ -1230,8 +1255,9 @@ These stay as backend cells:
 
 - The 356 backend programs.
 - The 2,048 linked programs.
-- One nightly backend run of the in-scope programs on each shipped
-  target, because the oracle never checks instruction selection.
+- The backend result of each in-scope program on each shipped target,
+  read from the keyed table, because the oracle never checks instruction
+  selection.
 - The instruction differentials.
 - `fuzz_tir_passes`, which owns structural panics on arbitrary graphs.
 
@@ -1253,12 +1279,17 @@ deletion.
    observations". Proof: the length-writer witness executes, and an
    injected cached length is found at `iter_devirt`. Deletion:
    `numeric_entry` and the reverse-mapped arms.
-3. **Differential semantics on the in-scope corpus.** A farm cell dumps
-   late TIR for the 1,038 programs and runs the oracle at every pass
-   position, against the CPython output already pinned. Proof: agreement
-   with the native lane on the same tree, and every disagreement
-   classified. Deletion: those programs leave the per-landing native
-   lane for one nightly backend cell.
+3. **Differential semantics on the in-scope corpus.** Each landing
+   dumps late TIR for the 1,038 programs and runs the oracle at every
+   pass position, against the CPython output already pinned. A
+   program's backend result is a keyed fact: program digest, compiler
+   identity, backend and cell (owner approval, 2026-12-13). Whoever runs
+   the program writes it, and the landing reads it. Worker B builds that
+   table; this design reads it and adds no second one. The landing runs
+   a backend only for a key with no entry. No time trigger runs anything.
+   Proof: agreement with the native lane on the same tree, and every
+   disagreement classified. Deletion: the per-landing native build of
+   in-scope programs whose key already has a result.
 4. **Generators.** Valid-TIR generation reads the verifier and the
    generated signature tables, so it emits only verifier-admitted
    functions. Subset-Python generation reads the front end's generated
@@ -1269,6 +1300,19 @@ deletion.
    `fuzz_compiler_shrink.py`. The rest of the 2,865-line Python fuzz
    stack retires when the Rust generator matches its coverage, by owner
    ruling.
+
+**What the fired check found on day zero.** On main 2eee884196, with the
+Python front end and Cranelift, `range_devirt`, `iter_devirt` and `bce`
+fire in 0 functions in four programs: bench_range_iter, bench_sum_list,
+the loop witness and sqlglot (146, 146, 156 and 1,354 functions). For
+`range` loops arrive already counted from the front end. The sum loop
+and the comprehension arrive as carriers (`vec_sum`, `list_from_range`).
+So benchmark-shaped fusions pre-empt the general passes. `iter_devirt`
+misses a plain for-loop three ways. The iterator is `copy origin=iter`,
+not `GetIter`. `iter_next_unboxed` sits after the loop header. The list
+comes from `list_new`, not `BuildList`. No test noticed, because each
+pass test builds the shape the pass expects. The table and reasons are
+in [04_L4-loops.md section 10.1](04_L4-loops.md).
 
 **Research, 2026-12-13.** This adds to the prior-art table below, and the
 queries were generic. Wasm SpecTec generates its meta-level interpreter
@@ -1298,13 +1342,18 @@ of the same body, never by a second semantics.
 3. Host: a new test-only crate that links the `molt-runtime` rlib.
 4. Scope: late TIR first, typed refusals, single-threaded, no
    capabilities.
-5. Slice 3 moves the in-scope programs from the per-landing native lane
-   to one nightly backend cell per target.
+5. Slice 3 runs in-scope programs on the oracle per landing and reads
+   their backend results from Worker B's keyed table, running a backend
+   only for a missing key. No nightly.
 6. The fuzz generators' sources of truth: the generated verifier,
    signature and front-end admission tables.
 
-Evidence: the opcode classifier and the differential census are
-read-only scripts run on tree a8bcd34073 with uv CPython `-I`. Their
+All six were ruled yes on 2026-12-13, with ruling 5 changed as stated
+and the host's end and bound added to ruling 3.
+
+Evidence: the opcode classifier, the differential census and the
+linked-module-set census are read-only scripts run on tree a8bcd34073
+with uv CPython `-I`. Their
 output belongs in the slice 1 receipt. No timing in this section was
 re-measured.
 
