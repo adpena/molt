@@ -140,6 +140,59 @@ def resolve_release(selector: str, checkout: Path, environ: Mapping[str, str]) -
     return version
 
 
+def managed_stdlib_root(checkout: Path, release: str) -> Path:
+    """Ask only the exact managed interpreter for its installed Lib directory."""
+    from molt import input_report
+    from molt.toolchain_identity import find_executable
+
+    env = ProcessEnvironment(os.environ)
+    uv = find_executable(env.get("UV") or "uv", environment=env, cwd=checkout)
+    if uv is None:
+        raise UvEnvironmentError(f"uv required for CPython {release} stdlib")
+    input_report.report_data_file(uv)
+    executable = Path(
+        _run(
+            [
+                str(uv),
+                "python",
+                "find",
+                "--managed-python",
+                "--system",
+                "--no-project",
+                "--no-config",
+                "--no-python-downloads",
+                f"cpython@{release}",
+            ],
+            checkout=checkout,
+            env=env,
+            what=f"uv python find {release}",
+        ).strip()
+    )
+    if not executable.is_absolute():
+        raise UvEnvironmentError(f"expected absolute CPython {release} interpreter")
+    input_report.report_data_file(executable)
+    probe = (
+        "import sys, sysconfig; "
+        "print(sys.implementation.name, sys.version.split()[0]); "
+        "print(sysconfig.get_path('stdlib'))"
+    )
+    identity, _, lib = (
+        _run(
+            [str(executable), "-I", "-S", "-B", "-c", probe],
+            checkout=checkout,
+            env=env,
+            what=f"CPython {release} Lib probe",
+        )
+        .strip()
+        .partition("\n")
+    )
+    if identity != f"cpython {release}" or not Path(lib).is_absolute():
+        raise UvEnvironmentError(
+            f"expected CPython {release} Lib, got {identity} {lib}"
+        )
+    return Path(lib)
+
+
 def default_groups(checkout: Path) -> tuple[str, ...]:
     """The development groups: ``[tool.molt.dx].dependency_groups``."""
     from molt.dx import DxConfigError, DxProject

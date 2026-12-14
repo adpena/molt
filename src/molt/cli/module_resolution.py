@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
 
 from molt._python_release_generated import CPYTHON_C_MODULES
+from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
+from molt.backend_protocol_generated import StdlibMember
 from molt.cli import module_source as _module_source
 from molt.cli.python_import_topology import ExactEntryKind, PythonImportTopology
 from molt.source_root import compiler_source_root
@@ -909,6 +911,49 @@ class _ModuleResolutionCache:
             self.roots_cache[key] = candidate_roots
         return candidate_roots
 
+    upstream_sources: dict[Path, str] = field(default_factory=dict, init=False)
+    _managed_lib: Path | None = field(default=None, init=False)
+
+    def upstream_children(self, package: str) -> frozenset[str]:
+        from molt.python_interpreter import target_release_request
+
+        release = target_release_request(self.target_python).selector
+        return frozenset(
+            module.rpartition(".")[2]
+            for module in CPYTHON_SOURCE_MODULES[release]
+            if module.rpartition(".")[0] == package
+        )
+
+    def _stdlib_source(self, module: str, root: Path) -> Path | None:
+        from molt.python_interpreter import target_release_request
+        from molt.uv_environment import managed_stdlib_root
+
+        release = target_release_request(self.target_python).selector
+        if module not in CPYTHON_SOURCE_MODULES[release]:
+            return self._python_resolver([root]).source_for_module(module)
+        if self._managed_lib is None:
+            self._managed_lib = managed_stdlib_root(compiler_source_root(), release)
+        path = self._managed_lib.joinpath(*module.split(".")).with_suffix(".py")
+        if path not in self.upstream_sources:
+            digest = self.syntax_facts.admit_stdlib_member(
+                self.target_python.minor,
+                StdlibMember(
+                    module=module, release=release, lib=str(self._managed_lib)
+                ),
+            )
+            if self.resolved_path(path) != path:
+                raise ValueError(
+                    f"{module}: CPython {release} source changed path: {path}"
+                )
+            snapshot = _module_source.PythonSourceSnapshot.capture(path)
+            if snapshot.sha256 != digest:
+                raise _module_source.PythonSourceChangedError(
+                    f"{module}: CPython {release} source changed after admission: {path}"
+                )
+            self.source_cache[path] = snapshot
+            self.upstream_sources[path] = module
+        return path
+
     def resolve_module(
         self,
         module_name: str,
@@ -942,15 +987,17 @@ class _ModuleResolutionCache:
                 self.resolve_cache[cache_key] = alias_path
             elif cache_name.startswith("stdlib:"):
                 stdlib_candidate = module_name[len("molt.stdlib.") :]
-                self.resolve_cache[cache_key] = self._python_resolver(
-                    [stdlib_root]
-                ).source_for_module(stdlib_candidate)
+                self.resolve_cache[cache_key] = self._stdlib_source(
+                    stdlib_candidate, stdlib_root
+                )
             else:
                 candidate_roots = self.roots_for_module(
                     module_name, roots, stdlib_root, stdlib_allowlist
                 )
                 self.resolve_cache[cache_key] = (
-                    self._python_resolver(candidate_roots).source_for_module(
+                    self._stdlib_source(module_name, stdlib_root)
+                    if candidate_roots == [stdlib_root]
+                    else self._python_resolver(candidate_roots).source_for_module(
                         module_name
                     )
                     if candidate_roots
@@ -1043,6 +1090,8 @@ class _ModuleResolutionCache:
         self, path: Path, roots: list[Path], stdlib_root: Path
     ) -> str:
         resolved = self.resolved_path(path)
+        if resolved in self.upstream_sources:
+            return self.upstream_sources[resolved]
         resolved_roots = self.resolved_roots(roots)
         resolved_stdlib_root = self.resolved_path(stdlib_root)
         cpython_test_root = self.cpython_test_root()
@@ -1097,6 +1146,8 @@ class _ModuleResolutionCache:
         resolved_path = self.resolved_path(path)
         resolved_stdlib_root = self.resolved_path(stdlib_root)
         cache_key = (resolved_path, resolved_stdlib_root)
+        if resolved_path in self.upstream_sources:
+            return True
         cached = self.stdlib_path_cache.get(cache_key)
         if cached is None:
             cached = _is_stdlib_resolved_path(resolved_path, resolved_stdlib_root)
@@ -1105,7 +1156,7 @@ class _ModuleResolutionCache:
 
     def read_module_source(self, path: Path, *, retain: bool = True) -> str:
         cache_key = self.resolved_path(path)
-        if not retain:
+        if not retain and cache_key not in self.upstream_sources:
             return _module_source._read_module_source(path)
         snapshot = self.source_cache.get(cache_key)
         if snapshot is None:

@@ -73,6 +73,7 @@ from molt.backend_protocol_generated import (
     StoredSourceBody,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
+    StdlibMember,
     SyntaxFactsSource,
     SyntaxFactsStoreRead,
     SyntaxRefusal,
@@ -1283,6 +1284,31 @@ class SyntaxFactsTable:
         with _producer_host(self._resolved):
             pass
 
+    def admit_stdlib_member(self, minor: int, member: StdlibMember) -> str:
+        if self._resolved is None:
+            self._resolved = self._producer()
+        with _producer_host(self._resolved) as host:
+            response, _, sent, received, _ = host.request(
+                SyntaxFactsRequest(
+                    operation=self._operation,
+                    target_minor=minor,
+                    store=None,
+                    sources=(),
+                    stdlib_member=member,
+                )
+            )
+        self.stats.request_bytes += sent
+        self.stats.response_bytes += received
+        if response.member_sha256 is None or self._fingerprint not in (
+            None,
+            response.producer,
+        ):
+            raise SyntaxFactsError(
+                f"{member.module}: missing or inconsistent CPython admission"
+            )
+        self._fingerprint = response.producer
+        return response.member_sha256
+
     def _request(
         self, minor: int, sources: list[SyntaxFactsSource]
     ) -> list[ModuleSyntaxFacts | None]:
@@ -1296,6 +1322,7 @@ class SyntaxFactsTable:
                     operation=self._operation,
                     target_minor=minor,
                     store=None if producer.store is None else str(producer.store),
+                    stdlib_member=None,
                     sources=tuple(sources),
                 )
             )

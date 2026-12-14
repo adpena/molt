@@ -179,6 +179,16 @@ class SyntaxFactsSource(
     support_roots: tuple[str, ...]
 
 
+class StdlibMember(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An upstream Python source demanded by the resolver."""
+
+    release: str
+    lib: str
+    module: str
+
+
 class SyntaxFactsRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -191,6 +201,7 @@ class SyntaxFactsRequest(
     # The content-addressed table store root, or null for none.
     store: str | None
     sources: tuple[SyntaxFactsSource, ...]
+    stdlib_member: StdlibMember | None
 
 
 class SourceKey(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -403,6 +414,8 @@ class SyntaxFactsResponse(
     # The producer fingerprint: the digest of the molt-discovery sources that computed the facts.
     producer: str
     results: tuple[SyntaxFactsResult, ...]
+    # Verified upstream bytes, before syntax reuse.
+    member_sha256: str | None
     # Producer wall time for the wave, in microseconds.
     elapsed_us: int
 

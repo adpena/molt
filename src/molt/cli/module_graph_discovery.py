@@ -1235,6 +1235,10 @@ def _discovery_pass(
                 package_children[package_paths] = python_package_child_names(
                     package_paths, import_topology=resolution_cache.import_topology
                 )
+                if resolution_cache.is_stdlib_path(path, source_context.stdlib_root):
+                    package_children[package_paths] |= (
+                        resolution_cache.upstream_children(module_name)
+                    )
             except (OSError, ValueError):
                 merge_namespace_writes(UNKNOWN_GRAPH_NAMESPACE_WRITES)
                 return namespace_index.premise(
