@@ -38,6 +38,7 @@ from molt._host_capabilities_generated import (  # noqa: E402
 )
 from tools import (  # noqa: E402  (must follow the sys.path self-bootstrap above)
     harness_memory_guard,
+    keyed_results,
     memory_guard,
     process_sentinel,
     resource_pressure,
@@ -3029,6 +3030,8 @@ def _run_molt_owned(
             str(output_root),
             "--output",
             str(output_binary),
+            # The payload carries the build identity of the keyed result.
+            "--json",
         ]
         build_cmd.extend(["--python-version", execution_context.target_python.short])
         # Grant standard capabilities for CPython parity in differential tests.
@@ -3135,7 +3138,11 @@ def _run_molt_owned(
     )
     if run_time_path is not None:
         run_metrics = _parse_time_metrics(run_time_path)
-    outcome = compat_backends.BackendResult.from_process(run_res)
+    identity = keyed_results.build_identity(build_outcome.stdout, Path(file_path))
+    outcome = replace(
+        compat_backends.BackendResult.from_process(run_res),
+        build_identity=None if identity is None else tuple(identity.items()),
+    )
     if outcome.infrastructure_failure is not None:
         return outcome
     if outcome.timed_out:
@@ -3627,6 +3634,7 @@ def _record_backend_result(
             "rss_limit_exceeded": outcome.rss_limit_exceeded,
             "guard_signal": outcome.guard_signal,
             "detail": outcome.detail,
+            **dict(outcome.build_identity or ()),
         }
         stdout, stderr = outcome.stdout or "", outcome.child_stderr or ""
     else:
@@ -3642,25 +3650,25 @@ def _record_backend_result(
             "detail": outcome.reason,
         }
         stdout, stderr = "", outcome.reason
-    backend_rows.append(
-        {
-            "record_type": "backend",
-            "file": test_policy.normalize_repo_relative(file_path),
-            "backend": backend,
-            "compiler_target_python": context.target_python.short,
-            "build_profile": context.build_profile,
-            "stdlib_profile": context.stdlib_profile,
-            "raw_status": raw_status,
-            "expect_molt_fail": expect_molt_fail,
-            **facts,
-            "stdout_sha256": hashlib.sha256(
-                stdout.encode("utf-8", errors="surrogateescape")
-            ).hexdigest(),
-            "stderr_sha256": hashlib.sha256(
-                stderr.encode("utf-8", errors="surrogateescape")
-            ).hexdigest(),
-        }
-    )
+    row: dict[str, object] = {
+        "record_type": "backend",
+        "file": test_policy.normalize_repo_relative(file_path),
+        "backend": backend,
+        "compiler_target_python": context.target_python.short,
+        "build_profile": context.build_profile,
+        "stdlib_profile": context.stdlib_profile,
+        "raw_status": raw_status,
+        "expect_molt_fail": expect_molt_fail,
+        **facts,
+        "stdout_sha256": hashlib.sha256(
+            stdout.encode("utf-8", errors="surrogateescape")
+        ).hexdigest(),
+        "stderr_sha256": hashlib.sha256(
+            stderr.encode("utf-8", errors="surrogateescape")
+        ).hexdigest(),
+    }
+    row["key"] = keyed_results.row_key(row)
+    backend_rows.append(row)
 
 
 def _expected_failure_pin_failure(

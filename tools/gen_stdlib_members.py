@@ -9,9 +9,9 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from tools.import_file import bind_repository_imports  # noqa: E402
 
@@ -24,10 +24,10 @@ from tools.gen_stdlib_module_union import (  # noqa: E402
 )
 from tools.generator_io import generator_main, rustfmt_source, ruff_format_source  # noqa: E402
 
-MODULES = ROOT / "src/molt/_stdlib_members_generated.py"
-MEMBER_PINS = ROOT / "config/cpython_stdlib_members.json"
+MODULES = _REPO_ROOT / "src/molt/_stdlib_members_generated.py"
+MEMBER_PINS = _REPO_ROOT / "config/cpython_stdlib_members.json"
 MEMBER_TABLE = (
-    ROOT / "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs"
+    _REPO_ROOT / "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs"
 )
 
 
@@ -55,7 +55,7 @@ def _member_tables(snapshots: Mapping[str, SourceSnapshot]) -> tuple[str, str]:
                 path not in snapshot.lib_entries
                 or not path.endswith(".py")
                 or not all(part.isidentifier() for part in module.split("."))
-                or (ROOT / "src/molt/stdlib" / path).exists()
+                or (_REPO_ROOT / "src/molt/stdlib" / path).exists()
                 or not _GIT_OBJECT_ID.fullmatch(hashes["git_object"])
                 or not re.fullmatch("[a-f0-9]{64}", hashes["sha256"])
             ):

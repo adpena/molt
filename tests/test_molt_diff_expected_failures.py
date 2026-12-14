@@ -1437,6 +1437,7 @@ def test_run_molt_build_only_uses_build_profile_flag(
             seen_cmds[0][seen_cmds[0].index("--out-dir") + 1],
             "--output",
             seen_cmds[0][seen_cmds[0].index("--output") + 1],
+            "--json",
             "--python-version",
             "3.14",
             "--capabilities",
