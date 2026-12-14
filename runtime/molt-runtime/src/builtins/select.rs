@@ -44,7 +44,6 @@ fn require_select_capability(
 }
 
 const SELECT_KIND_POLL: i64 = 0;
-const SELECT_KIND_EPOLL: i64 = 1;
 const SELECT_KIND_KQUEUE: i64 = 2;
 const SELECT_KIND_DEVPOLL: i64 = 3;
 const SELECTOR_EVENT_MASK: IoEvents = IoEvents::READ.union(IoEvents::WRITE);
@@ -657,10 +656,13 @@ pub(crate) fn molt_select_constants_attached_body(_py: &crate::PyToken<'_>) -> u
             push_const!("POLLWRNORM", i64::from(guest_poll::POLLWRNORM));
         }
 
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        push_const!("_HAS_EPOLL", 1);
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        push_const!("_HAS_EPOLL", 0);
+        push_const!(
+            "_HAS_EPOLL",
+            i64::from(crate::async_rt::channels::operation_supported_here(
+                _py,
+                crate::OperationId::SelectEpoll,
+            ))
+        );
 
         #[cfg(any(target_os = "solaris", target_os = "illumos"))]
         push_const!("_HAS_DEVPOLL", 1);
@@ -803,26 +805,40 @@ pub(crate) fn molt_select_epoll_attached_body(
     flags_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if let Err(err) = require_select_capability(_py, crate::OperationId::SelectEpoll) {
-            return err;
-        }
-        let Some(sizehint) = crate::builtins::numbers::index_c_int_from_obj(_py, sizehint_bits)
-        else {
-            return MoltObject::none().bits();
-        };
-        let Some(flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits) else {
-            return MoltObject::none().bits();
-        };
-        if sizehint != -1 && sizehint <= 0 {
-            return raise_exception::<u64>(_py, BuiltinExc::ValueError, "negative sizehint");
+        let admission = require_select_capability(_py, crate::OperationId::SelectEpoll);
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = (sizehint_bits, flags_bits);
+            admission.expect_err("the operation catalog excludes epoll on this target")
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if flags != 0 && flags != libc::EPOLL_CLOEXEC {
-            return raise_exception::<u64>(_py, BuiltinExc::OSError, "invalid flags");
+        {
+            if let Err(err) = admission {
+                return err;
+            }
+            let Some(sizehint) = crate::builtins::numbers::index_c_int_from_obj(_py, sizehint_bits)
+            else {
+                return MoltObject::none().bits();
+            };
+            let Some(flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits)
+            else {
+                return MoltObject::none().bits();
+            };
+            if sizehint != -1 && sizehint <= 0 {
+                return raise_exception::<u64>(_py, BuiltinExc::ValueError, "negative sizehint");
+            }
+            if flags != 0 && flags != libc::EPOLL_CLOEXEC {
+                return raise_exception::<u64>(_py, BuiltinExc::OSError, "invalid flags");
+            }
+            if let Err(err) = require_select_capability(_py, crate::OperationId::SelectSelectorNew)
+            {
+                return err;
+            }
+            match epoll::create(_py) {
+                Ok(handle) => new_registry(Some(handle)),
+                Err(err) => err,
+            }
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let _ = flags;
-        new_registry(_py, SELECT_KIND_EPOLL)
     })
 }
 
@@ -869,35 +885,26 @@ pub(crate) fn molt_select_selector_new_attached_body(
                 "unsupported selector kind",
             );
         }
-        new_registry(_py, kind)
+        if let Err(err) = require_select_capability(_py, crate::OperationId::SelectSelectorNew) {
+            return err;
+        }
+        new_registry(
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            None,
+        )
     })
 }
 
-fn new_registry(_py: &crate::PyToken<'_>, kind: i64) -> u64 {
-    if let Err(err) = require_select_capability(_py, crate::OperationId::SelectSelectorNew) {
-        return err;
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let epoll = if kind == SELECT_KIND_EPOLL {
-        match epoll::create(_py) {
-            Ok(handle) => Some(handle),
-            Err(err) => return err,
-        }
-    } else {
-        None
-    };
+fn new_registry(
+    #[cfg(any(target_os = "linux", target_os = "android"))] epoll: Option<epoll::Handle>,
+) -> u64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let fileno = epoll.as_ref().map(|handle| {
         use std::os::fd::AsRawFd;
         i64::from(handle.as_raw_fd())
     });
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let fileno: Option<i64> = {
-        if kind == SELECT_KIND_EPOLL {
-            return raise_exception(_py, BuiltinExc::NotImplementedError, "epoll is unavailable");
-        }
-        None
-    };
+    let fileno: Option<i64> = None;
     let fileno =
         fileno.unwrap_or_else(|| SELECTOR_FILENO_NEXT.fetch_add(1, AtomicOrdering::Relaxed));
     let selector = Box::new(SelectorRegistry {
