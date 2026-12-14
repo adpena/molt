@@ -614,3 +614,13 @@ canonicalization + multi-arg-header unroll generalization → unblocks loop_unro
 WITH (a)/(b) so the passes are non-inert and the observation path is exercised by
 real differential tests (the exception-mid-loop soundness case). The gate fix is a
 ~30-line change trivially re-applied as the last step of (c).
+
+## 10. Closed-world loop analysis: the end state (2026-12-13)
+
+**Status: design, not built.** This section replaces every loop fusion that the
+front half recognized by syntax: the split-count kernel, the bounded bytearray
+fill, the counted `while`, the sum, product, minimum and maximum reductions and
+the dictionary-get increment. A census of pinned CPython 3.15.2 `Lib` (612
+files), SQLGlot 30.24.0 and Django 6.1.2 found 0 to 5 sites of each shape; the
+general forms have 90 to 1,252 Lib sites. One TIR analysis owns loop facts. It
+proves them from closed-world premises, so the fast loop carries no guard.
