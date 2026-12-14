@@ -44,6 +44,7 @@ from tools.molt_dev_common import _ok, _say, _step, _warn
 from tools import molt_dev_policy
 from tools.molt_dev_policy import (
     GATES_CONFIG_NAME,
+    Deferred,
     GateConfig,
     PrecheckBudget,
     SelectedGate,
@@ -301,6 +302,10 @@ class PrecheckResult:
     carried: tuple[dict, ...] = ()
     # Data readers of the change that presubmit leaves to postsubmit.
     postsubmit_only: tuple[str, ...] = ()
+    # Selected gates this host cannot prove, each with the cell that owns it.
+    # A deferral is not a failure; a red failure among them still blocks
+    # through ``red_failures_left``, which reads ``passed``.
+    deferred: tuple[Deferred, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -338,6 +343,7 @@ def merge_precheck(first: PrecheckResult, later: PrecheckResult) -> PrecheckResu
         refusal=later.refusal,
         runs=(*first.runs, *later.runs),
         seconds=(*first.seconds, *later.seconds),
+        deferred=tuple(dict.fromkeys((*first.deferred, *later.deferred))),
     )
 
 
@@ -380,6 +386,12 @@ def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
             ]
         if run.failure is not None:
             lines.append(run.failure)
+    # A deferral is not a failure: it names the cell that proves the gate.
+    lines += [
+        f"deferred | - | - | {item.owner or 'no proof cell'}: "
+        f"{display(item.command.command)[:120]}"
+        for item in result.deferred
+    ]
     return "\n".join(lines), failed
 
 
@@ -650,15 +662,6 @@ def precheck_landing(
         if static
         else []
     )
-    if red_landing and prepared.deferred:
-        runs.append(
-            GateRun(
-                "deferred",
-                checked.output_dir / "deferred",
-                tuple(item.command for item in prepared.deferred),
-                failure="\n".join(item.diagnostic() for item in prepared.deferred),
-            )
-        )
 
     def seconds() -> tuple[tuple[str, float], ...]:
         return tuple((shown, elapsed) for elapsed, shown in gate_seconds)
@@ -674,6 +677,7 @@ def precheck_landing(
             waived=waived,
             carried=carried,
             postsubmit_only=postsubmit_only,
+            deferred=tuple(prepared.deferred),
         )
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
@@ -746,6 +750,7 @@ def precheck_landing(
                 waived=waived,
                 carried=carried,
                 postsubmit_only=postsubmit_only,
+                deferred=tuple(prepared.deferred),
             )
     # Only the capacity verdict is a refusal; any other fault stays a fault.
     cargo_outputs = config.cargo_outputs(prepared.environments, trial)
@@ -761,6 +766,7 @@ def precheck_landing(
             waived=waived,
             carried=carried,
             postsubmit_only=postsubmit_only,
+            deferred=tuple(prepared.deferred),
         )
         _warn(result.report())
         return result
@@ -834,6 +840,7 @@ def precheck_landing(
         waived=waived,
         carried=carried,
         postsubmit_only=postsubmit_only,
+        deferred=tuple(prepared.deferred),
     )
     if refusal is not None:
         _warn(result.report())
