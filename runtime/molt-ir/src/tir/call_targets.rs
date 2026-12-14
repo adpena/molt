@@ -3,9 +3,33 @@ use super::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_rol
 use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use crate::ir::GuardedDispatch;
-use crate::runtime_fn_generated::RuntimeFn;
+use crate::runtime_fn_generated::{RuntimeBoxedAbi, RuntimeFn};
 
 impl TirOp {
+    /// Classify the positional ABI before either lowering or executing a
+    /// preserved operation. A known runtime entry of a different form is
+    /// distinct from an operation with no runtime binding.
+    pub fn preserved_boxed_abi(
+        &self,
+        kind: crate::OpKind,
+    ) -> Result<Option<RuntimeBoxedAbi>, RuntimeFn> {
+        use crate::runtime_fn_generated::{preserved_op_runtime_fn, runtime_boxed_op_abi};
+        if let Some(abi) = crate::runtime_calls::RuntimeCall::from_op(kind)
+            .map(|call| call.boxed_abi())
+            .or_else(|| runtime_boxed_op_abi(kind))
+        {
+            return Ok(Some(abi));
+        }
+        let Some(function) = preserved_op_runtime_fn(kind) else {
+            return Ok(None);
+        };
+        function
+            .boxed_abi()
+            .filter(|abi| abi.arity() == self.operands.len())
+            .map(Some)
+            .ok_or(function)
+    }
+
     /// Both the preserved SimpleIR constructor and first-class TIR pass
     /// the same contiguous range of borrowed object words to the runtime.
     pub fn fixed_sequence_constructor(&self) -> Option<RuntimeFn> {

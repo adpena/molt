@@ -2,7 +2,7 @@
 //! Registers borrow handles. The invocation owns each credit exactly once,
 //! including credits returned by calls whose result has no further uses.
 
-use crate::builtins::functions::{attached_boxed_targets, runtime_callable_targets};
+use crate::builtins::functions::attached_boxed_targets;
 use crate::test_support::RuntimeTestTransaction;
 use crate::{PyToken, alloc_string, dec_ref_bits, exception_pending};
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
@@ -14,20 +14,44 @@ use molt_passes::tir::{
     execute_terminal,
 };
 
-// Rust checks each concrete function signature against its ABI row.
-// No function address, unchecked cast, string lookup or raw-call arm.
+enum Returned {
+    Object(u64),
+    Void,
+}
+
+impl From<u64> for Returned {
+    fn from(bits: u64) -> Self {
+        Self::Object(bits)
+    }
+}
+
+impl From<()> for Returned {
+    fn from(_: ()) -> Self {
+        Self::Void
+    }
+}
+
+// Test code links the physical ABI of the selected runtime just like a
+// compiled caller. Each signature, cfg and symbol comes from the same row.
+// The word slice pattern checks arity before entering the runtime.
 macro_rules! bind_targets {
-    ($( $(#[$attr:meta])* $entry:ident => $target:ident($($arg:ident),*), )*) => {
+    ($( $(#[$attr:meta])* $entry:ident($($arg:ident),*) -> $ret:ty = $symbol:literal, )*) => {
         unsafe fn invoke_attached_boxed(
             py: &PyToken<'_>,
             function: RuntimeFn,
             args: &[u64],
-        ) -> Option<u64> {
+        ) -> Option<Returned> {
             let context = py.attached_context();
             match (function, args) {
                 $( $(#[$attr])*
-                    (RuntimeFn::$entry, [$($arg),*]) =>
-                        Some(unsafe { runtime_callable_targets::$target(context, $(*$arg),*) }),
+                    (RuntimeFn::$entry, [$($arg),*]) => {
+                        unsafe extern "C" {
+                            #[link_name = $symbol]
+                            fn target(context: u64, $($arg: u64),*) -> $ret;
+                        }
+                        let result = unsafe { target(context, $(*$arg),*) };
+                        Some(Returned::from(result))
+                    },
                 )*
                 _ => None,
             }
@@ -163,24 +187,47 @@ impl ExecutionHost for Invocation<'_, '_> {
             }
             return Ok(Effect::One(self.adopt(bits)));
         }
-        let runtime = if op.opcode == OpCode::CallRuntime {
-            op.runtime
+        let abi = if op.opcode == OpCode::CallRuntime {
+            op.runtime.and_then(RuntimeFn::boxed_abi)
+        } else if let Some(function) = direct_boxed_runtime(op).or_else(|| op.numeric_runtime()) {
+            function.boxed_abi()
+        } else if let Some(call) = molt_ir::runtime_calls::RuntimeCall::from_opcode(op.opcode) {
+            Some(call.boxed_abi())
+        } else if op.opcode == OpCode::Copy
+            && let Some(kind) = op.origin
+        {
+            op.preserved_boxed_abi(kind)
+                .map_err(|function| format!("non-positional runtime {function:?}"))?
         } else {
-            direct_boxed_runtime(op)
-        };
-        let abi = runtime
-            .and_then(RuntimeFn::boxed_abi)
-            .filter(|abi| abi.arity() == args.len() && abi.result == RuntimeBoxedReturn::OwnedValue)
-            .ok_or_else(|| format!("no owned positional ABI for {runtime:?}"))?;
+            None
+        }
+        .filter(|abi| abi.arity() == args.len() && abi.result != RuntimeBoxedReturn::PollValue)
+        .ok_or_else(|| {
+            format!(
+                "no boxed positional ABI for {:?} {:?}",
+                op.opcode, op.runtime
+            )
+        })?;
         // SAFETY: the invocation holds the attached token and all credits.
         // Only object inputs and previously admitted object results enter
         // registers. The generated call selects both target and signature.
-        let bits = unsafe { invoke_attached_boxed(self.py, abi.function, &self.operands) }
+        let returned = unsafe { invoke_attached_boxed(self.py, abi.function, &self.operands) }
             .ok_or_else(|| format!("unavailable attached target {:?}", abi.function))?;
+        let result = match (abi.result, returned) {
+            (RuntimeBoxedReturn::OwnedValue, Returned::Object(bits)) => Some(self.adopt(bits)),
+            (RuntimeBoxedReturn::BorrowedValue, Returned::Object(bits)) => {
+                crate::inc_ref_bits(self.py, bits);
+                Some(self.adopt(bits))
+            }
+            (RuntimeBoxedReturn::Void, Returned::Void) => None,
+            _ => return Err(format!("incorrect return ABI for {:?}", abi.function)),
+        };
         if exception_pending(self.py) {
             return Err(format!("pending runtime exception in {:?}", abi.function));
         }
-        let result = self.adopt(bits);
+        let Some(result) = result else {
+            return Ok(Effect::Done);
+        };
         Ok(if op.results.is_empty() {
             Effect::Done
         } else {

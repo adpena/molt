@@ -110,16 +110,6 @@ fn call_func_words<B: CodegenBuilder>(b: &mut B, callable: B::Word, args: &[B::W
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
-    /// Call a staged runtime contract by its boxed ABI.
-    pub(crate) fn contract_runtime_call(
-        &mut self,
-        b: &mut B,
-        op: &TirOp,
-        call: molt_ir::runtime_calls::RuntimeCall,
-    ) {
-        self.boxed_runtime_call(b, op, call.boxed_abi());
-    }
-
     /// Lower a preserved op through its admitted boxed runtime ABI. Both
     /// bound and discarded calls execute: owned results are bound or
     /// released, void calls produce no value. Generated semantic facts, not
@@ -127,30 +117,18 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// refused (`false`), and an entry with no positional boxed ABI at this
     /// arity is a fatal diagnostic.
     pub(crate) fn preserved_runtime_call(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
-        if let Some(call) = molt_ir::runtime_calls::RuntimeCall::from_op(kind) {
-            self.contract_runtime_call(b, op, call);
-            return true;
-        }
-        if let Some(abi) = molt_ir::runtime_fn_generated::runtime_boxed_op_abi(kind) {
-            self.boxed_runtime_call(b, op, abi);
-            return true;
-        }
-        let Some(function) = molt_ir::runtime_fn_generated::preserved_op_runtime_fn(kind) else {
-            return false;
-        };
-        let Some(abi) = function
-            .boxed_abi()
-            .filter(|abi| abi.arity() == op.operands.len())
-        else {
-            if !self.runtime.contains(function) {
-                return false;
-            }
-            self.fatal(format!(
-                "preserved SimpleIR op `{kind}` maps to runtime entry `{}`, \
+        let abi = match op.preserved_boxed_abi(kind) {
+            Ok(Some(abi)) => abi,
+            Ok(None) => return false,
+            Err(function) if !self.runtime.contains(function) => return false,
+            Err(function) => {
+                self.fatal(format!(
+                    "preserved SimpleIR op `{kind}` maps to runtime entry `{}`, \
                  but that entry has no positional boxed-value ABI classification at this arity",
-                function.symbol()
-            ));
-            return true;
+                    function.symbol()
+                ));
+                return true;
+            }
         };
         self.boxed_runtime_call(b, op, abi);
         true

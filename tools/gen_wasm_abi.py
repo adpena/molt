@@ -1220,32 +1220,40 @@ def _builtin_binding_policy_rs() -> list[str]:
     return lines
 
 
-def _attached_boxed_invocations(data: dict, catalog: tuple) -> list[str]:
-    """Bind test calls to the same typed targets as fn_ref!, without casts."""
-    specs = {row["runtime_name"]: row for row in runtime_fn_specs(data)}
-    execution = {row["symbol"]: row["context"] for row in runtime_execution_specs(data)}
+def _attached_boxed_invocations(data: dict) -> list[str]:
+    """The test image links the exact entries a boxed call would import."""
+    execution = {row["symbol"]: row for row in runtime_execution_specs(data)}
+    cfgs = {
+        _runtime_export_name(row): row.get("runtime_cfg")
+        for row in data["runtime_import"]
+    }
     lines = [
-        "/// Typed entries available to the test host. The consuming test owns\n",
-        "/// the compiler vocabulary and its use of the attached token.\n",
+        "/// Only ordinary object arguments enter these attached calls.\n",
+        "/// Polls and raw helpers have different argument or result custody.\n",
         "#[cfg(test)]\n",
         "macro_rules! attached_boxed_targets {\n",
         "    ($visit:ident) => { $visit! {\n",
     ]
-    for row in catalog:
-        spec = specs.get(row.name)
+    for spec in runtime_fn_specs(data):
+        name = spec["runtime_name"]
+        entry = execution[name]
         if (
-            not row.path
-            or not spec
-            or spec["form"] != "boxed"
-            or spec["result"] != "owned_object"
-            or execution[row.name] != "Attached"
+            spec["form"] != "boxed"
+            or spec["result"] == "poll_result"
+            or entry["context"] != "Attached"
         ):
             continue
-        if row.cfg is not None:
-            lines.append(f"        #[cfg({row.cfg})]\n")
-        variant = _wire_kind_variant(row.name.removeprefix("molt_"))
-        args = [f"a{i}" for i in range(spec["params"])]
-        lines.append(f"        {variant} => {row.variant}({', '.join(args)}),\n")
+        result = "()" if spec["result"] == "void" else "u64"
+        if spec["machine_params"] != ["i64"] * spec["params"] or spec[
+            "machine_result"
+        ] != (None if result == "()" else "i64"):
+            raise ValueError(f"{name} has a non-word boxed ABI")
+        if cfg := cfgs.get(name):
+            lines.append(f"        #[cfg({cfg})]\n")
+        variant = _wire_kind_variant(name.removeprefix("molt_"))
+        args = ", ".join(f"a{i}" for i in range(spec["params"]))
+        symbol = entry["physical_symbol"]
+        lines.append(f'        {variant}({args}) -> {result} = "{symbol}",\n')
     lines.extend(
         [
             "    } };\n",
@@ -1290,7 +1298,7 @@ def render_runtime_callables_rs(data: dict) -> str:
     lines.extend(
         [
             "}\n\n",
-            *_attached_boxed_invocations(data, catalog),
+            *_attached_boxed_invocations(data),
             "/// The one key table of runtime polls: every target resolves a poll\n",
             "/// key here (HF-699 K1, K4).\n",
             "#[inline]\n",
