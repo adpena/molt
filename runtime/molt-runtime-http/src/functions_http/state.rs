@@ -80,6 +80,7 @@ pub(super) struct MoltSocketServerRuntime {
     pub(super) pending_by_server: HashMap<u64, VecDeque<u64>>,
     pub(super) pending_requests: HashMap<u64, MoltSocketServerPending>,
     pub(super) request_server: HashMap<u64, u64>,
+    pub(super) serving: HashMap<u64, usize>,
     pub(super) closed_servers: HashSet<u64>,
 }
 

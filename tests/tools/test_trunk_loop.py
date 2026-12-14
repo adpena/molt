@@ -678,6 +678,28 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             overlap_floor=headroom + 20 * 1024**3,
             growth_bytes=20 * 1024**3,
         )
+    # An idle slot's state with no writer ends under the probe, before free
+    # space is read (2026-12-14: a precheck was refused 364 MB short beside
+    # a 58 GB leftover slot target that only an admitted run retired).
+    retired: list[int] = []
+
+    def retire(index: int) -> None:
+        nonlocal free
+        retired.append(index)
+        free += 58 * 10**9
+
+    freed = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.PRECHECK,
+        arrival_ns=52,
+        overlap_floor=headroom + 20 * 1024**3,
+        growth_bytes=20 * 1024**3,
+        retire_idle=retire,
+    )
+    assert retired and freed.index in retired and freed.index != lone.index
+    _release_file_lock(freed.lock)
+    free = 44_876_029_952
     trunk_loop.record_run_growth(tmp_path, free + 2_165_084_160)
     measured = trunk_loop.measured_run_growth(tmp_path)
     assert measured == 2_165_084_160

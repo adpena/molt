@@ -32,7 +32,8 @@ try:
     conn.close()
 finally:
     server.shutdown()
-    thread.join(timeout=5.0)
+    # shutdown must finish serving before the listener can be closed.
     server.server_close()
+    thread.join(timeout=5.0)
     if thread.is_alive():
         raise TimeoutError("server did not stop after shutdown")

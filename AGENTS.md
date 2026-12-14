@@ -21,6 +21,10 @@ work. Ask before substituting a different outcome. Fix encountered defects in sc
 For any left, including pre-existing ones, secure an owner and same-day slot through
 the integrator.
 
+**Only the owner waives a finding** (owner, 2026-12-13). A finding ends as fixed in the
+change, proven wrong with evidence, or decided by the owner with a measured size. A ledger
+row, pin, bridge or deferral never discharges one.
+
 **Bind the assignment.** Confirm branch, HEAD and dirty paths with
 `git -C <checkout> status --short --branch` and `git -C <checkout> rev-parse HEAD` using
 the assigned absolute checkout. Check owned paths, applicable nested instructions and

@@ -173,6 +173,7 @@ pub fn molt_socketserver_serve_forever_attached_body(
     poll_interval_bits: u64,
 ) -> u64 {
     molt_runtime_core::with_attached_entry!(_py, _py, {
+        let _serving = ServingLoop::enter(server_bits);
         let poll_interval = to_f64(obj_from_bits(poll_interval_bits))
             .unwrap_or(0.5)
             .max(0.0);
@@ -468,6 +469,7 @@ pub fn molt_socketserver_shutdown_attached_body(
         ) {
             return MoltObject::none().bits();
         }
+        ServingLoop::wait_for_exit(server_bits);
         MoltObject::none().bits()
     })
 }
