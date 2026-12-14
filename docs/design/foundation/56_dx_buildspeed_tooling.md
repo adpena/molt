@@ -1704,7 +1704,8 @@ The design extends `molt.checkout_state`; it adds no second authority.
 5. **Lanes** (HF-436). `lane start` refuses when a new lane would take the
    live worktree count past `drift_harvest`'s limit (12, owner 2026-10-22), and names each
    worktree idle for 48 hours (unique or superseded commits) to land or
-   retire first; `lane retire --abandon` writes a verified bundle. The idle
+   retire first; `lane retire` drops only a lane whose content upstream
+   already holds, and writes no bundle (HF-769). The idle
    rule names; it does not retire by force, because a forced retirement of
    another agent's idle worktree would stop that agent's work. Related moves,
    such as pin refreshes, go as one stack in one lane. This host-wide

@@ -49,9 +49,12 @@ def audit_target_manifest(path: Path) -> list[str]:
     for profile in payload["targets"]:
         rows = {row["id"]: row for row in profile["features"]}
         relaxed_row = rows.get("wasm.relaxed_simd")
-        if relaxed_row is None:
+        if relaxed_row is None and not profile["family"].startswith("wasm"):
             continue
-        if relaxed_row.get("gate") != "explicit_non_bit_exact_profile":
+        if (
+            not relaxed_row
+            or relaxed_row.get("gate") != "explicit_non_bit_exact_profile"
+        ):
             errors.append(
                 f"{profile['id']} relaxed SIMD gate must be explicit_non_bit_exact_profile"
             )

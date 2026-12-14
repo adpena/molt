@@ -73,3 +73,57 @@ def test_load_rows_refuses_a_malformed_line(tmp_path: Path) -> None:
         diff_results.load_rows(log)
     log.write_text(json.dumps(_test("a.py", "pass")) + "\n", encoding="utf-8")
     assert [row["file"] for row in diff_results.load_rows(log)] == ["a.py"]
+
+
+def test_keyed_rows_hold_the_landing_rule(tmp_path: Path) -> None:
+    """A key that passes on base may not fail on the candidate, and an
+    expected-failure pin holds only where base fails."""
+    from molt.cli.output import json_payload
+    from tools import keyed_results
+
+    program = tmp_path / "p.py"
+    program.write_text("print(1)\n", encoding="utf-8")
+    observed = {
+        "emission_origin": {"late_tir": {"digest": "ab" * 32}},
+        "runtime": {"identity": {"sha256": "cd" * 32}},
+    }
+    stdout = json.dumps(
+        json_payload("build", "ok", data={"observed_toolchain": observed})
+    )
+    identity = keyed_results.build_identity(stdout, program)
+    assert identity is not None
+    assert keyed_results.build_identity("not json", program) is None
+
+    def row(file: str, status: str, *, pin: bool = False) -> dict:
+        cell = {
+            "backend": "native",
+            "compiler_target_python": "3.15",
+            "build_profile": "dev",
+            "stdlib_profile": "full",
+        }
+        built = {"file": file, "raw_status": status, "expect_molt_fail": pin}
+        built |= {**identity, **cell}
+        built["program_sha256"] = file  # one key per program
+        return {**built, "key": keyed_results.row_key(built)}
+
+    base = {r["key"]: r for r in (row("a.py", "pass"), row("b.py", "fail"))}
+    candidate = {
+        r["key"]: r
+        for r in (
+            row("a.py", "fail"),
+            row("b.py", "fail", pin=True),
+            row("c.py", "pass"),
+        )
+    }
+    assert keyed_results.regressions(base, candidate) == [
+        "a.py [native]: passes on base, fail here"
+    ]
+    pinned = {r["key"]: r for r in (row("a.py", "pass", pin=True),)}
+    assert keyed_results.regressions(base, pinned) == [
+        "a.py [native]: expected to fail, but it passes on base"
+    ]
+    assert keyed_results.summary(base.values()) == {
+        "keys": 2,
+        "must_pass": 1,
+        "failing": 1,
+    }
