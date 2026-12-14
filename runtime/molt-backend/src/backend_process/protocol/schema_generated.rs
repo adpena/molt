@@ -199,6 +199,7 @@ pub(crate) enum ProgramRootKind {
     Stdlib,
     Alias,
     Search,
+    Upstream,
 }
 
 /// An unresolved selector after command and configuration precedence has been applied.
@@ -299,8 +300,8 @@ pub(crate) struct SyntaxFactsSource {
 pub(crate) struct UpstreamStdlib {
     /// The exact CPython release, for example 3.15.2; it must belong to the target minor.
     pub(crate) release: String,
-    /// The absolute path of that release's Lib directory.
-    pub(crate) lib: String,
+    /// The index of the upstream root that holds that release's Lib directory.
+    pub(crate) root: u32,
     /// The modules the pinned inventory supplies from Lib; each must have a pinned digest.
     pub(crate) modules: Vec<String>,
 }

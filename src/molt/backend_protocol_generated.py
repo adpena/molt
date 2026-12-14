@@ -157,7 +157,9 @@ type ProgramProviderKind = Literal[
 ]
 
 # The authority that admitted a search root.
-type ProgramRootKind = Literal["program", "external", "stdlib", "alias", "search"]
+type ProgramRootKind = Literal[
+    "program", "external", "stdlib", "alias", "search", "upstream"
+]
 
 # An unresolved selector after command and configuration precedence has been applied.
 type ProgramEntrySelectorKind = Literal["file", "module", "provider"]
@@ -227,8 +229,8 @@ class UpstreamStdlib(
 
     # The exact CPython release, for example 3.15.2; it must belong to the target minor.
     release: str
-    # The absolute path of that release's Lib directory.
-    lib: str
+    # The index of the upstream root that holds that release's Lib directory.
+    root: int
     # The modules the pinned inventory supplies from Lib; each must have a pinned digest.
     modules: tuple[str, ...]
 

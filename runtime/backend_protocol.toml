@@ -194,7 +194,7 @@ name = "UpstreamStdlib"
 doc = "The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module."
 fields = [
   { name = "release", type = "str", doc = "The exact CPython release, for example 3.15.2; it must belong to the target minor." },
-  { name = "lib", type = "str", doc = "The absolute path of that release's Lib directory." },
+  { name = "root", type = "u32", doc = "The index of the upstream root that holds that release's Lib directory." },
   { name = "modules", type = "[str]", doc = "The modules the pinned inventory supplies from Lib; each must have a pinned digest." },
 ]
 
@@ -750,7 +750,7 @@ variants = ["runtime_only", "policy_excluded", "native_artifact", "refused_nativ
 [[enum]]
 name = "ProgramRootKind"
 doc = "The authority that admitted a search root."
-variants = ["program", "external", "stdlib", "alias", "search"]
+variants = ["program", "external", "stdlib", "alias", "search", "upstream"]
 
 [[struct]]
 name = "ProgramRoot"

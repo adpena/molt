@@ -893,6 +893,7 @@ struct SourceAdmissionPolicy {
 
 /// The pinned CPython Lib and the modules discovery resolves only there.
 /// The backend's member table, not the request, owns each admitted digest.
+/// `lib` is the upstream root's physical path, as the resolver reports files.
 struct UpstreamStdlib {
     lib: PathBuf,
     release: String,
@@ -900,11 +901,14 @@ struct UpstreamStdlib {
 }
 
 impl UpstreamStdlib {
-    fn from_input(input: &wire::UpstreamStdlib, target: TargetMinor) -> Result<Self, String> {
-        let lib = PathBuf::from(&input.lib);
-        if !lib.is_absolute() {
-            return Err(format!("CPython {} Lib must be absolute", input.release));
-        }
+    fn from_input(
+        roots: &RootTable,
+        input: &wire::UpstreamStdlib,
+        target: TargetMinor,
+    ) -> Result<Self, String> {
+        let lib = roots
+            .kind_physical(input.root, wire::ProgramRootKind::Upstream)?
+            .to_path_buf();
         if !input
             .release
             .strip_prefix(&format!("3.{}.", target.minor()))
@@ -966,7 +970,7 @@ impl SourceAdmissionPolicy {
             upstream: input
                 .upstream_stdlib
                 .as_ref()
-                .map(|upstream| UpstreamStdlib::from_input(upstream, target))
+                .map(|upstream| UpstreamStdlib::from_input(roots, upstream, target))
                 .transpose()?,
         })
     }
@@ -1963,7 +1967,11 @@ impl OwnerSession {
                     module_names(&upstream.modules)?
                         .into_iter()
                         .map(|name| (name, SearchExtent::Module)),
-                    vec![PathBuf::from(&upstream.lib)],
+                    vec![
+                        roots
+                            .kind_path(upstream.root, wire::ProgramRootKind::Upstream)?
+                            .to_path_buf(),
+                    ],
                 )
                 .map_err(|error| error.to_string())?;
         }
@@ -2419,6 +2427,12 @@ impl RootTable {
             return Err(format!("filesystem root {index} is not a {kind:?} root"));
         }
         Ok(path)
+    }
+
+    /// Where the resolver reports files under root `index` of `kind`.
+    fn kind_physical(&self, index: u32, kind: wire::ProgramRootKind) -> Result<&Path, String> {
+        self.kind_path(index, kind)?;
+        Ok(&self.physical[index as usize])
     }
 
     fn stdlib(&self) -> Option<&Path> {
