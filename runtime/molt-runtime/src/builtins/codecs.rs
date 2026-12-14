@@ -177,50 +177,78 @@ pub(crate) fn molt_codecs_encode_attached_body(
             None => return MoltObject::none().bits(),
         };
 
-        if let Err(error) = encode_string_with_errors(&[], &encoding, Some(&errors)) {
-            return error.raise(_py, obj_bits);
-        }
+        encode_codec(_py, obj_bits, &encoding, &errors, with_consumed)
+    })
+}
 
-        let obj = obj_from_bits(obj_bits);
-        let Some(ptr) = obj.as_ptr() else {
+pub(crate) fn molt_codecs_utf_8_encode_attached_body(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    errors_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let value = obj_from_bits(errors_bits);
+        if value.is_none() {
+            return encode_codec(_py, obj_bits, "utf-8", "strict", true);
+        }
+        let Some(errors) = string_obj_to_owned(value) else {
+            let name = class_name_for_error(type_of_bits(_py, errors_bits));
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::TypeError,
-                "utf_8_encode() argument 1 must be str, not None",
+                &format!("utf_8_encode() argument 2 must be str or None, not {name}"),
             );
         };
-        unsafe {
-            if object_type_id(ptr) != TYPE_ID_STRING {
-                let type_name = type_name(_py, obj);
-                let msg = format!("utf_8_encode() argument 1 must be str, not {type_name}");
-                return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
-            }
-            let bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
-            let out = match encode_string_with_errors(bytes, &encoding, Some(&errors)) {
-                Ok(bytes) => bytes,
-                Err(error) => return error.raise(_py, obj_bits),
-            };
-            let consumed = if with_consumed {
-                crate::object::ops_string::utf8_codepoint_count_cached(
-                    _py,
-                    bytes,
-                    Some(ptr as usize),
-                )
-            } else {
-                0
-            };
-            let ptr = alloc_bytes(_py, &out);
-            if ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            codec_result(
-                _py,
-                MoltObject::from_ptr(ptr).bits(),
-                consumed,
-                with_consumed,
-            )
-        }
+        encode_codec(_py, obj_bits, "utf-8", &errors, true)
     })
+}
+
+fn encode_codec(
+    _py: &PyToken<'_>,
+    obj_bits: u64,
+    encoding: &str,
+    errors: &str,
+    with_consumed: bool,
+) -> u64 {
+    if let Err(error) = encode_string_with_errors(&[], encoding, Some(errors)) {
+        return error.raise(_py, obj_bits);
+    }
+
+    let obj = obj_from_bits(obj_bits);
+    let Some(ptr) = obj.as_ptr() else {
+        return raise_exception::<_>(
+            _py,
+            BuiltinExc::TypeError,
+            "utf_8_encode() argument 1 must be str, not None",
+        );
+    };
+    unsafe {
+        if object_type_id(ptr) != TYPE_ID_STRING {
+            let type_name = type_name(_py, obj);
+            let msg = format!("utf_8_encode() argument 1 must be str, not {type_name}");
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
+        }
+        let bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
+        let out = match encode_string_with_errors(bytes, encoding, Some(errors)) {
+            Ok(bytes) => bytes,
+            Err(error) => return error.raise(_py, obj_bits),
+        };
+        let consumed = if with_consumed {
+            crate::object::ops_string::utf8_codepoint_count_cached(_py, bytes, Some(ptr as usize))
+        } else {
+            0
+        };
+        let ptr = alloc_bytes(_py, &out);
+        if ptr.is_null() {
+            return MoltObject::none().bits();
+        }
+        codec_result(
+            _py,
+            MoltObject::from_ptr(ptr).bits(),
+            consumed,
+            with_consumed,
+        )
+    }
 }
 
 pub(crate) fn molt_codecs_lookup_name_attached_body(

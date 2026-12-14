@@ -912,6 +912,7 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             | HeapLifecycleHandler::Complex
             | HeapLifecycleHandler::NotImplemented
             | HeapLifecycleHandler::Ellipsis
+            | HeapLifecycleHandler::EncodingMap
             | HeapLifecycleHandler::ListInt
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
@@ -1937,6 +1938,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             | HeapLifecycleHandler::NotImplemented
             | HeapLifecycleHandler::Code
             | HeapLifecycleHandler::Ellipsis
+            | HeapLifecycleHandler::EncodingMap
             | HeapLifecycleHandler::ListInt
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
@@ -2206,6 +2208,7 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             | HeapLifecycleHandler::Complex
             | HeapLifecycleHandler::NotImplemented
             | HeapLifecycleHandler::Ellipsis
+            | HeapLifecycleHandler::EncodingMap
             | HeapLifecycleHandler::ListInt
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool

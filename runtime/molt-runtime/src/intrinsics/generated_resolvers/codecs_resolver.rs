@@ -5,6 +5,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
     match symbol {
         "molt_codecs_decode" => Some(crate::molt_codecs_decode as *const ()),
         "molt_codecs_encode" => Some(crate::molt_codecs_encode as *const ()),
+        "molt_codecs_utf_8_encode" => Some(crate::molt_codecs_utf_8_encode as *const ()),
         "molt_codecs_lookup_name" => Some(crate::molt_codecs_lookup_name as *const ()),
         "molt_encodings_aliases_map" => Some(crate::molt_encodings_aliases_map as *const ()),
         "molt_codecs_bom_utf16_be" => Some(crate::molt_codecs_bom_utf16_be as *const ()),

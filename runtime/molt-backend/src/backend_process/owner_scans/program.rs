@@ -987,6 +987,7 @@ mod tests {
                 operation: Some(1),
                 target_minor: 15,
                 store: None,
+                stdlib_member: None,
                 sources: vec![sliced.source.clone()],
             },
             &mut owners,

@@ -20,6 +20,7 @@ pub(crate) mod resources;
 #[cfg(feature = "native-backend")]
 mod shared_stdlib_cache;
 mod stdio;
+mod stdlib_members_generated;
 mod syntax_facts;
 
 #[cfg(test)]

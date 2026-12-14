@@ -227,6 +227,15 @@ pub(crate) struct SyntaxFactsSource {
     pub(crate) support_roots: Vec<String>,
 }
 
+/// An upstream Python source demanded by the resolver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StdlibMember {
+    pub(crate) release: String,
+    pub(crate) lib: String,
+    pub(crate) module: String,
+}
+
 /// One discovery wave: every newly admitted source, described for one target minor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,6 +247,7 @@ pub(crate) struct SyntaxFactsRequest {
     /// The content-addressed table store root, or null for none.
     pub(crate) store: Option<String>,
     pub(crate) sources: Vec<SyntaxFactsSource>,
+    pub(crate) stdlib_member: Option<StdlibMember>,
 }
 
 /// A node's CPython location and class name (`PythonSourceKey`).
@@ -436,6 +446,8 @@ pub(crate) struct SyntaxFactsResponse {
     /// The producer fingerprint: the digest of the molt-discovery sources that computed the facts.
     pub(crate) producer: String,
     pub(crate) results: Vec<SyntaxFactsResult>,
+    /// Verified upstream bytes, before syntax reuse.
+    pub(crate) member_sha256: Option<String>,
     /// Producer wall time for the wave, in microseconds.
     pub(crate) elapsed_us: u64,
 }

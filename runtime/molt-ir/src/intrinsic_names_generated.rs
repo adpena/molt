@@ -322,6 +322,7 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_codecs_stream_reader_new",
     "molt_codecs_stream_reader_read",
     "molt_codecs_stream_reader_readline",
+    "molt_codecs_utf_8_encode",
     "molt_codeop_compile",
     "molt_codeop_compile_command",
     "molt_collections_abc_runtime_types",

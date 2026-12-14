@@ -237,6 +237,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "target_python.py": _P,
         "target_python_policy.py": _P,
         "_python_release_generated.py": _P,
+        "_stdlib_members_generated.py": _P,
         "type_facts.py": _P,
         # Target facts behind graph decisions such as is_wasm_target.
         "compilation_target.py": _P,
@@ -295,6 +296,10 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "host_python.py": _BUILD,
         "process_spawn.py": _BUILD,
         "source_root.py": _BUILD,
+        # Managed interpreter discovery supplies the root only. The target,
+        # selected member and verified source bytes already key the graph.
+        "python_interpreter.py": _BUILD,
+        "uv_environment.py": _BUILD,
     }
 )
 del _P, _BUILD

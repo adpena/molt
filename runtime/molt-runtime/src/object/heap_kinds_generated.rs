@@ -58,10 +58,11 @@ pub(crate) const TYPE_ID_CELL: u32 = 258;
 pub(crate) const TYPE_ID_FRAME_BINDINGS: u32 = 259;
 pub(crate) const TYPE_ID_CONTEXT_BITMAP_NODE: u32 = 260;
 pub(crate) const TYPE_ID_CONTEXT_COLLISION_NODE: u32 = 261;
+pub(crate) const TYPE_ID_ENCODING_MAP: u32 = 262;
 
 pub(crate) const MIN_HEAP_TYPE_ID: u32 = TYPE_ID_STRING;
-pub(crate) const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_CONTEXT_COLLISION_NODE;
-pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 58] = [
+pub(crate) const MAX_HEAP_TYPE_ID: u32 = TYPE_ID_ENCODING_MAP;
+pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 59] = [
     TYPE_ID_OBJECT,
     TYPE_ID_STRING,
     TYPE_ID_LIST,
@@ -120,6 +121,7 @@ pub(crate) const ALL_HEAP_TYPE_IDS: [u32; 58] = [
     TYPE_ID_FRAME_BINDINGS,
     TYPE_ID_CONTEXT_BITMAP_NODE,
     TYPE_ID_CONTEXT_COLLISION_NODE,
+    TYPE_ID_ENCODING_MAP,
 ];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HeapLayoutPolicy {
@@ -344,6 +346,7 @@ pub(crate) enum HeapLifecycleHandler {
     FrameBindings,
     ContextBitmapNode,
     ContextCollisionNode,
+    EncodingMap,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -364,7 +367,7 @@ pub(crate) struct HeapKindDescriptor {
     pub(crate) acyclic: HeapAcyclicCapability,
 }
 
-pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 63] = [
+pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 64] = [
     Some(HeapKindDescriptor {
         type_id: TYPE_ID_OBJECT,
         name: "OBJECT",
@@ -1298,6 +1301,22 @@ pub(crate) const HEAP_KIND_DESCRIPTORS: [Option<HeapKindDescriptor>; 63] = [
         external_gc: HeapExternalGcPolicy::None,
         acyclic: HeapAcyclicCapability::None,
     }),
+    Some(HeapKindDescriptor {
+        type_id: TYPE_ID_ENCODING_MAP,
+        name: "ENCODING_MAP",
+        layout: HeapLayoutPolicy::Inline,
+        edges: HeapEdgePolicy::None,
+        cycle: HeapCyclePolicy::Never,
+        weakref: HeapWeakrefPolicy::Deny,
+        shape: HeapShapePolicy::Fixed,
+        drop: HeapDropPolicy::None,
+        metrics: HeapMetricsPolicy::None,
+        track: HeapTrackProjection::Never,
+        handler: HeapLifecycleHandler::EncodingMap,
+        publication: HeapPublicationPolicy::Python,
+        external_gc: HeapExternalGcPolicy::None,
+        acyclic: HeapAcyclicCapability::None,
+    }),
 ];
 
 #[inline(always)]
@@ -1377,6 +1396,7 @@ pub(crate) const fn heap_track_projection(type_id: u32) -> Option<HeapTrackProje
         TYPE_ID_FRAME_BINDINGS => Some(HeapTrackProjection::Always),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapTrackProjection::Always),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapTrackProjection::Always),
+        TYPE_ID_ENCODING_MAP => Some(HeapTrackProjection::Never),
         _ => None,
     }
 }
@@ -1442,6 +1462,7 @@ pub(crate) const fn heap_drop_policy(type_id: u32) -> Option<HeapDropPolicy> {
         TYPE_ID_FRAME_BINDINGS => Some(HeapDropPolicy::None),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapDropPolicy::None),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapDropPolicy::None),
+        TYPE_ID_ENCODING_MAP => Some(HeapDropPolicy::None),
         _ => None,
     }
 }
@@ -1507,6 +1528,7 @@ pub(crate) const fn heap_metrics_policy(type_id: u32) -> Option<HeapMetricsPolic
         TYPE_ID_FRAME_BINDINGS => Some(HeapMetricsPolicy::None),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapMetricsPolicy::None),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapMetricsPolicy::None),
+        TYPE_ID_ENCODING_MAP => Some(HeapMetricsPolicy::None),
         _ => None,
     }
 }
@@ -1572,6 +1594,7 @@ pub(crate) const fn heap_weakref_policy(type_id: u32) -> Option<HeapWeakrefPolic
         TYPE_ID_FRAME_BINDINGS => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapWeakrefPolicy::Deny),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapWeakrefPolicy::Deny),
+        TYPE_ID_ENCODING_MAP => Some(HeapWeakrefPolicy::Deny),
         _ => None,
     }
 }
@@ -1637,6 +1660,7 @@ pub(crate) const fn heap_cycle_policy(type_id: u32) -> Option<HeapCyclePolicy> {
         TYPE_ID_FRAME_BINDINGS => Some(HeapCyclePolicy::Always),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapCyclePolicy::Always),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapCyclePolicy::Always),
+        TYPE_ID_ENCODING_MAP => Some(HeapCyclePolicy::Never),
         _ => None,
     }
 }
@@ -1702,6 +1726,7 @@ pub(crate) const fn heap_layout_policy(type_id: u32) -> Option<HeapLayoutPolicy>
         TYPE_ID_FRAME_BINDINGS => Some(HeapLayoutPolicy::FixedBits),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapLayoutPolicy::Inline),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapLayoutPolicy::Inline),
+        TYPE_ID_ENCODING_MAP => Some(HeapLayoutPolicy::Inline),
         _ => None,
     }
 }
@@ -1767,6 +1792,7 @@ pub(crate) const fn heap_shape_policy(type_id: u32) -> Option<HeapShapePolicy> {
         TYPE_ID_FRAME_BINDINGS => Some(HeapShapePolicy::Fixed),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapShapePolicy::Fixed),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapShapePolicy::Fixed),
+        TYPE_ID_ENCODING_MAP => Some(HeapShapePolicy::Fixed),
         _ => None,
     }
 }
@@ -1832,6 +1858,7 @@ pub(crate) const fn heap_publication_policy(type_id: u32) -> Option<HeapPublicat
         TYPE_ID_FRAME_BINDINGS => Some(HeapPublicationPolicy::Python),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapPublicationPolicy::Python),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapPublicationPolicy::Python),
+        TYPE_ID_ENCODING_MAP => Some(HeapPublicationPolicy::Python),
         _ => None,
     }
 }
@@ -1897,6 +1924,7 @@ pub(crate) const fn heap_external_gc_policy(type_id: u32) -> Option<HeapExternal
         TYPE_ID_FRAME_BINDINGS => Some(HeapExternalGcPolicy::None),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapExternalGcPolicy::None),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapExternalGcPolicy::None),
+        TYPE_ID_ENCODING_MAP => Some(HeapExternalGcPolicy::None),
         _ => None,
     }
 }
@@ -1962,6 +1990,7 @@ pub(crate) const fn heap_acyclic_capability_policy(type_id: u32) -> Option<HeapA
         TYPE_ID_FRAME_BINDINGS => Some(HeapAcyclicCapability::None),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapAcyclicCapability::None),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapAcyclicCapability::None),
+        TYPE_ID_ENCODING_MAP => Some(HeapAcyclicCapability::None),
         _ => None,
     }
 }
@@ -2037,6 +2066,7 @@ pub(crate) const fn heap_lifecycle_handler(type_id: u32) -> Option<HeapLifecycle
         TYPE_ID_FRAME_BINDINGS => Some(HeapLifecycleHandler::FrameBindings),
         TYPE_ID_CONTEXT_BITMAP_NODE => Some(HeapLifecycleHandler::ContextBitmapNode),
         TYPE_ID_CONTEXT_COLLISION_NODE => Some(HeapLifecycleHandler::ContextCollisionNode),
+        TYPE_ID_ENCODING_MAP => Some(HeapLifecycleHandler::EncodingMap),
         _ => None,
     }
 }
@@ -2115,6 +2145,7 @@ pub(crate) fn heap_kind_id_by_name(name: &str) -> Option<u32> {
         "FRAME_BINDINGS" => Some(TYPE_ID_FRAME_BINDINGS),
         "CONTEXT_BITMAP_NODE" => Some(TYPE_ID_CONTEXT_BITMAP_NODE),
         "CONTEXT_COLLISION_NODE" => Some(TYPE_ID_CONTEXT_COLLISION_NODE),
+        "ENCODING_MAP" => Some(TYPE_ID_ENCODING_MAP),
         _ => None,
     }
 }

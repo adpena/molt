@@ -66,6 +66,34 @@ impl PendingRecords {
     }
 }
 
+/// A source admission runs before the syntax store can satisfy a request.
+/// The pinned table authorizes the path, never the caller's directory listing.
+fn admit_member(
+    minor: u8,
+    member: &super::protocol::schema_generated::StdlibMember,
+) -> Result<String, String> {
+    let module = &member.module;
+    let release = &member.release;
+    let expected = super::stdlib_members_generated::member_sha256(release, module)
+        .filter(|_| release.starts_with(&format!("3.{minor}.")))
+        .ok_or_else(|| format!("no source for {module} on CPython {release} (target 3.{minor})"))?;
+    let root = Path::new(&member.lib);
+    if !root.is_absolute() {
+        return Err(format!("{module}: CPython Lib must be absolute"));
+    }
+    let path = root.join(module.replace('.', "/")).with_extension("py");
+    let (capture, _) = molt_source_capture::SourceCapture::read_rooted(root, &path)
+        .map_err(|err| format!("{module}: CPython {release} {}: {err}", path.display()))?;
+    let observed = bytes_to_lower_hex(capture.sha256());
+    if observed != expected {
+        return Err(format!(
+            "{module}: CPython {release} {} SHA-256 {observed}, expected {expected}",
+            path.display()
+        ));
+    }
+    Ok(observed)
+}
+
 /// Answer one wave, or refuse a malformed request.
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
@@ -78,6 +106,11 @@ pub(crate) fn serve_syntax_facts(
             request.target_minor
         )
     })?;
+    let member_sha256 = request
+        .stdlib_member
+        .as_ref()
+        .map(|member| admit_member(request.target_minor, member))
+        .transpose()?;
     if let Some(source) = request.sources.iter().find(|source| {
         !is_sha256(&source.key)
             || (source.path.is_none() && source.text.is_none())
@@ -156,6 +189,7 @@ pub(crate) fn serve_syntax_facts(
         .collect();
     Ok((
         SyntaxFactsResponse {
+            member_sha256,
             producer: super::SOURCE_PUBLICATION_PRODUCER.to_string(),
             results,
             elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
@@ -212,6 +246,7 @@ pub(super) fn content_digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(super) fn inline_test_request(source: &str) -> SyntaxFactsRequest {
     SyntaxFactsRequest {
+        stdlib_member: None,
         operation: None,
         target_minor: 15,
         store: None,

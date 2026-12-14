@@ -53,6 +53,12 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_bin_builtin": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "bin", "bin", "builtins"
     ),
+    "molt_codecs_utf_8_encode": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
+        "utf_8_encode",
+        "utf_8_encode",
+        "_codecs",
+    ),
     "molt_binascii_a2b_base64": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD,
         "a2b_base64",
@@ -873,6 +879,8 @@ PUBLIC_DIRECT_CALL_BINDINGS: dict[str, str] = {
     "builtins.any": "molt_any_builtin",
     "builtins.ascii": "molt_ascii_from_obj",
     "builtins.bin": "molt_bin_builtin",
+    "_codecs.utf_8_encode": "molt_codecs_utf_8_encode",
+    "codecs.utf_8_encode": "molt_codecs_utf_8_encode",
     "binascii.a2b_hex": "molt_binascii_a2b_hex",
     "binascii.a2b_qp": "molt_binascii_a2b_qp",
     "binascii.a2b_uu": "molt_binascii_a2b_uu",

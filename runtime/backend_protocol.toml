@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 29
+version = 30
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -195,6 +195,15 @@ fields = [
 ]
 
 [[struct]]
+name = "StdlibMember"
+doc = "An upstream Python source demanded by the resolver."
+fields = [
+  { name = "release", type = "str" },
+  { name = "lib", type = "str" },
+  { name = "module", type = "str" },
+]
+
+[[struct]]
 name = "SyntaxFactsRequest"
 doc = "One discovery wave: every newly admitted source, described for one target minor."
 fields = [
@@ -202,6 +211,7 @@ fields = [
   { name = "target_minor", type = "u8", doc = "The CPython 3.x minor whose grammar and symbol table apply (12-15)." },
   { name = "store", type = "str?", doc = "The content-addressed table store root, or null for none." },
   { name = "sources", type = "[SyntaxFactsSource]" },
+  { name = "stdlib_member", type = "StdlibMember?" },
 ]
 
 [[struct]]
@@ -375,6 +385,7 @@ doc = "The facts of one wave, in request order."
 fields = [
   { name = "producer", type = "str", doc = "The producer fingerprint: the digest of the molt-discovery sources that computed the facts." },
   { name = "results", type = "[SyntaxFactsResult]" },
+  { name = "member_sha256", type = "str?", doc = "Verified upstream bytes, before syntax reuse." },
   { name = "elapsed_us", type = "u64", doc = "Producer wall time for the wave, in microseconds." },
 ]
 

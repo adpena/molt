@@ -56,7 +56,7 @@ def test_inventory_preserves_active_ids_and_retires_holes() -> None:
     ]
     dense = [row["id"] for row in kinds if row["id"] >= 200]
     assert dense == [
-        value for value in range(200, 262) if value not in (205, 215, 217, 220, 231)
+        value for value in range(200, 263) if value not in (205, 215, 217, 220, 231)
     ]
     assert next(row for row in kinds if row["name"] == "CELL")["id"] == 258
     by_name = {row["name"]: row for row in kinds}
@@ -65,7 +65,9 @@ def test_inventory_preserves_active_ids_and_retires_holes() -> None:
     assert by_name["FRAME_BINDINGS"]["id"] == 259
     assert by_name["CONTEXT_BITMAP_NODE"]["id"] == 260
     assert by_name["CONTEXT_COLLISION_NODE"]["id"] == 261
-    assert kinds[-1]["name"] == "CONTEXT_COLLISION_NODE"
+    assert kinds[-1]["name"] == "ENCODING_MAP"
+    assert by_name["ENCODING_MAP"]["id"] == 262
+    assert by_name["ENCODING_MAP"]["edges"] == "none"
 
 
 def test_green_reference_holders_carry_closed_acyclic_capabilities() -> None:
@@ -403,8 +405,11 @@ def test_variable_gc_edges_use_one_prereserved_detach_sink() -> None:
         1
     ].split("pub(crate) unsafe fn clear_cycle_edges", 1)[0]
     assert "detach_if_heap" in generator_clear
-    assert "GENERATOR_CONTROL_BYTES as usize..payload_size" in generator_clear
+    assert "GeneratorEdgeSlot::ALL" in generator_clear
     assert "for slot in generator_capture_slots(ptr)" in generator_clear
+    captures = _rust_function(lifecycle, "generator_capture_slots")
+    assert "GENERATOR_CONTROL_BYTES as usize..payload_size" in captures
+    assert ".step_by(SEQUENCE_STORAGE_WORD_BYTES)" in captures
     delete_garbage = _rust_function(gc, "collect_generation")
     clear_node = _rust_function(gc, "clear_node")
     runtime_clear = clear_node.split("GcNode::Runtime(ptr) =>", 1)[1].split(
@@ -764,10 +769,13 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
 
     assert "pub(crate) struct CanonicalObjectCache" in builders
     assert "canonical_objects: CanonicalObjectCache" in runtime_state_source
-    assert "crate::object::builders::intern_string_owned(_py, source)" in sys_ext
-    owned_intern = _rust_function(builders, "intern_string_owned")
-    assert "alloc_interned_string(py, bytes)" in owned_intern
-    assert "runtime_state(py).canonical_objects" in owned_intern
+    assert (
+        "crate::object::builders::intern_string_owned(_py, source)"
+        in _rust_function(sys_ext, "molt_sys_intern_attached_body")
+    )
+    intern = _rust_function(builders, "intern_string_owned")
+    assert "alloc_interned_string(py, bytes)" in intern
+    assert "runtime_state(py).canonical_objects" in intern
     assert "clear_builder_singletons(_py, state)" in lifecycle
     for deleted in (
         "EMPTY_TUPLE_PTR",
@@ -786,8 +794,9 @@ def test_canonical_heap_cache_is_runtime_owned_and_has_no_losing_candidate_lane(
     )[0]
     assert "std::collections::HashSet" not in clear and "released.insert" not in clear
     compact_clear = re.sub(r"\s+", "", clear)
-    assert "singleton_ptrs" in clear and "interned.into_values()" in compact_clear
+    assert "singleton_ptrs" in clear and ".chain(owned_interned)" in compact_clear
     assert "entry.custody==InternedStringCustody::PoolImmortal" in compact_clear
+    assert "interned.into_values()" in compact_clear
 
 
 def test_raw_object_publication_is_explicit_on_every_backend_representation() -> None:
@@ -825,8 +834,9 @@ def test_raw_object_publication_is_explicit_on_every_backend_representation() ->
     scoped_allocator = _rust_function(allocator, "alloc_scoped_boxed_object")
     size_check = scoped_allocator.index("boxed_object_total_size(py, payload_bits)")
     plan_check = scoped_allocator.index("object_allocation_plan(total_size)")
+    layout_check = scoped_allocator.index("plan.storage(kind, GC_HEAD)")
     allocation = scoped_allocator.index("allocate(layout.size())")
-    assert size_check < plan_check < allocation
+    assert size_check < plan_check < layout_check < allocation
     plan_refusal = scoped_allocator[plan_check:allocation]
     assert "record_memory_error_without_allocation(py)" in plan_refusal
     assert "return MoltObject::none().bits()" in plan_refusal

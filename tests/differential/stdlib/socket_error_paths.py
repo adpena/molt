@@ -1,42 +1,30 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared
-"""Purpose: differential coverage for socket error paths after close."""
+# MOLT_ENV: MOLT_CAPABILITIES=net
+"""Purpose: distinguish orderly peer EOF from a locally closed socket."""
 
+import errno
 import socket
-import threading
 
 
-ready = threading.Event()
-port_holder: list[int] = []
-errors: list[str] = []
+listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+client = socket.create_connection(listener.getsockname())
+peer, _ = listener.accept()
+listener.close()
 
-
-def server() -> None:
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", 0))
-    port_holder.append(srv.getsockname()[1])
-    srv.listen(1)
-    ready.set()
-    conn, _addr = srv.accept()
-    conn.close()
-    srv.close()
-
-
-t = threading.Thread(target=server)
-t.start()
-ready.wait(timeout=1.0)
-
-sock = socket.create_connection(("127.0.0.1", port_holder[0]))
+# A close with unread bytes can reset the connection. Drain the write first.
+client.sendall(b"ping")
+client.shutdown(socket.SHUT_WR)
+received = b""
+while chunk := peer.recv(4):
+    received += chunk
+print(received)
+peer.close()
+print(client.recv(1))
+client.close()
 try:
-    sock.sendall(b"ping")
-except Exception as exc:
-    errors.append(type(exc).__name__)
-try:
-    data = sock.recv(1024)
-    errors.append(f"recv:{len(data)}")
-except Exception as exc:
-    errors.append(type(exc).__name__)
-sock.close()
-t.join(timeout=1.0)
-
-print(errors)
+    client.recv(1)
+except OSError as exc:
+    print(exc.errno == errno.EBADF)
+else:
+    raise AssertionError("recv succeeded after local close")

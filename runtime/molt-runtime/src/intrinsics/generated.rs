@@ -2620,6 +2620,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_stream_reader_readline),
     },
     IntrinsicSpec {
+        name: "molt_codecs_utf_8_encode",
+        symbol: "molt_codecs_utf_8_encode",
+        arity: 2,
+        defaults: &[IntrinsicDefaultValue::None],
+        public: Some(super::public_objects_generated::PublicObjectId::CodecsUtf8Encode),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_codecs_utf_8_encode),
+    },
+    IntrinsicSpec {
         name: "molt_codeop_compile",
         symbol: "molt_codeop_compile",
         arity: 5,
@@ -18933,4 +18941,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xb105231d9d7acd2b;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xe90cd054dd4c8a83;

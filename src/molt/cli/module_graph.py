@@ -272,6 +272,7 @@ def _build_module_graph_metadata(
     *,
     scan_authority: _ModuleGraphScanAuthority | None,
     stdlib_root: Path,
+    upstream_sources: Mapping[Path, str] | None = None,
     entry_module: str,
     entry_execution_kind: ModuleExecutionKind,
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
@@ -312,6 +313,16 @@ def _build_module_graph_metadata(
         name: ("stdlib" if path.resolve().is_relative_to(provider_root) else "user")
         for name, path in module_graph.items()
     }
+    if upstream_sources:
+        from molt.logical_source_paths import toolchain_logical_path
+
+        for name, path in module_graph.items():
+            if (member := upstream_sources.get(path)) is not None:
+                source_roles[name] = "stdlib"
+                relative = Path(*member.split(".")).with_suffix(".py")
+                logical_source_path_by_module[name] = toolchain_logical_path(
+                    ("stdlib", *relative.parts)
+                )
     return _ModuleGraphMetadata(
         scan_authority=scan_authority,
         module_source_role_by_module=MappingProxyType(source_roles),
@@ -1619,6 +1630,7 @@ def _assemble_import_plan(
     module_graph_metadata = _build_module_graph_metadata(
         module_graph,
         scan_authority=final_scan_authority,
+        upstream_sources=resolver.upstream_sources,
         stdlib_root=stdlib_root,
         entry_module=entry_module,
         entry_execution_kind=prepared_module_graph.image_scope.entry_execution_kind,
