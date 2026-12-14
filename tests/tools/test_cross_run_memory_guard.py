@@ -2540,6 +2540,7 @@ def test_sweep_retires_only_terminal_unretired_runs_of_its_host(tmp_path, monkey
             # A run record is born with its creation time; the live run is
             # young, so the orphan sweep leaves it to its collector.
             "created_at": datetime.now(UTC).isoformat(),
+            "launch_attempted_at": datetime.now(UTC).isoformat(),
         }
         if retired:
             record["remote_retirement"] = {"status": retired}
