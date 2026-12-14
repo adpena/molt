@@ -4214,6 +4214,7 @@ def _acquire_worker_slot(
     overlap_floor: int | None,
     growth_bytes: int,
     reclaim: Callable[[int], None] = lambda _required: None,
+    retire_idle: Callable[[int], None] = lambda _index: None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
 
@@ -4225,6 +4226,8 @@ def _acquire_worker_slot(
     When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
 
+    ``retire_idle`` ends an idle slot's state under the probe's lock, before
+    free space is measured, so state with no writer never refuses admission.
     A run short of disk room reclaims once and then runs or refuses with the
     numbers. It never waits for room: a precheck waited 2,368 s behind a
     post-submit's declared growth (2026-12-13).
@@ -4261,7 +4264,6 @@ def _acquire_worker_slot(
     try:
         while True:
             if _first_in_line(queue, ticket):
-                free = disk_usage(stage_root).free
                 # Probe every slot while holding the ticket. A held slot's
                 # declared growth stays charged until that holder's lock dies
                 # with its run, whether or not Cargo has written it yet.
@@ -4272,8 +4274,10 @@ def _acquire_worker_slot(
                         probe = _try_acquire_file_lock(path)
                         if probe is not None:
                             idle.append((index, probe))
+                            retire_idle(index)
                         else:
                             declared.append(_declared_slot_growth(path))
+                    free = disk_usage(stage_root).free
                     lone = len(idle) == len(locks)
                     room = overlap_room(free, declared)
                     # A lone writer may reach collection even below the floor.
@@ -4482,6 +4486,18 @@ def worker(record_path: Path) -> int:
             )
         measured = measured_run_growth(stage.parent) if demand.shared else None
         overlap_floor = demand.overlap_floor(host, env, measured)
+        custody = Path(record["host"]["custody_root"])
+
+        def retire_resident(index: int) -> None:
+            # A Linux run builds in its stage's own target, so a slot's
+            # resident target has no writer. The slot lock's holder ends it.
+            from molt.file_publication import durable_remove_path
+
+            resident = slot_cargo_target(custody, index).parents[1]
+            if resident.exists():
+                durable_remove_path(resident)
+                print(f"{host.name}: retired resident target {resident}", flush=True)
+
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
@@ -4494,6 +4510,7 @@ def worker(record_path: Path) -> int:
             reclaim=lambda required: collect_farm_targets(
                 host, required_free_bytes=required, environ=env
             ),
+            retire_idle=retire_resident if inherited_slot else lambda _index: None,
         )
         lock = slot.lock
         free_at_admission = disk_usage(stage.parent).free
@@ -4520,18 +4537,6 @@ def worker(record_path: Path) -> int:
                 lock.file.truncate(0)
                 lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
-            if slot.index is not None:
-                # A Linux run builds in its stage's own target, so the slot's
-                # resident target has no writer. The slot lock's holder ends it.
-                from molt.file_publication import durable_remove_path
-
-                custody = Path(record["host"]["custody_root"])
-                resident = slot_cargo_target(custody, slot.index).parents[1]
-                if resident.exists():
-                    durable_remove_path(resident)
-                    print(
-                        f"{host.name}: retired resident target {resident}", flush=True
-                    )
         from molt.file_publication import resolve_owned_path
 
         if slot.index is not None and not inherited_slot:
@@ -4549,7 +4554,6 @@ def worker(record_path: Path) -> int:
                 reclaim_target_bytes,
             )
 
-            custody = Path(record["host"]["custody_root"])
             deficit = demand.reclaim_bytes
             goal = (
                 _default_measure_free_bytes(custody) + deficit
