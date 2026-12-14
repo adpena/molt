@@ -1061,7 +1061,10 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
 
     assert collected == ["old"]
-    assert json.loads((runs / "orphan" / "run.json").read_text())["state"] == "launched"
+    assert (
+        json.loads((runs / "orphan" / "run.json").read_text(encoding="utf-8"))["state"]
+        == "launched"
+    )
     assert not attached.with_name(trunk_loop.CANCEL_REQUEST).exists()
     assert sorted(retired) == ["done", "old", "stillborn"]
     stillborn = json.loads((runs / "stillborn" / "run.json").read_text("utf-8"))
