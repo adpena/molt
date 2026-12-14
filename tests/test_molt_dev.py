@@ -9773,6 +9773,27 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     assert stop["request"]["branch"] == "codex/fast-broken"
 
 
+def test_a_red_main_stop_names_the_controller_bootstrap_only_for_controller_sources(
+    origin_and_clone: tuple[Path, Path],
+) -> None:
+    """Main's pinned controller cannot run a repair of itself; its red-main
+    stop names the approved bootstrap, and only for controller sources."""
+    from tools import molt_dev
+    from tools.molt_dev_land_fast import controller_repair_hint
+
+    _, work = origin_and_clone
+    base = _git(work, "rev-parse", "HEAD").stdout.strip()
+    _commit_file(work, "docs/note.md", "note\n", "docs only")
+    docs = _git(work, "rev-parse", "HEAD").stdout.strip()
+    _commit_file(work, "tools/new_driver_part.py", "X = 1\n", "controller source")
+    tools = _git(work, "rev-parse", "HEAD").stdout.strip()
+    git = molt_dev.Git(work)
+    assert controller_repair_hint(git, base, docs, "pinned:k") == ""
+    assert controller_repair_hint(git, base, tools, "candidate") == ""
+    hint = controller_repair_hint(git, base, tools, "pinned:k")
+    assert "tools/new_driver_part.py" in hint and "--candidate-controller" in hint
+
+
 def test_land_fast_retests_when_main_moves_before_publication(
     drv, origin_and_clone, tmp_path
 ):
