@@ -181,7 +181,6 @@ try:
 except Exception as exc:
     raise RuntimeError("socket intrinsics unavailable") from exc
 
-_GLOBAL_DEFAULT_TIMEOUT = object()
 _DEFAULT_TIMEOUT: float | None = None
 
 
@@ -234,6 +233,7 @@ class _SocketFile:
         errors: str | None = None,
         newline: str | None = None,
     ) -> None:
+        self._sock = sock
         self._mode = mode
         self._binary = "b" in mode
         self._readable = "r" in mode or "+" in mode
@@ -244,11 +244,8 @@ class _SocketFile:
         self._buffering = buffering
         self._closed = False
         self._reader: Any | None = None
-        self._writer = None
-        if self._writable:
-            self._writer = sock.dup()
         if self._readable:
-            handle = sock._require_handle()
+            handle = self._sock._require_handle()
             self._reader = _require_socket_intrinsic(
                 _molt_socket_reader_new, "molt_socket_reader_new"
             )(handle)
@@ -257,21 +254,13 @@ class _SocketFile:
     def closed(self) -> bool:
         return self._closed
 
-    def close(self, _drop=_molt_socket_reader_drop) -> None:
-        reader = self._reader
-        writer = self._writer
-        self._reader = self._writer = None
+    def close(self) -> None:
+        if self._reader is not None:
+            _require_socket_intrinsic(
+                _molt_socket_reader_drop, "molt_socket_reader_drop"
+            )(self._reader)
+            self._reader = None
         self._closed = True
-        try:
-            if reader is not None:
-                _drop(reader)
-        finally:
-            if writer is not None:
-                writer.close()
-
-    def __del__(self) -> None:
-        if not getattr(self, "_closed", True):
-            self.close()
 
     def flush(self) -> None:
         if self._closed:
@@ -333,7 +322,7 @@ class _SocketFile:
         raise RuntimeError("socket reader intrinsic returned invalid value")
 
     def _sendall(self, payload: bytes) -> None:
-        handle = self._writer._require_handle()
+        handle = self._sock._require_handle()
         _require_socket_intrinsic(_molt_socket_sendall, "sendall")(handle, payload, 0)
 
     def write(self, data: Any) -> int:
@@ -919,16 +908,18 @@ def if_indextoname(index: int) -> str:
 
 def create_connection(
     address: tuple[str, int],
-    timeout: float | None | object = _GLOBAL_DEFAULT_TIMEOUT,
+    timeout: float | None = None,
     source_address: tuple[str, int] | None = None,
 ) -> socket:
     host, port = address
+    if timeout is None:
+        timeout = _DEFAULT_TIMEOUT
     err: OSError | None = None
     for res in getaddrinfo(host, port, 0, _CONSTANTS.get("SOCK_STREAM", 1), 0, 0):
         af, socktype, proto, _canon, sa = res
         sock = socket(af, socktype, proto)
         try:
-            if timeout is not _GLOBAL_DEFAULT_TIMEOUT:
+            if timeout is not None:
                 sock.settimeout(timeout)
             if source_address is not None:
                 sock.bind(source_address)

@@ -185,13 +185,12 @@ pub(crate) unsafe fn molt_socket_close_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let socket_ptr = ptr_from_bits(sock_bits);
-        if !socket_ptr.is_null() {
-            let socket = unsafe { &*socket_ptr.cast::<MoltSocket>() };
-            if socket.owners.load(AtomicOrdering::Acquire) == 1 {
-                socket_close_ptr(_py, socket_ptr);
-            }
+        if socket_ptr.is_null() {
+            MoltObject::none().bits()
+        } else {
+            socket_close_ptr(_py, socket_ptr);
+            MoltObject::none().bits()
         }
-        MoltObject::none().bits()
     })
 }
 
@@ -205,10 +204,7 @@ pub(crate) unsafe fn molt_socket_drop_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let socket_ptr = ptr_from_bits(sock_bits);
         if !socket_ptr.is_null() {
-            let socket = unsafe { &*socket_ptr.cast::<MoltSocket>() };
-            if socket.owners.fetch_sub(1, AtomicOrdering::AcqRel) == 1 {
-                socket_close_ptr(_py, socket_ptr);
-            }
+            socket_close_ptr(_py, socket_ptr);
             socket_ref_dec(_py, socket_ptr);
         }
         MoltObject::none().bits()
@@ -228,8 +224,6 @@ pub(crate) unsafe fn molt_socket_clone_attached_body(
             return MoltObject::none().bits();
         }
         socket_ref_inc(socket_ptr);
-        let socket = unsafe { &*socket_ptr.cast::<MoltSocket>() };
-        socket.owners.fetch_add(1, AtomicOrdering::AcqRel);
         sock_bits
     })
 }

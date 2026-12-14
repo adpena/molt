@@ -111,11 +111,20 @@ calculation because their bytes differ from the pinned hashes.
 | `zipfile` | modified or unknown | 3.12.16 | 2699 |
 | `zoneinfo` | modified or unknown | 3.12.16 | 100 |
 
-Move **json**, **re** and **logging** first. Both flagship app drivers import
+The nearest data dependencies are **json**, **re** and **logging**. Both flagship app drivers import
 json directly. SQLGlot's helper imports re and logging, and its parser imports
 re. No Python file in these three 3.15.2 package trees declares a lazy import.
-Check transitive admission separately. HF-1164 blocks http.server and
+Check transitive admission separately. This census does not reorder the blocker-first sequence below. The next family is socket, select and selectors. HF-1164 blocks http.server and
 unittest.runner, including any cohort that requires their lazy declarations.
+
+The 3.15.2 audit across 952 providers, before (62bbc7be56) and after
+admitting 17 further encodings, gives 39 → 39 intrinsic-backed, 164 → 163
+intrinsic-partial, 347 → 349 Python-compiled and 376 → 375 stubs. Intrinsic
+support stays at 26. Audit verified sources alongside overlays. Of the 1,298
+deleted encoding-file lines, 72 were the Punycode rewrite, 21 the generated
+code-page stub and 1,205 copies matching 3.12.16 after stripping docstrings,
+splitting grouped imports and comparing normalized syntax. These are file
+counts by origin, without attributing all upstream lines to local authors.
 
 ### Discovery and summaries (HF-938; owner approval 2026-11-20)
 

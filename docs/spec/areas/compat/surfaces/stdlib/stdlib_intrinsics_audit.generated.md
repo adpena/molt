@@ -19,10 +19,10 @@
 ## Progress Summary (Generated)
 - Total audited modules: `952`
 - `intrinsic-backed`: `39`
-- `intrinsic-partial`: `164`
+- `intrinsic-partial`: `163`
 - `intrinsic-support`: `26`
-- `python-compiled`: `347`
-- `stub`: `376`
+- `python-compiled`: `349`
+- `stub`: `375`
 - `policy-gate`: `0`
 
 ## Priority Lowering Queue (Generated)
@@ -167,7 +167,6 @@
 - `email.message`
 - `email.utils`
 - `encodings.aliases`
-- `encodings.punycode`
 - `encodings.uu_codec`
 - `enum`
 - `errno`
@@ -420,6 +419,7 @@
 - `email.parser`
 - `email.policy`
 - `encodings`
+- `encodings._win_cp_codecs`
 - `encodings.ascii`
 - `encodings.base64_codec`
 - `encodings.big5`
@@ -519,6 +519,7 @@
 - `encodings.oem`
 - `encodings.palmos`
 - `encodings.ptcp154`
+- `encodings.punycode`
 - `encodings.raw_unicode_escape`
 - `encodings.rot_13`
 - `encodings.shift_jis`
@@ -727,7 +728,6 @@
 - `curses`
 - `dbm.gnu`
 - `dbm.sqlite3`
-- `encodings._win_cp_codecs`
 - `ensurepip`
 - `ensurepip.__main__`
 - `ensurepip._uninstall`
