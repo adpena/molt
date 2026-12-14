@@ -46,12 +46,83 @@ impl NumericFault {
 /// Outcomes are disjoint from inability to execute. An unhandled Python
 /// exception is observable even where no numeric result is produced.
 #[derive(Debug, PartialEq)]
-pub(in crate::tir) enum Outcome {
-    Return(Vec<Value>),
-    Raised(NumericFault),
+pub enum Completion<W, E> {
+    Return(Vec<W>),
+    Raised(E),
 }
 
-fn numeric_fault(code: OpCode, args: &[Value]) -> Option<Outcome> {
+pub(in crate::tir) type Outcome = Completion<Value, NumericFault>;
+
+/// Registers hold host handles, never interpreter-owned snapshots of objects.
+/// Copying a register must preserve identity. The host owns isolation and
+/// release of its handles on every exit, including refusal and fuel exhaustion.
+pub trait ExecutionHost {
+    type Word: Clone;
+    type Exception;
+
+    fn apply(
+        &mut self,
+        body: &TirFunction,
+        op: &TirOp,
+        args: &[Self::Word],
+    ) -> Result<Effect<Self::Word, Self::Exception>, String>;
+
+    fn predicate(&self, value: &Self::Word) -> Option<bool>;
+    fn switch_key(&self, value: &Self::Word) -> Option<i64>;
+}
+
+/// Avoid allocating an operand-sized result vector for every scalar step.
+/// A completed effect without a result is different from returning None.
+pub enum Effect<W, E> {
+    Done,
+    One(W),
+    Pair(W, W),
+    Raised(E),
+}
+
+struct Immutable;
+
+impl ExecutionHost for Immutable {
+    type Word = Value;
+    type Exception = NumericFault;
+
+    fn predicate(&self, value: &Value) -> Option<bool> {
+        truth(value)
+    }
+
+    fn switch_key(&self, value: &Value) -> Option<i64> {
+        if let Value::Int(n) = value {
+            Some(*n)
+        } else {
+            None
+        }
+    }
+
+    fn apply(
+        &mut self,
+        body: &TirFunction,
+        op: &TirOp,
+        args: &[Value],
+    ) -> Result<Effect<Value, NumericFault>, String> {
+        let code = if op.opcode == OpCode::CallRuntime {
+            op.runtime
+                .and_then(numeric_entry)
+                .ok_or_else(|| format!("unsupported runtime {:?}", op.runtime))?
+        } else {
+            op.opcode
+        };
+        if let Some(fault) = numeric_fault(code, args) {
+            return Ok(Effect::Raised(fault));
+        }
+        match step(body, op, code, args) {
+            Some((value, None)) => Ok(Effect::One(value)),
+            Some((value, Some(flag))) => Ok(Effect::Pair(value, flag)),
+            None => Err(format!("unsupported operands {args:?}")),
+        }
+    }
+}
+
+fn numeric_fault(code: OpCode, args: &[Value]) -> Option<NumericFault> {
     use crate::tir::op_kinds_generated::{
         opcode_requires_i64_shift_count_guard_table, opcode_requires_i64_zero_divisor_guard_table,
     };
@@ -61,12 +132,12 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<Outcome> {
             Int(_) | Float(_) | Bool(_),
             rhs @ (Int(_) | Float(_) | Bool(_)),
         ] if opcode_requires_i64_zero_divisor_guard_table(code) && !truth(rhs)? => {
-            Some(Outcome::Raised(NumericFault::ZeroDivisor))
+            Some(NumericFault::ZeroDivisor)
         }
         [Int(_) | Bool(_), Int(n)]
             if opcode_requires_i64_shift_count_guard_table(code) && *n < 0 =>
         {
-            Some(Outcome::Raised(NumericFault::NegativeShift))
+            Some(NumericFault::NegativeShift)
         }
         _ => None,
     }
@@ -81,7 +152,6 @@ struct Program<'a> {
 }
 
 impl<'a> Program<'a> {
-    #[cfg(test)]
     fn new(module: &'a TirModule) -> Result<Self, String> {
         if module.ids.len() != module.functions.len()
             || module.ids.iter().any(|id| id.index() >= module.table.len())
@@ -127,34 +197,33 @@ fn verify(body: &TirFunction) -> Result<(), String> {
 
 /// A suspended call owns its register file. The shared fuel bounds both
 /// recursion and loops without consuming the host's call stack.
-struct Caller<'a> {
+struct Caller<'a, W> {
     body: &'a TirFunction,
     block: BlockId,
     call: usize,
-    values: HashMap<ValueId, Value>,
+    values: HashMap<ValueId, W>,
 }
 
-enum Transfer {
-    Edge(BlockId, Vec<Value>),
+enum Transfer<W> {
+    Edge(BlockId, Vec<W>),
     Resume(BlockId, usize),
 }
 
 /// Only verified bodies may enter the stepper. The borrow freezes the body
 /// for every case in this execution batch, and expires at the next mutation.
-struct Verified<'a> {
+struct Verified<'a, W = Value> {
     program: Option<Program<'a>>,
     body: &'a TirFunction,
-    values: HashMap<ValueId, Value>,
-    arguments: Vec<Value>,
+    values: HashMap<ValueId, W>,
+    arguments: Vec<W>,
 }
 
-impl<'a> Verified<'a> {
+impl<'a, W: Clone> Verified<'a, W> {
     fn new(body: &'a TirFunction) -> Result<Self, String> {
         verify(body)?;
         Ok(Self::frame(body, None))
     }
 
-    #[cfg(test)]
     fn linked(module: &'a TirModule, entry: FunctionId) -> Result<Self, String> {
         let mut program = Program::new(module)?;
         let body = program.enter(entry)?;
@@ -170,23 +239,20 @@ impl<'a> Verified<'a> {
         }
     }
 
-    fn run(&mut self, inputs: &[Value], fuel: usize) -> Result<Outcome, String> {
-        self.run_observed(inputs, fuel, |_| {})
-    }
-
-    fn run_observed(
+    fn interpret<H: ExecutionHost<Word = W>>(
         &mut self,
-        inputs: &[Value],
+        host: &mut H,
+        inputs: &[W],
         mut fuel: usize,
         mut observe: impl FnMut(OpCode),
-    ) -> Result<Outcome, String> {
+    ) -> Result<Completion<W, H::Exception>, String> {
         // Keep capacity across invocations of the same graph. Never use
         // a serialized id or allocation counter to size a dense array.
         let mut body = self.body;
         let values = &mut self.values;
         values.clear();
         let args = &mut self.arguments;
-        let mut callers = Vec::<Caller<'_>>::new();
+        let mut callers = Vec::<Caller<'_, W>>::new();
         let mut transfer = Transfer::Edge(body.entry_block, inputs.to_vec());
         'dispatch: loop {
             let (next, start) = match transfer {
@@ -237,37 +303,30 @@ impl<'a> Verified<'a> {
                 for id in &op.operands {
                     args.push(lookup(values, id)?);
                 }
-                let code = if op.opcode == OpCode::CallRuntime {
-                    op.runtime.and_then(numeric_entry).ok_or_else(|| {
-                        format!("unsupported runtime {:?} at {next:?}/{index}", op.runtime)
-                    })?
-                } else {
-                    op.opcode
-                };
-                if let Some(fault) = numeric_fault(code, args) {
-                    if std::iter::once(body)
-                        .chain(callers.iter().map(|caller| caller.body))
-                        .any(|f| f.has_exception_handling || f.has_exception_handlers())
-                    {
-                        return Err(format!(
-                            "unsupported exception continuation at {next:?}/{index}"
-                        ));
-                    }
-                    observe(op.opcode);
-                    return Ok(fault);
-                }
-                let results = step(body, op, code, args).ok_or_else(|| {
+                let effect = host.apply(body, op, args).map_err(|error| {
                     format!(
-                        "unsupported {:?} {:?} {:?} at {next:?}/{index} {:?}, operands {args:?}, results {:?}",
-                        op.opcode, op.origin, op.runtime, op.source_span, op.results
+                        "{} at {next:?}/{index} {:?} {:?} {:?} {:?}: {error}",
+                        body.name, op.opcode, op.origin, op.runtime, op.source_span
                     )
                 })?;
                 observe(op.opcode);
-                match (&op.results[..], results) {
-                    ([id], (result, None)) => {
+                match (&op.results[..], effect) {
+                    (_, Effect::Raised(fault)) => {
+                        if std::iter::once(body)
+                            .chain(callers.iter().map(|caller| caller.body))
+                            .any(|f| f.has_exception_handling || f.has_exception_handlers())
+                        {
+                            return Err(format!(
+                                "unsupported exception continuation at {next:?}/{index}"
+                            ));
+                        }
+                        return Ok(Completion::Raised(fault));
+                    }
+                    ([], Effect::Done) => {}
+                    ([id], Effect::One(result)) => {
                         values.insert(*id, result);
                     }
-                    ([id, flag], (result, Some(overflow))) => {
+                    ([id, flag], Effect::Pair(result, overflow)) => {
                         values.insert(*id, result);
                         values.insert(*flag, overflow);
                     }
@@ -278,7 +337,7 @@ impl<'a> Verified<'a> {
                 Terminator::Return { values: ids } => {
                     let returned = read(values, ids)?;
                     let Some(caller) = callers.pop() else {
-                        return Ok(Outcome::Return(returned));
+                        return Ok(Completion::Return(returned));
                     };
                     let call = &caller.body.block(caller.block).ops[caller.call];
                     if returned.len() != call.results.len() {
@@ -300,7 +359,7 @@ impl<'a> Verified<'a> {
                 } => {
                     if values
                         .get(cond)
-                        .and_then(truth)
+                        .and_then(|word| host.predicate(word))
                         .ok_or("indeterminate predicate")?
                     {
                         (*then_block, then_args)
@@ -314,12 +373,12 @@ impl<'a> Verified<'a> {
                     default,
                     default_args,
                 } => {
-                    let Some(Value::Int(key)) = values.get(value) else {
+                    let Some(key) = values.get(value).and_then(|word| host.switch_key(word)) else {
                         return Err(format!("non-integer switch at {next:?}"));
                     };
                     cases
                         .iter()
-                        .find(|(k, _, _)| k == key)
+                        .find(|(k, _, _)| *k == key)
                         .map_or((*default, default_args), |(_, dest, args)| (*dest, args))
                 }
                 Terminator::StateDispatch { .. } | Terminator::Unwind | Terminator::Unreachable => {
@@ -335,6 +394,34 @@ impl<'a> Verified<'a> {
     }
 }
 
+impl Verified<'_, Value> {
+    fn run(&mut self, inputs: &[Value], fuel: usize) -> Result<Outcome, String> {
+        self.run_observed(inputs, fuel, |_| {})
+    }
+
+    fn run_observed(
+        &mut self,
+        inputs: &[Value],
+        fuel: usize,
+        observe: impl FnMut(OpCode),
+    ) -> Result<Outcome, String> {
+        self.interpret(&mut Immutable, inputs, fuel, observe)
+    }
+}
+
+/// The only linked execution path. A host is borrowed for one invocation,
+/// including all nested calls, and never survives into the next pass.
+pub fn execute_with<H: ExecutionHost>(
+    module: &TirModule,
+    entry: FunctionId,
+    host: &mut H,
+    inputs: &[H::Word],
+    fuel: usize,
+    observe: impl FnMut(OpCode),
+) -> Result<Completion<H::Word, H::Exception>, String> {
+    Verified::linked(module, entry)?.interpret(host, inputs, fuel, observe)
+}
+
 /// Callers compare before and after observations independently of pass statistics.
 #[cfg(test)]
 pub(in crate::tir) fn execute(
@@ -343,17 +430,17 @@ pub(in crate::tir) fn execute(
     inputs: &[Value],
     fuel: usize,
 ) -> Result<Outcome, String> {
-    Verified::linked(module, entry)?.run(inputs, fuel)
+    execute_with(module, entry, &mut Immutable, inputs, fuel, |_| {})
 }
 
-fn lookup(values: &HashMap<ValueId, Value>, id: &ValueId) -> Result<Value, String> {
+fn lookup<W: Clone>(values: &HashMap<ValueId, W>, id: &ValueId) -> Result<W, String> {
     values
         .get(id)
         .cloned()
         .ok_or_else(|| format!("unbound {id}"))
 }
 
-fn read(values: &HashMap<ValueId, Value>, ids: &[ValueId]) -> Result<Vec<Value>, String> {
+fn read<W: Clone>(values: &HashMap<ValueId, W>, ids: &[ValueId]) -> Result<Vec<W>, String> {
     ids.iter().map(|id| lookup(values, id)).collect()
 }
 

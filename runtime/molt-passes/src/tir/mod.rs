@@ -15,7 +15,9 @@ pub mod pass_manager;
 pub mod passes;
 mod semantics;
 #[cfg(feature = "reference")]
-pub use semantics::reference::check_translation;
+pub use semantics::reference::{
+    Completion, Effect, ExecutionHost, check_translation, execute_with,
+};
 pub mod simple_value_names;
 pub mod ssa_update;
 pub mod translation_validator;

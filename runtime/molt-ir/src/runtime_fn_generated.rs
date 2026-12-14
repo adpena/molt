@@ -15598,7 +15598,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
             trampoline: Some(RuntimeCallableTrampolineAbi::CallFrame),
         }),
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53816,7 +53816,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "90411fff858daba918c820c5d57b70edd2f7dcea660248b8299355898e5ffe74";
+    "03a6ae2e78e98bac9a5f99c028e6d660ff977b1465c4e5e5761e9337d7adfe97";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

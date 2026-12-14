@@ -2232,6 +2232,7 @@ callable_arity = 2
 name = "cpython_abi_cext_call_trampoline_admitted"
 type = 4
 runtime_name = "molt_cpython_abi_cext_call_trampoline_admitted"
+return_contract = "owned_object"
 callable_arity = 3
 trampoline_abi = "call_frame"
 
@@ -5174,7 +5175,6 @@ type = 4
 return_contract = "owned_object"
 runtime_name = "molt_dataclasses_init_trampoline"
 callable_arity = 3
-callable_dispatch = "trampoline"
 trampoline_abi = "call_frame"
 
 [[import]]

@@ -1185,6 +1185,43 @@ def _builtin_binding_policy_rs() -> list[str]:
     return lines
 
 
+def _attached_boxed_invocations(data: dict, catalog: tuple) -> list[str]:
+    """Bind test calls to the same typed targets as fn_ref!, without casts."""
+    specs = {row["runtime_name"]: row for row in runtime_fn_specs(data)}
+    execution = {row["symbol"]: row["context"] for row in runtime_execution_specs(data)}
+    lines = [
+        "/// Typed entries available to the test host. The consuming test owns\n",
+        "/// the compiler vocabulary and its use of the attached token.\n",
+        "#[cfg(test)]\n",
+        "macro_rules! attached_boxed_targets {\n",
+        "    ($visit:ident) => { $visit! {\n",
+    ]
+    for row in catalog:
+        spec = specs.get(row.name)
+        if (
+            not row.path
+            or not spec
+            or spec["form"] != "boxed"
+            or spec["result"] != "owned_object"
+            or execution[row.name] != "Attached"
+        ):
+            continue
+        if row.cfg is not None:
+            lines.append(f"        #[cfg({row.cfg})]\n")
+        variant = _wire_kind_variant(row.name.removeprefix("molt_"))
+        args = [f"a{i}" for i in range(spec["params"])]
+        lines.append(f"        {variant} => {row.variant}({', '.join(args)}),\n")
+    lines.extend(
+        [
+            "    } };\n",
+            "}\n",
+            "#[cfg(test)]\n",
+            "pub(crate) use attached_boxed_targets;\n\n",
+        ]
+    )
+    return lines
+
+
 def render_runtime_callables_rs(data: dict) -> str:
     """molt-runtime's projection of the runtime callable catalog (HF-881).
 
@@ -1218,6 +1255,7 @@ def render_runtime_callables_rs(data: dict) -> str:
     lines.extend(
         [
             "}\n\n",
+            *_attached_boxed_invocations(data, catalog),
             "/// The one key table of runtime polls: every target resolves a poll\n",
             "/// key here (HF-699 K1, K4).\n",
             "#[inline]\n",

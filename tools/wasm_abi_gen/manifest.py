@@ -828,6 +828,14 @@ def runtime_boxed_call_specs(data: dict) -> list[dict]:
         # of the boxed-call set, so backends never call it by position.
         direct = entry.get("callable_dispatch", "direct") == "direct"
         compiler_boxed = explicit or op_loop_arity is not None
+        # A call frame contains an argument-vector address and count. Its
+        # machine words can never be supplied as positional Python objects.
+        if entry.get("trampoline_abi") == "call_frame":
+            if compiler_boxed:
+                raise WasmAbiManifestError(
+                    f"import {entry['name']!r} cannot box a call frame"
+                )
+            continue
         if not compiler_boxed and not (callable_arity is not None and direct):
             continue
         signature = data["static_type"][entry["type"]]

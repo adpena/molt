@@ -53,7 +53,7 @@ pub(crate) use runtime_callables_generated::{
 };
 #[cfg(test)]
 pub(crate) use runtime_callables_generated::{
-    python_builtin_function_info, resolve_test_python_builtin_symbol,
+    attached_boxed_targets, python_builtin_function_info, resolve_test_python_builtin_symbol,
 };
 
 fn enum_set_attr(
