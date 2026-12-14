@@ -551,6 +551,14 @@ loss is the list construction loop in the string prefix and suffix cells (HF-119
 The downstream report must distinguish a bound call from an unproved site
 across warm and cold compilation, including cached code generation.
 
+For a plain field, check all MRO owners and all ways of binding attribute
+dispatch. Class creation can expose the class after its body completes.
+Publish the initial layout version before callbacks so no callback write
+can disappear into a later version floor. A guard cannot repair an
+unguarded assumption about an exposed class. The [CPython descriptor guide](https://docs.python.org/3/howto/descriptor.html)
+(PSF) gives the precedence rule. [Gradual Soundness](https://arxiv.org/abs/2206.13831)
+motivates checking the boundary where a static fact meets dynamic code.
+
 ### Historical baseline
 
 | Python owner at `e642d6d5c5` | Hand-maintained files | Hand-maintained lines | Generated lines |
