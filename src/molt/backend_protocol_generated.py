@@ -1051,6 +1051,8 @@ class ProgramNamespacePremise(
 
     # Names code outside the module writes into its namespace; absent when a written name is computed.
     foreign_writes: tuple[str, ...] | None
+    # The first site that writes a computed name into the namespace, when `foreign_writes` is absent.
+    foreign_writer: str | None
     member_writes: tuple[int, ...]
     entry_member_writes: tuple[int, ...]
     noncanonical_imports: tuple[str, ...]

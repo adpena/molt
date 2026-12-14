@@ -122,9 +122,8 @@ pub enum InitializerBuiltinWrites {
 /// `PythonNamespaceSummary`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespaceSummary {
-    /// Globals the module's code may rebind other than by a binding
-    /// statement (deferred code, or any write through its own namespace
-    /// mapping); `None` when it may write an unknown name that way.
+    /// Globals the module's deferred code may rebind; `None` when it
+    /// may write an unknown name through its own namespace.
     pub own_names: Option<BTreeSet<Box<str>>>,
     /// A write during initialization can shadow a builtin for every later
     /// call without making the name callback-writable. None opens all names.
@@ -579,9 +578,18 @@ struct MappingFlow {
     scope_bindings: HashMap<NodeId, HashSet<Box<str>>>,
     functions: HashMap<Box<str>, NodeId>,
     mapping_readers: IdentityMask,
+    /// Builtins a module binding or `global` declaration rebinds; every
+    /// builtin when the module star-imports.
+    shadowed: Option<IdentityMask>,
     written: HashSet<MappingSlot>,
     loads: Vec<NodeId>,
 }
+
+/// Builtins whose call hands the first argument to the class operand's
+/// metaclass (`__instancecheck__`, `__subclasscheck__`).
+const TYPE_TESTS: IdentityMask = PythonIdentity::BUILTIN_ISINSTANCE
+    .mask()
+    .union(PythonIdentity::BUILTIN_ISSUBCLASS.mask());
 
 impl MappingFlow {
     fn is_scope(tree: &Tree, node: NodeId) -> bool {
@@ -719,20 +727,24 @@ impl MappingFlow {
         // The same shadowing rule applies to every reader. A local function
         // with a builtin's name must contribute its actual parameter effects.
         let mut mapping_readers = IdentityMask::EMPTY;
+        let mut shadowed = None;
         if !has_star_import {
-            mapping_readers =
-                CODE_EXECUTION_CALL_IDENTITIES | BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES;
+            let mut rebound = IdentityMask::EMPTY;
             for name in bindings.keys().chain(&declared_global) {
                 if let Some((identity, _)) = builtin_identity(name) {
-                    mapping_readers &= !identity.mask();
+                    rebound |= identity.mask();
                 }
             }
+            mapping_readers =
+                (CODE_EXECUTION_CALL_IDENTITIES | BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES) & !rebound;
+            shadowed = Some(rebound);
         }
         let mut flow = Self {
             scopes,
             scope_bindings,
             functions,
             mapping_readers,
+            shadowed,
             written: HashSet::new(),
             loads,
         };
@@ -790,6 +802,40 @@ impl MappingFlow {
         true
     }
 
+    /// The builtin `name` denotes at `node`: no enclosing scope, module
+    /// binding, `global` declaration or star import rebinds it, and no class
+    /// body's prepared mapping resolves it.
+    fn builtin_at(&self, tree: &Tree, node: NodeId, name: &str) -> Option<PythonIdentity> {
+        let (identity, _) = builtin_identity(name)?;
+        if self.shadowed?.intersects(identity.mask()) {
+            return None;
+        }
+        let mut scope = self.scope(node);
+        if scope.is_some_and(|scope| matches!(tree.node(scope), Node::ClassDef { .. })) {
+            return None;
+        }
+        while let Some(current) = scope {
+            if self.scope_binds(current, name) {
+                return None;
+            }
+            scope = self.scope(current);
+        }
+        Some(identity)
+    }
+
+    /// A class operand whose type test only reads the subject: builtins
+    /// (their metaclass is `type`, or they are no class and the test raises)
+    /// and tuples of them.
+    fn builtin_class_operand(&self, tree: &Tree, node: NodeId) -> bool {
+        match tree.node(node) {
+            Node::Name { id, ctx: Ctx::Load } => self.builtin_at(tree, node, id).is_some(),
+            Node::Tuple { elts, .. } => elts
+                .iter()
+                .all(|&element| self.builtin_class_operand(tree, element)),
+            _ => false,
+        }
+    }
+
     /// `_call_write_dependencies`: `None` is an opaque write.
     fn call_write_dependencies(
         &self,
@@ -799,6 +845,18 @@ impl MappingFlow {
     ) -> Option<Vec<MappingSlot>> {
         let (func, args, keywords) = call_parts(tree, call)?;
         let func_name = name_id(tree, func)?;
+        // A type test hands its subject to the class operand's metaclass.
+        // A builtin class keeps `type.__instancecheck__`, which only reads.
+        if let [subject, class] = args
+            && *subject == value
+            && keywords.is_empty()
+            && self
+                .builtin_at(tree, call, func_name)
+                .is_some_and(|identity| TYPE_TESTS.intersects(identity.mask()))
+            && self.builtin_class_operand(tree, *class)
+        {
+            return Some(Vec::new());
+        }
         let mut scope = self.scope(call);
         while let Some(current) = scope {
             // LOAD_NAME consults a prepared class mapping even without a
@@ -2948,8 +3006,8 @@ impl<'t> Collector<'t> {
                 _ => false,
             });
             if immediate {
-                if let Some(name) = &name {
-                    self.initializer_write(name);
+                if let Some(name) = name {
+                    self.initializer_write(&name);
                 } else if let Some(keys) = self.escape_keys(site) {
                     for key in keys {
                         self.initializer_write(&key);
@@ -2957,11 +3015,9 @@ impl<'t> Collector<'t> {
                 } else {
                     self.initializer_builtin_writes = InitializerBuiltinWrites::Computed;
                 }
+                return;
             }
         }
-        // A write through the mapping is no binding statement. Lowering
-        // sees only a call or an item store, so the written name must stay
-        // callback-writable, even when module code writes it immediately.
         if let Some(name) = name {
             self.own_names.insert(name);
             return;

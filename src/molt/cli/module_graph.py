@@ -610,6 +610,7 @@ def _namespace_premise(
         foreign_writes=None
         if row.foreign_writes is None
         else tuple(row.foreign_writes),
+        foreign_writer=row.foreign_writer,
         member_writes=sum(w << (64 * i) for i, w in enumerate(row.member_writes)),
         entry_member_writes=sum(
             w << (64 * i) for i, w in enumerate(row.entry_member_writes)

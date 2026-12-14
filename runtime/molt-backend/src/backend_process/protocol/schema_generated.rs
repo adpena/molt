@@ -1063,6 +1063,8 @@ pub(crate) struct ProgramNamedWriter {
 pub(crate) struct ProgramNamespacePremise {
     /// Names code outside the module writes into its namespace; absent when a written name is computed.
     pub(crate) foreign_writes: Option<Vec<String>>,
+    /// The first site that writes a computed name into the namespace, when `foreign_writes` is absent.
+    pub(crate) foreign_writer: Option<String>,
     pub(crate) member_writes: Vec<u64>,
     pub(crate) entry_member_writes: Vec<u64>,
     pub(crate) noncanonical_imports: Vec<String>,

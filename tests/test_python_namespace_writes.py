@@ -1581,33 +1581,9 @@ def test_code_object_reads_are_code_rows(source: str, rows: int) -> None:
         ("x = 1\ndef f():\n    return globals().get('x')\n", 3),
         ("x = 1\nexec('y = 2')\n", 2),
         ("x = 1\nprint(x)\n", 0),
-        # HF-844: a module-scope statement that pops a literal key with a
-        # constant default is a tolerant module global delete.
-        ("x = 1\nglobals().pop('x', None)\n", 0),
-        ("x = 1\nif x:\n    globals().pop('x', 0)\n", 0),
-        # Its value is used, its key or default is computed, or it is not at
-        # module scope: the mapping is reached.
-        ("x = 1\ny = globals().pop('x', None)\n", 2),
-        ("x = 1\nk = 'x'\nglobals().pop(k, None)\n", 3),
-        ("x = 1\nd = None\nglobals().pop('x', d)\n", 3),
-        ("x = 1\nglobals().pop('x')\n", 2),
-        ("x = 1\nglobals().pop('x', None, )\nglobals().get('x')\n", 3),
+        # A keyed mapping call reaches the mapping in any position.
+        ("x = 1\nglobals().pop('x', None)\n", 2),
         ("x = 1\ndef f():\n    globals().pop('x', None)\n", 3),
-        ("x = 1\nclass C:\n    globals().pop('x', None)\n", 3),
-        ("x = 1\nglobals().__delitem__('x')\n", 2),
-        # A possible module binding defeats the proof.
-        ("x = 1\nglobals().pop('x', None)\nglobals = dict\n", 2),
-        ("from m import *\nglobals().pop('x', None)\n", 2),
-        ("def f(globals):\n    pass\nglobals().pop('x', None)\n", 0),
-        (
-            "for _ in [globals for globals in ()]:\n    pass\nglobals().pop('x', None)\n",
-            0,
-        ),
-        ("[(globals := f) for f in fs]\nglobals().pop('x', None)\n", 2),
-        (
-            "def f():\n    global globals\n    globals = dict\nf()\nglobals().pop('x', None)\n",
-            5,
-        ),
     ],
 )
 def test_own_namespace_reach_is_any_use(source: str, line: int) -> None:

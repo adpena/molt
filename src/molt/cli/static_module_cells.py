@@ -260,7 +260,9 @@ def _module_reason(
             "this module's functions over another globals mapping"
         )
     if premise.foreign_writes is None:
-        return "the program writes some module namespace by a computed name"
+        return "the program writes some module namespace by a computed name" + (
+            "" if premise.foreign_writer is None else f" at {premise.foreign_writer}"
+        )
     if writers := import_redirects.redirect(module):
         return f"import {module} may be redirected: " + ", ".join(map(str, writers[:3]))
     if writers := import_redirects.swallowers(module, importers):

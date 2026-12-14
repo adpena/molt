@@ -951,6 +951,7 @@ name = "ProgramNamespacePremise"
 doc = "One lowered module's namespace premise over the held graph (`PythonNamespacePremise`). Writer fields name the first site that may perform each identity-sensitive write."
 fields = [
   { name = "foreign_writes", type = "[str]?", doc = "Names code outside the module writes into its namespace; absent when a written name is computed." },
+  { name = "foreign_writer", type = "str?", doc = "The first site that writes a computed name into the namespace, when `foreign_writes` is absent." },
   { name = "member_writes", type = "[u64]" },
   { name = "entry_member_writes", type = "[u64]" },
   { name = "noncanonical_imports", type = "[str]" },

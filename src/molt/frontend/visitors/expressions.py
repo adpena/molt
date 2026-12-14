@@ -163,6 +163,17 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
                 if binding_fact is not None and binding_fact.name_lookup == "lexical"
                 else None
             )
+            if (
+                self.current_func_name == "molt_main"
+                and binding_fact is not None
+                and binding_fact.binding_global_lookup
+                and binding_fact.identities & UNBOUND_IDENTITY
+                and (node.id in self.locals or node.id in self.globals)
+            ):
+                # A forwarded module store holds only where the flow proves
+                # the name bound. A namespace write such as ``globals().pop``
+                # may have deleted it; LOAD_GLOBAL then raises NameError.
+                return self._emit_global_get(node.id)
             local = self._load_local_value(
                 node.id,
                 binding_invalidated=binding_invalidated,

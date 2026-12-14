@@ -570,6 +570,7 @@ def _namespace_premise_cache_identity(
         "instance_class_writer": premise.instance_class_writer,
         "frame_locals_writer": premise.frame_locals_writer,
         "cell_writer": premise.cell_writer,
+        "foreign_writer": premise.foreign_writer,
         "normal_none_intrinsics": premise.normal_none_intrinsics,
         "exact_receivers": [list(row) for row in premise.exact_receivers],
         "resolved_initializers": [
@@ -606,6 +607,7 @@ def _decode_namespace_premise_cache_identity(
             "instance_class_writer",
             "frame_locals_writer",
             "cell_writer",
+            "foreign_writer",
             "normal_none_intrinsics",
             "exact_receivers",
             "resolved_initializers",
@@ -672,6 +674,11 @@ def _decode_namespace_premise_cache_identity(
     if frame_writer is not None and (type(frame_writer) is not str or not frame_writer):
         raise ValueError("invalid namespace premise frame locals writer")
     cell_writer = item["cell_writer"]
+    foreign_writer = item["foreign_writer"]
+    if foreign_writer is not None and (
+        type(foreign_writer) is not str or not foreign_writer
+    ):
+        raise ValueError("invalid namespace premise foreign writer")
     if cell_writer is not None and (type(cell_writer) is not str or not cell_writer):
         raise ValueError("invalid namespace premise cell writer")
     receiver_rows = []
@@ -730,6 +737,7 @@ def _decode_namespace_premise_cache_identity(
         normal_none_intrinsics=normal_none,
         resolved_initializers=resolved_initializers,
         initializer_refusals=initializer_refusals,
+        foreign_writer=foreign_writer,
     )
 
 
@@ -962,7 +970,7 @@ def stdlib_intrinsic_source_facts_inventory(
 # 56: generic positional argument exposure retains its qualified call site.
 # 70: import-cache subscriptions publish the selected value's source origin.
 # 74: namespace premises carry resolved initializers and their refusals.
-_IMPORT_SCAN_CACHE_SCHEMA_VERSION = 74
+_IMPORT_SCAN_CACHE_SCHEMA_VERSION = 75
 
 
 def _import_scan_cache_key(

@@ -34,23 +34,6 @@ impl fmt::Display for Site {
     }
 }
 
-/// What a writer row leaves open: the premise field it makes unknown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Openness {
-    /// The module's own code stores a computed name into its globals (the
-    /// source summary, not a graph row).
-    OwnNamespace,
-    /// The value of a module the row cannot name escapes.
-    EscapedModule,
-    /// A computed `sys.modules` key reaches a namespace and writes a
-    /// computed name.
-    AnyModule,
-    /// A reflection reaches a module mapping the row cannot name.
-    ReflectedModule,
-    /// The row writes a computed name into one admitted module.
-    TargetNames,
-}
-
 /// The first code that may perform a write, or a native extension, whose
 /// C code may perform any write.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +219,9 @@ fn import_binding_mask(row: &WriteRow) -> MemberMask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespacePremise {
     pub foreign_writes: Option<Vec<Box<str>>>,
+    /// The first site that writes a computed name into this module's
+    /// namespace when `foreign_writes` is `None`.
+    pub foreign_writer: Option<Writer>,
     pub member_writes: MemberMask,
     pub entry_member_writes: MemberMask,
     pub noncanonical_imports: Vec<String>,
@@ -282,6 +268,7 @@ impl NamespacePremise {
         // Writer locations and visibility are publication facts. They do
         // not change the transfer and therefore cannot trigger a rescan.
         self.namespace_reflected |= incoming.namespace_reflected;
+        self.foreign_writer = self.foreign_writer.take().or(incoming.foreign_writer);
         self.instance_class_writer = self
             .instance_class_writer
             .take()
@@ -347,8 +334,11 @@ pub struct GraphWrites<K> {
     escaped: Option<BTreeSet<K>>,
     frame_locals: Option<Site>,
     redirects: ImportRedirects,
-    /// Every reached row that leaves a premise field open, by site.
-    opened: BTreeSet<(Site, Openness)>,
+    /// The first row that writes a computed name into each target.
+    target_writers: BTreeMap<K, Site>,
+    /// The first row that writes a computed name through a computed
+    /// `sys.modules` key or reflection.
+    any_module_writer: Option<Site>,
 }
 
 impl<K> Default for GraphWrites<K> {
@@ -365,7 +355,8 @@ impl<K> Default for GraphWrites<K> {
             escaped: Some(BTreeSet::new()),
             frame_locals: None,
             redirects: ImportRedirects::default(),
-            opened: BTreeSet::new(),
+            target_writers: BTreeMap::new(),
+            any_module_writer: None,
         }
     }
 }
@@ -383,11 +374,6 @@ fn keep_first<N: Ord>(sites: &mut BTreeMap<N, Site>, name: N, site: Site) {
 impl<K: Ord + Clone> GraphWrites<K> {
     pub fn redirects(&self) -> &ImportRedirects {
         &self.redirects
-    }
-
-    /// The reached rows that leave a premise field open, in site order.
-    pub fn opened(&self) -> &BTreeSet<(Site, Openness)> {
-        &self.opened
     }
 
     /// Join one reached row of `writer` (its name and resolved target).
@@ -505,7 +491,6 @@ impl<K: Ord + Clone> GraphWrites<K> {
                     }
                     (escaped, None) => {
                         *escaped = None;
-                        self.opened.insert((site, Openness::EscapedModule));
                     }
                     (None, Some(_)) => {}
                 }
@@ -514,7 +499,6 @@ impl<K: Ord + Clone> GraphWrites<K> {
             WriteConstruct::Reflection => match module {
                 None => {
                     self.reflected = None;
-                    self.opened.insert((site, Openness::ReflectedModule));
                 }
                 Some(module) => {
                     if let (Some(reflected), Some(target)) = (&mut self.reflected, resolve(module))
@@ -575,7 +559,13 @@ impl<K: Ord + Clone> GraphWrites<K> {
                         }
                         (any_module, _) => {
                             *any_module = None;
-                            self.opened.insert((site, Openness::AnyModule));
+                            if self
+                                .any_module_writer
+                                .as_ref()
+                                .is_none_or(|known| site < *known)
+                            {
+                                self.any_module_writer = Some(site);
+                            }
                         }
                     }
                     return;
@@ -587,7 +577,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 };
                 let names = self
                     .by_target
-                    .entry(target)
+                    .entry(target.clone())
                     .or_insert_with(|| Some(BTreeSet::new()));
                 match (names, name) {
                     (Some(names), Some(name)) => {
@@ -595,7 +585,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                     }
                     (names, _) => {
                         *names = None;
-                        self.opened.insert((site, Openness::TargetNames));
+                        keep_first(&mut self.target_writers, target, site);
                     }
                 }
             }
@@ -626,6 +616,15 @@ impl<K: Ord + Clone> GraphWrites<K> {
                     .map(|(name, site)| (name.clone(), site.clone())),
             );
         }
+        let foreign_writer = [
+            self.target_writers.get(target),
+            self.any_module_writer.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .cloned()
+        .map(Writer::Site);
         let foreign_writes = match (self.by_target.get(target), &self.any_module) {
             (Some(None), _) | (_, None) => None,
             (named, Some(any_module)) => {
@@ -643,6 +642,7 @@ impl<K: Ord + Clone> GraphWrites<K> {
                 .or_else(|| site(self.computed_member_writes.get(&identity)))
         };
         NamespacePremise {
+            foreign_writer: foreign_writes.is_none().then_some(foreign_writer).flatten(),
             foreign_writes,
             member_writes: self.members,
             entry_member_writes: self.members,

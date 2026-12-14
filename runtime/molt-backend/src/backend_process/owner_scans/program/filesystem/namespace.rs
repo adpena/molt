@@ -326,6 +326,7 @@ pub(super) fn wire_premise(
     let writer = |writer: &Option<Writer>| writer.as_ref().map(ToString::to_string);
     wire::ProgramNamespacePremise {
         foreign_writes: premise.foreign_writes.as_deref().map(wire_names),
+        foreign_writer: writer(&premise.foreign_writer),
         member_writes: premise.member_writes.0.to_vec(),
         entry_member_writes: premise.entry_member_writes.0.to_vec(),
         noncanonical_imports: premise.noncanonical_imports.clone(),
