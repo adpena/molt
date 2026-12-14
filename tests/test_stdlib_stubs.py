@@ -5,8 +5,8 @@ stubs to the generator byte for byte, then load every stub in one child
 interpreter and prove the contract a stub promises: the import requires no
 intrinsic (a stub has its own audit status, so it needs no anchor), the module
 binds nothing, any attribute raises the canonical gap error, a package lets the
-import system load its submodules, and a platform-only module keeps CPython's
-import outcome off its platform.
+import system load its submodules, and all stubs have the same contract on
+Windows and Unix.
 """
 
 from __future__ import annotations
@@ -98,12 +98,10 @@ def load(name, path, platform, available, children):
 
 
 report = {}
-for name, path, home, foreign, children in json.load(sys.stdin):
+for name, path, children in json.load(sys.stdin):
     report[name] = {
-        "home_platform": load(name, path, home, {}, children),
-        "foreign_platform": (
-            None if foreign is None else load(name, path, foreign, {}, [])
-        ),
+        platform: load(name, path, platform, {}, children)
+        for platform in {sys.platform, "win32", "linux"}
     }
 print(json.dumps(report))
 """
@@ -137,14 +135,8 @@ def test_every_stub_imports_as_a_gap_without_intrinsics() -> None:
     rows = []
     for path in stubs:
         name = _module_name(path)
-        home = gen_stdlib_stubs.PLATFORM_ONLY.get(name, sys.platform)
-        foreign = (
-            None
-            if name not in gen_stdlib_stubs.PLATFORM_ONLY
-            else ("linux" if home != "linux" else "darwin")
-        )
         children = submodules.get(name, []) if path.name == "__init__.py" else []
-        rows.append((name, str(path), home, foreign, children))
+        rows.append((name, str(path), children))
     proc = run_surface_test_process(
         [sys.executable, "-c", _PROBE],
         cwd=ROOT,
@@ -155,7 +147,7 @@ def test_every_stub_imports_as_a_gap_without_intrinsics() -> None:
     assert sorted(report) == sorted(name for name, *_ in rows)
 
     failures = []
-    for path, (name, _, _, foreign, children) in zip(stubs, rows):
+    for path, (name, _, children) in zip(stubs, rows):
         package = path.name == "__init__.py"
         kind = "package" if package else "module"
         namespace = (
@@ -165,36 +157,22 @@ def test_every_stub_imports_as_a_gap_without_intrinsics() -> None:
             f'stdlib {kind} "{name}" is not fully lowered yet; '
             "only an intrinsic-first stub is available."
         )
-        expected = {
-            "home_platform": {
-                "namespace": sorted(namespace),
-                "calls": [],
-                "attribute": ["RuntimeError", gap, None],
-                "submodules": {
-                    child: [
-                        "AttributeError",
-                        f"module '{name}' has no attribute '{child}'",
-                        child,
-                    ]
-                    for child in children
-                },
+        want = {
+            "namespace": sorted(namespace),
+            "calls": [],
+            "attribute": ["RuntimeError", gap, None],
+            "submodules": {
+                child: [
+                    "AttributeError",
+                    f"module '{name}' has no attribute '{child}'",
+                    child,
+                ]
+                for child in children
             },
-            "foreign_platform": (
-                None
-                if foreign is None
-                else {
-                    "raised": [
-                        "ModuleNotFoundError",
-                        f"No module named '{name}'",
-                        name,
-                    ],
-                    "calls": [],
-                }
-            ),
         }
         failures.extend(
             f"{name} {scenario}: got {report[name][scenario]!r}, want {want!r}"
-            for scenario, want in expected.items()
+            for scenario in {sys.platform, "win32", "linux"}
             if report[name][scenario] != want
         )
     assert failures == []
