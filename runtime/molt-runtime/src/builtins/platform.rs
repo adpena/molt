@@ -1083,6 +1083,8 @@ fn optional_string_arg_from_bits(
     }
 }
 
+include!("stdlib_roots_generated.rs");
+
 /// Provider absence permits another resolver; a declared execution dependency
 /// failure does not. The rule table assigns provenance, never error text.
 #[derive(Debug, PartialEq, Eq)]
@@ -1096,8 +1098,11 @@ pub(crate) fn known_import_absence(
     resolved: &str,
 ) -> Option<KnownImportAbsence> {
     let target_minor = runtime_target_minor(_py);
-    // The front half selects SDK roots from the pinned release before
-    // building the registry. Only package and platform exceptions remain.
+    // A selected SDK body can also be reached through a registry alias.
+    let root = resolved.split_once('.').map_or(resolved, |(root, _)| root);
+    if absent_stdlib_root(target_minor, root) {
+        return Some(KnownImportAbsence::Provider(root.to_owned()));
+    }
     match resolved {
         "tkinter.tix" if target_minor >= 13 => {
             Some(KnownImportAbsence::Provider(resolved.to_string()))

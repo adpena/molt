@@ -849,7 +849,11 @@ audited_defaults = []
 
 [[generator]]
 tool = "tools/gen_stdlib_members.py"
-outputs = ["src/molt/_stdlib_members_generated.py", "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs"]
+outputs = [
+  "src/molt/_stdlib_members_generated.py",
+  "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs",
+  "runtime/molt-runtime/src/builtins/stdlib_roots_generated.rs",
+]
 source = "config/cpython_stdlib_members.json + config/cpython_stdlib_snapshot.json + src/molt/stdlib + tools/gen_stdlib_module_union.py + tools/generator_io.py"
 check_mode = true
 check_command = "tools/gen_stdlib_members.py --check"

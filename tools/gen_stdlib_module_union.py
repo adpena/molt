@@ -331,6 +331,22 @@ def c_modules(snapshot: SourceSnapshot) -> frozenset[str]:
     )
 
 
+def absent_stdlib_roots(
+    snapshots: Mapping[str, SourceSnapshot],
+) -> dict[str, tuple[str, ...]]:
+    # sys.stdlib_module_names owns the roots. Children can be published
+    # by package execution without a file of their own (collections.abc).
+    available = {
+        version: set(parse_stdlib_module_names(snapshot.header_lines))
+        for version, snapshot in snapshots.items()
+    }
+    union = set.union(*available.values())
+    return {
+        version: tuple(sorted(union - available[version]))
+        for version in sorted(available, key=_version_key)
+    }
+
+
 def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
     """Tiny installed data over all source pins, independent of admission."""
     rows = [
@@ -389,21 +405,14 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
         rows.append("            " + _format_tuple(names, indent=16))
         rows.append("        ),")
     rows.extend(("    }", ")", ""))
-    # sys.stdlib_module_names owns the roots. Children can be published
-    # by package execution without a file of their own (collections.abc).
-    available = {
-        version: set(parse_stdlib_module_names(snapshot.header_lines))
-        for version, snapshot in snapshots.items()
-    }
-    union = set.union(*available.values())
+    absent = absent_stdlib_roots(snapshots)
     rows.extend(
         (
             "ABSENT_STDLIB_ROOTS_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
             "    {",
         )
     )
-    for version in sorted(available, key=_version_key):
-        names = tuple(sorted(union - available[version]))
+    for version, names in absent.items():
         rows.append(f"        {json.dumps(version)}: frozenset(")
         rows.append("            " + _format_tuple(names, indent=16))
         rows.append("        ),")
