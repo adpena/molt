@@ -9728,12 +9728,17 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
     assert receipt["waived"] == ["cargo test -p a"]
 
 
+@pytest.mark.parametrize("red_main", [False, True])
 def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    red_main: bool,
 ) -> None:
+    from tools import molt_dev_queue as _queue_mode
+
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(work, _try_run_policy(counter, try_gate="test ! -e broken.txt"))
@@ -9741,12 +9746,21 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     lane = work.parent / "lane-fast-broken"
     _lane(work, "fast-broken", {"broken.txt": "the try run refuses this\n"})
 
-    with pytest.raises(DriverError):
-        _land_fast(drv, lane, "--subject", "Land a broken lane")
+    receipts = drv._git_common_directory(lane) / "molt" / "landing-receipts"
+    if red_main:
+        # A red main keeps going and writes a failed receipt; the stop is
+        # still one queue row.
+        monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
+        assert _land_fast(drv, lane, "--subject", "Land a broken lane") == EXIT_FAIL
+        assert [path.name.endswith(".failed.json") for path in receipts.iterdir()] == [
+            True
+        ]
+    else:
+        with pytest.raises(DriverError):
+            _land_fast(drv, lane, "--subject", "Land a broken lane")
+        assert not receipts.exists() or not any(receipts.iterdir())
 
     assert _remote_main(work) == base
-    receipts = drv._git_common_directory(lane) / "molt" / "landing-receipts"
-    assert not receipts.exists() or not any(receipts.iterdir())
     assert _postsubmit_starts == []
     # The stop is one queue result: its stage and reason class.
     from tools.molt_dev_queue import queue_paths, recorded_results

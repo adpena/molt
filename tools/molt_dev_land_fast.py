@@ -816,8 +816,14 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                 )
                 _say(table)
                 path = landing_receipt.write_receipt(common_dir, failed_receipt)
-                _ok(f"receipt {path}")
-                return EXIT_FAIL
+                passed = set(precheck.passed)
+                failed = sum(
+                    gate not in passed for run in precheck.runs for gate in run.gates
+                )
+                return progress.stop(
+                    StopReason.CANDIDATE,
+                    f"{failed} gate(s) failed on a red main; receipt {path}",
+                )
             if missing:
                 shown = ", ".join(failure.name for failure in missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
