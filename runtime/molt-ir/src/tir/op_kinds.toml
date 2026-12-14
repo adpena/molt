@@ -697,8 +697,9 @@ copy_kind_allocation_failure = { binding_alias = "none", dict_new = "fixed", fra
 
 # Successful scalar results of preserved boxed primitives. The conversion can
 # invoke Python, raise, or return the input object with its identity intact.
-# Keep the original boxed carrier even for an exact float.
-exact_scalar_result_copy_kinds = { operator_index = "BigInt", float_from_obj = "BoxedF64" }
+# Keep the original boxed carrier even for an exact float. `len` may run
+# `__len__`, but CPython converts its result to an exact `int`.
+exact_scalar_result_copy_kinds = { len = "BigInt", operator_index = "BigInt", float_from_obj = "BoxedF64" }
 
 # Preserved primitives whose only Python callback is releasing the previous
 # binding of frame home `value` (a finalizer). Frame-location placement treats

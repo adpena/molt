@@ -33032,6 +33032,7 @@ pub fn opcode_exact_scalar_result_tir_type(
 ) -> Option<TirType> {
     match (opcode, origin, result_index) {
         (OpCode::Copy, Some(OpKind::FloatFromObj), 0) => Some(TirType::Box(Box::new(TirType::F64))),
+        (OpCode::Copy, Some(OpKind::Len), 0) => Some(TirType::BigInt),
         (OpCode::Copy, Some(OpKind::OperatorIndex), 0) => Some(TirType::BigInt),
         (OpCode::ConstBigInt, _, 0) => Some(TirType::BigInt),
         _ => opcode_operand_independent_result_tir_type(opcode, result_index)
