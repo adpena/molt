@@ -701,6 +701,21 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
     PassManager::new(passes, target_info)
 }
 
+/// Run one slot of the default pipeline on `func`, as the pipeline runs it.
+#[cfg(test)]
+pub(crate) fn run_slot(pass: PassId, func: &mut TirFunction) -> PassStats {
+    let mut pipeline = build_default_pipeline(TargetInfo::native_release_fast());
+    let index = pipeline
+        .passes
+        .iter()
+        .position(|slot| slot.id() == pass)
+        .unwrap_or_else(|| panic!("the default pipeline has no {pass} slot"));
+    let slot = pipeline.passes.swap_remove(index);
+    let mut runs = PassManager::new(vec![slot], TargetInfo::native_release_fast())
+        .run(&Default::default(), func);
+    runs.pop().expect("one slot runs").stats
+}
+
 /// Compiled module global slot sites (call_anatomy.md 4.5): rewrite each
 /// stamped global read and store, then merge each module's per-activation
 /// base (GVN) and hoist it out of loops (LICM). Runs on every target whose

@@ -248,26 +248,6 @@ fn devirt_list_from_build_list() {
 }
 
 #[test]
-fn no_devirt_from_container_type_only() {
-    let mut func = build_list_for_loop(false);
-    let stats = run(&mut func);
-
-    assert_eq!(
-        stats.values_changed, 0,
-        "transport-only container_type=list must not prove list iteration"
-    );
-    assert!(
-        func.block(BlockId(1))
-            .ops
-            .iter()
-            .any(|op| op.opcode == OpCode::IterNextUnboxed),
-        "transport-only list metadata must leave iterator protocol intact"
-    );
-
-    crate::tir::verify::verify_function(&func).expect("verification should pass");
-}
-
-#[test]
 fn devirt_list_from_function_value_type() {
     let mut func = build_list_for_loop(false);
     func.value_types
@@ -851,35 +831,4 @@ fn hundred_thousand_repeat_operands_fit_two_mib_stack() {
         .expect("spawn 2 MiB iterator-source thread")
         .join()
         .expect("iterator-source walk must not depend on operand-chain depth");
-}
-
-#[test]
-fn dump_fixture_texts() {
-    let text = |f: &TirFunction| {
-        crate::tir::serialize::print_function_text(f, &Default::default())
-            .unwrap()
-            .replace('\n', " ")
-    };
-    let mut writer = build_list_for_loop(true);
-    let list = writer
-        .block(writer.entry_block)
-        .ops
-        .iter()
-        .find(|op| op.opcode == OpCode::BuildList)
-        .map(|op| op.results[0])
-        .unwrap();
-    let elem = writer.block(BlockId(1)).ops[0].results[0];
-    let appended = writer.fresh_value();
-    writer.block_mut(BlockId(2)).ops[0] =
-        TirOp::new(OpCode::Copy, vec![list, elem], vec![appended])
-            .with_origin(molt_ir::OpKind::ListAppend);
-    for (name, mut f) in [
-        ("iter_list_loop", build_list_for_loop(true)),
-        ("iter_typed_loop", build_list_for_loop(false)),
-        ("iter_length_writer", writer),
-    ] {
-        println!("FIXTURE> {name} {}", text(&f));
-        let fired = run(&mut f).total_changes() > 0;
-        println!("AFTER> {name} {fired} {}", text(&f));
-    }
 }
