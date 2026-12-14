@@ -232,18 +232,6 @@ impl PassManager {
         self.run_inner(environment, func, verify_analysis)
     }
 
-    /// Run the pipeline with the `molt-check` TIR translation validator forced
-    /// on, independent of process-global env. Fuzzers and tests use this path
-    /// to exercise the same pass-seam invariant that the JSONL validation lane
-    /// consumes.
-    pub fn run_with_translation_validation(
-        &self,
-        environment: &BackendEnvironment,
-        func: &mut TirFunction,
-    ) -> Vec<PassRun> {
-        self.run_inner_with_options(environment, func, false, true, |_, _| {})
-    }
-
     /// Pipeline body with the per-pass analysis self-check explicitly
     /// controlled (rather than read from the process-global env), so tests can
     /// force it on deterministically without racing other parallel tests.

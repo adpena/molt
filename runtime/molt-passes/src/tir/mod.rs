@@ -14,6 +14,8 @@ mod pass_id_generated;
 pub mod pass_manager;
 pub mod passes;
 mod semantics;
+#[cfg(feature = "reference")]
+pub use semantics::reference::check_translation;
 pub mod simple_value_names;
 pub mod ssa_update;
 pub mod translation_validator;

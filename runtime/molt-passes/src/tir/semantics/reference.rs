@@ -1,33 +1,54 @@
-//! Execution exists only in the libtest image. A refusal is never an outcome:
+//! Execution exists only in tests and fuzzing. A refusal is never an outcome:
 //! two unsupported executions, even identical ones, cannot validate a rewrite.
 
 use super::{ConstVal as Value, evaluate_builtin_call, evaluate_op, literal, truth};
-use crate::BuiltinExc;
+#[cfg(test)]
 use crate::tir::PassId;
 use crate::tir::call_targets::static_call;
 use crate::tir::op_kinds_generated::{
     ALL_OPCODES, SccpConstantSeedRule, opcode_canonical_kind_table,
     opcode_sccp_constant_seed_rule_table,
 };
+#[cfg(test)]
 use crate::tir::pass_manager::{
     LoweringBoundary, PassBoundary, build_default_pipeline, lower_observed,
 };
+#[cfg(test)]
 use crate::tir::passes::fast_path_expansion::guarded_targets;
+#[cfg(test)]
 use crate::tir::serialize::{parse_function_text, print_function_text};
 use crate::tir::{
     BlockId, IntRange, OpCode, TargetInfo, Terminator, TirFunction, TirModule, TirOp, TirType,
     ValueId,
 };
+#[cfg(test)]
+use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_ir::FunctionId;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::runtime_fn_generated::{RuntimeFn, numeric_runtime_fn};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tir) enum NumericFault {
+    ZeroDivisor,
+    NegativeShift,
+}
+
+#[cfg(test)]
+impl NumericFault {
+    fn exception(self) -> BuiltinExc {
+        match self {
+            Self::ZeroDivisor => BuiltinExc::ZeroDivisionError,
+            Self::NegativeShift => BuiltinExc::ValueError,
+        }
+    }
+}
 
 /// Outcomes are disjoint from inability to execute. An unhandled Python
 /// exception is observable even where no numeric result is produced.
 #[derive(Debug, PartialEq)]
 pub(in crate::tir) enum Outcome {
     Return(Vec<Value>),
-    Raised(BuiltinExc),
+    Raised(NumericFault),
 }
 
 fn numeric_fault(code: OpCode, args: &[Value]) -> Option<Outcome> {
@@ -40,12 +61,12 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<Outcome> {
             Int(_) | Float(_) | Bool(_),
             rhs @ (Int(_) | Float(_) | Bool(_)),
         ] if opcode_requires_i64_zero_divisor_guard_table(code) && !truth(rhs)? => {
-            Some(Outcome::Raised(BuiltinExc::ZeroDivisionError))
+            Some(Outcome::Raised(NumericFault::ZeroDivisor))
         }
         [Int(_) | Bool(_), Int(n)]
             if opcode_requires_i64_shift_count_guard_table(code) && *n < 0 =>
         {
-            Some(Outcome::Raised(BuiltinExc::ValueError))
+            Some(Outcome::Raised(NumericFault::NegativeShift))
         }
         _ => None,
     }
@@ -60,6 +81,7 @@ struct Program<'a> {
 }
 
 impl<'a> Program<'a> {
+    #[cfg(test)]
     fn new(module: &'a TirModule) -> Result<Self, String> {
         if module.ids.len() != module.functions.len()
             || module.ids.iter().any(|id| id.index() >= module.table.len())
@@ -132,6 +154,7 @@ impl<'a> Verified<'a> {
         Ok(Self::frame(body, None))
     }
 
+    #[cfg(test)]
     fn linked(module: &'a TirModule, entry: FunctionId) -> Result<Self, String> {
         let mut program = Program::new(module)?;
         let body = program.enter(entry)?;
@@ -313,6 +336,7 @@ impl<'a> Verified<'a> {
 }
 
 /// Callers compare before and after observations independently of pass statistics.
+#[cfg(test)]
 pub(in crate::tir) fn execute(
     module: &TirModule,
     entry: FunctionId,
@@ -382,10 +406,7 @@ fn step(
         // Execute the actual runtime's integer correction on a slow arm.
         // A drift in the IR folder is observable on the other side.
         (FloorDiv | Mod, [Int(a), Int(b)]) if op.opcode == CallRuntime => {
-            let (q, r) = crate::numeric_error_policy_generated::python_integer_divmod(
-                (*a).into(),
-                (*b).into(),
-            )?;
+            let (q, r) = crate::divmod::python_integer_divmod((*a).into(), (*b).into())?;
             Int(i64::try_from(if code == FloorDiv { q } else { r }).ok()?)
         }
         (Copy, [value, ..])
@@ -438,18 +459,10 @@ fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
     // bitwise boolean operations. A mixed comparison beyond the exact window
     // needs the runtime's integer/float comparison protocol.
     let numeric = code.arithmetic().is_some()
-        || matches!(
-            code,
-            OpCode::Div
-                | OpCode::FloorDiv
-                | OpCode::Mod
-                | OpCode::Eq
-                | OpCode::Ne
-                | OpCode::Lt
-                | OpCode::Le
-                | OpCode::Gt
-                | OpCode::Ge
-        );
+        || crate::tir::op_kinds_generated::opcode_requires_i64_zero_divisor_guard_table(code)
+        || opcode_canonical_kind_table(code)
+            .and_then(molt_ir::OpKind::rich_comparison)
+            .is_some();
     if numeric && let [left, right] = args {
         use crate::tir::op_semantics::NumericDomain;
         let domain = |value: &Value| match value {
@@ -483,7 +496,7 @@ fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
         if matches!(code, OpCode::Mod | OpCode::FloorDiv)
             && let [Float(a), Float(b)] = pair
         {
-            let (q, r) = crate::numeric_error_policy_generated::python_float_divmod(a, b)?;
+            let (q, r) = crate::divmod::python_float_divmod(a, b)?;
             let value = if code == OpCode::Mod { r } else { q };
             return (!value.is_nan()).then_some(Float(value));
         }
@@ -492,7 +505,56 @@ fn scalar(code: OpCode, args: &[Value]) -> Option<Value> {
     evaluate_op(code, &args.iter().map(Some).collect::<Vec<_>>())
 }
 
+/// Replay a type-correct input at every executed pass, including restoration.
+/// A refusal ends the comparable prefix. Structural validation still runs on
+/// the whole pipeline. The caller owns the original bytes for reproduction.
+#[cfg(feature = "reference")]
+#[must_use]
+pub fn check_translation(
+    body: &mut TirFunction,
+    target: &TargetInfo,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use crate::tir::pass_manager::build_default_pipeline;
+    let mut bytes = bytes.iter().copied().chain(std::iter::repeat(0));
+    let inputs = body
+        .param_types
+        .iter()
+        .map(|ty| {
+            let bits = u64::from_le_bytes(std::array::from_fn(|_| bytes.next().unwrap()));
+            match ty {
+                TirType::I64 | TirType::DynBox => Ok(Value::Int(bits as i64)),
+                TirType::Bool => Ok(Value::Bool(bits & 1 == 1)),
+                TirType::F64 => Ok(Value::Float(f64::from_bits(bits))),
+                TirType::None => Ok(Value::None),
+                _ => Err(format!("unsupported parameter {ty:?}")),
+            }
+        })
+        .collect::<Result<Vec<_>, String>>();
+    let mut baseline = inputs.and_then(|inputs| {
+        let expected = Verified::new(body)?.run(&inputs, 4096)?;
+        Ok((inputs, expected))
+    });
+    build_default_pipeline(target.clone()).run_inner_with_options(
+        &Default::default(),
+        body,
+        false,
+        true,
+        |point, current| {
+            let Ok((args, expected)) = &baseline else {
+                return;
+            };
+            match Verified::new(current).and_then(|mut frame| frame.run(args, 4096)) {
+                Ok(actual) => assert_eq!(*expected, actual, "{point:?} with {args:?}"),
+                Err(reason) => baseline = Err(format!("{point:?}: {reason}")),
+            }
+        },
+    );
+    baseline.map(|_| ())
+}
+
 /// `return a <op> b` over two parameters of the given types.
+#[cfg(test)]
 pub(in crate::tir) fn binary(opcode: OpCode, params: [TirType; 2]) -> (TirFunction, ValueId) {
     let mut func = TirFunction::new(
         "f".into(),
@@ -517,12 +579,14 @@ pub(in crate::tir) fn binary(opcode: OpCode, params: [TirType; 2]) -> (TirFuncti
 
 /// Compare a single transformation or a whole pipeline against the
 /// original answers. Retain only the baseline. Check one case at a time.
+#[cfg(test)]
 pub(in crate::tir) struct Observations<'a> {
     inputs: &'a [Vec<Value>],
     expected: Vec<Outcome>,
     expression: &'a str,
 }
 
+#[cfg(test)]
 impl<'a> Observations<'a> {
     pub(in crate::tir) fn new(
         body: &TirFunction,
@@ -575,6 +639,7 @@ impl<'a> Observations<'a> {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Point {
     SimpleIrRoundTrip,
@@ -583,8 +648,10 @@ enum Point {
     Exit,
 }
 
+#[cfg(test)]
 type Observer<'a> = dyn FnMut(Point, &TirFunction) + 'a;
 
+#[cfg(test)]
 fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer<'_>) {
     // Project and lift before late expansion. The transport has its own
     // vocabulary (including shift aliases). Compare its actual operands,
@@ -623,6 +690,7 @@ fn transform(body: &mut TirFunction, target: &TargetInfo, observe: &mut Observer
     observe(Point::Exit, body);
 }
 
+#[cfg(test)]
 struct Disagreement<'a> {
     point: Point,
     inputs: &'a [Value],
@@ -630,6 +698,7 @@ struct Disagreement<'a> {
     observed: &'a Outcome,
 }
 
+#[cfg(test)]
 impl Disagreement<'_> {
     /// A refusal or an earlier, different discrepancy cannot reproduce a
     /// failure. A pass name is diagnostic only. Repeated passes and optional
@@ -720,6 +789,7 @@ impl Disagreement<'_> {
 
 /// Check every pass in order against one immutable observation. Stops at the
 /// first bad intermediate even when a later pass would repair it.
+#[cfg(test)]
 fn validate(
     body: &mut TirFunction,
     inputs: &[Vec<Value>],
@@ -843,6 +913,7 @@ fn text_sccp_preserves_negative_zero() {
     assert!(Verified::new(&body).unwrap().run(&[], 0).is_err());
 }
 
+#[cfg(test)]
 fn python_literal(value: &Value) -> String {
     match value {
         Value::Int(x) => x.to_string(),
@@ -869,6 +940,7 @@ fn python_literal(value: &Value) -> String {
 /// Augmented assignment rebinds the left operand. Observe truth before
 /// and after so that a wrong value number or tag test after the join
 /// cannot disappear behind a correct final arithmetic result.
+#[cfg(test)]
 fn observe_rebinding(body: &mut TirFunction, result: ValueId) {
     let old = body.fresh_value();
     let new = body.fresh_value();
@@ -901,6 +973,7 @@ fn observe_rebinding(body: &mut TirFunction, result: ValueId) {
 /// Carry the two source values through a diamond in opposite orders.
 /// Checking both results and the predicate distinguishes an inverted
 /// branch from a lost parallel assignment at the join.
+#[cfg(test)]
 fn observe_selection(body: &mut TirFunction, result: ValueId) {
     use crate::tir::{TirBlock, TirValue};
     let yes = body.fresh_block();
@@ -1159,7 +1232,7 @@ fn generated_scalar_translation() {
                     };
                     python_literal(value)
                 }
-                Outcome::Raised(kind) => format!("'{}'", kind.name()),
+                Outcome::Raised(kind) => format!("'{}'", kind.exception().name()),
             };
             println!("PY>     ({left}, {right}, {expected}),");
             total += 1;
@@ -1167,7 +1240,8 @@ fn generated_scalar_translation() {
         println!("PY> ):");
         println!("PY>     try:");
         println!("PY>         result = binary_{index}(x, y)");
-        for kind in [BuiltinExc::ZeroDivisionError, BuiltinExc::ValueError] {
+        for fault in [NumericFault::ZeroDivisor, NumericFault::NegativeShift] {
+            let kind = fault.exception();
             println!("PY>     except {}:", kind.name());
             println!("PY>         result = '{}'", kind.name());
         }

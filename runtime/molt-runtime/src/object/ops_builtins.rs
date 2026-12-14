@@ -1867,11 +1867,8 @@ pub(crate) fn molt_divmod_builtin_attached_body(
                 return super::ops_arith::raise_numeric_error(_py, molt_runtime_core::numeric_error_policy_generated::NumericErrorContext::IntegerDivmod);
             }
             let (quot, rem) =
-                molt_runtime_core::numeric_error_policy_generated::python_integer_divmod(
-                    i128::from(li),
-                    i128::from(ri),
-                )
-                .expect("nonzero i64 operands fit i128 division");
+                molt_runtime_core::divmod::python_integer_divmod(i128::from(li), i128::from(ri))
+                    .expect("nonzero i64 operands fit i128 division");
             let q_bits = int_bits_from_i128(_py, quot);
             if exception_pending(_py) {
                 return MoltObject::none().bits();
@@ -1931,9 +1928,8 @@ pub(crate) fn molt_divmod_builtin_attached_body(
                         molt_runtime_core::numeric_error_policy_generated::NumericErrorContext::FloatDivmod,
                     );
                 }
-                let (quot, rem) =
-                    molt_runtime_core::numeric_error_policy_generated::python_float_divmod(lf, rf)
-                        .expect("nonzero divisor checked");
+                let (quot, rem) = molt_runtime_core::divmod::python_float_divmod(lf, rf)
+                    .expect("nonzero divisor checked");
                 let q_bits = float_result_bits(_py, quot);
                 if exception_pending(_py) {
                     return MoltObject::none().bits();

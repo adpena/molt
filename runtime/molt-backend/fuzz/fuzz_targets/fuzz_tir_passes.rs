@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-use molt_ir::backend_environment::BackendEnvironment;
+use molt_passes::tir::check_translation;
 
 use molt_backend::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use molt_backend::tir::function::TirFunction;
@@ -9,7 +9,6 @@ use molt_backend::tir::op_kinds_generated::{
     FUZZ_TIR_OPCODE_SHAPES, FuzzTirAttrPayloadRule, opcode_fixed_result_count_table,
 };
 use molt_backend::tir::ops::{OpPayload, TirOp};
-use molt_backend::tir::passes;
 use molt_backend::tir::serialize::{parse_function_text, print_function_text};
 use molt_backend::tir::target_info::TargetInfo;
 use molt_backend::tir::types::TirType;
@@ -253,9 +252,5 @@ fuzz_target!(|data: &[u8]| {
 
     // Run the full optimization pipeline. A panic is a pass defect. No
     // setting is present, so a fuzz run never reads the host environment.
-    let _ = passes::run_pipeline_with_translation_validation(
-        &BackendEnvironment::default(),
-        &mut func,
-        &TargetInfo::native_release_fast(),
-    );
+    let _comparison = check_translation(&mut func, &TargetInfo::native_release_fast(), data);
 });

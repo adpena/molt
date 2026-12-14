@@ -4,7 +4,7 @@
 
 mod builtins;
 mod ops;
-#[cfg(test)]
+#[cfg(any(test, feature = "reference"))]
 pub(super) mod reference;
 #[cfg(test)]
 mod tests;
