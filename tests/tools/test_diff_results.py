@@ -75,11 +75,21 @@ def test_load_rows_refuses_a_malformed_line(tmp_path: Path) -> None:
     assert [row["file"] for row in diff_results.load_rows(log)] == ["a.py"]
 
 
-def test_keyed_rows_hold_the_landing_rule(tmp_path: Path) -> None:
+def test_keyed_rows_hold_the_landing_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A key that passes on base may not fail on the candidate, and an
     expected-failure pin holds only where base fails."""
     from molt.cli.output import json_payload
-    from tools import keyed_results
+    from tools import keyed_results, molt_dev_land_fast
+    from tools.molt_dev import Git
+    from tools.molt_dev_gates import gate_logs
+    from tools.molt_dev_policy import (
+        FAST_LANDING_BUDGET,
+        LandingMode,
+        changed_differential_gate,
+    )
+    from tools.molt_dev_precheck import GateRun, PrecheckResult
 
     program = tmp_path / "p.py"
     program.write_text("print(1)\n", encoding="utf-8")
@@ -127,3 +137,30 @@ def test_keyed_rows_hold_the_landing_rule(tmp_path: Path) -> None:
         "must_pass": 1,
         "failing": 1,
     }
+
+    # A resolved gate pass can hide a raw regression. Compare the final
+    # attempt, and never ask the farm to repeat an unpinned pass.
+    gate = changed_differential_gate(("a.py", "b.py", "c.py"), LandingMode.PRESUBMIT)
+    run = GateRun("try-run", tmp_path, (gate,))
+    precheck = PrecheckResult((gate,), None, FAST_LANDING_BUDGET, (run,))
+    path = gate_logs(gate, run.log(gate))["results.jsonl"]
+    path.write_text(
+        "".join(
+            json.dumps({"record_type": "backend", **r}) + "\n"
+            for r in candidate.values()
+        ),
+        encoding="utf-8",
+    )
+
+    def compare_base(
+        git: Git, commit: str, programs: tuple[str, ...]
+    ) -> dict[str, dict]:
+        assert git.repo == tmp_path
+        assert commit == "upstream"
+        assert programs == ("a.py", "b.py")
+        return base
+
+    monkeypatch.setattr(molt_dev_land_fast, "_base_differentials", compare_base)
+    assert molt_dev_land_fast._differential_regressions(
+        Git(tmp_path), "upstream", precheck
+    ) == ["a.py [native]: passes on base, fail here"]

@@ -48,9 +48,8 @@ PASS = "pass"
 
 def host_class() -> str:
     """The digest still holds the program's absolute path, so a key is valid
-    only on the host class that wrote it. When the digest carries the
-    root-relative path and an observes-path bit, replace this field with the
-    program root, present only when that bit is set."""
+    only on the host class that wrote it. Every code object carries a path.
+    Relocation must preserve the reported path under spec 0025 section 2.3."""
     return f"{platform.system().lower()}-{platform.machine().lower()}"
 
 

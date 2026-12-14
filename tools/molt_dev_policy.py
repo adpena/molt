@@ -271,6 +271,11 @@ class SelectedGate:
             else self.command
         )
 
+    @property
+    def changed_differential(self) -> bool:
+        """The presubmit comparison owned by changed_differential_gate."""
+        return self.commit and self.argv[:2] == DIFFERENTIAL_COMMAND
+
     def default_pytest_files(
         self, root: Path, *, skip_slow: bool = False
     ) -> tuple[str, ...]:

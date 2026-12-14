@@ -1408,15 +1408,21 @@ reader; `tools/keyed_results.py` owns the key.
 - **Reader.** The landing compares the candidate's keyed rows with the
   base's: no key that passes on base may fail on the candidate, and an
   expected-failure pin holds only for a program that fails on base.
+  The changed-program gate keeps its JSONL beside the passing attempt's
+  stdout, including cache hits. Fast landing needs a farm comparison on
+  the exact base only for raw non-passes and pins. A missing base observation
+  cannot authorize a pin. A new base requires a new comparison.
   `python tools/keyed_results.py RESULTS` prints the keyed, must-pass and
   failing counts; `--base BASE_RESULTS` adds the landing rule.
 - **Known limit.** 909055747 took checkout and toolchain paths out of the
   digest, but the program's own absolute path is still inside it, so an
   in-tree program gets a different digest per worktree. Until that ends,
   a key is valid only on the host class that wrote it, and the key carries
-  that class. When the digest carries the root-relative path plus an
-  observes-path bit (Worker C's next slice), replace `host_class` in the
-  same change with the program root, a key part only when that bit is set.
+  that class. Every program carries its path in code objects. Make program
+  paths relocatable under [spec 0025 §2.3](../../spec/areas/core/0025_REPRODUCIBLE_AND_DETERMINISTIC_MODE.md#23-build-path-independence).
+  Bind the logical path to the program root at link time so that `co_filename`, `__file__`,
+  import origins and tracebacks agree. Require a two-checkout comparison
+  before removing the path restriction on reuse.
 - **No time trigger.** A run writes rows; nothing runs on a schedule.
 
 For "same digest implies the same program behaviour on a given backend

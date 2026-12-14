@@ -383,6 +383,27 @@ class TryRunClock:
         return self.elapsed() >= self.seconds
 
 
+def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
+    """The pass cache carries the differential writer's rows with its log."""
+    logs = {"stdout.log": stdout}
+    if gate.changed_differential:
+        logs["results.jsonl"] = stdout.with_suffix(".jsonl")
+    return logs
+
+
+def gate_result_environment(
+    gate: SelectedGate, environment: GateEnvironment, stdout: Path
+) -> GateEnvironment:
+    if not gate.changed_differential:
+        return environment
+    from tools.compat.diff_results import RESULTS_ENV
+
+    path = gate_logs(gate, stdout)["results.jsonl"]
+    # The harness appends from its workers. Each attempt starts empty.
+    path.touch(exist_ok=False)
+    return environment.overlay({RESULTS_ENV: str(path)})
+
+
 def gate_environment(
     environment: GateEnvironment, profile: LandingBackendCargoProfile | None
 ) -> GateEnvironment:
@@ -2116,6 +2137,8 @@ def _run_serial_gate(
         ordinal,
     )
     record = stream_record(streams, stream_error)
+    if streams is not None:
+        environment = gate_result_environment(gate, environment, streams[0])
     try:
         outcome = runtime.run_captured_gate(
             cmd,
@@ -2378,8 +2401,11 @@ def _reuse_pass(
     if record is None:
         return False
     stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
+    logs = gate_logs(gate, stdout)
+    if gate.changed_differential and "results.jsonl" not in record.get("logs", ()):
+        return False
     gate_result_cache.restore_logs(
-        record, {"stdout.log": stdout, "junit.xml": junit_path(log_dir, ordinal)}
+        record, {**logs, "junit.xml": junit_path(log_dir, ordinal)}
     )
     shown = display(gate.command)
     runtime.passed.append(gate)
@@ -2408,7 +2434,7 @@ def _record_gate_pass(
         seconds,
         runtime.source_identity(),
         {
-            "stdout.log": stdout,
+            **gate_logs(command.gate, stdout),
             "junit.xml": junit_path(stdout.parent, command.ordinal),
         },
         runtime.result_cache,
@@ -2613,6 +2639,10 @@ def _run_executor_block(
             environment = runtime.environment_for(command.gate, profile).overlay(
                 overrides
             )
+            if streams is not None:
+                environment = gate_result_environment(
+                    command.gate, environment, streams[0]
+                )
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE

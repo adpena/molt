@@ -51,6 +51,7 @@ from tools.molt_dev_common import (
 if TYPE_CHECKING:
     from tools.molt_dev import Git
     from tools.molt_dev_policy import SelectedGate
+    from tools.molt_dev_precheck import PrecheckResult
 
 # A move of main between test and publication costs one more full test; three
 # attempts bound a run while another actor keeps publishing.
@@ -475,7 +476,7 @@ def split_carried(
         record = passed.get(
             (_gate_identity(display(gate.command)), gate.backend_profile)
         )
-        if record is None or gate.static or rerun(gate):
+        if record is None or gate.static or gate.changed_differential or rerun(gate):
             run.append(gate)
         else:
             carried.append({"carried_from_base": prior["base"], **record})
@@ -574,13 +575,88 @@ def _publish(
     return None
 
 
+def _base_differentials(
+    git: Git, base: str, programs: tuple[str, ...]
+) -> dict[str, dict]:
+    """Run the affected programs on the actual upstream revision, even if red."""
+    from tools import keyed_results
+    from tools.cross_run import FarmPurpose
+    from tools.molt_dev_gates import gate_logs
+    from tools.molt_dev_policy import (
+        LandingMode,
+        changed_differential_gate,
+        landing_gate_config,
+        with_backend_prebuild,
+    )
+    from tools.molt_dev_precheck import GateRun
+    from tools.trunk_landing import run_remote_keep_going
+
+    drv = _driver()
+    main = drv.Git(git.worktree_paths()[0])
+    drv._assert_integration_source(main, base)
+    config = landing_gate_config(main, main.repo, base)[1]
+    gate = changed_differential_gate(programs, LandingMode.PRESUBMIT)
+    gates = with_backend_prebuild([gate], config=config)
+    farm = run_remote_keep_going(
+        main.repo, base, gates, config=config, purpose=FarmPurpose.PRECHECK
+    )
+    if farm.deferred:
+        raise DriverError(f"differential base {base[:12]} deferred on the farm")
+    run = GateRun(
+        "try-run", farm.logs, tuple(gates[i] for i in farm.order or range(len(gates)))
+    )
+    return keyed_results.load(gate_logs(gate, run.log(gate))["results.jsonl"])
+
+
+def _differential_regressions(
+    git: Git, base: str, precheck: PrecheckResult
+) -> list[str]:
+    """Compare raw outcomes before a resolved pass can authorize publication."""
+    from tools import keyed_results
+    from tools.molt_dev_gates import gate_logs
+
+    candidate: dict[str, dict] = {}
+    for run in precheck.runs:
+        for gate in run.gates:
+            if gate.changed_differential and gate in precheck.passed:
+                path = gate_logs(gate, run.log(gate))["results.jsonl"]
+                if not path.stat().st_size:
+                    raise DriverError(f"empty differential evidence: {path}")
+                rows = keyed_results.load(path)
+                if any(row["file"] not in gate.argv for row in rows.values()):
+                    raise DriverError(
+                        f"unexpected program in differential evidence: {path}"
+                    )
+                candidate.update(rows)
+    if not candidate:
+        return []
+    # Neither rule can reject an unpinned pass. Only pay for base execution
+    # for a raw non-pass or a pin, never the full differential corpus.
+    programs = tuple(
+        sorted(
+            {
+                row["file"]
+                for row in candidate.values()
+                if row["raw_status"] != keyed_results.PASS
+                or row.get("expect_molt_fail")
+            }
+        )
+    )
+    prior = _base_differentials(git, base, programs) if programs else {}
+    missing = set(programs) - {row["file"] for row in prior.values()}
+    if missing:
+        raise DriverError(
+            f"no keyed differential base at {base[:12]} for {sorted(missing)}"
+        )
+    return keyed_results.regressions(prior, candidate)
+
+
 def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     drv = _driver()
     from tools.molt_dev_controller import integration_controller
     from tools.molt_dev_lanes import validate_lane_handoff
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import (
-        PrecheckResult,
         keep_going_report,
         merge_precheck,
         precheck_landing,
@@ -862,6 +938,12 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
                     "or a revert that runs them, then land this."
                     + controller_repair_hint(git, base, head, controller),
                 )
+            try:
+                regressions = _differential_regressions(git, base, precheck)
+            except (OSError, ValueError) as exc:
+                raise DriverError(f"unreadable differential evidence: {exc}") from exc
+            if regressions:
+                return progress.stop(StopReason.CANDIDATE, "\n".join(regressions))
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,
