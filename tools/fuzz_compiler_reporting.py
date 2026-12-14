@@ -36,7 +36,7 @@ def _save_failure(result: FuzzResult, output_dir: Path) -> Path:
     ]
     if result.error_detail:
         report_lines.extend(["", "=== Error Detail ===", result.error_detail])
-    report_file.write_text("\n".join(report_lines), encoding="utf-8")
+    report_file.write_bytes("\n".join(report_lines).encode("utf-8", "surrogateescape"))
     return source_file
 
 

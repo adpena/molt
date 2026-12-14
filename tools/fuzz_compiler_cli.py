@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import time
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from tools.fuzz_compiler_compile_only import CompileOnlyFuzzer
 from tools.fuzz_compiler_driver import (
@@ -14,11 +15,26 @@ from tools.fuzz_compiler_driver import (
     run_reject_fuzzer,
     run_safe_fuzzer,
 )
-from tools.fuzz_compiler_execution import fuzz_build_env
+from tools.fuzz_compiler_execution import fuzz_build_env, resolve_fuzz_oracle
 from tools.fuzz_compiler_reporting import _log
 from tools.fuzz_compiler_shrink import _shrink_program
 from tools.fuzz_compiler_types import FuzzSummary
 from tools.proof_counts import fail_closed_proof_exit_code
+
+
+class FuzzReceipt(TypedDict):
+    schema: str
+    mode: str
+    status: str
+    selected: int
+    executed: int
+    passed: int
+    failed: int
+    errors: int
+    exit_code: int
+    error_detail: NotRequired[dict[str, int]]
+    timeouts: NotRequired[int]
+    generation_errors: NotRequired[int]
 
 
 def safe_fuzz_exit_code(summary: FuzzSummary) -> int:
@@ -48,7 +64,7 @@ def safe_fuzz_exit_code(summary: FuzzSummary) -> int:
     )
 
 
-def safe_fuzz_receipt(summary: FuzzSummary) -> dict[str, object]:
+def safe_fuzz_receipt(summary: FuzzSummary) -> FuzzReceipt:
     exit_code = safe_fuzz_exit_code(summary)
     error_count = (
         summary.build_errors
@@ -75,7 +91,7 @@ def safe_fuzz_receipt(summary: FuzzSummary) -> dict[str, object]:
     }
 
 
-def classified_fuzz_receipt(summary: FuzzSummary, mode: str) -> dict[str, object]:
+def classified_fuzz_receipt(summary: FuzzSummary, mode: str) -> FuzzReceipt:
     """Produce one counted, fail-closed receipt shape for every fuzz mode."""
     if mode == "safe":
         return safe_fuzz_receipt(summary)
@@ -114,7 +130,7 @@ def classified_fuzz_receipt(summary: FuzzSummary, mode: str) -> dict[str, object
     }
 
 
-def _write_json_receipt(path: str | None, payload: dict[str, object]) -> None:
+def _write_json_receipt(path: str | None, payload: FuzzReceipt) -> None:
     if path is None:
         return
     output_path = Path(path)
@@ -258,7 +274,10 @@ def main() -> int:
         return exit_code
 
     if args.mode == "safe":
+        started = time.monotonic()
+        oracle = resolve_fuzz_oracle()
         summary = run_safe_fuzzer(
+            oracle=oracle,
             count=args.count,
             seed=args.seed,
             output_dir=output_dir,
@@ -266,7 +285,21 @@ def main() -> int:
             timeout=args.timeout,
             verbose=args.verbose,
         )
+        elapsed = time.monotonic() - started
         _print_summary(summary, "safe")
+        compared = summary.passed + summary.mismatches
+        distinct = {
+            result.failure_identity
+            for result in summary.failures
+            if result.status == "mismatch"
+        }
+        if elapsed > 0:
+            _log(
+                f"  Compared {compared} cases in {elapsed:.3f}s "
+                f"({3600 * compared / elapsed:.2f} cases/hour), "
+                f"{len(distinct)} unique output disagreements "
+                f"({3600 * len(distinct) / elapsed:.2f}/hour)"
+            )
 
         # Shrink failures if requested.
         if args.shrink and summary.failures:
@@ -285,6 +318,7 @@ def main() -> int:
                         continue
                     original_lines = len(r.source.splitlines())
                     shrunk = _shrink_program(
+                        oracle=oracle,
                         result=r,
                         profile=args.build_profile,
                         timeout=args.timeout,
@@ -300,7 +334,7 @@ def main() -> int:
 
         receipt = classified_fuzz_receipt(summary, "safe")
         _write_json_receipt(args.json_out, receipt)
-        return int(receipt["exit_code"])
+        return receipt["exit_code"]
 
     elif args.mode == "reject":
         summary = run_reject_fuzzer(
@@ -314,7 +348,7 @@ def main() -> int:
         _print_summary(summary, "reject")
         receipt = classified_fuzz_receipt(summary, "reject")
         _write_json_receipt(args.json_out, receipt)
-        return int(receipt["exit_code"])
+        return receipt["exit_code"]
 
     elif args.mode == "compile-only":
         fuzzer = CompileOnlyFuzzer()
@@ -329,6 +363,6 @@ def main() -> int:
         _print_summary(summary, "compile-only")
         receipt = classified_fuzz_receipt(summary, "compile-only")
         _write_json_receipt(args.json_out, receipt)
-        return int(receipt["exit_code"])
+        return receipt["exit_code"]
 
     return 0

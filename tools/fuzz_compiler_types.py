@@ -53,6 +53,18 @@ class FuzzResult:
     error_detail: str = ""
     elapsed_sec: float = 0.0
 
+    @property
+    def failure_identity(self) -> tuple[str, ...]:
+        """Preserve both observations when reducing or counting a disagreement."""
+        return (
+            self.status,
+            self.error_detail,
+            self.cpython_stdout,
+            self.cpython_stderr,
+            self.molt_stdout,
+            self.molt_stderr,
+        )
+
 
 @dataclass
 class FuzzSummary:

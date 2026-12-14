@@ -5,7 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from molt import python_interpreter
 from molt.cli.output import build_output_path, json_command_failure, read_json_payload
+from molt.python_environment_identity import PythonIdentityVerifier
+from tools.compat.backends import BackendResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,23 +36,47 @@ def fuzz_build_env() -> dict[str, str]:
     return env
 
 
-def run_cpython(source_path: str, timeout: float) -> tuple[str, str, int | None]:
-    env = {**os.environ, "PYTHONHASHSEED": "0"}
+def resolve_fuzz_oracle() -> tuple[str, ...]:
+    """Bind the pinned target once for generation and all reduction probes."""
+    with PythonIdentityVerifier() as verifier:
+        return python_interpreter.resolve_target_python_command(
+            python_interpreter.parse_target_python_version(None),
+            verifier=verifier,
+            override=os.environ.get("MOLT_DIFF_PYTHON", "").strip() or None,
+            cwd=_repo_root(),
+        )
+
+
+def run_guest(
+    command: list[str], timeout: float, env: dict[str, str]
+) -> tuple[str, str, int | None]:
     guard = _harness_memory_guard()
     limits = guard.limits_from_env("MOLT_TEST_SUITE", env)
     try:
-        result = guard.guarded_completed_process(
-            [sys.executable, source_path],
+        process = guard.guarded_completed_process(
+            command,
             prefix="MOLT_TEST_SUITE",
             capture_output=True,
-            text=True,
+            text=False,
             timeout=timeout,
             env=env,
             limits=limits,
         )
-        return result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired:
         return "", "", None
+    result = BackendResult.from_process(process)
+    if result.timed_out:
+        return "", result.stderr, None
+    if (
+        process.cancelled
+        or not process.descendants_closed
+        or result.infrastructure_failure is not None
+        or result.rss_limit_exceeded
+        or result.guard_signal is not None
+        or result.stdout is None
+    ):
+        raise RuntimeError(f"Fuzz guest did not complete: {command!r} {result.stderr}")
+    return result.stdout, result.child_stderr or "", result.returncode
 
 
 def compile_molt(
@@ -100,25 +127,3 @@ def compile_molt(
         return None, f"Binary not found at {binary}"
 
     return binary, ""
-
-
-def run_molt_binary(
-    binary_path: str,
-    timeout: float,
-    env: dict[str, str],
-) -> tuple[str, str, int | None]:
-    guard = _harness_memory_guard()
-    limits = guard.limits_from_env("MOLT_TEST_SUITE", env)
-    try:
-        result = guard.guarded_completed_process(
-            [binary_path],
-            prefix="MOLT_TEST_SUITE",
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            limits=limits,
-        )
-        return result.stdout, result.stderr, result.returncode
-    except subprocess.TimeoutExpired:
-        return "", "", None

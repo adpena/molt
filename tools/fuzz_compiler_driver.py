@@ -50,6 +50,7 @@ def run_generate_only(
 
 
 def run_safe_fuzzer(
+    oracle: tuple[str, ...],
     count: int,
     seed: int,
     output_dir: Path | None,
@@ -76,6 +77,7 @@ def run_safe_fuzzer(
             program_seed = seed + i
             rng = Random(program_seed)
             result = fuzz_one_safe(
+                oracle=oracle,
                 program_id=i,
                 seed=program_seed,
                 rng=rng,
