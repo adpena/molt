@@ -4,7 +4,7 @@
 
 The Molt "apparatus" — the orchestration control plane: `tools/proof_queue.py`
 (proof/build custody + deterministic diagnosis), `tools/memory_guard.py` +
-`tools/win_job.py` + `tools/orphan_reaper.py` (process custody), `tools/
+`tools/win_job.py` (process custody), `tools/
 structural_audit.py` + `tools/canonicalization_contract.py` (structural
 ratchets), the multi-agent board (`docs/agent/ORCHESTRATION.md`), and the
 persistent memory — is a **high-stakes automated decision system**. It kills
@@ -55,7 +55,7 @@ outcomes is deleted.
 
 ## Concrete integrations (build order)
 
-1. **Compression-progress ledger** (`tools/apparatus_ledger.py`, this arc):
+1. **Compression-progress ledger** (`tools/apparatus_ledger.py`, deleted on 2026-12-14 with no caller; recover it from 83ab8472c0):
    scans the proof-queue run history, normalizes each failure into a stable
    SIGNATURE, and reports (a) the compression ratio = classified / total
    distinct signatures, (b) the curiosity queue = recurring `unclassified`

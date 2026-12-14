@@ -78,7 +78,7 @@ uint8 argmax as the observable, require a published minimum-margin threshold
 derived from the real weights, and fail closed when any pixel falls below it.
 Do not weaken the contract based on the synthetic result.
 
-Reproduction:
+Reproduction (`tools/kernel_b_determinism_margins.py` was deleted on 2026-12-14 with no caller; recover it from 83ab8472c0):
 
 ```powershell
 python tools/kernel_b_determinism_margins.py --output kernel_b_margins.json

@@ -98,7 +98,7 @@ not source-text mocks.
 ## First reference implementation and attestation
 
 `tools/native/deterministic_correlate1d.c` implements scalar and SSE2 128-bit
-output-lane kernels. `tools/benchmark_deterministic_gaussian.py` applies both
+output-lane kernels. `tools/benchmark_deterministic_gaussian.py` (deleted on 2026-12-14 with no caller; recover it from 83ab8472c0) applied both
 axis passes to the real Kernel A `m12` field from the parity microscope and
 requires bit identity against SciPy before timing.
 
