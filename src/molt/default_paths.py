@@ -178,6 +178,19 @@ def configured_artifact_root_text(env: Mapping[str, str] | None = None) -> str |
     return raw or None
 
 
+def run_workspace(env: Mapping[str, str] | None = None) -> Path | None:
+    """A nested artifact authority never inherits its parent's workspace."""
+    view = os.environ if env is None else env
+    workspace = view.get("MOLT_RUN_WORKSPACE")
+    if not workspace:
+        return None
+    owner = configured_artifact_root_text(view)
+    if not owner:
+        return None
+    path = Path(workspace).resolve()
+    return path if path.is_relative_to(Path(owner).resolve()) else None
+
+
 @functools.lru_cache(maxsize=1)
 def _compiler_checkout() -> tuple[Path, ...]:
     """The checkout this compiler runs from, or none for an installed compiler."""

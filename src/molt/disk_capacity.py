@@ -687,10 +687,12 @@ def _backing_paths(
     The private filesystem itself enforces the workspace limit. Resolve
     its backing file through the kernel, never a caller-supplied redirect.
     """
-    workspace = (os.environ if env is None else env).get("MOLT_RUN_WORKSPACE")
+    from molt.default_paths import run_workspace
+
+    workspace = run_workspace(env)
     if not workspace or not sys.platform.startswith("linux"):
         return paths
-    mount = Path(workspace).parent
+    mount = workspace.parent
     if not mount.is_mount():
         return paths
     device = mount.stat().st_dev

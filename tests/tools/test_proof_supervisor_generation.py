@@ -890,9 +890,9 @@ def test_build_inputs_bind_dispatch_and_probes_to_selected_cargo(
         "CARGO_HOME": str(cargo_home),
         "MOLT_SUPERVISOR_CAPTURED": "caller value",
     }
-    # This capture model creates no outputs. A short lexical target keeps the
-    # test's long pytest temp component out of the real Windows budget check.
-    proof_target = tmp_path.parent / ("t" + tmp_path.name[-1])
+    # This model captures argv only. Use a lexical absolute target independent
+    # of the host's temporary directory depth, including the worker prefix.
+    proof_target = Path(tmp_path.anchor) / "proof" / "target"
     legacy_build = proof_target.parent / "build"
     if windows_proof:
         environment.update(dict.fromkeys(CARGO_WRAPPER_ENV_NAMES, "unowned-wrapper"))
