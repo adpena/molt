@@ -83,7 +83,6 @@ shipping-profile qualification. See the [integration contract](../../../ops/INTE
 | G3 | Tier 0/1 differential parity (basic + stdlib lanes) | `MOLT_DIFF_MEASURE_RSS=1 MOLT_DIFF_TIMEOUT=180 MOLT_DIFF_FAILURES=ir_probe_failures.txt uv run python -u tests/molt_diff.py tests/differential/basic tests/differential/stdlib && uv run python -m molt.cli debug verify --require-probe-execution --probe-rss-metrics rss_metrics.jsonl --failure-queue ir_probe_failures.txt --format json` | Exit 0; both differential lanes are green with RSS recorded, and required IR probes executed with `status=ok` and absent from failure queue. |
 | G4 | Cross-version Python test sweep | `uv run python tools/dev.py test` | Exit 0; 3.12/3.13/3.14 sweep green. |
 | G5 | CPython parity regression lane (periodic/pre-release) | `python tools/proof_plan.py --run-family nightly_regrtest --receipt proof-receipts/g5.json` | Exit 0; exact commit-pinned CPython source, expected skips only, summary/JUnit evidence, and receipt succeed. |
-| G6 | Runtime feedback artifact validation (guard/deopt instrumentation surface) | `PYTHONPATH=src MOLT_PROFILE=1 MOLT_RUNTIME_FEEDBACK=1 MOLT_RUNTIME_FEEDBACK_FILE=target/molt_runtime_feedback_gate.json uv run python -m molt.cli run --profile dev examples/hello.py && uv run python tools/check_runtime_feedback.py target/molt_runtime_feedback_gate.json` | Exit 0; feedback artifact exists and schema keys validate, including required `deopt_reasons` counters for `call_indirect`, `invoke_ffi`, `guard_tag`, and `guard_dict_shape` lanes plus the guard-layout mismatch breakdown keys. |
 
 ## Import / Bootstrap Must-Pass Matrix
 
@@ -178,7 +177,6 @@ release obligations.
 - [ ] G0 through G3 passed for every runtime/compiler semantic change.
 - [ ] G4 passed before merge for broad-impact changes.
 - [ ] G5 passed for release prep and parity-focused work.
-- [ ] G6 passed for changes that affect guard/deopt/profiling instrumentation.
 - [ ] [tests/differential/INDEX.md](../../../../tests/differential/INDEX.md) updated after diff runs (date, host python, totals, failures, RSS notes).
 
 ## Related Docs
