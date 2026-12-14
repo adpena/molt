@@ -360,13 +360,12 @@ All 369 unique `molt_*` functions imported via `Linkage::Import`, organized by c
 | `molt_staticmethod_new` | 1 | Low | |
 | `molt_property_new` | 1 | Low | |
 
-#### Attribute Access (13 functions)
+#### Attribute Access (12 functions)
 
 | Function | Decl count | Hot? | Notes |
 |----------|-----------|------|-------|
 | `molt_get_attr_ptr` | 1 | **Yes** | Field access by known offset |
 | `molt_get_attr_object_ic` | 1 | **Yes** | IC-based attribute lookup |
-| `molt_get_attr_special` | 1 | Moderate | `__xxx__` attributes |
 | `molt_get_attr_name` | 1 | Yes | Dynamic attribute by name |
 | `molt_get_attr_name_default` | 1 | Moderate | `getattr(obj, name, default)` |
 | `molt_has_attr_name` | 1 | Low | `hasattr()` |
