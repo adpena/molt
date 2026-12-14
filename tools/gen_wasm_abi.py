@@ -768,6 +768,41 @@ def render_runtime_fn_rs(data: dict) -> str:
             "}\n",
         ]
     )
+    # A fixed sequence takes a borrowed range, not positional objects.
+    # Carry preserved and first-class constructors on the same import.
+    constructors: dict[str, str] = {}
+    specs_by_name = {spec["runtime_name"]: spec for spec in specs}
+    for entry in data["runtime_import"]:
+        if "fixed_sequence_kinds" not in entry:
+            continue
+        symbol = _runtime_export_name(entry)
+        spec = specs_by_name[symbol]
+        kinds = entry["fixed_sequence_kinds"]
+        if (
+            not isinstance(kinds, list)
+            or not kinds
+            or spec["machine_params"] != ["i64", "i64"]
+            or spec["form"] != "helper"
+            or spec["result"] != "owned_object"
+            or execution[symbol]["context"] != "Attached"
+        ):
+            raise ValueError(f"{symbol}: invalid borrowed sequence ABI")
+        for kind in kinds:
+            if kind in constructors:
+                raise ValueError(f"ambiguous sequence constructor for {kind}")
+            constructors[kind] = _wire_kind_variant(symbol.removeprefix("molt_"))
+    lines.extend(
+        [
+            "/// Fixed sequence constructors take a borrowed word range.\n",
+            "pub const fn fixed_sequence_constructor(kind: molt_ir::OpKind) -> Option<RuntimeFn> {\n",
+            "    match kind {\n",
+            *(
+                f"        {_rust_op_kind(kind)} => Some(RuntimeFn::{target}),\n"
+                for kind, target in sorted(constructors.items())
+            ),
+            "        _ => None,\n    }\n}\n",
+        ]
+    )
     shared = runtime_boxed_op_specs(data)
     boxed = {spec["runtime_name"] for spec in specs if spec["form"] == "boxed"}
     lines.append(

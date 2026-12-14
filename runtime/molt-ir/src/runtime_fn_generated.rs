@@ -53829,6 +53829,16 @@ pub fn runtime_raw_abi(symbol: &str, arity: usize) -> Option<RuntimeFn> {
     let function = RuntimeFn::from_symbol(symbol)?;
     (function.form() == RuntimeCallForm::RawCall && function.params() == arity).then_some(function)
 }
+/// Fixed sequence constructors take a borrowed word range.
+pub const fn fixed_sequence_constructor(kind: crate::OpKind) -> Option<RuntimeFn> {
+    match kind {
+        crate::OpKind::BuildList => Some(RuntimeFn::ListFromValues),
+        crate::OpKind::BuildTuple => Some(RuntimeFn::TupleFromValues),
+        crate::OpKind::ListNew => Some(RuntimeFn::ListFromValues),
+        crate::OpKind::TupleNew => Some(RuntimeFn::TupleFromValues),
+        _ => None,
+    }
+}
 
 /// Explicitly admitted positional op calls; every target consumes this mapping.
 pub const RUNTIME_BOXED_OP_KINDS: &[crate::OpKind] = &[

@@ -15,6 +15,8 @@ pub mod pass_manager;
 pub mod passes;
 mod semantics;
 #[cfg(feature = "reference")]
+pub use semantics::ConstVal;
+#[cfg(feature = "reference")]
 pub use semantics::reference::{
     Completion, Effect, ExecutionHost, check_translation, execute_with,
 };

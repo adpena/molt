@@ -4722,12 +4722,14 @@ type = 2
 # length, never boxed operands.
 [[import]]
 name = "tuple_from_values"
+fixed_sequence_kinds = ["build_tuple", "tuple_new"]
 allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 3
 
 [[import]]
 name = "list_from_values"
+fixed_sequence_kinds = ["build_list", "list_new"]
 allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 3

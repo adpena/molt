@@ -5,6 +5,19 @@ use super::types::TirType;
 use crate::ir::GuardedDispatch;
 use crate::runtime_fn_generated::RuntimeFn;
 
+impl TirOp {
+    /// Both the preserved SimpleIR constructor and first-class TIR pass
+    /// the same contiguous range of borrowed object words to the runtime.
+    pub fn fixed_sequence_constructor(&self) -> Option<RuntimeFn> {
+        let kind = if self.opcode == OpCode::Copy {
+            self.origin?
+        } else {
+            super::op_kinds_generated::opcode_canonical_kind_table(self.opcode)?
+        };
+        crate::runtime_fn_generated::fixed_sequence_constructor(kind)
+    }
+}
+
 /// One identity/result authority for lifting and every TIR GPU call consumer.
 const GPU_RUNTIME_INTRINSICS: &[(crate::OpKind, RuntimeFn, TirType)] = &[
     (

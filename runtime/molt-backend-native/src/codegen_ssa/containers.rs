@@ -214,9 +214,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Lower a fixed container literal: `BuildList`, `BuildTuple`,
     /// `BuildDict` or `BuildSlice`.
     pub(crate) fn container_op(&mut self, b: &mut B, op: &TirOp) {
+        if let Some(constructor) = op.fixed_sequence_constructor() {
+            return self.fixed_sequence(b, op, constructor);
+        }
         match op.opcode {
-            OpCode::BuildList => self.fixed_sequence(b, op, RuntimeFn::ListFromValues),
-            OpCode::BuildTuple => self.fixed_sequence(b, op, RuntimeFn::TupleFromValues),
             OpCode::BuildDict => self.dict_literal(b, op),
             OpCode::BuildSlice => self.slice_literal(b, op),
             other => unreachable!("{other:?} is not a container literal"),
@@ -411,6 +412,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// availability and result custody. Answers false for a kind this family
     /// does not own, or for a malformed op the caller then refuses.
     pub(crate) fn container_preserved_op(&mut self, b: &mut B, op: &TirOp, kind: OpKind) -> bool {
+        if let Some(constructor) = op.fixed_sequence_constructor() {
+            self.fixed_sequence(b, op, constructor);
+            return true;
+        }
         match kind {
             OpKind::IterNextUnboxed => {
                 self.iterator_out_words(b, op, RuntimeFn::IterNextUnboxed, 1, "iter_next_unboxed")
@@ -430,14 +435,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                         panic!("{} must have a generated boxed ABI", function.symbol())
                     });
                 self.boxed_runtime_call(b, op, abi);
-                true
-            }
-            OpKind::ListNew => {
-                self.fixed_sequence(b, op, RuntimeFn::ListFromValues);
-                true
-            }
-            OpKind::TupleNew => {
-                self.fixed_sequence(b, op, RuntimeFn::TupleFromValues);
                 true
             }
             OpKind::DictNew => {

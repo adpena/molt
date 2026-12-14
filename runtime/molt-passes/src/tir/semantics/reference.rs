@@ -60,6 +60,8 @@ pub trait ExecutionHost {
     type Word: Clone;
     type Exception;
 
+    fn materialize(&mut self, value: Value) -> Result<Self::Word, String>;
+
     fn apply(
         &mut self,
         body: &TirFunction,
@@ -85,6 +87,10 @@ struct Immutable;
 impl ExecutionHost for Immutable {
     type Word = Value;
     type Exception = NumericFault;
+
+    fn materialize(&mut self, value: Value) -> Result<Value, String> {
+        Ok(value)
+    }
 
     fn predicate(&self, value: &Value) -> Option<bool> {
         truth(value)
@@ -303,7 +309,18 @@ impl<'a, W: Clone> Verified<'a, W> {
                 for id in &op.operands {
                     args.push(lookup(values, id)?);
                 }
-                let effect = host.apply(body, op, args).map_err(|error| {
+                let seed = opcode_sccp_constant_seed_rule_table(op.opcode);
+                let effect = if seed != SccpConstantSeedRule::None {
+                    literal(op, seed)
+                        .ok_or_else(|| format!("invalid or unsupported literal {seed:?}"))
+                        .and_then(|value| host.materialize(value))
+                        .map(Effect::One)
+                } else if crate::tir::passes::value_identity::copy_value_source(op).is_some() {
+                    Ok(Effect::One(args[0].clone()))
+                } else {
+                    host.apply(body, op, args)
+                }
+                .map_err(|error| {
                     format!(
                         "{} at {next:?}/{index} {:?} {:?} {:?} {:?}: {error}",
                         body.name, op.opcode, op.origin, op.runtime, op.source_span
@@ -479,10 +496,6 @@ fn step(
 ) -> Option<(Value, Option<Value>)> {
     use OpCode::*;
     use Value::{Bool as Bit, Float, Int};
-    let seed = opcode_sccp_constant_seed_rule_table(op.opcode);
-    if seed != SccpConstantSeedRule::None {
-        return literal(op, seed).map(|value| (value, None));
-    }
     if let Some(checked) = op.opcode.checked_binary() {
         let [Int(a), Int(b)] = args else { return None };
         let (low, overflow) = crate::tir::op_semantics::Arithmetic::from(checked).checked(*a, *b);
@@ -495,11 +508,6 @@ fn step(
         (FloorDiv | Mod, [Int(a), Int(b)]) if op.opcode == CallRuntime => {
             let (q, r) = crate::divmod::python_integer_divmod((*a).into(), (*b).into())?;
             Int(i64::try_from(if code == FloorDiv { q } else { r }).ok()?)
-        }
-        (Copy, [value, ..])
-            if crate::tir::passes::value_identity::copy_value_source(op).is_some() =>
-        {
-            value.clone()
         }
         (BoxVal, [value]) => value.clone(),
         (IsInlineInt, [v]) => Bit(inline(v)),

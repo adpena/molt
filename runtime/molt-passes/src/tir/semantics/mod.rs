@@ -28,7 +28,7 @@ pub(super) use self::ops::{evaluate_op, truth};
 /// Float bits preserve signed zero and NaN sign/payload; tuples compare their
 /// recursively immutable values without depending on allocation identity.
 #[derive(Debug, Clone)]
-pub(super) enum ConstVal {
+pub enum ConstVal {
     Int(i64),
     Float(f64),
     Bool(bool),

@@ -4,13 +4,13 @@
 
 use crate::builtins::functions::{attached_boxed_targets, runtime_callable_targets};
 use crate::test_support::RuntimeTestTransaction;
-use crate::{PyToken, alloc_list, dec_ref_bits, exception_pending};
+use crate::{PyToken, alloc_string, dec_ref_bits, exception_pending};
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use molt_ir::tir::call_targets::direct_boxed_runtime;
+use molt_ir::tir::ops::OpPayload;
 use molt_obj_model::MoltObject;
-use molt_passes::tir::passes::value_identity::copy_value_source;
 use molt_passes::tir::{
-    Completion, Effect, ExecutionHost, OpCode, TirFunction, TirModule, TirOp, TirType, ValueId,
+    Completion, ConstVal, Effect, ExecutionHost, OpCode, TirFunction, TirModule, TirOp, TirType,
     execute_with,
 };
 
@@ -65,6 +65,29 @@ impl ExecutionHost for Invocation<'_, '_> {
     type Word = Object;
     type Exception = ();
 
+    fn materialize(&mut self, value: ConstVal) -> Result<Object, String> {
+        let bits = match value {
+            ConstVal::Int(n) => crate::builtins::numbers::int_bits_from_i128(self.py, n.into()),
+            ConstVal::Float(n) => MoltObject::from_float(n).bits(),
+            ConstVal::Bool(bit) => MoltObject::from_bool(bit).bits(),
+            ConstVal::None => MoltObject::none().bits(),
+            ConstVal::Str(text) => {
+                let ptr = alloc_string(self.py, text.as_bytes());
+                if ptr.is_null() {
+                    return Err("failed to materialize text".into());
+                }
+                MoltObject::from_ptr(ptr).bits()
+            }
+            ConstVal::Tuple(_) | ConstVal::Range { .. } => {
+                return Err("compound constant requires a constructor".into());
+            }
+        };
+        if exception_pending(self.py) {
+            return Err("pending exception after materializing a literal".into());
+        }
+        Ok(self.adopt(bits))
+    }
+
     fn predicate(&self, value: &Object) -> Option<bool> {
         MoltObject::from_bits(value.0).as_bool()
     }
@@ -79,8 +102,31 @@ impl ExecutionHost for Invocation<'_, '_> {
         op: &TirOp,
         args: &[Object],
     ) -> Result<Effect<Object, ()>, String> {
-        if copy_value_source(op).is_some() {
-            return Ok(Effect::One(args[0]));
+        self.operands.clear();
+        self.operands.extend(args.iter().map(|word| word.0));
+        if let Some(constructor) = op.fixed_sequence_constructor() {
+            use crate::object::builders::{
+                molt_list_from_values_attached_body, molt_tuple_from_values_attached_body,
+            };
+            let address = crate::provenance::abi::expose_address(self.operands.as_ptr());
+            let count = self.operands.len() as u64;
+            // SAFETY: this range stays live and borrowed for the synchronous
+            // constructor call. The invocation owns all operand credits.
+            let bits = unsafe {
+                match constructor {
+                    RuntimeFn::ListFromValues => {
+                        molt_list_from_values_attached_body(self.py, address, count)
+                    }
+                    RuntimeFn::TupleFromValues => {
+                        molt_tuple_from_values_attached_body(self.py, address, count)
+                    }
+                    other => return Err(format!("unbound sequence constructor {other:?}")),
+                }
+            };
+            if exception_pending(self.py) {
+                return Err(format!("pending exception in {constructor:?}"));
+            }
+            return Ok(Effect::One(self.adopt(bits)));
         }
         let runtime = if op.opcode == OpCode::CallRuntime {
             op.runtime
@@ -91,8 +137,6 @@ impl ExecutionHost for Invocation<'_, '_> {
             .and_then(RuntimeFn::boxed_abi)
             .filter(|abi| abi.arity() == args.len() && abi.result == RuntimeBoxedReturn::OwnedValue)
             .ok_or_else(|| format!("no owned positional ABI for {runtime:?}"))?;
-        self.operands.clear();
-        self.operands.extend(args.iter().map(|word| word.0));
         // SAFETY: the invocation holds the attached token and all credits.
         // Only object inputs and previously admitted object results enter
         // registers. The generated call selects both target and signature.
@@ -115,20 +159,20 @@ impl ExecutionHost for Invocation<'_, '_> {
 #[test]
 fn length_after_alias_append_observes_the_writer() {
     let mut body = TirFunction::new(
-        "length_after_writer".into(),
-        vec![TirType::DynBox; 2],
+        molt_ir::PROGRAM_ENTRY_SYMBOL.into(),
+        vec![],
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let list = ValueId(0);
-    let item = ValueId(1);
-    let [alias, before, ignored, after] = std::array::from_fn(|_| {
+    let [list, item, alias, before, ignored, after] = std::array::from_fn(|_| {
         let id = body.fresh_value();
         body.value_types.insert(id, TirType::DynBox);
         id
     });
     let entry = body.block_mut(body.entry_block);
     entry.ops = vec![
+        TirOp::new(OpCode::BuildList, vec![], vec![list]),
+        TirOp::new(OpCode::ConstInt, vec![], vec![item]).with_payload(OpPayload::Int(7)),
         TirOp::new(OpCode::Copy, vec![list], vec![alias]),
         TirOp::new(OpCode::CallRuntime, vec![list], vec![before]).with_runtime(RuntimeFn::Len),
         TirOp::new(OpCode::CallRuntime, vec![alias, item], vec![ignored])
@@ -145,19 +189,8 @@ fn length_after_alias_append_observes_the_writer() {
             owned: Vec::new(),
             operands: Vec::new(),
         };
-        let ptr = alloc_list(py, &[]);
-        assert!(!ptr.is_null());
-        let items = host.adopt(MoltObject::from_ptr(ptr).bits());
-        let item = Object(MoltObject::from_int(7).bits());
-        let outcome = execute_with(
-            &module,
-            module.ids[0],
-            &mut host,
-            &[items, item],
-            64,
-            |_| {},
-        )
-        .expect("execute the length writer");
+        let outcome = execute_with(&module, module.ids[0], &mut host, &[], 64, |_| {})
+            .expect("execute the length writer");
         let Completion::Return(words) = outcome else {
             panic!("unexpected exception")
         };
