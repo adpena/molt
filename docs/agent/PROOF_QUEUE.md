@@ -103,8 +103,8 @@ Python-unit matrix job, so ordinary unit partitions do not divide their memory
 slice. Local Mac family execution requires an explicit `--matrix-cell` because
 both tooling and compiled cells match that host. The additional job repeats
 setup and environment provisioning; its 43-minute budget, hosted capacity and
-cold completion still require actual qualification. The standard arm64
-[`macos-14` runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+cold completion still require actual qualification. The standard macOS 27 Arm64
+[`xcode-27` runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 declares 7 GB of memory. Local execution under an equal byte cap can establish
 that bounded memory cell; runner speed, cold setup and hosted acceptance still
 require the real CI receipt.
@@ -2197,7 +2197,7 @@ entries.
 Retention keeps all files of these runs:
 
 - unresolved rows: `queued`, `dispatched`, `running` and `stale`;
-- `failed` rows, whose logs diagnosis and `tools/apparatus_ledger.py` read;
+- `failed` rows, whose logs diagnosis reads;
 - runs pinned by a `retain` note;
 - parents of an unresolved row;
 - rows whose custody retention cannot prove: a log or summary outside this

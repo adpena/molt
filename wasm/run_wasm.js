@@ -1970,6 +1970,7 @@ const SOCKET_RPC_TIMEOUT_MS = 30000;
 const AF_INET = SOCKET_ABI.AF_INET;
 const AF_INET6 = SOCKET_ABI.AF_INET6;
 const AF_UNIX = SOCKET_ABI.AF_UNIX;
+const ADDRESS_LAYOUT = SOCKET_ABI.ADDRESS_LAYOUT;
 const SOCK_STREAM = SOCKET_ABI.SOCK_STREAM;
 const SOCK_DGRAM = SOCKET_ABI.SOCK_DGRAM;
 const SOL_SOCKET = SOCKET_ABI.SOL_SOCKET;
@@ -2087,25 +2088,29 @@ const parseIPv6 = (text) => {
 
 const decodeSockaddr = (value) => {
   const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value || []);
-  if (!bytes || bytes.length < 4) {
+  if (!bytes || bytes.length < ADDRESS_LAYOUT.PREFIX_BYTES) {
     throw new Error('invalid sockaddr');
   }
-  const family = bytes.readUInt16LE(0);
-  const port = bytes.readUInt16LE(2);
+  const family = bytes.readUInt16LE(ADDRESS_LAYOUT.FAMILY);
+  const port = bytes.readUInt16LE(ADDRESS_LAYOUT.PORT);
   if (family === AF_INET) {
-    if (bytes.length < 8) {
+    if (bytes.length < ADDRESS_LAYOUT.V4_BYTES) {
       throw new Error('invalid IPv4 sockaddr');
     }
-    const host = `${bytes[4]}.${bytes[5]}.${bytes[6]}.${bytes[7]}`;
+    const host = bytes
+      .subarray(ADDRESS_LAYOUT.V4_OCTETS, ADDRESS_LAYOUT.V4_BYTES)
+      .join('.');
     return { family, host, port };
   }
   if (family === AF_INET6) {
-    if (bytes.length < 28) {
+    if (bytes.length < ADDRESS_LAYOUT.V6_BYTES) {
       throw new Error('invalid IPv6 sockaddr');
     }
-    const flowinfo = bytes.readUInt32LE(4);
-    const scopeId = bytes.readUInt32LE(8);
-    const host = ipv6ToString(bytes.subarray(12, 28));
+    const flowinfo = bytes.readUInt32LE(ADDRESS_LAYOUT.V6_FLOWINFO);
+    const scopeId = bytes.readUInt32LE(ADDRESS_LAYOUT.V6_SCOPE_ID);
+    const host = ipv6ToString(
+      bytes.subarray(ADDRESS_LAYOUT.V6_OCTETS, ADDRESS_LAYOUT.V6_BYTES),
+    );
     return { family, host, port, flowinfo, scopeId };
   }
   if (family === AF_UNIX) {
@@ -2119,27 +2124,27 @@ const encodeSockaddr = (addr) => {
   const family = addr.family || 0;
   const port = addr.port || 0;
   if (family === AF_INET) {
-    const bytes = Buffer.alloc(8);
-    bytes.writeUInt16LE(AF_INET, 0);
-    bytes.writeUInt16LE(port, 2);
+    const bytes = Buffer.alloc(ADDRESS_LAYOUT.V4_BYTES);
+    bytes.writeUInt16LE(AF_INET, ADDRESS_LAYOUT.FAMILY);
+    bytes.writeUInt16LE(port, ADDRESS_LAYOUT.PORT);
     const ip = parseIPv4(addr.host || addr.address || '0.0.0.0');
     if (!ip) {
       throw new Error('invalid IPv4 address');
     }
-    bytes.set(ip, 4);
+    bytes.set(ip, ADDRESS_LAYOUT.V4_OCTETS);
     return bytes;
   }
   if (family === AF_INET6) {
-    const bytes = Buffer.alloc(28);
-    bytes.writeUInt16LE(AF_INET6, 0);
-    bytes.writeUInt16LE(port, 2);
-    bytes.writeUInt32LE(addr.flowinfo || 0, 4);
-    bytes.writeUInt32LE(addr.scopeId || addr.scopeid || 0, 8);
+    const bytes = Buffer.alloc(ADDRESS_LAYOUT.V6_BYTES);
+    bytes.writeUInt16LE(AF_INET6, ADDRESS_LAYOUT.FAMILY);
+    bytes.writeUInt16LE(port, ADDRESS_LAYOUT.PORT);
+    bytes.writeUInt32LE(addr.flowinfo || 0, ADDRESS_LAYOUT.V6_FLOWINFO);
+    bytes.writeUInt32LE(addr.scopeId || addr.scopeid || 0, ADDRESS_LAYOUT.V6_SCOPE_ID);
     const parsed = parseIPv6(addr.host || addr.address || '::');
     if (!parsed) {
       throw new Error('invalid IPv6 address');
     }
-    bytes.set(parsed.bytes, 12);
+    bytes.set(parsed.bytes, ADDRESS_LAYOUT.V6_OCTETS);
     return bytes;
   }
   throw new Error('unsupported address family');

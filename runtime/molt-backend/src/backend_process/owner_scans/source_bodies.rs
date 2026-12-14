@@ -3,8 +3,8 @@ use crate::backend_process::syntax_facts::{content_digest, write_record_bytes};
 use crate::backend_process::syntax_facts::{is_sha256, source_key, text_key};
 use molt_backend::source_bodies::ModuleImportPolicy;
 use molt_backend::source_bodies::{
-    AllocationRows, BodyRefusal, CallableBodies, FieldRows, RefusedBody, SourceFrameBody, SourceOp,
-    lower_callable_bodies, valid_global_layout,
+    BodyRefusal, CallableBodies, RefusedBody, SourceFrameBody, SourceOp, lower_callable_bodies,
+    valid_global_layout,
 };
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::ProgramSource;
@@ -15,15 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 type Key = (u32, u32, u32, u32, &'static str);
-type EncodedCall<'a> = (
-    usize,
-    Key,
-    Key,
-    &'a str,
-    Option<usize>,
-    Option<AllocationRows<'a>>,
-);
-type EncodedField<'a> = (usize, Option<Key>, &'a str, FieldRows<'a>);
+type EncodedDecline<'a> = (Option<u32>, &'static str, &'a str);
 type EncodedCapture<'a> = (Key, usize, &'a [(usize, usize)]);
 
 #[derive(Serialize)]
@@ -36,8 +28,7 @@ struct Body<'a> {
     captures: Vec<EncodedCapture<'a>>,
     frame_without_optional_captures: Option<SourceFrameBody>,
     nested: Option<&'a molt_backend::source_bodies::NestedBody>,
-    calls: Vec<EncodedCall<'a>>,
-    fields: Vec<EncodedField<'a>>,
+    declines: Vec<EncodedDecline<'a>>,
 }
 
 #[derive(Serialize)]
@@ -225,32 +216,10 @@ fn store_body_record(
                         .collect(),
                     ops: (frame.is_none() && body.nested.is_none()).then_some(body.ops.as_slice()),
                     nested: body.nested.as_deref(),
-                    calls: body
-                        .calls
+                    declines: body
+                        .declines
                         .iter()
-                        .map(|site| {
-                            (
-                                site.row,
-                                site.call.coordinates(),
-                                site.read.coordinates(),
-                                site.binding.as_str(),
-                                site.positional,
-                                site.positional
-                                    .map(|_| AllocationRows(site, &body.ops[site.row])),
-                            )
-                        })
-                        .collect(),
-                    fields: body
-                        .fields
-                        .iter()
-                        .map(|site| {
-                            (
-                                site.row,
-                                site.constructor.map(SourceKey::coordinates),
-                                site.attribute.as_str(),
-                                FieldRows(site, &body.ops[site.row]),
-                            )
-                        })
+                        .map(|site| (site.line, site.missing.name(), site.name.as_str()))
                         .collect(),
                     locals: &body.locals,
                     captures: body

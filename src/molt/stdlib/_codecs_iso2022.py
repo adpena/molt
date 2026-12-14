@@ -3,20 +3,7 @@
 from __future__ import annotations
 
 
-import codecs as _py_codecs
-
-
-class _MultibyteCodec:
-    def __init__(self, encoding: str):
-        self.encoding = encoding
-
-    def encode(self, input, errors="strict"):
-        out = _py_codecs.encode(input, self.encoding, errors)
-        return out, len(input)
-
-    def decode(self, input, errors="strict"):
-        out = _py_codecs.decode(input, self.encoding, errors)
-        return out, len(input)
+from _multibytecodec import MultibyteCodec as _MultibyteCodec
 
 
 class _BuiltinFunctionOrMethod:

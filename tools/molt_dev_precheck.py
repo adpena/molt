@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -44,6 +44,7 @@ from tools.molt_dev_common import _ok, _say, _step, _warn
 from tools import molt_dev_policy
 from tools.molt_dev_policy import (
     GATES_CONFIG_NAME,
+    Deferred,
     GateConfig,
     PrecheckBudget,
     SelectedGate,
@@ -301,6 +302,10 @@ class PrecheckResult:
     carried: tuple[dict, ...] = ()
     # Data readers of the change that presubmit leaves to postsubmit.
     postsubmit_only: tuple[str, ...] = ()
+    # Selected gates this host cannot prove, each with the cell that owns it.
+    # A deferral is not a failure; a red failure among them still blocks
+    # through ``red_failures_left``, which reads ``passed``.
+    deferred: tuple[Deferred, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -338,6 +343,7 @@ def merge_precheck(first: PrecheckResult, later: PrecheckResult) -> PrecheckResu
         refusal=later.refusal,
         runs=(*first.runs, *later.runs),
         seconds=(*first.seconds, *later.seconds),
+        deferred=tuple(dict.fromkeys((*first.deferred, *later.deferred))),
     )
 
 
@@ -380,6 +386,12 @@ def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
             ]
         if run.failure is not None:
             lines.append(run.failure)
+    # A deferral is not a failure: it names the cell that proves the gate.
+    lines += [
+        f"deferred | - | - | {item.owner or 'no proof cell'}: "
+        f"{display(item.command.command)[:120]}"
+        for item in result.deferred
+    ]
     return "\n".join(lines), failed
 
 
@@ -409,6 +421,31 @@ def _write_refused_record(
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return record
+
+
+class FarmQueued(StrEnum):
+    """What a precheck does when the farm would queue its gates. These are
+    the only outcomes; the precheck prints the one it took, once."""
+
+    # Every queued gate runs on this host.
+    RUN_HERE = "run here"
+    # Gates this host can run run here; gates bound to the farm's OS wait.
+    SPLIT = "run here, farm-only gates wait"
+
+
+def _farm_wait(repo: Path, gates: Sequence[SelectedGate]) -> str | None:
+    """Why the farm's best host would queue ``gates`` (no slot, or no room
+    beyond the busy slots' declared growth), or None if it admits them now."""
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import place_run
+
+    selected, placement = place_run(repo, FarmPurpose.PRECHECK, gates)
+    facts = placement["candidates"][selected]
+    if facts.get("wait_target"):
+        return f"{selected}: no free slot or room beyond the busy slots"
+    if facts.get("wait_resources"):
+        return f"{selected}: memory is committed to other work"
+    return None
 
 
 def precheck_landing(
@@ -625,15 +662,6 @@ def precheck_landing(
         if static
         else []
     )
-    if red_landing and prepared.deferred:
-        runs.append(
-            GateRun(
-                "deferred",
-                checked.output_dir / "deferred",
-                tuple(item.command for item in prepared.deferred),
-                failure="\n".join(item.diagnostic() for item in prepared.deferred),
-            )
-        )
 
     def seconds() -> tuple[tuple[str, float], ...]:
         return tuple((shown, elapsed) for elapsed, shown in gate_seconds)
@@ -649,6 +677,7 @@ def precheck_landing(
             waived=waived,
             carried=carried,
             postsubmit_only=postsubmit_only,
+            deferred=tuple(prepared.deferred),
         )
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
@@ -661,6 +690,14 @@ def precheck_landing(
 
         farm_foreign = config.foreign_cells(farm_host)
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
+        if remote and (wait := _farm_wait(repo, remote)) is not None:
+            # 2026-12-13: a precheck waited 39.5 minutes for room a 2.5-hour
+            # postsubmit held, then failed a 7.4 s test. What this host can
+            # run runs here; only gates bound to the farm's OS wait for it.
+            here = config.foreign_cells()
+            remote = [gate for gate in remote if not config.runs_on(gate, here)]
+            choice = FarmQueued.SPLIT if remote else FarmQueued.RUN_HERE
+            _warn(f"farm queued ({wait}): {choice.value}, {len(remote)} gate(s) wait")
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
@@ -713,6 +750,7 @@ def precheck_landing(
                 waived=waived,
                 carried=carried,
                 postsubmit_only=postsubmit_only,
+                deferred=tuple(prepared.deferred),
             )
     # Only the capacity verdict is a refusal; any other fault stays a fault.
     cargo_outputs = config.cargo_outputs(prepared.environments, trial)
@@ -728,6 +766,7 @@ def precheck_landing(
             waived=waived,
             carried=carried,
             postsubmit_only=postsubmit_only,
+            deferred=tuple(prepared.deferred),
         )
         _warn(result.report())
         return result
@@ -801,6 +840,7 @@ def precheck_landing(
         waived=waived,
         carried=carried,
         postsubmit_only=postsubmit_only,
+        deferred=tuple(prepared.deferred),
     )
     if refusal is not None:
         _warn(result.report())

@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 use super::*;
@@ -283,7 +284,9 @@ pub(crate) fn molt_builtin_type_attached_body(_py: &crate::PyToken<'_>, tag_bits
                 );
             }
         };
-        let Some(bits) = builtin_type_bits(_py, tag) else {
+        let Some(bits) = molt_codegen_abi::BuiltinTypeTag::from_abi(tag)
+            .and_then(|tag| builtin_type_bits(_py, tag))
+        else {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "unknown builtin type tag");
         };
         if trace_builtin_type_enabled() {

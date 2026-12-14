@@ -1001,7 +1001,7 @@ def test_presubmit_binds_shared_files_to_the_executing_hosts_cell(
     )
     assert presubmit.run[shared].cells == ("linux-unit",)
     assert [(envelope.cells, envelope.targets) for envelope in presubmit.foreign] == [
-        (("other-os",), (hosted,))
+        (("other-os",), (shared, hosted))
     ]
     postsubmit = graph_selection(
         landing_graph,
@@ -1794,13 +1794,14 @@ def test_presubmit_selects_tests_that_reach_the_changed_definition(
     assert "tests/test_other.py" not in refined.importers
     # Postsubmit still selects every dependent.
     assert "tests/test_other.py" in graph.select(changed)
-    # A conftest that holds the whole module (an attribute call the graph
-    # cannot resolve) still reaches every test only through harness setup.
+    # A conftest that holds the whole module (the module used as a value, not
+    # as plain ``helpers.attr`` reads) still reaches every test only through
+    # harness setup.
     conftest = root / "tests/conftest.py"
     conftest.write_text(
         "import pytest\nfrom pkg import helpers\n\n"
         "@pytest.fixture(autouse=True)\ndef every_test():\n"
-        "    return helpers.fixture_value()\n",
+        "    return getattr(helpers, 'fixture_value')()\n",
         encoding="utf-8",
     )
     _git(root, "add", "-A")

@@ -11,6 +11,14 @@ use std::process::Command;
 /// Bind explicit fixture declarations to the same generated physical ABI as
 /// the object under test. Signatures and arguments remain fixture-authored.
 pub fn bind_execution_abi_source(source: &str) -> String {
+    let source = if source.contains("@THREAD_RECORD_STORAGE@") {
+        source.replace(
+            "@THREAD_RECORD_STORAGE@",
+            &thread_record_fixture_source(source),
+        )
+    } else {
+        source.to_owned()
+    };
     let source = source
         .replace(
             "@EXECUTION_SUFFIX@",
@@ -52,23 +60,88 @@ pub fn bind_execution_abi_source(source: &str) -> String {
     })
 }
 
+/// The record type and the accessors `provider` calls, so no emitted item is
+/// dead in any provider.
+fn thread_record_fixture_source(provider: &str) -> String {
+    use molt_codegen_abi::{
+        CompiledRefcountAdmission, NO_VIRTUAL_EXCEPTION_DEPTH, SEQUENCE_STORAGE_WORD_BYTES,
+        THREAD_RECORD_BYTES, THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
+        THREAD_RECORD_FRAME_TOP_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
+        THREAD_RECORD_PENDING_WORK_PTR_OFFSET, THREAD_RECORD_RECURSION_DEPTH_OFFSET,
+        THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET, THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
+        ThreadRecordWord,
+    };
+
+    let fields = [
+        ("pending", "u8", THREAD_RECORD_EXCEPTION_PENDING_OFFSET),
+        ("invocation", "u64", THREAD_RECORD_PENDING_INVOCATION_OFFSET),
+        ("work", "u64", THREAD_RECORD_PENDING_WORK_PTR_OFFSET),
+        ("frame_top", "u64", THREAD_RECORD_FRAME_TOP_OFFSET),
+        ("depth", "u64", THREAD_RECORD_RECURSION_DEPTH_OFFSET),
+        ("limit", "u64", THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET),
+    ];
+    let accessors = fields
+        .into_iter()
+        .filter(|(name, _, _)| provider.contains(&format!("FixtureThreadRecord::{name}(")))
+        .map(|(name, storage, offset)| {
+            format!(
+                r#"
+    unsafe fn {name}(record: *mut Self) -> *mut {storage} {{
+        unsafe {{ record.cast::<u8>().add({offset}).cast() }}
+    }}
+"#
+            )
+        })
+        .collect::<String>();
+    let word_bytes = size_of::<u64>();
+    format!(
+        r#"
+#[repr(C, align({alignment}))]
+struct FixtureThreadRecord([u64; {words}]);
+impl FixtureThreadRecord {{
+    const fn new() -> Self {{
+        let mut words = [0; {words}];
+        words[{refcount_word}] = {runtime_refcount};
+        words[{virtual_depth_word}] = {no_virtual_depth};
+        Self(words)
+    }}
+{accessors}
+}}
+"#,
+        alignment = SEQUENCE_STORAGE_WORD_BYTES,
+        words = THREAD_RECORD_BYTES / word_bytes,
+        refcount_word = ThreadRecordWord::RefcountAdmission.offset() as usize / word_bytes,
+        runtime_refcount = CompiledRefcountAdmission::Runtime as u64,
+        virtual_depth_word = THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as usize / word_bytes,
+        no_virtual_depth = NO_VIRTUAL_EXCEPTION_DEPTH,
+    )
+}
+
 /// A real context header shared by the provider and its host harness. The
 /// provider expression resolves its independent thread-record oracle. This
 /// getter is a host control boundary, not an attached Python callable.
 pub fn execution_context_fixture_source(thread_record_expression: &str) -> String {
+    use molt_codegen_abi::{
+        ATTACHED_CONTEXT_THREAD_RECORD_OFFSET, AttachedExecutionContextStorage,
+    };
+
     format!(
         r#"
-#[repr(C)]
-struct FixtureExecutionContext {{ thread_record: u64 }}
-static mut FIXTURE_EXECUTION_CONTEXT: FixtureExecutionContext = FixtureExecutionContext {{ thread_record: 0 }};
+#[repr(C, align({alignment}))]
+struct FixtureExecutionContext([u8; {bytes}]);
+static mut FIXTURE_EXECUTION_CONTEXT: FixtureExecutionContext = FixtureExecutionContext([0; {bytes}]);
 #[no_mangle]
 pub extern "C" fn fixed_execution_context() -> u64 {{
     unsafe {{
-        FIXTURE_EXECUTION_CONTEXT.thread_record = {thread_record_expression};
-        core::ptr::addr_of!(FIXTURE_EXECUTION_CONTEXT) as u64
+        let context = core::ptr::addr_of_mut!(FIXTURE_EXECUTION_CONTEXT);
+        context.cast::<u8>().add({record}).cast::<u64>().write({thread_record_expression});
+        context as u64
     }}
 }}
-"#
+"#,
+        alignment = align_of::<AttachedExecutionContextStorage>(),
+        bytes = size_of::<AttachedExecutionContextStorage>(),
+        record = ATTACHED_CONTEXT_THREAD_RECORD_OFFSET,
     )
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::class_layout::{try_is_real_instance, try_is_real_subtype};
 use crate::object::seq_access::with_immutable_tuple_slice;
 
@@ -31,18 +32,19 @@ pub(crate) fn call_vararg_args(
 
 /// Keyword names and their retained source values share one callback lifetime.
 pub(crate) struct CallKeywords<'a, 'py> {
-    names: Vec<String>,
     entries: crate::object::seq_access::PinnedSequenceSnapshot<'a, 'py>,
 }
 
 impl CallKeywords<'_, '_> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.names.is_empty()
+        self.entries.is_empty()
     }
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &u64)> {
-        self.names
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.entries
+            .as_chunks::<2>()
+            .0
             .iter()
-            .zip(self.entries.as_chunks::<2>().0.iter().map(|row| &row[1]))
+            .map(|&[name, value]| (name, value))
     }
 }
 
@@ -70,25 +72,15 @@ pub(crate) fn call_vararg_kwargs<'a, 'py>(
             crate::object::ops_dict::DictSnapshotKind::Entries,
         )
     }?;
-    let mut entries = Vec::with_capacity(order.len() / 2);
-    for pair in order.chunks(2) {
-        if pair.len() != 2 {
-            continue;
+    for &[name, _] in order.as_chunks::<2>().0 {
+        if !obj_from_bits(name)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_STRING })
+        {
+            return raise_exception::<_>(_py, BuiltinExc::TypeError, "keywords must be strings");
         }
-        let key_name = match string_obj_to_owned(obj_from_bits(pair[0])) {
-            Some(name) => name,
-            None => {
-                let _ =
-                    raise_exception::<u64>(_py, BuiltinExc::TypeError, "keywords must be strings");
-                return None;
-            }
-        };
-        entries.push(key_name);
     }
-    Some(CallKeywords {
-        names: entries,
-        entries: order,
-    })
+    Some(CallKeywords { entries: order })
 }
 
 fn copy_kwds_mapping(_py: &PyToken<'_>, kwds_bits: u64) -> Option<u64> {
@@ -536,21 +528,24 @@ pub(crate) fn molt_types_get_original_bases_attached_body(
         // Lib/types.py uses the normal namespace protocol, not an inherited
         // __orig_bases__ lookup or a storage-tag type test. This also permits
         // metaclass overrides and objects implementing that exact protocol.
-        let read = |object, name: &[u8]| {
-            let name = ExceptionValue::adopt(_py, dynamic_attr_name_bits(_py, name)?);
-            crate::builtins::attributes::get_attr_name(_py, object, name.bits())
+        let read = |object, name: crate::NameId| {
+            let name = name.bits(_py);
+            if name == 0 {
+                return None;
+            }
+            crate::builtins::attributes::get_attr_name(_py, object, name)
                 .ok()
                 .map(|value| ExceptionValue::adopt(_py, value))
         };
         let result = (|| {
-            let namespace = read(cls_bits, b"__dict__")?;
-            let get = read(namespace.bits(), b"get");
+            let namespace = read(cls_bits, crate::NameId::DunderDict)?;
+            let get = read(namespace.bits(), crate::NameId::Get);
             // Attribute lookup has consumed the namespace receiver. The bound
             // method, if any, owns it across the following eager default lookup.
             drop(namespace);
             let get = get?;
             let name = ExceptionValue::adopt(_py, crate::NameId::DunderOrigBases.owned_bits(_py)?);
-            let bases = read(cls_bits, b"__bases__")?;
+            let bases = read(cls_bits, crate::NameId::DunderBases)?;
             let result = ExceptionValue::adopt(_py, unsafe {
                 call_callable2(_py, get.bits(), name.bits(), bases.bits())
             });
@@ -576,7 +571,7 @@ pub(crate) fn molt_types_get_original_bases_attached_body(
         if exception_pending(_py) {
             return MoltObject::none().bits();
         }
-        let Some(name) = read(class.bits(), b"__name__") else {
+        let Some(name) = read(class.bits(), crate::NameId::DunderName) else {
             return MoltObject::none().bits();
         };
         let rendered = crate::object::ops_format::format_obj_bytes(_py, obj_from_bits(name.bits()));
@@ -643,8 +638,8 @@ pub(crate) fn molt_types_prepare_class_attached_body(
         let mut has_bases = positional.len() >= 2;
         let mut has_kwds = positional.len() >= 3;
         for (key, val_bits) in keywords.iter() {
-            match key.as_str() {
-                "name" => {
+            match crate::NameId::from_bits(_py, key) {
+                Some(crate::NameId::Name) => {
                     if has_name {
                         return raise_exception::<_>(
                             _py,
@@ -652,10 +647,10 @@ pub(crate) fn molt_types_prepare_class_attached_body(
                             "prepare_class() got multiple values for argument 'name'",
                         );
                     }
-                    name_bits = *val_bits;
+                    name_bits = val_bits;
                     has_name = true;
                 }
-                "bases" => {
+                Some(crate::NameId::Bases) => {
                     if has_bases {
                         return raise_exception::<_>(
                             _py,
@@ -663,10 +658,10 @@ pub(crate) fn molt_types_prepare_class_attached_body(
                             "prepare_class() got multiple values for argument 'bases'",
                         );
                     }
-                    bases_bits = *val_bits;
+                    bases_bits = val_bits;
                     has_bases = true;
                 }
-                "kwds" => {
+                Some(crate::NameId::Kwds) => {
                     if has_kwds {
                         return raise_exception::<_>(
                             _py,
@@ -674,10 +669,12 @@ pub(crate) fn molt_types_prepare_class_attached_body(
                             "prepare_class() got multiple values for argument 'kwds'",
                         );
                     }
-                    kwds_arg_bits = *val_bits;
+                    kwds_arg_bits = val_bits;
                     has_kwds = true;
                 }
                 _ => {
+                    let key =
+                        string_obj_to_owned(obj_from_bits(key)).expect("validated keyword name");
                     let msg = format!(
                         "prepare_class() got an unexpected keyword argument '{}'",
                         key
@@ -750,8 +747,8 @@ pub(crate) fn molt_types_resolve_bases_attached_body(
         let mut bases_bits = positional.first().copied().unwrap_or(0);
         let mut has_bases = !positional.is_empty();
         for (key, val_bits) in keywords.iter() {
-            match key.as_str() {
-                "bases" => {
+            match crate::NameId::from_bits(_py, key) {
+                Some(crate::NameId::Bases) => {
                     if has_bases {
                         return raise_exception::<_>(
                             _py,
@@ -759,10 +756,12 @@ pub(crate) fn molt_types_resolve_bases_attached_body(
                             "resolve_bases() got multiple values for argument 'bases'",
                         );
                     }
-                    bases_bits = *val_bits;
+                    bases_bits = val_bits;
                     has_bases = true;
                 }
                 _ => {
+                    let key =
+                        string_obj_to_owned(obj_from_bits(key)).expect("validated keyword name");
                     let msg = format!(
                         "resolve_bases() got an unexpected keyword argument '{}'",
                         key
@@ -973,8 +972,8 @@ pub(crate) fn molt_types_new_class_attached_body(
         let mut has_kwds = positional.len() >= 3;
         let mut has_exec = positional.len() >= 4;
         for (key, val_bits) in keywords.iter() {
-            match key.as_str() {
-                "name" => {
+            match crate::NameId::from_bits(_py, key) {
+                Some(crate::NameId::Name) => {
                     if has_name {
                         return raise_exception::<_>(
                             _py,
@@ -982,10 +981,10 @@ pub(crate) fn molt_types_new_class_attached_body(
                             "new_class() got multiple values for argument 'name'",
                         );
                     }
-                    name_bits = *val_bits;
+                    name_bits = val_bits;
                     has_name = true;
                 }
-                "bases" => {
+                Some(crate::NameId::Bases) => {
                     if has_bases {
                         return raise_exception::<_>(
                             _py,
@@ -993,10 +992,10 @@ pub(crate) fn molt_types_new_class_attached_body(
                             "new_class() got multiple values for argument 'bases'",
                         );
                     }
-                    bases_bits = *val_bits;
+                    bases_bits = val_bits;
                     has_bases = true;
                 }
-                "kwds" => {
+                Some(crate::NameId::Kwds) => {
                     if has_kwds {
                         return raise_exception::<_>(
                             _py,
@@ -1004,10 +1003,10 @@ pub(crate) fn molt_types_new_class_attached_body(
                             "new_class() got multiple values for argument 'kwds'",
                         );
                     }
-                    kwds_arg_bits = *val_bits;
+                    kwds_arg_bits = val_bits;
                     has_kwds = true;
                 }
-                "exec_body" => {
+                Some(crate::NameId::ExecBody) => {
                     if has_exec {
                         return raise_exception::<_>(
                             _py,
@@ -1015,10 +1014,12 @@ pub(crate) fn molt_types_new_class_attached_body(
                             "new_class() got multiple values for argument 'exec_body'",
                         );
                     }
-                    exec_body_bits = *val_bits;
+                    exec_body_bits = val_bits;
                     has_exec = true;
                 }
                 _ => {
+                    let key =
+                        string_obj_to_owned(obj_from_bits(key)).expect("validated keyword name");
                     let msg = format!("new_class() got an unexpected keyword argument '{}'", key);
                     return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg);
                 }
@@ -1109,11 +1110,8 @@ mod keyword_snapshot_tests {
                 unsafe { (*header_from_obj_ptr(value_ptr)).ref_count_snapshot() },
                 2
             );
-            let pairs: Vec<_> = keywords
-                .iter()
-                .map(|(name, value)| (name.as_str(), *value))
-                .collect();
-            assert_eq!(pairs, vec![("selected", value)]);
+            let pairs: Vec<_> = keywords.iter().collect();
+            assert_eq!(pairs, vec![(name, value)]);
             drop(keywords);
             assert_eq!(
                 unsafe { (*header_from_obj_ptr(value_ptr)).ref_count_snapshot() },
@@ -1146,7 +1144,7 @@ mod native_base_tests {
                     ),
                 ] {
                     let mut slots = [PyType_Slot {
-                        slot: 0,
+                        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                         pfunc: std::ptr::null_mut(),
                     }];
                     let mut spec = PyType_Spec {
@@ -1166,7 +1164,7 @@ mod native_base_tests {
                     let bases = MoltObject::from_ptr(alloc_tuple(py, &[class])).bits();
                     dec_ref_bits(py, class);
                     let child_name = dynamic_attr_name_bits(py, b"NativeChild").unwrap();
-                    let count = (*native.as_ptr()).ob_refcnt;
+                    let count = (*native.as_ptr()).refcount.get();
                     for _ in 0..2 {
                         let original_bases = molt_types_get_original_bases_attached_body(py, class);
                         assert!(!exception_pending(py));
@@ -1220,7 +1218,7 @@ mod native_base_tests {
                             dec_ref_bits(py, bits);
                         }
                         assert_eq!(
-                            (*native.as_ptr()).ob_refcnt,
+                            (*native.as_ptr()).refcount.get(),
                             count,
                             "temporary class inquiries must retire"
                         );

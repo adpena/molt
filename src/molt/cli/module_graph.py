@@ -16,9 +16,10 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from molt._python_release_generated import CPYTHON_C_MODULES
+from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
@@ -42,6 +43,7 @@ from molt.backend_protocol_generated import (
     ProgramUndiagnosedSource,
     SourceKey,
     StringBound,
+    UpstreamStdlib,
 )
 from molt.cli import module_import_scanner as _module_import_scanner
 from molt.cli import module_resolution as _module_resolution
@@ -78,6 +80,7 @@ from molt.compiler_analysis.python_string_facts import PythonStringBound
 from molt.compiler_distribution import installed_compiler
 from molt.source_root import compiler_source_root
 from molt.target_python import TargetPythonVersion, diagnose_rejected_source
+from molt.typed_cache import typed_cache
 
 if TYPE_CHECKING:
     from molt.cli.syntax_facts import SyntaxFactsTable
@@ -154,6 +157,7 @@ def _build_module_graph_metadata(
     module_graph: Mapping[str, Path],
     *,
     stdlib_root: Path,
+    upstream_sources: Mapping[Path, str] | None = None,
     entry_module: str,
     entry_execution_kind: ModuleExecutionKind,
     namespace_portions_by_module: Mapping[str, tuple[str, ...]],
@@ -198,6 +202,16 @@ def _build_module_graph_metadata(
         name: ("stdlib" if path.resolve().is_relative_to(provider_root) else "user")
         for name, path in module_graph.items()
     }
+    if upstream_sources:
+        from molt.logical_source_paths import toolchain_logical_path
+
+        for name, path in module_graph.items():
+            if (member := upstream_sources.get(path)) is not None:
+                source_roles[name] = "stdlib"
+                relative = Path(*member.split(".")).with_suffix(".py")
+                logical_source_path_by_module[name] = toolchain_logical_path(
+                    ("stdlib", *relative.parts)
+                )
     return _ModuleGraphMetadata(
         namespace_premise_by_module=MappingProxyType(
             dict(namespace_premise_by_module or {})
@@ -244,6 +258,42 @@ def _sdk_members(stdlib_root: Path) -> tuple[ProgramSdkMember, ...] | None:
         for entry in installed.files
         if entry["path"].startswith(prefix)
     )
+
+
+class _UpstreamLib(NamedTuple):
+    """The pinned CPython release's Lib and the modules it supplies. The
+    compiler resolves each listed module only there and admits it only against
+    its pinned digest; the Lib root grants nothing else."""
+
+    release: str
+    lib: Path
+    modules: tuple[str, ...]
+
+
+@typed_cache(maxsize=None)
+def _upstream_lib(target_python: TargetPythonVersion) -> _UpstreamLib:
+    from molt.python_interpreter import target_release_request
+    from molt.uv_environment import managed_stdlib_root
+
+    release = target_release_request(target_python).selector
+    return _UpstreamLib(
+        release=release,
+        lib=managed_stdlib_root(compiler_source_root(), release).resolve(),
+        modules=tuple(sorted(CPYTHON_SOURCE_MODULES[release])),
+    )
+
+
+def _upstream_sources(
+    module_graph: Mapping[str, Path], upstream: _UpstreamLib
+) -> dict[Path, str]:
+    """Admitted modules whose source is a pinned CPython Lib file."""
+    lib = upstream.lib
+    listed = frozenset(upstream.modules)
+    return {
+        path: name
+        for name, path in module_graph.items()
+        if name in listed and path.resolve().is_relative_to(lib)
+    }
 
 
 # The pure WASM profile's runtime serves only its registry; the Python import
@@ -366,11 +416,16 @@ def _filesystem_inputs(
         )
         for directory in slots
     )
+    upstream = _upstream_lib(target_python)
+    alias_roots = tuple(
+        ProgramRoot(path=str(path), kind="alias") for _, path in aliases
+    )
     return ProgramFilesystemInputs(
         cwd=str(Path.cwd().resolve()),
         selectors=(selector,),
         roots=directories
-        + tuple(ProgramRoot(path=str(path), kind="alias") for _, path in aliases),
+        + alias_roots
+        + (ProgramRoot(path=str(upstream.lib), kind="upstream"),),
         search=tuple(slots[path] for path in roots),
         sdk_search=ProgramSdkSearch(
             stdlib_modules=tuple(sorted(stdlib_allowlist)),
@@ -392,6 +447,11 @@ def _filesystem_inputs(
             sorted(import_admission_policy.admitted_external_packages)
         ),
         stdlib_members=_sdk_members(stdlib_root),
+        upstream_stdlib=UpstreamStdlib(
+            release=upstream.release,
+            root=len(directories) + len(alias_roots),
+            modules=upstream.modules,
+        ),
         explicit_roots=tuple(include_modules),
         core_roots=_module_stdlib_policy._core_stdlib_module_names_for_profile(
             stdlib_profile
@@ -610,6 +670,7 @@ def _namespace_premise(
         foreign_writes=None
         if row.foreign_writes is None
         else tuple(row.foreign_writes),
+        foreign_writer=row.foreign_writer,
         member_writes=sum(w << (64 * i) for i, w in enumerate(row.member_writes)),
         entry_member_writes=sum(
             w << (64 * i) for i, w in enumerate(row.entry_member_writes)
@@ -870,6 +931,7 @@ def _prepare_import_plan(
     metadata = _build_module_graph_metadata(
         module_graph,
         stdlib_root=stdlib_root,
+        upstream_sources=_upstream_sources(module_graph, _upstream_lib(target_python)),
         entry_module=entry_module,
         entry_execution_kind=image_scope.entry_execution_kind,
         namespace_portions_by_module=namespace_portions,

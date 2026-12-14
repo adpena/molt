@@ -7,21 +7,16 @@ use crate::runtime_flags::{self, RuntimeFlag};
 // `resolve_symbol` address-takes every intrinsic via `resolve_core_symbol`, so
 // production artifacts must keep it unreachable. Unit tests are the only direct
 // resolver users; shipped native and wasm artifacts install a per-app resolver.
+use crate::builtins::module_table::ModuleNamespaceRole;
 #[cfg(test)]
 use crate::intrinsics::generated::resolve_symbol;
 use crate::{
-    MoltObject, PyToken, TYPE_ID_DICT, TYPE_ID_FUNCTION, TYPE_ID_MODULE, TYPE_ID_STRING,
+    MoltObject, NameId, PyToken, TYPE_ID_DICT, TYPE_ID_FUNCTION, TYPE_ID_MODULE, TYPE_ID_STRING,
     TYPE_ID_TUPLE, alloc_dict_with_pairs, alloc_string, dec_ref_bits, dict_get_in_place,
     dict_set_in_place, exception_pending, inc_ref_bits, module_dict_bits, obj_from_bits,
     object_type_id, raise_exception, runtime_state, string_bytes, string_len,
 };
 use core::sync::atomic::{AtomicUsize, Ordering};
-
-const REGISTRY_NAME: &str = "_molt_intrinsics";
-const LOOKUP_HELPER_NAME: &str = "_molt_intrinsic_lookup";
-const STRICT_FLAG: &str = "_molt_intrinsics_strict";
-const RUNTIME_FLAG: &str = "_molt_runtime";
-const LAZY_RESOLVE_NAME: &str = "_molt_lazy_resolve";
 
 /// Per-app runtime-callable resolver function pointer.
 ///
@@ -265,7 +260,9 @@ pub(crate) fn publish_python_native_namespace(
     provider: &str,
     module_bits: u64,
 ) -> bool {
-    if provider != "builtins"
+    let is_builtins =
+        ModuleNamespaceRole::from_name(provider) == Some(ModuleNamespaceRole::Builtins);
+    if !is_builtins
         && !crate::builtins::functions::PYTHON_BUILTIN_FUNCTIONS
             .iter()
             .any(|spec| spec.public.identity().module.as_str() == provider)
@@ -287,7 +284,7 @@ pub(crate) fn publish_python_native_namespace(
         return false;
     };
     let staged = publication.staged_ptr();
-    if provider == "builtins" {
+    if is_builtins {
         for (name, bits) in crate::builtins::classes::public_builtin_classes(py) {
             if bits == 0 || exception_pending(py) {
                 return false;
@@ -342,7 +339,7 @@ pub(crate) fn publish_python_native_namespace(
             return false;
         }
     }
-    if provider == "builtins" {
+    if is_builtins {
         for (name, bits) in [
             ("None", MoltObject::none().bits()),
             ("False", MoltObject::from_bool(false).bits()),
@@ -378,7 +375,8 @@ pub(crate) fn publish_python_builtin_aliases(py: &PyToken<'_>, module_bits: u64)
         return false;
     };
     for spec in crate::builtins::functions::PYTHON_BUILTIN_FUNCTIONS {
-        if spec.public.identity().module.as_str() == "builtins"
+        if ModuleNamespaceRole::from_name(spec.public.identity().module.as_str())
+            == Some(ModuleNamespaceRole::Builtins)
             || crate::builtins::classes::is_public_builtin_class_name(
                 spec.public.identity().name.as_str(),
             )
@@ -473,12 +471,16 @@ pub(crate) fn install_into_builtins(_py: &PyToken<'_>, module_ptr: *mut u8) {
     let enabled = MoltObject::from_bool(true).bits();
     // Both loader entry paths share the registry's one resolver callable.
     let lookup = match created.as_ref() {
-        Some(created) => {
-            unsafe { exact_name_value(_py, created.ptr, LAZY_RESOLVE_NAME.as_bytes()) }
-                .ok()
-                .flatten()
-                .inspect(|&bits| inc_ref_bits(_py, bits))
+        Some(created) => unsafe {
+            exact_name_value(
+                _py,
+                created.ptr,
+                NameId::PrivateMoltLazyResolve.as_c_str().to_bytes(),
+            )
         }
+        .ok()
+        .flatten()
+        .inspect(|&bits| inc_ref_bits(_py, bits)),
         None => registry_lookup_helper(_py, registry),
     };
     let Some(lookup) = lookup else {
@@ -489,10 +491,10 @@ pub(crate) fn install_into_builtins(_py: &PyToken<'_>, module_ptr: *mut u8) {
         .as_ptr()
         .map(|ptr| crate::PtrDropGuard::new(_py, ptr));
     let bindings = [
-        (REGISTRY_NAME, registry_bits),
-        (STRICT_FLAG, enabled),
-        (RUNTIME_FLAG, enabled),
-        (LOOKUP_HELPER_NAME, lookup),
+        (NameId::PrivateMoltIntrinsics.as_str(), registry_bits),
+        (NameId::PrivateMoltIntrinsicsStrict.as_str(), enabled),
+        (NameId::PrivateMoltRuntime.as_str(), enabled),
+        (NameId::PrivateMoltIntrinsicLookup.as_str(), lookup),
     ];
     let Some(displaced) = bind_names(_py, module_dict, &bindings) else {
         return;
@@ -524,7 +526,7 @@ fn new_runtime_registry<'guard>(_py: &'guard PyToken<'guard>) -> Option<OwnedExa
     let installed = checked_dict_insert(
         _py,
         registry.ptr,
-        LAZY_RESOLVE_NAME.as_bytes(),
+        NameId::PrivateMoltLazyResolve.as_c_str().to_bytes(),
         resolver_bits,
     );
     dec_ref_bits(_py, resolver_bits);
@@ -536,8 +538,13 @@ fn new_runtime_registry<'guard>(_py: &'guard PyToken<'guard>) -> Option<OwnedExa
 /// one. The shared registry itself is never rewritten here.
 fn registry_lookup_helper(_py: &PyToken<'_>, registry: *mut u8) -> Option<u64> {
     let resolver_fn_ptr = fn_ref!(molt_intrinsic_resolve);
-    if let Ok(Some(bits)) = unsafe { exact_name_value(_py, registry, LAZY_RESOLVE_NAME.as_bytes()) }
-        && is_runtime_materialization(_py, bits, resolver_fn_ptr.key, 1, &[], None)
+    if let Ok(Some(bits)) = unsafe {
+        exact_name_value(
+            _py,
+            registry,
+            NameId::PrivateMoltLazyResolve.as_c_str().to_bytes(),
+        )
+    } && is_runtime_materialization(_py, bits, resolver_fn_ptr.key, 1, &[], None)
     {
         inc_ref_bits(_py, bits);
         return Some(bits);
@@ -662,40 +669,55 @@ fn find_spec(name: &str) -> Option<&'static crate::intrinsics::generated::Intrin
     None
 }
 
+const fn bootstrap_export(
+    name: NameId,
+    target: RuntimeCallableRef,
+) -> (NameId, &'static IntrinsicSpec, RuntimeCallableRef) {
+    let mut spec = None;
+    let mut index = 0;
+    while index < INTRINSICS.len() {
+        let row = &INTRINSICS[index];
+        if let Some(callable) = row.callable
+            && callable.key() == target.key
+        {
+            assert!(
+                spec.is_none(),
+                "bootstrap callable has multiple intrinsic specs"
+            );
+            spec = Some(row);
+        }
+        index += 1;
+    }
+    let Some(spec) = spec else {
+        panic!("bootstrap callable has no intrinsic spec");
+    };
+    (name, spec, target)
+}
+
 fn install_intrinsics_module_exports(_py: &PyToken<'_>, module_ptr: *mut u8) -> bool {
     let Some(namespace) = module_dict_ptr(module_ptr) else {
         return false;
     };
-    let exports: [(&str, &str, RuntimeCallableRef); 3] = [
-        (
-            "require_intrinsic",
-            "molt_require_intrinsic_runtime",
+    const EXPORTS: [(NameId, &IntrinsicSpec, RuntimeCallableRef); 3] = [
+        bootstrap_export(
+            NameId::RequireIntrinsic,
             fn_ref!(molt_require_intrinsic_runtime),
         ),
-        (
-            "load_intrinsic",
-            "molt_load_intrinsic_runtime",
-            fn_ref!(molt_load_intrinsic_runtime),
-        ),
-        (
-            "runtime_active",
-            "molt_runtime_active_runtime",
-            fn_ref!(molt_runtime_active_runtime),
-        ),
+        bootstrap_export(NameId::LoadIntrinsic, fn_ref!(molt_load_intrinsic_runtime)),
+        bootstrap_export(NameId::RuntimeActive, fn_ref!(molt_runtime_active_runtime)),
     ];
     let mut owners: [Option<crate::PtrDropGuard<'_>>; 3] = Default::default();
     let mut bindings = [("", 0); 3];
-    for ((binding, owner), &(name, symbol, fn_ptr)) in
-        bindings.iter_mut().zip(&mut owners).zip(&exports)
+    for ((binding, owner), (name, spec, fn_ptr)) in
+        bindings.iter_mut().zip(&mut owners).zip(EXPORTS)
     {
-        let spec = find_spec_by_name(symbol).expect("bootstrap intrinsic must be manifested");
         let Some(bits) = build_bootstrap_function(_py, fn_ptr, spec) else {
             return false;
         };
         *owner = obj_from_bits(bits)
             .as_ptr()
             .map(|__ptr| crate::PtrDropGuard::new(_py, __ptr));
-        *binding = (name, bits);
+        *binding = (name.as_str(), bits);
     }
     bind_names(_py, namespace, &bindings).is_some()
 }
@@ -871,9 +893,19 @@ fn published_registry(py: &PyToken<'_>) -> Result<Option<*mut u8>, ()> {
     let Some(namespace) = module_dict_ptr(anchor) else {
         return Ok(None);
     };
-    let bound = match unsafe { exact_name_value(py, namespace, REGISTRY_NAME.as_bytes()) } {
+    let bound = match unsafe {
+        exact_name_value(
+            py,
+            namespace,
+            NameId::PrivateMoltIntrinsics.as_c_str().to_bytes(),
+        )
+    } {
         Ok(bound) => bound,
-        Err(()) => named_dict_value(py, namespace, REGISTRY_NAME.as_bytes())?,
+        Err(()) => named_dict_value(
+            py,
+            namespace,
+            NameId::PrivateMoltIntrinsics.as_c_str().to_bytes(),
+        )?,
     };
     Ok(bound
         .and_then(|bits| obj_from_bits(bits).as_ptr())
@@ -967,7 +999,8 @@ pub(crate) fn is_named_python_builtin_materialization(
     let Some(spec) = crate::builtins::functions::PYTHON_BUILTIN_FUNCTIONS
         .iter()
         .find(|spec| {
-            spec.public.identity().module.as_str() == "builtins"
+            ModuleNamespaceRole::from_name(spec.public.identity().module.as_str())
+                == Some(ModuleNamespaceRole::Builtins)
                 && spec.public.identity().name.as_str() == name
         })
     else {
@@ -1596,8 +1629,7 @@ mod tests {
             assert!(!peer.is_null());
             install_into_builtins(py, peer);
             let peer_registry =
-                named_dict_value(py, module_dict_ptr(peer).unwrap(), REGISTRY_NAME.as_bytes())
-                    .unwrap();
+                named_dict_value(py, module_dict_ptr(peer).unwrap(), b"_molt_intrinsics").unwrap();
             let shared = published_registry(py)
                 .unwrap()
                 .map(|ptr| MoltObject::from_ptr(ptr).bits());
@@ -1652,7 +1684,7 @@ mod tests {
                 assert!(checked_dict_insert(
                     py,
                     module_dict_ptr(module).unwrap(),
-                    RUNTIME_FLAG.as_bytes(),
+                    b"_molt_runtime",
                     value
                 ));
                 dec_ref_bits(py, value);
@@ -2419,7 +2451,7 @@ mod tests {
                         .eq(entries)
                 });
                 assert_eq!(
-                    bound_value(_py, module_dict, REGISTRY_NAME),
+                    bound_value(_py, module_dict, "_molt_intrinsics"),
                     Some(registry_bits)
                 );
                 assert_eq!(resolve_intrinsic_func(_py, alias, true), Ok(first));
@@ -2546,11 +2578,11 @@ mod tests {
                     .expect("consumer namespace");
                 // Later namespaces reference the one registry; nothing is rebuilt.
                 assert_eq!(
-                    bound_value(_py, module_dict, REGISTRY_NAME),
+                    bound_value(_py, module_dict, "_molt_intrinsics"),
                     Some(registry_bits)
                 );
                 assert_eq!(unsafe { crate::dict_len(registry) }, entries);
-                for flag in [STRICT_FLAG, RUNTIME_FLAG] {
+                for flag in ["_molt_intrinsics_strict", "_molt_runtime"] {
                     assert_eq!(
                         bound_value(_py, module_dict, flag),
                         Some(MoltObject::from_bool(true).bits())
@@ -2558,8 +2590,8 @@ mod tests {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 assert_eq!(
-                    bound_value(_py, module_dict, LOOKUP_HELPER_NAME),
-                    bound_value(_py, registry, LAZY_RESOLVE_NAME),
+                    bound_value(_py, module_dict, "_molt_intrinsic_lookup"),
+                    bound_value(_py, registry, "_molt_lazy_resolve"),
                     "native namespaces share the registry's resolver callable"
                 );
                 assert_eq!(
@@ -2571,7 +2603,7 @@ mod tests {
 
                 // Unbinding the anchor's registry is authoritative: resolution
                 // stops publishing and the anchor namespace is never refilled.
-                let registry_key = string_bits(_py, REGISTRY_NAME);
+                let registry_key = string_bits(_py, "_molt_intrinsics");
                 assert_eq!(
                     unsafe {
                         crate::object::ops::dict_del_in_place(_py, anchor_dict, registry_key)
@@ -2581,7 +2613,7 @@ mod tests {
                 let private = resolve_intrinsic_func(_py, "molt_capabilities_has", true)
                     .expect("private callable");
                 assert_eq!(bound_value(_py, registry, "molt_capabilities_has"), None);
-                assert_eq!(bound_value(_py, anchor_dict, REGISTRY_NAME), None);
+                assert_eq!(bound_value(_py, anchor_dict, "_molt_intrinsics"), None);
                 for bits in [private, registry_key, module_bits, name_bits, owner_bits] {
                     dec_ref_bits(_py, bits);
                 }
@@ -2600,10 +2632,10 @@ mod tests {
                     .load(Ordering::Acquire);
                 assert!(!registry_module.is_null());
                 let module_dict = module_dict_ptr(registry_module).expect("module dictionary");
-                let lookup_bits = named_dict_value(_py, module_dict, LOOKUP_HELPER_NAME.as_bytes())
+                let lookup_bits = named_dict_value(_py, module_dict, b"_molt_intrinsic_lookup")
                     .unwrap()
                     .expect("module lazy resolver");
-                let registry_bits = named_dict_value(_py, module_dict, REGISTRY_NAME.as_bytes())
+                let registry_bits = named_dict_value(_py, module_dict, b"_molt_intrinsics")
                     .unwrap()
                     .expect("intrinsic registry");
                 let registry_ptr = obj_from_bits(registry_bits).as_ptr().unwrap();

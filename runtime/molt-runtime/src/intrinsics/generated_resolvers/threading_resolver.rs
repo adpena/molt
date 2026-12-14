@@ -33,9 +33,12 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_rlock_acquire_restore" => Some(crate::molt_rlock_acquire_restore as *const ()),
         "molt_rlock_drop" => Some(crate::molt_rlock_drop as *const ()),
         "molt_condition_new" => Some(crate::molt_condition_new as *const ()),
-        "molt_condition_wait" => Some(crate::molt_condition_wait as *const ()),
+        "molt_condition_register" => Some(crate::molt_condition_register as *const ()),
+        "molt_condition_wait_registered" => {
+            Some(crate::molt_condition_wait_registered as *const ())
+        }
+        "molt_condition_cancel_wait" => Some(crate::molt_condition_cancel_wait as *const ()),
         "molt_condition_notify" => Some(crate::molt_condition_notify as *const ()),
-        "molt_condition_drop" => Some(crate::molt_condition_drop as *const ()),
         "molt_semaphore_new" => Some(crate::molt_semaphore_new as *const ()),
         "molt_semaphore_acquire" => Some(crate::molt_semaphore_acquire as *const ()),
         "molt_semaphore_release" => Some(crate::molt_semaphore_release as *const ()),

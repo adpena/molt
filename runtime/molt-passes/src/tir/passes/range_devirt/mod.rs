@@ -51,7 +51,4 @@ mod candidate;
 mod engine;
 mod transform;
 
-#[cfg(test)]
-mod tests;
-
 pub use engine::run;

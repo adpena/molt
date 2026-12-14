@@ -80,21 +80,24 @@ static CROSSING_STORED: Mutex<Vec<(u64, Vec<u8>, u64)>> = Mutex::new(Vec::new())
 // exercise the C tuple ingress without changing that fixture's semantics.
 #[repr(C)]
 struct CallTuple<const N: usize> {
-    ob_base: PyVarObject,
-    ob_item: [*mut PyObject; N],
+    prefix: PyTupleObject,
+    tail: [*mut PyObject; N],
 }
 
 impl<const N: usize> CallTuple<N> {
     fn new(items: [*mut PyObject; N]) -> Self {
         Self {
-            ob_base: PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut PyTuple_Type,
+            prefix: PyTupleObject {
+                ob_base: PyVarObject {
+                    ob_base: PyObject::new(1, &raw mut PyTuple_Type),
+                    ob_size: N as isize,
                 },
-                ob_size: N as isize,
+                ob_hash: std::sync::atomic::AtomicIsize::new(C_SEQUENCE_HASH_UNSET),
+                ob_item: [items.first().copied().unwrap_or(std::ptr::null_mut())],
             },
-            ob_item: items,
+            tail: std::array::from_fn(|i| {
+                items.get(i + 1).copied().unwrap_or(std::ptr::null_mut())
+            }),
         }
     }
 }
@@ -568,10 +571,10 @@ unsafe extern "C" fn fake_take_pending_exception(
     OwnedHandleResult::error()
 }
 
-unsafe extern "C" fn fake_gil_ensure() -> std::os::raw::c_int {
-    0
+unsafe extern "C" fn fake_gil_ensure() -> CGilState {
+    CGilState::LOCKED
 }
-unsafe extern "C" fn fake_gil_leave(_state: std::os::raw::c_int) {}
+unsafe extern "C" fn fake_gil_leave(_state: CGilState) {}
 unsafe extern "C" fn fake_gil_release() {}
 unsafe extern "C" fn fake_gil_restore() {}
 unsafe extern "C" fn fake_gil_check() -> std::os::raw::c_int {
@@ -606,6 +609,7 @@ const TEST_HOOKS: RuntimeHooks = RuntimeHooks {
     abi_magic: molt_cpython_abi::hooks::RUNTIME_HOOKS_ABI_MAGIC,
     abi_version: molt_cpython_abi::hooks::RUNTIME_HOOKS_ABI_VERSION,
     struct_size: std::mem::size_of::<RuntimeHooks>() as u32,
+    abi_identity: molt_cpython_abi::hooks::RuntimeHookTableIdentity::CURRENT,
     gil_ensure: fake_gil_ensure,
     gil_leave: fake_gil_leave,
     gil_release: fake_gil_release,
@@ -659,6 +663,7 @@ const TEST_HOOKS: RuntimeHooks = RuntimeHooks {
     dict_get: support::fake_runtime::dict_get,
     dict_pop: support::fake_runtime::dict_pop,
     dict_len: support::fake_runtime::dict_len,
+    dict_snapshot: support::fake_runtime::dict_snapshot,
     dict_next: support::fake_runtime::dict_next,
     str_data: support::fake_runtime::str_data,
     bytes_data: fake_bytes_data,
@@ -697,7 +702,7 @@ const TEST_HOOKS: RuntimeHooks = RuntimeHooks {
     number_binary_op: fake_number_binary_op,
     number_unary_op: fake_number_unary_op,
     number_power: fake_number_power,
-    target_python_at_least: test_target_python_at_least,
+    target_python_version: test_target_python_version,
     dict_op: support::fake_runtime::dict_op,
     set_op: fake_set_op,
     set_new: fake_set_new,
@@ -912,7 +917,7 @@ impl Drop for OwnedBufferView {
 fn generic_managed_instance_reports_runtime_class_without_layout_stamping() {
     let _guard = init();
     let mut class: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
-    class.ob_base.ob_base.ob_refcnt = 1;
+    class.ob_base.ob_base.refcount.set(1);
     class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     class.tp_name = c"fixture.Custom".as_ptr();
     class.tp_base = &raw mut PyBaseObject_Type;
@@ -936,16 +941,16 @@ fn generic_managed_instance_reports_runtime_class_without_layout_stamping() {
         unsafe { molt_cpython_abi::api::typeobj::_Py_TYPE(instance) },
         class_ptr
     );
-    let initial_refs = class.ob_base.ob_base.ob_refcnt;
+    let initial_refs = class.ob_base.ob_base.refcount.get();
     let owned_class = unsafe {
         molt_cpython_abi::api::refcount::OwnedPyObject::from_owned(
             molt_cpython_abi::api::typeobj::PyObject_Type(instance),
         )
     };
     assert_eq!(owned_class.as_ptr(), class_ptr.cast());
-    assert_eq!(class.ob_base.ob_base.ob_refcnt, initial_refs + 1);
+    assert_eq!(class.ob_base.ob_base.refcount.get(), initial_refs + 1);
     drop(owned_class);
-    assert_eq!(class.ob_base.ob_base.ob_refcnt, initial_refs);
+    assert_eq!(class.ob_base.ob_base.refcount.get(), initial_refs);
     assert_eq!(
         unsafe { molt_cpython_abi::api::typeobj::_Py_TYPE(instance) },
         class_ptr
@@ -959,7 +964,7 @@ fn generic_managed_instance_reports_runtime_class_without_layout_stamping() {
 fn managed_call_dispatch_ignores_semantic_class_slots_but_type_reports_that_class() {
     let _guard = init();
     let mut class: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
-    class.ob_base.ob_base.ob_refcnt = 1;
+    class.ob_base.ob_base.refcount.set(1);
     class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     class.tp_name = c"fixture.Callable".as_ptr();
     class.tp_call = Some(semantic_call_slot);
@@ -1178,10 +1183,7 @@ fn dict_set_item_gives_foreign_custody_to_key() {
         molt_cpython_abi::bridge::GLOBAL_BRIDGE
             .owned_handle_to_pyobj(support::fake_runtime::fresh_handle())
     };
-    let mut foreign_key = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut PyBaseObject_Type,
-    };
+    let mut foreign_key = PyObject::new(1, &raw mut PyBaseObject_Type);
     let key = &raw mut foreign_key;
     assert_eq!(
         unsafe { molt_cpython_abi::api::mapping::PyDict_SetItem(recv, key, value) },
@@ -1201,7 +1203,8 @@ fn dict_set_item_gives_foreign_custody_to_key() {
         molt_cpython_abi::api::refcount::Py_DECREF(recv);
     }
     assert_eq!(
-        foreign_key.ob_refcnt, 1,
+        foreign_key.refcount.get(),
+        1,
         "dictionary retirement releases its key custody"
     );
     assert!(CROSSING_FOREIGN.lock().unwrap().is_empty());
@@ -1215,16 +1218,15 @@ fn test_getbuffer_uses_runtime_typed_descriptor() {
     // The runtime descriptor belongs to an actual semantic exporter. Merely
     // having managed storage must not bypass Python's buffer-slot lookup.
     let mut procs = PyBufferProcs {
-        bf_getbuffer: molt_cpython_abi::api::buffer::managed_storage_getbuffer as *mut c_void,
-        bf_releasebuffer: molt_cpython_abi::api::buffer::managed_storage_releasebuffer
-            as *mut c_void,
+        bf_getbuffer: Some(molt_cpython_abi::api::buffer::managed_storage_getbuffer),
+        bf_releasebuffer: Some(molt_cpython_abi::api::buffer::managed_storage_releasebuffer),
     };
     let mut class: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
-    class.ob_base.ob_base.ob_refcnt = 1;
+    class.ob_base.ob_base.refcount.set(1);
     class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     class.tp_name = c"fixture.BufferExporter".as_ptr();
     class.tp_base = &raw mut PyBaseObject_Type;
-    class.tp_as_buffer = (&raw mut procs).cast();
+    class.tp_as_buffer = &raw mut procs;
     let binding = unsafe { BoundType::new(&mut *class) };
     let bits = support::fake_runtime::fresh_handle();
     FAKE_CLASS_OVERRIDES
@@ -1500,12 +1502,12 @@ fn test_module_getdict_non_null() {
     let m = unsafe { molt_cpython_abi::api::modules::PyModule_New(c"mod".as_ptr()) };
     let d = unsafe { molt_cpython_abi::api::modules::PyModule_GetDict(m) };
     assert!(!d.is_null());
-    let borrowed_refcnt = unsafe { (*d).ob_refcnt };
+    let borrowed_refcnt = unsafe { (*d).refcount.get() };
     for _ in 0..128 {
         let again = unsafe { molt_cpython_abi::api::modules::PyModule_GetDict(m) };
         assert_eq!(again, d);
         assert_eq!(
-            unsafe { (*d).ob_refcnt },
+            unsafe { (*d).refcount.get() },
             borrowed_refcnt,
             "PyModule_GetDict must not turn its borrowed hook result into a new C reference"
         );
@@ -1580,10 +1582,7 @@ unsafe extern "C" fn crossing_dealloc(object: *mut PyObject) {
 
 fn crossing_object(typ: &mut PyTypeObject) -> *mut PyObject {
     typ.tp_dealloc = Some(crossing_dealloc);
-    Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: typ,
-    }))
+    Box::into_raw(Box::new(PyObject::new(1, typ)))
 }
 
 #[test]
@@ -1611,11 +1610,11 @@ fn module_insertion_balances_foreign_temporary_and_exact_native_steal() {
                 1,
                 "only the module's runtime edge remains"
             );
-            assert_eq!((*value).ob_refcnt, if steal { 1 } else { 2 });
+            assert_eq!((*value).refcount.get(), if steal { 1 } else { 2 });
             let deallocs = CROSSING_DEALLOCS.load(Ordering::Relaxed);
             fixture.remove_values();
             if !steal {
-                assert_eq!((*value).ob_refcnt, 1);
+                assert_eq!((*value).refcount.get(), 1);
                 assert_eq!(CROSSING_DEALLOCS.load(Ordering::Relaxed), deallocs);
                 molt_cpython_abi::api::refcount::Py_DECREF(value);
             }
@@ -1665,7 +1664,7 @@ fn module_failed_insertion_preserves_caller_reference_and_exact_error() {
             assert_eq!(retired.len(), index + 1);
             assert_eq!(retired.last(), Some(&error.as_ptr().addr()));
             drop(error);
-            assert_eq!((*value).ob_refcnt, 1);
+            assert_eq!((*value).refcount.get(), 1);
             assert!(CROSSING_FOREIGN.lock().unwrap().is_empty());
         }
         assert_eq!(CROSSING_DEALLOCS.load(Ordering::Relaxed), 0);
@@ -1744,7 +1743,7 @@ fn module_crossing_allocation_failure_never_inserts_none_or_steals() {
         drop(error);
         assert_eq!(CROSSING_SET_CALLS.load(Ordering::Relaxed), 0);
         assert!(CROSSING_RETIRED_ERRORS.lock().unwrap().is_empty());
-        assert_eq!((*value).ob_refcnt, 1);
+        assert_eq!((*value).refcount.get(), 1);
         assert!(CROSSING_FOREIGN.lock().unwrap().is_empty());
         molt_cpython_abi::api::refcount::Py_DECREF(value);
         molt_cpython_abi::api::refcount::Py_DECREF(module);
@@ -1770,10 +1769,10 @@ fn module_receiver_crossings_retire_locals_for_lookup_and_state_registration() {
         let retired_errors = CROSSING_RETIRED_ERRORS.lock().unwrap().clone();
         assert_eq!(retired_errors, [error.as_ptr().addr()]);
         drop(error);
-        assert_eq!((*module).ob_refcnt, 1);
+        assert_eq!((*module).refcount.get(), 1);
         assert!(molt_cpython_abi::api::modules::PyModule_GetState(module).is_null());
         assert!(molt_cpython_abi::api::errors::PyErr_Occurred().is_null());
-        assert_eq!((*module).ob_refcnt, 1);
+        assert_eq!((*module).refcount.get(), 1);
         assert_eq!(CROSSING_RETIRED_ERRORS.lock().unwrap().len(), 1);
         let mut def: PyModuleDef = std::mem::zeroed();
         assert_eq!(
@@ -1791,12 +1790,12 @@ fn module_receiver_crossings_retire_locals_for_lookup_and_state_registration() {
             1,
             "registry owns its edge, local wrapper retired"
         );
-        assert_eq!((*module).ob_refcnt, 2);
+        assert_eq!((*module).refcount.get(), 2);
         assert_eq!(
             molt_cpython_abi::api::modules::PyState_RemoveModule(&raw mut def),
             0
         );
-        assert_eq!((*module).ob_refcnt, 1);
+        assert_eq!((*module).refcount.get(), 1);
         assert!(CROSSING_FOREIGN.lock().unwrap().is_empty());
         let retired_errors = CROSSING_RETIRED_ERRORS.lock().unwrap().clone();
         assert_eq!(retired_errors.len(), 2);
@@ -1887,10 +1886,7 @@ fn test_moduledef_init_returns_definition_pointer() {
     let _guard = init();
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -1900,9 +1896,9 @@ fn test_moduledef_init_returns_definition_pointer() {
         m_size: -1,
         m_methods: ptr::null_mut(),
         m_slots: ptr::null_mut(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
 
     // Take the raw `def` pointer ONCE and reuse it. `PyModuleDef_Init` returns
@@ -1915,11 +1911,20 @@ fn test_moduledef_init_returns_definition_pointer() {
     let out = unsafe { molt_cpython_abi::api::modules::PyModuleDef_Init(def_ptr) };
 
     assert_eq!(out.cast::<PyModuleDef>(), def_ptr);
-    assert_eq!(unsafe { (*out).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*out).refcount.get() }, 1);
     assert!(std::ptr::eq(
         unsafe { (*out).ob_type },
         &raw mut PyModuleDef_Type
     ));
+    unsafe {
+        molt_cpython_abi::api::refcount::Py_INCREF(out);
+        assert_eq!(
+            molt_cpython_abi::api::modules::PyModuleDef_Init(def_ptr),
+            out
+        );
+        assert_eq!((*out).refcount.get(), 2);
+        molt_cpython_abi::api::refcount::Py_DECREF(out);
+    }
 }
 
 unsafe extern "C" fn fake_module_exec(module: *mut PyObject) -> std::os::raw::c_int {
@@ -1988,20 +1993,21 @@ fn test_module_from_def_and_spec_rejects_negative_state_before_create_slot() {
     let capi_before = FAKE_MODULE_STATE.lock().unwrap().capi_by_module.len();
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 1, // CPython Py_mod_create
-            value: fake_module_create_with_own_name as *mut c_void,
+            slot: ModuleSlotCode::CREATE,
+            value: ModuleSlotValue {
+                create: Some(fake_module_create_with_own_name),
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2011,9 +2017,9 @@ fn test_module_from_def_and_spec_rejects_negative_state_before_create_slot() {
         m_size: -1,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     let module = unsafe { module_from_test_spec(&mut def) };
     assert!(module.is_null());
@@ -2034,20 +2040,21 @@ fn test_module_create2_rejects_slots_before_module_construction() {
     let capi_before = FAKE_MODULE_STATE.lock().unwrap().capi_by_module.len();
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 1, // CPython Py_mod_create
-            value: fake_module_create_with_own_name as *mut c_void,
+            slot: ModuleSlotCode::CREATE,
+            value: ModuleSlotValue {
+                create: Some(fake_module_create_with_own_name),
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2057,9 +2064,9 @@ fn test_module_create2_rejects_slots_before_module_construction() {
         m_size: 0,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     let module = unsafe { molt_cpython_abi::api::modules::PyModule_Create2(&mut def, 1013) };
     assert!(module.is_null());
@@ -2093,20 +2100,21 @@ fn test_custom_module_create_preserves_own_name_but_methods_use_spec_name() {
     ];
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 1, // CPython Py_mod_create
-            value: fake_module_create_with_own_name as *mut c_void,
+            slot: ModuleSlotCode::CREATE,
+            value: ModuleSlotValue {
+                create: Some(fake_module_create_with_own_name),
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2116,9 +2124,9 @@ fn test_custom_module_create_preserves_own_name_but_methods_use_spec_name() {
         m_size: 0,
         m_methods: methods.as_mut_ptr(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     let module = unsafe { module_from_test_spec(&mut def) };
     assert!(!module.is_null());
@@ -2155,20 +2163,21 @@ fn test_module_from_def_and_spec_defers_py_mod_exec_slot() {
     MODULE_EXEC_CALLED.store(0, Ordering::Relaxed);
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 2,
-            value: fake_module_exec as *mut c_void,
+            slot: ModuleSlotCode::EXEC,
+            value: ModuleSlotValue {
+                exec: Some(fake_module_exec),
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2178,9 +2187,9 @@ fn test_module_from_def_and_spec_defers_py_mod_exec_slot() {
         m_size: 0,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
 
     let module = unsafe { module_from_test_spec(&mut def) };
@@ -2225,28 +2234,33 @@ fn test_module_from_def_and_spec_accepts_python312_metadata_slots() {
     MODULE_EXEC_CALLED.store(0, Ordering::Relaxed);
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 2,
-            value: fake_module_exec as *mut c_void,
+            slot: ModuleSlotCode::EXEC,
+            value: ModuleSlotValue {
+                exec: Some(fake_module_exec),
+            },
         },
         PyModuleDef_Slot {
-            slot: 3,
-            value: 2usize as *mut c_void,
+            slot: ModuleSlotCode::MULTIPLE_INTERPRETERS,
+            value: ModuleSlotValue {
+                raw: MODULE_PER_INTERPRETER_GIL_SUPPORTED,
+            },
         },
         PyModuleDef_Slot {
-            slot: 4,
-            value: std::ptr::dangling_mut::<c_void>(),
+            slot: ModuleSlotCode::GIL,
+            value: ModuleSlotValue {
+                raw: MODULE_GIL_NOT_USED,
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2256,9 +2270,9 @@ fn test_module_from_def_and_spec_accepts_python312_metadata_slots() {
         m_size: 0,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
 
     let module = unsafe { module_from_test_spec(&mut def) };
@@ -2280,20 +2294,21 @@ fn test_module_from_def_and_spec_defers_state_and_direct_exec_reenters_slots() {
     MODULE_EXEC_STATE_BYTE.store(0, Ordering::Relaxed);
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 2,
-            value: fake_module_exec_mutates_state as *mut c_void,
+            slot: ModuleSlotCode::EXEC,
+            value: ModuleSlotValue {
+                exec: Some(fake_module_exec_mutates_state),
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2303,9 +2318,9 @@ fn test_module_from_def_and_spec_defers_state_and_direct_exec_reenters_slots() {
         m_size: 4,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
 
     let module = unsafe { module_from_test_spec(&mut def) };
@@ -2347,20 +2362,21 @@ fn test_module_from_def_and_spec_exec_failure_sets_error_message() {
     MODULE_EXEC_CALLED.store(0, Ordering::Relaxed);
     let mut slots = [
         PyModuleDef_Slot {
-            slot: 2,
-            value: fake_module_exec_failure as *mut c_void,
+            slot: ModuleSlotCode::EXEC,
+            value: ModuleSlotValue {
+                exec: Some(fake_module_exec_failure),
+            },
         },
         PyModuleDef_Slot {
-            slot: 0,
-            value: ptr::null_mut(),
+            slot: ModuleSlotCode::END,
+            value: ModuleSlotValue {
+                raw: ptr::null_mut(),
+            },
         },
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2370,9 +2386,9 @@ fn test_module_from_def_and_spec_exec_failure_sets_error_message() {
         m_size: 0,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
 
     let module = unsafe { module_from_test_spec(&mut def) };
@@ -2406,10 +2422,7 @@ fn test_module_create2_with_valid_def() {
     let _guard = init();
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2419,9 +2432,9 @@ fn test_module_create2_with_valid_def() {
         m_size: -1,
         m_methods: ptr::null_mut(),
         m_slots: ptr::null_mut(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     let m = unsafe { molt_cpython_abi::api::modules::PyModule_Create2(&mut def, 1013) };
     assert_eq!(
@@ -2447,10 +2460,7 @@ fn test_module_create2_state_is_independent_of_explicit_pystate_registry_roundtr
     let _guard = init();
     let def = Box::leak(Box::new(PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2460,9 +2470,9 @@ fn test_module_create2_state_is_independent_of_explicit_pystate_registry_roundtr
         m_size: 16,
         m_methods: ptr::null_mut(),
         m_slots: ptr::null_mut(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     }));
 
     let m = unsafe { molt_cpython_abi::api::modules::PyModule_Create2(def, 1013) };
@@ -2506,10 +2516,7 @@ fn test_module_create2_null_name_uses_unnamed() {
     let _guard = init();
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2519,9 +2526,9 @@ fn test_module_create2_null_name_uses_unnamed() {
         m_size: -1,
         m_methods: ptr::null_mut(),
         m_slots: ptr::null_mut(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     let m = unsafe { molt_cpython_abi::api::modules::PyModule_Create2(&mut def, 1013) };
     assert!(!m.is_null());
@@ -2580,10 +2587,7 @@ fn test_module_create2_callable_publication_failures_preserve_the_original_error
         ];
         let mut def = PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: ptr::null_mut(),
-                },
+                ob_base: PyObject::new(1, ptr::null_mut()),
                 m_init: None,
                 m_index: 0,
                 m_copy: ptr::null_mut(),
@@ -2593,9 +2597,9 @@ fn test_module_create2_callable_publication_failures_preserve_the_original_error
             m_size: -1,
             m_methods: methods.as_mut_ptr(),
             m_slots: ptr::null_mut(),
-            m_traverse: ptr::null_mut(),
-            m_clear: ptr::null_mut(),
-            m_free: ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         };
         let module = unsafe { molt_cpython_abi::api::modules::PyModule_Create2(&mut def, 1013) };
         assert!(module.is_null(), "{name:?}");
@@ -2636,10 +2640,7 @@ fn test_module_create2_methods_are_canonical_cfunction_views_that_outlive_constr
     ];
     let mut def = PyModuleDef {
         m_base: PyModuleDef_Base {
-            ob_base: PyObject {
-                ob_refcnt: 1,
-                ob_type: ptr::null_mut(),
-            },
+            ob_base: PyObject::new(1, ptr::null_mut()),
             m_init: None,
             m_index: 0,
             m_copy: ptr::null_mut(),
@@ -2649,16 +2650,16 @@ fn test_module_create2_methods_are_canonical_cfunction_views_that_outlive_constr
         m_size: -1,
         m_methods: methods.as_mut_ptr(),
         m_slots: ptr::null_mut(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     unsafe {
         let module = molt_cpython_abi::api::modules::PyModule_Create2(&mut def, 1013);
         assert!(!module.is_null());
         // CPython oracle: the caller owns one reference and each module
         // function's PyCFunctionObject.m_self owns another.
-        assert_eq!((*module).ob_refcnt, 3);
+        assert_eq!((*module).refcount.get(), 3);
         let dict = molt_cpython_abi::api::modules::PyModule_GetDict(module);
         assert!(!dict.is_null());
         let lookup = |name: &std::ffi::CStr| {
@@ -2697,15 +2698,13 @@ fn test_module_create2_methods_are_canonical_cfunction_views_that_outlive_constr
                 .visit_physical_owned_edges_for_gc(bits, &mut |edge| gc_edges.push(edge));
             assert_eq!(gc_edges.len(), 1, "m_module is the only independent C edge");
             assert_eq!(
-                gc_edges[0].kind,
-                molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8
-            );
-            assert_eq!(
-                gc_edges[0].value,
-                molt_cpython_abi::bridge::GLOBAL_BRIDGE
-                    .molt_handle_for_pyobj(module_name)
-                    .unwrap()
-                    .bits(),
+                gc_edges[0],
+                molt_cpython_abi::NativeGcEdge::ManagedHandle(
+                    molt_cpython_abi::bridge::GLOBAL_BRIDGE
+                        .molt_handle_for_pyobj(module_name)
+                        .unwrap()
+                        .bits(),
+                ),
             );
         }
         assert_eq!(
@@ -2715,7 +2714,7 @@ fn test_module_create2_methods_are_canonical_cfunction_views_that_outlive_constr
         // Releasing the caller reference leaves the module owned by the
         // retained native m_self edges, and every method keeps its identity.
         molt_cpython_abi::api::refcount::Py_DECREF(module);
-        assert_eq!((*module).ob_refcnt, 2);
+        assert_eq!((*module).refcount.get(), 2);
         assert_eq!(lookup(c"alpha"), alpha);
         assert_eq!(lookup(c"beta"), beta);
         let retained = (*alpha.cast::<PyCFunctionObject>()).m_self;
@@ -2913,8 +2912,9 @@ fn module_dictionary_publication_precedes_foreign_retirement_and_preserves_error
     }
 }
 
-unsafe extern "C" fn test_target_python_at_least(major: i64, minor: i64) -> bool {
-    (3, 12) >= (major, minor)
+unsafe extern "C" fn test_target_python_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    support::fixture_python_version((3, 12))
 }
 
 #[test]
@@ -3027,15 +3027,15 @@ fn native_buffer_and_module_callback_custody_child() {
     unsafe {
         if target <= 2 {
             let mut procs = PyBufferProcs {
-                bf_getbuffer: custody_getbuffer as *mut c_void,
-                bf_releasebuffer: custody_releasebuffer as *mut c_void,
+                bf_getbuffer: Some(custody_getbuffer),
+                bf_releasebuffer: Some(custody_releasebuffer),
             };
             let mut class: Box<PyTypeObject> = Box::new(std::mem::zeroed());
-            class.ob_base.ob_base.ob_refcnt = 1;
+            class.ob_base.ob_base.refcount.set(1);
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_name = c"fixture.CustodyBufferExporter".as_ptr();
             class.tp_base = &raw mut PyBaseObject_Type;
-            class.tp_as_buffer = (&raw mut procs).cast();
+            class.tp_as_buffer = &raw mut procs;
             let binding = BoundType::new(&raw mut *class);
             let bits = support::fake_runtime::fresh_handle();
             FAKE_CLASS_OVERRIDES
@@ -3046,7 +3046,7 @@ fn native_buffer_and_module_callback_custody_child() {
             let owner = molt_cpython_abi::api::refcount::OwnedPyObject::from_owned(
                 molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(bits),
             );
-            let original_refs = (*owner.as_ptr()).ob_refcnt;
+            let original_refs = (*owner.as_ptr()).refcount.get();
             let mut view = OwnedBufferView(std::mem::zeroed());
             assert_eq!(
                 molt_cpython_abi::api::buffer::PyObject_GetBuffer(owner.as_ptr(), &mut view.0, 0),
@@ -3057,26 +3057,32 @@ fn native_buffer_and_module_callback_custody_child() {
             }
             assert_eq!(view.0.obj, owner.as_ptr());
             assert_eq!(view.0.len, 4);
-            assert_eq!((*owner.as_ptr()).ob_refcnt, original_refs + 1);
+            assert_eq!((*owner.as_ptr()).refcount.get(), original_refs + 1);
             molt_cpython_abi::api::buffer::PyBuffer_Release(&mut view.0);
             if target == 2 {
                 eprintln!("native callback public return reached");
             }
             assert!(view.0.obj.is_null());
-            assert_eq!((*owner.as_ptr()).ob_refcnt, original_refs);
+            assert_eq!((*owner.as_ptr()).refcount.get(), original_refs);
         } else {
             let mut slots = [
                 PyModuleDef_Slot {
-                    slot: 1,
-                    value: custody_module_create as *mut c_void,
+                    slot: ModuleSlotCode::CREATE,
+                    value: ModuleSlotValue {
+                        create: Some(custody_module_create),
+                    },
                 },
                 PyModuleDef_Slot {
-                    slot: 2,
-                    value: custody_module_exec as *mut c_void,
+                    slot: ModuleSlotCode::EXEC,
+                    value: ModuleSlotValue {
+                        exec: Some(custody_module_exec),
+                    },
                 },
                 PyModuleDef_Slot {
-                    slot: 0,
-                    value: ptr::null_mut(),
+                    slot: ModuleSlotCode::END,
+                    value: ModuleSlotValue {
+                        raw: ptr::null_mut(),
+                    },
                 },
             ];
             let mut def: PyModuleDef = std::mem::zeroed();

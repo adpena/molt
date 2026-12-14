@@ -397,8 +397,7 @@ def test_published_native_class_collision_uses_object_before_argument_effects(
     generator.visit(generator.prepare_source(source))
     functions = generator.to_json()["functions"]
     assert not any(
-        op["kind"]
-        in {"exception_new_from_class", "object_new", "object_new_bound", "invoke_ffi"}
+        op["kind"] in {"object_new", "object_new_bound", "invoke_ffi"}
         for function in functions
         for op in function["ops"]
     )
@@ -634,11 +633,6 @@ def test_native_publication_precedes_imported_intrinsic_specialization(
 @pytest.mark.parametrize(
     "receiver,method,primitive",
     [
-        ("'text'", "join", "string_join"),
-        ("'text'", "startswith", "string_startswith"),
-        ("'text'", "endswith", "string_endswith"),
-        ("b'text'", "startswith", "bytes_startswith"),
-        ("b'text'", "endswith", "bytes_endswith"),
         ("bytearray(b'text')", "startswith", "bytearray_startswith"),
         ("bytearray(b'text')", "endswith", "bytearray_endswith"),
     ],

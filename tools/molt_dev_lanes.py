@@ -15,10 +15,10 @@ main checkout, written by `tools/agent_coordination.py`.
   adds the next one), switches it to the new branch, writes the record and
   provisions every checkout input (`molt.checkout_provisioning`).
 - ``lane retire`` accepts a landed lane (`landing_representation`: every
-  commit is on main by Change-Id or patch-id). With ``--abandon`` it accepts
-  an unlanded lane after it writes and verifies a Git bundle in
-  ``<custody root>/drift-bundles``, where ``tools/drift_harvest.py`` keeps its
-  bundles. It releases a slot: the clean slot detaches at the upstream
+  commit is on main by Change-Id or patch-id), or a superseded lane: upstream
+  already holds its content (``content_superseded``). It refuses any other
+  unlanded lane and writes no bundle: only the owner drops unlanded work
+  (HF-769). It releases a slot: the clean slot detaches at the upstream
   commit and keeps its checkout state. A lane recorded before slots existed
   has its own worktree, which it removes through
   ``molt_dev_retire.cleanup_worktree``; that also retires the checkout's
@@ -58,7 +58,6 @@ from molt import checkout_provisioning
 from molt.checkout_state import is_checkout_state_lock_file
 from molt.custody_layout import (
     LANE_BRANCH_PREFIX,
-    BUNDLES_DIRNAME,
     LANE_SLOT_LIMIT,
     family_worktrees_root,
     WorktreeRegistration,
@@ -81,7 +80,7 @@ from tools.molt_dev_common import (
     _warn,
 )  # noqa: E402
 from tools import dag_dispatch, drift_harvest, molt_dev_controller, molt_dev_retire
-from tools.molt_dev_change_ids import landing_representation
+from tools.molt_dev_change_ids import GitPlumbing, landing_representation
 from tools.git_identity import immutable_git_environment
 
 TASK_PREFIX = "lane-"
@@ -585,8 +584,7 @@ def work_in_progress_refusal(repo: Path, *, now: float) -> str | None:
     ]
     lines = [
         f"{live} live worktrees: a new lane would pass the limit of {limit}. "
-        "Land or retire one first; `lane retire <slug> --abandon` keeps a "
-        "verified bundle."
+        "Land or retire one first."
     ]
     lines += [
         f"  idle over {IDLE_LANE_HOURS:.0f} h ({row.state.value.lower()}): "
@@ -594,6 +592,68 @@ def work_in_progress_refusal(repo: Path, *, now: float) -> str | None:
         for row in idle
     ]
     return "\n".join(lines)
+
+
+#: A worker holds at most this many open lanes; the integrator is exempt
+#: (docs/design/landing_queue.md section 4a, "Limits and creation gate").
+OPEN_CHANGE_CAP = 2
+INTEGRATOR_OWNER = "integrator"
+
+
+def _owned_open_lanes(git: molt_dev.Git, main: Path, owner: str) -> list[str]:
+    """The ``lane/`` branches whose active record names ``owner``.
+
+    One ref listing; only records of existing lane branches are read, so the
+    cost follows the slot count, not the 800-odd closed records.
+    """
+    from tools import coordination_records
+
+    listed = git._run(
+        [
+            "for-each-ref",
+            "--format=%(refname:strip=2)",
+            f"refs/heads/{LANE_BRANCH_PREFIX}",
+        ]
+    ).stdout.split()
+    held = []
+    for branch in listed:
+        try:
+            record = json.loads(
+                _record_path(main, branch.removeprefix(LANE_BRANCH_PREFIX)).read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("agent") == owner
+            and record.get("status") in coordination_records.ACTIVE_STATUSES
+        ):
+            held.append(branch)
+    return held
+
+
+def open_change_refusal(held: list[str], owner: str, *, separate: bool) -> str | None:
+    """Why ``owner`` may not open another lane, or None.
+
+    Small fixes land together in one batch (AGENTS.md), so a second lane
+    needs ``--separate``; a worker never holds more than the cap.
+    """
+    if not held:
+        return None
+    if owner != INTEGRATOR_OWNER and len(held) >= OPEN_CHANGE_CAP:
+        return (
+            f"{owner} holds {len(held)} open lanes ({', '.join(held)}), the cap of "
+            f"{OPEN_CHANGE_CAP}: land or retire one first"
+        )
+    if not separate:
+        return (
+            f"{owner} holds {', '.join(held)}: small fixes land together in one "
+            "batch, so commit this fix there. Pass --separate only for a change "
+            "that must land alone"
+        )
+    return None
 
 
 @contextmanager
@@ -911,6 +971,12 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     # A pinned claim must name the controller this process runs from; the
     # record keeps which driver started the lane.
     controller = molt_dev_controller.integration_controller(args)
+    owner = args.owner or os.environ.get("MOLT_AGENT_ID")
+    if not owner:
+        raise DriverError(
+            "lane start needs --owner (or MOLT_AGENT_ID): every lane has an owner "
+            f"and a worker holds at most {OPEN_CHANGE_CAP}"
+        )
     slug = lane_slug(args.slug)
     branch = lane_branch(slug)
     repo = Path(args.repo).resolve()
@@ -960,6 +1026,11 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 f"{_record_path(main, slug)} is an active record without its branch; "
                 "close it before reusing the slug"
             )
+        refusal = open_change_refusal(
+            _owned_open_lanes(git, main, owner), owner, separate=args.separate
+        )
+        if refusal is not None:
+            raise DriverError(refusal)
         refusal = work_in_progress_refusal(repo, now=time.time())
         if refusal is not None:
             # Landed work may hold the slots; retire it before refusing.
@@ -1021,6 +1092,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                 source_root=worktree,
                 task=lane_task(slug),
                 lane=branch,
+                agent=owner,
                 extra={
                     "lane": {
                         "slug": slug,
@@ -1056,7 +1128,7 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
             # repeats this start's dispatch so the work order admits it again.
             _say(
                 "    the lane exists; finish provisioning with: "
-                f"molt_dev.py lane retire --abandon {slug} && "
+                f"molt_dev.py lane retire {slug} && "
                 f"molt_dev.py lane start {slug} {_dispatch_argv(dispatch)}"
             )
             return EXIT_FAIL
@@ -1089,46 +1161,13 @@ def _remote_lane_tip(git: Any, remote: str, ref: str) -> str | None:
     return None
 
 
-def _bundle_root(main: Path) -> Path:
-    from molt.dx import DxConfigError, canonical_molt_root
-
-    try:
-        return canonical_molt_root(main) / BUNDLES_DIRNAME
-    except DxConfigError as exc:
-        raise DriverError(f"no bundle location for {main}: {exc}") from exc
-
-
-def _bundle_heads(git: Any, path: Path) -> set[str]:
-    proc = git._run(["bundle", "list-heads", str(path)], check=False)
-    if proc.returncode != 0:
-        return set()
-    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
-
-
-def write_lane_bundle(
-    git: Any, *, main: Path, slug: str, tip: str, upstream: str
-) -> Path:
-    """Bundle ``upstream..lane/<slug>`` and verify it before anything is removed."""
-    ref = f"refs/heads/{lane_branch(slug)}"
-    expected = f"{tip} {ref}"
-    directory = _bundle_root(main)
-    path = directory / f"{lane_task(slug)}-{tip[:12]}.bundle"
-    if path.exists():
-        if expected in _bundle_heads(git, path):
-            git._run(["bundle", "verify", "--quiet", str(path)])
-            return path
-        raise DriverError(f"{path} exists but does not hold {expected}")
-    directory.mkdir(parents=True, exist_ok=True)
-    staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        git._run(["bundle", "create", "--quiet", str(staging), ref, f"^{upstream}"])
-        git._run(["bundle", "verify", "--quiet", str(staging)])
-        if expected not in _bundle_heads(git, staging):
-            raise DriverError(f"bundle {staging} does not hold {expected}")
-        os.replace(staging, path)
-    finally:
-        staging.unlink(missing_ok=True)
-    return path
+def content_superseded(git: GitPlumbing, tip: str, upstream: str) -> bool:
+    """Upstream holds the lane's content: merging ``tip`` into ``upstream``
+    yields upstream's own tree, with no conflict (``git merge-tree``)."""
+    merged = git._run(["merge-tree", "--write-tree", upstream, tip], check=False)
+    return merged.returncode == 0 and merged.stdout.split()[:1] == [
+        git._run(["rev-parse", f"{upstream}^{{tree}}"]).stdout.strip()
+    ]
 
 
 def _verify_retirement_absence(
@@ -1255,7 +1294,7 @@ def _retire_lane(
             not isinstance(receipt, dict)
             or not isinstance(receipt.get("tip"), str)
             or receipt.get("worktree") != str(recorded_worktree)
-            or receipt.get("disposition") not in {"landed", "abandoned"}
+            or receipt.get("disposition") not in {"landed", "superseded"}
             or (expected_tip is not None and receipt["tip"] != expected_tip)
         ):
             raise DriverError(
@@ -1264,15 +1303,6 @@ def _retire_lane(
         _verify_retirement_absence(
             git, branch, recorded_worktree, args.remote, slot=slot
         )
-        if receipt["disposition"] == "abandoned":
-            bundle = receipt.get("bundle")
-            if not bundle:
-                raise DriverError(f"{branch} retirement bundle is unavailable")
-            git._run(["bundle", "verify", "--quiet", str(bundle)])
-            if f"{receipt['tip']} {ref}" not in _bundle_heads(git, Path(bundle)):
-                raise DriverError(
-                    f"{branch} retirement bundle does not hold its exact tip/ref"
-                )
         _complete_retirement(main, slug, receipt)
         return EXIT_OK
     if expected_tip is not None and tip != expected_tip:
@@ -1310,12 +1340,13 @@ def _retire_lane(
     _step(f"fetch {upstream}")
     git.fetch(args.remote, args.branch)
     landing = landing_representation(git, tip, upstream)
-    if not landing.landed and not args.abandon:
+    if not landing.landed and not content_superseded(git, tip, upstream):
         raise DriverError(
             f"{branch} is not landed: {len(landing.unrepresented)} commit(s) are "
-            f"not on {upstream} by Change-Id or patch-id: "
+            f"not on {upstream} by Change-Id or patch-id, and {upstream} does not "
+            "hold their content: "
             + ", ".join(git.short(sha) for sha in landing.unrepresented)
-            + ". Land it, or pass --abandon to bundle and retire it."
+            + ". Land it; only the owner drops unlanded work."
         )
 
     remote_tip = _remote_lane_tip(git, args.remote, ref)
@@ -1330,21 +1361,11 @@ def _retire_lane(
                 f"neither in the local {branch} nor landed; reconcile it first"
             )
 
-    bundle: Path | None = None
-    if not landing.landed:
-        _step(f"bundle {upstream}..{branch}")
-        bundle = write_lane_bundle(
-            git, main=main, slug=slug, tip=tip, upstream=upstream
-        )
-        _ok(f"bundle {bundle} holds {len(landing.commits)} commit(s)")
-        print(bundle, flush=True)
-
     retirement = {
         "at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "tip": tip,
         "worktree": str(recorded_worktree),
-        "disposition": "landed" if landing.landed else "abandoned",
-        "bundle": None if bundle is None else str(bundle),
+        "disposition": "landed" if landing.landed else "superseded",
     }
     # Durable intent precedes deletion. It is not a terminal task status: a
     # failed final record write can resume from these exact identities.
@@ -1473,7 +1494,7 @@ def reconcile_lanes(repo: Path, *, remote: str, branch: str, now: float) -> list
                 if idle_hours > IDLE_LANE_HOURS:
                     needs_owner.append(
                         f"{lane_ref} unlanded, idle {idle_hours:.0f} h: land it, "
-                        f"or `lane retire {slug} --abandon` keeps a verified bundle"
+                        "or carry it into a change that lands"
                     )
                 continue
         retire = driver.build_parser().parse_args(
@@ -1757,6 +1778,17 @@ def add_lane_arguments(
     start.add_argument(
         "--base", help="base ref (default: the fetched <remote>/<branch>)"
     )
+    start.add_argument(
+        "--owner",
+        help=f"who owns the lane (default: MOLT_AGENT_ID); '{INTEGRATOR_OWNER}' "
+        f"is exempt from the cap of {OPEN_CHANGE_CAP} open lanes",
+    )
+    start.add_argument(
+        "--separate",
+        action="store_true",
+        help="open a second lane for a change that must land alone; by default "
+        "an owner's next fix joins the lane it already holds",
+    )
     _add_dispatch_arguments(start)
     start.add_argument(
         "--root",
@@ -1770,14 +1802,9 @@ def add_lane_arguments(
 
     retire = commands.add_parser(
         "retire",
-        help="retire a landed (or bundled, abandoned) lane and release its slot",
+        help="retire a landed or superseded lane and release its slot",
     )
     retire.add_argument("slug")
-    retire.add_argument(
-        "--abandon",
-        action="store_true",
-        help="retire an unlanded lane after writing a verified Git bundle",
-    )
     retire.add_argument("--ignore", action="append", help="extra ignore glob")
     add_repo_arg(retire)
     add_remote_branch(retire)

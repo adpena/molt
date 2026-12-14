@@ -6,10 +6,11 @@
 //! `n`, `L`, `K`, `b`, `B`, `H`, `I`, `k`, `y`, `y#`, `C`.
 
 use crate::abi_types::{
-    MoltTypeTag, Py_buffer, Py_complex, Py_ssize_t, PyBUF_SIMPLE, PyBUF_WRITABLE,
-    PyBaseExceptionObject, PyGetSetDef, PyMemberDef, PyObject, PyTypeObject,
+    MemberFlags, MemberType, MoltTypeTag, Py_buffer, Py_complex, Py_ssize_t, PyBUF_SIMPLE,
+    PyBUF_WRITABLE, PyBaseExceptionObject, PyGetSetDef, PyMemberDef, PyObject, PyTypeObject,
 };
 use crate::bridge::GLOBAL_BRIDGE;
+use molt_codegen_abi::NameId;
 use molt_lang_obj_model::MoltObject;
 use once_cell::sync::Lazy;
 use std::ffi::{CStr, CString, c_void};
@@ -17,9 +18,10 @@ use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::ptr;
 
 mod formatting;
-pub(crate) use formatting::exception_str_slot;
+pub(crate) use formatting::{exception_repr_slot, exception_str_slot};
 pub use formatting::{
-    molt_native_exception_repr, molt_native_exception_str, render_native_exception_str,
+    molt_native_exception_group_repr, molt_native_exception_repr, molt_native_exception_str,
+    render_native_exception_str,
 };
 
 /// Allocation authority alone cannot license an exception constructor: that
@@ -75,7 +77,11 @@ pub unsafe extern "C" fn PyErr_NewException(
         unsafe { crate::api::strings::PyUnicode_FromStringAndSize(name, dot as Py_ssize_t) };
     if module.is_null()
         || unsafe {
-            crate::api::mapping::PyDict_SetItemString(dict, c"__module__".as_ptr(), module)
+            crate::api::mapping::PyDict_SetItemString(
+                dict,
+                NameId::DunderModule.as_c_str().as_ptr(),
+                module,
+            )
         } < 0
     {
         unsafe {
@@ -159,7 +165,11 @@ pub unsafe extern "C" fn PyErr_NewExceptionWithDoc(
         let doc_obj = unsafe { crate::api::strings::PyUnicode_FromString(doc) };
         if doc_obj.is_null()
             || unsafe {
-                crate::api::mapping::PyDict_SetItemString(dict, c"__doc__".as_ptr(), doc_obj)
+                crate::api::mapping::PyDict_SetItemString(
+                    dict,
+                    NameId::DunderDoc.as_c_str().as_ptr(),
+                    doc_obj,
+                )
             } < 0
         {
             unsafe {
@@ -1109,7 +1119,7 @@ unsafe fn native_exception_keywords(
     let mut recognized = 0isize;
     if !kwds.is_null() {
         for policy in layout.constructor_keyword_policies() {
-            let name = CString::new(policy.python_name)
+            let name = CString::new(policy.python_name.expect("public exception keyword"))
                 .expect("exception constructor keyword contains no NUL");
             let value = unsafe { crate::api::mapping::PyDict_GetItemString(kwds, name.as_ptr()) };
             if !value.is_null() {
@@ -1147,21 +1157,22 @@ unsafe fn clear_native_typed_fields(
 /// visible to cyclic GC.
 pub unsafe extern "C" fn molt_native_exception_traverse(
     op: *mut PyObject,
-    visit_raw: *mut c_void,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
     arg: *mut c_void,
 ) -> c_int {
-    if op.is_null() || visit_raw.is_null() {
+    if op.is_null() {
         return 0;
     }
+    let Some(visit) = visit else {
+        return 0;
+    };
     if GLOBAL_BRIDGE.managed_handle_for_pyobj(op).is_some() {
-        return unsafe { crate::api::memory::molt_managed_gc_traverse(op, visit_raw, arg) };
+        return unsafe { crate::api::memory::molt_managed_gc_traverse(op, Some(visit), arg) };
     }
     let Some(layout) = (unsafe { crate::abi_types::exception_layout_for_type((*op).ob_type) })
     else {
         return 0;
     };
-    type VisitProc = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
-    let visit: VisitProc = unsafe { std::mem::transmute(visit_raw) };
     let instance = op.cast::<PyBaseExceptionObject>();
     let common = unsafe {
         [
@@ -1225,13 +1236,7 @@ pub unsafe extern "C" fn molt_native_exception_clear(op: *mut PyObject) -> c_int
     0
 }
 
-const PY_T_OBJECT: c_int = 6;
-const PY_T_BOOL: c_int = 14;
-const PY_T_PYSSIZET: c_int = 19;
-const PY_READONLY: c_int = 1;
-
 struct ExceptionDescriptorTable {
-    _names: Vec<CString>,
     members: Box<[PyMemberDef]>,
     getsets: Box<[PyGetSetDef]>,
 }
@@ -1241,33 +1246,31 @@ struct ExceptionDescriptorTable {
 static EXCEPTION_DESCRIPTOR_TABLES: Lazy<Vec<ExceptionDescriptorTable>> = Lazy::new(|| {
     use molt_lang_obj_model::{ExceptionAttributeField as Field, ExceptionDescriptorKind};
     molt_lang_obj_model::ExceptionLayoutRoot::ALL.into_iter().map(|root| {
-        let mut names = Vec::new();
         let mut members = Vec::new();
         let mut getsets = Vec::new();
         for declaration in root.attribute_declarations() {
-            let name = CString::new(declaration.python_name)
-                .expect("exception descriptor names contain no NUL");
+            let name = declaration.name.as_c_str().as_ptr();
             match declaration.field.descriptor_kind() {
                 ExceptionDescriptorKind::Member => {
                     let (type_, offset, flags) = match declaration.field {
                         Field::SuppressContext => (
-                            PY_T_BOOL,
+                            MemberType::BOOL,
                             core::mem::offset_of!(PyBaseExceptionObject, suppress_context) as Py_ssize_t,
-                            0,
+                            MemberFlags::NONE,
                         ),
                         Field::Typed(field) => {
                             let policy = root.kind().field_policy(field).expect("declared typed field policy");
                             let Some(offset) = crate::abi_types::exception_typed_field_offset(field) else { continue; };
                             let type_ = match policy.storage {
                                 molt_lang_obj_model::ExceptionFieldStorage::RuntimeMessage
-                                | molt_lang_obj_model::ExceptionFieldStorage::Object => PY_T_OBJECT,
-                                molt_lang_obj_model::ExceptionFieldStorage::PySsize => PY_T_PYSSIZET,
+                                | molt_lang_obj_model::ExceptionFieldStorage::Object => MemberType::OBJECT,
+                                molt_lang_obj_model::ExceptionFieldStorage::PySsize => MemberType::PYSSIZET,
                             };
-                            (type_, offset, if policy.writable { 0 } else { PY_READONLY })
+                            (type_, offset, if policy.writable { MemberFlags::NONE } else { MemberFlags::READONLY })
                         }
                         _ => unreachable!("member declaration has physical storage"),
                     };
-                    members.push(PyMemberDef { name: name.as_ptr(), type_, offset, flags, doc: ptr::null() });
+                    members.push(PyMemberDef { name, type_, offset, flags, doc: ptr::null() });
                 }
                 ExceptionDescriptorKind::GetSet => {
                     let (get, set): (crate::abi_types::getter, crate::abi_types::setter) = match declaration.field {
@@ -1279,14 +1282,13 @@ static EXCEPTION_DESCRIPTOR_TABLES: Lazy<Vec<ExceptionDescriptorTable>> = Lazy::
                         Field::Typed(molt_lang_obj_model::ExceptionTypedField::OSErrorCharactersWritten) => (native_oserror_written_get, native_oserror_written_set),
                         _ => unreachable!("getset declaration has native accessors"),
                     };
-                    getsets.push(PyGetSetDef { name: name.as_ptr(), get: Some(get), set: Some(set), doc: ptr::null(), closure: ptr::null_mut() });
+                    getsets.push(PyGetSetDef { name, get: Some(get), set: Some(set), doc: ptr::null(), closure: ptr::null_mut() });
                 }
             }
-            names.push(name);
         }
-        members.push(PyMemberDef { name: ptr::null(), type_: 0, offset: 0, flags: 0, doc: ptr::null() });
+        members.push(PyMemberDef { name: ptr::null(), type_: MemberType::SHORT, offset: 0, flags: MemberFlags::NONE, doc: ptr::null() });
         getsets.push(PyGetSetDef { name: ptr::null(), get: None, set: None, doc: ptr::null(), closure: ptr::null_mut() });
-        ExceptionDescriptorTable { _names: names, members: members.into_boxed_slice(), getsets: getsets.into_boxed_slice() }
+        ExceptionDescriptorTable { members: members.into_boxed_slice(), getsets: getsets.into_boxed_slice() }
     }).collect()
 });
 unsafe extern "C" fn native_exception_args_get(
@@ -1585,19 +1587,6 @@ unsafe fn set_native_typed_field(
         crate::api::refcount::Py_XDECREF(old);
     }
     true
-}
-
-unsafe fn clear_native_typed_field(
-    instance: *mut PyBaseExceptionObject,
-    layout: molt_lang_obj_model::ExceptionLayoutKind,
-    field: molt_lang_obj_model::ExceptionTypedField,
-) {
-    if let Some(slot) =
-        unsafe { crate::abi_types::exception_typed_object_slot(instance, layout, field) }
-    {
-        let old = unsafe { std::mem::replace(&mut *slot, ptr::null_mut()) };
-        unsafe { crate::api::refcount::Py_XDECREF(old) };
-    }
 }
 
 unsafe fn replace_native_args(instance: *mut PyBaseExceptionObject, args: *mut PyObject) {
@@ -1974,77 +1963,31 @@ unsafe fn initialize_syntax_fields(
     if info.is_null() {
         return -1;
     }
-    // CPython clears the optional end pair immediately after successful
-    // sequence conversion, before arity validation or replacement of the
-    // first four location fields.  Re-init failure therefore has observable
-    // staged state that must not be made transactional.
-    unsafe {
-        clear_native_typed_field(
-            instance,
-            layout,
-            molt_lang_obj_model::ExceptionTypedField::SyntaxEndLineNumber,
-        );
-        clear_native_typed_field(
-            instance,
-            layout,
-            molt_lang_obj_model::ExceptionTypedField::SyntaxEndOffset,
-        );
-    }
-    let info_len = unsafe { crate::api::sequences::PyTuple_Size(info) };
-    if !(4..=6).contains(&info_len) {
-        unsafe {
-            crate::api::refcount::Py_DECREF(info);
-            PyErr_SetString(
-                (&raw mut crate::abi_types::PyExc_TypeError).cast::<PyObject>(),
-                c"SyntaxError location must contain 4 to 6 items".as_ptr(),
-            );
-        }
+    use molt_codegen_abi::exception_layout::{
+        SYNTAX_LOCATION_FIELDS, SYNTAX_LOCATION_REQUIRED_FIELDS, syntax_location_error,
+    };
+    let info = unsafe { crate::api::refcount::OwnedPyObject::from_owned(info) };
+    let info_len = unsafe { crate::api::sequences::PyTuple_Size(info.as_ptr()) };
+    let Ok(info_len) = usize::try_from(info_len) else {
         return -1;
-    }
-    for (source, field) in [
-        (0, molt_lang_obj_model::ExceptionTypedField::SyntaxFilename),
-        (
-            1,
-            molt_lang_obj_model::ExceptionTypedField::SyntaxLineNumber,
-        ),
-        (2, molt_lang_obj_model::ExceptionTypedField::SyntaxOffset),
-        (3, molt_lang_obj_model::ExceptionTypedField::SyntaxText),
-    ] {
-        unsafe {
-            set_native_typed_field(
-                instance,
-                layout,
-                field,
-                crate::api::sequences::PyTuple_GetItem(info, source),
-            );
+    };
+    if (SYNTAX_LOCATION_REQUIRED_FIELDS..=SYNTAX_LOCATION_FIELDS.len()).contains(&info_len) {
+        for (index, field) in SYNTAX_LOCATION_FIELDS.into_iter().enumerate() {
+            let value = if index < info_len {
+                unsafe { crate::api::sequences::PyTuple_GetItem(info.as_ptr(), index as isize) }
+            } else {
+                ptr::null_mut()
+            };
+            unsafe { set_native_typed_field(instance, layout, field, value) };
         }
     }
-    if info_len >= 5 {
-        unsafe {
-            set_native_typed_field(
-                instance,
-                layout,
-                molt_lang_obj_model::ExceptionTypedField::SyntaxEndLineNumber,
-                crate::api::sequences::PyTuple_GetItem(info, 4),
-            );
-        }
-    }
-    if info_len == 6 {
-        unsafe {
-            set_native_typed_field(
-                instance,
-                layout,
-                molt_lang_obj_model::ExceptionTypedField::SyntaxEndOffset,
-                crate::api::sequences::PyTuple_GetItem(info, 5),
-            );
-        }
-    }
-    unsafe { crate::api::refcount::Py_DECREF(info) };
-    if info_len == 5 {
+    if let Some(message) = syntax_location_error(info_len) {
+        let message =
+            std::ffi::CString::new(message.to_string()).expect("syntax location diagnostic");
         unsafe {
             PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_TypeError).cast::<PyObject>(),
-                c"end_offset must be provided when end_lineno is provided".as_ptr(),
+                message.as_ptr(),
             )
         };
         return -1;
@@ -2341,15 +2284,13 @@ unsafe fn new_native_exception_group(
         return ptr::null_mut();
     };
     let hooks = crate::hooks::hooks_or_stubs();
-    let mut message_bits = 0u64;
-    let mut exceptions_bits = 0u64;
+    let mut admission = crate::hooks::ExceptionGroupAdmission::default();
     let status = unsafe {
         (hooks.exception_group_admit)(
             request as u32,
             (*subtype).tp_name,
             args_bits,
-            &raw mut message_bits,
-            &raw mut exceptions_bits,
+            &raw mut admission,
         )
     };
     if status < 0 {
@@ -2366,16 +2307,18 @@ unsafe fn new_native_exception_group(
     }
     unsafe { (hooks.dec_ref)(args_bits) };
     // Each conversion consumes its runtime owner on every path.
-    let message = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(message_bits) };
-    let exceptions = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(exceptions_bits) };
-    if message.is_null() || exceptions.is_null() {
-        unsafe {
-            {
-                for &object in &[message, exceptions] {
-                    crate::api::refcount::Py_XDECREF(object);
-                }
-            }
-        };
+    let project = |bits| unsafe {
+        crate::api::refcount::OwnedPyObject::from_owned(GLOBAL_BRIDGE.owned_handle_to_pyobj(bits))
+    };
+    let message = project(admission.message);
+    let exceptions = project(admission.exceptions);
+    let sequence_repr = (admission.sequence_repr != 0).then(|| project(admission.sequence_repr));
+    if message.as_ptr().is_null()
+        || exceptions.as_ptr().is_null()
+        || sequence_repr
+            .as_ref()
+            .is_some_and(|value| value.as_ptr().is_null())
+    {
         if !raised_error_pending() {
             unsafe {
                 PyErr_SetString(
@@ -2393,31 +2336,23 @@ unsafe fn new_native_exception_group(
     };
     let instance = unsafe { allocate_native_exception(selected, args) };
     if instance.is_null() {
-        unsafe {
-            {
-                for &object in &[message, exceptions] {
-                    crate::api::refcount::Py_XDECREF(object);
-                }
-            }
-        };
         return ptr::null_mut();
     }
     let layout = molt_lang_obj_model::ExceptionLayoutKind::Group;
+    use molt_lang_obj_model::ExceptionTypedField::{
+        GroupExceptions, GroupExceptionsRepr, GroupMessage,
+    };
     unsafe {
-        set_native_typed_field(
-            instance,
-            layout,
-            molt_lang_obj_model::ExceptionTypedField::GroupMessage,
-            message,
-        );
-        set_native_typed_field(
-            instance,
-            layout,
-            molt_lang_obj_model::ExceptionTypedField::GroupExceptions,
-            exceptions,
-        );
-        crate::api::refcount::Py_DECREF(message);
-        crate::api::refcount::Py_DECREF(exceptions);
+        set_native_typed_field(instance, layout, GroupMessage, message.as_ptr());
+        set_native_typed_field(instance, layout, GroupExceptions, exceptions.as_ptr());
+        if let Some(sequence_repr) = sequence_repr {
+            set_native_typed_field(
+                instance,
+                layout,
+                GroupExceptionsRepr,
+                sequence_repr.as_ptr(),
+            );
+        }
     }
     instance.cast::<PyObject>()
 }
@@ -3370,7 +3305,7 @@ unsafe fn exception_instance_class(
     }
     let class = if let Some(handle) = GLOBAL_BRIDGE.molt_handle_for_pyobj(value)
         && unsafe { crate::hooks::hooks_or_stubs().classify_heap(handle.bits()) }
-            == MoltTypeTag::Exception as u8
+            == MoltTypeTag::Exception
     {
         match unsafe { crate::hooks::hooks_or_stubs().runtime_class_borrowed(handle.bits()) }
             .decode()
@@ -4191,13 +4126,15 @@ pub unsafe extern "C" fn molt_capi_type_fully_qualified_name(
         if dictionary.as_ptr().is_null() {
             return ptr::null_mut();
         }
-        let module =
-            mapping::_PyDict_GetItemStringWithError(dictionary.as_ptr(), c"__module__".as_ptr());
+        let module = mapping::_PyDict_GetItemStringWithError(
+            dictionary.as_ptr(),
+            NameId::DunderModule.as_c_str().as_ptr(),
+        );
         if module.is_null() {
             if !raised_error_pending() {
                 PyErr_SetString(
                     (&raw mut crate::abi_types::PyExc_AttributeError).cast(),
-                    c"__module__".as_ptr(),
+                    NameId::DunderModule.as_c_str().as_ptr(),
                 );
             }
             return ptr::null_mut();
@@ -4209,7 +4146,9 @@ pub unsafe extern "C" fn molt_capi_type_fully_qualified_name(
         let Some(bytes) = strings::unicode_bytes(module.as_ptr()) else {
             return ptr::null_mut();
         };
-        if matches!(bytes, b"builtins" | b"__main__") {
+        if bytes == NameId::Builtins.as_c_str().to_bytes()
+            || bytes == NameId::DunderMain.as_c_str().to_bytes()
+        {
             return qualname.into_ptr();
         }
         let dot = OwnedPyObject::from_owned(strings::unicode_from_python_bytes(&[separator]));

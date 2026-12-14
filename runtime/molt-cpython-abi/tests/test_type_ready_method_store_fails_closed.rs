@@ -32,7 +32,7 @@ unsafe extern "C" fn reject_method_store(
     key: u64,
     value: u64,
     delete: u8,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<molt_cpython_abi::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> i32 {
     let mut len = 0;

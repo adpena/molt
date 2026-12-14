@@ -99,10 +99,7 @@ struct Plan {
 }
 
 pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "tuple_unroll",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if !func
         .blocks()
         .flat_map(|block| &block.ops)

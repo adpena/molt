@@ -517,7 +517,7 @@ mod path_transport_tests {
             ("os.cpu_count,fs.read,fs.write", None),
         ] {
             crate::test_support::RuntimeTestTransaction::with_explicit_capabilities(grants, |py| {
-                assert!(!crate::has_capability(py, "process"));
+                assert!(!crate::has_named_capability(py, "process"));
                 let cpu_count =
                     molt_runtime_path::os_ext::molt_os_cpu_count_attached_body(py.core_token());
                 assert!(to_i64(obj_from_bits(cpu_count)).is_some_and(|count| count > 0));

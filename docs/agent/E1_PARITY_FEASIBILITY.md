@@ -93,6 +93,9 @@ acceptance host anyway (one attested path).
 
 ## 4. The first-divergence microscope
 
+Deleted 2026-12-07: nothing ran it after E1 closed; the text below is
+history. Recover it from dad23b8040 if a parity surprise needs it.
+
 `tools/parity_microscope.py` — four subcommands:
 
 * `run --fixture lstar.npz --out stages.npz [--final-out cand.npz]

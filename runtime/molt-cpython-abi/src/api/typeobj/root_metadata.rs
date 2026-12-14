@@ -4,64 +4,38 @@
 use super::*;
 use crate::abi_types::Py_TPFLAGS_IMMUTABLETYPE;
 use crate::api::{errors, mapping, object, refcount::OwnedPyObject, strings};
+use molt_codegen_abi::NameId;
 
-/// Python-visible type attributes, including callback-capable annotations.
-/// Deliberately separate from the callback-free structural TypeMetadataField.
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TypeAttributeField {
-    Class = 0,
-    Name = 1,
-    QualName = 2,
-    Base = 3,
-    Bases = 4,
-    Mro = 5,
-    Dictionary = 6,
-    Annotations = 7,
-    Annotate = 8,
-    Doc = 9,
-    TextSignature = 10,
-    AbstractMethods = 11,
-    Module = 12,
-    Flags = 13,
-}
+pub use crate::hooks::TypeAttributeField;
+
 impl TypeAttributeField {
-    pub fn from_operation(operation: u32) -> Option<Self> {
-        Some(match operation {
-            0 => Self::Class,
-            1 => Self::Name,
-            2 => Self::QualName,
-            3 => Self::Base,
-            4 => Self::Bases,
-            5 => Self::Mro,
-            6 => Self::Dictionary,
-            7 => Self::Annotations,
-            8 => Self::Annotate,
-            9 => Self::Doc,
-            10 => Self::TextSignature,
-            11 => Self::AbstractMethods,
-            12 => Self::Module,
-            13 => Self::Flags,
-            _ => return None,
-        })
-    }
-    pub fn name(self) -> &'static str {
+    pub const fn name_id(self) -> NameId {
         match self {
-            Self::Class => "__class__",
-            Self::Name => "__name__",
-            Self::QualName => "__qualname__",
-            Self::Base => "__base__",
-            Self::Bases => "__bases__",
-            Self::Mro => "__mro__",
-            Self::Dictionary => "__dict__",
-            Self::Annotations => "__annotations__",
-            Self::Annotate => "__annotate__",
-            Self::Doc => "__doc__",
-            Self::TextSignature => "__text_signature__",
-            Self::AbstractMethods => "__abstractmethods__",
-            Self::Module => "__module__",
-            Self::Flags => "__flags__",
+            Self::Class => NameId::DunderClass,
+            Self::Name => NameId::DunderName,
+            Self::QualName => NameId::DunderQualname,
+            Self::Base => NameId::DunderBase,
+            Self::Bases => NameId::DunderBases,
+            Self::Mro => NameId::DunderMro,
+            Self::Dictionary => NameId::DunderDict,
+            Self::Annotations => NameId::DunderAnnotations,
+            Self::Annotate => NameId::DunderAnnotate,
+            Self::Doc => NameId::DunderDoc,
+            Self::TextSignature => NameId::DunderTextSignature,
+            Self::AbstractMethods => NameId::DunderAbstractmethods,
+            Self::Module => NameId::DunderModule,
+            Self::Flags => NameId::DunderFlags,
         }
+    }
+
+    pub const fn name(self) -> &'static str {
+        self.name_id().as_str()
+    }
+}
+
+impl From<TypeAttributeField> for NameId {
+    fn from(field: TypeAttributeField) -> Self {
+        field.name_id()
     }
 }
 use TypeAttributeField as Field;
@@ -71,7 +45,7 @@ unsafe fn runtime_type(tp: *mut PyTypeObject) -> bool {
         .observed_handle_for_pyobj(tp.cast())
         .is_some_and(|value| unsafe {
             crate::hooks::hooks_or_stubs().classify_heap(value.bits())
-                == crate::abi_types::MoltTypeTag::Type as u8
+                == crate::abi_types::MoltTypeTag::Type
         })
 }
 
@@ -80,7 +54,10 @@ pub(super) unsafe fn add_type_documentation(tp: *mut PyTypeObject) -> c_int {
         if runtime_type(tp) {
             return 0;
         }
-        let existing = mapping::_PyDict_GetItemStringWithError((*tp).tp_dict, c"__doc__".as_ptr());
+        let existing = mapping::_PyDict_GetItemStringWithError(
+            (*tp).tp_dict,
+            NameId::DunderDoc.as_c_str().as_ptr(),
+        );
         if descriptors::pending() {
             return -1;
         }
@@ -101,7 +78,11 @@ pub(super) unsafe fn add_type_documentation(tp: *mut PyTypeObject) -> c_int {
         if documentation.as_ptr().is_null() {
             return -1;
         }
-        mapping::PyDict_SetItemString((*tp).tp_dict, c"__doc__".as_ptr(), documentation.as_ptr())
+        mapping::PyDict_SetItemString(
+            (*tp).tp_dict,
+            NameId::DunderDoc.as_c_str().as_ptr(),
+            documentation.as_ptr(),
+        )
     }
 }
 
@@ -139,21 +120,17 @@ unsafe fn native_namespace_metadata(tp: *mut PyTypeObject, field: Field) -> *mut
                 field == Field::TextSignature,
             );
         }
-        let value =
-            if field == Field::AbstractMethods && tp == &raw mut crate::abi_types::PyType_Type {
-                ptr::null_mut()
-            } else {
-                let dictionary = type_dict_borrowed(tp);
-                if dictionary.is_null() {
-                    return ptr::null_mut();
-                }
-                let key = match field {
-                    Field::Doc => c"__doc__",
-                    Field::Module => c"__module__",
-                    _ => c"__abstractmethods__",
-                };
-                mapping::_PyDict_GetItemStringWithError(dictionary, key.as_ptr())
-            };
+        let value = if field == Field::AbstractMethods
+            && tp == &raw mut crate::abi_types::PyType_Type
+        {
+            ptr::null_mut()
+        } else {
+            let dictionary = type_dict_borrowed(tp);
+            if dictionary.is_null() {
+                return ptr::null_mut();
+            }
+            mapping::_PyDict_GetItemStringWithError(dictionary, field.name_id().as_c_str().as_ptr())
+        };
         if descriptors::pending() {
             return ptr::null_mut();
         }
@@ -163,11 +140,7 @@ unsafe fn native_namespace_metadata(tp: *mut PyTypeObject, field: Field) -> *mut
             }
             errors::PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_AttributeError).cast(),
-                if field == Field::Module {
-                    c"__module__".as_ptr()
-                } else {
-                    c"__abstractmethods__".as_ptr()
-                },
+                field.name_id().as_c_str().as_ptr(),
             );
             return ptr::null_mut();
         }
@@ -191,11 +164,7 @@ unsafe fn set_native_namespace_metadata(
             errors::PyErr_Format(
                 (&raw mut crate::abi_types::PyExc_TypeError).cast(),
                 c"cannot delete '%s' attribute of immutable type '%s'".as_ptr(),
-                if field == Field::Module {
-                    c"__module__".as_ptr()
-                } else {
-                    c"__doc__".as_ptr()
-                },
+                field.name_id().as_c_str().as_ptr(),
                 (*tp).tp_name,
             );
             return -1;
@@ -215,20 +184,16 @@ unsafe fn set_native_namespace_metadata(
             return -1;
         }
         let key = crate::api::refcount::ProtectedPyObject::from_owned(
-            strings::PyUnicode_FromString(match field {
-                Field::Doc => c"__doc__".as_ptr(),
-                Field::Module => c"__module__".as_ptr(),
-                _ => c"__abstractmethods__".as_ptr(),
-            }),
+            strings::PyUnicode_FromString(field.name_id().as_c_str().as_ptr()),
         );
         if key.as_ptr().is_null() {
             return -1;
         }
         if field == Field::Module {
             PyType_Modified(tp);
-            if (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 13) {
+            if crate::hooks::target_python_version().at_least(3, 13) {
                 let firstline = OwnedPyObject::from_owned(strings::PyUnicode_FromString(
-                    c"__firstlineno__".as_ptr(),
+                    NameId::DunderFirstlineno.as_c_str().as_ptr(),
                 ));
                 if firstline.as_ptr().is_null()
                     || mapping::PyDict_Pop(dictionary.as_ptr(), firstline.as_ptr(), ptr::null_mut())
@@ -465,7 +430,11 @@ unsafe fn native_type_namespace_mutation(
         if dictionary.as_ptr().is_null() {
             return -1;
         }
-        let slots = match super::native_slot_mutation::prepare(tp, name) {
+        let Some(bytes) = strings::unicode_bytes(name) else {
+            return -1;
+        };
+        let slot_name = super::native_slot_mutation::slot_name(bytes);
+        let slots = match super::native_slot_mutation::prepare(tp, name, slot_name) {
             Ok(slots) => slots,
             Err(crate::ErrorIndicatorSet) => return -1,
         };
@@ -551,11 +520,11 @@ unsafe fn set_native_name(tp: *mut PyTypeObject, field: Field, value: *mut PyObj
     }
 }
 
-unsafe fn annotation_entry(dictionary: *mut PyObject, key: &std::ffi::CStr) -> *mut PyObject {
-    unsafe { mapping::_PyDict_GetItemStringWithError(dictionary, key.as_ptr()) }
+unsafe fn annotation_entry(dictionary: *mut PyObject, key: NameId) -> *mut PyObject {
+    unsafe { mapping::_PyDict_GetItemStringWithError(dictionary, key.as_c_str().as_ptr()) }
 }
 
-unsafe fn delete_annotation_entry(dictionary: *mut PyObject, key: &std::ffi::CStr) -> c_int {
+unsafe fn delete_annotation_entry(dictionary: *mut PyObject, key: NameId) -> c_int {
     unsafe {
         let existing = annotation_entry(dictionary, key);
         if descriptors::pending() {
@@ -564,7 +533,7 @@ unsafe fn delete_annotation_entry(dictionary: *mut PyObject, key: &std::ffi::CSt
         if existing.is_null() {
             return 0;
         }
-        if mapping::PyDict_DelItemString(dictionary, key.as_ptr()) < 0 {
+        if mapping::PyDict_DelItemString(dictionary, key.as_c_str().as_ptr()) < 0 {
             -1
         } else {
             1
@@ -576,11 +545,7 @@ unsafe fn missing_annotation(field: Field) -> *mut PyObject {
     unsafe {
         errors::PyErr_SetString(
             (&raw mut crate::abi_types::PyExc_AttributeError).cast(),
-            if field == Field::Annotate {
-                c"__annotate__".as_ptr()
-            } else {
-                c"__annotations__".as_ptr()
-            },
+            field.name_id().as_c_str().as_ptr(),
         );
         ptr::null_mut()
     }
@@ -605,11 +570,7 @@ unsafe fn native_annotation(
         if dict.is_null() {
             return ptr::null_mut();
         }
-        let name = if field == Field::Annotate {
-            c"__annotate__"
-        } else {
-            c"__annotations__"
-        };
+        let name = field.name_id();
         if write {
             if field == Field::Annotate && deferred {
                 if delete {
@@ -625,10 +586,10 @@ unsafe fn native_annotation(
             // until PyType_Modified has committed, including partial failures.
             let incoming = crate::api::refcount::OwnedPyObject::from_borrowed(value);
             let _retired = [
-                c"__annotations__",
-                c"__annotations_cache__",
-                c"__annotate__",
-                c"__annotate_func__",
+                NameId::DunderAnnotations,
+                NameId::DunderAnnotationsCache,
+                NameId::DunderAnnotate,
+                NameId::DunderAnnotateFunc,
             ]
             .map(|key| OwnedPyObject::from_borrowed(annotation_entry(dict, key)));
             if descriptors::pending() {
@@ -638,14 +599,14 @@ unsafe fn native_annotation(
             if field == Field::Annotate && deferred {
                 if mapping::PyDict_SetItemString(
                     dict,
-                    c"__annotate_func__".as_ptr(),
+                    NameId::DunderAnnotateFunc.as_c_str().as_ptr(),
                     incoming.as_ptr(),
                 ) < 0
                 {
                     return ptr::null_mut();
                 }
                 if value != &raw mut crate::abi_types::Py_None
-                    && delete_annotation_entry(dict, c"__annotations_cache__") < 0
+                    && delete_annotation_entry(dict, NameId::DunderAnnotationsCache) < 0
                 {
                     return ptr::null_mut();
                 }
@@ -655,7 +616,7 @@ unsafe fn native_annotation(
                     return ptr::null_mut();
                 }
                 let key = if field == Field::Annotations && deferred && explicit.is_null() {
-                    c"__annotations_cache__"
+                    NameId::DunderAnnotationsCache
                 } else {
                     name
                 };
@@ -665,17 +626,22 @@ unsafe fn native_annotation(
                         0 => return missing_annotation(field),
                         _ => {}
                     }
-                } else if mapping::PyDict_SetItemString(dict, key.as_ptr(), incoming.as_ptr()) < 0 {
+                } else if mapping::PyDict_SetItemString(
+                    dict,
+                    key.as_c_str().as_ptr(),
+                    incoming.as_ptr(),
+                ) < 0
+                {
                     return ptr::null_mut();
                 }
                 if field == Field::Annotations && deferred {
                     if !explicit.is_null()
-                        && delete_annotation_entry(dict, c"__annotations_cache__") < 0
+                        && delete_annotation_entry(dict, NameId::DunderAnnotationsCache) < 0
                     {
                         return ptr::null_mut();
                     }
-                    if delete_annotation_entry(dict, c"__annotate_func__") < 0
-                        || delete_annotation_entry(dict, c"__annotate__") < 0
+                    if delete_annotation_entry(dict, NameId::DunderAnnotateFunc) < 0
+                        || delete_annotation_entry(dict, NameId::DunderAnnotate) < 0
                     {
                         return ptr::null_mut();
                     }
@@ -684,8 +650,8 @@ unsafe fn native_annotation(
             return object::Py_NewRef(&raw mut crate::abi_types::Py_None);
         }
         let cache_key = match field {
-            Field::Annotate if deferred => c"__annotate_func__",
-            Field::Annotations if deferred => c"__annotations_cache__",
+            Field::Annotate if deferred => NameId::DunderAnnotateFunc,
+            Field::Annotations if deferred => NameId::DunderAnnotationsCache,
             _ => name,
         };
         let mut existing = annotation_entry(dict, name);
@@ -711,7 +677,7 @@ unsafe fn native_annotation(
             }
             if mapping::PyDict_SetItemString(
                 dict,
-                cache_key.as_ptr(),
+                cache_key.as_c_str().as_ptr(),
                 &raw mut crate::abi_types::Py_None,
             ) < 0
             {
@@ -725,7 +691,7 @@ unsafe fn native_annotation(
             // reference across callbacks that remove their namespace edge.
             let annotate = OwnedPyObject::from_owned(object::PyObject_GetAttrString(
                 tp.cast(),
-                c"__annotate__".as_ptr(),
+                NameId::DunderAnnotate.as_c_str().as_ptr(),
             ));
             if annotate.as_ptr().is_null() {
                 return ptr::null_mut();
@@ -759,7 +725,7 @@ unsafe fn native_annotation(
             return ptr::null_mut();
         }
         let _invalidate = MetadataMutation(tp);
-        if mapping::PyDict_SetItemString(dict, cache_key.as_ptr(), result.as_ptr()) < 0 {
+        if mapping::PyDict_SetItemString(dict, cache_key.as_c_str().as_ptr(), result.as_ptr()) < 0 {
             return ptr::null_mut();
         }
         result.into_ptr()

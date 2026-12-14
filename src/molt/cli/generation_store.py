@@ -107,6 +107,35 @@ class GenerationStore:
         }
         return tuple(evicted)
 
+    def evict_over(
+        self, max_bytes: int, *, protect_seconds: float, size: Callable[[Path], int]
+    ) -> tuple[str, ...]:
+        """Remove least recently used entries until the store fits ``max_bytes``.
+
+        Entries used within ``protect_seconds`` and selected entries stay: a
+        reader that skipped its renewal inside that window may still open one.
+        Call after ``evict_idle``, which leaves only present entries known.
+        """
+        sizes = {name: size(self.root / name) for name in self.last_used}
+        total = sum(sizes.values())
+        evicted: list[str] = []
+        for name in sorted(self.last_used, key=self.last_used.__getitem__):
+            if total <= max_bytes:
+                break
+            if (
+                name in self.selected
+                or self.now - self.last_used[name] <= protect_seconds
+            ):
+                continue
+            try:
+                self.layout.remove(self.root / name)
+            except OSError:
+                continue
+            total -= sizes[name]
+            del self.last_used[name]
+            evicted.append(name)
+        return tuple(evicted)
+
     def ledger(self) -> dict[str, object]:
         return {
             "schema": self.layout.ledger_schema,

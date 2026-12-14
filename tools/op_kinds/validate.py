@@ -88,6 +88,39 @@ from .frontend_validate import (
 )
 
 
+# TirType variants a builtin-type fact may name: unit variants, then the
+# container variants whose element types the fact ignores.
+TIR_UNIT_TYPES = frozenset({"I64", "F64", "Bool", "None", "Str", "Bytes", "BigInt"})
+TIR_CONTAINER_TYPES = frozenset({"List", "Dict", "Set", "Tuple"})
+
+
+def _validate_text_conversion_exact_str(data: dict) -> None:
+    fact = data.get("text_conversion_exact_str")
+    if not isinstance(fact, dict) or set(fact) != {"kinds", "tir_types"}:
+        raise OpKindTableError(
+            "text_conversion_exact_str must have exactly kinds and tir_types"
+        )
+    kinds, types = fact["kinds"], fact["tir_types"]
+    if (
+        not isinstance(kinds, list)
+        or not kinds
+        or len(set(kinds)) != len(kinds)
+        or not set(kinds) <= registered_simpleir_kinds(data)
+    ):
+        raise OpKindTableError(
+            "text_conversion_exact_str.kinds must be distinct registered kinds"
+        )
+    if (
+        not isinstance(types, list)
+        or not types
+        or len(set(types)) != len(types)
+        or not set(types) <= TIR_UNIT_TYPES | TIR_CONTAINER_TYPES
+    ):
+        raise OpKindTableError(
+            "text_conversion_exact_str.tir_types must be distinct known TirType variants"
+        )
+
+
 def load_table(table_path: Path = TABLE) -> dict:
     """Load and structurally validate ``op_kinds.toml``.
 
@@ -127,6 +160,7 @@ def load_table(table_path: Path = TABLE) -> dict:
                         f"comparison scalar domain {name}: duplicate/invalid {key}"
                     )
                 seen.add(value)
+    _validate_text_conversion_exact_str(data)
     opcodes = data.get("opcode", [])
     if not opcodes:
         raise OpKindTableError("table has no [[opcode]] rows")
@@ -1089,6 +1123,18 @@ def load_table(table_path: Path = TABLE) -> dict:
         raise OpKindTableError(
             "binding_release_copy_kinds requires unique registered spellings "
             "outside callback_free_copy_kinds"
+        )
+    code_free_read = data.get("code_free_read_copy_kinds")
+    if (
+        not isinstance(code_free_read, list)
+        or any(
+            not isinstance(kind, str) or kind not in registered
+            for kind in code_free_read
+        )
+        or len(set(code_free_read)) != len(code_free_read)
+    ):
+        raise OpKindTableError(
+            "code_free_read_copy_kinds requires unique registered spellings"
         )
     _validate_ssa_attr_transport(data, seen_opcodes, mapper_opcode_by_spelling)
     # -- [[consuming_kind]] operand-ownership overrides per wire-kind spelling --

@@ -163,7 +163,8 @@ fn frame_home_forwarding_follows_the_frame_entry_success_edge() {
     assert!(
         stats
             .iter()
-            .any(|pass| pass.name == "frame_home_forwarding" && pass.values_changed == 1)
+            .any(|run| run.pass == crate::tir::PassId::FrameHomeForwarding
+                && run.stats.values_changed == 1)
     );
     assert!(func.blocks().all(|block| !block.ops.iter().any(is_reload)));
 }

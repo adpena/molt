@@ -344,7 +344,7 @@ pub(crate) fn molt_bytearray_fill_range_attached_body(
             return MoltObject::none().bits();
         };
         unsafe {
-            let elems = bytearray_vec(bytearray_ptr);
+            let elems = bytearray_bytes_mut(bytearray_ptr);
             let len = elems.len() as i64;
             if start < 0 || stop < start || stop > len {
                 return raise_exception::<_>(
@@ -380,12 +380,7 @@ pub(crate) fn molt_bytearray_clear_attached_body(
                     "bytearray.clear expects bytearray",
                 );
             }
-            let _ = bytearray_mutate(
-                _py,
-                bytearray_ptr,
-                0,
-                crate::object::molt_vec::MoltVec::clear,
-            );
+            let _ = bytearray_mutate(_py, bytearray_ptr, 0, |bytes| bytes.clear());
         }
         MoltObject::none().bits()
     })
@@ -556,7 +551,7 @@ pub(crate) fn molt_bytearray_remove_attached_body(
             let Some(byte) = bytes_item_to_u8(_py, val_bits, BytesCtorKind::Bytearray) else {
                 return MoltObject::none().bits();
             };
-            let elems = bytearray_vec_ref(bytearray_ptr);
+            let elems = bytearray_bytes(bytearray_ptr);
             if let Some(pos) = elems.iter().position(|item| *item == byte) {
                 let len = elems.len();
                 let _ = bytearray_mutate(_py, bytearray_ptr, len - 1, |elems| elems.remove(pos));
@@ -588,7 +583,7 @@ pub(crate) fn molt_bytearray_reverse_attached_body(
                     "bytearray.reverse expects bytearray",
                 );
             }
-            bytearray_vec(bytearray_ptr).reverse();
+            bytearray_bytes_mut(bytearray_ptr).reverse();
             MoltObject::none().bits()
         }
     })
@@ -1890,7 +1885,7 @@ pub(crate) fn bytearray_init_from_arguments(
             "descriptor '__init__' requires a 'bytearray' object",
         );
     };
-    if unsafe { bytearray_mutate(py, ptr, 0, crate::object::molt_vec::MoltVec::clear) }.is_none() {
+    if unsafe { bytearray_mutate(py, ptr, 0, |bytes| bytes.clear()) }.is_none() {
         return MoltObject::none().bits();
     }
     let Some(source) = bound[0] else {
@@ -2005,7 +2000,7 @@ pub(crate) fn bytearray_init_from_arguments(
                 // of range; 3.12 and 3.13 keep the presized length.
                 if crate::object::ops_sys::runtime_target_at_least(py, 3, 14) {
                     unsafe {
-                        bytearray_mutate(py, ptr, 0, crate::object::molt_vec::MoltVec::clear);
+                        bytearray_mutate(py, ptr, 0, |bytes| bytes.clear());
                     }
                 }
                 return MoltObject::none().bits();
@@ -2019,9 +2014,7 @@ pub(crate) fn bytearray_init_from_arguments(
         }
         // The optimization owns no source snapshot across Python callbacks.
         drop(items);
-        if unsafe { bytearray_mutate(py, ptr, 0, crate::object::molt_vec::MoltVec::clear) }
-            .is_none()
-        {
+        if unsafe { bytearray_mutate(py, ptr, 0, |bytes| bytes.clear()) }.is_none() {
             return MoltObject::none().bits();
         }
     }

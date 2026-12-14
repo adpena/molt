@@ -205,9 +205,10 @@ only inside an ISOLATED worktree or plumbing-index mode (`GIT_INDEX_FILE`).
   shared checkout.
 - Route any unavoidable destructive op through `python tools/git_guard.py run --
   <git args>` (refuses on the shared checkout, snapshots first).
-- An always-on recovery net (`git_guard.py watch`) snapshots WT+index to
-  the stash list; recover via `git_guard.py list` + `git stash apply <sha>`
-  in a worktree. This is defense-in-depth, NOT a license to run destructive git.
+- Before an override the guard prints an unreferenced snapshot id; recover
+  with `git stash apply <id>` in a worktree before gc ends it (about two
+  weeks). It writes no stash entry. This is defense-in-depth, NOT a license
+  to run destructive git.
 
 ## God-file and god-crate decomposition (operator P0)
 
@@ -282,8 +283,8 @@ reclassification.
 Plan: `docs/design/foundation/72_interpretable_self_improving_apparatus.md`. The
 control plane (proof queue, gates, memory, board) must be interpretable by
 construction and improve itself from evidence; it serves compiler outcomes and
-never displaces them. `proof_queue.py`, `structural_audit.py`,
-`canonicalization_contract.py`, and `apparatus_ledger.py` are hot shared tools:
+never displaces them. `proof_queue.py`, `structural_audit.py` and
+`canonicalization_contract.py` are hot shared tools:
 claim the lane before you edit them.
 
 ## Drift-resolution protocol (binding — the shared-checkout is the bottleneck)

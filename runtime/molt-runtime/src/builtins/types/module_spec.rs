@@ -9,6 +9,7 @@
 //! releases it with the other mutable runtime classes.
 
 use super::*;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 
 const MODULE_SPEC_INIT_ARGUMENT_NAMES: &[&[u8]] =
@@ -20,14 +21,8 @@ fn module_spec_class(py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class_configured(
         py,
         &state.module_spec_class,
-        "ModuleSpec",
-        crate::builtins::types::RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(false, true),
-            native_module: None,
-            layout_size: 8,
-            instance_shape: None,
-            native_slots: None,
-        },
+        crate::NameId::ModuleSpec.as_str(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
         |class_bits, dict_ptr| configure_module_spec_class(py, state, class_bits, dict_ptr),
     )
 }
@@ -315,7 +310,7 @@ fn new_module_spec_suffix_namespace(py: &PyToken<'_>) -> u64 {
     for (name, suffixes) in [
         (
             crate::NameId::SourceSuffixes,
-            if crate::builtins::platform::sys_platform_str() == "win32" {
+            if crate::builtins::platform::sys_platform().is_windows() {
                 &[".py", ".pyw"][..]
             } else {
                 &[".py"][..]

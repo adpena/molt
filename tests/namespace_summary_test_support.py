@@ -194,6 +194,7 @@ def discover_filesystem(
         aliases=(),
         external_packages=(),
         stdlib_members=None,
+        upstream_stdlib=None,
         explicit_roots=(),
         core_roots=(),
         spawn_root=None,

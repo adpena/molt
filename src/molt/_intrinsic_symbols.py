@@ -707,6 +707,14 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_string_formatter_field_name_split": ("molt_string_formatter_field_name_split", 1),
     "molt_codecs_decode": ("molt_codecs_decode", 4),
     "molt_codecs_encode": ("molt_codecs_encode", 4),
+    "molt_codecs_utf_7_encode": ("molt_codecs_utf_7_encode", 2),
+    "molt_codecs_utf_16_encode": ("molt_codecs_utf_16_encode", 3),
+    "molt_codecs_utf_16_le_encode": ("molt_codecs_utf_16_le_encode", 2),
+    "molt_codecs_utf_16_be_encode": ("molt_codecs_utf_16_be_encode", 2),
+    "molt_codecs_utf_32_encode": ("molt_codecs_utf_32_encode", 3),
+    "molt_codecs_utf_32_le_encode": ("molt_codecs_utf_32_le_encode", 2),
+    "molt_codecs_utf_32_be_encode": ("molt_codecs_utf_32_be_encode", 2),
+    "molt_codecs_utf_8_encode": ("molt_codecs_utf_8_encode", 2),
     "molt_codecs_lookup_name": ("molt_codecs_lookup_name", 1),
     "molt_encodings_aliases_map": ("molt_encodings_aliases_map", 0),
     "molt_binascii_a2b_base64": ("molt_binascii_a2b_base64", 2),
@@ -816,9 +824,10 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_rlock_acquire_restore": ("molt_rlock_acquire_restore", 2),
     "molt_rlock_drop": ("molt_rlock_drop", 1),
     "molt_condition_new": ("molt_condition_new", 0),
-    "molt_condition_wait": ("molt_condition_wait", 2),
+    "molt_condition_register": ("molt_condition_register", 1),
+    "molt_condition_wait_registered": ("molt_condition_wait_registered", 2),
+    "molt_condition_cancel_wait": ("molt_condition_cancel_wait", 1),
     "molt_condition_notify": ("molt_condition_notify", 2),
-    "molt_condition_drop": ("molt_condition_drop", 1),
     "molt_event_new": ("molt_event_new", 0),
     "molt_event_set": ("molt_event_set", 1),
     "molt_event_clear": ("molt_event_clear", 1),
@@ -1585,6 +1594,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_csv_writer_new": ("molt_csv_writer_new", 6),
     "molt_csv_writer_writerow": ("molt_csv_writer_writerow", 3),
     "molt_csv_writer_writerows": ("molt_csv_writer_writerows", 3),
+    "molt_datetime_capi": ("molt_datetime_capi", 0),
     "molt_datetime_ctime": ("molt_datetime_ctime", 6),
     "molt_datetime_days_in_month": ("molt_datetime_days_in_month", 2),
     "molt_datetime_format_isodate": ("molt_datetime_format_isodate", 3),
@@ -2373,6 +2383,14 @@ INTRINSIC_DEFAULTS: dict[str, tuple[int | bool | None, ...]] = {
     "molt_glob_translate": (False, False, None),
     "molt_glob": (None, None, False, False),
     "molt_glob_iter": (None, None, False, False),
+    "molt_codecs_utf_7_encode": (None,),
+    "molt_codecs_utf_16_encode": (None, 0),
+    "molt_codecs_utf_16_le_encode": (None,),
+    "molt_codecs_utf_16_be_encode": (None,),
+    "molt_codecs_utf_32_encode": (None, 0),
+    "molt_codecs_utf_32_le_encode": (None,),
+    "molt_codecs_utf_32_be_encode": (None,),
+    "molt_codecs_utf_8_encode": (None,),
     "molt_binascii_a2b_base64": (False,),
     "molt_binascii_crc32": (0,),
     "molt_json_scanstring_obj": (True,),
@@ -2411,7 +2429,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0x86ba5d97e9c27191
+INTRINSIC_MANIFEST_FINGERPRINT = 0xcfbf0fe13e9188d2
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

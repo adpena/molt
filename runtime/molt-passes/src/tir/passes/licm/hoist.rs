@@ -28,10 +28,7 @@ fn find_preheader(
 }
 
 pub(super) fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    let mut stats = PassStats {
-        name: "licm",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     // Functions with exception handling are NOT skipped wholesale -
     // the per-op `is_hoistable` predicate restricts hoisting to a

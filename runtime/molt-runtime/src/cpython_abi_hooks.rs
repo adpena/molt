@@ -9,6 +9,7 @@ mod extension_init;
 #[cfg(test)]
 pub(crate) use extension_init::with_test_module_publication;
 mod gc_control;
+mod inspection;
 mod slice;
 mod unicode;
 #[cfg(all(feature = "cext_loader", not(target_arch = "wasm32")))]
@@ -27,12 +28,13 @@ use std::ffi::CStr;
 use std::os::raw::c_int;
 use std::ptr;
 
+use molt_codegen_abi::{GilSuspensionToken, RetainedThreadDropToken, RuntimeExecutionToken};
+use molt_cpython_abi::abi_types::{
+    CGilState, MoltTypeTag, PyModuleDef, PyModuleDef_Type, PyObject, PyTypeObject,
+};
 #[cfg(test)]
 use molt_cpython_abi::abi_types::{
     METH_FASTCALL, METH_KEYWORDS, METH_METHOD, METH_NOARGS, Py_ssize_t,
-};
-use molt_cpython_abi::abi_types::{
-    MoltTypeTag, PyModuleDef, PyModuleDef_Type, PyObject, PyTypeObject,
 };
 use molt_cpython_abi::api::cfunction::CFunctionConvention;
 use molt_cpython_abi::api::errors::with_preserved_error;
@@ -40,8 +42,8 @@ use molt_cpython_abi::hooks::{AttributeAccess, AttributeMutation, DecodedHandleR
 use molt_cpython_abi::{
     BorrowedHandleResult, EXCEPTION_SNAPSHOT_ARGS, EXCEPTION_SNAPSHOT_CAUSE,
     EXCEPTION_SNAPSHOT_CONTEXT, EXCEPTION_SNAPSHOT_DICT, EXCEPTION_SNAPSHOT_NOTES,
-    EXCEPTION_SNAPSHOT_TRACEBACK, ExceptionSnapshot, MoltBufferView as AbiMoltBufferView,
-    OwnedHandleResult, RuntimeHooks,
+    EXCEPTION_SNAPSHOT_TRACEBACK, ExceptionSnapshot, MoltBufferView, OwnedHandleResult,
+    RuntimeHooks,
 };
 use molt_obj_model::MoltObject;
 use num_bigint::{BigInt, Sign};
@@ -71,22 +73,16 @@ use crate::object::{
     HEADER_FLAG_FUNC_VARIADIC_TRAMPOLINE, bytes_data, bytes_len, dec_ref_bits, header_from_obj_ptr,
     inc_ref_bits, object_type_id, string_bytes, string_len,
 };
-use molt_cpython_abi::api::object::{PY_GIL_STATE_LOCKED, PY_GIL_STATE_UNLOCKED};
 
 // ─── Hook implementations ─────────────────────────────────────────────────
 
 #[cfg(test)]
 mod gil_scope_tests;
 
-pub(crate) fn abi_buffer_view_from_runtime(view: crate::MoltBufferView) -> AbiMoltBufferView {
-    unsafe { std::mem::transmute::<crate::MoltBufferView, AbiMoltBufferView>(view) }
-}
-
-#[derive(Clone, Copy)]
 struct AbiGilEnsureState {
     identity: u64,
-    returned_state: c_int,
-    encoded_lane: u64,
+    returned_state: CGilState,
+    execution: RuntimeExecutionToken,
     suspension_depth: usize,
 }
 
@@ -95,7 +91,7 @@ thread_local! {
     // consume every entry; storage stays usable throughout late TLS callbacks.
     static ABI_GIL_ENSURE_STATE: std::mem::ManuallyDrop<std::cell::RefCell<Vec<AbiGilEnsureState>>> =
         const { std::mem::ManuallyDrop::new(std::cell::RefCell::new(Vec::new())) };
-    static ABI_GIL_RELEASE_STATE: std::mem::ManuallyDrop<std::cell::RefCell<Vec<u64>>> =
+    static ABI_GIL_RELEASE_STATE: std::mem::ManuallyDrop<std::cell::RefCell<Vec<GilSuspensionToken>>> =
         const { std::mem::ManuallyDrop::new(std::cell::RefCell::new(Vec::new())) };
 }
 
@@ -132,30 +128,30 @@ fn owned_result_from_pending(bits: u64) -> OwnedHandleResult {
     })
 }
 
-fn gil_ensure_unit() -> c_int {
+fn gil_ensure_unit() -> CGilState {
     let returned_state = if gil_owned_by_current_thread() {
-        PY_GIL_STATE_LOCKED
+        CGilState::LOCKED
     } else {
-        PY_GIL_STATE_UNLOCKED
+        CGilState::UNLOCKED
     };
     ABI_GIL_ENSURE_STATE.with(|slot| slot.borrow_mut().reserve(1));
     let guard = RuntimeExecutionGuard::enter_foreign_callback();
     let suspension_depth = ABI_GIL_RELEASE_STATE.with(|slot| slot.borrow().len());
-    let encoded_lane = guard.into_encoded_lane();
+    let execution = guard.into_token();
     ABI_GIL_ENSURE_STATE.with(|slot| {
         slot.borrow_mut().push(AbiGilEnsureState {
             identity: crate::concurrency::execution::next_execution_identity(
                 crate::state::execution_tls(),
             ),
             returned_state,
-            encoded_lane,
+            execution,
             suspension_depth,
         })
     });
     returned_state
 }
 
-fn gil_leave_unit(release_state: c_int) {
+fn gil_leave_unit(release_state: CGilState) {
     assert!(
         gil_owned_by_current_thread(),
         "PyGILState_Release requires live GIL custody"
@@ -163,7 +159,7 @@ fn gil_leave_unit(release_state: c_int) {
     let suspension_depth = ABI_GIL_RELEASE_STATE.with(|slot| slot.borrow().len());
     let state = ABI_GIL_ENSURE_STATE.with(|slot| {
         let mut stack = slot.borrow_mut();
-        let state = *stack
+        let state = stack
             .last()
             .expect("PyGILState_Release without matching Ensure");
         assert_eq!(
@@ -177,7 +173,7 @@ fn gil_leave_unit(release_state: c_int) {
         stack.pop().unwrap()
     });
     // SAFETY: this exact same-thread scope transfers and consumes one guard.
-    drop(unsafe { RuntimeExecutionGuard::from_encoded_lane(state.encoded_lane) });
+    drop(unsafe { RuntimeExecutionGuard::from_token(state.execution) });
 }
 
 fn gil_save_thread() {
@@ -186,12 +182,12 @@ fn gil_save_thread() {
         "PyEval_SaveThread requires current-thread GIL custody"
     );
     ABI_GIL_RELEASE_STATE.with(|slot| slot.borrow_mut().reserve(1));
-    let encoded = GilReleaseGuard::suspend().into_encoded_state();
-    ABI_GIL_RELEASE_STATE.with(|slot| slot.borrow_mut().push(encoded));
+    let suspension = GilReleaseGuard::suspend().into_token();
+    ABI_GIL_RELEASE_STATE.with(|slot| slot.borrow_mut().push(suspension));
 }
 
 fn gil_restore_thread() {
-    let encoded = ABI_GIL_RELEASE_STATE.with(|slot| {
+    let suspension = ABI_GIL_RELEASE_STATE.with(|slot| {
         *slot
             .borrow()
             .last()
@@ -199,13 +195,13 @@ fn gil_restore_thread() {
     });
     // Validate and restore before consuming bridge bookkeeping, so a refused
     // restore cannot lose the dormant owner's matching suspension identity.
-    drop(unsafe { GilReleaseGuard::from_encoded_state(encoded) });
+    drop(unsafe { GilReleaseGuard::from_token(suspension) });
     ABI_GIL_RELEASE_STATE.with(|slot| {
-        assert_eq!(slot.borrow_mut().pop(), Some(encoded));
+        assert_eq!(slot.borrow_mut().pop(), Some(suspension));
     });
 }
 
-unsafe extern "C" fn hook_gil_ensure() -> c_int {
+unsafe extern "C" fn hook_gil_ensure() -> CGilState {
     let state = gil_ensure_unit();
     if !expose_cpython_types() {
         // Like Py_Initialize, Ensure cannot report allocation failure. Never
@@ -219,7 +215,7 @@ unsafe extern "C" fn hook_gil_ensure() -> c_int {
     state
 }
 
-unsafe extern "C" fn hook_gil_leave(state: c_int) {
+unsafe extern "C" fn hook_gil_leave(state: CGilState) {
     gil_leave_unit(state);
 }
 
@@ -236,13 +232,13 @@ unsafe extern "C" fn hook_gil_check() -> c_int {
 }
 
 unsafe extern "C" fn hook_operation_enter() -> u64 {
-    RuntimeExecutionGuard::enter().into_encoded_lane()
+    RuntimeExecutionGuard::enter().into_token().into_abi()
 }
 
 unsafe extern "C" fn hook_operation_leave(token: u64) {
     // The internal operation returns its exact custody, without the worker
     // cleanup required when an embedding PyGILState boundary ends.
-    drop(unsafe { RuntimeExecutionGuard::from_encoded_lane(token) });
+    drop(unsafe { RuntimeExecutionGuard::from_abi(token) });
 }
 
 unsafe extern "C" fn hook_foreign_execution_capture()
@@ -265,15 +261,15 @@ unsafe extern "C" fn hook_foreign_execution_capture()
         return ForeignExecutionSnapshot::UNAVAILABLE;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let suspension = tls.native_gil.suspension_identity();
+    let suspension = tls.native_gil.suspension_token();
     #[cfg(target_arch = "wasm32")]
-    let suspension = 0;
+    let suspension = GilSuspensionToken::Logical;
     ForeignExecutionSnapshot {
         domain: ForeignExecutionDomain::AttachedRuntime,
         thread_record: std::ptr::from_ref(tls) as u64,
         runtime_identity: state.identity() as u64,
         thread_state: thread_state as u64,
-        suspension,
+        suspension: suspension.encode(),
         compiled_scope: tls.compiled_scope_top.get(),
         compiled_depth: tls.compiled_depth.get(),
         persistent_owner: tls.persistent_execution_owner.get(),
@@ -285,7 +281,13 @@ unsafe extern "C" fn hook_foreign_execution_capture()
         cext_depth: tls.cext_execution_depth.get(),
         ensure_scope: ABI_GIL_ENSURE_STATE
             .with(|slot| slot.borrow().last().map_or(0, |state| state.identity)),
-        saved_scope: ABI_GIL_RELEASE_STATE.with(|slot| slot.borrow().last().copied().unwrap_or(0)),
+        saved_scope: ABI_GIL_RELEASE_STATE.with(|slot| {
+            slot.borrow()
+                .last()
+                .copied()
+                .unwrap_or(GilSuspensionToken::Logical)
+                .encode()
+        }),
     }
 }
 unsafe extern "C" fn hook_foreign_execution_validate(
@@ -304,6 +306,7 @@ unsafe extern "C" fn hook_runtime_is_initialized() -> c_int {
 
 unsafe extern "C" fn hook_thread_state_drop_enter(runtime_owner: u64) -> u64 {
     crate::concurrency::execution::enter_retained_thread_state_drop(runtime_owner)
+        .map_or(0, RetainedThreadDropToken::into_abi)
 }
 
 unsafe extern "C" fn hook_thread_state_drop_cleanup() -> c_int {
@@ -313,6 +316,8 @@ unsafe extern "C" fn hook_thread_state_drop_cleanup() -> c_int {
 }
 
 unsafe extern "C" fn hook_thread_state_drop_leave(token: u64) {
+    let token = RetainedThreadDropToken::from_abi(token)
+        .expect("invalid retained thread-state drop custody");
     unsafe { crate::concurrency::execution::leave_retained_thread_state_drop(token) };
 }
 
@@ -429,10 +434,6 @@ unsafe extern "C" fn hook_pending_call_error(reason: u32) {
     });
 }
 
-pub(crate) fn runtime_buffer_view_from_abi(view: AbiMoltBufferView) -> crate::MoltBufferView {
-    unsafe { std::mem::transmute::<AbiMoltBufferView, crate::MoltBufferView>(view) }
-}
-
 unsafe extern "C" fn hook_alloc_str(data: *const u8, len: usize) -> u64 {
     if data.is_null() {
         return 0;
@@ -453,12 +454,21 @@ unsafe extern "C" fn hook_alloc_str(data: *const u8, len: usize) -> u64 {
 }
 
 unsafe extern "C" fn hook_alloc_bytes(data: *const u8, len: usize) -> u64 {
-    if data.is_null() {
-        return 0;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
     with_gil(|_py| {
-        let ptr = alloc_bytes(_py, bytes);
+        let ptr = if len == 0 {
+            alloc_bytes(_py, &[])
+        } else if data.is_null() {
+            use crate::object::builders::{InlineBytesKind, alloc_inline_bytes_with_len};
+            let ptr = alloc_inline_bytes_with_len(_py, len, InlineBytesKind::Bytes);
+            if !ptr.is_null() {
+                unsafe { bytes_data(ptr).cast_mut().write_bytes(0, len) };
+            }
+            ptr
+        } else if len == 1 {
+            crate::object::builders::canonical_bytes_character(_py, unsafe { *data })
+        } else {
+            alloc_bytes(_py, unsafe { std::slice::from_raw_parts(data, len) })
+        };
         if ptr.is_null() {
             0
         } else {
@@ -1104,6 +1114,14 @@ unsafe extern "C" fn hook_tuple_hidden_len(bits: u64) -> usize {
     with_gil(|py| unsafe { crate::builtins::structseq::hidden_len(py, ptr) })
 }
 
+unsafe extern "C" fn hook_tuple_hash_snapshot(bits: u64) -> molt_cpython_abi::abi_types::Py_hash_t {
+    let Some(ptr) = MoltObject::from_bits(bits).as_ptr() else {
+        return molt_cpython_abi::abi_types::C_SEQUENCE_HASH_UNSET;
+    };
+    debug_assert_eq!(unsafe { object_type_id(ptr) }, TYPE_ID_TUPLE);
+    crate::object::ops_hash::tuple_cached_hash(ptr) as molt_cpython_abi::abi_types::Py_hash_t
+}
+
 unsafe extern "C" fn hook_tuple_item(bits: u64, i: usize) -> BorrowedHandleResult {
     let obj = MoltObject::from_bits(bits);
     let ptr = match obj.as_ptr() {
@@ -1153,7 +1171,7 @@ unsafe extern "C" fn hook_structseq_type_new(
         use crate::object::foreign::retire_native_reference;
         use molt_cpython_abi::abi_types::*;
         use molt_runtime_core::OwnedRuntimeValue;
-        if !pointer.is_null() && (*pointer).ob_base.ob_base.ob_refcnt != 0 {
+        if !pointer.is_null() && (*pointer).ob_base.ob_base.refcount.get() != 0 {
             molt_cpython_abi::api::errors::PyErr_BadInternalCall();
             retire_native_reference(|| ());
             return OwnedHandleResult::error();
@@ -1178,7 +1196,7 @@ unsafe extern "C" fn hook_structseq_type_new(
         // rollback has retired every temporary physical/runtime root.
         let saved = std::ptr::read(pointer);
         pointer.write(std::mem::zeroed());
-        (*pointer).ob_base.ob_base.ob_refcnt = 1;
+        (*pointer).ob_base.ob_base.refcount.set(1);
         (*pointer).ob_base.ob_base.ob_type = &raw mut PyType_Type;
         (*pointer).tp_name = (*desc).name;
         (*pointer).tp_doc = (*desc).doc;
@@ -1261,7 +1279,7 @@ unsafe extern "C" fn hook_dict_mutate(
     key_bits: u64,
     val_bits: u64,
     delete: u8,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<molt_cpython_abi::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> i32 {
     with_gil(|py| {
@@ -1353,6 +1371,23 @@ unsafe extern "C" fn hook_dict_len(bits: u64) -> usize {
         return 0;
     }
     unsafe { dict_len(ptr) }
+}
+
+unsafe extern "C" fn hook_dict_snapshot(
+    bits: u64,
+    output: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    crate::with_gil_entry_nopanic!(py, {
+        if let Some(ptr) = MoltObject::from_bits(bits).as_ptr()
+            && unsafe { object_type_id(ptr) } == TYPE_ID_DICT
+            && !output.is_null()
+        {
+            unsafe { output.write(crate::builtins::containers::dict_view_state(ptr)) };
+            return 0;
+        }
+        crate::raise_exception::<()>(py, BuiltinExc::SystemError, "invalid dictionary snapshot");
+        -1
+    })
 }
 
 /// Allocation-free physical dictionary cursor. A complete walk visits each
@@ -1450,16 +1485,66 @@ unsafe extern "C" fn hook_bytes_data(bits: u64, out_len: *mut usize) -> *const u
     }
 }
 
-unsafe extern "C" fn hook_bytearray_data(bits: u64, out_len: *mut usize) -> *mut u8 {
-    crate::with_gil_entry_nopanic!(__entry_py, {
-        let mut len = 0;
-        let data = unsafe {
-            crate::c_api::molt_bytearray_as_ptr_attached_body(__entry_py, bits, &mut len)
+unsafe extern "C" fn hook_bytes_commit(bits: u64, source: *const u8, len: usize) -> i32 {
+    with_gil(|py| {
+        let Some(ptr) = MoltObject::from_bits(bits).as_ptr() else {
+            return -1;
         };
-        if !out_len.is_null() {
-            unsafe { *out_len = len as usize }
-        };
-        data
+        if source.is_null()
+            || unsafe { object_type_id(ptr) } != TYPE_ID_BYTES
+            || unsafe { bytes_len(ptr) } != len
+        {
+            crate::raise_exception::<()>(
+                py,
+                crate::BuiltinExc::SystemError,
+                "invalid bytes construction extent",
+            );
+            return -1;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(source, bytes_data(ptr).cast_mut(), len) };
+        0
+    })
+}
+
+unsafe extern "C" fn hook_bytes_hash_snapshot(bits: u64) -> molt_cpython_abi::abi_types::Py_hash_t {
+    let Some(ptr) = MoltObject::from_bits(bits).as_ptr() else {
+        return molt_cpython_abi::abi_types::C_SEQUENCE_HASH_UNSET;
+    };
+    debug_assert_eq!(unsafe { object_type_id(ptr) }, TYPE_ID_BYTES);
+    crate::object::object_state(ptr).wrapping_sub(1) as molt_cpython_abi::abi_types::Py_hash_t
+}
+
+unsafe extern "C" fn hook_bytes_hash_data(
+    data: *const u8,
+    len: usize,
+) -> molt_cpython_abi::abi_types::Py_hash_t {
+    with_gil(|py| {
+        if data.is_null() {
+            return molt_cpython_abi::abi_types::C_SEQUENCE_HASH_UNSET;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        crate::object::ops_hash::hash_string_bytes(py, bytes)
+            as molt_cpython_abi::abi_types::Py_hash_t
+    })
+}
+
+unsafe extern "C" fn hook_bytearray_snapshot(
+    bits: u64,
+    output: *mut molt_cpython_abi::hooks::ByteArrayViewState,
+) -> i32 {
+    crate::with_gil_entry_nopanic!(py, {
+        if let Some(ptr) = MoltObject::from_bits(bits).as_ptr()
+            && unsafe { object_type_id(ptr) } == crate::TYPE_ID_BYTEARRAY
+        {
+            unsafe { output.write(crate::object::buffer_exports::bytearray_snapshot(ptr)) };
+            return 0;
+        }
+        crate::raise_exception::<u64>(
+            py,
+            crate::BuiltinExc::TypeError,
+            "bytearray object expected",
+        );
+        -1
     })
 }
 
@@ -1473,34 +1558,16 @@ unsafe extern "C" fn hook_bytearray_resize(bits: u64, len: usize) -> i32 {
     })
 }
 
-unsafe extern "C" fn hook_buffer_acquire(bits: u64, out_view: *mut AbiMoltBufferView) -> i32 {
+unsafe extern "C" fn hook_buffer_acquire(bits: u64, out_view: *mut MoltBufferView) -> i32 {
     if out_view.is_null() {
         return -1;
     }
-    let mut view = crate::MoltBufferView::default();
-    let rc = unsafe { crate::c_api::acquire_physical_buffer(bits, &mut view as *mut _) };
-    if rc != 0 {
-        return rc;
-    }
-    unsafe {
-        *out_view = abi_buffer_view_from_runtime(view);
-    }
-    0
+    unsafe { crate::c_api::acquire_physical_buffer(bits, out_view) }
 }
 
-unsafe extern "C" fn hook_buffer_release(view: *mut AbiMoltBufferView) -> i32 {
+unsafe extern "C" fn hook_buffer_release(view: *mut MoltBufferView) -> i32 {
     crate::with_gil_entry_nopanic!(__entry_py, {
-        if view.is_null() {
-            return -1;
-        }
-        let mut runtime_view = unsafe { runtime_buffer_view_from_abi(*view) };
-        let rc = unsafe {
-            crate::c_api::molt_buffer_release_attached_body(__entry_py, &mut runtime_view as *mut _)
-        };
-        unsafe {
-            *view = AbiMoltBufferView::default();
-        }
-        rc
+        unsafe { crate::c_api::molt_buffer_release_attached_body(__entry_py, view) }
     })
 }
 
@@ -2382,50 +2449,56 @@ unsafe extern "C" fn hook_method_part(
     })
 }
 
-unsafe extern "C" fn hook_classify_heap(bits: u64) -> u8 {
+unsafe extern "C" fn hook_classify_heap(bits: u64) -> MoltTypeTag {
     let obj = MoltObject::from_bits(bits);
     let ptr = match obj.as_ptr() {
         Some(p) => p,
-        None => return MoltTypeTag::Other as u8,
+        None => return MoltTypeTag::Other,
     };
     match unsafe { object_type_id(ptr) } {
-        TYPE_ID_STRING => MoltTypeTag::Str as u8,
-        TYPE_ID_BYTES => MoltTypeTag::Bytes as u8,
-        crate::TYPE_ID_MEMORYVIEW => MoltTypeTag::MemoryView as u8,
-        crate::TYPE_ID_SLICE => MoltTypeTag::Slice as u8,
-        TYPE_ID_BIGINT => MoltTypeTag::Int as u8,
-        crate::TYPE_ID_FLOAT => MoltTypeTag::Float as u8,
-        TYPE_ID_COMPLEX => MoltTypeTag::Complex as u8,
-        TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => MoltTypeTag::List as u8,
-        TYPE_ID_TUPLE => MoltTypeTag::Tuple as u8,
-        TYPE_ID_DICT => MoltTypeTag::Dict as u8,
-        TYPE_ID_SET => MoltTypeTag::Set as u8,
-        TYPE_ID_FROZENSET => MoltTypeTag::FrozenSet as u8,
-        crate::TYPE_ID_TYPE => MoltTypeTag::Type as u8,
+        TYPE_ID_STRING => MoltTypeTag::Str,
+        TYPE_ID_BYTES => MoltTypeTag::Bytes,
+        crate::TYPE_ID_BYTEARRAY => MoltTypeTag::ByteArray,
+        crate::TYPE_ID_MEMORYVIEW => MoltTypeTag::MemoryView,
+        crate::TYPE_ID_SLICE => MoltTypeTag::Slice,
+        crate::TYPE_ID_CODE => MoltTypeTag::Code,
+        TYPE_ID_BIGINT => MoltTypeTag::Int,
+        crate::TYPE_ID_FLOAT => MoltTypeTag::Float,
+        TYPE_ID_COMPLEX => MoltTypeTag::Complex,
+        TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL => MoltTypeTag::List,
+        TYPE_ID_TUPLE => MoltTypeTag::Tuple,
+        TYPE_ID_DICT => MoltTypeTag::Dict,
+        TYPE_ID_SET => MoltTypeTag::Set,
+        TYPE_ID_FROZENSET => MoltTypeTag::FrozenSet,
+        crate::TYPE_ID_TYPE => MoltTypeTag::Type,
         // Callable storage is independent of semantic builtin/Python identity.
         // Both functions and bound methods have vector entry; classes and
         // arbitrary __call__ instances retain their non-vector carriers.
-        crate::TYPE_ID_FUNCTION => MoltTypeTag::RuntimeCallable as u8,
+        crate::TYPE_ID_FUNCTION => MoltTypeTag::RuntimeCallable,
         crate::TYPE_ID_BOUND_METHOD => with_gil(|py| {
             let class = unsafe { crate::object_class_bits(ptr) };
             let builtins = crate::builtin_classes(py);
             if class == builtins.builtin_function_or_method || class == builtins.builtin_method {
-                MoltTypeTag::RuntimeCallable as u8
+                MoltTypeTag::RuntimeCallable
             } else {
-                MoltTypeTag::BoundMethod as u8
+                MoltTypeTag::BoundMethod
             }
         }),
 
-        TYPE_ID_MODULE => MoltTypeTag::Module as u8,
-        crate::TYPE_ID_EXCEPTION => MoltTypeTag::Exception as u8,
-        crate::TYPE_ID_OBJECT
-            if with_gil(|_py| {
-                (unsafe { crate::object_class_bits(ptr) }) == crate::builtin_classes(_py).traceback
-            }) =>
-        {
-            MoltTypeTag::Traceback as u8
-        }
-        _ => MoltTypeTag::Other as u8,
+        TYPE_ID_MODULE => MoltTypeTag::Module,
+        crate::TYPE_ID_EXCEPTION => MoltTypeTag::Exception,
+        crate::TYPE_ID_OBJECT => with_gil(|py| {
+            let class = unsafe { crate::object_class_bits(ptr) };
+            let builtins = crate::builtin_classes(py);
+            if class == builtins.frame {
+                MoltTypeTag::Frame
+            } else if class == builtins.traceback {
+                MoltTypeTag::Traceback
+            } else {
+                MoltTypeTag::Other
+            }
+        }),
+        _ => MoltTypeTag::Other,
     }
 }
 
@@ -2440,7 +2513,7 @@ unsafe extern "C" fn hook_complex_parts(bits: u64, real: *mut f64, imag: *mut f6
     let Some(ptr) = crate::builtins::numbers::complex_ptr_from_bits(bits) else {
         return -1;
     };
-    let value = unsafe { *crate::builtins::numbers::complex_ref(ptr) };
+    let value = unsafe { crate::builtins::numbers::complex_parts(ptr) };
     unsafe {
         *real = value.re;
         *imag = value.im;
@@ -2689,13 +2762,12 @@ unsafe extern "C" fn hook_report_unraisable(
 fn runtime_exception_field(field: u32) -> Option<crate::builtins::exceptions::ExceptionFieldSlot> {
     use crate::builtins::exceptions::ExceptionFieldSlot;
     use molt_cpython_abi::ExceptionField;
-    match field {
-        value if value == ExceptionField::Cause as u32 => Some(ExceptionFieldSlot::Cause),
-        value if value == ExceptionField::Context as u32 => Some(ExceptionFieldSlot::Context),
-        value if value == ExceptionField::Traceback as u32 => Some(ExceptionFieldSlot::Traceback),
-        value if value == ExceptionField::Args as u32 => Some(ExceptionFieldSlot::Args),
-        _ => None,
-    }
+    Some(match ExceptionField::from_abi(field)? {
+        ExceptionField::Cause => ExceptionFieldSlot::Cause,
+        ExceptionField::Context => ExceptionFieldSlot::Context,
+        ExceptionField::Traceback => ExceptionFieldSlot::Traceback,
+        ExceptionField::Args => ExceptionFieldSlot::Args,
+    })
 }
 
 /// Canonical exception normalization for the C error indicator. The ABI has
@@ -2808,10 +2880,9 @@ unsafe extern "C" fn hook_exception_group_admit(
     request: u32,
     type_name: *const std::os::raw::c_char,
     args_bits: u64,
-    message_bits: *mut u64,
-    exceptions_bits: *mut u64,
+    out: *mut molt_cpython_abi::hooks::ExceptionGroupAdmission,
 ) -> c_int {
-    if message_bits.is_null() || exceptions_bits.is_null() {
+    if out.is_null() {
         return -1;
     }
     let Some(request) = molt_cpython_abi::hooks::ExceptionGroupRequest::from_abi(request) else {
@@ -2823,17 +2894,12 @@ unsafe extern "C" fn hook_exception_group_admit(
         unsafe { CStr::from_ptr(type_name) }.to_bytes()
     };
     with_gil(|_py| {
-        let Some((message, exceptions, narrow)) =
-            crate::builtins::exceptions::exception_group_admit_native(
-                _py, request, name, args_bits,
-            )
-        else {
+        let Some((admission, narrow)) = crate::builtins::exceptions::exception_group_admit_native(
+            _py, request, name, args_bits,
+        ) else {
             return -1;
         };
-        unsafe {
-            message_bits.write(message);
-            exceptions_bits.write(exceptions);
-        }
+        unsafe { out.write(admission) };
         c_int::from(narrow)
     })
 }
@@ -3089,7 +3155,7 @@ unsafe extern "C" fn hook_clear_pending_exception() {
 }
 
 unsafe extern "C" fn hook_with_saved_pending_exception(
-    callback: unsafe extern "C" fn(*mut std::ffi::c_void) -> c_int,
+    callback: molt_cpython_abi::hooks::SavedExceptionCallback,
     context: *mut std::ffi::c_void,
 ) {
     with_gil(|py| {
@@ -3145,32 +3211,32 @@ unsafe extern "C" fn hook_number_binary_op(
                 OwnedHandleResult::error()
             });
         };
-        let bits = match op {
-            x if x == NumberBinaryOp::Add as u32 => match mode {
+        let bits = match NumberBinaryOp::from_abi(op) {
+            Some(NumberBinaryOp::Add) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Add(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_add_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::Subtract as u32 => match mode {
+            Some(NumberBinaryOp::Subtract) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Subtract(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_sub_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::Multiply as u32 => match mode {
+            Some(NumberBinaryOp::Multiply) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Multiply(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_mul_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::TrueDivide as u32 => match mode {
+            Some(NumberBinaryOp::TrueDivide) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_TrueDivide(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_div_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::FloorDivide as u32 => match mode {
+            Some(NumberBinaryOp::FloorDivide) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_FloorDivide(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_floordiv_attached_body(
@@ -3178,43 +3244,43 @@ unsafe extern "C" fn hook_number_binary_op(
                     )
                 }
             },
-            x if x == NumberBinaryOp::Remainder as u32 => match mode {
+            Some(NumberBinaryOp::Remainder) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Remainder(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_mod_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::Lshift as u32 => match mode {
+            Some(NumberBinaryOp::Lshift) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Lshift(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_lshift_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::Rshift as u32 => match mode {
+            Some(NumberBinaryOp::Rshift) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Rshift(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_rshift_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::And as u32 => match mode {
+            Some(NumberBinaryOp::And) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_And(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_bit_and_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::Or as u32 => match mode {
+            Some(NumberBinaryOp::Or) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Or(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_bit_or_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::Xor as u32 => match mode {
+            Some(NumberBinaryOp::Xor) => match mode {
                 NumberOperationMode::Normal => crate::c_api::PyNumber_Xor(a_bits, b_bits),
                 NumberOperationMode::InPlace => {
                     crate::object::ops_arith::molt_inplace_bit_xor_attached_body(py, a_bits, b_bits)
                 }
             },
-            x if x == NumberBinaryOp::MatrixMultiply as u32 => match mode {
+            Some(NumberBinaryOp::MatrixMultiply) => match mode {
                 NumberOperationMode::Normal => {
                     crate::c_api::PyNumber_MatrixMultiply(a_bits, b_bits)
                 }
@@ -3222,7 +3288,7 @@ unsafe extern "C" fn hook_number_binary_op(
                     crate::object::ops_arith::molt_inplace_matmul_attached_body(py, a_bits, b_bits)
                 }
             },
-            _ => with_gil(|py| {
+            None => with_gil(|py| {
                 crate::raise_exception::<u64>(
                     py,
                     BuiltinExc::SystemError,
@@ -3238,30 +3304,30 @@ unsafe extern "C" fn hook_number_binary_op(
 unsafe extern "C" fn hook_number_unary_op(op: u32, a_bits: u64) -> OwnedHandleResult {
     crate::with_gil_entry_nopanic!(__entry_py, {
         use molt_cpython_abi::NumberUnaryOp;
-        let bits = match op {
-            x if x == NumberUnaryOp::Negative as u32 => crate::c_api::PyNumber_Negative(a_bits),
-            x if x == NumberUnaryOp::Positive as u32 => crate::c_api::PyNumber_Positive(a_bits),
-            x if x == NumberUnaryOp::Absolute as u32 => crate::c_api::PyNumber_Absolute(a_bits),
-            x if x == NumberUnaryOp::Invert as u32 => crate::c_api::PyNumber_Invert(a_bits),
-            x if x == NumberUnaryOp::Float as u32 => {
+        let bits = match NumberUnaryOp::from_abi(op) {
+            Some(NumberUnaryOp::Negative) => crate::c_api::PyNumber_Negative(a_bits),
+            Some(NumberUnaryOp::Positive) => crate::c_api::PyNumber_Positive(a_bits),
+            Some(NumberUnaryOp::Absolute) => crate::c_api::PyNumber_Absolute(a_bits),
+            Some(NumberUnaryOp::Invert) => crate::c_api::PyNumber_Invert(a_bits),
+            Some(NumberUnaryOp::Float) => {
                 crate::molt_float_from_obj_attached_body(__entry_py, a_bits)
             }
-            x if x == NumberUnaryOp::Long as u32 => crate::molt_int_from_obj_attached_body(
+            Some(NumberUnaryOp::Long) => crate::molt_int_from_obj_attached_body(
                 __entry_py,
                 a_bits,
                 MoltObject::none().bits(),
                 MoltObject::from_bool(false).bits(),
             ),
-            x if x == NumberUnaryOp::FloatAsDouble as u32 => with_gil(|py| {
+            Some(NumberUnaryOp::FloatAsDouble) => with_gil(|py| {
                 crate::builtins::numbers::float_as_double(py, a_bits).map_or_else(
                     || MoltObject::none().bits(),
                     |value| crate::object::ops::float_result_bits(py, value),
                 )
             }),
-            x if x == NumberUnaryOp::Index as u32 => {
+            Some(NumberUnaryOp::Index) => {
                 with_gil(|py| crate::builtins::numbers::index_from_object(py, a_bits))
             }
-            _ => with_gil(|_py| {
+            None => with_gil(|_py| {
                 crate::raise_exception::<u64>(
                     _py,
                     BuiltinExc::SystemError,
@@ -3300,8 +3366,9 @@ unsafe extern "C" fn hook_number_power(
     owned_result_from_pending(bits)
 }
 
-unsafe extern "C" fn hook_target_python_at_least(major: i64, minor: i64) -> bool {
-    with_gil(|py| crate::object::ops_sys::runtime_target_at_least(py, major, minor))
+unsafe extern "C" fn hook_target_python_version()
+-> molt_obj_model::python_version::PythonVersionInfo {
+    with_gil(|py| crate::object::ops_sys::runtime_target_python_info(crate::runtime_state(py)))
 }
 
 /// Dict copy/keys/values. `op` matches [`molt_cpython_abi::DictOp`]. Routes to
@@ -3309,15 +3376,15 @@ unsafe extern "C" fn hook_target_python_at_least(major: i64, minor: i64) -> bool
 unsafe extern "C" fn hook_dict_op(op: u32, dict_bits: u64) -> u64 {
     crate::with_gil_entry_nopanic!(__entry_py, {
         use molt_cpython_abi::DictOp;
-        match op {
-            x if x == DictOp::MappingKeys as u32 => crate::c_api::PyMapping_Keys(dict_bits),
-            x if x == DictOp::MappingValues as u32 => crate::c_api::PyMapping_Values(dict_bits),
-            x if x == DictOp::MappingItems as u32 => crate::c_api::PyMapping_Items(dict_bits),
-            x if x == DictOp::Copy as u32 => crate::c_api::PyDict_Copy(dict_bits),
-            x if x == DictOp::Keys as u32 => crate::c_api::PyDict_Keys(dict_bits),
-            x if x == DictOp::Values as u32 => crate::c_api::PyDict_Values(dict_bits),
-            x if x == DictOp::Items as u32 => crate::c_api::PyDict_Items(dict_bits),
-            x if x == DictOp::Clear as u32 => {
+        match DictOp::from_abi(op) {
+            Some(DictOp::MappingKeys) => crate::c_api::PyMapping_Keys(dict_bits),
+            Some(DictOp::MappingValues) => crate::c_api::PyMapping_Values(dict_bits),
+            Some(DictOp::MappingItems) => crate::c_api::PyMapping_Items(dict_bits),
+            Some(DictOp::Copy) => crate::c_api::PyDict_Copy(dict_bits),
+            Some(DictOp::Keys) => crate::c_api::PyDict_Keys(dict_bits),
+            Some(DictOp::Values) => crate::c_api::PyDict_Values(dict_bits),
+            Some(DictOp::Items) => crate::c_api::PyDict_Items(dict_bits),
+            Some(DictOp::Clear) => {
                 let result = crate::molt_dict_clear_attached_body(__entry_py, dict_bits);
                 if with_gil(crate::exception_pending) {
                     0
@@ -3325,7 +3392,7 @@ unsafe extern "C" fn hook_dict_op(op: u32, dict_bits: u64) -> u64 {
                     result
                 }
             }
-            _ => with_gil(|_py| {
+            None => with_gil(|_py| {
                 crate::raise_exception::<u64>(
                     _py,
                     BuiltinExc::SystemError,
@@ -3339,16 +3406,16 @@ unsafe extern "C" fn hook_dict_op(op: u32, dict_bits: u64) -> u64 {
 unsafe extern "C" fn hook_set_op(op: u32, set_bits: u64) -> OwnedHandleResult {
     use molt_cpython_abi::SetOp;
     with_gil(|py| {
-        let result = match op {
-            x if x == SetOp::Pop as u32 => crate::object::ops_set::set_pop(py, set_bits),
-            x if x == SetOp::Clear as u32 => {
+        let result = match SetOp::from_abi(op) {
+            Some(SetOp::Pop) => crate::object::ops_set::set_pop(py, set_bits),
+            Some(SetOp::Clear) => {
                 if crate::c_api::PySet_Clear(set_bits) == 0 {
                     Ok(MoltObject::none().bits())
                 } else {
                     Err(())
                 }
             }
-            _ => {
+            None => {
                 crate::raise_exception::<()>(
                     py,
                     BuiltinExc::SystemError,
@@ -3434,7 +3501,7 @@ unsafe extern "C" fn hook_memoryview_release(bits: u64) -> OwnedHandleResult {
     })
 }
 unsafe extern "C" fn hook_memoryview_from_buffer(
-    view: *const AbiMoltBufferView,
+    view: *const MoltBufferView,
     format: *const std::ffi::c_char,
     lease: *const std::ffi::c_void,
     restricted: bool,
@@ -3477,34 +3544,20 @@ unsafe extern "C" fn hook_memoryview_from_buffer(
 }
 unsafe extern "C" fn hook_memoryview_snapshot(
     bits: u64,
-    out: *mut AbiMoltBufferView,
-    native_base: *mut *mut molt_cpython_abi::abi_types::PyObject,
-    format: *mut *const u8,
-    format_len: *mut usize,
-) -> i32 {
+    output: *mut molt_cpython_abi::hooks::MemoryViewSnapshot,
+) -> molt_cpython_abi::hooks::MemoryViewSnapshotStatus {
+    use molt_cpython_abi::hooks::{MemoryViewSnapshot, MemoryViewSnapshotStatus};
     with_gil(|py| unsafe {
-        let clear_outputs = || {
-            if !out.is_null() {
-                *out = AbiMoltBufferView::default();
-            }
-            if !native_base.is_null() {
-                *native_base = std::ptr::null_mut();
-            }
-            if !format.is_null() {
-                *format = std::ptr::null();
-            }
-            if !format_len.is_null() {
-                *format_len = 0;
-            }
-        };
         let fail = |message| {
-            clear_outputs();
+            if !output.is_null() {
+                output.write(MemoryViewSnapshot::default());
+            }
             if !crate::exception_pending(py) {
                 crate::raise_exception::<u64>(py, BuiltinExc::SystemError, message);
             }
-            -1
+            MemoryViewSnapshotStatus::Error
         };
-        if out.is_null() || native_base.is_null() || format.is_null() || format_len.is_null() {
+        if output.is_null() {
             return fail("null memoryview snapshot output");
         }
         let Some(ptr) = crate::obj_from_bits(bits).as_ptr() else {
@@ -3514,8 +3567,8 @@ unsafe extern "C" fn hook_memoryview_snapshot(
             return fail("memoryview snapshot requires a memoryview");
         }
         if crate::memoryview_released(ptr) {
-            clear_outputs();
-            return 1;
+            output.write(MemoryViewSnapshot::default());
+            return MemoryViewSnapshotStatus::Released;
         }
         let Some(format_ptr) = crate::obj_from_bits(crate::memoryview_format_bits(ptr))
             .as_ptr()
@@ -3523,18 +3576,31 @@ unsafe extern "C" fn hook_memoryview_snapshot(
         else {
             return fail("memoryview has no valid format");
         };
-        if crate::object::ops_memoryview::molt_buffer_export_attached_body(py, bits, out.cast())
-            != 0
+        let mut descriptor = MoltBufferView::default();
+        if crate::object::ops_memoryview::molt_buffer_export_attached_body(
+            py,
+            bits,
+            &raw mut descriptor,
+        ) != 0
         {
             return fail("memoryview snapshot export failed");
         }
-        *native_base = (*crate::memoryview_ptr(ptr))
-            .native_lease
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |lease| lease.owner());
-        *format = crate::string_bytes(format_ptr);
-        *format_len = crate::string_len(format_ptr);
-        0
+        let view = &*crate::memoryview_ptr(ptr);
+        let Ok(exports) = isize::try_from(view.exports.count()) else {
+            return fail("memoryview export count exceeds Py_ssize_t");
+        };
+        output.write(MemoryViewSnapshot {
+            descriptor,
+            native_base: view
+                .native_lease
+                .as_ref()
+                .map_or(std::ptr::null_mut(), |lease| lease.owner()),
+            format: crate::string_bytes(format_ptr),
+            format_len: crate::string_len(format_ptr),
+            exports,
+            restricted: view.kind.restricted(),
+        });
+        MemoryViewSnapshotStatus::Live
     })
 }
 
@@ -3545,13 +3611,11 @@ unsafe extern "C" fn hook_memoryview_snapshot(
 pub(crate) unsafe fn builtin_slot_owner(
     py: &crate::PyToken<'_>,
     descriptor: u64,
-    name: &[u8],
-    constructor: bool,
+    name: crate::NameId,
 ) -> Option<u64> {
     use crate::builtins::functions::native_callable::NativeCallableKind;
     use crate::object::function_metadata::FunctionMetadataField;
-    let name_len = name.len();
-    let name = name.as_ptr();
+    let constructor = name == crate::NameId::DunderNew;
     unsafe {
         let function = crate::obj_from_bits(descriptor)
             .as_ptr()
@@ -3566,13 +3630,17 @@ pub(crate) unsafe fn builtin_slot_owner(
             return None;
         }
         let name_bits = FunctionMetadataField::Name.load(function)?;
-        let declared_name = crate::obj_from_bits(name_bits)
-            .as_ptr()
-            .filter(|p| object_type_id(*p) == crate::TYPE_ID_STRING)?;
-        if name.is_null()
-            || crate::string_len(declared_name) != name_len
-            || std::slice::from_raw_parts(crate::string_bytes(declared_name), name_len)
-                != std::slice::from_raw_parts(name, name_len)
+        let canonical = crate::runtime_state(py)
+            .names
+            .slot(name)
+            .load(std::sync::atomic::Ordering::Acquire);
+        if (canonical == 0 || name_bits != canonical)
+            && crate::object::ops_format::with_string_bytes(
+                crate::obj_from_bits(name_bits),
+                crate::NameId::from_bytes,
+            )
+            .flatten()
+                != Some(name)
         {
             return None;
         }
@@ -3604,22 +3672,12 @@ pub(crate) unsafe fn builtin_slot_owner(
     }
 }
 
-unsafe extern "C" fn hook_builtin_slot_owner(
-    descriptor: u64,
-    name: *const u8,
-    name_len: usize,
-    constructor: bool,
-) -> BorrowedHandleResult {
-    if name.is_null() {
+unsafe extern "C" fn hook_builtin_slot_owner(descriptor: u64, name: u16) -> BorrowedHandleResult {
+    let Some(name) = crate::NameId::from_raw(name) else {
         return BorrowedHandleResult::missing();
-    }
+    };
     with_gil(|py| unsafe {
-        match builtin_slot_owner(
-            py,
-            descriptor,
-            std::slice::from_raw_parts(name, name_len),
-            constructor,
-        ) {
+        match builtin_slot_owner(py, descriptor, name) {
             Some(owner) => BorrowedHandleResult::ok(owner),
             None => BorrowedHandleResult::missing(),
         }
@@ -3697,7 +3755,7 @@ unsafe extern "C" fn hook_type_metadata(
                 else {
                     return OwnedHandleResult::missing();
                 };
-                crate::MoltObject::from_int(protocols as i64).bits()
+                crate::MoltObject::from_int(protocols.bits() as i64).bits()
             }
             TypeMetadataField::SemanticFlags => {
                 let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
@@ -4130,7 +4188,7 @@ unsafe fn cext_optional_bytes_from_raw<'a>(
 
 unsafe fn cext_set_str_attr(
     obj_bits: u64,
-    attr_name: &[u8],
+    attr_name: crate::NameId,
     value_bytes: &[u8],
 ) -> Result<(), &'static str> {
     crate::with_gil_entry_nopanic!(__entry_py, {
@@ -4138,12 +4196,13 @@ unsafe fn cext_set_str_attr(
         if value_bits == 0 {
             return Err("failed to allocate C extension function metadata string");
         }
+        let name = attr_name.as_c_str().to_bytes();
         let rc = unsafe {
             crate::c_api::molt_object_setattr_bytes_attached_body(
                 __entry_py,
                 obj_bits,
-                attr_name.as_ptr(),
-                attr_name.len() as u64,
+                name.as_ptr(),
+                name.len() as u64,
                 value_bits,
             )
         };
@@ -4187,7 +4246,7 @@ unsafe fn cext_create_py_cfunction_bits(
         return Err("failed to register PyMethodDef callback with CPython ABI bridge");
     }
     if let Some(doc_bytes) = doc_bytes
-        && unsafe { cext_set_str_attr(func_bits, b"__doc__", doc_bytes) }.is_err()
+        && unsafe { cext_set_str_attr(func_bits, crate::NameId::DunderDoc, doc_bytes) }.is_err()
     {
         unsafe { hook_dec_ref(func_bits) };
         return Err("failed to attach PyMethodDef __doc__");
@@ -4197,25 +4256,22 @@ unsafe fn cext_create_py_cfunction_bits(
 
 unsafe fn cext_attach_module_name(func_bits: u64, module_bits: u64) -> Result<(), &'static str> {
     crate::with_gil_entry_nopanic!(__entry_py, {
-        let module_name_attr = b"__name__";
-        let module_name_bits = unsafe {
-            crate::c_api::molt_object_getattr_bytes_attached_body(
-                __entry_py,
-                module_bits,
-                module_name_attr.as_ptr(),
-                module_name_attr.len() as u64,
-            )
-        };
+        let module_name_bits = crate::c_api::object_getattr_known_name(
+            __entry_py,
+            module_bits,
+            crate::NameId::DunderName,
+        );
         if MoltObject::from_bits(module_name_bits).is_none() {
             let _ = crate::molt_exception_clear_attached_body(__entry_py);
             return Ok(());
         }
+        let module_attr = crate::NameId::DunderModule.as_c_str().to_bytes();
         let rc = unsafe {
             crate::c_api::molt_object_setattr_bytes_attached_body(
                 __entry_py,
                 func_bits,
-                b"__module__".as_ptr(),
-                b"__module__".len() as u64,
+                module_attr.as_ptr(),
+                module_attr.len() as u64,
                 module_name_bits,
             )
         };
@@ -5959,6 +6015,7 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 abi_magic: molt_cpython_abi::hooks::RUNTIME_HOOKS_ABI_MAGIC,
                 abi_version: molt_cpython_abi::hooks::RUNTIME_HOOKS_ABI_VERSION,
                 struct_size: std::mem::size_of::<RuntimeHooks>() as u32,
+                abi_identity: molt_cpython_abi::hooks::RuntimeHookTableIdentity::CURRENT,
                 gil_ensure: hook_gil_ensure,
                 gil_leave: hook_gil_leave,
                 gil_release: hook_gil_release,
@@ -6010,6 +6067,7 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 alloc_tuple: Some(hook_alloc_tuple),
                 tuple_set: Some(hook_tuple_set),
                 tuple_len: Some(hook_tuple_len),
+                tuple_hash_snapshot: hook_tuple_hash_snapshot,
                 tuple_hidden_len: hook_tuple_hidden_len,
                 structseq_type_new: hook_structseq_type_new,
                 structseq_new: hook_structseq_new,
@@ -6022,13 +6080,19 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 dict_get: hook_dict_get,
                 dict_pop: hook_dict_pop,
                 dict_len: hook_dict_len,
+                dict_snapshot: hook_dict_snapshot,
                 dict_next: hook_dict_next,
                 str_data: hook_str_data,
                 unicode_new: unicode::hook_unicode_new,
                 unicode_commit: unicode::hook_unicode_commit,
+                unicode_intern: unicode::hook_unicode_intern,
+                unicode_interning: unicode::hook_unicode_interning,
                 unicode_encode: unicode::hook_unicode_encode,
                 bytes_data: hook_bytes_data,
-                bytearray_data: hook_bytearray_data,
+                bytes_commit: hook_bytes_commit,
+                bytes_hash_snapshot: hook_bytes_hash_snapshot,
+                bytes_hash_data: hook_bytes_hash_data,
+                bytearray_snapshot: hook_bytearray_snapshot,
                 bytearray_resize: hook_bytearray_resize,
                 buffer_acquire: hook_buffer_acquire,
                 buffer_release: hook_buffer_release,
@@ -6086,7 +6150,7 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 number_binary_op: hook_number_binary_op,
                 number_unary_op: hook_number_unary_op,
                 number_power: hook_number_power,
-                target_python_at_least: hook_target_python_at_least,
+                target_python_version: hook_target_python_version,
                 dict_op: hook_dict_op,
                 set_op: hook_set_op,
                 set_new: hook_set_new,
@@ -6099,6 +6163,19 @@ pub(crate) fn prepare_cpython_hooks() -> bool {
                 object_vectorcall: hook_object_vectorcall,
                 method_new: Some(hook_method_new),
                 method_part: hook_method_part,
+                code_inspection: inspection::hook_code_inspection,
+                code_empty: inspection::hook_code_empty,
+                code_from_metadata: inspection::hook_code_from_metadata,
+                code_adaptive_bytes: inspection::hook_code_adaptive_bytes,
+                code_class: inspection::hook_code_class,
+                frame_create: inspection::hook_frame_create,
+                frame_inspection: inspection::hook_frame_inspection,
+                frame_thread_record: inspection::hook_frame_thread_record,
+                frame_from_thread: inspection::hook_frame_from_thread,
+                traceback_create: inspection::hook_traceback_create,
+                traceback_inspection: inspection::hook_traceback_inspection,
+                traceback_write_next: inspection::hook_traceback_write_next,
+                traceback_print: inspection::hook_traceback_print,
                 object_is_callable: hook_object_is_callable,
                 foreign_new: hook_foreign_new,
                 report_unraisable: hook_report_unraisable,
@@ -6220,6 +6297,7 @@ include!("attached_exports_generated/cpython_abi_hooks.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RuntimeName;
     use crate::TYPE_ID_BYTEARRAY;
     use molt_cpython_abi::abi_types::{
         PyBaseExceptionObject, PyExc_AttributeError, PyExc_IndexError, PyExc_LookupError,
@@ -7118,14 +7196,10 @@ mod tests {
                 assert!(!view.is_null());
                 // Foreign C-owned values make over-release and leaked physical
                 // edges visible without relying on the managed ledger itself.
-                let mut first = PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type,
-                };
-                let mut second = PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type,
-                };
+                let mut first =
+                    PyObject::new(1, &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type);
+                let mut second =
+                    PyObject::new(1, &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type);
                 unsafe {
                     let slot = if let Some(field) = typed_field {
                         let layout = exception_layout_for_type((*view).ob_base.ob_type).unwrap();
@@ -7139,13 +7213,13 @@ mod tests {
                         Py_XDECREF(old);
                     }
                 }
-                assert_eq!(first.ob_refcnt, 1);
-                assert_eq!(second.ob_refcnt, 2);
+                assert_eq!(first.refcount.get(), 1);
+                assert_eq!(second.refcount.get(), 2);
                 // No observation/commit before terminal teardown: native
                 // callbacks and failed initializers may exit on exactly this path.
                 dec_ref_bits(py, bits);
-                assert_eq!(first.ob_refcnt, 1);
-                assert_eq!(second.ob_refcnt, 1);
+                assert_eq!(first.refcount.get(), 1);
+                assert_eq!(second.refcount.get(), 1);
                 assert!(!crate::exception_pending(py));
             }
         });
@@ -7221,7 +7295,7 @@ mod tests {
             let parent_view = parent_view.cast::<PyBaseExceptionObject>();
             let child_view = unsafe { (*parent_view).context };
             assert_eq!(unsafe { (*parent_view).cause }, child_view);
-            assert_eq!(unsafe { (*child_view).ob_refcnt }, 3);
+            assert_eq!(unsafe { (*child_view).refcount.get() }, 3);
             assert_eq!(
                 unsafe { (*crate::header_from_obj_ptr(child_ptr)).ref_count_snapshot() },
                 child_baseline + 3,
@@ -7229,7 +7303,7 @@ mod tests {
             );
 
             dec_ref_bits(_py, parent_bits);
-            assert_eq!(unsafe { (*child_view).ob_refcnt }, 1);
+            assert_eq!(unsafe { (*child_view).refcount.get() }, 1);
             assert_eq!(
                 unsafe { (*crate::header_from_obj_ptr(child_ptr)).ref_count_snapshot() },
                 child_baseline + 1,
@@ -7823,6 +7897,9 @@ mod tests {
 
     #[test]
     fn c_error_restore_and_managed_traceback_get_set_roundtrip_identity() {
+        use molt_cpython_abi::abi_types::{PyFrameObject, PyTracebackObject};
+        use molt_cpython_abi::api::{errors, mapping, object};
+
         let _test_guard = crate::test_support::RuntimeTestTransaction::new();
         register_cpython_hooks();
         let _execution = crate::concurrency::RuntimeExecutionGuard::enter();
@@ -7843,19 +7920,60 @@ mod tests {
         };
         let exc_type_owner = unsafe { OwnedPyObject::from_owned(exc_type) };
         let exc_value_owner = unsafe { OwnedPyObject::from_owned(exc_value) };
-        let traceback_bits = with_gil(|_py| unsafe {
-            let traceback_class = crate::builtin_classes(_py).traceback;
-            let traceback_class_ptr = crate::obj_from_bits(traceback_class)
-                .as_ptr()
-                .expect("traceback class must be initialized");
-            crate::alloc_instance_for_class(_py, traceback_class_ptr)
-        });
-        assert!(!crate::obj_from_bits(traceback_bits).is_none());
-        let traceback = unsafe {
-            molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(traceback_bits)
+        let frame = unsafe {
+            let code = OwnedPyObject::from_owned(
+                object::PyCode_NewEmpty(c"inspection.py".as_ptr(), c"inspection".as_ptr(), 19)
+                    .cast(),
+            );
+            let globals = OwnedPyObject::from_owned(mapping::PyDict_New());
+            assert!(!code.as_ptr().is_null() && !globals.as_ptr().is_null());
+            let frame = OwnedPyObject::from_owned(
+                object::PyFrame_New(
+                    object::PyThreadState_Get(),
+                    code.as_ptr().cast(),
+                    globals.as_ptr(),
+                    ptr::null_mut(),
+                )
+                .cast(),
+            );
+            assert_eq!(object::PyFrame_Check(frame.as_ptr()), 1);
+            let position = frame.as_ptr().cast::<PyFrameObject>();
+            assert_eq!(object::PyFrame_GetLineNumber(position), 19);
+            let original_code = code.as_ptr();
+            drop(code);
+            let observed_code = OwnedPyObject::from_owned(object::PyFrame_GetCode(position).cast());
+            assert_eq!(observed_code.as_ptr(), original_code);
+            assert!(object::PyFrame_GetBack(position).is_null());
+            errors::PyErr_SetRaisedException(object::Py_NewRef(exc_value));
+            assert_eq!(object::PyTraceBack_Here(position), 0);
+            assert_eq!(object::PyTraceBack_Here(position), 0);
+            let raised = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
+            assert_eq!(raised.as_ptr(), exc_value);
+            frame
         };
+        let traceback = unsafe { errors::PyException_GetTraceback(exc_value) };
         let traceback_owner = unsafe { OwnedPyObject::from_owned(traceback) };
         assert!(!traceback.is_null());
+        let public_view = traceback.cast::<PyTracebackObject>();
+        unsafe {
+            assert_eq!((*public_view).tb_frame.cast::<PyObject>(), frame.as_ptr());
+            assert_eq!((*public_view).tb_lineno, 19);
+            assert!(!(*public_view).tb_next.is_null());
+            let old_next = ptr::replace(&raw mut (*public_view).tb_next, ptr::null_mut());
+            molt_cpython_abi::api::refcount::Py_DECREF(old_next.cast());
+            let bits = molt_cpython_abi::bridge::molt_capi_pyobj_to_handle(traceback);
+            assert_ne!(bits, 0);
+            with_gil(|py| {
+                let next = crate::builtins::attributes::get_attr_name(
+                    py,
+                    bits,
+                    crate::NameId::TbNext.bits(py),
+                )
+                .expect("direct C traceback replacement");
+                assert!(MoltObject::from_bits(next).is_none());
+                dec_ref_bits(py, next);
+            });
+        }
         assert_eq!(
             unsafe {
                 molt_cpython_abi::api::errors::PyException_SetTraceback(exc_value, traceback)
@@ -7910,8 +8028,8 @@ mod tests {
 
         let outer = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
         let inner = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
-        assert_eq!(outer, PY_GIL_STATE_LOCKED);
-        assert_eq!(inner, PY_GIL_STATE_LOCKED);
+        assert_eq!(outer, CGilState::LOCKED);
+        assert_eq!(inner, CGilState::LOCKED);
         assert_eq!(
             unsafe { molt_cpython_abi::api::object::PyGILState_Check() },
             1
@@ -7956,12 +8074,14 @@ mod tests {
                 for _ in 0..ACQUISITIONS {
                     let state = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
                     assert_eq!(
-                        state, PY_GIL_STATE_UNLOCKED,
+                        state,
+                        CGilState::UNLOCKED,
                         "fresh worker acquisition must report unlocked"
                     );
                     let recursive = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
                     assert_eq!(
-                        recursive, PY_GIL_STATE_LOCKED,
+                        recursive,
+                        CGilState::LOCKED,
                         "recursive Ensure must report locked"
                     );
                     unsafe { molt_cpython_abi::api::object::PyGILState_Release(recursive) };
@@ -8016,7 +8136,7 @@ mod tests {
         std::thread::spawn(move || {
             assert!(!gil_owned_by_current_thread());
             let outer = gil_ensure_unit();
-            assert_eq!(outer, PY_GIL_STATE_UNLOCKED);
+            assert_eq!(outer, CGilState::UNLOCKED);
             assert_eq!(
                 molt_cpython_abi::api::object::runtime_execution_attachment_count(),
                 baseline + 1,
@@ -8028,7 +8148,7 @@ mod tests {
                 "first-ever Ensure must create exactly one retained state"
             );
             let inner = gil_ensure_unit();
-            assert_eq!(inner, PY_GIL_STATE_LOCKED);
+            assert_eq!(inner, CGilState::LOCKED);
             unsafe {
                 molt_cpython_abi::api::errors::PyErr_SetString(
                     (&raw mut PyExc_MemoryError).cast::<PyObject>(),
@@ -8090,7 +8210,7 @@ mod tests {
         .unwrap();
 
         assert!(
-            crate::test_support::catch_expected_unwind(|| gil_leave_unit(PY_GIL_STATE_LOCKED))
+            crate::test_support::catch_expected_unwind(|| gil_leave_unit(CGilState::LOCKED))
                 .is_err(),
             "unmatched PyGILState_Release must fail closed"
         );
@@ -8353,8 +8473,8 @@ mod tests {
         assert!(unsafe { molt_cpython_abi::api::object::_PyThreadState_UncheckedGet() }.is_null());
         let outer = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
         let inner = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
-        assert_eq!(outer, PY_GIL_STATE_LOCKED);
-        assert_eq!(inner, PY_GIL_STATE_LOCKED);
+        assert_eq!(outer, CGilState::LOCKED);
+        assert_eq!(inner, CGilState::LOCKED);
         assert!(!unsafe { molt_cpython_abi::api::object::_PyThreadState_UncheckedGet() }.is_null());
         unsafe { molt_cpython_abi::api::object::PyGILState_Release(inner) };
         assert!(!unsafe { molt_cpython_abi::api::object::_PyThreadState_UncheckedGet() }.is_null());
@@ -8366,44 +8486,44 @@ mod tests {
 
     #[test]
     fn cpython_thread_state_metadata_accepts_live_foreign_state_but_not_custody() {
+        use molt_cpython_abi::api::object::{
+            PyEval_RestoreThread, PyEval_SaveThread, PyGILState_Ensure, PyGILState_Release,
+            PyInterpreterState_GetID, PyInterpreterState_GetIDFromThreadState, PyThreadState_Get,
+            PyThreadState_GetFrame, PyThreadState_GetID, PyThreadState_GetInterpreter,
+        };
         let _test_guard = crate::test_support::RuntimeTestTransaction::new();
         register_cpython_hooks();
 
-        let release = Arc::new(std::sync::Barrier::new(2));
-        let worker_release = Arc::clone(&release);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let state = unsafe { molt_cpython_abi::api::object::PyGILState_Ensure() };
-            let tstate = unsafe { molt_cpython_abi::api::object::PyThreadState_Get() };
-            let id = unsafe { molt_cpython_abi::api::object::PyThreadState_GetID(tstate) };
-            tx.send((tstate as usize, id)).unwrap();
-            worker_release.wait();
-            unsafe { molt_cpython_abi::api::object::PyGILState_Release(state) };
-        });
+        std::thread::scope(|scope| {
+            let (publish, observe) = std::sync::mpsc::channel();
+            let (keep_live, retire) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || unsafe {
+                let state = PyGILState_Ensure();
+                let tstate = PyThreadState_Get();
+                let id = PyThreadState_GetID(tstate);
+                // Keep the registration live while the inspecting thread
+                // acquires execution custody to project a Python frame.
+                let saved = PyEval_SaveThread();
+                if publish.send((tstate.expose_provenance(), id)).is_ok() {
+                    let _ = retire.recv();
+                }
+                PyEval_RestoreThread(saved);
+                PyGILState_Release(state);
+            });
 
-        let (foreign, id) = rx.recv().unwrap();
-        let foreign = foreign as *mut molt_cpython_abi::abi_types::PyThreadState;
-        assert_eq!(
-            unsafe { molt_cpython_abi::api::object::PyThreadState_GetID(foreign) },
-            id
-        );
-        let interp =
-            unsafe { molt_cpython_abi::api::object::PyThreadState_GetInterpreter(foreign) };
-        assert_eq!(
-            unsafe { molt_cpython_abi::api::object::PyInterpreterState_GetID(interp) },
-            0
-        );
-        assert_eq!(
+            let (foreign, id) = observe.recv().unwrap();
+            let foreign = std::ptr::with_exposed_provenance_mut(foreign);
             unsafe {
-                molt_cpython_abi::api::object::PyInterpreterState_GetIDFromThreadState(foreign)
-            },
-            0
-        );
-        assert!(
-            unsafe { molt_cpython_abi::api::object::PyThreadState_GetFrame(foreign) }.is_null()
-        );
-        release.wait();
-        worker.join().unwrap();
+                assert_eq!(PyThreadState_GetID(foreign), id);
+                assert_eq!(
+                    PyInterpreterState_GetID(PyThreadState_GetInterpreter(foreign)),
+                    0
+                );
+                assert_eq!(PyInterpreterState_GetIDFromThreadState(foreign), 0);
+                assert!(PyThreadState_GetFrame(foreign).is_null());
+            }
+            drop(keep_live);
+        });
     }
 
     #[test]
@@ -8714,19 +8834,16 @@ mod tests {
                 dec_ref_bits(py, function);
             };
             let mut first: PyTypeObject = std::mem::zeroed();
-            first.ob_base.ob_base.ob_refcnt = 1;
+            first.ob_base.ob_base.refcount.set(1);
             first.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             first.tp_base = &raw mut PyBaseObject_Type;
             first.tp_name = c"native_fixture.CallableFirst".as_ptr();
             let mut second: PyTypeObject = std::mem::zeroed();
-            second.ob_base.ob_base.ob_refcnt = 1;
+            second.ob_base.ob_base.refcount.set(1);
             second.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             second.tp_base = &raw mut PyBaseObject_Type;
             second.tp_name = c"native_fixture.CallableSecond".as_ptr();
-            let mut value = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut first,
-            };
+            let mut value = PyObject::new(1, &raw mut first);
             let class = GLOBAL_BRIDGE
                 .molt_value_for_pyobj((&raw mut first).cast())
                 .unwrap();
@@ -8752,9 +8869,9 @@ mod tests {
             ] {
                 dec_ref_bits(py, bits);
             }
-            assert_eq!(value.ob_refcnt, 1);
-            assert_eq!(first.ob_base.ob_base.ob_refcnt, 1);
-            assert_eq!(second.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(value.refcount.get(), 1);
+            assert_eq!(first.ob_base.ob_base.refcount.get(), 1);
+            assert_eq!(second.ob_base.ob_base.refcount.get(), 1);
         });
     }
 
@@ -9325,10 +9442,7 @@ mod tests {
     }
 
     static RAW_GETATTRO_CALLS: AtomicUsize = AtomicUsize::new(0);
-    static mut RAW_GETATTRO_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: std::ptr::null_mut(),
-    };
+    static mut RAW_GETATTRO_RESULT: PyObject = PyObject::new(1, std::ptr::null_mut());
 
     unsafe extern "C" fn raw_type_getattro(
         _obj: *mut PyObject,
@@ -9349,10 +9463,7 @@ mod tests {
         let mut raw_type: PyTypeObject = unsafe { std::mem::zeroed() };
         raw_type.tp_name = c"numpy.ndarray".as_ptr();
         raw_type.tp_getattro = Some(raw_type_getattro);
-        let mut raw_obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut raw_type,
-        };
+        let mut raw_obj = PyObject::new(1, &raw mut raw_type);
         let raw_ptr = &raw mut raw_obj;
         let wrapper = unsafe {
             molt_cpython_abi::bridge::GLOBAL_BRIDGE
@@ -9374,7 +9485,7 @@ mod tests {
             "raw C identity handles must not be decoded as Molt floats before tp_getattro"
         );
         with_gil(|py| dec_ref_bits(py, wrapper));
-        assert_eq!(raw_obj.ob_refcnt, 1);
+        assert_eq!(raw_obj.refcount.get(), 1);
     }
 
     #[test]
@@ -9397,9 +9508,9 @@ mod tests {
             };
             let mut member = molt_cpython_abi::abi_types::PyMemberDef {
                 name: c"ownership_member".as_ptr(),
-                type_: 1,
+                type_: molt_cpython_abi::abi_types::MemberType::INT,
                 offset: 0,
-                flags: 0,
+                flags: molt_cpython_abi::abi_types::MemberFlags::NONE,
                 doc: ptr::null(),
             };
             let owner = &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type;
@@ -9408,7 +9519,7 @@ mod tests {
             for object in [capsule, getset, member] {
                 assert!(!object.is_null());
                 assert_eq!(
-                    (*object).ob_refcnt,
+                    (*object).refcount.get(),
                     1,
                     "constructor leaked a runtime wrapper"
                 );
@@ -9419,7 +9530,7 @@ mod tests {
                     .expect("second crossing");
                 assert_eq!(first, second, "one canonical foreign identity per C object");
                 assert_eq!(
-                    (*object).ob_refcnt,
+                    (*object).refcount.get(),
                     2,
                     "one C hold per wrapper, not per crossing"
                 );
@@ -9428,10 +9539,10 @@ mod tests {
                     crate::TYPE_ID_FOREIGN
                 );
                 dec_ref_bits(py, first);
-                assert_eq!((*object).ob_refcnt, 2);
+                assert_eq!((*object).refcount.get(), 2);
                 dec_ref_bits(py, second);
                 assert_eq!(
-                    (*object).ob_refcnt,
+                    (*object).refcount.get(),
                     1,
                     "last runtime owner must release its C hold"
                 );
@@ -9449,15 +9560,12 @@ mod tests {
         with_gil(|py| unsafe {
             let mut native_type: PyTypeObject = std::mem::zeroed();
             native_type.tp_flags = molt_cpython_abi::abi_types::Py_TPFLAGS_HAVE_GC;
-            let mut object = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut native_type,
-            };
+            let mut object = PyObject::new(1, &raw mut native_type);
             let pointer = &raw mut object;
             let bridge = &molt_cpython_abi::bridge::GLOBAL_BRIDGE;
             for _ in 0..2 {
                 assert!(bridge.molt_value_for_pyobj(pointer).is_none());
-                assert_eq!(object.ob_refcnt, 1);
+                assert_eq!(object.refcount.get(), 1);
                 assert!(bridge.molt_handle_for_pyobj(pointer).is_none());
                 let mut error_type = ptr::null_mut();
                 let mut value = ptr::null_mut();
@@ -9487,7 +9595,7 @@ mod tests {
                 crate::TYPE_ID_FOREIGN
             );
             dec_ref_bits(py, bits);
-            assert_eq!(object.ob_refcnt, 1);
+            assert_eq!(object.refcount.get(), 1);
         });
     }
 
@@ -9511,7 +9619,7 @@ mod tests {
             assert!(!list.is_null() && !module.is_null());
             let bridge = &molt_cpython_abi::bridge::GLOBAL_BRIDGE;
             let bits = bridge.molt_handle_for_pyobj(list).unwrap().bits();
-            let count = (*list).ob_refcnt;
+            let count = (*list).refcount.get();
             let layout = list.cast::<PyListObject>();
             (*layout).ob_base.ob_size = -1;
             assert!(bridge.molt_value_for_pyobj(list).is_none());
@@ -9530,7 +9638,7 @@ mod tests {
             );
             (*layout).ob_base.ob_size = 0;
             errors::PyErr_Clear();
-            assert_eq!((*list).ob_refcnt, count);
+            assert_eq!((*list).refcount.get(), count);
             assert_eq!(bridge.molt_handle_for_pyobj(list).unwrap().bits(), bits);
             let dict = modules::PyModule_GetDict(module);
             assert!(mapping::PyDict_GetItemString(dict, c"payload".as_ptr()).is_null());
@@ -9601,11 +9709,11 @@ mod tests {
                     modules::PyModule_AddObjectRef(module, c"payload".as_ptr(), value)
                 };
                 assert_eq!(rc, 0);
-                assert_eq!((*value).ob_refcnt, if steal { 1 } else { 2 });
+                assert_eq!((*value).refcount.get(), if steal { 1 } else { 2 });
                 assert_eq!(mapping::PyDict_DelItemString(dict, c"payload".as_ptr()), 0);
                 if !steal {
                     assert_eq!(destroyed.load(AtomicOrdering::SeqCst), index);
-                    assert_eq!((*value).ob_refcnt, 1);
+                    assert_eq!((*value).refcount.get(), 1);
                     refcount::Py_DECREF(value);
                 }
                 assert_eq!(destroyed.load(AtomicOrdering::SeqCst), index + 1);
@@ -9620,7 +9728,7 @@ mod tests {
                 -1
             );
             assert_eq!(
-                (*value).ob_refcnt,
+                (*value).refcount.get(),
                 1,
                 "failed insertion must preserve caller ownership"
             );
@@ -9813,10 +9921,7 @@ mod tests {
             typ.tp_setattro = Some(foreign_probe_setattr);
             typ.tp_call = Some(foreign_probe_call);
             let mut probe = ForeignCrossingProbe {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut typ,
-                },
+                object: PyObject::new(1, &raw mut typ),
                 calls: 0,
                 deletes: 0,
                 value: None,
@@ -9943,7 +10048,7 @@ mod tests {
             assert!(errors::PyErr_Occurred().is_null());
             assert_eq!(owners.map(|bits| hook_ref_count(bits)), counts);
             dec_ref_bits(py, wrapper);
-            assert_eq!(probe.object.ob_refcnt, 1);
+            assert_eq!(probe.object.refcount.get(), 1);
             for bits in owners.into_iter().rev() {
                 dec_ref_bits(py, bits);
             }
@@ -10464,6 +10569,44 @@ mod tests {
             !message.contains("standalone molt-cpython-abi"),
             "registered hooks must not surface the standalone stub error: {message}"
         );
+        with_gil(|py| unsafe {
+            use molt_cpython_abi::api::{capsule, errors, imports, modules, object, refcount};
+            errors::PyErr_Clear();
+            let name = crate::dynamic_attr_name_bits(py, b"molt_test_capsule").unwrap();
+            let _restore = ModuleCacheRestore::new(py, name);
+            let module = imports::PyImport_AddModule(c"molt_test_capsule".as_ptr());
+            assert!(!module.is_null());
+            let mut value = 17u32;
+            let pointer = (&raw mut value).cast();
+            let capsule_name = c"molt_test_capsule.export";
+            let owner = refcount::OwnedPyObject::from_owned(capsule::PyCapsule_New(
+                pointer,
+                capsule_name.as_ptr(),
+                None,
+            ));
+            assert!(!owner.as_ptr().is_null());
+            assert_eq!(
+                modules::PyModule_AddObjectRef(module, c"export".as_ptr(), owner.as_ptr()),
+                0
+            );
+            assert_eq!(capsule::PyCapsule_Import(capsule_name.as_ptr(), 0), pointer);
+            assert_eq!(
+                object::PyObject_SetAttrString(module, c"export".as_ptr(), std::ptr::null_mut()),
+                0
+            );
+            assert!(capsule::PyCapsule_Import(capsule_name.as_ptr(), 0).is_null());
+            assert_eq!(
+                errors::PyErr_ExceptionMatches(
+                    (&raw mut molt_cpython_abi::abi_types::PyExc_AttributeError).cast()
+                ),
+                1
+            );
+            errors::PyErr_Clear();
+            assert_eq!(
+                capsule::PyCapsule_GetPointer(owner.as_ptr(), capsule_name.as_ptr()),
+                pointer
+            );
+        });
     }
 
     #[test]
@@ -10573,15 +10716,15 @@ mod tests {
             flags_bits, expected_flags_bits,
             "PySys_GetObject must prefer sys.flags over the raw flags payload"
         );
-        assert_eq!(unsafe { (*flags).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*flags).refcount.get() }, 1);
 
         let flags_again = unsafe { molt_cpython_abi::api::sys::PySys_GetObject(c"flags".as_ptr()) };
         assert_eq!(flags_again, flags);
-        assert_eq!(unsafe { (*flags).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*flags).refcount.get() }, 1);
         unsafe { molt_cpython_abi::api::refcount::Py_INCREF(flags) };
-        assert_eq!(unsafe { (*flags).ob_refcnt }, 2);
+        assert_eq!(unsafe { (*flags).refcount.get() }, 2);
         unsafe { molt_cpython_abi::api::refcount::Py_DECREF(flags) };
-        assert_eq!(unsafe { (*flags).ob_refcnt }, 1);
+        assert_eq!(unsafe { (*flags).refcount.get() }, 1);
         assert_eq!(
             molt_cpython_abi::bridge::GLOBAL_BRIDGE.release_pyobj(flags),
             molt_cpython_abi::bridge::PyObjRelease::ManagedViewRetired
@@ -10798,7 +10941,7 @@ mod tests {
                     .bits(),
                 value
             );
-            assert_eq!((*result).ob_refcnt, 1, "result is borrowed");
+            assert_eq!((*result).refcount.get(), 1, "result is borrowed");
             assert_eq!(
                 SYS_LOOKUP_CALLS.load(AtomicOrdering::SeqCst),
                 2,
@@ -10819,7 +10962,7 @@ mod tests {
                 molt_cpython_abi::api::sys::PySys_GetObject(c"molt_sys_probe".as_ptr()),
                 result
             );
-            assert_eq!((*result).ob_refcnt, 1);
+            assert_eq!((*result).refcount.get(), 1);
             assert!(!crate::exception_pending(py));
             dec_ref_bits(py, key);
             dec_ref_bits(py, class);
@@ -10856,7 +10999,7 @@ mod tests {
             dec_ref_bits(py, hook_name);
             dec_ref_bits(py, hook);
             for minor in [12, 13, 14] {
-                let mut target = previous.clone();
+                let mut target = previous;
                 target.minor = minor;
                 *state.sys_version_info.lock().unwrap() = Some(target);
                 SYS_LOOKUP_REPORTS.store(0, AtomicOrdering::SeqCst);
@@ -10967,7 +11110,7 @@ mod tests {
             let value =
                 molt_cpython_abi::api::sys::PySys_GetObject(c"molt_namespace_probe".as_ptr());
             assert!(!value.is_null());
-            assert_eq!((*value).ob_refcnt, 1);
+            assert_eq!((*value).refcount.get(), 1);
             assert_eq!(
                 molt_cpython_abi::api::sys::PySys_GetObject(c"molt_namespace_probe".as_ptr()),
                 value
@@ -11008,7 +11151,9 @@ mod tests {
         register_cpython_hooks();
         let _execution = crate::concurrency::RuntimeExecutionGuard::enter();
         with_gil(|py| unsafe {
-            use molt_cpython_abi::abi_types::{Py_buffer, PyBUF_WRITABLE};
+            use molt_cpython_abi::abi_types::{
+                Py_buffer, PyBUF_WRITABLE, PyByteArrayObject, PyBytesObject,
+            };
             use molt_cpython_abi::api::{buffer, errors, refcount, strings};
             let object = strings::PyByteArray_FromStringAndSize(c"abc".as_ptr(), 3);
             assert!(!object.is_null());
@@ -11040,12 +11185,22 @@ mod tests {
             assert!(!crate::exception_pending(py));
             let data = strings::PyByteArray_AsString(object).cast::<u8>();
             assert_eq!(std::slice::from_raw_parts(data, 4), b"aZc\0");
+            let layout = object.cast::<PyByteArrayObject>();
+            let backing = (*layout).ob_bytes_object;
+            assert_eq!((*layout).ob_base.ob_size, 3);
+            assert_eq!((*layout).ob_start.cast::<u8>(), data);
+            assert_eq!(PyBytesObject::data(backing.cast()), data);
             let mut view: Py_buffer = std::mem::zeroed();
             assert_eq!(
                 buffer::PyObject_GetBuffer(object, &mut view, PyBUF_WRITABLE),
                 0
             );
             assert_eq!(view.buf, data.cast());
+            assert_eq!((*layout).ob_exports, 1);
+            assert_eq!(strings::PyByteArray_Resize(object, 4), -1);
+            assert_eq!((*layout).ob_bytes_object, backing);
+            errors::PyErr_Clear();
+            crate::clear_exception(py);
             view.buf.cast::<u8>().add(2).write(b'!');
             assert_eq!(
                 MoltObject::from_bits(crate::object::ops::molt_getitem_method_attached_body(
@@ -11057,6 +11212,7 @@ mod tests {
                 Some(33)
             );
             buffer::PyBuffer_Release(&mut view);
+            assert_eq!((*layout).ob_exports, 0);
             let copied = strings::PyByteArray_FromObject(object);
             assert!(!copied.is_null());
             assert_ne!(strings::PyByteArray_AsString(copied).cast::<u8>(), data);
@@ -11084,6 +11240,17 @@ mod tests {
                 );
                 refcount::Py_DECREF(zeroed);
             }
+            refcount::Py_INCREF(backing);
+            let larger = (*layout).ob_alloc + 1;
+            assert_eq!(strings::PyByteArray_Resize(object, larger), 0);
+            assert_eq!((*layout).ob_base.ob_size, larger);
+            assert_ne!((*layout).ob_bytes_object, backing);
+            assert_eq!((*layout).ob_start, strings::PyByteArray_AsString(object));
+            assert_eq!(
+                std::slice::from_raw_parts(PyBytesObject::data(backing.cast()), 4),
+                b"aZ!\0"
+            );
+            refcount::Py_DECREF(backing);
             for value in [joined, copied, object] {
                 refcount::Py_DECREF(value);
             }
@@ -11146,7 +11313,7 @@ mod tests {
                 );
                 assert_eq!(exported.buf, data.cast());
                 exported.buf.cast::<u8>().add(1).write(b'Z');
-                assert_eq!(crate::object::layout::bytearray_vec_ref(ptr), b"aZc");
+                assert_eq!(crate::object::layout::bytearray_bytes(ptr), b"aZc");
                 assert!(
                     crate::object::buffer_exports::bytearray_mutate(py, ptr, 3, |bytes| bytes[2] =
                         b'!')
@@ -11208,40 +11375,6 @@ mod tests {
     }
 
     #[test]
-    fn cpython_abi_buffer_view_layout_matches_runtime_descriptor() {
-        let _guard = crate::test_support::RuntimeTestTransaction::new();
-        macro_rules! assert_field {
-            ($field:ident) => {
-                assert_eq!(
-                    std::mem::offset_of!(AbiMoltBufferView, $field),
-                    std::mem::offset_of!(crate::MoltBufferView, $field),
-                    concat!("MoltBufferView field offset drift: ", stringify!($field)),
-                );
-            };
-        }
-
-        assert_eq!(
-            std::mem::size_of::<AbiMoltBufferView>(),
-            std::mem::size_of::<crate::MoltBufferView>()
-        );
-        assert_eq!(
-            std::mem::align_of::<AbiMoltBufferView>(),
-            std::mem::align_of::<crate::MoltBufferView>()
-        );
-        assert_field!(data);
-        assert_field!(len);
-        assert_field!(readonly);
-        assert_field!(ndim);
-        assert_field!(itemsize);
-        assert_field!(offset);
-        assert_field!(owner);
-        assert_field!(base);
-        assert_field!(shape);
-        assert_field!(strides);
-        assert_field!(format);
-    }
-
-    #[test]
     fn pyinit_module_to_bits_accepts_static_module_def_pointer() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         assert!(register_cpython_hooks());
@@ -11249,10 +11382,7 @@ mod tests {
         let cache_restore = static_extension_cache_restore("pkg.static_def_module");
         let mut def = PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: std::ptr::null_mut(),
-                },
+                ob_base: PyObject::new(1, std::ptr::null_mut()),
                 m_init: None,
                 m_index: 0,
                 m_copy: std::ptr::null_mut(),
@@ -11262,9 +11392,9 @@ mod tests {
             m_size: 0,
             m_methods: std::ptr::null_mut(),
             m_slots: std::ptr::null_mut(),
-            m_traverse: std::ptr::null_mut(),
-            m_clear: std::ptr::null_mut(),
-            m_free: std::ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         };
 
         let pyinit_result = unsafe { molt_cpython_abi::api::modules::PyModuleDef_Init(&mut def) };
@@ -11304,10 +11434,7 @@ mod tests {
         app_moduledef_type.tp_name = c"moduledef".as_ptr();
         let mut def = PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &mut app_moduledef_type,
-                },
+                ob_base: PyObject::new(1, &mut app_moduledef_type),
                 m_init: None,
                 m_index: 0,
                 m_copy: std::ptr::null_mut(),
@@ -11317,14 +11444,14 @@ mod tests {
             m_size: 0,
             m_methods: std::ptr::null_mut(),
             m_slots: std::ptr::null_mut(),
-            m_traverse: std::ptr::null_mut(),
-            m_clear: std::ptr::null_mut(),
-            m_free: std::ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         };
 
         for marker in [ptr::null_mut(), &raw mut app_moduledef_type] {
             def.m_base.ob_base.ob_type = marker;
-            def.m_base.ob_base.ob_refcnt = 1;
+            def.m_base.ob_base.refcount.set(1);
             let bits = molt_cpython_abi_pyinit_module_to_bits(
                 crate::provenance::abi::expose_address(&mut def as *mut PyModuleDef),
                 cache_restore.name_bits,
@@ -11388,20 +11515,21 @@ mod tests {
         CANONICAL_EXEC_SAW_PUBLICATION.store(false, AtomicOrdering::Relaxed);
         let mut slots = [
             PyModuleDef_Slot {
-                slot: 2,
-                value: canonical_exec_records_module as *mut c_void,
+                slot: molt_cpython_abi::abi_types::ModuleSlotCode::EXEC,
+                value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                    exec: Some(canonical_exec_records_module),
+                },
             },
             PyModuleDef_Slot {
-                slot: 0,
-                value: std::ptr::null_mut(),
+                slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                    raw: std::ptr::null_mut(),
+                },
             },
         ];
         let mut def = PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: std::ptr::null_mut(),
-                },
+                ob_base: PyObject::new(1, std::ptr::null_mut()),
                 m_init: None,
                 m_index: 0,
                 m_copy: std::ptr::null_mut(),
@@ -11411,9 +11539,9 @@ mod tests {
             m_size: 0,
             m_methods: std::ptr::null_mut(),
             m_slots: slots.as_mut_ptr(),
-            m_traverse: std::ptr::null_mut(),
-            m_clear: std::ptr::null_mut(),
-            m_free: std::ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         };
 
         let initialized = unsafe { molt_cpython_abi::api::modules::PyModuleDef_Init(&raw mut def) };
@@ -11462,10 +11590,7 @@ mod tests {
         unsafe extern "C" fn init() -> *mut PyObject {
             static mut DEF: PyModuleDef = PyModuleDef {
                 m_base: PyModuleDef_Base {
-                    ob_base: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: std::ptr::null_mut(),
-                    },
+                    ob_base: PyObject::new(1, std::ptr::null_mut()),
                     m_init: None,
                     m_index: 0,
                     m_copy: std::ptr::null_mut(),
@@ -11475,9 +11600,9 @@ mod tests {
                 m_size: -1,
                 m_methods: std::ptr::null_mut(),
                 m_slots: std::ptr::null_mut(),
-                m_traverse: std::ptr::null_mut(),
-                m_clear: std::ptr::null_mut(),
-                m_free: std::ptr::null_mut(),
+                m_traverse: None,
+                m_clear: None,
+                m_free: None,
             };
             unsafe { molt_cpython_abi::api::modules::PyModule_Create2(&raw mut DEF, 0) }
         }
@@ -11575,20 +11700,21 @@ mod tests {
         CANONICAL_EXEC_FAIL_ONCE.store(true, AtomicOrdering::Relaxed);
         let mut slots = [
             PyModuleDef_Slot {
-                slot: 2,
-                value: canonical_exec_sets_runtime_import_error as *mut c_void,
+                slot: molt_cpython_abi::abi_types::ModuleSlotCode::EXEC,
+                value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                    exec: Some(canonical_exec_sets_runtime_import_error),
+                },
             },
             PyModuleDef_Slot {
-                slot: 0,
-                value: std::ptr::null_mut(),
+                slot: molt_cpython_abi::abi_types::ModuleSlotCode::END,
+                value: molt_cpython_abi::abi_types::ModuleSlotValue {
+                    raw: std::ptr::null_mut(),
+                },
             },
         ];
         let mut def = PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: std::ptr::null_mut(),
-                },
+                ob_base: PyObject::new(1, std::ptr::null_mut()),
                 m_init: None,
                 m_index: 0,
                 m_copy: std::ptr::null_mut(),
@@ -11598,9 +11724,9 @@ mod tests {
             m_size: 0,
             m_methods: std::ptr::null_mut(),
             m_slots: slots.as_mut_ptr(),
-            m_traverse: std::ptr::null_mut(),
-            m_clear: std::ptr::null_mut(),
-            m_free: std::ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         };
 
         let pyinit_result = unsafe { molt_cpython_abi::api::modules::PyModuleDef_Init(&mut def) };
@@ -12130,10 +12256,7 @@ mod tests {
         let cache_restore = static_extension_cache_restore("pkg.invalid_module_def");
         let mut def = PyModuleDef {
             m_base: PyModuleDef_Base {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: std::ptr::null_mut(),
-                },
+                ob_base: PyObject::new(1, std::ptr::null_mut()),
                 m_init: None,
                 m_index: 0,
                 m_copy: std::ptr::null_mut(),
@@ -12143,9 +12266,9 @@ mod tests {
             m_size: -1,
             m_methods: std::ptr::null_mut(),
             m_slots: std::ptr::null_mut(),
-            m_traverse: std::ptr::null_mut(),
-            m_clear: std::ptr::null_mut(),
-            m_free: std::ptr::null_mut(),
+            m_traverse: None,
+            m_clear: None,
+            m_free: None,
         };
         unsafe {
             molt_cpython_abi::api::errors::PyErr_SetString(
@@ -12511,7 +12634,7 @@ mod tests {
             let int_ptr = crate::object::builders::alloc_list_int_from_raw_slice(_py, &[1, 2, 3])
                 .expect("specialized int-list allocation");
             let int_bits = MoltObject::from_ptr(int_ptr).bits();
-            assert_eq!(hook_classify_heap(int_bits), MoltTypeTag::List as u8);
+            assert_eq!(hook_classify_heap(int_bits), MoltTypeTag::List);
             hook_list_append(
                 int_bits,
                 MoltObject::from_int(99).bits(),
@@ -12541,7 +12664,7 @@ mod tests {
             let bool_ptr = crate::object::builders::alloc_list_bool_from_raw_slice(_py, &[1, 0])
                 .expect("specialized bool-list allocation");
             let bool_bits = MoltObject::from_ptr(bool_ptr).bits();
-            assert_eq!(hook_classify_heap(bool_bits), MoltTypeTag::List as u8);
+            assert_eq!(hook_classify_heap(bool_bits), MoltTypeTag::List);
             hook_list_append(
                 bool_bits,
                 MoltObject::from_bool(true).bits(),
@@ -12789,7 +12912,7 @@ mod tests {
             PyTuple_GetSlice, PyTuple_New, PyTuple_SetItem,
         };
 
-        let first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
+        let first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1100) };
         let second = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(2000) };
         assert!(!first.is_null() && !second.is_null());
 
@@ -12841,7 +12964,7 @@ mod tests {
         let empty_tuple_again = unsafe { PyTuple_New(0) };
         assert_eq!(empty_tuple, empty_tuple_again);
         assert!(molt_cpython_abi::abi_types::is_immortal_refcnt(unsafe {
-            (*empty_tuple).ob_refcnt
+            (*empty_tuple).refcount.get()
         }));
         let empty_bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
             .molt_handle_for_pyobj(empty_tuple)
@@ -12849,7 +12972,7 @@ mod tests {
             .bits();
         assert_eq!(
             unsafe { molt_cpython_abi::hooks::hooks_or_stubs().classify_heap(empty_bits) },
-            molt_cpython_abi::abi_types::MoltTypeTag::Tuple as u8
+            molt_cpython_abi::abi_types::MoltTypeTag::Tuple
         );
 
         let c_tuple = unsafe { PyTuple_New(2) };
@@ -12902,7 +13025,7 @@ mod tests {
         );
         assert_list(fast_from_iterator, &[first, second]);
 
-        let equal_first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
+        let equal_first = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1100) };
         assert!(!equal_first.is_null());
         assert_ne!(equal_first, first);
         let nested_left = unsafe { PyTuple_New(1) };
@@ -13021,8 +13144,8 @@ mod tests {
             }
         };
 
-        let baseline_first = unsafe { (*first).ob_refcnt };
-        let baseline_second = unsafe { (*second).ob_refcnt };
+        let baseline_first = unsafe { (*first).refcount.get() };
+        let baseline_second = unsafe { (*second).refcount.get() };
         let full = unsafe { PyList_GetSlice(list, 0, isize::MAX) };
         let tail = unsafe { PyList_GetSlice(list, 1, isize::MAX) };
         let negative = unsafe { PyList_GetSlice(list, -5, -1) };
@@ -13053,10 +13176,7 @@ mod tests {
         let mut subclass_items = [first, second];
         let mut subclass = PyListObject {
             ob_base: PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut subtype,
-                },
+                ob_base: PyObject::new(1, &raw mut subtype),
                 ob_size: 2,
             },
             ob_item: subclass_items.as_mut_ptr(),
@@ -13076,10 +13196,7 @@ mod tests {
 
         let mut overflow_subclass = PyListObject {
             ob_base: PyVarObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut subtype,
-                },
+                ob_base: PyObject::new(1, &raw mut subtype),
                 ob_size: isize::MAX,
             },
             ob_item: subclass_items.as_mut_ptr(),
@@ -13116,8 +13233,8 @@ mod tests {
                 molt_cpython_abi::api::refcount::Py_DECREF(value);
             }
         }
-        assert_eq!(unsafe { (*first).ob_refcnt }, baseline_first);
-        assert_eq!(unsafe { (*second).ob_refcnt }, baseline_second);
+        assert_eq!(unsafe { (*first).refcount.get() }, baseline_first);
+        assert_eq!(unsafe { (*second).refcount.get() }, baseline_second);
         unsafe {
             molt_cpython_abi::api::refcount::Py_DECREF(list);
             molt_cpython_abi::api::refcount::Py_DECREF(first);

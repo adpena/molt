@@ -157,7 +157,9 @@ type ProgramProviderKind = Literal[
 ]
 
 # The authority that admitted a search root.
-type ProgramRootKind = Literal["program", "external", "stdlib", "alias", "search"]
+type ProgramRootKind = Literal[
+    "program", "external", "stdlib", "alias", "search", "upstream"
+]
 
 # An unresolved selector after command and configuration precedence has been applied.
 type ProgramEntrySelectorKind = Literal["file", "module", "provider"]
@@ -218,6 +220,19 @@ class SyntaxFactsSource(
     package: str | None
     # A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice.
     support_roots: tuple[str, ...]
+
+
+class UpstreamStdlib(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module."""
+
+    # The exact CPython release, for example 3.15.2; it must belong to the target minor.
+    release: str
+    # The index of the upstream root that holds that release's Lib directory.
+    root: int
+    # The modules the pinned inventory supplies from Lib; each must have a pinned digest.
+    modules: tuple[str, ...]
 
 
 class SyntaxFactsRequest(
@@ -1015,6 +1030,7 @@ class ProgramFilesystemInputs(
     external_packages: tuple[str, ...]
     # Present when the stdlib root is a sealed SDK; absent members are refused, not looked up.
     stdlib_members: tuple[ProgramSdkMember, ...] | None
+    upstream_stdlib: UpstreamStdlib | None
     explicit_roots: tuple[str, ...]
     core_roots: tuple[str, ...]
     spawn_root: str | None
@@ -1051,6 +1067,8 @@ class ProgramNamespacePremise(
 
     # Names code outside the module writes into its namespace; absent when a written name is computed.
     foreign_writes: tuple[str, ...] | None
+    # The first site that writes a computed name into the namespace, when `foreign_writes` is absent.
+    foreign_writer: str | None
     member_writes: tuple[int, ...]
     entry_member_writes: tuple[int, ...]
     noncanonical_imports: tuple[str, ...]

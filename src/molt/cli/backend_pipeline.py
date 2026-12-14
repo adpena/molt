@@ -153,6 +153,11 @@ def _run_backend_pipeline(
             "closed_world_binding_fallbacks"
         ] = list(prepared_backend_ir.binding_diagnostics)
         prepared_frontend_run_ticket.frontend_parallel_details[
+            "class_fact_declines"
+        ] = dict(
+            prepared_frontend_pipeline_bundle.integration_state.class_fact_declines
+        )
+        prepared_frontend_run_ticket.frontend_parallel_details[
             "static_module_cells"
         ] = prepared_backend_ir.static_cell_diagnostics
         prepared_frontend_run_ticket.frontend_parallel_details[
@@ -326,10 +331,11 @@ def _run_backend_pipeline(
     def _ensure_backend_ir_lease() -> BackendIrLease:
         nonlocal backend_ir_lease
         if backend_ir_lease is None:
+            # A one-shot emission's origin names the input it consumed.
             backend_ir_lease = _write_backend_ir_lease(
                 prepared_build_roots.project_root,
                 program,
-                bind_input=capture_link_inputs,
+                bind_input=True,
             )
             program.release_serialized_bodies()
         return backend_ir_lease

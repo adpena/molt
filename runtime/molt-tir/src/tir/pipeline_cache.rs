@@ -21,9 +21,11 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::ResolvedFunctionIrContract;
 use molt_ir::tir::serialize::TIR_FUNCTION_CACHE_MAGIC;
 
+use super::PassSet;
 use super::cache::{CompilationCache, CompilationCacheWriteError};
 use super::drop_phase::{ArchiveTerminalBody, LocalTirAnswer};
 use super::function::{TirFunction, TirModule};
+use super::passes::PassRun;
 use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
 
@@ -34,7 +36,7 @@ pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
 pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
 
-const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v9";
+const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v10";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirPipelineCacheFlavor {
@@ -74,6 +76,10 @@ pub struct CachedTirCustody {
     pub environment: Arc<BackendEnvironment>,
     target_contract: String,
     optimized_tir: BTreeMap<FunctionId, TirFunction>,
+    /// The passes that changed any body here, on a miss or in the run that
+    /// wrote a hit's cache entry. Module-phase and drop-phase pipelines do
+    /// not report here yet: a named loss, not an absence of firing.
+    passes_fired: PassSet,
     archive_local_inputs: Option<BTreeMap<FunctionId, LocalTirAnswer>>,
     finalization_cache: Option<CompilationCache>,
 }
@@ -97,6 +103,7 @@ impl CachedTirCustody {
             environment,
             target_contract,
             optimized_tir: BTreeMap::new(),
+            passes_fired: PassSet::default(),
             archive_local_inputs: None,
             finalization_cache: None,
         }
@@ -106,8 +113,10 @@ impl CachedTirCustody {
         &mut self,
         id: FunctionId,
         tir_func: TirFunction,
+        fired: PassSet,
         local_answer: Option<LocalTirAnswer>,
     ) {
+        self.passes_fired = self.passes_fired.union(fired);
         if let Some(inputs) = self.archive_local_inputs.as_mut() {
             if let Some(answer) = local_answer {
                 inputs.insert(id, answer);
@@ -265,6 +274,7 @@ struct TirOptimizationOutput {
     id: FunctionId,
     content_hash: String,
     tir_func: TirFunction,
+    fired: PassSet,
 }
 
 pub fn content_hash_for_function(
@@ -859,6 +869,9 @@ where
                     cache.read_many(
                         &keys,
                         |payload| {
+                            // A fixed-width fired set ends every entry.
+                            let (payload, fired) = payload.split_last_chunk::<8>()?;
+                            let fired = PassSet::from_bits(u64::from_le_bytes(*fired))?;
                             let (wire, summary) = if retain_local_inputs {
                                 // A fixed-width offset ends the local cache record.
                                 // Only the prefix is canonical TIR wire.
@@ -875,6 +888,7 @@ where
                                 })?;
                             Some((
                                 body,
+                                fired,
                                 summary
                                     .map(|facts| LocalTirAnswer::of_wire(wire).with_summary(facts)),
                             ))
@@ -898,14 +912,15 @@ where
             let mut misses = Vec::new();
             for prepared in inputs {
                 let id = prepared.id;
-                if let Some((cached_tir_func, local_answer)) = cached_bodies.next().flatten() {
+                if let Some((cached_tir_func, fired, local_answer)) = cached_bodies.next().flatten()
+                {
                     skipped_native_preparations += usize::from(defer_native_preparation);
                     let func_ir = &functions[id.index()];
                     assert_eq!(
                         func_ir.return_abi, cached_tir_func.return_abi,
                         "cached TIR must preserve the authored function return ABI"
                     );
-                    cached_tir_custody.insert(id, cached_tir_func, local_answer);
+                    cached_tir_custody.insert(id, cached_tir_func, fired, local_answer);
                 } else {
                     misses.push(prepared);
                 }
@@ -1038,6 +1053,7 @@ where
                         bytes.extend_from_slice(&offset.to_le_bytes());
                         answer.with_summary(summary)
                     });
+                    bytes.extend_from_slice(&output.fired.bits().to_le_bytes());
                     if let Some(Err(error)) = tir_cache
                         .as_mut()
                         .map(|cache| cache.put(&output.content_hash, &bytes))
@@ -1057,7 +1073,12 @@ where
                             }
                         }
                     }
-                    cached_tir_custody.insert(output.id, output.tir_func, local_answer);
+                    cached_tir_custody.insert(
+                        output.id,
+                        output.tir_func,
+                        output.fired,
+                        local_answer,
+                    );
                 }
                 if let Some(start) = optimization_start {
                     optimization_time += start.elapsed();
@@ -1111,6 +1132,8 @@ pub struct TirOwnedModule {
     /// A row here owns its terminal body. Its parallel `functions` entry
     /// supplies the admitted header only and must not be lowered.
     pub archive_bodies: BTreeMap<molt_ir::FunctionId, ArchiveTerminalBody>,
+    /// [`CachedTirCustody`]'s fired set for the bodies this module took.
+    pub passes_fired: PassSet,
 }
 
 impl TirOwnedModule {
@@ -1225,6 +1248,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         .collect();
     TirOwnedModule {
         functions: tir_functions,
+        passes_fired: cached_tir.passes_fired,
         clones,
         archive_bodies: finalization_cache
             .as_mut()
@@ -1293,10 +1317,10 @@ fn optimize_tir_input(
         eprintln!("{}", super::printer::print_function(&tir_func));
     }
     if tir_stats {
-        for s in &stats {
+        for PassRun { pass, stats: s } in &stats {
             eprintln!(
                 "[TIR] {}: {} values changed, {} attrs changed, {} removed, {} added",
-                s.name, s.values_changed, s.attrs_changed, s.ops_removed, s.ops_added
+                pass, s.values_changed, s.attrs_changed, s.ops_removed, s.ops_added
             );
         }
     }
@@ -1304,6 +1328,7 @@ fn optimize_tir_input(
         id: input.id,
         content_hash,
         tir_func,
+        fired: PassRun::fired(&stats),
     }
 }
 
@@ -1591,6 +1616,7 @@ mod tests {
                 cache.insert(
                     FunctionId(1),
                     super::super::lower_from_simple::lower_to_tir(&Default::default(), &caller),
+                    PassSet::default(),
                     None,
                 );
                 let functions = vec![external.clone(), caller];
@@ -1979,17 +2005,12 @@ mod tests {
                     &Default::default(),
                     &other_source,
                 );
+                let mut entry =
+                    super::super::serialize::serialize_tir_function(&wrong, &Default::default())
+                        .unwrap();
+                entry.extend_from_slice(&PassSet::default().bits().to_le_bytes());
                 let mut cache = CompilationCache::open(&Default::default(), cache_dir.clone());
-                cache
-                    .put(
-                        &key,
-                        &super::super::serialize::serialize_tir_function(
-                            &wrong,
-                            &Default::default(),
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap();
+                cache.put(&key, &entry).unwrap();
             }
             let error = catch_unwind(AssertUnwindSafe(|| {
                 run_cached_tir_pipeline(&source, projection_test_options(&cache_dir), |function| {
@@ -2048,6 +2069,7 @@ mod tests {
                 cache.insert(
                     FunctionId::from_index(index),
                     super::super::lower_from_simple::lower_to_tir(&Default::default(), f),
+                    PassSet::default(),
                     None,
                 );
             }
@@ -2193,6 +2215,7 @@ mod tests {
                         function,
                         &target,
                     ),
+                    PassSet::default(),
                     None,
                 );
             }
@@ -2232,6 +2255,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn final_tir_operations_survive_source_retirement() {
+        // checked_int_loops on a final-TIR target guards a loop with
+        // IsInlineInt, which has no SimpleIR form; projecting it for the
+        // splitter panicked (the W3 switch made native a final-TIR target).
+        let target = TargetInfo::native_release_fast();
+        let function = FunctionIR {
+            name: "guarded_megafunction".into(),
+            return_abi: molt_ir::FunctionReturnAbi::Value,
+            params: vec!["input".into()],
+            ops: vec![
+                OpIR {
+                    kind: molt_ir::OpKind::ListNew,
+                    args: Some(vec!["input".into()]),
+                    out: Some("kept".into()),
+                    ..OpIR::new(molt_ir::OpKind::ListNew)
+                },
+                OpIR {
+                    kind: molt_ir::OpKind::ListNew,
+                    args: Some(vec!["kept".into()]),
+                    out: Some("outer".into()),
+                    ..OpIR::new(molt_ir::OpKind::ListNew)
+                },
+                OpIR {
+                    kind: molt_ir::OpKind::Ret,
+                    args: Some(vec!["outer".into()]),
+                    ..OpIR::new(molt_ir::OpKind::Ret)
+                },
+            ],
+            ..FunctionIR::default()
+        };
+        let mut ir = crate::SimpleIR {
+            functions: vec![function],
+            profile: None,
+        };
+        let mut body = super::super::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &ir.functions[0],
+            &target,
+        );
+        let entry = body.entry_block;
+        let input = body.block(entry).args[0].id;
+        let guard = body.fresh_value();
+        body.block_mut(entry).ops.insert(
+            0,
+            super::super::ops::TirOp::new(
+                super::super::ops::OpCode::IsInlineInt,
+                vec![input],
+                vec![guard],
+            ),
+        );
+        let before = body.operation_count();
+        let mut cache = CachedTirCustody::new(target, Default::default());
+        cache.insert(FunctionId(0), body, PassSet::default(), None);
+        ir.functions[0].ops.clear();
+        let bodies = take_ordered_tir_functions_from_cached_tir(
+            &ir.functions,
+            &mut cache,
+            "final-TIR guard after source retirement",
+        );
+        assert_eq!(bodies.len(), 1);
+        let retained = &bodies[0].1;
+        assert_eq!(retained.operation_count(), before);
+        assert_eq!(
+            retained.block(entry).ops[0].opcode,
+            super::super::ops::OpCode::IsInlineInt
+        );
     }
 
     #[test]

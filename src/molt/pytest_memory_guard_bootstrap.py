@@ -437,6 +437,7 @@ class PytestArguments(NamedTuple):
     noconftest: bool
     confcutdir: str | None
     basetemp: str | None
+    filters_cases: bool
 
 
 class PytestRun(NamedTuple):
@@ -521,6 +522,16 @@ def parse_pytest_arguments(
         noconftest=bool(getattr(namespace, "noconftest", False)),
         confcutdir=getattr(namespace, "confcutdir", None) or None,
         basetemp=getattr(namespace, "basetemp", None) or None,
+        filters_cases=bool(
+            "--skip-slow" in values
+            or namespace.markexpr
+            or namespace.keyword
+            or namespace.deselect
+            or namespace.lf
+            or namespace.stepwise
+            or namespace.stepwise_skip
+            or namespace.collectonly
+        ),
     )
 
 

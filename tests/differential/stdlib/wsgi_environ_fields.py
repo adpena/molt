@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared
+# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared,env.read
 """Purpose: differential coverage for WSGI environ fields."""
 
 import threading

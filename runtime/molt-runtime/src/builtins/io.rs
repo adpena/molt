@@ -42,7 +42,7 @@ use buffer::{
     backend_flush, backend_read_bytes, backend_seek, backend_tell, backend_truncate,
     backend_write_bytes, buffered_read_bytes, buffered_read_into, clear_read_buffer,
     clear_write_buffer, file_read1_bytes, flush_write_buffer, handle_read_byte, host_file_seek,
-    memory_backend_bits, memory_backend_vec_ref, prepend_read_buffer, rewind_read_buffer,
+    memory_backend_bits, memory_backend_bytes, prepend_read_buffer, rewind_read_buffer,
     unread_bytes,
 };
 #[path = "io/handle.rs"]
@@ -297,23 +297,26 @@ fn admit_metadata_routes(
     operation: OperationId,
     routes: [Option<&VfsPathRoute>; 2],
 ) -> Result<(), u64> {
-    let mut capabilities: [&'static str; 4] = [""; 4];
-    let mut count = 0;
-    for (prefix, _, _) in routes.into_iter().flatten() {
-        let requirement =
-            crate::vfs::caps::mount_requirements(prefix, true, false).map_err(|error| {
-                raise_exception::<u64>(py, BuiltinExc::PermissionError, &error.to_string())
-            })?;
-        for &capability in requirement.capabilities() {
-            capabilities[count] = capability;
-            count += 1;
+    let mut requirements = [None, None];
+    for (requirement, route) in requirements.iter_mut().zip(routes) {
+        if let Some((prefix, _, _)) = route {
+            *requirement = Some(
+                crate::vfs::caps::mount_requirements(prefix, true, false).map_err(|error| {
+                    raise_exception::<u64>(py, BuiltinExc::PermissionError, &error.to_string())
+                })?,
+            );
         }
     }
+    let capabilities = requirements
+        .into_iter()
+        .flatten()
+        .flat_map(crate::vfs::caps::MountRequirements::capabilities)
+        .map(crate::async_rt::channels::CapabilityName::from_mount);
     crate::require_operation_with_capabilities(
         py,
         operation,
         crate::audit::AuditArgs::None,
-        &capabilities[..count],
+        capabilities,
     )
 }
 

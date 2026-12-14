@@ -12,7 +12,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
     use molt_backend::module_registry::ApplicationRegistryPacker;
     use molt_backend::tir::lower_from_simple::lower_to_tir_for_target;
     use molt_backend::tir::target_info::TargetInfo;
-    use molt_codegen_abi::module_registry::{MODULE_KIND_SOURCE, MODULE_REGISTRY_SCHEMA_VERSION};
+    use molt_codegen_abi::module_registry::{MODULE_REGISTRY_SCHEMA_VERSION, RegistryKind};
     use molt_ir::ir::registry_catalog::{
         ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
     };
@@ -46,7 +46,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
                 init_symbol: None,
                 parent: None,
                 alias_target: None,
-                kind: MODULE_KIND_SOURCE,
+                kind: RegistryKind::Source as u8,
                 flags: 0,
                 runtime_root: None,
                 origin: String::new(),

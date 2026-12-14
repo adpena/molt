@@ -316,3 +316,14 @@ impl GuestResolverFlag {
         )
     }
 }
+mod wire {
+    pub(super) const PREFIX_BYTES: usize = 4;
+    pub(super) const V4_BYTES: usize = 8;
+    pub(super) const V6_BYTES: usize = 28;
+    pub(super) const FAMILY: super::WireField<2> = super::WireField(0);
+    pub(super) const PORT: super::WireField<2> = super::WireField(2);
+    pub(super) const V4_OCTETS: super::WireField<4> = super::WireField(4);
+    pub(super) const V6_FLOWINFO: super::WireField<4> = super::WireField(4);
+    pub(super) const V6_SCOPE_ID: super::WireField<4> = super::WireField(8);
+    pub(super) const V6_OCTETS: super::WireField<16> = super::WireField(12);
+}

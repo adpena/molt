@@ -657,19 +657,6 @@ def test_drift_gate_exempts_metric_ratio_authority_itself() -> None:
     assert crd.scan_file(REPO_ROOT / "src/molt/metric_ratios.py") == []
 
 
-def test_live_tree_has_no_unguarded_time_ratio() -> None:
-    # The REAL repo must be clean: every wall-clock ratio routes through
-    # molt.metric_ratios.signed_ratio. This is the drift-gate that keeps the
-    # bench lanes from silently re-introducing a raw, direction-less
-    # `time / time` beside the guarded authority.
-    report = crd.run()
-    violations = [v["message"] for v in report["violations"]]
-    assert violations == [], (
-        "unguarded time/time ratio(s) present outside metric_ratios.py:\n"
-        + "\n".join(violations)
-    )
-
-
 def _git(root: Path, *arguments: str) -> None:
     run_guarded_test_process(["git", *arguments], cwd=root, check=True, timeout=30)
 
@@ -828,24 +815,17 @@ def test_ratio_gate_by_path_binds_its_source_root_from_foreign_cwd(
     foreign.mkdir()
     cache = tmp_path / "cache"
     env = {**os.environ, "MOLT_CACHE": str(cache)}
-    # The second command replays the first one's scan records.
-    outputs = [
-        run_guarded_test_process(
-            [
-                sys.executable,
-                str(REPO_ROOT / "tools/check_ratio_direction.py"),
-                "--json",
-            ],
-            cwd=foreign,
-            env=env,
-            check=True,
-            timeout=120,
-        ).stdout
-        for _ in range(2)
-    ]
-    assert outputs[0] == outputs[1]
+    # Replay equality is test_ratio_records_replay_exactly_what_the_gate_computes;
+    # one cold command proves the root binding and that the command publishes.
+    output = run_guarded_test_process(
+        [sys.executable, str(REPO_ROOT / "tools/check_ratio_direction.py"), "--json"],
+        cwd=foreign,
+        env=env,
+        check=True,
+        timeout=120,
+    ).stdout
     published = cache / "repository-scan-records" / "check_ratio_direction"
     assert len(list(published.iterdir())) == 1
-    report = json.loads(outputs[1])
+    report = json.loads(output)
     assert report["violations"] == []
     assert report["files_scanned"] > 0

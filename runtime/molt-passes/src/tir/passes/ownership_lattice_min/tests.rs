@@ -972,24 +972,31 @@ fn module_set_attr_absorbs_value_into_module_storage() {
         .push(op(OpCode::ModuleSetAttr, vec![module, name, list], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
-    let lat = lattice(&f);
-    assert!(lat.is_finalizer_sensitive_root(a));
+    let mut lowered = f.clone();
     assert!(
-        lat.is_finalizer_sensitive_root(list),
-        "list_new keeps the finalizer-bearing element behind the list owner"
+        crate::tir::passes::native_call_expansion::lower_positional_runtime_calls(&mut lowered)
     );
-    assert!(
-        lat.is_finalizer_sensitive_root(module),
-        "module storage now owns a finalizer-sensitive value"
-    );
-    assert!(
-        lat.statement_release_finalizer_boundaries()
-            .iter()
-            .any(|boundary| {
-                boundary.block == entry_id && boundary.op_index == 2 && boundary.root == list
-            }),
-        "module_set_attr must release the compiler-owned value ref at the exact storage absorption boundary"
-    );
+    assert_eq!(lowered.block(entry_id).ops[2].results.len(), 1);
+    for body in [&f, &lowered] {
+        let lat = lattice(body);
+        assert!(lat.is_finalizer_sensitive_root(a));
+        assert!(
+            lat.is_finalizer_sensitive_root(list),
+            "list_new keeps the finalizer-bearing element behind the list owner"
+        );
+        assert!(
+            lat.is_finalizer_sensitive_root(module),
+            "module storage now owns a finalizer-sensitive value"
+        );
+        assert!(
+            lat.statement_release_finalizer_boundaries()
+                .iter()
+                .any(|boundary| {
+                    boundary.block == entry_id && boundary.op_index == 2 && boundary.root == list
+                }),
+            "module_set_attr must release the compiler-owned value ref at the exact storage absorption boundary"
+        );
+    }
 }
 
 #[test]

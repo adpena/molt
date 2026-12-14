@@ -62,12 +62,17 @@ class BuiltinRole(StrEnum):
     without explicit mappings; ``super_init_without_args`` in
     ``typeobject.c``). ``observes_arguments`` is declared: the call reads its
     arguments and neither keeps one nor returns a bound member of one, so a
-    namespace passed to it gains no writer.
+    namespace passed to it gains no writer. ``type_test`` is declared: the
+    call hands its first argument to the metaclass check of its class operand
+    (``__instancecheck__``, ``__subclasscheck__``) and otherwise only reads
+    it (CPython ``object_isinstance``/``object_issubclass``), so it observes
+    the subject exactly when that check is ``type``'s own.
     """
 
     EXCEPTION_CLASS = "exception_class"
     CALLER_FRAME = "caller_frame"
     OBSERVES_ARGUMENTS = "observes_arguments"
+    TYPE_TEST = "type_test"
 
 
 class MethodEffect(StrEnum):

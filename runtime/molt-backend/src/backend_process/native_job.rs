@@ -18,10 +18,7 @@ use super::shared_stdlib_cache::{NativeStdlibCachePrepare, prepare_native_applic
 
 pub(crate) enum CompiledJobOutput {
     #[cfg(feature = "native-backend")]
-    WrittenToPath {
-        codegen: crate::backend_process::origin::CodegenOrigin,
-        output: crate::backend_process::input::ContentIdentity,
-    },
+    WrittenToPath(crate::backend_process::origin::EmittedArtifact),
 }
 
 /// A job's target with the environment it compiles under resolved. A native
@@ -209,10 +206,13 @@ impl ResolvedJobTarget {
                     compile_options,
                 )
                 .map_err(|err| format!("failed to compile native application artifact: {err}"))?;
-                Ok(CompiledJobOutput::WrittenToPath {
-                    codegen: emitted.codegen,
-                    output: emitted.output,
-                })
+                Ok(CompiledJobOutput::WrittenToPath(
+                    crate::backend_process::origin::EmittedArtifact {
+                        output: emitted.output,
+                        codegen: emitted.codegen,
+                        late_tir: emitted.late_tir,
+                    },
+                ))
             }
         }
     }

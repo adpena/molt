@@ -1730,9 +1730,17 @@ compiler, launcher, facts tool and runtime cells, and joins the exact exported
 artifact and command streams to standalone replay. A missing cell or compilation
 record cannot fall back to the prior selection-only receipt.
 
-The execution-root v2 file list is the sole resource mapping: lexical destination,
-read-only mode, size and content digest. Closed compilation v4 and standalone
-replay v4 records retain those bytes once in `execution-inputs`, using the existing
+The compilation root projects the captured compiler, Python and toolchain
+closure, including its loader and native libraries. The standalone root uses
+the pinned OS and Node payloads from the release archive policy. The
+compilation receipt (v6) carries its admitted file inventory. The standalone
+receipt carries and validates the package providers.
+
+The execution-root v3 file list is the sole resource mapping: lexical destination,
+read-only mode, size and content digest. The canonical tar stores one payload
+per content and mode and links later matching paths to its first member.
+The receiver derives and checks every link from the file list. Closed compilation
+v6 and standalone replay v4 records retain those bytes once in `execution-inputs`, using the existing
 proof custody CAS's data/payload layout. Content can serve several paths and modes;
 process, image, origin, cache and journal identities remain separate. The owning
 record is durably published before its expanded root and canonical tar are retired.

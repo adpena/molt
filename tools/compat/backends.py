@@ -130,6 +130,8 @@ class BackendResult:
     rss_limit_exceeded: bool = False
     guard_signal: int | None = None
     child_stderr: str | None = None
+    # The build identity a keyed result row carries (tools/keyed_results.py).
+    build_identity: tuple[tuple[str, str], ...] | None = None
 
     def __post_init__(self) -> None:
         # Preserve the child stream before adapters append build stdout,

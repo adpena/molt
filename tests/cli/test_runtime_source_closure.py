@@ -531,3 +531,22 @@ def test_document_projection_preserves_canonical_serialized_contract() -> None:
             {"name": "leaf", "version": "2.0.0", "dependencies": []},
         ],
     }
+
+
+def test_backend_source_paths_are_feature_aware() -> None:
+    from molt.cli import cache_fingerprints
+
+    root = Path(__file__).resolve().parents[2]
+    native_paths = {
+        path.relative_to(root).as_posix()
+        for path in cache_fingerprints._backend_source_paths(root, ())
+    }
+    llvm_paths = {
+        path.relative_to(root).as_posix()
+        for path in cache_fingerprints._backend_source_paths(root, ("llvm",))
+    }
+
+    # The manifests own membership; the feature adds exactly its one crate.
+    assert native_paths < llvm_paths
+    assert llvm_paths - native_paths == {"runtime/molt-llvm-link"}
+    assert "runtime/molt-wasm-facts" not in (native_paths | llvm_paths)

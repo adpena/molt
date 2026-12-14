@@ -143,10 +143,7 @@ pub(crate) fn boxes_heap_int(op: &TirOp, repr: &Representation) -> bool {
 /// Forward a frame-home read to the published SSA view if the home still
 /// holds that view. Run after poll insertion and before drop insertion.
 pub fn forward_loads(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    let mut stats = PassStats {
-        name: "frame_home_forwarding",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if !eligible(func) || !func.frame_locals_exposed() {
         return stats;
     }
@@ -181,18 +178,11 @@ pub fn run(
     split_polls: bool,
     bindings: Bindings,
 ) -> PassStats {
-    let name = match bindings {
-        Bindings::Unowned => "frame_home_placement",
-        Bindings::Owned => "frame_home_placement_owned",
-    };
     let placed = match bindings {
         Bindings::Unowned => func.frame_home_placement.unowned,
         Bindings::Owned => func.frame_home_placement.owned,
     };
-    let mut stats = PassStats {
-        name,
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if placed || !eligible(func) {
         return stats;
     }
@@ -231,10 +221,7 @@ pub fn run(
             .all(|value| repr_of(&after, value).carrier_refcount_is_noop());
     if moved {
         *func = snapshot;
-        return PassStats {
-            name,
-            ..Default::default()
-        };
+        return PassStats::default();
     }
     match bindings {
         Bindings::Unowned => func.frame_home_placement.unowned = true,

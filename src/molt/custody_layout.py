@@ -35,8 +35,6 @@ MAIN_CHECKOUT_DIRNAME = "molt-src"
 WORKTREES_DIRNAME = "worktrees"
 # Disk scratch is this child of the artifact root.
 SCRATCH_DIRNAME = "tmp"
-# Git bundles of retired, unlanded branches: a child of the custody root.
-BUNDLES_DIRNAME = "drift-bundles"
 # The SPRAWL threshold (M67): at most this many live worktrees, and `lane
 # start` refuses a lane that would pass it (owner, 2026-10-22: 12).
 LIVE_WORKTREE_LIMIT = 12
@@ -519,7 +517,9 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "artifact",
                 "product-store",
                 ("products",),
-                Regenerable(5 * 86400.0, None),
+                # Per product kind. Bounds what one store keeps beyond the
+                # last hour's builds (product_store.retain enforces it).
+                Regenerable(5 * 86400.0, 16 * gib),
                 admission="build-headroom",
             )
         case "installation":

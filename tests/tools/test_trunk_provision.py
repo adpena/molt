@@ -770,7 +770,6 @@ def test_existing_posix_install_does_no_bootstrap_work(tmp_path, name, doctor_er
             f"git -C {checkout} checkout --quiet --detach {commit}",
             "rustup show active-toolchain",
             "uv sync --locked --group dev",
-            "uv run --locked python -m molt.tool_releases provision kache",
             "uv run --locked molt doctor --json --strict",
         ]
         * 2

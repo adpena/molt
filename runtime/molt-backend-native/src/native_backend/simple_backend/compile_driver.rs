@@ -304,6 +304,7 @@ impl SimpleBackend {
     ) -> CompileOutput {
         #[cfg(not(feature = "llvm"))]
         let _ = backend;
+        let late_tir = program.late_tir;
         //  LLVM backend dispatch
         // When MOLT_BACKEND=llvm and the llvm feature is compiled in, route
         // through the LLVM backend instead of Cranelift.  Each function is
@@ -471,6 +472,7 @@ impl SimpleBackend {
                 return CompileOutput {
                     bytes,
                     reused_object_key: Some(key),
+                    late_tir,
                 };
             }
             if let Some(start) = cache_start
@@ -523,6 +525,7 @@ impl SimpleBackend {
             return CompileOutput {
                 bytes,
                 reused_object_key: None,
+                late_tir,
             };
         }
         let (func_count, total_ops) = self
@@ -546,6 +549,7 @@ impl SimpleBackend {
         CompileOutput {
             bytes,
             reused_object_key: None,
+            late_tir,
         }
     }
 
@@ -652,6 +656,7 @@ impl SimpleBackend {
             emit_resolver_here,
             app_callable_manifest,
             final_functions,
+            late_tir: _,
         } = program;
         let table = &molt_ir::FunctionTable::of(&final_functions.ir().functions);
         let (declarations, linkage) = self.declare_final_functions(&final_functions, table);
@@ -855,6 +860,9 @@ pub(in crate::native_backend::simple_backend) struct NativeCodegenProgram {
     pub(super) emit_resolver_here: bool,
     pub(super) app_callable_manifest: crate::passes::AppCallableManifest,
     pub(super) final_functions: NativeFinalFunctions,
+    /// `None` for a worker's terminal object: the archive owner that
+    /// partitioned the program reports its facts.
+    pub(super) late_tir: Option<crate::tir::pipeline_cache::LateTirFacts>,
 }
 
 /// `MOLT_BACKEND_TIMING` admission, shared by every code owner.

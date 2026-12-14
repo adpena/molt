@@ -22,6 +22,13 @@ comparison_warning_pairs = [
     ["Bytes", "Str"], ["Bytes", "I64"], ["Bytes", "BigInt"], ["Bytes", "Bool"],
 ]
 
+# Builtin types whose __str__ and __repr__ are the builtin slots. A text
+# conversion (`kinds`) of a value whose exact type is one of these returns an
+# exact str: CPython's slot builds a fresh str, and a container's element hooks
+# may run but cannot change the result's type. A result-type fact only: it
+# grants no effect fact, since element hooks are user code.
+text_conversion_exact_str = { kinds = ["str_from_obj", "repr_from_obj"], tir_types = ["I64", "BigInt", "F64", "Bool", "None", "Str", "Bytes", "List", "Dict", "Set", "Tuple"] }
+
 # Exact primitive operation effects, shared by Rust passes and the Python
 # frontend. I64 denotes semantic unbounded int, not a physical carrier. Missing
 # operand combinations remain impure; in particular ~Bool retains warnings.
@@ -389,7 +396,7 @@ simpleir_exception_semantics_kinds = [
     "exception_stack_set_depth", "exception_stack_depth",
     "exception_set_last", "exception_context_set",
     "exception_last", "exception_last_pending", "exception_finally_pending_observer",
-    "exception_new", "exception_new_builtin", "exception_new_from_class",
+    "exception_new", "exception_new_builtin",
     "exception_new_builtin_empty", "exception_new_builtin_one",
     "exception_match_builtin", "exception_class",
     "exceptiongroup_match", "exceptiongroup_combine",
@@ -697,14 +704,20 @@ copy_kind_allocation_failure = { binding_alias = "none", dict_new = "fixed", fra
 
 # Successful scalar results of preserved boxed primitives. The conversion can
 # invoke Python, raise, or return the input object with its identity intact.
-# Keep the original boxed carrier even for an exact float.
-exact_scalar_result_copy_kinds = { operator_index = "BigInt", float_from_obj = "BoxedF64" }
+# Keep the original boxed carrier even for an exact float. `len` may run
+# `__len__`, but CPython converts its result to an exact `int`.
+exact_scalar_result_copy_kinds = { len = "BigInt", operator_index = "BigInt", float_from_obj = "BoxedF64" }
 
 # Preserved primitives whose only Python callback is releasing the previous
 # binding of frame home `value` (a finalizer). Frame-location placement treats
 # that release as a location read only when the slot's previous binding is not
 # proven finalizer-free (call_anatomy.md, "Location publication cost", M2.1).
 binding_release_copy_kinds = ["frame_home_clear", "frame_home_store"]
+
+# Copy carriers that read a container's length and nothing else when the
+# container is an exact builtin sequence (op_semantics::code_free_container_read).
+# MemorySSA then counts them as reads of ContainerElement, not clobbers.
+code_free_read_copy_kinds = ["len"]
 
 async_work_poll_after_kinds = [
     "builtin_func",
@@ -931,7 +944,6 @@ classifier_owned_value = [
     "exception_new_builtin",
     "exception_new_builtin_empty",
     "exception_new_builtin_one",
-    "exception_new_from_class",
     "exception_pop",
     "exception_push",
     "exception_set_last",
@@ -1091,7 +1103,6 @@ classifier_exception_creation_ref = [
     "exception_new_builtin",
     "exception_new_builtin_empty",
     "exception_new_builtin_one",
-    "exception_new_from_class",
 ]
 
 # copy_kind_mints_owned_alias_ref: result is operand 0's object bits, but the
@@ -1580,6 +1591,11 @@ alias_read_only_access_opcodes = [
     "TryAcquirePackedBuffer2d",
     "LoadPackedBuffer2d",
 ]
+
+# Container reads that dispatch no __getitem__ when the receiver is an exact
+# builtin sequence and the index an exact int (op_semantics::code_free_container_read).
+# Only that instance proof makes one a read; otherwise it stays a clobber.
+alias_code_free_read_opcodes = ["Index"]
 
 # A value rooted in another owner, with no independent reference credit.
 ownership_held_view_opcodes = ["StaticCellLoad", "FunctionClosure", "ProbeInlineField"]
@@ -7253,6 +7269,47 @@ tir_opcode = "ModuleGetName"
 exception_protocol = "pending_exception"
 native = "runtime"
 llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_cache_set"
+function = "molt_module_cache_set"
+tir_opcode = "ModuleCacheSet"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_cache_del"
+function = "molt_module_cache_del"
+tir_opcode = "ModuleCacheDel"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_set_attr"
+function = "molt_module_set_attr"
+tir_opcode = "ModuleSetAttr"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_del_global"
+function = "molt_module_del_global"
+tir_opcode = "ModuleDelGlobal"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_del_global_if_present"
+function = "molt_module_del_global_if_present"
+tir_opcode = "ModuleDelGlobalIfPresent"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
 
 # CPython error versus exception_unwind event, carried by exceptional checks.
 [[exception_edge_kind]]

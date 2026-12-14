@@ -50,10 +50,10 @@ pub use {
 };
 
 pub(crate) use class_lookup::{type_attr_lookup_ptr, type_attr_lookup_ptr_default};
-#[cfg(feature = "molt_gpu_primitives")]
-pub(crate) use mutation::object_setattr_raw;
 #[cfg(test)]
 use mutation::type_mutate_attr_name;
+#[cfg(feature = "molt_gpu_primitives")]
+pub(crate) use mutation::{MutationAttribute, object_setattr_raw};
 pub(crate) use mutation::{
     TypeMutation, explicit_object_mutation_admitted, explicit_type_mutate_attr_name,
     generic_del_attr_name, generic_set_attr_name, mutate_attr_name,
@@ -476,9 +476,9 @@ unsafe fn attr_lookup_ptr_default_inner(
         if type_id == TYPE_ID_GENERATOR
             && let Some(name) = crate::NameId::from_bits(_py, attr_bits)
         {
-            if let Some(offset) = crate::async_rt::generators::generator_name_offset(name) {
+            if let Some(slot) = molt_codegen_abi::GeneratorNameSlot::from_name(name) {
                 return Ok(Some(crate::async_rt::generators::generator_name_bits(
-                    _py, obj_ptr, offset,
+                    _py, obj_ptr, slot,
                 )));
             }
             match name {
@@ -1359,7 +1359,7 @@ pub(crate) unsafe fn get_attr_object_ic_with_mode(
     unsafe {
         let site_id = ic_site_from_bits(site_bits);
         if let Some(site_id) = site_id
-            && let Some(bits) = field_sites::read_cached_field(py, site_id, obj_bits, name)
+            && let Some(bits) = field_sites::read_cached_attribute(py, site_id, obj_bits, name)
         {
             if exception_pending(py) {
                 dec_ref_bits(py, bits);
@@ -1392,7 +1392,7 @@ pub(crate) unsafe fn get_attr_object_site_with_mode(
 ) -> Result<u64, ()> {
     unsafe {
         if let Some(name) = crate::object::ops::exact_string_bytes(py, name_bits)
-            && let Some(bits) = field_sites::read_cached_field(py, site_id, obj_bits, name)
+            && let Some(bits) = field_sites::read_cached_attribute(py, site_id, obj_bits, name)
         {
             if exception_pending(py) {
                 dec_ref_bits(py, bits);
@@ -1436,7 +1436,7 @@ unsafe fn native_callable_attr(
 ) -> Result<Option<u64>, ()> {
     unsafe {
         if let Some(field) = crate::NameId::from_bits(_py, attr_bits)
-            .and_then(crate::builtins::functions::native_callable::CallableMetadata::from_id)
+            .and_then(crate::object::function_metadata::CallableMetadata::from_id)
             && !kind.metadata_fields().contains(&field)
         {
             // The class's own metadata must not widen this callable role.
@@ -2259,8 +2259,8 @@ mod tests {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             unsafe {
-                assert_eq!(crate::object::function_metadata::FUNCTION_PAYLOAD_WORDS, 28);
-                use crate::builtins::functions::native_callable::CallableMetadata as Declared;
+                assert_eq!(molt_codegen_abi::FUNCTION_PAYLOAD_WORDS, 28);
+                use crate::object::function_metadata::CallableMetadata as Declared;
                 use crate::object::function_metadata::FunctionMetadataField as Stored;
                 assert_eq!(Declared::Builtins.operation(), 15);
                 assert_eq!(

@@ -44,6 +44,11 @@ from tools.proof_queue_pkg import target_derived_toolchains as provider
 from tests.executable_test_support import custody_spelling
 from tests.process_guard_common import install_module_view
 from tests.cli.native_link_test_support import write_test_darwin_sdk
+from molt.target_python_policy import DEFAULT_TARGET_PYTHON_SHORT_VERSION
+
+# The cpython-abi headers declare the default target version; a request at
+# that tier names it.
+CPYTHON_ABI_PYTHON = DEFAULT_TARGET_PYTHON_SHORT_VERSION
 
 
 def _policy(**updates):
@@ -385,7 +390,7 @@ def test_wasi_metadata_consumes_selected_archive_without_discovery(
         molt_root=Path(__file__).resolve().parents[2],
         out_dir=tmp_path / "metadata",
         target_plan=resolved.target_plan,
-        python_version="3.12",
+        python_version=CPYTHON_ABI_PYTHON,
         abi_tier="cpython-abi",
         toolchain=resolved,
     )
@@ -437,7 +442,7 @@ def test_wasi_metadata_refuses_different_selected_plan_before_effects(
             molt_root=Path(__file__).resolve().parents[2],
             out_dir=out_dir,
             target_plan=resolved.target_plan,
-            python_version="3.12",
+            python_version=CPYTHON_ABI_PYTHON,
             abi_tier="cpython-abi",
             toolchain=resolved,
             environment={},

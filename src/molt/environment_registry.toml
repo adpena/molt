@@ -2279,14 +2279,6 @@ owner = "runtime/molt-worker/src/main.rs"
 summary = "Simulated database latency in milliseconds the molt-worker fake database waits per request; parsed as an unsigned integer, invalid values use 0, and bench/scripts/run_demo_bench.py records the value in its artifact."
 
 [[variable]]
-name = "MOLT_FALCON_OCR_ARTIFACT_ROOT"
-audience = "developer"
-kind = "path"
-default = ""
-owner = "tests/helpers/falcon_ocr_paths.py"
-summary = "Falcon OCR experiment checkout that holds the weights (weights/model.safetensors, weights/config.json, weights/tokenizer.json) and the helper modules the OCR tests load; these are external artifacts with no default location, so a test that needs one skips while this is unset."
-
-[[variable]]
 name = "MOLT_FM_CMD"
 audience = "developer"
 kind = "string"
@@ -2588,38 +2580,6 @@ kind = "int"
 default = ""
 owner = "runtime/molt-runtime/src/state/metrics.rs"
 summary = "Unsigned integer slack for the exact-survivor leak gauge (live objects must stay at or below the floor plus this value) that the memory-safety differentials use; unset or non-numeric keeps the default 200000 live-object ceiling instead."
-
-[[variable]]
-name = "MOLT_LINEAR_HYGIENE_DSPY_API_KEY"
-audience = "developer"
-kind = "string"
-default = ""
-owner = "tools/linear_hygiene.py"
-summary = "Inline API key for the Linear hygiene tool's DSPy routing; a set value wins, and unset makes the tool read the key from the environment variable named by MOLT_LINEAR_HYGIENE_DSPY_API_KEY_ENV (default OPENAI_API_KEY)."
-
-[[variable]]
-name = "MOLT_LINEAR_HYGIENE_DSPY_API_KEY_ENV"
-audience = "developer"
-kind = "string"
-default = "OPENAI_API_KEY"
-owner = "tools/linear_hygiene.py"
-summary = "Name of the environment variable that holds the DSPy API key for the Linear hygiene tool when MOLT_LINEAR_HYGIENE_DSPY_API_KEY is unset; unset or empty means OPENAI_API_KEY."
-
-[[variable]]
-name = "MOLT_LINEAR_HYGIENE_DSPY_ENABLE"
-audience = "developer"
-kind = "bool"
-default = "0"
-owner = "tools/linear_hygiene.py"
-summary = "Enables DSPy-assisted routing in the Linear hygiene tool; 1, true, yes, or on enable it, 0, false, no, or off disable it, and any other value keeps the default off."
-
-[[variable]]
-name = "MOLT_LINEAR_HYGIENE_DSPY_MODEL"
-audience = "developer"
-kind = "string"
-default = ""
-owner = "tools/linear_hygiene.py"
-summary = "Model name the Linear hygiene tool configures for DSPy routing; unset or empty leaves the model unconfigured, so DSPy routing reports not ready even when enabled."
 
 [[variable]]
 name = "MOLT_LINK_TIMEOUT"
@@ -3573,7 +3533,7 @@ kind = "enum"
 default = "kache"
 values = ["kache", "off"]
 owner = "src/molt/cargo_execution_policy.py"
-summary = "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads set off."
+summary = "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads and farm gates (HF-1028) set off."
 
 [[variable]]
 name = "MOLT_SCIENTIFIC_STACK_CONFIG"
@@ -5714,11 +5674,6 @@ summary = "Guard scope for the DX build timer."
 name = "MOLT_E2E_TEST"
 owner = "tests/e2e/invoice_test_images.py"
 summary = "Guard scope for the end-to-end test suite's subprocesses."
-
-[[stem]]
-name = "MOLT_FORMAL"
-owner = "tools/linear_hygiene.py"
-summary = "Guard scope for formal-methods tooling."
 
 [[stem]]
 name = "MOLT_GENERATOR"

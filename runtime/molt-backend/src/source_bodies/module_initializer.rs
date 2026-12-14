@@ -79,8 +79,7 @@ impl NestedBody {
         // Classes have their own location tables. Freeze the actual ownership
         // transfers before computing offsets, just as for an initializer.
         body.captures.clear();
-        body.calls.clear();
-        body.fields.clear();
+        body.declines.clear();
         let (ops, positions) = class::publish_locations(
             std::mem::take(&mut body.ops),
             declarations.regions,
@@ -388,23 +387,29 @@ pub fn lower_module_initializer(
     let module_name = emit.string(input.module);
     let module = emit.emit_value(OpKind::ModuleNew, [module_name.clone()], None);
     emit.emit_effect(OpKind::ModuleCacheSet, [module_name, module.clone()], None);
-    if is_main && input.module != "__main__" {
+    if is_main && input.module != molt_codegen_abi::NameId::DunderMain.as_str() {
         if entry == NamedEntry::MainUnlessSpawning {
             let spawning = emit.runtime_call(RuntimeFn::StartupMpSpawnEnabled, [], None);
             let ordinary_entry = emit.emit_value(OpKind::Not, [spawning], None);
             let mut gate = OpIR::new(OpKind::If);
             gate.args = Some(vec![ordinary_entry]);
-            gate.type_hint = Some("bool".into());
+            gate.type_hint =
+                crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
             emit.push(gate, None);
         }
-        let main = emit.string("__main__");
+        let main = emit.string(molt_codegen_abi::NameId::DunderMain.as_str());
         emit.emit_effect(OpKind::ModuleCacheSet, [main.clone(), module.clone()], None);
-        emit.store_module_attribute(&module, "__name__", main, None);
+        emit.store_module_attribute(
+            &module,
+            molt_codegen_abi::NameId::DunderName.as_str(),
+            main,
+            None,
+        );
         if entry == NamedEntry::MainUnlessSpawning {
             emit.push(OpIR::new(OpKind::EndIf), None);
         }
     }
-    let dict_name = emit.string("__dict__");
+    let dict_name = emit.string(molt_codegen_abi::NameId::DunderDict.as_str());
     let globals = emit.emit_value(OpKind::ModuleGetAttr, [module.clone(), dict_name], None);
     let declaration = CompiledDeclaration {
         first_line: first_line as u32,
@@ -463,7 +468,12 @@ pub fn lower_module_initializer(
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
         .unwrap_or((&Constant::None, body.as_slice()));
     let doc = emit.literal(doc, None);
-    emit.store_module_attribute(&module, "__doc__", doc.name, None);
+    emit.store_module_attribute(
+        &module,
+        molt_codegen_abi::NameId::DunderDoc.as_str(),
+        doc.name,
+        None,
+    );
     emit.module = Some(module.clone());
     let mut declarations = class::NamespaceDeclarations::default();
     emit.namespace = Some(NamespaceEmission {
@@ -480,7 +490,12 @@ pub fn lower_module_initializer(
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
     let complete = emit.literal(&Constant::True, None);
-    emit.store_module_attribute(&module, "__molt_module_complete__", complete.name, None);
+    emit.store_module_attribute(
+        &module,
+        molt_codegen_abi::NameId::DunderMoltModuleComplete.as_str(),
+        complete.name,
+        None,
+    );
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
     emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
@@ -674,23 +689,15 @@ impl<'t> Emitter<'t> {
             values.push(self.captured_expression(arg)?.name);
         }
         let names = self.keyword_operands(keywords, &mut values)?;
-        if let Some(call) = call
-            && self.record_relocations
+        if call.is_some()
+            && self.diagnose_class_facts
             && self.class_namespace.is_none()
             && let Node::Name { id, .. } = self.tree.node(func)
             && !self.guardable_builtin(id)
             && self.callable_storage(id)
                 == Some(molt_discovery::closed_world::scope::Storage::Global)
         {
-            let scratch = self.temp();
-            self.calls.push(super::DeclarationCall {
-                row: self.ops.len(),
-                read: self.tree.source_key(func),
-                call: self.tree.source_key(call),
-                binding: id.to_string(),
-                positional: names.is_none().then_some(args.len()),
-                scratch,
-            });
+            self.decline(super::MissingClassFact::CallTarget, id);
         }
         Ok(self.source_call(values, names, pos))
     }
@@ -717,12 +724,27 @@ impl<'t> Emitter<'t> {
 
     fn module_metadata(&mut self, input: &ModuleInitializerInput<'_>, module: &str) {
         let file = self.string(input.filename);
-        self.store_module_attribute(module, "__file__", file.clone(), None);
+        self.store_module_attribute(
+            module,
+            molt_codegen_abi::NameId::DunderFile.as_str(),
+            file.clone(),
+            None,
+        );
         match input.invocation {
             ModuleInvocation::Script => {
                 let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                self.store_module_attribute(module, "__package__", none.clone(), None);
-                self.store_module_attribute(module, "__spec__", none, None);
+                self.store_module_attribute(
+                    module,
+                    molt_codegen_abi::NameId::DunderPackage.as_str(),
+                    none.clone(),
+                    None,
+                );
+                self.store_module_attribute(
+                    module,
+                    molt_codegen_abi::NameId::DunderSpec.as_str(),
+                    none,
+                    None,
+                );
             }
             ModuleInvocation::Named {
                 spec_name,
@@ -736,11 +758,21 @@ impl<'t> Emitter<'t> {
                     spec_name.rsplit_once('.').map_or("", |(parent, _)| parent)
                 };
                 let package = self.string(package);
-                self.store_module_attribute(module, "__package__", package, None);
+                self.store_module_attribute(
+                    module,
+                    molt_codegen_abi::NameId::DunderPackage.as_str(),
+                    package,
+                    None,
+                );
                 let path = package_directory.map(|directory| {
                     let directory = self.string(directory);
                     let path = self.emit_value(OpKind::ListNew, [directory], None);
-                    self.store_module_attribute(module, "__path__", path.clone(), None);
+                    self.store_module_attribute(
+                        module,
+                        molt_codegen_abi::NameId::DunderPath.as_str(),
+                        path.clone(),
+                        None,
+                    );
                     path
                 });
                 let name = self.string(spec_name);

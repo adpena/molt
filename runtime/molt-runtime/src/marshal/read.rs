@@ -1,5 +1,6 @@
 use super::*;
 use crate::builtins::compatibility_error::CompatibilityError;
+use molt_codegen_abi::MARSHAL_REFERENCE_LIMIT;
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -231,7 +232,7 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
         if !flag {
             return Ok(None);
         }
-        if self.references.len() >= 0x7fff_fffe {
+        if self.references.len() >= MARSHAL_REFERENCE_LIMIT {
             return bad(self.py, "bad marshal data (index list too large)");
         }
         reserve(self.py, &mut self.references, 1)?;
@@ -243,19 +244,19 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
         Ok(Some(id))
     }
 
-    fn atom(&mut self, tag: Tag, flag: bool) -> Result<Record<'a>> {
+    fn atom(&mut self, tag: MarshalTag, flag: bool) -> Result<Record<'a>> {
         let py = self.py;
         let value = match tag {
-            Tag::Null => return Ok(Record::Null),
-            Tag::None => return Ok(Record::Value(retained(py, MoltObject::none().bits()))),
-            Tag::False | Tag::True => {
+            MarshalTag::Null => return Ok(Record::Null),
+            MarshalTag::None => return Ok(Record::Value(retained(py, MoltObject::none().bits()))),
+            MarshalTag::False | MarshalTag::True => {
                 return Ok(Record::Value(retained(
                     py,
-                    MoltObject::from_bool(tag == Tag::True).bits(),
+                    MoltObject::from_bool(tag == MarshalTag::True).bits(),
                 )));
             }
-            Tag::Ellipsis => return owned(py, ellipsis_bits(py)).map(Record::Value),
-            Tag::StopIteration => {
+            MarshalTag::Ellipsis => return owned(py, ellipsis_bits(py)).map(Record::Value),
+            MarshalTag::StopIteration => {
                 return Ok(Record::Value(retained(
                     py,
                     crate::builtins::exceptions::exception_class_bits(
@@ -264,11 +265,11 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                     ),
                 )));
             }
-            Tag::Code => {
+            MarshalTag::Code => {
                 CompatibilityError::MarshalCodeObject.raise::<()>(py);
                 return Err(());
             }
-            Tag::Ref => {
+            MarshalTag::Ref => {
                 let id = self.source.i32(py)?;
                 let Some(Reference::Ready(value)) = usize::try_from(id)
                     .ok()
@@ -278,15 +279,15 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 };
                 return Ok(Record::Value(retained(py, value.bits())));
             }
-            Tag::Int => owned(
+            MarshalTag::Int => owned(
                 py,
                 crate::builtins::numbers::int_bits_from_i64(py, self.source.i32(py)? as i64),
             )?,
-            Tag::Int64 => {
+            MarshalTag::Int64 => {
                 let value = i64::from_le_bytes(self.source.take(py, 8)?.try_into().unwrap());
                 owned(py, crate::builtins::numbers::int_bits_from_i64(py, value))?
             }
-            Tag::Long => {
+            MarshalTag::Long => {
                 let length = self.source.i32(py)?;
                 if length == i32::MIN {
                     return bad(py, "bad marshal data (long size out of range)");
@@ -296,14 +297,22 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 // Read before building each digit: truncated enormous lengths
                 // do not cause an enormous speculative allocation.
                 for index in 0..count {
-                    let digit = i16::from_le_bytes(self.source.take(py, 2)?.try_into().unwrap());
-                    if digit < 0 {
+                    let wire = self
+                        .source
+                        .take(py, MarshalLongDigit::BYTES)?
+                        .try_into()
+                        .unwrap();
+                    let Some(digit) = MarshalLongDigit::decode(wire) else {
                         return bad(py, "bad marshal data (digit out of range in long)");
-                    }
+                    };
+                    let digit = digit.value();
                     if index + 1 == count && digit == 0 {
                         return bad(py, "bad marshal data (unnormalized long data)");
                     }
-                    value += BigInt::from(digit) << (index * 15);
+                    let Some(shift) = index.checked_mul(MarshalLongDigit::BITS) else {
+                        return bad(py, "bad marshal data (long size out of range)");
+                    };
+                    value += BigInt::from(digit) << shift;
                 }
                 if length < 0 {
                     value = -value;
@@ -313,27 +322,27 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                     crate::builtins::numbers::int_bits_from_bigint(py, value),
                 )?
             }
-            Tag::Float | Tag::BinaryFloat => {
-                let number = self.source.float(py, tag == Tag::BinaryFloat)?;
+            MarshalTag::Float | MarshalTag::BinaryFloat => {
+                let number = self.source.float(py, tag == MarshalTag::BinaryFloat)?;
                 owned(py, float_result_bits(py, number))?
             }
-            Tag::Complex | Tag::BinaryComplex => {
-                let real = self.source.float(py, tag == Tag::BinaryComplex)?;
-                let imag = self.source.float(py, tag == Tag::BinaryComplex)?;
+            MarshalTag::Complex | MarshalTag::BinaryComplex => {
+                let real = self.source.float(py, tag == MarshalTag::BinaryComplex)?;
+                let imag = self.source.float(py, tag == MarshalTag::BinaryComplex)?;
                 owned(py, crate::builtins::numbers::complex_bits(py, real, imag))?
             }
-            Tag::Bytes => {
+            MarshalTag::Bytes => {
                 let size = self.source.length(py, "bytes object")?;
                 allocated(py, alloc_bytes(py, self.source.take(py, size)?))?
             }
-            Tag::Unicode
-            | Tag::Interned
-            | Tag::Ascii
-            | Tag::AsciiInterned
-            | Tag::ShortAscii
-            | Tag::ShortAsciiInterned => {
-                let short = matches!(tag, Tag::ShortAscii | Tag::ShortAsciiInterned);
-                let ascii = !matches!(tag, Tag::Unicode | Tag::Interned);
+            MarshalTag::Unicode
+            | MarshalTag::Interned
+            | MarshalTag::Ascii
+            | MarshalTag::AsciiInterned
+            | MarshalTag::ShortAscii
+            | MarshalTag::ShortAsciiInterned => {
+                let short = matches!(tag, MarshalTag::ShortAscii | MarshalTag::ShortAsciiInterned);
+                let ascii = !matches!(tag, MarshalTag::Unicode | MarshalTag::Interned);
                 let size = if short {
                     self.source.byte(py, false)? as usize
                 } else {
@@ -355,7 +364,9 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                 .0;
                 let interned = matches!(
                     tag,
-                    Tag::Interned | Tag::AsciiInterned | Tag::ShortAsciiInterned
+                    MarshalTag::Interned
+                        | MarshalTag::AsciiInterned
+                        | MarshalTag::ShortAsciiInterned
                 );
                 allocated(
                     py,
@@ -375,11 +386,11 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
         Ok(Record::Value(value))
     }
 
-    fn begin(&mut self, tag: Tag, flag: bool) -> Result<Option<Record<'a>>> {
+    fn begin(&mut self, tag: MarshalTag, flag: bool) -> Result<Option<Record<'a>>> {
         let py = self.py;
         let (kind, owner, complete) = match tag {
-            Tag::Tuple | Tag::SmallTuple => {
-                let length = if tag == Tag::SmallTuple {
+            MarshalTag::Tuple | MarshalTag::SmallTuple => {
+                let length = if tag == MarshalTag::SmallTuple {
                     self.source.byte(py, false)? as usize
                 } else {
                     self.source.length(py, "tuple")?
@@ -400,7 +411,7 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                     length == 0,
                 )
             }
-            Tag::List => {
+            MarshalTag::List => {
                 let length = self.source.length(py, "list")?;
                 // Grow with decoded items rather than trusting a hostile count.
                 let owner = allocated(py, alloc_list(py, &[]))?;
@@ -410,14 +421,14 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                     length == 0,
                 )
             }
-            Tag::Dict => (
+            MarshalTag::Dict => (
                 FrameKind::Dict { key: None },
                 Some(allocated(py, alloc_dict_with_pairs(py, &[]))?),
                 false,
             ),
-            Tag::Set | Tag::FrozenSet => {
+            MarshalTag::Set | MarshalTag::FrozenSet => {
                 let length = self.source.length(py, "set")?;
-                if tag == Tag::Set {
+                if tag == MarshalTag::Set {
                     (
                         FrameKind::Set { remaining: length },
                         Some(allocated(
@@ -453,14 +464,15 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
                     )
                 }
             }
-            Tag::Slice if target_minor(py) >= 14 => (
+            MarshalTag::Slice if target_minor(py) >= 14 => (
                 FrameKind::Slice {
                     children: Vec::new(),
                 },
                 None,
                 false,
             ),
-            Tag::Slice => return bad(py, "bad marshal data (unknown type code)"),
+            MarshalTag::Slice => return bad(py, "bad marshal data (unknown type code)"),
+            MarshalTag::FrozenDict => return bad(py, "bad marshal data (unknown type code)"),
             _ => return self.atom(tag, flag).map(Some),
         };
         let reference = self.register(flag, owner.as_ref().map(Value::bits))?;
@@ -693,14 +705,14 @@ impl<'a, 'py, 'input> Reader<'a, 'py, 'input> {
             if self.frames.len() >= depth_limit(self.py) {
                 return bad(self.py, "recursion limit exceeded");
             }
-            let tag = Tag::decode(code & 0x7f).ok_or_else(|| {
+            let (tag, reference) = MarshalTag::decode(code).ok_or_else(|| {
                 raise_exception::<()>(
                     self.py,
                     BuiltinExc::ValueError,
                     "bad marshal data (unknown type code)",
                 );
             })?;
-            let Some(mut result) = self.begin(tag, code & 0x80 != 0)? else {
+            let Some(mut result) = self.begin(tag, reference)? else {
                 continue;
             };
             loop {

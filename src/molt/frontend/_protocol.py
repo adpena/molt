@@ -117,6 +117,7 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
+    global_imported_module_attr_mutations: set[tuple[str, str]]
     global_imported_module_provenance: dict[str, frozenset[str]]
     global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
@@ -315,10 +316,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     ) -> TypeHint | None: ...
 
     def _bind_source_callable(
-        self,
-        node: ast.FunctionDef | ast.Lambda,
-        parameters: list[str],
-        receiver_class: ClassId | None,
+        self, node: ast.FunctionDef | ast.Lambda, parameters: list[str]
     ) -> None: ...
 
     def _binding_read_needs_home(self, binding_invalidated: bool | None) -> bool: ...
@@ -989,10 +987,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_exception_new_from_args(
         self, kind: str, args: list[MoltValue]
-    ) -> MoltValue: ...
-
-    def _emit_exception_new_from_class(
-        self, class_val: MoltValue, args: list[MoltValue]
     ) -> MoltValue: ...
 
     def _emit_expr_list(self, exprs: list[ast.expr]) -> list[MoltValue]: ...
@@ -1699,7 +1693,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         parameters: list[str],
         *,
         generated: bool = ...,
-        receiver_class: ClassId | None = ...,
     ) -> SourceCallableDecision: ...
 
     def _enter_exception_stack(self) -> None: ...
@@ -2576,10 +2569,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, node: ast.Call, *, func_id: str, imported_from: str | None
     ) -> Any: ...
 
-    def _try_emit_imported_exception_class_constructor(
-        self, node: ast.Call, *, func_id: str, imported_from: str | None
-    ) -> Any: ...
-
     def _try_emit_imported_module_direct_or_task_call(
         self,
         target_module: str | None,
@@ -2818,8 +2807,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def visit_Dict(self, node: ast.Dict) -> Any: ...
 
     def visit_DictComp(self, node: ast.DictComp) -> Any: ...
-
-    def visit_Expr(self, node: ast.Expr) -> None: ...
 
     def visit_For(self, node: ast.For) -> None: ...
 

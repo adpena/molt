@@ -74,6 +74,7 @@ pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
     let carrier = backend.join("src/backend_process");
     inputs.push(carrier.join("protocol/schema_generated.rs"));
     inputs.push(carrier.join("syntax_facts.rs"));
+    inputs.push(carrier.join("stdlib_members_generated.rs"));
     for &(tree, extension) in PRODUCER_TREES {
         files_with_extension(&workspace.join(tree), extension, &mut inputs)?;
     }

@@ -54,9 +54,9 @@ fn fresh_handle() -> u64 {
 }
 
 // ── fake str/bytes runtime ─────────────────────────────────────────────────
-unsafe extern "C" fn fx_classify_heap(bits: u64) -> u8 {
+unsafe extern "C" fn fx_classify_heap(bits: u64) -> MoltTypeTag {
     if support::fake_complex::contains(bits) {
-        return MoltTypeTag::Complex as u8;
+        return MoltTypeTag::Complex;
     }
     if STRS
         .lock()
@@ -64,7 +64,7 @@ unsafe extern "C" fn fx_classify_heap(bits: u64) -> u8 {
         .get_or_insert_default()
         .contains_key(&bits)
     {
-        return MoltTypeTag::Str as u8;
+        return MoltTypeTag::Str;
     }
     if BYTES
         .lock()
@@ -72,7 +72,7 @@ unsafe extern "C" fn fx_classify_heap(bits: u64) -> u8 {
         .get_or_insert_default()
         .contains_key(&bits)
     {
-        return MoltTypeTag::Bytes as u8;
+        return MoltTypeTag::Bytes;
     }
     unsafe { support::fake_runtime::classify_heap(bits) }
 }

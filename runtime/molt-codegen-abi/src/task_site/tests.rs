@@ -2,6 +2,7 @@
 //! calls, the payload it writes, the references it moves and the result, for
 //! every completion, every frame-context source and allocation failure.
 
+use crate::{TASK_KIND_COROUTINE, TASK_KIND_FUTURE, TASK_KIND_GENERATOR};
 use std::vec;
 use std::vec::Vec;
 
@@ -15,7 +16,7 @@ const FRAME_BYTES: u64 = 64;
 const TASK_ADDRESS: u64 = 0x8000;
 const TASK: u64 = crate::box_ptr_bits(TASK_ADDRESS) as u64;
 const FUNCTION: u64 = crate::box_ptr_bits(0x9000) as u64;
-const NONE: u64 = crate::box_none_bits() as u64;
+const BOXED_NONE: u64 = crate::box_none_bits() as u64;
 
 /// Run one construction whose payload slot `i` holds word `0xA0 + i` with
 /// custody `custody[i]`.
@@ -33,7 +34,6 @@ fn construct(
     generate_task_construction(
         machine,
         layout,
-        CONTROL,
         POLL,
         FRAME_BYTES,
         context,
@@ -66,7 +66,7 @@ fn a_compiled_generator_names_its_function_and_fills_its_slots() {
         vec![
             Event::Call(
                 "task_new",
-                vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR as u64, FUNCTION]
+                vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR, FUNCTION]
             ),
             Event::Retain(0xA0),
         ]
@@ -83,25 +83,20 @@ fn a_failed_allocation_returns_none_and_takes_no_payload() {
         TaskConstructorLayout::coroutine(),
         TaskConstructorLayout::async_generator(),
     ] {
-        let mut m = machine(NONE);
+        let mut m = machine(BOXED_NONE);
         let result = construct(
             &mut m,
             layout,
             TaskFrameContext::Function(FUNCTION),
             &[Borrowed, RawInt, SameAs(1)],
         );
-        assert_eq!(result, NONE, "{}", layout.diagnostic_name());
+        assert_eq!(result, BOXED_NONE, "{}", layout.diagnostic_name());
         // No payload work at all: nothing boxed, stored or retained.
         assert_eq!(
             m.events,
             vec![Event::Call(
                 "task_new",
-                vec![
-                    POLL,
-                    FRAME_BYTES,
-                    layout.runtime_kind().bits() as u64,
-                    FUNCTION
-                ]
+                vec![POLL, FRAME_BYTES, layout.runtime_kind().bits(), FUNCTION]
             )]
         );
         assert!(m.bytes.is_empty(), "nothing is written");
@@ -123,7 +118,7 @@ fn a_coroutine_registers_the_current_cancel_token() {
         vec![
             Event::Call(
                 "task_new",
-                vec![POLL, FRAME_BYTES, TASK_KIND_COROUTINE as u64, FUNCTION]
+                vec![POLL, FRAME_BYTES, TASK_KIND_COROUTINE, FUNCTION]
             ),
             Event::Call("cancel_token_get_current", vec![]),
             Event::Call("task_register_execution", vec![TASK, MODEL_CANCEL_TOKEN]),
@@ -146,7 +141,7 @@ fn an_async_generator_wraps_the_task_and_releases_its_own_reference() {
         vec![
             Event::Call(
                 "task_new",
-                vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR as u64, FUNCTION]
+                vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR, FUNCTION]
             ),
             Event::Retain(0xA0),
             Event::Call("asyncgen_new", vec![TASK]),
@@ -175,7 +170,7 @@ fn a_trampoline_passes_the_invocation_its_caller_published() {
         m.events[0],
         Event::Call(
             "task_new",
-            vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR as u64, FUNCTION]
+            vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR, FUNCTION]
         )
     );
 }
@@ -195,7 +190,7 @@ fn an_async_call_has_no_frame_and_fills_from_the_task_start() {
         vec![
             Event::Call(
                 "task_new",
-                vec![POLL, FRAME_BYTES, TASK_KIND_FUTURE as u64, NONE]
+                vec![POLL, FRAME_BYTES, TASK_KIND_FUTURE, BOXED_NONE]
             ),
             Event::Retain(0xA0),
         ]
@@ -209,7 +204,7 @@ fn a_trampoline_reads_its_arguments_only_once_the_task_exists() {
     const THREAD: u64 = 0x4000;
     const ARGUMENTS: u64 = 0x6000;
     const CLOSURE: u64 = 0xC1;
-    for (result, reads) in [(TASK, true), (NONE, false)] {
+    for (result, reads) in [(TASK, true), (BOXED_NONE, false)] {
         let mut m = machine(result);
         m.store_word(
             THREAD,
@@ -225,7 +220,6 @@ fn a_trampoline_reads_its_arguments_only_once_the_task_exists() {
         let task = generate_task_construction(
             &mut m,
             TaskConstructorLayout::generator(),
-            CONTROL,
             POLL,
             FRAME_BYTES,
             TaskFrameContext::PendingInvocation { thread: THREAD },
@@ -270,7 +264,6 @@ fn raw_ints_box_once_the_task_exists_and_repeats_share_one_identity() {
     let result = generate_task_construction(
         &mut m,
         TaskConstructorLayout::generator(),
-        CONTROL,
         POLL,
         FRAME_BYTES,
         TaskFrameContext::Function(FUNCTION),
@@ -283,7 +276,7 @@ fn raw_ints_box_once_the_task_exists_and_repeats_share_one_identity() {
         vec![
             Event::Call(
                 "task_new",
-                vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR as u64, FUNCTION]
+                vec![POLL, FRAME_BYTES, TASK_KIND_GENERATOR, FUNCTION]
             ),
             Event::Call("int_from_i64", vec![large]),
             Event::Retain(MODEL_BIG_INT),
@@ -307,16 +300,16 @@ fn task_payload_extents_share_checked_sizing_for_every_constructor() {
     for layout in layouts {
         for arity in [0, 1, 7] {
             for has_closure in [false, true] {
-                let expected = i64::from(layout.payload_base_offset(32))
-                    + (arity + usize::from(has_closure)) as i64 * 8;
-                assert_eq!(
-                    layout.required_closure_size(arity, has_closure, 32),
-                    expected
-                );
-                layout.validate_closure_size(expected, arity, has_closure, 32);
+                let expected = i64::from(if layout.runtime_kind() == TaskRuntimeKind::Generator {
+                    CONTROL
+                } else {
+                    0
+                }) + (arity + usize::from(has_closure)) as i64 * 8;
+                assert_eq!(layout.required_closure_size(arity, has_closure), expected);
+                layout.validate_closure_size(expected, arity, has_closure);
                 assert!(
                     std::panic::catch_unwind(|| {
-                        layout.validate_closure_size(expected - 1, arity, has_closure, 32);
+                        layout.validate_closure_size(expected - 1, arity, has_closure);
                     })
                     .is_err()
                 );
@@ -324,13 +317,7 @@ fn task_payload_extents_share_checked_sizing_for_every_constructor() {
         }
         assert!(
             std::panic::catch_unwind(|| {
-                layout.required_closure_size(usize::MAX, true, 32);
-            })
-            .is_err()
-        );
-        assert!(
-            std::panic::catch_unwind(|| {
-                layout.required_closure_size(0, false, -1);
+                layout.required_closure_size(usize::MAX, true);
             })
             .is_err()
         );
@@ -338,7 +325,7 @@ fn task_payload_extents_share_checked_sizing_for_every_constructor() {
         if let Ok(slots) = usize::try_from(i64::MAX / 8 + 1) {
             assert!(
                 std::panic::catch_unwind(|| {
-                    layout.required_closure_size(slots, false, 32);
+                    layout.required_closure_size(slots, false);
                 })
                 .is_err()
             );
@@ -350,7 +337,7 @@ fn task_payload_extents_share_checked_sizing_for_every_constructor() {
 fn each_layout_names_its_runtime_kind_and_completion() {
     let asyncgen = TaskConstructorLayout::async_generator();
     assert_eq!(asyncgen.runtime_kind(), TaskRuntimeKind::Generator);
-    assert_eq!(asyncgen.payload_base_offset(32), 32);
+    assert_eq!(asyncgen.payload_base_offset(), CONTROL);
     assert_eq!(asyncgen.completion(), TaskCompletion::WrapAsyncGen);
     assert_eq!(
         TaskConstructorLayout::coroutine().completion(),

@@ -827,7 +827,7 @@ def test_installed_guest_owner_uses_only_sealed_compilation_products(
     from types import SimpleNamespace
     from tools.release import consumer_replay
     from tests.tools.test_release_sealed_replay import _compilation_export_fixture
-    from molt import toolchain_identity, wasm_optimizer_identity
+    from molt import tool_releases, toolchain_identity, wasm_optimizer_identity
 
     lanes = tuple(
         next(
@@ -883,6 +883,16 @@ def test_installed_guest_owner_uses_only_sealed_compilation_products(
     )
     python = root / "python"
     frontend = root / "frontend"
+    validator = SimpleNamespace(executable=tmp_path / "attested" / "wasm-tools")
+
+    def pinned(
+        name: str, repo_root: Path, *, environ: ProcessEnvironment, cwd: Path
+    ) -> SimpleNamespace:
+        assert (name, repo_root, cwd) == ("wasm-tools", compiler.source_root, root)
+        assert environ is kwargs["env"]
+        return validator
+
+    monkeypatch.setattr(tool_releases, "require_pinned_tool", pinned)
     frontend_calls = []
 
     def frontend_selection(**kwargs):
@@ -897,6 +907,7 @@ def test_installed_guest_owner_uses_only_sealed_compilation_products(
     def capture(**kwargs):
         capture_calls.append(kwargs)
         assert kwargs["interpreters"] == (python, frontend)
+        assert validator.executable in kwargs["tools"]
         return [{"captured": "frontend"}], {"captured": "tools"}
 
     monkeypatch.setattr(verify_consumer, "_compilation_captures", capture)
@@ -906,6 +917,7 @@ def test_installed_guest_owner_uses_only_sealed_compilation_products(
         plans.append(kwargs)
         assert [lane for lane, _, _ in kwargs["cells"]] == list(lanes)
         assert set(kwargs["native_link_inputs"]) == {lanes[0].id}
+        assert kwargs["validator"] is validator
         assert kwargs["python_executable"] == python
         return {"prepared": True}
 
@@ -1034,7 +1046,6 @@ def test_installed_guest_owner_uses_only_sealed_compilation_products(
         portable_bundle=portable_bundle,
         selected_lanes=lanes,
         compilation_evidence=evidence,
-        archive_cache=tmp_path / "archives",
         supervisor=tmp_path / "supervisor",
         generation={},
         projection=verify_consumer.SealedExecutionProjection.compilation(

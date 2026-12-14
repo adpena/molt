@@ -25,7 +25,8 @@
 mod support;
 
 use molt_cpython_abi::abi_types::{
-    MoltTypeTag, PyModuleDef, PyModuleDef_Base, PyModuleDef_Slot, PyObject, PyTypeObject,
+    MODULE_GIL_NOT_USED, MODULE_GIL_USED, ModuleSlotCode, ModuleSlotValue, MoltTypeTag,
+    PyModuleDef, PyModuleDef_Base, PyModuleDef_Slot, PyObject, PyTypeObject,
 };
 use molt_cpython_abi::api::modules::{
     PyModule_ExecDef, PyModule_FromDefAndSpec2, PyUnstable_Module_SetGIL,
@@ -34,14 +35,14 @@ use molt_cpython_abi::gil_declarations::{
     ModuleGilDeclaration, module_gil_declaration, modules_requiring_gil,
     unresolved_gil_declaration_count,
 };
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int};
 use std::ptr;
 thread_local! {
     static EXEC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXEC_MODULE_CHECK: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
 }
 unsafe extern "C" fn exec_begin(bits: u64, _definition: usize) -> c_int {
-    if unsafe { support::fake_runtime::classify_heap(bits) } == MoltTypeTag::Module as u8 {
+    if unsafe { support::fake_runtime::classify_heap(bits) } == MoltTypeTag::Module {
         0
     } else {
         -1
@@ -77,20 +78,11 @@ unsafe fn from_valid_spec(def: *mut PyModuleDef) -> *mut PyObject {
     type_.tp_name = c"test_import_spec".as_ptr();
     type_.tp_getattro = Some(spec_getattro);
     let mut spec = NativeSpec {
-        object: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *type_,
-        },
+        object: PyObject::new(1, &raw mut *type_),
         name: unsafe { (*def).m_name },
     };
     unsafe { PyModule_FromDefAndSpec2(def, &raw mut spec.object, 0) }
 }
-
-const PY_MOD_EXEC: c_int = 2;
-const PY_MOD_GIL: c_int = 4;
-const PY_MOD_GIL_USED: *mut c_void = ptr::null_mut(); // ((void *)0)
-// ((void *)1) — an integer sentinel, never dereferenced (CPython moduleobject.h).
-const PY_MOD_GIL_NOT_USED: *mut c_void = ptr::without_provenance_mut(1);
 
 unsafe extern "C" fn noop_exec(module: *mut PyObject) -> c_int {
     let classification = unsafe { molt_cpython_abi::api::modules::PyModule_Check(module) };
@@ -113,8 +105,10 @@ fn make_def(name: &'static str, slots: Vec<PyModuleDef_Slot>) -> *mut PyModuleDe
     assert!(name.ends_with('\0'), "name must be NUL-terminated");
     let mut slots = slots;
     slots.push(PyModuleDef_Slot {
-        slot: 0,
-        value: ptr::null_mut(),
+        slot: ModuleSlotCode::END,
+        value: ModuleSlotValue {
+            raw: ptr::null_mut(),
+        },
     });
     let slots: &'static mut [PyModuleDef_Slot] = Box::leak(slots.into_boxed_slice());
     let def = PyModuleDef {
@@ -124,9 +118,9 @@ fn make_def(name: &'static str, slots: Vec<PyModuleDef_Slot>) -> *mut PyModuleDe
         m_size: 0,
         m_methods: ptr::null_mut(),
         m_slots: slots.as_mut_ptr(),
-        m_traverse: ptr::null_mut(),
-        m_clear: ptr::null_mut(),
-        m_free: ptr::null_mut(),
+        m_traverse: None,
+        m_clear: None,
+        m_free: None,
     };
     Box::leak(Box::new(def))
 }
@@ -139,12 +133,16 @@ fn py_mod_gil_not_used_slot_is_recorded_from_fromdefandspec() {
         "gil_itest_notused\0",
         vec![
             PyModuleDef_Slot {
-                slot: PY_MOD_EXEC,
-                value: noop_exec as *mut c_void,
+                slot: ModuleSlotCode::EXEC,
+                value: ModuleSlotValue {
+                    exec: Some(noop_exec),
+                },
             },
             PyModuleDef_Slot {
-                slot: PY_MOD_GIL,
-                value: PY_MOD_GIL_NOT_USED,
+                slot: ModuleSlotCode::GIL,
+                value: ModuleSlotValue {
+                    raw: MODULE_GIL_NOT_USED,
+                },
             },
         ],
     );
@@ -175,8 +173,10 @@ fn py_mod_gil_used_explicit_slot_is_recorded() {
     let def = make_def(
         "gil_itest_used_explicit\0",
         vec![PyModuleDef_Slot {
-            slot: PY_MOD_GIL,
-            value: PY_MOD_GIL_USED,
+            slot: ModuleSlotCode::GIL,
+            value: ModuleSlotValue {
+                raw: MODULE_GIL_USED,
+            },
         }],
     );
     let module = unsafe { from_valid_spec(def) };
@@ -205,8 +205,10 @@ fn absent_slot_records_cpython_default_gil_used() {
     let def = make_def(
         "gil_itest_default\0",
         vec![PyModuleDef_Slot {
-            slot: PY_MOD_EXEC,
-            value: noop_exec as *mut c_void,
+            slot: ModuleSlotCode::EXEC,
+            value: ModuleSlotValue {
+                exec: Some(noop_exec),
+            },
         }],
     );
     let module = unsafe { from_valid_spec(def) };
@@ -237,12 +239,16 @@ fn execdef_records_the_declaration_too() {
         "gil_itest_execdef\0",
         vec![
             PyModuleDef_Slot {
-                slot: PY_MOD_EXEC,
-                value: noop_exec as *mut c_void,
+                slot: ModuleSlotCode::EXEC,
+                value: ModuleSlotValue {
+                    exec: Some(noop_exec),
+                },
             },
             PyModuleDef_Slot {
-                slot: PY_MOD_GIL,
-                value: PY_MOD_GIL_NOT_USED,
+                slot: ModuleSlotCode::GIL,
+                value: ModuleSlotValue {
+                    raw: MODULE_GIL_NOT_USED,
+                },
             },
         ],
     );
@@ -271,7 +277,7 @@ fn setgil_on_unresolvable_module_counts_unresolved_and_still_returns_0() {
     // must count the declaration (not drop it) and preserve the historical
     // always-0 return with no pending-exception side effect.
     let before = unresolved_gil_declaration_count();
-    let rc = unsafe { PyUnstable_Module_SetGIL(ptr::null_mut(), PY_MOD_GIL_NOT_USED) };
+    let rc = unsafe { PyUnstable_Module_SetGIL(ptr::null_mut(), MODULE_GIL_NOT_USED) };
     assert_eq!(rc, 0, "SetGIL must keep the behavior-free 0 return");
     assert_eq!(
         unresolved_gil_declaration_count(),

@@ -10,7 +10,7 @@ use crate::object::{
     seq_access::{PinnedTuple, pin_tuple},
 };
 use crate::{
-    AttributeLookup, BuiltinExc, NameId, PyToken, builtin_classes, exception_pending,
+    AttributeLookup, BuiltinExc, NameId, PyToken, RuntimeName, builtin_classes, exception_pending,
     obj_from_bits, raise_exception, type_of_bits,
 };
 use molt_cpython_abi::abi_types::{

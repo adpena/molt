@@ -5510,22 +5510,9 @@ def test_reducer_generator_expr_preserves_unproven_callable_and_generator(
 
 def test_globals_pop_specializes_only_with_live_builtin_identity() -> None:
     ir = compile_to_tir(
-        "globals().pop('_require_intrinsic', None)\n"
-        "def f():\n"
-        "    return globals().pop('_require_intrinsic', None)\n"
+        "def f():\n    return globals().pop('_require_intrinsic', None)\n"
     )
 
-    main_ops = next(
-        func["ops"] for func in ir["functions"] if func["name"] == "molt_main"
-    )
-    # At module scope the discarded literal pop is a tolerant global delete
-    # (HF-844): it reaches no namespace mapping.
-    constants = {op["out"]: op.get("s_value") for op in main_ops if "out" in op}
-    deletes = [
-        op for op in main_ops if op.get("kind") == "module_del_global_if_present"
-    ]
-    assert [constants[op["args"][1]] for op in deletes] == ["_require_intrinsic"]
-    assert all(op.get("kind") not in {"dict_pop", "call_indirect"} for op in main_ops)
     deferred_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "py.__main__.f"
     )
@@ -5541,24 +5528,6 @@ def test_globals_pop_specializes_only_with_live_builtin_identity() -> None:
     assert producers[supplied[1]]["kind"] == "const_none"
     assert not any(op["kind"].startswith("callargs_") for op in deferred_ops)
     assert not any(op.get("kind") == "dict_pop" for op in deferred_ops)
-
-
-@pytest.mark.parametrize(
-    ("setup", "deletes_global"),
-    [
-        ("def identity(globals):\n    return globals\n", True),
-        ("import builtins\nbuiltins.globals = dict\n", False),
-        ("globals = dict\n", False),
-    ],
-)
-def test_literal_namespace_delete_uses_the_binding_at_the_call(
-    setup: str, deletes_global: bool
-) -> None:
-    ir = compile_to_tir(setup + "globals().pop('target', None)\n")
-    main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
-    assert any(op["kind"] == "module_del_global_if_present" for op in main) == (
-        deletes_global
-    )
 
 
 @pytest.mark.parametrize("name", ["dict", "globals", "locals", "vars"])

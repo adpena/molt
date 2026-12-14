@@ -7,7 +7,7 @@ pub(crate) fn molt_importlib_metadata_dist_paths_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.dist_paths",
             "fs.read",
@@ -44,7 +44,7 @@ pub(crate) fn molt_importlib_metadata_entry_points_payload_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.entry_points_payload",
             "fs.read",
@@ -84,7 +84,7 @@ pub(crate) fn molt_importlib_metadata_entry_points_filter_payload_attached_body(
     value_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.entry_points_filter_payload",
             "fs.read",
@@ -270,7 +270,7 @@ pub(crate) fn molt_importlib_metadata_payload_attached_body(
     path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.payload",
             "fs.read",
@@ -302,7 +302,7 @@ pub(crate) fn molt_importlib_metadata_distributions_payload_attached_body(
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.distributions_payload",
             "fs.read",
@@ -356,7 +356,7 @@ pub(crate) fn molt_importlib_metadata_record_payload_attached_body(
     path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.record_payload",
             "fs.read",
@@ -449,7 +449,7 @@ pub(crate) fn molt_importlib_metadata_packages_distributions_payload_attached_bo
     module_file_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.metadata.packages_distributions_payload",
             "fs.read",

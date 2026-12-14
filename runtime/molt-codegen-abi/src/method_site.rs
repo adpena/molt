@@ -32,8 +32,8 @@ use crate::thread_record::{
 };
 use crate::word::WordComparison;
 use crate::{
-    CLASS_LAYOUT_VERSION_OFFSET, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET,
+    CLASS_LAYOUT_VERSION_OFFSET, HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAGS_OFFSET,
+    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HeaderAuxKind,
     METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
     METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
     METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_ENTER,
@@ -105,7 +105,8 @@ impl MethodSiteLookup {
 
 /// The shape word of an object whose auxiliary word holds its class inline.
 pub const fn method_site_header_shape(size_class: u16) -> u64 {
-    ((HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT) | size_class as u64
+    ((HeaderAuxKind::ClassInline.code() as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT)
+        | size_class as u64
 }
 
 /// The size of the record of a site whose attribute name is `name_len`
@@ -193,11 +194,12 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
             let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
             b.require(is_object);
             let object = crate::boxed_word::generate_ptr_payload(b, receiver);
-            let shape = b.load_header_u32(object, HEADER_SIZE_CLASS_OFFSET);
+            let header = b.load_word(object, HEADER_FLAGS_OFFSET);
+            let shape = b.shift_right_arithmetic(header, HEADER_FLAGS_SIZE_CLASS_SHIFT);
             let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
             let same_shape = b.compare(Equal, shape, expected_shape);
             b.require(same_shape);
-            let class_word = b.load_word(object, HEADER_AUX_OFFSET);
+            let class_word = crate::object_lifecycle::load_inline_aux_word(b, object, header);
             let class = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
             let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
             let same_class = b.compare(Equal, class, expected_class);

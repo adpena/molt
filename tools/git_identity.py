@@ -18,12 +18,38 @@ GIT_OBJECT_ID_LENGTHS = frozenset({40, 64})
 def immutable_git_environment(
     environment: Mapping[str, str],
 ) -> ProcessEnvironmentBuilder:
-    """Read original Git objects and ancestry, without replacement refs or grafts."""
+    """Run Git as a guarded tool.
+
+    Git reads original objects and ancestry, without replacement refs or
+    grafts, and starts no maintenance child (``without_auto_maintenance``).
+    """
     env = ProcessEnvironmentBuilder(environment)
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_GRAFT_FILE"] = os.devnull
     add_git_config(env, "advice.graftFileDeprecated", "false")
+    without_auto_maintenance(env)
     return env
+
+
+def without_auto_maintenance(environment: MutableMapping[str, str]) -> None:
+    """Stop Git from starting ``git maintenance run --auto --detach``.
+
+    Git follows a commit, merge or fetch with that child, which daemonizes
+    (setsid) even in a one-file repository (Git 2.50.1, trace2 region
+    ``detach``). It leaves the caller's process group, so the process guard
+    cannot close the command's descendants, and in a large repository it runs
+    gc outside every custody. A guarded tool starts no unguarded daemon; the
+    repository's owner keeps its maintenance. Idempotent: the last setting
+    wins in Git, so it appends only when that setting is not already false.
+    """
+    count = int(environment.get("GIT_CONFIG_COUNT", "0") or "0")
+    values = [
+        environment.get(f"GIT_CONFIG_VALUE_{index}")
+        for index in range(count)
+        if environment.get(f"GIT_CONFIG_KEY_{index}") == "maintenance.auto"
+    ]
+    if values[-1:] != ["false"]:
+        add_git_config(environment, "maintenance.auto", "false")
 
 
 def add_git_config(environment: MutableMapping[str, str], key: str, value: str) -> None:
@@ -138,22 +164,36 @@ def branch_changed_paths(
     """Return every path the checked-out branch changes against *base_ref*.
 
     That is the committed changes since the merge base with *base_ref*, plus
-    staged, unstaged and untracked paths. *base_ref* is the integration
+    staged, unstaged and untracked paths. A tree *base_ref* has no merge
+    base: every path that differs from it counts. *base_ref* is the integration
     target, never the branch's upstream: a pushed branch's upstream is its
     own tip, so a diff against it is empty.
     """
-    merge_base = run_git(["merge-base", base_ref, "HEAD"]).strip()
-    head, target, *merging = run_git(
-        ["rev-parse", "--revs-only", "HEAD", f"{base_ref}^{{commit}}", "MERGE_HEAD"]
-    ).splitlines()
-    # A resolved merge has already incorporated its integration target.
-    # Only the resolution and the lane's own changes differ from that parent.
-    if merging == [target] and not run_git(["ls-files", "--unmerged", "-z"]):
-        index_base = target
-        paths: set[str] = set()
+    paths: set[str]
+    if run_git(["cat-file", "-t", base_ref]).strip() == "tree":
+        # A tree is a snapshot with no history (`molt_dev.py fix` passes the
+        # empty tree): every path that differs from it counts.
+        index_base = "HEAD"
+        paths = {
+            path
+            for path in run_git(
+                ["diff", "--no-renames", "--name-only", "-z", base_ref, "HEAD"]
+            ).split("\0")
+            if path
+        }
     else:
-        index_base = head
-        paths = set(changed_paths(merge_base, head, run_git=run_git))
+        merge_base = run_git(["merge-base", base_ref, "HEAD"]).strip()
+        head, target, *merging = run_git(
+            ["rev-parse", "--revs-only", "HEAD", f"{base_ref}^{{commit}}", "MERGE_HEAD"]
+        ).splitlines()
+        # A resolved merge has already incorporated its integration target.
+        # Only the resolution and the lane's own changes differ from that parent.
+        if merging == [target] and not run_git(["ls-files", "--unmerged", "-z"]):
+            index_base = target
+            paths = set()
+        else:
+            index_base = head
+            paths = set(changed_paths(merge_base, head, run_git=run_git))
     # The index can introduce a path subsequently removed in the worktree.
     # Both snapshots matter to a gate serving precommit and commit callers.
     for arguments in (

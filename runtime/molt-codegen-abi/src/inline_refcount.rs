@@ -10,21 +10,10 @@
 
 use crate::boxed_word::{BoxTag, generate_has_tag};
 use crate::word::{WordBuilder, WordComparison};
-use crate::{COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_REFCOUNT_OFFSET, IMMORTAL_REFCOUNT};
-
-/// A snapshot borrowed for exactly one compiled invocation, not a GIL token.
-/// The runtime grants plain access only under its full execution attachment,
-/// lifecycle lease and GIL, with transition diagnostics disabled. A suspension
-/// ends that invocation; resumption obtains a new admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u64)]
-pub enum CompiledRefcountAdmission {
-    Runtime = 0,
-    AttachedPlain = 1,
-    /// The runtime also certifies that eliding a debug pointer registration
-    /// for an already-published frame owner cannot suppress registry tracing.
-    AttachedFrameOwners = 3,
-}
+use crate::{
+    COMPILED_PLAIN_REFCOUNT_WINDOW, CompiledRefcountAdmission, HEADER_REFCOUNT_OFFSET,
+    IMMORTAL_REFCOUNT, REFCOUNT_SINGLE_OWNER,
+};
 
 /// Both runtime grants include plain storage. All other encodings fail closed.
 pub(crate) fn plain_admitted<B: WordBuilder>(b: &mut B, admission: B::Word) -> B::Predicate {
@@ -45,6 +34,24 @@ pub(crate) fn plain_admitted<B: WordBuilder>(b: &mut B, admission: B::Word) -> B
 pub enum RefcountOperation {
     Retain,
     Release,
+}
+
+impl RefcountOperation {
+    pub(crate) const fn owner_delta(self) -> i64 {
+        match self {
+            Self::Retain => REFCOUNT_SINGLE_OWNER as i64,
+            Self::Release => -(REFCOUNT_SINGLE_OWNER as i64),
+        }
+    }
+
+    /// The same shifted window excludes a terminal release and a dead retain.
+    pub(crate) const fn plain_window_origin(self) -> i64 {
+        let first = REFCOUNT_SINGLE_OWNER as i64;
+        match self {
+            Self::Retain => first,
+            Self::Release => first - self.owner_delta(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,20 +207,12 @@ fn generate_attached_transition<B: RefcountBuilder>(
     let count = b.load_header_u32(pointer, HEADER_REFCOUNT_OFFSET);
     // Retain: 1..=WINDOW. Release: 2..=WINDOW + 1. The runtime authority sees
     // the original bits for every other word.
-    let minimum = match operation {
-        RefcountOperation::Retain => 1,
-        RefcountOperation::Release => 2,
-    };
-    let index = b.add_immediate(count, -minimum);
+    let index = b.add_immediate(count, -operation.plain_window_origin());
     let plain = compare_immediate(b, UnsignedLessThan, index, COMPILED_PLAIN_REFCOUNT_WINDOW);
     b.if_else(
         plain,
         |b| {
-            let delta = match operation {
-                RefcountOperation::Retain => 1,
-                RefcountOperation::Release => -1,
-            };
-            let next = b.add_immediate(count, delta);
+            let next = b.add_immediate(count, operation.owner_delta());
             b.store_header_u32(pointer, HEADER_REFCOUNT_OFFSET, next);
         },
         |b| {

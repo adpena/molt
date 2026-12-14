@@ -81,21 +81,6 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         )
         return res
 
-    def _emit_exception_new_from_class(
-        self, class_val: MoltValue, args: list[MoltValue]
-    ) -> MoltValue:
-        args_val = MoltValue(self.next_var(), type_hint="tuple")
-        self.emit(MoltOp(kind="TUPLE_NEW", args=args, result=args_val))
-        exc_val = MoltValue(self.next_var(), type_hint="exception")
-        self.emit(
-            MoltOp(
-                kind="EXCEPTION_NEW_FROM_CLASS",
-                args=[class_val, args_val],
-                result=exc_val,
-            )
-        )
-        return exc_val
-
     def _emit_type_error_value(self, message: str, type_hint: str = "Any") -> MoltValue:
         err_val = self._emit_exception_new("TypeError", message)
         self._emit_raise(err_val, origin=True)

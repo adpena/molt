@@ -142,7 +142,6 @@ pub fn run(
     am: &mut AnalysisManager,
 ) -> PassStats {
     let mut stats = PassStats {
-        name: "checked_int_loops",
         ..PassStats::default()
     };
     // Module chunks keep every value boxed (`floor_module_chunk_carriers`).

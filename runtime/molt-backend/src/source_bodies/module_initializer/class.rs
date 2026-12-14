@@ -153,7 +153,6 @@ impl<'t> Emitter<'t> {
         let bases = self
             .sequence_display(
                 OpKind::TupleNew,
-                "tuple",
                 bases,
                 generic.as_ref().map(|(base, _, _)| base.clone()),
                 Some(position),
@@ -167,7 +166,7 @@ impl<'t> Emitter<'t> {
         {
             // Reuse the call binder for mapping expansion, preserving
             // duplicate-key failures and the order of explicit keywords.
-            let tag = self.int(molt_codegen_abi::object_lifecycle::TYPE_TAG_DICT);
+            let tag = self.int(molt_codegen_abi::BuiltinTypeTag::Dict as i64);
             let constructor = self.emit_value(OpKind::BuiltinType, [tag], Some(position));
             self.builder_call(
                 crate::source_bodies::BuilderTarget::Expanded(constructor),
@@ -266,14 +265,33 @@ impl<'t> Emitter<'t> {
             inherited,
             annotations: Vec::new(),
         });
-        let module_name = self.load_class_name(module.clone(), "__name__", Some(position))?;
-        self.store_source_name(&module, "__module__", module_name.name, Some(position));
+        let module_name = self.load_class_name(
+            module.clone(),
+            molt_codegen_abi::NameId::DunderName.as_str(),
+            Some(position),
+        )?;
+        self.store_source_name(
+            &module,
+            molt_codegen_abi::NameId::DunderModule.as_str(),
+            module_name.name,
+            Some(position),
+        );
         let qualified_name = self.string(&qualname);
-        self.store_source_name(&module, "__qualname__", qualified_name, Some(position));
+        self.store_source_name(
+            &module,
+            molt_codegen_abi::NameId::DunderQualname.as_str(),
+            qualified_name,
+            Some(position),
+        );
         let source_keys = source.target().minor() >= 13;
         if source_keys {
             let first_line = self.int(i64::from(first_line));
-            self.store_source_name(&module, "__firstlineno__", first_line, Some(position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderFirstlineno.as_str(),
+                first_line,
+                Some(position),
+            );
         }
         if let Some((_, tuple, _)) = generic {
             self.store_source_name(
@@ -292,7 +310,12 @@ impl<'t> Emitter<'t> {
         {
             let doc_position = self.statement_line(first)?;
             let doc = self.literal(doc, Some(doc_position));
-            self.store_source_name(&module, "__doc__", doc.name, Some(doc_position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderDoc.as_str(),
+                doc.name,
+                Some(doc_position),
+            );
             statements = rest;
         }
         for &statement in statements {
@@ -323,16 +346,26 @@ impl<'t> Emitter<'t> {
             let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
             self.store_source_name(
                 &module,
-                "__static_attributes__",
+                molt_codegen_abi::NameId::DunderStaticAttributes.as_str(),
                 static_attributes,
                 Some(position),
             );
         }
         if let Some(cell) = namespace_cell {
-            self.store_source_name(&module, "__classdictcell__", cell, Some(position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderClassdictcell.as_str(),
+                cell,
+                Some(position),
+            );
         }
         if let Some(cell) = class_cell.as_ref() {
-            self.store_source_name(&module, "__classcell__", cell.clone(), Some(position));
+            self.store_source_name(
+                &module,
+                molt_codegen_abi::NameId::DunderClasscell.as_str(),
+                cell.clone(),
+                Some(position),
+            );
         }
         self.class_namespace = enclosing_class;
         self.module = enclosing_module;
@@ -488,7 +521,8 @@ impl<'t> Emitter<'t> {
         let absent = self.emit_value(OpKind::Is, [value.clone(), missing], pos);
         let mut branch = OpIR::new(OpKind::If);
         branch.args = Some(vec![absent]);
-        branch.type_hint = Some("bool".into());
+        branch.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(branch, pos);
         // LOAD_FROM_DICT_OR_DEREF consults the prepared mapping first.
         let fallback = if let Some(cell) = free {

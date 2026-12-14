@@ -52,7 +52,7 @@ fi
 REAL_SAFETENSORS="$(readlink -f "$SNAP_DIR/model.safetensors" 2>/dev/null || echo "$SNAP_DIR/model.safetensors")"
 if [ ! -f "$REAL_SAFETENSORS" ]; then
     echo "ERROR: model.safetensors not found at $SNAP_DIR"
-    echo "Download first: python3 tests/e2e/falcon_ocr_real_weights.py --download"
+    echo "Download the model snapshot into $SNAP_DIR first."
     exit 1
 fi
 

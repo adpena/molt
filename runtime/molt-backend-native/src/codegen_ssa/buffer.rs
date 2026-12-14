@@ -6,9 +6,10 @@ use molt_codegen_abi::boxed_word::{
 };
 use molt_codegen_abi::word::WordComparison;
 use molt_codegen_abi::{
-    BUFFER2D_COLS_OFFSET, BUFFER2D_ROWS_OFFSET, BUFFER2D_STORAGE_DATA_OFFSET,
-    BUFFER2D_STORAGE_PACKED, BUFFER2D_STORAGE_TAG_OFFSET, HEADER_TYPE_ID_OFFSET,
-    MOLT_REFCOUNT_ATOMIC, THREAD_RECORD_EXCEPTION_PENDING_OFFSET, TYPE_ID_BUFFER2D,
+    BUFFER2D_COLS_OFFSET, BUFFER2D_PACKED_ELEMENT_SHIFT, BUFFER2D_ROWS_OFFSET,
+    BUFFER2D_STORAGE_DATA_OFFSET, BUFFER2D_STORAGE_PACKED, BUFFER2D_STORAGE_TAG_OFFSET,
+    HEADER_TYPE_ID_OFFSET, MOLT_REFCOUNT_ATOMIC, THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
+    TYPE_ID_BUFFER2D,
 };
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_semantics::{Arithmetic, Bitwise};
@@ -147,7 +148,7 @@ fn packed_slot<B: CodegenBuilder>(
     // Together the two bounds establish that this address is in storage.
     let row_base = b.int_binary(IntBinary::Arithmetic(Arithmetic::Mul), row, cols, false);
     let index = b.int_binary(IntBinary::Arithmetic(Arithmetic::Add), row_base, col, false);
-    let offset = b.shift_left(index, 3);
+    let offset = b.shift_left(index, BUFFER2D_PACKED_ELEMENT_SHIFT);
     let address = b.int_binary(IntBinary::Arithmetic(Arithmetic::Add), data, offset, false);
     b.word_to_address(address)
 }

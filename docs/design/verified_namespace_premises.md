@@ -51,11 +51,9 @@ Under spec 0216 a module's globals change outside its own statements only throug
 
 - **its own deferred code**: `global` declarations and own-namespace item writes with literal keys.
   Initialization stores such as `globals().pop("_require_intrinsic", None)` affect the current
-  binding state; they do not authorize later callbacks to replace that name. At module scope,
-  with its value discarded, a literal key and a constant default, that statement is a tolerant
-  delete of the global: the frontend lowers it to `module_del_global_if_present`, and the
-  authority counts no namespace reach for it (`own_namespace_literal_delete`, HF-844), so the
-  module can keep static cells;
+  binding state; they do not authorize later callbacks to replace that name. The statement
+  still reaches the module's own mapping: no syntactic admission proves it a tolerant delete.
+  The namespace effect table (HF-1189) owns that proof;
 - **named writes from other modules**: an attribute store, `setattr`/`delattr`, `__setattr__`, or a
   `__dict__`/`vars()` item write on a module reference (an import binding, its attribute chain, or a
   `sys.modules` entry);
@@ -1415,8 +1413,6 @@ CPython 3.12.16 as oracle and denominator.
 
 - `tests/test_python_namespace_writes.py`: every recognized construct, reads that are not writes, and
   object writes that are not namespace writes, driven through the Rust producer.
-- `runtime/molt-discovery/src/namespace_summary_vectors.rs`: the Rust summary against summaries
-  recorded from the deleted Python producer.
 - `tests/test_python_binding_flow.py`: facts survive calls, imports and loops under a premise; an own
   `global` writer, own reflection, a foreign name and graph-written members each keep the conservative
   answer; the member mapping shares the direct-store authority.

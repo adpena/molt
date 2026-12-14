@@ -198,7 +198,6 @@ def _args(root: Path, **values) -> argparse.Namespace:
         "branch": "main",
         "base": None,
         "root": None,
-        "abandon": False,
         "ignore": None,
         "json": False,
         "no_fetch": False,
@@ -210,6 +209,8 @@ def _args(root: Path, **values) -> argparse.Namespace:
         "rows": None,
         "dispatch_reason": "integrator_ledger",
         "reason": "lane mechanics fixture",
+        "owner": "integrator",
+        "separate": True,
     }
     base.update(values)
     return argparse.Namespace(**base)
@@ -964,6 +965,24 @@ def test_lane_start_refuses_bad_slugs_and_unlaid_roots(
     assert _ref(plain, "refs/heads/lane/x") is None
 
 
+def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(family: Path) -> None:
+    # One branch per fix piled up 2,964 refs by 2026-12-13. An owner's next
+    # fix joins its open lane; --separate opens a second; a third is refused.
+    main = family / "molt-src"
+    worker = {"owner": "worker-a", "separate": False}
+    assert lanes.cmd_lane_start(_args(family, slug="one", **worker)) == EXIT_OK
+    assert _record(family, "one")["agent"] == "worker-a"
+    with pytest.raises(DriverError, match="commit this fix there"):
+        lanes.cmd_lane_start(_args(family, slug="two", **worker))
+    worker["separate"] = True
+    assert lanes.cmd_lane_start(_args(family, slug="two", **worker)) == EXIT_OK
+    with pytest.raises(DriverError, match="the cap of 2"):
+        lanes.cmd_lane_start(_args(family, slug="three", **worker))
+    assert _ref(main, "refs/heads/lane/three") is None
+    # The integrator is exempt from the cap.
+    _start(family, "three")
+
+
 def test_lane_start_refuses_past_the_work_in_progress_limit(
     family: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1262,34 +1281,30 @@ def test_lane_retire_refuses_an_unlanded_lane(family: Path) -> None:
     assert _record(family, "unlanded")["status"] == "running"
 
 
-def test_lane_retire_abandon_bundles_the_commits_before_removal(
-    family: Path, capsys: pytest.CaptureFixture[str]
+def test_lane_retire_drops_only_a_lane_whose_content_upstream_holds(
+    family: Path,
 ) -> None:
+    """HF-769: no bundle stands in for landing. A lane retires unlanded only
+    when upstream already holds its content."""
     main = family / "molt-src"
-    worktree = _start(family, "dropped")
-    _commit_file(worktree, "one.txt", "one\n", "first abandoned commit")
-    tip = _commit_file(worktree, "two.txt", "two\n", "second abandoned commit")
-    capsys.readouterr()
+    worktree = _start(family, "held")
+    tip = _commit_file(worktree, "one.txt", "one\n", "lane commit")
+    _git(worktree, "checkout", "-q", "--detach", "origin/main")
+    # One upstream commit carries the lane's file and more: no patch-id match.
+    (worktree / "two.txt").write_text("two\n", encoding="utf-8")
+    _git(worktree, "add", "two.txt")
+    _commit_file(worktree, "one.txt", "one\n", "upstream carries it")
+    _git(worktree, "push", "-q", "origin", "HEAD:main")
+    _git(worktree, "checkout", "-q", "lane/held")
+    assert _ref(main, "refs/heads/lane/held") == tip
 
-    assert lanes.cmd_lane_retire(_args(family, slug="dropped", abandon=True)) == 0
-    bundle = Path(capsys.readouterr().out.strip().splitlines()[0])
-    assert bundle == family / "drift-bundles" / f"lane-dropped-{tip[:12]}.bundle"
-    _assert_released(family / "molt-src", worktree)
-    assert _ref(main, "refs/heads/lane/dropped") is None
-
-    # The bundle restores both commits into the repository.
-    _git(
-        main, "fetch", "-q", str(bundle), "refs/heads/lane/dropped:refs/heads/restored"
-    )
-    assert _ref(main, "refs/heads/restored") == tip
-    subjects = _git(main, "log", "--format=%s", "origin/main..restored").stdout
-    assert subjects.splitlines() == [
-        "second abandoned commit",
-        "first abandoned commit",
-    ]
-    record = _record(family, "dropped")
-    assert record["status"] == "abandoned"
-    assert record["lane_retired"]["bundle"] == str(bundle)
+    assert lanes.cmd_lane_retire(_args(family, slug="held")) == EXIT_OK
+    _assert_released(main, worktree)
+    assert _ref(main, "refs/heads/lane/held") is None
+    record = _record(family, "held")
+    assert record["status"] == "superseded"
+    assert "bundle" not in record["lane_retired"]
+    assert not (family / "drift-bundles").exists()
 
 
 def test_lane_retire_releases_a_landed_lane_and_keeps_its_slot_warm(
@@ -1866,23 +1881,30 @@ def test_a_fast_landing_keeps_a_lane_that_moved_past_the_landed_tip(
     assert _record(family, "moving")["status"] == "running"
 
 
-def test_a_fast_landing_deletes_the_unmanaged_branch_it_landed(family: Path) -> None:
+def test_a_fast_landing_deletes_only_the_unmanaged_branch_it_landed(
+    family: Path,
+) -> None:
     """A landing kept every non-lane source branch, so each integrator
     `*-land` branch outlived its landing (31 branches made by 08:30 on
-    2026-12-12). A landed source branch and any other local branch already
-    on main now go in the same step; the local upstream branch stays."""
+    2026-12-12); a landed source branch now goes. Every other branch sits on
+    main when it is created, so "already on main" ended fresh work, with its
+    worktree, within minutes of its creation (2026-12-13). Only the owner
+    ends a branch."""
     from tools import molt_dev_land_fast
 
     main = family / "molt-src"
     upstream = argparse.Namespace(remote="origin", branch="main")
     tip = molt_dev.Git(main).head_sha()
     _git(main, "update-ref", "refs/heads/land/by-hand", tip)
-    _git(main, "update-ref", "refs/heads/stale/merged", tip)
+    _git(main, "update-ref", "refs/heads/fresh/idle", tip)
+    fresh = family / "worktrees" / "fresh"
+    _git(main, "worktree", "add", "-q", "-b", "fresh/work", str(fresh), tip)
 
     molt_dev_land_fast._retire_landed(main, "land/by-hand", upstream, tip=tip)
 
     assert _ref(main, "refs/heads/land/by-hand") is None
-    assert _ref(main, "refs/heads/stale/merged") is None
+    assert _ref(main, "refs/heads/fresh/idle") == tip
+    assert _ref(main, "refs/heads/fresh/work") == tip and fresh.is_dir()
 
 
 def test_the_landing_runner_waits_out_a_brief_hold_of_the_slug_lock(
@@ -2347,7 +2369,7 @@ def test_land_leaves_the_shared_hooks_to_lane_start(
     assert len(queue.pending(queue.queue_paths(main))) == 1
 
 
-@pytest.mark.parametrize("disposition", ["landed", "abandoned"])
+@pytest.mark.parametrize("disposition", ["landed", "superseded"])
 def test_lane_retirement_recovers_failed_final_record_write(
     family: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2367,6 +2389,14 @@ def test_lane_retirement_recovers_failed_final_record_write(
             "HEAD:main",
             "HEAD:refs/heads/lane/receipt",
         )
+    else:
+        # Upstream holds the lane's content by another commit.
+        _git(worktree, "checkout", "-q", "--detach", "origin/main")
+        (worktree / "more.txt").write_text("more\n", encoding="utf-8")
+        _git(worktree, "add", "more.txt")
+        _commit_file(worktree, "work.txt", "published\n", "upstream carries it")
+        _git(worktree, "push", "-q", "origin", "HEAD:main")
+        _git(worktree, "checkout", "-q", "lane/receipt")
     update = agent_coordination.update_task
 
     def fail_completion(*args, **kwargs):
@@ -2381,9 +2411,7 @@ def test_lane_retirement_recovers_failed_final_record_write(
 
     monkeypatch.setattr(agent_coordination, "update_task", fail_completion)
     with pytest.raises(OSError, match="terminal record"):
-        lanes.cmd_lane_retire(
-            _args(family, slug="receipt", abandon=disposition == "abandoned")
-        )
+        lanes.cmd_lane_retire(_args(family, slug="receipt"))
     record = _record(family, "receipt")
     assert "lane_retired" not in record
     assert record["status"] == "running"

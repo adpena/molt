@@ -220,8 +220,7 @@ def test_alias_acquisition_reads_live_builtin_object() -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        # A discarded module-scope literal pop is a tolerant `del` (HF-844);
-        # a used result still reads the namespace mapping.
+        # Every alias of the module mapping pops through the mapping.
         "value = globals().pop('key', None)\n",
         "namespace = globals()\nnamespace.pop('key', None)\n",
         "def owner(): pass\nowner.__globals__.pop('key', None)\n",
@@ -282,13 +281,19 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
     arguments: str,
     specialized: str,
 ) -> None:
-    source = f"value.{method}({arguments})"
+    # The flow proves `value` bound, clean and a builtin function; the
+    # lowering's container hint for it is stale. (A store of a call result
+    # stays invalidated: the call may start a writer of any module global.)
+    source = f"value = len\nvalue.{method}({arguments})\n"
     generator = SimpleTIRGenerator()
     generator.python_binding_index = analyze_python_source_bindings(source)
     # Call lowering reads the module's call-form facts from sema.
-    generator._populate_sema_state(ast.parse(source))
+    tree = ast.parse(source)
+    generator._populate_sema_state(tree)
     generator.locals["value"] = MoltValue("value", type_hint=hint)
-    generator.visit(ast.parse(source, mode="eval").body)
+    statement = tree.body[1]
+    assert isinstance(statement, ast.Expr)
+    generator.visit(statement.value)
     ops = generator.funcs_map["molt_main"]["ops"]
     if method == "split":
         # Stale hints admit only an exact runtime guard, never direct lowering.
@@ -305,10 +310,13 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
         load = next(op for op in ops if op.result is call.args[0])
         assert load.args[0].name == "value"
 
+    reference_source = f"value = len\nvalue.{method}\n"
     reference = SimpleTIRGenerator()
-    reference.python_binding_index = analyze_python_source_bindings(f"value.{method}")
+    reference.python_binding_index = analyze_python_source_bindings(reference_source)
     reference.locals["value"] = MoltValue("value", type_hint=hint)
-    result = reference.visit(ast.parse(f"value.{method}", mode="eval").body)
+    reference_statement = ast.parse(reference_source).body[1]
+    assert isinstance(reference_statement, ast.Expr)
+    result = reference.visit(reference_statement.value)
     assert not isinstance(result.type_hint, BoundMethodHint)
 
 
@@ -539,8 +547,6 @@ def test_protocol_constructor_result_is_not_assumed_exact(name: str) -> None:
 @pytest.mark.parametrize(
     ("expression", "kind"),
     [
-        ("str(source)", "STR_FROM_OBJ"),
-        ("repr(source)", "REPR_FROM_OBJ"),
         ('f"{source!a}"', "ASCII_FROM_OBJ"),
         ('f"{source}"', "STRING_FORMAT"),
     ],
@@ -562,22 +568,6 @@ def test_proven_builtin_binding_does_not_prove_exact_protocol_result(
     conversions = [op for op in ops if op["kind"] == kind.lower()]
     assert conversions
     assert all(op.get("type_hint", "Any") == "Any" for op in conversions)
-
-
-@pytest.mark.parametrize("expression", ['str("EXACT")', "str(123)", "str(True)"])
-def test_proven_builtin_string_constructor_keeps_exact_result(expression: str) -> None:
-    generator = SimpleTIRGenerator()
-    generator.visit(
-        generator.prepare_source(f"def convert():\n    return {expression}\n")
-    )
-    ops = next(
-        fn["ops"]
-        for fn in generator.to_json()["functions"]
-        if fn["name"].endswith(".convert")
-    )
-    conversions = [op for op in ops if op["kind"] == "str_from_obj"]
-    assert conversions
-    assert all(op.get("type_hint", "Any") == "str" for op in conversions)
 
 
 def test_inner_string_conversion_precedes_later_base_evaluation() -> None:

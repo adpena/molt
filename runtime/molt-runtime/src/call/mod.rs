@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 pub(crate) mod bind;
 pub(crate) mod class_init;
 pub(crate) mod dispatch;
@@ -140,7 +141,7 @@ unsafe fn has_builtin_staticmethod_call(py: &PyToken<'_>, ptr: *mut u8) -> Resul
             && crate::builtins::types::wrappers::wrapper_uses_default_method(
                 py,
                 ptr,
-                b"__call__",
+                crate::NameId::DunderCall,
                 fn_key!(molt_staticmethod_call),
             )?)
     }

@@ -46,6 +46,11 @@ pub(super) enum Region<'t> {
     Loop {
         iterator: Option<String>,
         after_else: Option<i64>,
+        /// The emitter's structured loop depth inside this loop.
+        depth: usize,
+        /// The back edge for a `continue` that a nested structured loop
+        /// separates from this loop's own `LoopContinue`.
+        continue_label: Option<i64>,
     },
 }
 
@@ -284,6 +289,8 @@ impl<'t> Emitter<'t> {
                 Region::Loop {
                     iterator,
                     after_else,
+                    depth,
+                    continue_label,
                 } => {
                     let kind = if iterator.is_some() {
                         RegionKind::ForLoop
@@ -297,8 +304,22 @@ impl<'t> Emitter<'t> {
                                 [iterator.clone().expect("for iterator")],
                                 pos,
                             ),
-                            A::GotoLoopHead => {
+                            // LoopContinue binds to the innermost structured
+                            // loop. A finally suite inlined for a transfer out
+                            // of a nested loop is still inside that loop.
+                            A::GotoLoopHead if depth == self.loop_depth => {
                                 self.push(OpIR::new(OpKind::LoopContinue), pos);
+                                break 'unwind;
+                            }
+                            A::GotoLoopHead => {
+                                let label = continue_label.unwrap_or_else(|| self.label());
+                                self.regions[index] = Region::Loop {
+                                    iterator,
+                                    after_else,
+                                    depth,
+                                    continue_label: Some(label),
+                                };
+                                self.emit_label(OpKind::Jump, label, pos);
                                 break 'unwind;
                             }
                             A::GotoLoopExit => {
@@ -306,6 +327,8 @@ impl<'t> Emitter<'t> {
                                 self.regions[index] = Region::Loop {
                                     iterator,
                                     after_else: Some(label),
+                                    depth,
+                                    continue_label,
                                 };
                                 self.emit_label(OpKind::Jump, label, pos);
                                 break 'unwind;
@@ -655,9 +678,7 @@ impl<'t> Emitter<'t> {
         position: Position,
     ) -> Lowered<()> {
         let pos = Some(position);
-        let raised = self
-            .collection(OpKind::ListNew, "list", Vec::new(), pos)
-            .name;
+        let raised = self.collection(OpKind::ListNew, Vec::new(), pos).name;
         let mut rest = original.clone();
         let failed = self.exception_label;
         let none = self.literal(&Constant::None, pos).name;

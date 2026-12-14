@@ -28,7 +28,7 @@ pub unsafe extern "C" fn PySys_GetObject(name: *const c_char) -> *mut PyObject {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Py_GetVersion() -> *const c_char {
-    c"3.12.0 (Molt runtime)".as_ptr()
+    molt_lang_obj_model::python_version_generated::DEFAULT_CPYTHON_VERSION_CSTR.as_ptr()
 }
 
 /// CPython `PyThreadState_GetDict` (Python/pystate.c): a per-thread dictionary in

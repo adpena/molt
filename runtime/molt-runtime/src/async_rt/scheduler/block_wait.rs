@@ -1,6 +1,8 @@
 use crate::PyToken;
 #[cfg(molt_has_net_io)]
 use crate::{obj_from_bits, ptr_from_bits, runtime_state, to_i64};
+#[cfg(molt_has_net_io)]
+use molt_codegen_abi::IoEvents;
 use std::time::{Duration, Instant};
 
 #[cfg(molt_has_net_io)]
@@ -19,7 +21,7 @@ pub(crate) enum BlockOnWaitSpec {
     Io {
         poller: Arc<IoPoller>,
         socket_ptr: *mut u8,
-        events: u32,
+        events: IoEvents,
         timeout: Option<Duration>,
     },
     Thread {
@@ -79,18 +81,19 @@ pub(crate) fn block_on_wait_spec(
                 #[cfg(molt_has_net_io)]
                 if poll_fn == crate::io_wait_poll_fn_addr() {
                     let payload_bytes = crate::object::object_payload_size(cursor);
-                    if payload_bytes < 2 * std::mem::size_of::<u64>() {
+                    if payload_bytes < molt_codegen_abi::IoWaitPrefix::BYTES {
                         return None;
                     }
-                    let payload_ptr = cursor as *mut u64;
-                    let socket_bits = *payload_ptr;
-                    let events_bits = *payload_ptr.add(1);
+                    let payload_ptr = cursor.cast::<molt_codegen_abi::IoWaitPrefix>();
+                    let socket_bits = (*payload_ptr).target;
+                    let events_bits = (*payload_ptr).events;
                     let socket_ptr = ptr_from_bits(socket_bits);
                     if socket_ptr.is_null() {
                         return None;
                     }
-                    let events = to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32;
-                    if events == 0 {
+                    let events =
+                        IoEvents::from_bits(to_i64(obj_from_bits(events_bits)).unwrap_or(0) as u32);
+                    if events.is_empty() {
                         return None;
                     }
                     let poller = Arc::clone(runtime_state(_py).io_poller());

@@ -33,7 +33,8 @@
 //! module code during retirement still reads an object.
 
 use crate::boxed_word::generate_unbox_inline_int;
-use crate::global_slot::{GLOBAL_SLOT_BASE_SHIFT, SlotBuilder};
+use crate::global_slot::SlotBuilder;
+use crate::{GLOBAL_SLOT_BASE_SHIFT, NamespaceValueWord};
 
 /// Backend spelling for a cell store, beyond the slot read's primitives.
 pub trait CellBuilder: SlotBuilder {
@@ -51,8 +52,8 @@ pub trait CellBuilder: SlotBuilder {
 }
 
 /// The byte offset of cell `index` in its block.
-pub fn static_cell_offset(index: u32) -> i32 {
-    i32::try_from(u64::from(index) * 8).expect("static cell offset fits i32")
+fn static_cell_offset(index: u32) -> i32 {
+    NamespaceValueWord::offset(index).expect("static cell offset fits i32")
 }
 
 /// The value of cell `index` of the block at raw `address`, for a read that

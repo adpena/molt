@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared
+# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared,env.read
 """Purpose: differential coverage for urllib retry handler basic."""
 
 import socket
@@ -17,10 +17,12 @@ def server() -> None:
     srv.bind(("127.0.0.1", 0))
     port_holder.append(srv.getsockname()[1])
     srv.listen(1)
+    srv.settimeout(5.0)
     ready.set()
 
     for _ in range(2):
         conn, _addr = srv.accept()
+        conn.settimeout(5.0)
         conn.recv(1024)
         request_count.append(1)
         if len(request_count) == 1:
@@ -49,7 +51,8 @@ class RetryHandler(urllib.request.HTTPErrorProcessor):
 
 t = threading.Thread(target=server)
 t.start()
-ready.wait(timeout=1.0)
+if not ready.wait(timeout=5.0):
+    raise TimeoutError("listener did not start")
 
 opener = urllib.request.build_opener(RetryHandler())
 url = f"http://127.0.0.1:{port_holder[0]}/"

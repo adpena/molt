@@ -6,15 +6,23 @@ use crate::abi_types::{PyBaseExceptionObject, PyObject};
 use crate::api::{numbers, refcount, sequences, strings, typeobj};
 use crate::bridge::GLOBAL_BRIDGE;
 use molt_lang_obj_model::{
-    ExceptionFieldStorage, ExceptionLayoutKind, ExceptionStrSlot, ExceptionTypedField,
+    ExceptionFieldStorage, ExceptionLayoutKind, ExceptionReprSlot, ExceptionStrSlot,
+    ExceptionTypedField,
     exception_render::{
         ExceptionRenderArgs, ExceptionRenderContext, ExceptionRenderSnapshot,
-        render_exception_repr, render_exception_str,
+        render_exception_group_repr, render_exception_repr, render_exception_str,
     },
 };
 use std::ptr;
 
 type StringSlot = unsafe extern "C" fn(*mut PyObject) -> *mut PyObject;
+
+pub(crate) fn exception_repr_slot(slot: ExceptionReprSlot) -> StringSlot {
+    match slot {
+        ExceptionReprSlot::Base => molt_native_exception_repr,
+        ExceptionReprSlot::Group => molt_native_exception_group_repr,
+    }
+}
 
 pub(crate) fn exception_str_slot(slot: ExceptionStrSlot) -> StringSlot {
     match slot {
@@ -165,6 +173,15 @@ impl ExceptionRenderContext for PhysicalRender {
         (!item.is_null()).then_some(item)
     }
 
+    fn is_list(&self, value: *mut PyObject) -> bool {
+        unsafe { sequences::PyList_Check(value) != 0 }
+    }
+
+    fn tuple_as_list(&self, value: *mut PyObject) -> Option<RenderValue> {
+        let list = unsafe { crate::api::abstract_sequence::PySequence_List(value) };
+        std::ptr::NonNull::new(list).map(|list| unsafe { RenderValue::from_owned(list.as_ptr()) })
+    }
+
     fn syntax_line(&self, value: *mut PyObject) -> Option<i64> {
         if unsafe { numbers::PyLong_CheckExact(value) } == 0 {
             return None;
@@ -218,6 +235,10 @@ unsafe fn bad_receiver() {
 
 pub unsafe extern "C" fn molt_native_exception_repr(op: *mut PyObject) -> *mut PyObject {
     render_exception_repr(&PhysicalRender, op).map_or(ptr::null_mut(), RenderValue::into_ptr)
+}
+
+pub unsafe extern "C" fn molt_native_exception_group_repr(op: *mut PyObject) -> *mut PyObject {
+    render_exception_group_repr(&PhysicalRender, op).map_or(ptr::null_mut(), RenderValue::into_ptr)
 }
 
 macro_rules! physical_string_slots {

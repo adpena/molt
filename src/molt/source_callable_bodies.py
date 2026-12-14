@@ -26,31 +26,12 @@ from molt.msgpack_framing import container_header
 _OPS_DECODER = msgspec.msgpack.Decoder(list[dict[str, Any]])
 
 
-def declaration_templates(
-    record: msgspec.Raw,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    return _TEMPLATES.decode(record)
+class ClassFactDecline(msgspec.Struct, frozen=True, array_like=True):
+    """A site kept generic because Rust holds no class fact for it yet."""
 
-
-_TEMPLATES = msgspec.msgpack.Decoder(
-    tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
-)
-
-
-class DeclarationCall(msgspec.Struct, frozen=True, array_like=True):
-    row: int
-    call: PythonSourceKey
-    read: PythonSourceKey
-    binding: str
-    positional: int | None
-    templates: msgspec.Raw
-
-
-class ReceiverField(msgspec.Struct, frozen=True, array_like=True):
-    row: int
-    constructor: PythonSourceKey | None
-    attribute: str
-    templates: msgspec.Raw
+    line: int | None
+    missing: Literal["field_layout", "call_target"]
+    name: str
 
 
 class SourceCapture(msgspec.Struct, frozen=True, array_like=True):
@@ -315,8 +296,7 @@ class SourceCallableBody:
 
     nested: NestedBody | None = field(default=None, repr=False)
     live_frame: bool = False
-    calls: tuple[DeclarationCall, ...] = ()
-    fields: tuple[ReceiverField, ...] = ()
+    declines: tuple[ClassFactDecline, ...] = ()
     _elided: tuple[SourceCapture, ...] = field(default=(), repr=False)
 
     def bind_captures(self, required: set[PythonSourceKey]) -> SourceCallableBody:
@@ -360,58 +340,6 @@ class SourceCallableBody:
                 args[operand] = alias["args"][0]
         return ops
 
-    def bind_rows(
-        self, ops: list[dict[str, Any]], bindings: Mapping[int, list[dict[str, Any]]]
-    ) -> SourceCallableBody:
-        """Apply sparse declaration relocations before sealing frame locations."""
-        if not bindings:
-            return self
-        elided = {site.alias for site in self._elided}
-        # The Rust templates name the original captured operands. Apply
-        # the same alias choices as on the generic row before splicing.
-        forwarded = {ops[i]["out"]: ops[i]["args"][0] for i in elided}
-        bound: list[Mapping[str, object]] = []
-        remaining = set(bindings)
-        for row, op in enumerate(ops):
-            if row in elided:
-                continue
-            if row not in remaining:
-                bound.append(op)
-                continue
-            remaining.remove(row)
-            parts = bindings[row]
-            if (
-                not parts
-                or row + 1 >= len(ops)
-                or ops[row + 1]["kind"] != "check_exception"
-            ):
-                raise ValueError("source relocation lost its exception edge")
-            for part in parts:
-                if forwarded and "args" in part:
-                    part["args"] = [forwarded.get(arg, arg) for arg in part["args"]]
-                for key in (
-                    "source_line",
-                    "source_end_line",
-                    "col_offset",
-                    "end_col_offset",
-                ):
-                    if key in op:
-                        part[key] = op[key]
-                if part is not parts[0] and parts[0]["kind"] == "object_new_bound":
-                    bound.append(ops[row + 1].copy())
-                bound.append(part)
-        if remaining:
-            raise ValueError("source relocation is outside the operation array")
-        return replace(
-            self,
-            _ops=msgspec.Raw(msgspec.msgpack.encode(bound)),
-            captures=(),
-            _elided=(),
-            frame_without_optional_captures=None,
-            fields=(),
-            calls=(),
-        )
-
     def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
         """Bind the declaration's code-owner symbol at the operation boundary."""
         if not symbol:
@@ -452,8 +380,7 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
     nested: bytes | None = None
-    calls: tuple[DeclarationCall, ...] = ()
-    fields: tuple[ReceiverField, ...] = ()
+    declines: tuple[ClassFactDecline, ...] = ()
 
 
 class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
@@ -493,27 +420,10 @@ def decode_source_callable_record(
             )
             != 1
             or nested is not None
-            and (row.captures or row.calls or row.fields or not nested.slots)
+            and (row.captures or row.declines or not nested.slots)
             or any(
-                site.row <= 0
-                or not site.binding
-                or site.positional is not None
-                and site.positional < 0
-                or site.read[-1] != "Name"
-                or site.call[-1] != "Call"
-                or not python_source_contains(owner, site.call)
-                or not python_source_contains(site.call, site.read)
-                for site in row.calls
-            )
-            or any(
-                site.row <= 0
-                or not site.attribute
-                or site.constructor is not None
-                and (
-                    site.constructor[-1] != "Call"
-                    or not python_source_contains(owner, site.constructor)
-                )
-                for site in row.fields
+                not site.name or site.line is not None and site.line <= 0
+                for site in row.declines
             )
             or owner[-1] not in {"FunctionDef", "Lambda"}
             or owner[0] == 0
@@ -542,8 +452,7 @@ def decode_source_callable_record(
             nested.frame if nested is not None else row.frame_without_optional_captures,
             nested,
             live_frame=record.live_frame,
-            calls=row.calls,
-            fields=row.fields,
+            declines=row.declines,
         )
         previous = owner
     tuples: dict[PythonSourceKey, int] = {}

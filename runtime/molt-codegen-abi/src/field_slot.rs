@@ -55,10 +55,20 @@ use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
-    HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS, HEADER_FLAGS_AUX_KIND_SHIFT,
-    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, TYPE_ID_OBJECT,
+    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
+    HEADER_FLAGS_AUX_KIND_MASK, HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET,
+    HEADER_TYPE_ID_OFFSET, HeaderAuxKind, SEQUENCE_STORAGE_WORD_BYTES, TYPE_ID_OBJECT,
 };
+
+/// Convert a signed byte displacement into an admitted boxed field index.
+pub const fn inline_field_word_index(offset: i32) -> Option<i32> {
+    let word_bytes = SEQUENCE_STORAGE_WORD_BYTES as i32;
+    if offset >= 0 && offset % word_bytes == 0 {
+        Some(offset / word_bytes)
+    } else {
+        None
+    }
+}
 
 /// How many later words a first insertion must precede. The exact allocation
 /// fixes the field extent while the receiver remains inline. An incompatible
@@ -75,10 +85,10 @@ impl FieldStoreSuffix {
         let Some(words) = field_words else {
             return Self::Unknown;
         };
-        if offset < 0 || offset % 8 != 0 {
+        let Some(index) = inline_field_word_index(offset) else {
             return Self::Unknown;
-        }
-        match i32::from(words) - offset / 8 {
+        };
+        match i32::from(words) - index {
             1 => Self::Last,
             2 => Self::Penultimate,
             _ => Self::Unknown,
@@ -132,15 +142,15 @@ fn require_not_missing<B: FrameBuilder>(b: &mut B, word: B::Word) {
             compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_OBJECT));
         b.if_then(is_object, |b| {
             let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-            let aux_kind = b.and(header, (u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
+            let aux_kind = b.and(header, HEADER_FLAGS_AUX_KIND_MASK);
             let class_inline = compare_immediate(
                 b,
                 WordComparison::Equal,
                 aux_kind,
-                u64::from(HEADER_AUX_KIND_CLASS_INLINE) << HEADER_FLAGS_AUX_KIND_SHIFT,
+                u64::from(HeaderAuxKind::ClassInline.code()) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(class_inline);
-            let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
+            let class_word = crate::object_lifecycle::load_inline_aux_word(b, pointer, header);
             let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
             let has_class = compare_immediate(b, WordComparison::NotEqual, class_bits, 0);
             b.require(has_class);
@@ -275,7 +285,8 @@ pub fn generate_field_slot_set<B: FieldSlotBuilder>(
                     FieldStoreSuffix::Penultimate => {
                         // If old is missing, an identical last word is missing
                         // too. Otherwise this overwrites an existing binding.
-                        let last = b.load_word(pointer, offset + 8);
+                        let last =
+                            b.load_word(pointer, offset + SEQUENCE_STORAGE_WORD_BYTES as i32);
                         let differs = b.compare(WordComparison::NotEqual, old, last);
                         b.if_then(differs, |b| require_not_missing(b, old));
                     }

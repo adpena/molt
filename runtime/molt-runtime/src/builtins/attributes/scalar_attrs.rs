@@ -1,18 +1,8 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::builtins::methods::{float_method_bits, int_method_bits};
-
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum NumericMember {
-    IntegerReal = 1,
-    IntegerImag,
-    IntegerDenominator,
-    FloatReal,
-    FloatImag,
-    ComplexReal,
-    ComplexImag,
-}
+use crate::builtins::types::NativeDescriptorSelector;
+use molt_codegen_abi::NumericMember;
 
 /// Publish the numeric getsets/members through the ordinary descriptor owner.
 /// CPython 3.12.13/3.13.11/3.14.3 long_getset, float_getset and complex_members
@@ -121,7 +111,7 @@ pub(crate) fn numeric_publish_members(py: &PyToken<'_>) -> bool {
                     py,
                     NativeDescriptorSpec {
                         flavor,
-                        operation: operation as u32,
+                        operation: NativeDescriptorSelector::Numeric(operation),
                         owner,
                         name,
                         doc: MoltObject::from_ptr(doc).bits(),
@@ -171,7 +161,7 @@ pub(crate) extern "C" fn numeric_member_get(__context: u64, descriptor: u64, rec
         // CPython's long_long/float_float getset implementation.
         let operation = unsafe { crate::object::layout::native_descriptor_operation(descriptor) };
         match operation {
-            Some(tag) if tag == NumericMember::IntegerReal as u32 => {
+            Some(NativeDescriptorSelector::Numeric(NumericMember::IntegerReal)) => {
                 if type_of_bits(py, receiver) == builtin_classes(py).int {
                     inc_ref_bits(py, receiver);
                     return receiver;
@@ -185,11 +175,13 @@ pub(crate) extern "C" fn numeric_member_get(__context: u64, descriptor: u64, rec
                     ),
                 }
             }
-            Some(tag) if tag == NumericMember::IntegerImag as u32 => MoltObject::from_int(0).bits(),
-            Some(tag) if tag == NumericMember::IntegerDenominator as u32 => {
+            Some(NativeDescriptorSelector::Numeric(NumericMember::IntegerImag)) => {
+                MoltObject::from_int(0).bits()
+            }
+            Some(NativeDescriptorSelector::Numeric(NumericMember::IntegerDenominator)) => {
                 MoltObject::from_int(1).bits()
             }
-            Some(tag) if tag == NumericMember::FloatReal as u32 => {
+            Some(NativeDescriptorSelector::Numeric(NumericMember::FloatReal)) => {
                 if type_of_bits(py, receiver) == builtin_classes(py).float {
                     inc_ref_bits(py, receiver);
                     return receiver;
@@ -203,13 +195,12 @@ pub(crate) extern "C" fn numeric_member_get(__context: u64, descriptor: u64, rec
                     ),
                 }
             }
-            Some(tag) if tag == NumericMember::FloatImag as u32 => {
+            Some(NativeDescriptorSelector::Numeric(NumericMember::FloatImag)) => {
                 MoltObject::from_float(0.0).bits()
             }
-            Some(tag)
-                if tag == NumericMember::ComplexReal as u32
-                    || tag == NumericMember::ComplexImag as u32 =>
-            {
+            Some(NativeDescriptorSelector::Numeric(
+                tag @ (NumericMember::ComplexReal | NumericMember::ComplexImag),
+            )) => {
                 let Some(pointer) = crate::builtins::numbers::complex_ptr_from_bits(receiver)
                 else {
                     return raise_exception(
@@ -218,10 +209,10 @@ pub(crate) extern "C" fn numeric_member_get(__context: u64, descriptor: u64, rec
                         "complex descriptor lacks complex storage",
                     );
                 };
-                let value = unsafe { *crate::builtins::numbers::complex_ref(pointer) };
+                let value = unsafe { crate::builtins::numbers::complex_parts(pointer) };
                 crate::object::ops::float_result_bits(
                     py,
-                    if tag == NumericMember::ComplexReal as u32 {
+                    if tag == NumericMember::ComplexReal {
                         value.re
                     } else {
                         value.im

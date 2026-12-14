@@ -568,7 +568,9 @@ def _reclaim_retired_leaf(retired: Path, identity: tuple[str, str]) -> None:
         resolved = resolve_owned_path(retired)
         if resolved != retired or _retirement_identity(retired) != identity:
             raise ValueError(f"retired leaf identity changed: {retired}")
-        removed, error = delete_path(retired)
+        # A retired tree can hold sealed (read-only) directories, such as a
+        # product's Python environment; its owner may unseal them to unlink.
+        removed, error = delete_path(retired, owning_root=retired.parent)
         if not removed:
             raise OSError(error)
     except (OSError, ValueError) as exc:
@@ -579,13 +581,20 @@ def _reclaim_retired_leaf(retired: Path, identity: tuple[str, str]) -> None:
         raise RetirementError(retired, "reclamation durability", exc) from exc
 
 
-def reclaim_retired_paths(parent: Path, *, retirement_scope: str) -> tuple[Path, ...]:
+def reclaim_retired_paths(
+    parent: Path,
+    *,
+    retirement_scope: str,
+    skip_failed_leaf: Callable[[RetirementError], None] | None = None,
+) -> tuple[Path, ...]:
     """Reclaim only identity-bound retired leaves in one exclusively owned scope.
 
     Call under the existing consumer lock, or with a private transaction parent.
     This never retires a live path. Scope hashes and root identities are encoded
     in bounded names, not in a second journal that reclamation could destroy.
     An unknown/malformed/changed retired leaf fails closed and remains evidence.
+    A best-effort collector passes ``skip_failed_leaf``: a leaf whose physical
+    reclamation fails is reported to it and kept, and the others proceed.
     """
     prefix = _retirement_prefix(retirement_scope)
     parent = resolve_owned_path(parent)
@@ -632,7 +641,13 @@ def reclaim_retired_paths(parent: Path, *, retirement_scope: str) -> tuple[Path,
         ):
             raise ValueError(f"retirement parent identity changed: {parent}")
         identity = (match[1], match[2])
-        _reclaim_retired_leaf(retired, identity)
+        try:
+            _reclaim_retired_leaf(retired, identity)
+        except RetirementError as failed:
+            if skip_failed_leaf is None:
+                raise
+            skip_failed_leaf(failed)
+            continue
         reclaimed.append(retired)
     return tuple(reclaimed)
 

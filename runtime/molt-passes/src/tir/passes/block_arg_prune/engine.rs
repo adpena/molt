@@ -12,10 +12,7 @@ use super::liveness::dead_arg_positions;
 /// predecessor block arg dead when that value was only forwarded through the
 /// removed lane.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "block_arg_prune",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     loop {
         let prune = dead_arg_positions(func);

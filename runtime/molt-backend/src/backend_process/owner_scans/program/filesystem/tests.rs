@@ -1365,14 +1365,14 @@ fn selected_sdk_package_keeps_one_root_and_validates_only_that_scope() {
         regression_data: "suite.fixtures".into(),
         use_checkout_tests: false,
     };
-    apply_sdk_search(&mut plan, &sdk, &policy).unwrap();
+    let target = TargetMinor::Py315;
+    apply_sdk_search(&mut plan, &sdk, &policy, target).unwrap();
     fs::write(package.join("__init__.py"), "pass\n").unwrap();
     fs::write(package.join("public.py"), "pass\n").unwrap();
     fs::write(package.join("private.py"), "pass\n").unwrap();
     let optional = project.join("optional.py");
     let provider = sdk.join("optional.py");
     fs::write(&optional, "pass\n").unwrap();
-    let target = TargetMinor::Py315;
     let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
     let source = |file| FilesystemProvider::Source {
         file,

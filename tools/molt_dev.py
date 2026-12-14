@@ -1643,9 +1643,10 @@ def _integrate_exclusive(
     # --- step 5: gates (hazard 10) ------------------------------------------
     from tools.molt_dev_queue import (
         main_health_report,
-        main_red_failures,
+        main_red_verdict,
         queue_paths,
         recent_postsubmit_failures,
+        record_red_repair,
     )
     from tools.molt_dev_policy import FAST_LANDING_BUDGET, red_failures_left
     from tools.cross_run import FarmPurpose
@@ -1875,18 +1876,23 @@ def _integrate_exclusive(
     if gate_seconds:
         _say(gate_time_summary(gate_seconds))
     tested_tree = None
+    verdict = None
     if not dry:
         _assert_integration_source(git, selected_commit)
         passed = [*remote_ran, *local_passed]
         stop_reason = StopReason.INCOMPLETE
         if keep_going:
+            verdict = main_red_verdict(paths)
             (failures if failures else unproved).extend(
                 f"selected gate without passing evidence: {_gate_display(gate.command)}"
                 for gate in selected_gates
                 if gate not in passed
             )
             missing = red_failures_left(
-                git, selected_commit, main_red_failures(paths), passed
+                git,
+                selected_commit,
+                () if verdict is None else verdict.failures,
+                passed,
             )
             if missing:
                 stop_reason = StopReason.RED_MAIN
@@ -1979,6 +1985,7 @@ def _integrate_exclusive(
         f"{git.short(head_to_push)}"
     )
     progress.unpublished_citation_amend = None
+    record_red_repair(paths, verdict, repair=head_to_push)
 
     # --- step 8: cleanup gate (hazard 3) ------------------------------------
     if args.cleanup_worktree:

@@ -642,11 +642,6 @@ _REGISTRY_JSON = r"""{
       "summary": "Guard scope for the end-to-end test suite's subprocesses."
     },
     {
-      "name": "MOLT_FORMAL",
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Guard scope for formal-methods tooling."
-    },
-    {
       "name": "MOLT_GENERATOR",
       "owner": "tools/generator_io.py",
       "summary": "Guard scope for code generators that launch subprocesses."
@@ -3683,16 +3678,6 @@ _REGISTRY_JSON = r"""{
     {
       "audience": "developer",
       "default": "",
-      "kind": "path",
-      "name": "MOLT_FALCON_OCR_ARTIFACT_ROOT",
-      "output_neutral": false,
-      "owner": "tests/helpers/falcon_ocr_paths.py",
-      "summary": "Falcon OCR experiment checkout that holds the weights (weights/model.safetensors, weights/config.json, weights/tokenizer.json) and the helper modules the OCR tests load; these are external artifacts with no default location, so a test that needs one skips while this is unset.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "",
       "kind": "string",
       "name": "MOLT_FM_CMD",
       "output_neutral": false,
@@ -4085,46 +4070,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "runtime/molt-runtime/src/state/metrics.rs",
       "summary": "Unsigned integer slack for the exact-survivor leak gauge (live objects must stay at or below the floor plus this value) that the memory-safety differentials use; unset or non-numeric keeps the default 200000 live-object ceiling instead.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_API_KEY",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Inline API key for the Linear hygiene tool's DSPy routing; a set value wins, and unset makes the tool read the key from the environment variable named by MOLT_LINEAR_HYGIENE_DSPY_API_KEY_ENV (default OPENAI_API_KEY).",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "OPENAI_API_KEY",
-      "kind": "string",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_API_KEY_ENV",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Name of the environment variable that holds the DSPy API key for the Linear hygiene tool when MOLT_LINEAR_HYGIENE_DSPY_API_KEY is unset; unset or empty means OPENAI_API_KEY.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_ENABLE",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Enables DSPy-assisted routing in the Linear hygiene tool; 1, true, yes, or on enable it, 0, false, no, or off disable it, and any other value keeps the default off.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_LINEAR_HYGIENE_DSPY_MODEL",
-      "output_neutral": false,
-      "owner": "tools/linear_hygiene.py",
-      "summary": "Model name the Linear hygiene tool configures for DSPy routing; unset or empty leaves the model unconfigured, so DSPy routing reports not ready even when enabled.",
       "values": []
     },
     {
@@ -5316,7 +5261,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_RUST_COMPILER_CACHE",
       "output_neutral": false,
       "owner": "src/molt/cargo_execution_policy.py",
-      "summary": "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads set off.",
+      "summary": "Rust compiler cache of every Molt Cargo launch under a development artifact root: kache (the default) runs rustc and cc-rs C compiles through the pinned kache with its store beside the reusable checkout Cargo targets, refusing an unprovisioned pin or a foreign compiler wrapper; off runs rustc directly and admits an operator wrapper. Release payloads and farm gates (HF-1028) set off.",
       "values": [
         "kache",
         "off"

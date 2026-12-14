@@ -5,9 +5,14 @@ numeric objects are unshared in the exact-byte corpus; value round trips also
 cover CPython's shared numeric records.
 """
 
+# V1-35: marshal.version 6 needs frozendict (HF-1165), so Molt prints no
+# "wire 6" line at 3.15. The pin is that exact stdout; HF-1165 removes it.
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=V1-35 expect_molt_returncode=0 expect_molt_stdout_sha256=a0d28361dc99b495590c3c84ec4f029e4016155352a76a4d332d6a74ebfcabd7
+
 import io
 import marshal
 import math
+import struct
 import sys
 
 
@@ -80,7 +85,7 @@ def equivalent(left, right, sharing=False):
 
 values = [
     None, False, True, StopIteration, Ellipsis,
-    -5, 0, 256, 257, -(2**31), 2**31, -(2**130), 2**129 + 32769,
+    -5, 0, 256, 257, 1024, 1025, -(2**31), 2**31, -(2**130), 2**129 + 32769,
     0.0, -0.0, 1.25, 1e-20, 1e20, float("inf"), float("-inf"), float("nan"),
     complex(1.25, -0.0), complex(float("nan"), float("inf")),
     "", "ascii text", "x" * 255, "x" * 256, "é漢", "\ud800\udfff",
@@ -125,7 +130,10 @@ for version in range(3):
 # interning state is chosen explicitly at runtime on both sides.
 word = sys.intern("marshal" + str(len(values)))
 child = [1, word, b"data"]
-payload = [child, child, float("1.25"), int("1234567"), complex("1+2j")]
+payload = [
+    child, child, float("1.25"), int("1234567"), complex("1+2j"),
+    int("1024"), int("1024"), int("1025"),
+]
 for version in range(3, marshal.version + 1):
     blob = marshal.dumps(payload, version)
     decoded = marshal.loads(blob)
@@ -136,7 +144,10 @@ for version in range(3, marshal.version + 1):
 
 # The oracle must reject plausible defects: collapsed NaN keys, lost aliases,
 # spurious aliases, and a changed sign of zero, even nested in unordered values.
-assert not equivalent({float("nan"), float("nan")}, {float("nan")})
+# Two NaNs with the same bits may be one object (verified subset contract,
+# "Identity of immutable numbers"); quiet NaNs with different payloads are two.
+nan_a, nan_b = struct.unpack("<2d", struct.pack("<2Q", 0x7FF8000000000000, 0x7FF8000000000001))
+assert not equivalent({nan_a, nan_b}, {nan_a})
 assert not equivalent({float("nan"): -0.0}, {float("nan"): 0.0})
 shared = [123]
 assert not equivalent([shared, shared], [[123], [123]], True)

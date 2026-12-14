@@ -92,8 +92,8 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_runtime_names.py"
 upstream_generators = ["tools/gen_intrinsics.py"]
-outputs = ["runtime/molt-runtime/src/state/names_generated.rs"]
-source = "runtime/molt-ir/src/tir/runtime_names.toml + runtime/molt-runtime/src + tools/gen_runtime_names.py + src/molt/rust_source_scan.py + tools/generator_io.py"
+outputs = ["runtime/molt-codegen-abi/src/names_generated.rs"]
+source = "runtime/molt-ir/src/tir/runtime_names.toml + runtime/molt-runtime/src + runtime/molt-codegen-abi/src + runtime/molt-obj-model/src + runtime/molt-cpython-abi/src + tools/gen_runtime_names.py + src/molt/rust_source_scan.py + tools/generator_io.py"
 check_mode = true
 check_command = "tools/gen_runtime_names.py --check"
 toolchains = ["rustfmt"]
@@ -103,7 +103,7 @@ closed_domains = ["NameId"]
 
 [[closed_domain]]
 name = "NameId"
-enum_file = "runtime/molt-runtime/src/state/names_generated.rs"
+enum_file = "runtime/molt-codegen-abi/src/names_generated.rs"
 enum_name = "NameId"
 owned_by = "tools/gen_runtime_names.py"
 source_table = "runtime/molt-ir/src/tir/runtime_names.toml"
@@ -221,8 +221,9 @@ discovery_only = false
 tool = "tools/gen_cpython_type_slots.py"
 outputs = [
   "include/molt/shared/_molt_typeslots.generated.h",
+  "runtime/molt-cpython-abi/src/type_slots.rs",
 ]
-source = "runtime/molt-cpython-abi/src/type_slots.rs + config/cpython_stable_abi_3_12.toml + tools/generator_io.py"
+source = "runtime/runtime_abi.toml + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_cpython_type_slots.py --check"
@@ -320,6 +321,11 @@ outputs = [
   "src/molt/_host_capabilities_generated.py",
   "runtime/molt-runtime-core/src/host_capabilities_generated.rs",
   "runtime/molt-obj-model/src/python_version_generated.rs",
+  "include/molt/python-versions/3.12/_molt_python_version.generated.h",
+  "include/molt/python-versions/3.13/_molt_python_version.generated.h",
+  "include/molt/python-versions/3.14/_molt_python_version.generated.h",
+  "include/molt/python-versions/3.15/_molt_python_version.generated.h",
+  "include/molt/python-versions/runtime/_molt_python_version.generated.h",
   "wasm/host_capabilities_generated.js",
   "docs/spec/areas/security/host_capabilities.generated.md",
 ]
@@ -389,8 +395,9 @@ outputs = [
   "src/molt/build_record_schema_generated.py",
   "src/molt/artifact_publication_names_generated.py",
   "runtime/molt-build-record/src/schema_generated.rs",
+  "runtime/molt-passes/src/tir/pass_id_generated.rs",
 ]
-source = "runtime/backend_protocol.toml + runtime/build_record_schema.toml + tools/generator_io.py"
+source = "runtime/backend_protocol.toml + runtime/build_record_schema.toml + runtime/pass_registry.toml + tools/generator_io.py"
 check_mode = true
 check_command = "tools/gen_backend_protocol.py --check"
 toolchains = ["rustfmt"]
@@ -605,6 +612,7 @@ outputs = [
   "runtime/molt-runtime/src/attached_exports_generated/call/bind.rs",
   "runtime/molt-runtime/src/attached_exports_generated/call/dispatch.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/isolates.rs",
+  "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/condition.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/native/queue.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/native.rs",
   "runtime/molt-runtime/src/attached_exports_generated/concurrency/locks/wasm.rs",
@@ -733,6 +741,8 @@ outputs = [
   "runtime/molt-runtime/src/builtins/functions/function_abi/declaration_wire_generated.rs",
   "src/molt/_compiled_declaration_generated.py",
   "src/molt/_wasm_abi_generated.py",
+  "src/molt/stdlib/sys.py",
+  "src/molt/stdlib/weakref.py",
   "wasm/wasm_abi_generated.json",
   "wasm/execution_abi_generated.js",
   "wasm/wasi_errno_generated.js",
@@ -839,14 +849,15 @@ source_table = "runtime/molt-runtime/src/intrinsics/public_objects.toml"
 audited_defaults = []
 
 [[generator]]
-tool = "tools/gen_codecs.py"
+tool = "tools/gen_stdlib_members.py"
 outputs = [
-  "runtime/molt-python-codec/src/charmap_codecs_generated.rs",
-  "runtime/molt-python-codec/src/codec_aliases_generated.rs",
+  "src/molt/_stdlib_members_generated.py",
+  "runtime/molt-backend/src/backend_process/stdlib_members_generated.rs",
+  "runtime/molt-runtime/src/builtins/stdlib_roots_generated.rs",
 ]
-source = "runtime/molt-python-codec/src/codec_registry.rs + config/codec_aliases.toml + src/molt/stdlib/encodings/*.py + tools/generator_io.py"
+source = "config/cpython_stdlib_members.json + config/cpython_stdlib_snapshot.json + src/molt/stdlib + tools/gen_stdlib_module_union.py + tools/generator_io.py"
 check_mode = true
-check_command = "tools/gen_codecs.py --check"
+check_command = "tools/gen_stdlib_members.py --check"
 toolchains = ["rustfmt"]
 idempotent = true
 sync_test = "tests/test_gen_codecs.py"
@@ -854,21 +865,17 @@ closed_domains = []
 discovery_only = false
 
 [[generator]]
-tool = "tools/gen_gpu_op_contract.py"
-outputs = ["runtime/molt-gpu/op_contract.toml"]
-source = "runtime/molt-gpu/src/ops.rs + pinned tinygrad 0.13.0 AST + tools/generator_io.py"
+tool = "tools/gen_codecs.py"
+outputs = [
+  "runtime/molt-python-codec/src/charmap_codecs_generated.rs",
+  "runtime/molt-python-codec/src/codec_aliases_generated.rs",
+]
+source = "runtime/molt-python-codec/src/codec_registry.rs + config/codec_aliases.toml + config/cpython_stdlib_members.json + src/molt/stdlib/encodings/*.py + tools/generator_io.py"
 check_mode = true
-toolchains = []
-check_command = "tools/gen_gpu_op_contract.py --check"
-# Reconciles against a PINNED off-the-shelf tinygrad checkout under
-# bench/friends/repos/tinygrad_off_the_shelf/ which is untracked/absent in a
-# vanilla CI checkout; --check there fails with "pinned source missing". The
-# tinygrad-fidelity contract (CLAUDE.md top priority) is gated by the sync test
-# where the pinned source is present, not by docs-gates CI.
-ci_checkable = false
-ci_skip_reason = "reconciles against the untracked pinned tinygrad checkout (bench/friends/repos/tinygrad_off_the_shelf/), absent in a vanilla CI checkout"
+check_command = "tools/gen_codecs.py --check"
+toolchains = ["rustfmt"]
 idempotent = true
-sync_test = "tests/test_gen_gpu_op_contract.py"
+sync_test = "tests/test_gen_codecs.py"
 closed_domains = []
 discovery_only = false
 
@@ -891,7 +898,7 @@ outputs = [
   "src/molt/frontend/_protocol_attrs.py",
 ]
 source = "src/molt/frontend (assembled SimpleTIRGenerator surface) + src/molt/compiler_analysis/python_function_kind.py (shared callable kinds) + tools/python_source_index.py (invocation-scoped source AST) + tools/generator_io.py"
-upstream_generators = ["tools/gen_python_identity_catalog.py", "tools/gen_backend_protocol.py"]
+upstream_generators = ["tools/gen_python_identity_catalog.py", "tools/gen_backend_protocol.py", "tools/gen_wasm_abi.py"]
 check_mode = true
 toolchains = []
 check_command = "tools/gen_protocol.py --check"
@@ -1011,11 +1018,51 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_cpython_abi_layout.py"
 outputs = [
+  "runtime/molt-cpython-abi/src/runtime_hooks_layout_generated.rs",
   "runtime/molt-cpython-abi/include/_molt_abi_layout.generated.h",
   "include/molt/shared/_molt_type_layout.generated.h",
+  "include/molt/shared/_type_abi.h",
+  "runtime/molt-cpython-abi/src/type_layout_generated.rs",
   "include/molt/shared/_molt_c_heap.generated.h",
+  "include/molt/shared/_molt_cpython_refcount.generated.h",
+  "include/molt/shared/_molt_cpython_long.generated.h",
+  "include/molt/shared/_numeric_scalar_abi.h",
+  "include/molt/shared/_molt_cpython_source_records.generated.h",
+  "include/molt/shared/_gil_state_abi.h",
+  "runtime/molt-cpython-abi/src/scalar_layout_generated.rs",
+  "runtime/molt-scalar/src/rich_compare_generated.rs",
+  "include/molt/shared/_molt_cpython_inspection.generated.h",
+  "runtime/molt-cpython-abi/src/inspection_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_unicode.generated.h",
+  "runtime/molt-cpython-abi/src/unicode_layout_generated.rs",
+  "include/molt/shared/_sequence_abi.h",
+  "runtime/molt-cpython-abi/src/sequence_layout_generated.rs",
+  "include/molt/shared/_cfunction_abi.h",
+  "runtime/molt-cpython-abi/src/callable_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_bytearray.generated.h",
+  "runtime/molt-cpython-abi/src/bytearray_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_dict.generated.h",
+  "runtime/molt-cpython-abi/src/dict_layout_generated.rs",
+  "include/molt/shared/_molt_cpython_exceptions.generated.h",
+  "runtime/molt-cpython-abi/src/exception_layout_generated.rs",
+  "include/molt/shared/_descriptor_abi.h",
+  "runtime/molt-cpython-abi/src/descriptor_layout_generated.rs",
+  "include/molt/shared/_module_definition_abi.h",
+  "runtime/molt-cpython-abi/src/module_layout_generated.rs",
+  "include/molt/shared/_type_spec_abi.h",
+  "runtime/molt-cpython-abi/src/type_spec_layout_generated.rs",
+  "runtime/molt-cpython-abi/src/bridge_kind_generated.rs",
+  "include/molt/shared/_buffer_abi.h",
+  "include/molt/shared/_molt_buffer_view.generated.h",
+  "runtime/molt-cpython-abi/src/buffer_layout_generated.rs",
+  "runtime/molt-cpython-abi/src/capsule_layout_generated.rs",
+  "include/molt/shared/_molt_capsule_abi.generated.h",
+  "include/molt/shared/_molt_datetime_abi.generated.h",
+  "src/molt/c_api_imports_generated.py",
+  "include/molt/shared/_molt_cpython_thread_state.generated.h",
+  "runtime/molt-cpython-abi/src/thread_state_layout_generated.rs",
 ]
-source = "runtime/molt-cpython-abi/src/abi_types.rs + runtime/runtime_abi.toml + tools/wasm_abi_gen/object_layout.py + tools/generator_io.py"
+source = "runtime/molt-cpython-abi/src/abi_types.rs + runtime/runtime_abi.toml + runtime/exception_kinds.toml + tools/gen_exception_kinds.py + tools/wasm_abi_gen/object_layout.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_cpython_abi_layout.py --check"

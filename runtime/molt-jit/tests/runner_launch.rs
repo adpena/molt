@@ -373,15 +373,19 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
     ];
     // Keep these bodies reachable through the registry relocations so the
     // compiler-output test exercises compilation after dead-code elimination.
+    // Relocations address the initializer word of each wire row.
+    use molt_codegen_abi::module_registry::{RegistryWireHeader, RegistryWireRow};
     let mut registry = ModuleRegistryIR {
-        blob: vec![0; filler.max(1) * 8],
+        blob: vec![0; RegistryWireHeader::BYTES + filler.max(1) * RegistryWireRow::BYTES],
         ..ModuleRegistryIR::default()
     };
     for index in 0..filler {
         let name = format!("filler_{index:05}");
         let symbol = format!("molt_init_{name}");
         functions.push(function(&symbol, false, vec![op(molt_ir::OpKind::RetVoid)]));
-        registry.relocs.push(((index * 8) as u64, symbol.clone()));
+        registry
+            .relocs
+            .push((RegistryWireRow::init_ptr_relocation(index), symbol.clone()));
         registry.rows.push(molt_ir::ir::ModuleRegistryRowIR {
             name,
             extension: false,

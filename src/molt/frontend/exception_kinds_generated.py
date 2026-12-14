@@ -265,6 +265,7 @@ EXCEPTION_LAYOUT_MEMBER_TAGS: Final[dict[str, dict[str, int]]] = {
         "end_offset": 7,
         "text": 8,
         "print_file_and_line": 9,
+        "_metadata": 31,
     },
     "Import": {
         "msg": 10,

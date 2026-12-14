@@ -138,7 +138,8 @@ no longer embeds a string for each stdlib file.
 Proof: `tests/cli/test_logical_source_paths.py` checks every projection from two
 compiler checkouts; `tests/differential/stdlib/module_source_paths.py` checks the
 CPython-visible shape; `tests/cli/test_checkout_independent_objects.py` builds the
-same programs from two compiler checkouts and compares the native object bytes.
+same programs from two compiler checkouts and compares the native object bytes
+and the late-TIR digests.
 
 ---
 

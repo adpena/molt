@@ -1698,6 +1698,46 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_be_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_encode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_16_le_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_be_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_encode",
+        arity: 3,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_32_le_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_7_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_codecs_utf_8_encode",
+        arity: 2,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_codeop_compile",
         arity: 5,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
@@ -1818,7 +1858,7 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_condition_drop",
+        symbol: "molt_condition_cancel_wait",
         arity: 1,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -1833,7 +1873,12 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
-        symbol: "molt_condition_wait",
+        symbol: "molt_condition_register",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_condition_wait_registered",
         arity: 2,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
@@ -2555,6 +2600,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_datetime_as_int",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_datetime_capi",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -16122,6 +16172,38 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codecs_stream_reader_readline__molt_context_66fa900595616b00",
         },
+        "molt_codecs_utf_16_be_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_be_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_16_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_16_le_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_16_le_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_32_be_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_be_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_32_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_32_le_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_32_le_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_7_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_7_encode__molt_context_66fa900595616b00",
+        },
+        "molt_codecs_utf_8_encode" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_codecs_utf_8_encode__molt_context_66fa900595616b00",
+        },
         "molt_codeop_compile" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_codeop_compile__molt_context_66fa900595616b00",
@@ -16258,9 +16340,9 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_concurrent_wait__molt_context_66fa900595616b00",
         },
-        "molt_condition_drop" => RuntimeExecutionAbi {
+        "molt_condition_cancel_wait" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_condition_drop__molt_context_66fa900595616b00",
+            physical_symbol: "molt_condition_cancel_wait__molt_context_66fa900595616b00",
         },
         "molt_condition_new" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -16270,9 +16352,13 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_condition_notify__molt_context_66fa900595616b00",
         },
-        "molt_condition_wait" => RuntimeExecutionAbi {
+        "molt_condition_register" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_condition_wait__molt_context_66fa900595616b00",
+            physical_symbol: "molt_condition_register__molt_context_66fa900595616b00",
+        },
+        "molt_condition_wait_registered" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_condition_wait_registered__molt_context_66fa900595616b00",
         },
         "molt_configparser_add_section" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -16941,6 +17027,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_datetime_as_int" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_datetime_as_int__molt_context_66fa900595616b00",
+        },
+        "molt_datetime_capi" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_datetime_capi__molt_context_66fa900595616b00",
         },
         "molt_datetime_combine" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

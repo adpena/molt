@@ -4,51 +4,19 @@
 //! Multi-field operations transfer displaced references to the caller so that
 //! every field can be published before the first callback-capable release.
 
+use super::ClassScalarStorage;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::{MoltObject, PyToken, dec_ref_bits, inc_ref_bits};
-use molt_codegen_abi::ClassScalarSlot;
+use molt_codegen_abi::{
+    CLASS_STATE_ABSTRACT, CLASS_STATE_HAS_SUBCLASS, class_builtin_exception_code,
+    class_builtin_exception_word, class_native_protocol_mask, class_native_protocol_word,
+};
+use molt_cpython_abi::hooks::NativeProtocolMask;
 
-/// Private, monotonic semantic declarations owned by the actual class.
-/// These are not Python attributes or global class-registration edges.
-#[derive(Clone, Copy)]
-#[repr(u64)]
-pub(crate) enum ClassDeclaration {
-    /// Instances require extension artifact admission, including when their
-    /// spec uses a nonstandard extension suffix. This grants no capability.
-    ExtensionLoader = 1,
-    /// This class introduces payload storage not distinguished by native kind,
-    /// object shape, or exception layout root. Inheritance derives its owner.
-    IntrinsicLayout = 1 << 1,
-    /// A tagged scalar value word at the canonical scalar subclass position.
-    IntValue = 1 << 2,
-    FloatValue = 1 << 3,
-    /// Native class construction supplies its exact baseline capabilities.
-    /// Unlike an ordinary heap class, absence of __slots__ adds no policy.
-    NativeSlotLayout = 1 << 4,
-    VariableSizedInstance = 1 << 5,
-    InstanceDictionary = 1 << 6,
-    InstanceWeakrefs = 1 << 7,
-    /// This native namespace has exposed its full declaration family once.
-    /// Subsequent C dictionary edits own missing/replaced values; lookup may
-    /// no longer recreate a member from the declaration table.
-    NativeNamespacePublished = 1 << 8,
-    /// One of the runtime's builtin class anchors (`BuiltinClasses::anchors`),
-    /// declared once when the family is published. Exact class: a heap
-    /// subclass of a builtin is not itself builtin.
-    BuiltinClass = 1 << 9,
-    /// Semantic CPython static origin, independent of physical Molt allocation.
-    /// This exact-class declaration is never inherited by a heap subclass.
-    StaticType = 1 << 10,
-    /// This exact class is constructed from the canonical exception schema.
-    /// Renaming it never changes identity; subclasses do not inherit this fact.
-    BuiltinException = 1 << 11,
-    /// Constructor policy is exact-class state sealed once before projection.
-    SemanticPolicySealed = 1 << 12,
-    // Bits 13..=23 are the typed NativeProtocolSlot inventory below.
-    /// Exact allocation owns the optional immutable struct-sequence spec tail.
-    /// Never inherited: ordinary classes retain the fixed fifteen-word payload.
-    StructSequence = 1 << 24,
-}
+// Monotonic declarations describe the exact class. Inheritance reads the base
+// graph instead of copying its declaration word to a child.
+molt_codegen_abi::define_class_declarations!();
 
 /// Type semantics are constructor facts, independent of native instance layout,
 /// cache membership, and namespace spelling. Ordinary class allocation defaults
@@ -219,13 +187,7 @@ pub(crate) unsafe fn class_is_heap_type(class: *mut u8) -> bool {
     }
 }
 
-/// The sealed result of class slot admission, independent of mutable names.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ClassSlotPolicy {
-    pub(crate) allows_dict: bool,
-    pub(crate) allows_weakref: bool,
-    pub(crate) variable_sized: bool,
-}
+molt_codegen_abi::define_class_slot_policy!();
 
 impl ClassSlotPolicy {
     /// Generated heap policy supplies the baseline of an exact native kind.
@@ -242,24 +204,14 @@ impl ClassSlotPolicy {
     }
 
     pub(crate) fn encode(self) -> u64 {
-        MoltObject::from_int(
-            i64::from(self.allows_dict)
-                | (i64::from(self.allows_weakref) << 1)
-                | (i64::from(self.variable_sized) << 2),
-        )
-        .bits()
+        MoltObject::from_int(self.code()).bits()
     }
 
     pub(crate) fn decode(bits: u64) -> Self {
         let flags = crate::obj_from_bits(bits)
             .as_int()
             .expect("sealed slot policy");
-        assert!((0..=7).contains(&flags), "invalid sealed slot policy");
-        Self {
-            allows_dict: flags & 1 != 0,
-            allows_weakref: flags & 2 != 0,
-            variable_sized: flags & 4 != 0,
-        }
+        Self::from_code(flags).expect("invalid sealed slot policy")
     }
 }
 
@@ -299,8 +251,6 @@ pub(crate) unsafe fn class_native_slot_policy(class: *mut u8) -> Option<ClassSlo
 // Native protocol presence shares the existing exact-class declaration owner.
 // It is not inherited as a class fact and never inferred from a method name,
 // instance shape, mutable Python metadata, or a second runtime registry.
-const NATIVE_PROTOCOL_SHIFT: u32 = 13;
-
 pub(crate) unsafe fn class_declare_native_protocols(
     class: *mut u8,
     slots: &[molt_cpython_abi::hooks::NativeProtocolSlot],
@@ -308,32 +258,28 @@ pub(crate) unsafe fn class_declare_native_protocols(
     unsafe {
         assert!(class_declares(class, ClassDeclaration::NativeSlotLayout));
         let mask = slots.iter().fold(0, |mask, slot| mask | slot.bit());
-        class_declarations_word(class).fetch_or(
-            mask << NATIVE_PROTOCOL_SHIFT,
+        (*ClassScalarStorage::declarations(class)).fetch_or(
+            class_native_protocol_word(mask),
             super::AtomicOrdering::Release,
         );
     }
 }
 
-pub(crate) unsafe fn class_native_protocols(class: *mut u8) -> Option<u64> {
+pub(crate) unsafe fn class_native_protocols(class: *mut u8) -> Option<NativeProtocolMask> {
     unsafe {
-        class_declares(class, ClassDeclaration::NativeSlotLayout).then(|| {
-            (class_declarations_word(class).load(super::AtomicOrdering::Acquire)
-                >> NATIVE_PROTOCOL_SHIFT)
-                & molt_cpython_abi::hooks::NativeProtocolSlot::ALL_MASK
+        if crate::object_type_id(class) != crate::TYPE_ID_TYPE {
+            return None;
+        }
+        let word = (*ClassScalarStorage::declarations(class)).load(super::AtomicOrdering::Acquire);
+        (word & ClassDeclaration::NativeSlotLayout as u64 != 0).then(|| {
+            NativeProtocolMask::from_word(class_native_protocol_mask(word))
+                .expect("class word holds only generated native protocol bits")
         })
     }
 }
 
-#[inline]
-unsafe fn class_declarations_word<'a>(ptr: *mut u8) -> &'a super::MoltAuxWord {
-    unsafe { &*ptr.add(ClassScalarSlot::Declarations.byte_offset()).cast() }
-}
-
-// Mutable semantic state shares the existing declaration word, outside the
-// monotonic declaration bits. The packed layout-policy word has no free bits.
-// Bits 48..50 sit above the builtin exception kind (32..47).
-// Encode protocol flags separately from C's physical flag positions.
+// CPython's pattern-matching type flags live in the class declaration word at
+// the generated `CLASS_PATTERN_*` bits, apart from C's physical flag positions.
 pub(crate) type PatternFlags = std::os::raw::c_ulong;
 use molt_cpython_abi::abi_types::{
     _Py_TPFLAGS_MATCH_SELF, Py_TPFLAGS_MAPPING, Py_TPFLAGS_SEQUENCE,
@@ -342,9 +288,15 @@ pub(crate) const COLLECTION_FLAGS: PatternFlags = Py_TPFLAGS_MAPPING | Py_TPFLAG
 
 // c_ulong is 32 bits on WASI and Windows, independent of our storage word.
 const PATTERN_BITS: [(PatternFlags, u64); 3] = [
-    (Py_TPFLAGS_SEQUENCE, 1 << 48),
-    (Py_TPFLAGS_MAPPING, 1 << 49),
-    (_Py_TPFLAGS_MATCH_SELF, 1 << 50),
+    (
+        Py_TPFLAGS_SEQUENCE,
+        molt_codegen_abi::CLASS_PATTERN_SEQUENCE,
+    ),
+    (Py_TPFLAGS_MAPPING, molt_codegen_abi::CLASS_PATTERN_MAPPING),
+    (
+        _Py_TPFLAGS_MATCH_SELF,
+        molt_codegen_abi::CLASS_PATTERN_MATCH_SELF,
+    ),
 ];
 
 #[inline]
@@ -356,7 +308,8 @@ fn encode_patterns(flags: PatternFlags) -> u64 {
 
 #[inline]
 pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
-    let word = unsafe { class_declarations_word(class) }.load(super::AtomicOrdering::Acquire);
+    let word =
+        unsafe { &*ClassScalarStorage::declarations(class) }.load(super::AtomicOrdering::Acquire);
     PATTERN_BITS.into_iter().fold(0, |flags, (flag, bit)| {
         flags | (PatternFlags::from(word & bit != 0) * flag)
     })
@@ -398,13 +351,16 @@ pub(crate) unsafe fn class_install_pattern_flags(class: *mut u8, flags: PatternF
         COLLECTION_FLAGS
     });
     unsafe {
-        let _ = class_declarations_word(class).try_update(
+        let _ = (*ClassScalarStorage::declarations(class)).try_update(
             super::AtomicOrdering::AcqRel,
             super::AtomicOrdering::Acquire,
             |old| Some((old & !replace) | bits),
         );
     }
 }
+/// CPython's `set_flags_recursive` (Objects/typeobject.c): an immutable
+/// type keeps its flags, and a class whose collection flags already match
+/// stops the descent, so registering `str` as a Sequence changes nothing.
 pub(crate) unsafe fn class_register_collection(
     class: *mut u8,
     flags: PatternFlags,
@@ -413,6 +369,10 @@ pub(crate) unsafe fn class_register_collection(
     if flags == 0 {
         return Ok(());
     }
+    let settled = |ptr| unsafe {
+        super::class_has_policy(ptr, super::ClassLayoutPolicyFlag::Immutable)
+            || class_pattern_flags(ptr) & COLLECTION_FLAGS == flags
+    };
     let publish = |ptr| unsafe {
         class_install_pattern_flags(ptr, flags);
         molt_cpython_abi::bridge::GLOBAL_BRIDGE.publish_existing_type_flags(
@@ -421,31 +381,31 @@ pub(crate) unsafe fn class_register_collection(
             flags,
         )
     };
+    if settled(class) {
+        return Ok(());
+    }
     publish(class)?;
     let mut result = Ok(());
-    super::class_subclasses::for_each_descendant(class, |child| {
-        if result.is_ok() {
-            result = publish(child);
+    super::class_subclasses::walk_descendants(class, |child| {
+        if result.is_err() || settled(child) {
+            return false;
         }
+        result = publish(child);
+        true
     });
     result
 }
-const CLASS_STATE_ABSTRACT: u64 = 1 << 63;
-/// The class has been a heap base of some subclass, so a mutation must walk the
-/// subclass edges (`class_subclasses`). Monotone: a released subclass leaves the
-/// bit set, which costs only an edge lookup on a later mutation.
-const CLASS_STATE_HAS_SUBCLASS: u64 = 1 << 62;
-
+// Once a class has been a heap base, mutations inspect its subclass edges.
 pub(crate) unsafe fn class_mark_has_subclass(class: *mut u8) {
     unsafe {
-        class_declarations_word(class)
+        (*ClassScalarStorage::declarations(class))
             .fetch_or(CLASS_STATE_HAS_SUBCLASS, super::AtomicOrdering::AcqRel);
     }
 }
 
 pub(crate) unsafe fn class_has_subclass(class: *mut u8) -> bool {
     unsafe {
-        class_declarations_word(class).load(super::AtomicOrdering::Acquire)
+        (*ClassScalarStorage::declarations(class)).load(super::AtomicOrdering::Acquire)
             & CLASS_STATE_HAS_SUBCLASS
             != 0
     }
@@ -453,7 +413,8 @@ pub(crate) unsafe fn class_has_subclass(class: *mut u8) -> bool {
 
 pub(crate) unsafe fn class_is_abstract(class: *mut u8) -> bool {
     unsafe {
-        class_declarations_word(class).load(super::AtomicOrdering::Acquire) & CLASS_STATE_ABSTRACT
+        (*ClassScalarStorage::declarations(class)).load(super::AtomicOrdering::Acquire)
+            & CLASS_STATE_ABSTRACT
             != 0
     }
 }
@@ -463,7 +424,7 @@ pub(crate) unsafe fn class_set_abstract(
     abstract_type: bool,
 ) -> Result<(), molt_cpython_abi::ErrorIndicatorSet> {
     unsafe {
-        let word = class_declarations_word(class);
+        let word = &*ClassScalarStorage::declarations(class);
         if abstract_type {
             word.fetch_or(CLASS_STATE_ABSTRACT, super::AtomicOrdering::AcqRel);
         } else {
@@ -488,38 +449,20 @@ pub(crate) unsafe fn class_set_abstract(
     }
 }
 
-/// Initialize only while the class payload is unpublished.
-pub(crate) unsafe fn initialize_class_declarations(ptr: *mut u8) {
-    unsafe {
-        ptr.add(ClassScalarSlot::Declarations.byte_offset())
-            .cast::<super::MoltAuxWord>()
-            .write(super::MoltAuxWord::new(0));
-    }
-}
-
 pub(crate) unsafe fn class_declare(ptr: *mut u8, declaration: ClassDeclaration) {
     unsafe {
         assert_eq!(crate::object_type_id(ptr), crate::TYPE_ID_TYPE);
-        assert_eq!(
-            declaration as u64 & (CLASS_STATE_ABSTRACT | CLASS_STATE_HAS_SUBCLASS),
-            0,
-            "declaration overlaps mutable class state"
-        );
-        class_declarations_word(ptr).fetch_or(declaration as u64, super::AtomicOrdering::Release);
+        (*ClassScalarStorage::declarations(ptr))
+            .fetch_or(declaration as u64, super::AtomicOrdering::Release);
     }
 }
 
-/// An exact builtin exception class carries its `BuiltinExc` code in bits
-/// 32..=47 of the declaration word, beside `ClassDeclaration::BuiltinException`.
-/// Code 0 is no kind. Like that declaration, a heap subclass never inherits it.
-const BUILTIN_EXCEPTION_KIND_SHIFT: u32 = 32;
-const BUILTIN_EXCEPTION_KIND_MASK: u64 = 0xffff;
-
+/// Publish the declaration and the exact built-in exception identity together.
 pub(crate) unsafe fn class_declare_builtin_exception(ptr: *mut u8, kind: crate::BuiltinExc) {
     unsafe {
-        class_declare(ptr, ClassDeclaration::BuiltinException);
-        class_declarations_word(ptr).fetch_or(
-            u64::from(kind as u16) << BUILTIN_EXCEPTION_KIND_SHIFT,
+        assert_eq!(crate::object_type_id(ptr), crate::TYPE_ID_TYPE);
+        (*ClassScalarStorage::declarations(ptr)).fetch_or(
+            class_builtin_exception_word(kind),
             super::AtomicOrdering::Release,
         );
     }
@@ -531,11 +474,9 @@ pub(crate) unsafe fn class_builtin_exception_kind(ptr: *mut u8) -> Option<crate:
         if crate::object_type_id(ptr) != crate::TYPE_ID_TYPE {
             return None;
         }
-        let code = (class_declarations_word(ptr).load(super::AtomicOrdering::Acquire)
-            >> BUILTIN_EXCEPTION_KIND_SHIFT)
-            & BUILTIN_EXCEPTION_KIND_MASK;
-        match crate::ExcKind::from_code(code as u16) {
-            Some(crate::ExcKind::Builtin(kind)) if code != 0 => Some(kind),
+        let word = (*ClassScalarStorage::declarations(ptr)).load(super::AtomicOrdering::Acquire);
+        match crate::ExcKind::from_code(class_builtin_exception_code(word)) {
+            Some(crate::ExcKind::Builtin(kind)) => Some(kind),
             _ => None,
         }
     }
@@ -544,7 +485,7 @@ pub(crate) unsafe fn class_builtin_exception_kind(ptr: *mut u8) -> Option<crate:
 pub(crate) unsafe fn class_declares(ptr: *mut u8, declaration: ClassDeclaration) -> bool {
     unsafe {
         crate::object_type_id(ptr) == crate::TYPE_ID_TYPE
-            && class_declarations_word(ptr).load(super::AtomicOrdering::Acquire)
+            && (*ClassScalarStorage::declarations(ptr)).load(super::AtomicOrdering::Acquire)
                 & declaration as u64
                 != 0
     }
@@ -738,7 +679,11 @@ pub(crate) unsafe fn class_capture_creation_doc(py: &PyToken<'_>, class: *mut u8
         let Some(dictionary) = crate::obj_from_bits(crate::class_dict_bits(class)).as_ptr() else {
             return false;
         };
-        let doc = crate::object::ops::dict_get_str_bytes_borrowed(py, dictionary, b"__doc__");
+        let doc = crate::object::ops::dict_get_str_bytes_borrowed(
+            py,
+            dictionary,
+            crate::NameId::DunderDoc.as_c_str().to_bytes(),
+        );
         if crate::exception_pending(py) {
             return false;
         }
@@ -1218,8 +1163,7 @@ impl<'guard> RuntimeClassRetirement<'guard> {
                             }
                             let rows = self.assert_exact_metadata(py, rows, crate::TYPE_ID_TUPLE);
                             super::seq_access::with_immutable_tuple_slice(rows, |rows| {
-                                assert_eq!(rows.len() % 3, 0);
-                                for row in rows.as_chunks::<3>().0 {
+                                for row in super::class_layout::field_rows(rows) {
                                     let field = super::class_layout::decode_row(row);
                                     if field.kind.is_intrinsic() {
                                         assert!(crate::obj_from_bits(field.name).is_none());
@@ -1326,6 +1270,7 @@ impl<'guard> RuntimeClassRetirement<'guard> {
 mod tests {
     use super::*;
     use crate::builtins::functions::alloc_runtime_function_obj;
+    use molt_codegen_abi::ClassScalarSlot;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static OBSERVED_CLASS: AtomicU64 = AtomicU64::new(0);
@@ -1737,14 +1682,12 @@ mod tests {
             unsafe {
                 let header = fixture.header.as_mut_ptr();
                 std::ptr::addr_of_mut!((*header).type_id).write(crate::TYPE_ID_TYPE);
-                crate::MoltHeader::initialize_refcount_before_publication(header, 1);
+                crate::MoltHeader::initialize_refcount_before_publication(header);
                 crate::MoltHeader::initialize_flags_before_publication(header, 0);
                 std::ptr::addr_of_mut!((*header).size_class).write(0);
-                std::ptr::addr_of_mut!((*header).aux_kind)
-                    .write(super::super::HEADER_AUX_KIND_NONE);
-                std::ptr::addr_of_mut!((*header).aux).write(super::super::MoltAuxWord::new(0));
+                std::ptr::addr_of_mut!((*header).aux_kind).write(super::super::HeaderAuxKind::None);
                 let ptr = fixture.words.as_mut_ptr().cast::<u8>();
-                initialize_class_declarations(ptr);
+                ClassScalarStorage::declarations(ptr).write(super::super::MoltAuxWord::new(0));
                 if has_tail {
                     class_declare(ptr, ClassDeclaration::StructSequence);
                 }

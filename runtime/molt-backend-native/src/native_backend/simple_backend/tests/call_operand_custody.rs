@@ -568,15 +568,15 @@ fn native_call_operands_execute_identity_custody() {
         )
         .replace(
             "@HOME_UNBOUND@",
-            &molt_codegen_abi::FRAME_HOME_UNBOUND.to_string(),
+            &molt_codegen_abi::FrameHomeKind::Unbound.code().to_string(),
         )
         .replace(
             "@HOME_PLAIN@",
-            &molt_codegen_abi::FRAME_HOME_PLAIN.to_string(),
+            &molt_codegen_abi::FrameHomeKind::Plain.code().to_string(),
         )
         .replace(
             "@HOME_RAW@",
-            &molt_codegen_abi::FRAME_HOME_RAW_INT.to_string(),
+            &molt_codegen_abi::FrameHomeKind::RawInt.code().to_string(),
         )
         .replace("@ABI@", molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL);
     let provider = provider.replace(
@@ -641,9 +641,9 @@ const FALSE:u64=@FALSE@;
 const METHOD_NULL:u64=@METHOD_NULL@;
 #[export_name="@ABI@"] pub static ABI:u8=0;
 // The thread record prefix compiled code addresses (molt_codegen_abi THREAD_RECORD_*).
-#[repr(C)] struct TestThreadRecord { pending: u8, invocation: u64, work: u64, frame_top: u64, arena_top: u64, arena_limit: u64, admission: u64, profile: u64, depth: u64, limit: u64, terminal_release: u64, object_class: u64, gc_record: u64, missing_slot: u64 }
+@THREAD_RECORD_STORAGE@
 static WORK_WORD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static mut PENDING_RECORD: TestThreadRecord = TestThreadRecord { pending: 0, invocation: 0, work: 0, frame_top: 0, arena_top: 0, arena_limit: 0, admission: 0, profile: 0, depth: 0, limit: 0, terminal_release: 0, object_class: 0, gc_record: 0, missing_slot: 0 };
+static mut PENDING_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 // The runtime's recursion limit; a guard case lowers it to the depth.
 static LIMIT:AtomicU64=AtomicU64::new(1000);
 static ATTEMPTS:AtomicU64=AtomicU64::new(0);
@@ -722,7 +722,7 @@ pub extern "C" fn attached_molt_async_work_poll_and_exception_pending(_context: 
     molt_async_work_poll_and_exception_pending()
 }
 pub fn molt_async_work_poll_and_exception_pending() ->u64 {molt_exception_pending()}
-fn fixture_thread_record() ->u64 {unsafe { PENDING_RECORD.work = core::ptr::addr_of!(WORK_WORD) as u64; PENDING_RECORD.frame_top = core::ptr::addr_of_mut!(HOME) as u64; PENDING_RECORD.limit = core::ptr::addr_of!(LIMIT) as u64; } core::ptr::addr_of!(PENDING_RECORD) as u64}
+fn fixture_thread_record() ->u64 {unsafe { *FixtureThreadRecord::work(core::ptr::addr_of_mut!(PENDING_RECORD)) = core::ptr::addr_of!(WORK_WORD) as u64; *FixtureThreadRecord::frame_top(core::ptr::addr_of_mut!(PENDING_RECORD)) = core::ptr::addr_of_mut!(HOME) as u64; *FixtureThreadRecord::limit(core::ptr::addr_of_mut!(PENDING_RECORD)) = core::ptr::addr_of!(LIMIT) as u64; } core::ptr::addr_of!(PENDING_RECORD) as u64}
 #[export_name = "molt_is_truthy@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_is_truthy(_context: u64, _arg0: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -734,7 +734,7 @@ pub extern "C" fn attached_molt_raise_recursion_error(_context: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_raise_recursion_error()
 }
-pub fn molt_raise_recursion_error() ->u64 {ERROR.store(0xc000,SeqCst);unsafe{PENDING_RECORD.pending=1;}NONE}
+pub fn molt_raise_recursion_error() ->u64 {ERROR.store(0xc000,SeqCst);unsafe{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD))=1;}NONE}
 #[export_name = "molt_function_direct_call_eligible@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_function_direct_call_eligible(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -824,9 +824,9 @@ pub extern "C" fn attached_molt_call_inputs_release(_context: u64, _arg0: u64, _
 pub fn molt_call_inputs_release(_:u64,_:u64,_:u64)  {
  panic!("only a failed box skipped a call after its inputs were boxed, and a box never fails");
 }
-#[no_mangle] pub extern "C" fn custody_reset(mode:u64,guard:u64){for value in [&ATTEMPTS,&CALLS,&ERROR,&FIRST,&SECOND,&RESULT]{value.store(0,SeqCst);}unsafe{PENDING_RECORD.pending=0;}EXISTING.store(u64::from(mode!=3),SeqCst);OTHER.store(u64::from(mode<2),SeqCst);LIMIT.store(if guard!=0{0}else{1000},SeqCst);unsafe{PENDING_RECORD.depth=0;}}
-#[no_mangle] pub extern "C" fn custody_check(boxes:u64,guard:u64){assert_eq!(CALLS.load(SeqCst),u64::from(guard==0));assert_eq!(ATTEMPTS.load(SeqCst),boxes);assert_eq!(ERROR.load(SeqCst),if guard!=0{0xc000}else{0});for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"owner escaped operation");}assert_eq!(unsafe{PENDING_RECORD.depth},0,"the recursion charge is balanced");}
-#[no_mangle] pub extern "C" fn custody_prefix_reset(present:u64,fail:u64){PREFIX_PUSHES.store(0,SeqCst);PREFIX_FAIL.store(fail,SeqCst);EXISTING.store(present,SeqCst);ERROR.store(0,SeqCst);unsafe{PENDING_RECORD.pending=0;}}
+#[no_mangle] pub extern "C" fn custody_reset(mode:u64,guard:u64){for value in [&ATTEMPTS,&CALLS,&ERROR,&FIRST,&SECOND,&RESULT]{value.store(0,SeqCst);}unsafe{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD))=0;}EXISTING.store(u64::from(mode!=3),SeqCst);OTHER.store(u64::from(mode<2),SeqCst);LIMIT.store(if guard!=0{0}else{1000},SeqCst);unsafe{*FixtureThreadRecord::depth(core::ptr::addr_of_mut!(PENDING_RECORD))=0;}}
+#[no_mangle] pub extern "C" fn custody_check(boxes:u64,guard:u64){assert_eq!(CALLS.load(SeqCst),u64::from(guard==0));assert_eq!(ATTEMPTS.load(SeqCst),boxes);assert_eq!(ERROR.load(SeqCst),if guard!=0{0xc000}else{0});for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"owner escaped operation");}assert_eq!(unsafe{*FixtureThreadRecord::depth(core::ptr::addr_of_mut!(PENDING_RECORD))},0,"the recursion charge is balanced");}
+#[no_mangle] pub extern "C" fn custody_prefix_reset(present:u64,fail:u64){PREFIX_PUSHES.store(0,SeqCst);PREFIX_FAIL.store(fail,SeqCst);EXISTING.store(present,SeqCst);ERROR.store(0,SeqCst);unsafe{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD))=0;}}
 #[export_name = "molt_callargs_push_pos@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_callargs_push_pos(_context: u64, _arg0: u64, _arg1: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -834,7 +834,7 @@ pub extern "C" fn attached_molt_callargs_push_pos(_context: u64, _arg0: u64, _ar
 }
 pub fn molt_callargs_push_pos(builder:u64,receiver:u64) ->u64 {
  assert_eq!((builder,receiver),(0x777,@PTR_501@));assert_eq!(PREFIX_PUSHES.fetch_add(1,SeqCst),0);assert_eq!(EXISTING.load(SeqCst),1);
- if PREFIX_FAIL.load(SeqCst)!=0{ERROR.store(0xbad,SeqCst);unsafe{PENDING_RECORD.pending=1;}}else{molt_inc_ref_obj(receiver);}NONE
+ if PREFIX_FAIL.load(SeqCst)!=0{ERROR.store(0xbad,SeqCst);unsafe{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD))=1;}}else{molt_inc_ref_obj(receiver);}NONE
 }
 #[no_mangle] pub extern "C" fn custody_prefix_check(present:u64,fail:u64){
  assert_eq!(PREFIX_PUSHES.load(SeqCst),present);assert_eq!(ERROR.load(SeqCst),if present!=0&&fail!=0{0xbad}else{0});

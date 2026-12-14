@@ -162,7 +162,7 @@ pub(super) fn importlib_zip_source_exec_payload_checked(
     inner_path: &str,
     spec_is_package: bool,
 ) -> Result<ImportlibZipSourceExecPayload, u64> {
-    let allowed = has_capability(_py, "fs.read");
+    let allowed = has_capability(_py, crate::CapabilityId::FsRead);
     audit_capability_decision(
         "importlib.zip.source_exec_payload",
         "fs.read",
@@ -186,7 +186,7 @@ pub(super) fn importlib_extension_loader_resolution_checked(
     path: &str,
     spec_is_package: bool,
 ) -> Result<SourceLoaderResolution, u64> {
-    let allowed = has_capability(_py, "fs.read");
+    let allowed = has_capability(_py, crate::CapabilityId::FsRead);
     audit_capability_decision(
         "importlib.extension_loader_payload",
         "fs.read",
@@ -403,15 +403,16 @@ pub(in crate::builtins::platform) fn importlib_exec_extension_impl(
                 &contract.init_symbol,
             ) {
                 Ok(()) => return Ok(()),
-                Err(msg) => {
+                Err(error) => {
                     if exception_pending(_py) {
                         return Err(MoltObject::none().bits());
                     }
+                    let detail = error.diagnostic(&contract.init_symbol);
                     return Err(raise_exception::<_>(
                         _py,
                         BuiltinExc::ImportError,
                         &format!(
-                            "failed to load libmolt source extension {module_name:?} from {path:?}: {msg}"
+                            "failed to load libmolt source extension {module_name:?} from {path:?}: {detail}"
                         ),
                     ));
                 }
@@ -453,15 +454,10 @@ pub(in crate::builtins::platform) fn importlib_exec_extension_impl(
                 "C extension execution returned a non-None result",
             ));
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(all(feature = "cext_loader", not(target_arch = "wasm32"))))]
-    Err(importlib_extension_exec_unavailable(
-        _py,
-        module_name,
-        path,
-        "extension",
-    ))
+    Err(importlib_extension_exec_unavailable(_py, module_name, path))
 }
 
 pub(crate) fn molt_importlib_extension_loader_create_module_attached_body(
@@ -504,7 +500,7 @@ pub(crate) fn molt_importlib_extension_loader_create_module_attached_body(
                     "process-static C extensions require the primary runtime",
                 );
             }
-            return match unsafe {
+            match unsafe {
                 molt_cpython_abi::loader::create_cpython_extension(
                     std::path::Path::new(&path),
                     &module_name,
@@ -527,10 +523,10 @@ pub(crate) fn molt_importlib_extension_loader_create_module_attached_body(
                         )
                     }
                 }
-            };
+            }
         }
         #[cfg(not(all(feature = "cext_loader", not(target_arch = "wasm32"))))]
-        importlib_extension_exec_unavailable(_py, &module_name, &path, "extension")
+        importlib_extension_exec_unavailable(_py, &module_name, &path)
     })
 }
 
@@ -933,7 +929,7 @@ pub(crate) fn molt_importlib_zip_read_entry_attached_body(
     inner_path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision(
             "importlib.zip.read_entry",
             "fs.read",
@@ -981,7 +977,7 @@ pub(crate) fn molt_importlib_read_file_attached_body(
     path_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let allowed = has_capability(_py, "fs.read");
+        let allowed = has_capability(_py, crate::CapabilityId::FsRead);
         audit_capability_decision("importlib.read_file", "fs.read", AuditArgs::None, allowed);
         if !allowed {
             return raise_exception::<_>(

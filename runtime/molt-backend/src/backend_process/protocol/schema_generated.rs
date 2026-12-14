@@ -199,6 +199,7 @@ pub(crate) enum ProgramRootKind {
     Stdlib,
     Alias,
     Search,
+    Upstream,
 }
 
 /// An unresolved selector after command and configuration precedence has been applied.
@@ -291,6 +292,18 @@ pub(crate) struct SyntaxFactsSource {
     pub(crate) package: Option<String>,
     /// A native support slice's sorted binding roots; empty for the complete source. The namespace summary describes the slice.
     pub(crate) support_roots: Vec<String>,
+}
+
+/// The pinned CPython Lib that supplies the listed modules. Discovery resolves each listed module only there, and admits a file only if its bytes match the backend's pinned SHA-256 for that release and module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpstreamStdlib {
+    /// The exact CPython release, for example 3.15.2; it must belong to the target minor.
+    pub(crate) release: String,
+    /// The index of the upstream root that holds that release's Lib directory.
+    pub(crate) root: u32,
+    /// The modules the pinned inventory supplies from Lib; each must have a pinned digest.
+    pub(crate) modules: Vec<String>,
 }
 
 /// One discovery wave: every newly admitted source, described for one target minor.
@@ -1029,6 +1042,7 @@ pub(crate) struct ProgramFilesystemInputs {
     pub(crate) external_packages: Vec<String>,
     /// Present when the stdlib root is a sealed SDK; absent members are refused, not looked up.
     pub(crate) stdlib_members: Option<Vec<ProgramSdkMember>>,
+    pub(crate) upstream_stdlib: Option<UpstreamStdlib>,
     pub(crate) explicit_roots: Vec<String>,
     pub(crate) core_roots: Vec<String>,
     pub(crate) spawn_root: Option<String>,
@@ -1063,6 +1077,8 @@ pub(crate) struct ProgramNamedWriter {
 pub(crate) struct ProgramNamespacePremise {
     /// Names code outside the module writes into its namespace; absent when a written name is computed.
     pub(crate) foreign_writes: Option<Vec<String>>,
+    /// The first site that writes a computed name into the namespace, when `foreign_writes` is absent.
+    pub(crate) foreign_writer: Option<String>,
     pub(crate) member_writes: Vec<u64>,
     pub(crate) entry_member_writes: Vec<u64>,
     pub(crate) noncanonical_imports: Vec<String>,

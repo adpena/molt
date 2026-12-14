@@ -3,7 +3,6 @@
 //! ordinary module location publisher consumes the end-line facts after assembly.
 mod calls;
 mod comprehensions;
-mod loops;
 mod module_initializer;
 mod patterns;
 mod protected;
@@ -17,7 +16,7 @@ pub use module_initializer::{
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
-pub use publication::{AllocationRows, FieldRows, SourceFrameBody, SourceOperationFacts};
+pub use publication::{SourceFrameBody, SourceOperationFacts};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +26,7 @@ use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
 use molt_discovery::catalog_generated::{ContainerMethod, DictLookup, SyntaxMember};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
+use molt_discovery::facts::result::Kind as ResultKind;
 use molt_discovery::{
     BoolOp, CmpOp, Constant, ConversionFlag, Ctx, Node, NodeId, Position, SourceKey, TargetMinor,
     Tree, UnaryOp,
@@ -41,6 +41,11 @@ use molt_ir::tir::op_kinds_generated::{
 };
 use molt_ir::{CallArgumentForm, OpIR, OpKind, ParameterCustody};
 use serde::{Serialize, Serializer, ser::SerializeMap};
+
+/// The SimpleIR type hint of a value whose builtin kind the emitter proves.
+pub(crate) fn kind_hint(kind: ResultKind) -> Option<String> {
+    Some(kind.name().to_owned())
+}
 
 /// Only source nodes that introduced callable activations appear in the census.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,32 +85,37 @@ pub struct CallableBody {
     /// Only the uses in `captures` require a graph choice about ownership.
     pub reads: Vec<SourceKey>,
     pub captures: Vec<CaptureSite>,
-    pub calls: Vec<DeclarationCall>,
-    pub fields: Vec<ReceiverField>,
+    pub declines: Vec<DeclinedClassFact>,
     pub ops: Vec<SourceOp>,
     pub nested: Option<Box<NestedBody>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_module_imports: Vec<ImportDependency>,
 }
 
-/// Declaration facts settle after source emission. These are relocation
-/// slots, never guesses about the value returned by a global lookup.
-pub struct DeclarationCall {
-    pub row: usize,
-    pub call: SourceKey,
-    pub read: SourceKey,
-    pub binding: String,
-    pub positional: Option<usize>,
-    pub scratch: String,
+/// A call of a module-global name or an attribute of the first parameter or
+/// of a constructed object: a site that a fact Rust does not hold yet (the
+/// callee's entry or constructor plan, or the class field layout) could make
+/// direct. It stays a
+/// generic call or attribute operation, and the build names the loss.
+pub struct DeclinedClassFact {
+    pub line: Option<u32>,
+    pub missing: MissingClassFact,
+    pub name: String,
 }
 
-pub struct ReceiverField {
-    pub row: usize,
-    /// None denotes the first entry operand. A call denotes the unique
-    /// reaching constructor expression, before any class proof is applied.
-    pub constructor: Option<SourceKey>,
-    pub attribute: String,
-    pub scratch: String,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MissingClassFact {
+    FieldLayout,
+    CallTarget,
+}
+
+impl MissingClassFact {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FieldLayout => "field_layout",
+            Self::CallTarget => "call_target",
+        }
+    }
 }
 
 /// A lexical operand may need an owned value across callbacks. The module's
@@ -295,7 +305,7 @@ struct Selection {
 #[derive(Clone, Copy)]
 enum FieldReceiver {
     FirstParameter,
-    Constructed(SourceKey),
+    Constructed,
 }
 
 /// A target after its receiver and key have been evaluated. Augmented
@@ -453,12 +463,14 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
-    calls: Vec<DeclarationCall>,
-    fields: Vec<ReceiverField>,
+    declines: Vec<DeclinedClassFact>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
     regions: Vec<Region<'t>>,
+    /// Structured loops open in the operation stream. A cleanup suite that
+    /// a transfer inlines can sit inside loops its own regions no longer list.
+    loop_depth: usize,
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
@@ -471,7 +483,7 @@ struct Emitter<'t> {
     stateful: Option<module_initializer::StatefulFrame<'t>>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     // Only the ordinary declaration owner can bind constructor and field sites.
-    record_relocations: bool,
+    diagnose_class_facts: bool,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
@@ -533,12 +545,12 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
-            calls: Vec::new(),
-            fields: Vec::new(),
+            declines: Vec::new(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
             regions: Vec::new(),
+            loop_depth: 0,
             module: None,
             namespace: None,
             class_namespace: None,
@@ -548,7 +560,7 @@ impl<'t> Emitter<'t> {
             type_names: Vec::new(),
             stateful: None,
             callable_scope: None,
-            record_relocations: false,
+            diagnose_class_facts: false,
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
             module_imports,
@@ -642,7 +654,7 @@ impl<'t> Emitter<'t> {
         for name in &variables[parameters.len()..] {
             emitter.local_slot(name);
         }
-        emitter.record_relocations = context.is_none();
+        emitter.diagnose_class_facts = context.is_none();
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(NO_FRAME_FAILURE);
@@ -739,8 +751,7 @@ impl<'t> Emitter<'t> {
             locals: emitter.locals,
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
-            calls: emitter.calls,
-            fields: emitter.fields,
+            declines: emitter.declines,
             ops: emitter.ops,
             nested: None,
             used_global_slots: emitter.used_global_slots,
@@ -1106,7 +1117,7 @@ impl<'t> Emitter<'t> {
     fn begin_if(&mut self, truth: String, pos: Option<Position>) {
         let mut op = OpIR::new(OpKind::If);
         op.args = Some(vec![truth]);
-        op.type_hint = Some("bool".into());
+        op.type_hint = kind_hint(ResultKind::Bool);
         self.push(op, pos);
     }
 
@@ -1194,16 +1205,7 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        if !is_async
-            && orelse.is_empty()
-            && let Some(split) = self.split_count(target, iter, body)
-        {
-            return self.emit_split_count(split, target, iter, body, pos);
-        }
         let iterator = self.acquire_iterator(iter, is_async, pos)?;
-        if !is_async && let Some(reduction) = self.reduction(target, iter, body) {
-            self.reduce_chunks(reduction, &iterator, pos);
-        }
         let entry = self.begin_iteration(target, &iterator, is_async, pos)?;
         self.finish_loop(body, orelse, entry, Some(iterator), pos)
     }
@@ -1253,7 +1255,7 @@ impl<'t> Emitter<'t> {
         let done = self.iteration_result(&pair, done, Some(pos));
         let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
         exhausted.args = Some(vec![done]);
-        exhausted.type_hint = Some("bool".into());
+        exhausted.type_hint = kind_hint(ResultKind::Bool);
         self.push(exhausted, Some(pos));
         let value = self.iteration_result(&pair, item, Some(pos));
         self.assign_target(target, value, pos)?;
@@ -1263,7 +1265,7 @@ impl<'t> Emitter<'t> {
     fn iteration_result(&mut self, pair: &str, index: String, pos: Option<Position>) -> String {
         let mut op = OpIR::new(OpKind::Index);
         op.args = Some(vec![pair.to_owned(), index]);
-        op.cold_mut().container_type = Some("tuple".into());
+        op.cold_mut().container_type = Some(ResultKind::Tuple.name().to_owned());
         self.value(op, pos).name
     }
 
@@ -1274,26 +1276,11 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        if orelse.is_empty()
-            && let Some(plan) = self.counted_loop(test, body)
-        {
-            return self.emit_counted_loop(plan, test, body, pos);
-        }
-        self.ordinary_while(test, body, orelse, pos)
-    }
-
-    fn ordinary_while(
-        &mut self,
-        test: NodeId,
-        body: &[NodeId],
-        orelse: &[NodeId],
-        pos: Position,
-    ) -> Lowered<StatementExit> {
         let entry = self.begin_loop(pos);
         let keep_going = self.condition(test)?;
         let mut done = OpIR::new(OpKind::LoopBreakIfFalse);
         done.args = Some(vec![keep_going.name]);
-        done.type_hint = Some("bool".into());
+        done.type_hint = kind_hint(ResultKind::Bool);
         self.push(done, Some(pos));
         self.finish_loop(body, orelse, entry, None, pos)
     }
@@ -1306,21 +1293,32 @@ impl<'t> Emitter<'t> {
         iterator: Option<String>,
         pos: Position,
     ) -> Lowered<StatementExit> {
+        self.loop_depth += 1;
         self.regions.push(Region::Loop {
             iterator,
             after_else: None,
+            depth: self.loop_depth,
+            continue_label: None,
         });
-        if self.branch(body, pos)? == StatementExit::Normal {
+        let exit = self.branch(body, pos);
+        self.loop_depth -= 1;
+        if exit? == StatementExit::Normal {
             self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
         }
-        self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
         let Some(Region::Loop {
             iterator,
             after_else,
+            continue_label,
+            ..
         }) = self.regions.pop()
         else {
             unreachable!("open loop")
         };
+        if let Some(label) = continue_label {
+            self.emit_label(OpKind::Label, label, Some(pos));
+            self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
+        }
+        self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
         if let Some(iterator) = iterator {
             // END_FOR releases the iterator before entering the else suite.
             self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
@@ -1664,14 +1662,6 @@ impl<'t> Emitter<'t> {
         Ok(())
     }
 
-    /// A guard may inspect a fast local ahead of the source operation only
-    /// if the read cannot raise or observe a callback. Check both dictionary
-    /// and key by slot, not by the spelling of the target expression.
-    fn stable_slot(&self, id: NodeId) -> Option<usize> {
-        let slot = self.fast_slot(id)?;
-        (self.homes[slot] != Home::MaybeUnbound).then_some(slot)
-    }
-
     fn fast_slot(&self, id: NodeId) -> Option<usize> {
         if self.class_namespace.is_some() || self.stateful.is_some() {
             return None;
@@ -1718,98 +1708,7 @@ impl<'t> Emitter<'t> {
         .then_some((*value, *pairs))
     }
 
-    fn increment_operands(
-        &self,
-        targets: &[NodeId],
-        value: NodeId,
-        loop_key: Option<usize>,
-    ) -> Option<[NodeId; 3]> {
-        let [target] = targets else { return None };
-        let Node::Subscript {
-            value: dest,
-            slice: index,
-            ..
-        } = self.tree.node(*target)
-        else {
-            return None;
-        };
-        let Node::BinOp {
-            left,
-            op: Operator::Add,
-            right,
-        } = self.tree.node(value)
-        else {
-            return None;
-        };
-        let Node::Call {
-            func,
-            args,
-            keywords,
-        } = self.tree.node(*left)
-        else {
-            return None;
-        };
-        let Node::Attribute {
-            value: receiver,
-            attr,
-            ..
-        } = self.tree.node(*func)
-        else {
-            return None;
-        };
-        let [key, default] = args.as_slice() else {
-            return None;
-        };
-        if !keywords.is_empty()
-            || DictLookup::from_source(attr) != Some(DictLookup::Get)
-            || !matches!(self.tree.node(*default), Node::Constant { value: Constant::Int(n) } if n.as_i64() == Some(0))
-            || self.stable_slot(*dest)? != self.stable_slot(*receiver)?
-            || self.fast_slot(*index)? != self.fast_slot(*key)?
-        {
-            return None;
-        }
-        if let Some(slot) = loop_key {
-            if self.fast_slot(*key)? != slot
-                || self.fast_slot(*receiver)? == slot
-                || self.fast_slot(*right) == Some(slot)
-            {
-                return None;
-            }
-        } else {
-            self.stable_slot(*key)?;
-        }
-        match self.tree.node(*right) {
-            Node::Constant {
-                value: Constant::True | Constant::False,
-            } => {}
-            Node::Constant {
-                value: Constant::Int(n),
-            } if n
-                .as_i64()
-                .is_some_and(|n| (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(&n)) => {}
-            _ => {
-                self.stable_slot(*right)?;
-            }
-        }
-        Some([*receiver, *key, *right])
-    }
-
     fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
-        // Successful admission proves exact dict, string key and integer
-        // arithmetic without callbacks. On decline no effect committed.
-        let increment = self.increment_operands(targets, value, None);
-        if let Some([receiver, key, delta]) = increment {
-            let dict = self.expression(receiver)?;
-            let key = self.expression(key)?;
-            let step = self.expression(delta)?;
-            let done = self.emit_value(
-                OpKind::DictStrIntInc,
-                [dict.name, key.name, step.name],
-                Some(pos),
-            );
-            let declined = self.emit_value(OpKind::Not, [done], Some(pos));
-            self.begin_if(declined, Some(pos));
-        }
         let result = self.captured_expression(value)?;
         for &target in targets {
             self.assign_target(target, result.name.clone(), pos)?;
@@ -1818,9 +1717,6 @@ impl<'t> Emitter<'t> {
             && let Some(slot) = self.fast_slot(*target)
         {
             self.homes[slot] = Home::Stored(value);
-        }
-        if increment.is_some() {
-            self.push(OpIR::new(OpKind::EndIf), Some(pos));
         }
         Ok(())
     }
@@ -1887,7 +1783,7 @@ impl<'t> Emitter<'t> {
     // Capture provenance with the receiver, before an augmented RHS can
     // rebind its home. The store still targets the originally loaded object.
     fn field_receiver(&self, receiver: NodeId) -> Option<FieldReceiver> {
-        if !self.record_relocations || !self.inline_slots.is_empty() {
+        if !self.diagnose_class_facts || !self.inline_slots.is_empty() {
             return None;
         }
         let slot = self.fast_slot(receiver)?;
@@ -1896,24 +1792,23 @@ impl<'t> Emitter<'t> {
             Home::Stored(value)
                 if !self.writable_frame && matches!(self.tree.node(value), Node::Call { .. }) =>
             {
-                Some(FieldReceiver::Constructed(self.tree.source_key(value)))
+                Some(FieldReceiver::Constructed)
             }
             _ => None,
         }
     }
 
     fn receiver_field(&mut self, receiver: Option<FieldReceiver>, attr: &str) {
-        let constructor = match receiver {
-            Some(FieldReceiver::FirstParameter) => None,
-            Some(FieldReceiver::Constructed(site)) => Some(site),
-            None => return,
-        };
-        let scratch = self.temp();
-        self.fields.push(ReceiverField {
-            row: self.ops.len(),
-            constructor,
-            attribute: attr.to_owned(),
-            scratch,
+        if receiver.is_some() {
+            self.decline(MissingClassFact::FieldLayout, attr);
+        }
+    }
+
+    fn decline(&mut self, missing: MissingClassFact, name: &str) {
+        self.declines.push(DeclinedClassFact {
+            line: self.current_line,
+            missing,
+            name: name.to_owned(),
         });
     }
 
@@ -2565,12 +2460,12 @@ impl<'t> Emitter<'t> {
                 ctx: Ctx::Load,
             }
             | Node::Set { elts } => {
-                let (kind, hint) = match self.tree.node(id) {
-                    Node::Tuple { .. } => (OpKind::TupleNew, "tuple"),
-                    Node::List { .. } => (OpKind::ListNew, "list"),
-                    _ => (OpKind::SetNew, "set"),
+                let kind = match self.tree.node(id) {
+                    Node::Tuple { .. } => OpKind::TupleNew,
+                    Node::List { .. } => OpKind::ListNew,
+                    _ => OpKind::SetNew,
                 };
-                self.sequence_display(kind, hint, elts, None, pos)
+                self.sequence_display(kind, elts, None, pos)
             }
             Node::Dict { keys, values } => self.dict_display(keys, values, pos),
             Node::Call {
@@ -2588,7 +2483,6 @@ impl<'t> Emitter<'t> {
     fn sequence_display(
         &mut self,
         kind: OpKind,
-        hint: &str,
         elts: &[NodeId],
         trailing: Option<String>,
         pos: Option<Position>,
@@ -2606,17 +2500,17 @@ impl<'t> Emitter<'t> {
         }
         if prefix == elts.len() {
             operands.extend(trailing);
-            return Ok(self.collection(kind, hint, operands, pos));
+            return Ok(self.collection(kind, operands, pos));
         }
         let (collection, add, extend) = if kind == OpKind::SetNew {
             (
-                self.collection(kind, hint, operands, pos),
+                self.collection(kind, operands, pos),
                 OpKind::SetAdd,
                 OpKind::SetUpdate,
             )
         } else {
             (
-                self.collection(OpKind::ListNew, "list", operands, pos),
+                self.collection(OpKind::ListNew, operands, pos),
                 OpKind::ListAppend,
                 OpKind::ListExtend,
             )
@@ -2653,9 +2547,8 @@ impl<'t> Emitter<'t> {
         let mut start = 0;
         while start < keys.len() {
             if keys[start].is_none() {
-                let target = result.get_or_insert_with(|| {
-                    self.collection(OpKind::DictNew, "dict", Vec::new(), pos)
-                });
+                let target =
+                    result.get_or_insert_with(|| self.collection(OpKind::DictNew, Vec::new(), pos));
                 let source = self.captured_expression(values[start])?;
                 self.emit_effect(OpKind::DictUnpack, [target.name.clone(), source.name], pos);
                 start += 1;
@@ -2672,8 +2565,7 @@ impl<'t> Emitter<'t> {
             }
             let large = 2 * (end - start) > STACK_USE_GUIDELINE;
             let mut pairs = Vec::new();
-            let incremental =
-                large.then(|| self.collection(OpKind::DictNew, "dict", Vec::new(), pos));
+            let incremental = large.then(|| self.collection(OpKind::DictNew, Vec::new(), pos));
             for i in start..end {
                 let key = self.captured_expression(keys[i].expect("explicit dictionary key"))?;
                 let value = self.captured_expression(values[i])?;
@@ -2687,8 +2579,7 @@ impl<'t> Emitter<'t> {
                     pairs.extend([key.name, value.name]);
                 }
             }
-            let part =
-                incremental.unwrap_or_else(|| self.collection(OpKind::DictNew, "dict", pairs, pos));
+            let part = incremental.unwrap_or_else(|| self.collection(OpKind::DictNew, pairs, pos));
             if let Some(dict) = &result {
                 self.emit_effect(OpKind::DictUnpack, [dict.name.clone(), part.name], pos);
             } else {
@@ -2696,19 +2587,26 @@ impl<'t> Emitter<'t> {
             }
             start = end;
         }
-        Ok(result.unwrap_or_else(|| self.collection(OpKind::DictNew, "dict", Vec::new(), pos)))
+        Ok(result.unwrap_or_else(|| self.collection(OpKind::DictNew, Vec::new(), pos)))
     }
 
+    /// A display's result kind follows from its constructor alone.
     fn collection(
         &mut self,
         kind: OpKind,
-        hint: &str,
         operands: Vec<String>,
         pos: Option<Position>,
     ) -> Operand {
+        let result = match kind {
+            OpKind::TupleNew => ResultKind::Tuple,
+            OpKind::ListNew => ResultKind::List,
+            OpKind::SetNew => ResultKind::Set,
+            OpKind::DictNew => ResultKind::Dict,
+            _ => unreachable!("collection constructor"),
+        };
         let mut op = OpIR::new(kind);
         op.args = Some(operands);
-        op.type_hint = Some(hint.into());
+        op.type_hint = Some(result.name().to_owned());
         self.value(op, pos)
     }
 
@@ -2779,7 +2677,6 @@ impl<'t> Emitter<'t> {
         }
         let items = self.collection(
             OpKind::TupleNew,
-            "tuple",
             parts.into_iter().map(|part| part.name).collect(),
             pos,
         );
@@ -2820,7 +2717,7 @@ impl<'t> Emitter<'t> {
         keywords: &[NodeId],
         pos: Option<Position>,
     ) -> Lowered<Operand> {
-        use molt_codegen_abi::object_lifecycle::TYPE_TAG_TUPLE;
+        use molt_codegen_abi::BuiltinTypeTag;
         use molt_discovery::call_arguments::{Step, steps};
         let (callable, mut builder) = match target {
             BuilderTarget::Expanded(callable) => (callable, None),
@@ -2841,7 +2738,7 @@ impl<'t> Emitter<'t> {
                     materialize_tuple,
                 } => {
                     if materialize_tuple {
-                        let tag = self.int(TYPE_TAG_TUPLE);
+                        let tag = self.int(BuiltinTypeTag::Tuple as i64);
                         let constructor = self.emit_value(OpKind::BuiltinType, [tag], pos);
                         let iterable = std::mem::take(&mut values[index]);
                         values[index] =

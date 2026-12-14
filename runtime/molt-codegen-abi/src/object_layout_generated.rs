@@ -34,23 +34,46 @@ pub const QNAN_TAG_PTR_I64: i64 = (QNAN | TAG_PTR) as i64;
 pub const TAG_PENDING: u64 = 0x0005000000000000;
 pub const QNAN_TAG_PENDING_I64: i64 = (QNAN | TAG_PENDING) as i64;
 
-pub const HEADER_LAYOUT_FINGERPRINT: u64 = 0xafa3af7c516e4a37;
-pub const HEADER_SIZE_BYTES: i32 = 24;
+pub const HEADER_LAYOUT_FINGERPRINT: u64 = 0xa426937b3c7f208c;
+pub const HEADER_SIZE_BYTES: i32 = 16;
 pub const HEADER_ALLOC_ALIGN_BYTES: usize = 8;
-pub const HEADER_TYPE_ID_OFFSET: i32 = -24;
-pub const HEADER_REFCOUNT_OFFSET: i32 = -20;
-pub const HEADER_FLAGS_OFFSET: i32 = -16;
-pub const HEADER_SIZE_CLASS_OFFSET: i32 = -12;
-pub const HEADER_AUX_KIND_OFFSET: i32 = -10;
-pub const HEADER_AUX_OFFSET: i32 = -8;
+pub const HEADER_TYPE_ID_OFFSET: i32 = -16;
+pub const HEADER_REFCOUNT_OFFSET: i32 = -12;
+pub const HEADER_FLAGS_OFFSET: i32 = -8;
+pub const HEADER_SIZE_CLASS_OFFSET: i32 = -4;
+pub const HEADER_AUX_KIND_OFFSET: i32 = -2;
 pub const HEADER_TYPE_ID_REFCOUNT_SHIFT: u32 = 32;
 pub const HEADER_FLAGS_SIZE_CLASS_SHIFT: u32 = 32;
 pub const HEADER_FLAGS_AUX_KIND_SHIFT: u32 = 48;
 pub const HEADER_SIZE_CLASS_AUX_KIND_SHIFT: u32 = 16;
-pub const HEADER_AUX_KIND_NONE: u16 = 0;
-pub const HEADER_AUX_KIND_CLASS_INLINE: u16 = 1;
-pub const HEADER_AUX_KIND_STATE_INLINE: u16 = 2;
-pub const HEADER_AUX_KIND_SIDECAR: u16 = 3;
+pub const HEADER_FLAGS_AUX_KIND_MASK: u64 = 0xffff << HEADER_FLAGS_AUX_KIND_SHIFT;
+
+/// The meaning of the managed header's auxiliary word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum HeaderAuxKind {
+    None = 0,
+    ClassInline = 1,
+    StateInline = 2,
+    Sidecar = 3,
+}
+impl HeaderAuxKind {
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+}
+
+/// A class or state word in the prefix preceding the optional GC head.
+pub const INLINE_AUX_WORD_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES;
+
+pub const fn inline_aux_prefix_bytes(has_gc_head: bool) -> usize {
+    INLINE_AUX_WORD_BYTES + if has_gc_head { GC_HEAD_BYTES } else { 0 }
+}
+
+pub const fn inline_aux_payload_offset(has_gc_head: bool) -> i32 {
+    -HEADER_SIZE_BYTES - inline_aux_prefix_bytes(has_gc_head) as i32
+}
+
 pub const HEADER_CLASS_WORD_BORROWED: u64 = 1;
 pub const HEADER_CLASS_WORD_TAG_MASK: u64 = 7;
 pub const HEADER_CLASS_WORD_BITS_MASK: u64 = !HEADER_CLASS_WORD_TAG_MASK;
@@ -87,6 +110,8 @@ pub const HEADER_FLAG_GC_PINNED: u32 = 1 << 28;
 pub const HEADER_FLAG_GC_UNPUBLISHED: u32 = 1 << 29;
 pub const HEADER_FLAG_DEALLOCATING: u32 = 1 << 30;
 pub const HEADER_FLAG_IS_WEAKREF: u32 = 1 << 31;
+pub const REFCOUNT_DEAD: u32 = 0;
+pub const REFCOUNT_SINGLE_OWNER: u32 = 1;
 pub const IMMORTAL_REFCOUNT: u32 = u32::MAX;
 pub const REFCOUNT_RUNTIME_CUSTODY: u32 = 1 << 31;
 pub const REFCOUNT_OWNER_MASK: u32 = !REFCOUNT_RUNTIME_CUSTODY;
@@ -98,25 +123,21 @@ pub const COMPILED_PLAIN_REFCOUNT_WINDOW: u64 = 1 << 30;
 /// Declare the managed heap header with the runtime's storage types.
 #[macro_export]
 macro_rules! define_molt_header {
-    ($ref_count:ty, $flags:ty, $aux:ty $(,)?) => {
-        #[repr(C)]
+    ($ref_count:ty, $flags:ty $(,)?) => {
+        #[repr(C, align(8))]
         pub struct MoltHeader {
             pub type_id: u32,
             ref_count: $ref_count,
             flags: $flags,
             pub size_class: u16,
-            pub aux_kind: u16,
-            pub aux: $aux,
+            pub aux_kind: $crate::HeaderAuxKind,
         }
 
         const _: () = {
             use ::core::mem::{align_of, offset_of, size_of};
             assert!(size_of::<MoltHeader>() == $crate::HEADER_SIZE_BYTES as usize);
-            assert!(align_of::<MoltHeader>() <= $crate::HEADER_ALLOC_ALIGN_BYTES);
+            assert!(align_of::<MoltHeader>() == $crate::HEADER_ALLOC_ALIGN_BYTES);
             assert!(size_of::<MoltHeader>().is_multiple_of($crate::HEADER_ALLOC_ALIGN_BYTES));
-            assert!(size_of::<$ref_count>() == 4);
-            assert!(size_of::<$flags>() == 4);
-            assert!(size_of::<$aux>() == 8);
             assert!(
                 offset_of!(MoltHeader, type_id) as i32
                     == $crate::HEADER_SIZE_BYTES + $crate::HEADER_TYPE_ID_OFFSET
@@ -136,10 +157,6 @@ macro_rules! define_molt_header {
             assert!(
                 offset_of!(MoltHeader, aux_kind) as i32
                     == $crate::HEADER_SIZE_BYTES + $crate::HEADER_AUX_KIND_OFFSET
-            );
-            assert!(
-                offset_of!(MoltHeader, aux) as i32
-                    == $crate::HEADER_SIZE_BYTES + $crate::HEADER_AUX_OFFSET
             );
         };
     };
@@ -180,6 +197,43 @@ macro_rules! define_list_storage_slot {
             ::core::mem::offset_of!(ListStorageSlot<u8>, storage) as i32
                 == $crate::LIST_OBJECT_STORAGE_OFFSET
         );
+    };
+}
+
+/// Declare the tracked vector owner with its shared compiler-visible suffix.
+#[macro_export]
+macro_rules! define_tracked_vec_box {
+    ($charge:ty, $placement:ty, $lock:ty, $epoch:ty, $edges:ty, $vector:ident) => {
+        #[repr(C)]
+        struct TrackedVecBox<T> {
+            charge: $charge,
+            placement: $placement,
+            mutation_lock: $lock,
+            mutation_epoch: $epoch,
+            heap_edges: $edges,
+            vec: $vector<T>,
+        }
+
+        impl<T> TrackedVecBox<T> {
+            const VECTOR_OFFSET: usize = ::core::mem::offset_of!(Self, vec);
+        }
+
+        const _: () = {
+            use ::core::mem::{align_of, offset_of, size_of};
+            type Owner = TrackedVecBox<u64>;
+            let vector = Owner::VECTOR_OFFSET as i32;
+            assert!(align_of::<Owner>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(size_of::<$epoch>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(size_of::<$edges>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(
+                offset_of!(Owner, mutation_epoch) as i32 - vector
+                    == $crate::LIST_STORAGE_MUTATION_EPOCH_OFFSET
+            );
+            assert!(
+                offset_of!(Owner, heap_edges) as i32 - vector
+                    == $crate::LIST_STORAGE_HEAP_EDGES_OFFSET
+            );
+        };
     };
 }
 
@@ -229,6 +283,714 @@ macro_rules! define_tuple_storage {
     };
 }
 
+#[repr(C, align(8))]
+pub struct CellPayload {
+    pub value_bits: u64,
+}
+
+pub const CELL_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    ::core::mem::size_of::<CellPayload>() as u64,
+    ::core::mem::align_of::<CellPayload>() as u64,
+    ::core::mem::offset_of!(CellPayload, value_bits) as u64,
+]);
+
+#[repr(C)]
+pub struct InlineBytesStorage {
+    len: usize,
+}
+
+pub const INLINE_BYTES_TERMINATOR: u8 = 0;
+pub const INLINE_BYTES_TERMINATOR_BYTES: usize = ::core::mem::size_of::<u8>();
+
+impl InlineBytesStorage {
+    pub const DATA_OFFSET: usize = ::core::mem::size_of::<Self>();
+
+    #[inline]
+    pub fn payload_size(len: usize) -> Option<usize> {
+        Self::DATA_OFFSET
+            .checked_add(len)?
+            .checked_add(INLINE_BYTES_TERMINATOR_BYTES)
+    }
+
+    /// # Safety
+    /// The pointer must address initialized inline byte storage.
+    #[inline]
+    pub unsafe fn len(object: *mut u8) -> usize {
+        unsafe { (*object.cast::<Self>()).len }
+    }
+
+    /// # Safety
+    /// The pointer must address an inline byte allocation.
+    #[inline]
+    pub unsafe fn data(object: *mut u8) -> *mut u8 {
+        unsafe { object.add(Self::DATA_OFFSET) }
+    }
+
+    /// # Safety
+    /// Exclusive storage must cover the new length and terminator.
+    #[inline]
+    pub unsafe fn initialize_len(object: *mut u8, len: usize) {
+        unsafe {
+            Self::data(object).add(len).write(INLINE_BYTES_TERMINATOR);
+            (*object.cast::<Self>()).len = len;
+        }
+    }
+}
+
+#[repr(u8)]
+enum StringAscii {
+    Unknown = 0,
+    Ascii = 1,
+    NonAscii = 2,
+}
+
+const STRING_ASCII_MASK: u8 = 0x3;
+const STRING_SIDE_CACHED: u8 = 1 << 2;
+
+/// Atomic facts after the inline string's terminator.
+#[repr(transparent)]
+pub struct StringTrailer(::core::sync::atomic::AtomicU8);
+
+impl StringTrailer {
+    pub const fn unclassified() -> Self {
+        Self(::core::sync::atomic::AtomicU8::new(
+            StringAscii::Unknown as u8,
+        ))
+    }
+
+    #[inline]
+    pub fn known_ascii(&self) -> Option<bool> {
+        let bits = self.0.load(::core::sync::atomic::Ordering::Acquire);
+        match bits & STRING_ASCII_MASK {
+            code if code == StringAscii::Unknown as u8 => None,
+            code if code == StringAscii::Ascii as u8 => Some(true),
+            code if code == StringAscii::NonAscii as u8 => Some(false),
+            _ => unreachable!("invalid string ASCII state"),
+        }
+    }
+
+    #[inline]
+    pub fn publish_ascii(&self, ascii: bool) {
+        let state = if ascii {
+            StringAscii::Ascii
+        } else {
+            StringAscii::NonAscii
+        };
+        self.0
+            .fetch_or(state as u8, ::core::sync::atomic::Ordering::Release);
+    }
+
+    #[inline]
+    pub fn mark_side_cached(&self) {
+        self.0
+            .fetch_or(STRING_SIDE_CACHED, ::core::sync::atomic::Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_side_cached(&self) -> bool {
+        self.0.load(::core::sync::atomic::Ordering::Acquire) & STRING_SIDE_CACHED != 0
+    }
+}
+
+/// Immutable binary64 components of an exact managed complex object.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ComplexParts {
+    pub re: f64,
+    pub im: f64,
+}
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MarshalTag {
+    Null = 48,
+    None = 78,
+    False = 70,
+    True = 84,
+    StopIteration = 83,
+    Ellipsis = 46,
+    Int = 105,
+    Int64 = 73,
+    Long = 108,
+    Float = 102,
+    BinaryFloat = 103,
+    Complex = 120,
+    BinaryComplex = 121,
+    Bytes = 115,
+    Unicode = 117,
+    Interned = 116,
+    Ascii = 97,
+    AsciiInterned = 65,
+    ShortAscii = 122,
+    ShortAsciiInterned = 90,
+    Tuple = 40,
+    SmallTuple = 41,
+    List = 91,
+    Dict = 123,
+    FrozenDict = 125,
+    Set = 60,
+    FrozenSet = 62,
+    Ref = 114,
+    Slice = 58,
+    Code = 99,
+}
+
+impl MarshalTag {
+    const REFERENCE: u8 = 128;
+
+    pub const fn encode(self, reference: bool) -> u8 {
+        self as u8 | if reference { Self::REFERENCE } else { 0 }
+    }
+
+    pub const fn decode(byte: u8) -> Option<(Self, bool)> {
+        let tag = match byte & !Self::REFERENCE {
+            48 => Self::Null,
+            78 => Self::None,
+            70 => Self::False,
+            84 => Self::True,
+            83 => Self::StopIteration,
+            46 => Self::Ellipsis,
+            105 => Self::Int,
+            73 => Self::Int64,
+            108 => Self::Long,
+            102 => Self::Float,
+            103 => Self::BinaryFloat,
+            120 => Self::Complex,
+            121 => Self::BinaryComplex,
+            115 => Self::Bytes,
+            117 => Self::Unicode,
+            116 => Self::Interned,
+            97 => Self::Ascii,
+            65 => Self::AsciiInterned,
+            122 => Self::ShortAscii,
+            90 => Self::ShortAsciiInterned,
+            40 => Self::Tuple,
+            41 => Self::SmallTuple,
+            91 => Self::List,
+            123 => Self::Dict,
+            125 => Self::FrozenDict,
+            60 => Self::Set,
+            62 => Self::FrozenSet,
+            114 => Self::Ref,
+            58 => Self::Slice,
+            99 => Self::Code,
+            _ => return None,
+        };
+        Some((tag, byte & Self::REFERENCE != 0))
+    }
+}
+
+/// A little-endian wire digit, independently of the runtime's integer representation.
+#[repr(transparent)]
+pub struct MarshalLongDigit(u16);
+
+impl MarshalLongDigit {
+    pub const BITS: usize = 15;
+    pub const BYTES: usize = ::core::mem::size_of::<u16>();
+    const MASK: u16 = (1 << Self::BITS) - 1;
+
+    pub const fn from_low_bits(word: u64) -> Self {
+        Self((word as u16) & Self::MASK)
+    }
+
+    pub const fn decode(bytes: [u8; Self::BYTES]) -> Option<Self> {
+        let value = u16::from_le_bytes(bytes);
+        if value <= Self::MASK {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+    pub const fn encode(self) -> [u8; Self::BYTES] {
+        self.0.to_le_bytes()
+    }
+}
+
+pub const MARSHAL_REFERENCE_LIMIT: usize = 2147483646;
+
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MarshalVersion {
+    BinaryNumbers = 2,
+    SharedReferences = 3,
+    CompactAscii = 4,
+    Slice = 5,
+    FrozenDict = 6,
+}
+
+impl MarshalVersion {
+    pub const fn is_supported_by(self, version: i32) -> bool {
+        version >= self as i32
+    }
+
+    pub const fn default_for_python_minor(minor: i64) -> Self {
+        match minor {
+            14.. => Self::Slice,
+            _ => Self::CompactAscii,
+        }
+    }
+}
+
+/// Declare the fixed memoryview fields with runtime-owned resource carriers.
+#[macro_export]
+macro_rules! define_memoryview_storage {
+    ($dimensions:ty, $exports:ty, $lease:ty) => {
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum MemoryViewKind {
+            Ordinary = 0,
+            RestrictedRelease = 1,
+            CallbackRoot = 2,
+            CallbackExpired = 3,
+            CallbackDerived = 4,
+            RestrictedCallbackRoot = 5,
+            RestrictedCallbackExpired = 6,
+            RestrictedCallbackDerived = 7,
+        }
+
+        #[repr(C)]
+        pub(crate) struct MemoryView {
+            pub(crate) owner_bits: u64,
+            pub(crate) base_bits: u64,
+            pub(crate) data: *mut u8,
+            pub(crate) offset: isize,
+            pub(crate) len: usize,
+            pub(crate) itemsize: usize,
+            pub(crate) stride: isize,
+            pub(crate) readonly: bool,
+            pub(crate) ndim: u8,
+            pub(crate) released: bool,
+            pub(crate) kind: MemoryViewKind,
+            pub(crate) _pad: [u8; 4],
+            pub(crate) format_bits: u64,
+            pub(crate) shape_ptr: *mut $dimensions,
+            pub(crate) strides_ptr: *mut $dimensions,
+            pub(crate) exports: $exports,
+            pub(crate) native_lease: ::core::option::Option<$lease>,
+        }
+
+        impl MemoryView {
+            pub(crate) const EMPTY_PADDING: [u8; 4] = [0; 4];
+        }
+    };
+}
+
+/// Lazily published tuple of remaining type parameters.
+#[repr(transparent)]
+pub struct TypeParametersCache(::core::sync::atomic::AtomicU64);
+
+impl TypeParametersCache {
+    const EMPTY_BITS: u64 = crate::box_none_bits() as u64;
+
+    pub const fn empty() -> Self {
+        Self(::core::sync::atomic::AtomicU64::new(Self::EMPTY_BITS))
+    }
+
+    #[inline]
+    pub fn load(&self) -> u64 {
+        self.0.load(::core::sync::atomic::Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn replace(&self, owned: u64) -> u64 {
+        self.0.swap(owned, ::core::sync::atomic::Ordering::AcqRel)
+    }
+
+    #[inline]
+    pub fn take(&self) -> u64 {
+        self.replace(Self::EMPTY_BITS)
+    }
+}
+
+#[repr(C)]
+pub struct GenericAliasPayload {
+    pub origin: u64,
+    pub args: u64,
+    pub parameters: TypeParametersCache,
+}
+const _: () = assert!(::core::mem::size_of::<GenericAliasPayload>() == 24);
+
+impl GenericAliasPayload {
+    #[inline]
+    pub fn argument_values(&self) -> [u64; 2] {
+        [self.origin, self.args]
+    }
+
+    #[inline]
+    pub fn take_arguments(&mut self) -> [u64; 2] {
+        let absent = crate::box_none_bits() as u64;
+        [
+            ::core::mem::replace(&mut self.origin, absent),
+            ::core::mem::replace(&mut self.args, absent),
+        ]
+    }
+}
+
+#[repr(C)]
+pub struct UnionPayload {
+    pub args: u64,
+    pub parameters: TypeParametersCache,
+}
+const _: () = assert!(::core::mem::size_of::<UnionPayload>() == 16);
+
+impl UnionPayload {
+    #[inline]
+    pub fn argument_values(&self) -> [u64; 1] {
+        [self.args]
+    }
+
+    #[inline]
+    pub fn take_arguments(&mut self) -> [u64; 1] {
+        let absent = crate::box_none_bits() as u64;
+        [::core::mem::replace(&mut self.args, absent)]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ContextTrieNodeKind {
+    Bitmap = crate::TYPE_ID_CONTEXT_BITMAP_NODE,
+    Collision = crate::TYPE_ID_CONTEXT_COLLISION_NODE,
+}
+
+pub const CONTEXT_TRIE_BRANCH_BITS: u32 = 5;
+pub const CONTEXT_TRIE_BRANCH_MASK: u32 = (1 << CONTEXT_TRIE_BRANCH_BITS) - 1;
+pub const CONTEXT_TRIE_BITMAP_WORDS: usize =
+    (1 << CONTEXT_TRIE_BRANCH_BITS) * ContextTrieBinding::WORDS;
+pub const CONTEXT_TRIE_CURSOR_DEPTH: usize =
+    u32::BITS.div_ceil(CONTEXT_TRIE_BRANCH_BITS) as usize + 1;
+pub const CONTEXT_TRIE_FINAL_SHIFT: u32 =
+    ((u32::BITS - 1) / CONTEXT_TRIE_BRANCH_BITS) * CONTEXT_TRIE_BRANCH_BITS;
+
+#[repr(C)]
+pub struct ContextTrieBitmap {
+    pub data: u32,
+    pub children: u32,
+}
+
+#[repr(C)]
+pub struct ContextTrieCollision {
+    pub hash: u32,
+    pub len: u32,
+}
+
+pub const CONTEXT_TRIE_PREFIX_BYTES: usize = ::core::mem::size_of::<ContextTrieBitmap>();
+const _: () = {
+    assert!(::core::mem::size_of::<ContextTrieCollision>() == CONTEXT_TRIE_PREFIX_BYTES);
+    assert!(CONTEXT_TRIE_PREFIX_BYTES.is_multiple_of(::core::mem::align_of::<u64>()));
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ContextTrieBinding {
+    pub key: u64,
+    pub value: u64,
+}
+
+impl ContextTrieBinding {
+    pub const WORDS: usize = 2;
+    pub const VALUE_WORD: usize =
+        ::core::mem::offset_of!(Self, value) / SEQUENCE_STORAGE_WORD_BYTES;
+
+    #[inline]
+    pub const fn words(self) -> [u64; Self::WORDS] {
+        [self.key, self.value]
+    }
+}
+
+const _: () = assert!(
+    ::core::mem::size_of::<ContextTrieBinding>()
+        == ContextTrieBinding::WORDS * SEQUENCE_STORAGE_WORD_BYTES,
+);
+
+#[macro_export]
+macro_rules! define_context_trie_cursor {
+    () => {
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        struct Frame {
+            node: u64,
+            next: u64,
+        }
+
+        #[repr(C)]
+        pub(super) struct Cursor {
+            frames: [Frame; $crate::CONTEXT_TRIE_CURSOR_DEPTH],
+            depth: u64,
+        }
+    };
+}
+
+/// Context payloads retain the runtime's typed iterator cursor.
+#[macro_export]
+macro_rules! define_context_payloads {
+    ($cursor:ty) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[repr(u64)]
+        enum ContextEntryState {
+            Idle = 0,
+            Entered = 1,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[repr(u64)]
+        enum ContextDefaultState {
+            Missing = 0,
+            Present = 1,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[repr(u64)]
+        enum ContextIteratorKind {
+            Keys = 0,
+            Values = 1,
+            Items = 2,
+        }
+
+        #[repr(C)]
+        struct Context {
+            root: u64,
+            previous: u64,
+            len: u64,
+            entered: ContextEntryState,
+        }
+
+        #[repr(C)]
+        struct Variable {
+            name: u64,
+            default: u64,
+            hash: i64,
+            has_default: ContextDefaultState,
+        }
+
+        #[repr(C)]
+        struct Token {
+            context: u64,
+            variable: u64,
+            old: u64,
+            flags: ContextTokenFlags,
+        }
+
+        #[repr(C)]
+        struct ContextIterator {
+            root: u64,
+            mode: ContextIteratorKind,
+            cursor: $cursor,
+        }
+
+        #[derive(Clone, Copy)]
+        #[repr(transparent)]
+        struct ContextTokenFlags(u64);
+
+        impl ContextTokenFlags {
+            const HAD_OLD: u64 = 1 << 0;
+            const USED: u64 = 1 << 1;
+            const CLEARED: Self = Self(Self::USED);
+
+            fn new(had_old: bool) -> Self {
+                Self(if had_old { Self::HAD_OLD } else { 0 })
+            }
+
+            fn had_old(self) -> bool {
+                self.0 & Self::HAD_OLD != 0
+            }
+
+            fn used(self) -> bool {
+                self.0 & Self::USED != 0
+            }
+
+            fn mark_used(&mut self) {
+                self.0 |= Self::USED;
+            }
+        }
+
+        impl Variable {
+            fn default_bits(&self) -> Option<u64> {
+                (self.has_default == ContextDefaultState::Present).then_some(self.default)
+            }
+        }
+
+        impl Token {
+            fn old_bits(&self) -> Option<u64> {
+                self.flags.had_old().then_some(self.old)
+            }
+        }
+    };
+}
+
+/// Dictionary and set owners carry the runtime's typed namespace and lock implementations.
+#[macro_export]
+macro_rules! define_hash_container_payloads {
+    ($entries:ty, $index:ty, $namespace:ty, $generation:ty, $lock:ty) => {
+        /// Each vector owner retains its accounting and lock identity.
+        #[repr(C)]
+        pub(crate) struct SetStorage {
+            pub(crate) entries: *mut $entries,
+            pub(crate) table: *mut $index,
+            pub(crate) live: usize,
+            pub(crate) fill: usize,
+        }
+
+        /// Unicode-to-general conversion changes admission, while retaining the row format.
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum DictKeyKind {
+            Unicode = 0,
+            General = 1,
+        }
+
+        /// The allocation owns its key block, counts, namespace binding and mutation words.
+        #[repr(C)]
+        pub(crate) struct DictStorage {
+            pub(crate) keys: *mut $crate::DictKeys,
+            pub(crate) live: usize,
+            pub(crate) usable: usize,
+            pub(crate) slots: $namespace,
+            pub(crate) structure_epoch: $generation,
+            pub(crate) layout_epoch: $generation,
+            pub(crate) kind: DictKeyKind,
+            pub(crate) lock: $lock,
+        }
+
+        const _: () = {
+            assert!(
+                ::core::mem::size_of::<DictStorage>() <= 8 * $crate::SEQUENCE_STORAGE_WORD_BYTES
+            );
+            assert!(::core::mem::size_of::<SetStorage>() == 4 * ::core::mem::size_of::<usize>());
+        };
+    };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum DictionaryViewKind {
+    Keys = crate::TYPE_ID_DICT_KEYS_VIEW,
+    Values = crate::TYPE_ID_DICT_VALUES_VIEW,
+    Items = crate::TYPE_ID_DICT_ITEMS_VIEW,
+}
+
+#[repr(transparent)]
+pub struct DictionaryViewPayload {
+    pub dictionary: u64,
+}
+
+/// The shared logical tombstone for dictionary and set probe tables.
+pub const TABLE_TOMBSTONE: usize = usize::MAX;
+pub const DICT_MIN_SLOTS: usize = 8;
+pub const DICT_INDEX_LOAD_BYTES: usize = ::core::mem::size_of::<u64>();
+
+#[repr(usize)]
+#[derive(Clone, Copy)]
+pub enum DictIndexWidth {
+    U8 = 0,
+    U16 = 1,
+    U32 = 2,
+    U64 = 3,
+}
+
+const DICT_INDEX_MASKS: [u64; 4] = [u8::MAX as u64, u16::MAX as u64, u32::MAX as u64, u64::MAX];
+
+impl DictIndexWidth {
+    pub const fn for_slots(slots: usize) -> Self {
+        if (slots as u64) <= (u8::MAX as u64) + 1 {
+            return Self::U8;
+        }
+        if (slots as u64) <= (u16::MAX as u64) + 1 {
+            return Self::U16;
+        }
+        if (slots as u64) <= (u32::MAX as u64) + 1 {
+            return Self::U32;
+        }
+        Self::U64
+    }
+
+    #[inline]
+    pub const fn bytes(self) -> usize {
+        1 << self as usize
+    }
+    #[inline]
+    pub const fn index_bytes(self, slots: usize) -> usize {
+        slots << self as usize
+    }
+
+    /// Read one little-endian load and discard the adjacent cells.
+    ///
+    /// # Safety
+    /// The requested cell and the full load window must be initialized.
+    #[inline(always)]
+    pub unsafe fn read(self, cells: *const u8, slot: usize) -> usize {
+        let mask = DICT_INDEX_MASKS[self as usize];
+        let at = unsafe { cells.add(slot << self as usize) };
+        let bits = u64::from_le(unsafe { at.cast::<u64>().read_unaligned() }) & mask;
+        if bits == mask {
+            TABLE_TOMBSTONE
+        } else {
+            bits as usize
+        }
+    }
+
+    /// Store the cell in little-endian order.
+    ///
+    /// # Safety
+    /// The cell must be writable and aligned. A live row code fits its width.
+    #[inline(always)]
+    pub unsafe fn write(self, cells: *mut u8, slot: usize, value: usize) {
+        unsafe {
+            match self {
+                Self::U8 => cells.cast::<u8>().add(slot).write((value as u8).to_le()),
+                Self::U16 => cells.cast::<u16>().add(slot).write((value as u16).to_le()),
+                Self::U32 => cells.cast::<u32>().add(slot).write((value as u32).to_le()),
+                Self::U64 => cells.cast::<u64>().add(slot).write((value as u64).to_le()),
+            }
+        }
+    }
+}
+
+#[repr(C, align(8))]
+pub struct DictKeys {
+    pub slots: usize,
+    pub extent: usize,
+    pub width: DictIndexWidth,
+}
+
+/// The complement leaves zero for an empty row. Hash -1 is an error.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StoredHash(::core::num::NonZeroU64);
+
+impl StoredHash {
+    pub fn new(hash: u64) -> Option<Self> {
+        ::core::num::NonZeroU64::new(!hash).map(Self)
+    }
+    pub fn get(self) -> u64 {
+        !self.0.get()
+    }
+}
+
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DictEntry {
+    pub key: u64,
+    pub value: u64,
+    pub hash: Option<StoredHash>,
+}
+
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SetEntry {
+    pub key: u64,
+    pub hash: Option<StoredHash>,
+}
+
+const _: () = {
+    assert!(::core::mem::size_of::<Option<StoredHash>>() == DICT_INDEX_LOAD_BYTES);
+    assert!(::core::mem::align_of::<DictEntry>() == ::core::mem::align_of::<DictKeys>());
+    assert!(::core::mem::size_of::<DictEntry>() >= DICT_INDEX_LOAD_BYTES);
+};
+
 pub const ITER_TARGET_OFFSET: i32 = 0;
 pub const ITER_INDEX_OFFSET: i32 = SEQUENCE_STORAGE_WORD_BYTES as i32;
 pub const REVERSED_PAYLOAD_BYTES: usize =
@@ -237,9 +999,9 @@ pub const ITER_CACHED_TUPLE_OFFSET: usize =
     SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>();
 pub const ITER_PAYLOAD_BYTES: usize =
     SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>() + ::core::mem::size_of::<usize>();
-pub const ITER_EXPECTED_VERSION_OFFSET: usize =
+const ITER_EXPECTED_VERSION_OFFSET: usize =
     SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>() + ::core::mem::size_of::<usize>();
-pub const ITER_PROJECTION_OFFSET: usize = SEQUENCE_STORAGE_WORD_BYTES
+const ITER_PROJECTION_OFFSET: usize = SEQUENCE_STORAGE_WORD_BYTES
     + ::core::mem::size_of::<usize>()
     + ::core::mem::size_of::<usize>()
     + SEQUENCE_STORAGE_WORD_BYTES;
@@ -250,12 +1012,339 @@ pub const WEAK_ITER_PAYLOAD_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES
     + SEQUENCE_STORAGE_WORD_BYTES;
 pub const ITER_EXHAUSTED: usize = usize::MAX;
 
-/// Owned boxed endpoints and step of a range payload.
+#[macro_export]
+macro_rules! define_weak_container_kind {
+    () => {
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum WeakContainerKind {
+            KeyDict = 1,
+            ValueDict = 2,
+            Set = 3,
+        }
+        impl WeakContainerKind {
+            fn from_u8(value: u8) -> Option<Self> {
+                match value {
+                    1 => Some(Self::KeyDict),
+                    2 => Some(Self::ValueDict),
+                    3 => Some(Self::Set),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeakIteratorProjection {
+    Keys = 1,
+    Values = 2,
+    Items = 3,
+}
+
+impl WeakIteratorProjection {
+    pub const fn from_abi(value: i64) -> Option<Self> {
+        match value {
+            1 => Some(Self::Keys),
+            2 => Some(Self::Values),
+            3 => Some(Self::Items),
+            _ => None,
+        }
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeakStructuralVersion(u64);
+
+impl WeakStructuralVersion {
+    pub const INITIAL: Self = Self(0);
+    pub const MAX: Self = Self(u64::MAX - 2);
+
+    pub fn can_reserve(self, reservations: u64) -> bool {
+        self.0
+            .checked_add(reservations)
+            .is_some_and(|last| last <= Self::MAX.0)
+    }
+
+    pub fn next(self, reservations: u64) -> Option<Self> {
+        self.can_reserve(reservations.checked_add(1)?)
+            .then(|| Self(self.0 + 1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeakIteratorPhase {
+    Unstarted,
+    Active(WeakStructuralVersion),
+    Finished,
+}
+
+#[repr(C)]
+pub struct WeakIteratorState {
+    expected_version: u64,
+    pub projection: WeakIteratorProjection,
+}
+
+impl WeakIteratorState {
+    const UNSTARTED: u64 = u64::MAX;
+    const FINISHED: u64 = u64::MAX - 1;
+
+    pub const fn new(projection: WeakIteratorProjection) -> Self {
+        Self {
+            expected_version: Self::UNSTARTED,
+            projection,
+        }
+    }
+
+    pub const fn phase(&self) -> WeakIteratorPhase {
+        match self.expected_version {
+            Self::UNSTARTED => WeakIteratorPhase::Unstarted,
+            Self::FINISHED => WeakIteratorPhase::Finished,
+            version => WeakIteratorPhase::Active(WeakStructuralVersion(version)),
+        }
+    }
+
+    pub fn start(&mut self, version: WeakStructuralVersion) {
+        self.expected_version = version.0;
+    }
+
+    pub fn finish(&mut self) {
+        self.expected_version = Self::FINISHED;
+    }
+
+    /// # Safety
+    /// The pointer must address a weak iterator payload with its forward iterator prefix.
+    #[inline]
+    pub unsafe fn at_payload(ptr: *mut u8) -> *mut Self {
+        unsafe { ptr.add(ITER_PAYLOAD_BYTES).cast() }
+    }
+}
+
+const _: () = {
+    use ::core::mem::{align_of, offset_of, size_of};
+    assert!(WeakStructuralVersion::MAX.0 < WeakIteratorState::FINISHED);
+    assert!(WeakIteratorState::FINISHED < WeakIteratorState::UNSTARTED);
+    assert!(ITER_PAYLOAD_BYTES.is_multiple_of(align_of::<WeakIteratorState>()));
+    assert!(
+        ITER_PAYLOAD_BYTES + offset_of!(WeakIteratorState, expected_version)
+            == ITER_EXPECTED_VERSION_OFFSET
+    );
+    assert!(
+        ITER_PAYLOAD_BYTES + offset_of!(WeakIteratorState, projection) == ITER_PROJECTION_OFFSET
+    );
+    assert!(ITER_PAYLOAD_BYTES + size_of::<WeakIteratorState>() == WEAK_ITER_PAYLOAD_BYTES);
+};
+
+/// A stable weak-table slot. Its nonzero bias leaves the empty bucket and
+/// optional list-link state available without widening either representation.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WeakSlot(::core::num::NonZeroU32);
+
+impl WeakSlot {
+    pub const MAX_COUNT: usize = (WeakBucket::TOMBSTONE.0 - 1) as usize;
+
+    #[inline]
+    pub fn from_index(index: usize) -> Option<Self> {
+        if index >= Self::MAX_COUNT {
+            return None;
+        }
+        ::core::num::NonZeroU32::new((index + 1) as u32).map(Self)
+    }
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WeakBucket(u32);
+
+pub enum WeakBucketEntry {
+    Empty,
+    Tombstone,
+    Occupied(WeakSlot),
+}
+
+impl WeakBucket {
+    pub const EMPTY: Self = Self(0);
+    pub const TOMBSTONE: Self = Self(u32::MAX);
+
+    #[inline]
+    pub const fn occupied(slot: WeakSlot) -> Self {
+        Self(slot.0.get())
+    }
+
+    #[inline]
+    pub const fn entry(self) -> WeakBucketEntry {
+        if self.0 == Self::TOMBSTONE.0 {
+            return WeakBucketEntry::Tombstone;
+        }
+        match ::core::num::NonZeroU32::new(self.0) {
+            None => WeakBucketEntry::Empty,
+            Some(slot) => WeakBucketEntry::Occupied(WeakSlot(slot)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WeakOrderCursor {
+    Start,
+    At(WeakSlot),
+    End,
+}
+
+impl WeakOrderCursor {
+    #[inline]
+    pub fn decode(word: usize) -> Option<Self> {
+        match word {
+            0 => Some(Self::Start),
+            ITER_EXHAUSTED => Some(Self::End),
+            word => WeakSlot::from_index(word - 1).map(Self::At),
+        }
+    }
+
+    #[inline]
+    pub const fn encode(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::At(slot) => slot.0.get() as usize,
+            Self::End => ITER_EXHAUSTED,
+        }
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WeakEntryGeneration(u64);
+
+impl WeakEntryGeneration {
+    pub const INITIAL: Self = Self(1);
+    pub const EXHAUSTED: Self = Self(u64::MAX);
+
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WeakEntryVersion(u64);
+
+impl WeakEntryVersion {
+    pub const INITIAL: Self = Self(1);
+    pub const MAX: Self = Self(u64::MAX);
+
+    pub fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
+
+const _: () = {
+    assert!(::core::mem::size_of::<WeakBucket>() == 4);
+    assert!(::core::mem::size_of::<Option<WeakSlot>>() == 4);
+    assert!(WeakSlot::MAX_COUNT < ITER_EXHAUSTED);
+};
+
+const HASH_ITERATOR_SIZE_CHANGED: usize = usize::MAX;
+
+/// Private state after the admitted dict/set iterator's common prefix.
+#[repr(C)]
+pub struct HashIteratorState {
+    expected: usize,
+    pub remaining: isize,
+}
+
+impl HashIteratorState {
+    pub const fn new(expected: usize) -> Self {
+        Self {
+            expected,
+            remaining: expected as isize,
+        }
+    }
+
+    #[inline]
+    pub const fn matches_size(&self, size: usize) -> bool {
+        self.expected != HASH_ITERATOR_SIZE_CHANGED && self.expected == size
+    }
+
+    #[inline]
+    pub fn observe_size(&mut self, size: usize) -> bool {
+        if self.matches_size(size) {
+            return true;
+        }
+        self.expected = HASH_ITERATOR_SIZE_CHANGED;
+        false
+    }
+
+    const fn tail_offset(reverse: bool) -> usize {
+        if reverse {
+            REVERSED_PAYLOAD_BYTES
+        } else {
+            ITER_PAYLOAD_BYTES
+        }
+    }
+
+    pub const fn payload_size(reverse: bool) -> usize {
+        Self::tail_offset(reverse) + ::core::mem::size_of::<Self>()
+    }
+
+    /// # Safety
+    /// The allocation must hold the corresponding hash iterator payload.
+    #[inline]
+    pub unsafe fn at_payload(ptr: *mut u8, reverse: bool) -> *mut Self {
+        unsafe { ptr.add(Self::tail_offset(reverse)).cast() }
+    }
+}
+
 #[repr(C)]
 pub struct RangePayload {
     pub start: u64,
     pub stop: u64,
     pub step: u64,
+}
+
+impl RangePayload {
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 3] {
+        [self.start, self.stop, self.step]
+    }
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 3] {
+        [
+            ::core::mem::replace(&mut self.start, absent),
+            ::core::mem::replace(&mut self.stop, absent),
+            ::core::mem::replace(&mut self.step, absent),
+        ]
+    }
+}
+
+#[repr(C)]
+pub struct SlicePayload {
+    pub start: u64,
+    pub stop: u64,
+    pub step: u64,
+}
+
+impl SlicePayload {
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 3] {
+        [self.start, self.stop, self.step]
+    }
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 3] {
+        [
+            ::core::mem::replace(&mut self.start, absent),
+            ::core::mem::replace(&mut self.stop, absent),
+            ::core::mem::replace(&mut self.step, absent),
+        ]
+    }
 }
 
 pub const RANGE_START_OFFSET: i32 = ::core::mem::offset_of!(RangePayload, start) as i32;
@@ -265,6 +1354,1468 @@ pub const RANGE_STEP_OFFSET: i32 = ::core::mem::offset_of!(RangePayload, step) a
 pub const ITERATOR_PAYLOAD_ABI: u64 =
     crate::fingerprint_words([0, 8, 12, 16, 24, 32, 0, 8, 16, 24, 32, 40, 0, 8, 16, 24]);
 
+#[repr(C)]
+pub struct CallIterPayload {
+    pub callable: u64,
+    pub sentinel: u64,
+    pub pair: *mut u8,
+}
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(::core::mem::size_of::<CallIterPayload>() == 24);
+    assert!(::core::mem::align_of::<CallIterPayload>() == 8);
+    assert!(::core::mem::offset_of!(CallIterPayload, callable) == 0);
+    assert!(::core::mem::offset_of!(CallIterPayload, sentinel) == 8);
+    assert!(::core::mem::offset_of!(CallIterPayload, pair) == 16);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(::core::mem::size_of::<CallIterPayload>() == 24);
+    assert!(::core::mem::align_of::<CallIterPayload>() == 8);
+    assert!(::core::mem::offset_of!(CallIterPayload, callable) == 0);
+    assert!(::core::mem::offset_of!(CallIterPayload, sentinel) == 8);
+    assert!(::core::mem::offset_of!(CallIterPayload, pair) == 16);
+};
+
+#[repr(C)]
+pub struct EnumeratePayload {
+    pub iterator: u64,
+    pub index: u64,
+    pub item: *mut u8,
+    pub pair: *mut u8,
+}
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(::core::mem::size_of::<EnumeratePayload>() == 24);
+    assert!(::core::mem::align_of::<EnumeratePayload>() == 8);
+    assert!(::core::mem::offset_of!(EnumeratePayload, iterator) == 0);
+    assert!(::core::mem::offset_of!(EnumeratePayload, index) == 8);
+    assert!(::core::mem::offset_of!(EnumeratePayload, item) == 16);
+    assert!(::core::mem::offset_of!(EnumeratePayload, pair) == 20);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(::core::mem::size_of::<EnumeratePayload>() == 32);
+    assert!(::core::mem::align_of::<EnumeratePayload>() == 8);
+    assert!(::core::mem::offset_of!(EnumeratePayload, iterator) == 0);
+    assert!(::core::mem::offset_of!(EnumeratePayload, index) == 8);
+    assert!(::core::mem::offset_of!(EnumeratePayload, item) == 16);
+    assert!(::core::mem::offset_of!(EnumeratePayload, pair) == 24);
+};
+
+#[repr(C)]
+pub struct FilterPayload {
+    pub function: u64,
+    pub iterator: u64,
+}
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(::core::mem::size_of::<FilterPayload>() == 16);
+    assert!(::core::mem::align_of::<FilterPayload>() == 8);
+    assert!(::core::mem::offset_of!(FilterPayload, function) == 0);
+    assert!(::core::mem::offset_of!(FilterPayload, iterator) == 8);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(::core::mem::size_of::<FilterPayload>() == 16);
+    assert!(::core::mem::align_of::<FilterPayload>() == 8);
+    assert!(::core::mem::offset_of!(FilterPayload, function) == 0);
+    assert!(::core::mem::offset_of!(FilterPayload, iterator) == 8);
+};
+
+#[repr(C)]
+pub struct MapPayload<T> {
+    pub function: u64,
+    pub iterators: *mut T,
+    pub pair: *mut u8,
+}
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(::core::mem::size_of::<MapPayload<()>>() == 16);
+    assert!(::core::mem::align_of::<MapPayload<()>>() == 8);
+    assert!(::core::mem::offset_of!(MapPayload<()>, function) == 0);
+    assert!(::core::mem::offset_of!(MapPayload<()>, iterators) == 8);
+    assert!(::core::mem::offset_of!(MapPayload<()>, pair) == 12);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(::core::mem::size_of::<MapPayload<()>>() == 24);
+    assert!(::core::mem::align_of::<MapPayload<()>>() == 8);
+    assert!(::core::mem::offset_of!(MapPayload<()>, function) == 0);
+    assert!(::core::mem::offset_of!(MapPayload<()>, iterators) == 8);
+    assert!(::core::mem::offset_of!(MapPayload<()>, pair) == 16);
+};
+
+#[repr(C)]
+pub struct ZipPayload<T> {
+    pub iterators: *mut T,
+    pub strict: u64,
+    pub result: u64,
+}
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(::core::mem::size_of::<ZipPayload<()>>() == 24);
+    assert!(::core::mem::align_of::<ZipPayload<()>>() == 8);
+    assert!(::core::mem::offset_of!(ZipPayload<()>, iterators) == 0);
+    assert!(::core::mem::offset_of!(ZipPayload<()>, strict) == 8);
+    assert!(::core::mem::offset_of!(ZipPayload<()>, result) == 16);
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(::core::mem::size_of::<ZipPayload<()>>() == 24);
+    assert!(::core::mem::align_of::<ZipPayload<()>>() == 8);
+    assert!(::core::mem::offset_of!(ZipPayload<()>, iterators) == 0);
+    assert!(::core::mem::offset_of!(ZipPayload<()>, strict) == 8);
+    assert!(::core::mem::offset_of!(ZipPayload<()>, result) == 16);
+};
+
+pub const CACHED_ITERATOR_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    24, 8, 0, 16, 8, 24, 8, 0, 16, 8, 24, 8, 8, 16, 0, 20, 32, 8, 8, 16, 0, 24, 16, 8, 0, 8, 16, 8,
+    0, 8, 16, 8, 0, 8, 12, 24, 8, 0, 8, 16, 24, 8, 0, 16, 8, 24, 8, 0, 16, 8,
+]);
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NamespaceBindingKind {
+    Slots = 0,
+    Cells = 1,
+    Ready = 2,
+}
+
+/// A namespace sidecar pointer. Address operations preserve its provenance.
+#[repr(transparent)]
+#[derive(Clone, Copy, Default)]
+pub struct NamespaceBindingWord(*mut ());
+
+impl NamespaceBindingWord {
+    pub const ALIGNMENT: usize = 4;
+    const MASK: usize = Self::ALIGNMENT - 1;
+
+    #[inline(always)]
+    pub fn new(pointer: *mut (), kind: NamespaceBindingKind) -> Self {
+        debug_assert!(!pointer.is_null() && pointer.addr() & Self::MASK == 0);
+        Self(pointer.map_addr(|address| address | kind as usize))
+    }
+
+    #[inline(always)]
+    pub fn is_none(self) -> bool {
+        self.0.is_null()
+    }
+
+    #[inline(always)]
+    pub fn get(self, kind: NamespaceBindingKind) -> Option<*mut ()> {
+        let address = self.0.addr();
+        (address != 0 && address & Self::MASK == kind as usize)
+            .then(|| self.0.map_addr(|address| address & !Self::MASK))
+    }
+}
+
+/// A borrowed boxed value in a dictionary's namespace mirror.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct NamespaceValueWord(u64);
+
+impl NamespaceValueWord {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const ALIGNMENT: usize = ::core::mem::align_of::<NamespaceCellWord>();
+    pub const BITS: ::core::num::NonZeroU32 = ::core::num::NonZeroU32::new(u64::BITS).unwrap();
+    pub const UNBOUND: Self = Self(NAMESPACE_SLOT_UNBOUND);
+    pub const fn from_abi(bits: u64) -> Self {
+        Self(bits)
+    }
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    pub fn offset(index: u32) -> Option<i32> {
+        i32::try_from(u64::from(index) * Self::BYTES as u64).ok()
+    }
+}
+
+/// Boxed namespace bases omit the alignment bits of their word address.
+pub const GLOBAL_SLOT_BASE_SHIFT: u32 = NamespaceValueWord::BYTES.ilog2();
+
+/// An owned boxed value in a compiler-emitted static cell.
+#[repr(transparent)]
+pub struct NamespaceCellWord(::core::sync::atomic::AtomicU64);
+
+impl NamespaceCellWord {
+    #[inline]
+    pub fn load(&self, order: ::core::sync::atomic::Ordering) -> u64 {
+        self.0.load(order)
+    }
+
+    #[inline]
+    pub fn swap(&self, bits: u64, order: ::core::sync::atomic::Ordering) -> u64 {
+        self.0.swap(bits, order)
+    }
+}
+
+const _: () = assert!(
+    ::core::mem::size_of::<NamespaceCellWord>() == NamespaceValueWord::BYTES
+        && ::core::mem::align_of::<NamespaceValueWord>() == NamespaceValueWord::ALIGNMENT,
+);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamespaceDictRow(Option<::core::num::NonZeroU32>);
+
+impl NamespaceDictRow {
+    pub const EMPTY: Self = Self(None);
+
+    #[inline(always)]
+    pub fn new(index: usize) -> Option<Self> {
+        let index = u32::try_from(index).ok()?.checked_add(1)?;
+        Some(Self(::core::num::NonZeroU32::new(index)))
+    }
+
+    #[inline(always)]
+    pub fn index(self) -> Option<usize> {
+        self.0.map(|index| (index.get() - 1) as usize)
+    }
+}
+
+const _: () = assert!(::core::mem::size_of::<NamespaceDictRow>() == 4);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamespaceSlot(Option<::core::num::NonZeroU32>);
+
+impl NamespaceSlot {
+    pub const EMPTY: Self = Self(None);
+
+    #[inline(always)]
+    pub fn new(index: usize) -> Option<Self> {
+        let index = u32::try_from(index).ok()?.checked_add(1)?;
+        Some(Self(::core::num::NonZeroU32::new(index)))
+    }
+
+    #[inline(always)]
+    pub fn index(self) -> Option<usize> {
+        self.0.map(|index| (index.get() - 1) as usize)
+    }
+}
+
+const _: () = assert!(::core::mem::size_of::<NamespaceSlot>() == 4);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamespaceRegistryRow(Option<::core::num::NonZeroU32>);
+
+impl NamespaceRegistryRow {
+    pub const EMPTY: Self = Self(None);
+
+    #[inline(always)]
+    pub fn new(index: usize) -> Option<Self> {
+        let index = u32::try_from(index).ok()?.checked_add(1)?;
+        Some(Self(::core::num::NonZeroU32::new(index)))
+    }
+
+    #[inline(always)]
+    pub fn index(self) -> Option<usize> {
+        self.0.map(|index| (index.get() - 1) as usize)
+    }
+}
+
+const _: () = assert!(::core::mem::size_of::<NamespaceRegistryRow>() == 4);
+
+pub const NAMESPACE_STORAGE_ABI: u64 = crate::fingerprint_words([
+    4,
+    4,
+    NamespaceBindingKind::Cells as u64,
+    NamespaceBindingKind::Ready as u64,
+    NamespaceBindingKind::Slots as u64,
+]);
+#[repr(C)]
+pub struct ModulePayload {
+    pub name_bits: u64,
+}
+const _: () = assert!(::core::mem::size_of::<ModulePayload>() == 8);
+
+#[repr(C)]
+pub struct InstanceDictTail {
+    pub dict_bits: u64,
+}
+const _: () = assert!(::core::mem::size_of::<InstanceDictTail>() == 8);
+
+#[repr(C)]
+pub struct DictSubclassTail {
+    pub backing_bits: u64,
+    pub instance: InstanceDictTail,
+}
+const _: () = assert!(::core::mem::size_of::<DictSubclassTail>() == 16);
+
+#[repr(C)]
+pub struct SentinelPayload {
+    pub name: u64,
+    pub module: u64,
+    pub representation: u64,
+}
+const _: () = assert!(::core::mem::size_of::<SentinelPayload>() == 24);
+
+#[repr(C)]
+pub struct MappingProxyPayload {
+    pub mapping: u64,
+}
+const _: () = assert!(::core::mem::size_of::<MappingProxyPayload>() == 8);
+
+#[repr(C)]
+pub struct OperatorItemGetterPayload {
+    pub items: u64,
+}
+const _: () = assert!(::core::mem::size_of::<OperatorItemGetterPayload>() == 8);
+
+#[repr(C)]
+pub struct OperatorAttrGetterPayload {
+    pub attrs: u64,
+}
+const _: () = assert!(::core::mem::size_of::<OperatorAttrGetterPayload>() == 8);
+
+#[repr(C)]
+pub struct OperatorMethodCallerPayload {
+    pub name: u64,
+    pub args: u64,
+    pub kwargs: u64,
+}
+const _: () = assert!(::core::mem::size_of::<OperatorMethodCallerPayload>() == 24);
+
+#[repr(C)]
+pub struct FunctoolsPartialPayload {
+    pub func: u64,
+    pub args: u64,
+    pub kwargs: u64,
+}
+const _: () = assert!(::core::mem::size_of::<FunctoolsPartialPayload>() == 24);
+
+#[repr(C)]
+pub struct FunctoolsCmpKeyPayload {
+    pub obj: u64,
+    pub cmp: u64,
+}
+const _: () = assert!(::core::mem::size_of::<FunctoolsCmpKeyPayload>() == 16);
+
+#[repr(C, align(8))]
+pub struct CompiledExtensionLoaderPayload {
+    pub requested: NamespaceRegistryRow,
+}
+impl CompiledExtensionLoaderPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+}
+const _: () = assert!(::core::mem::size_of::<CompiledExtensionLoaderPayload>() == 8);
+
+const _: () = assert!(
+    ::core::mem::offset_of!(DictSubclassTail, instance)
+        == ::core::mem::size_of::<DictSubclassTail>() - ::core::mem::size_of::<InstanceDictTail>(),
+);
+
+impl InstanceDictTail {
+    /// # Safety
+    /// When present, the payload's last record must be an admitted instance dictionary.
+    #[inline]
+    pub unsafe fn slot(payload: *mut u8, bytes: usize) -> *mut u64 {
+        let Some(offset) = bytes.checked_sub(::core::mem::size_of::<Self>()) else {
+            return ::core::ptr::null_mut();
+        };
+        unsafe { &raw mut (*payload.add(offset).cast::<Self>()).dict_bits }
+    }
+}
+
+impl SentinelPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 3] {
+        [self.name, self.module, self.representation]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 3] {
+        [&mut self.name, &mut self.module, &mut self.representation]
+    }
+}
+
+impl MappingProxyPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 1] {
+        [self.mapping]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 1] {
+        [&mut self.mapping]
+    }
+}
+
+impl OperatorItemGetterPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 1] {
+        [self.items]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 1] {
+        [&mut self.items]
+    }
+}
+
+impl OperatorAttrGetterPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 1] {
+        [self.attrs]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 1] {
+        [&mut self.attrs]
+    }
+}
+
+impl OperatorMethodCallerPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 3] {
+        [self.name, self.args, self.kwargs]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 3] {
+        [&mut self.name, &mut self.args, &mut self.kwargs]
+    }
+}
+
+impl FunctoolsPartialPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 3] {
+        [self.func, self.args, self.kwargs]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 3] {
+        [&mut self.func, &mut self.args, &mut self.kwargs]
+    }
+}
+
+impl FunctoolsCmpKeyPayload {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 2] {
+        [self.obj, self.cmp]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 2] {
+        [&mut self.obj, &mut self.cmp]
+    }
+}
+
+#[repr(C, align(8))]
+pub struct FunctoolsLruOrderWord<Order>(pub *mut Order);
+
+#[repr(C)]
+pub struct FunctoolsLruPayload<Order> {
+    pub func: u64,
+    pub maxsize: u64,
+    pub typed: u64,
+    pub cache: u64,
+    pub order: FunctoolsLruOrderWord<Order>,
+    pub hits: i64,
+    pub misses: i64,
+    pub cache_info_type: u64,
+}
+const _: () = assert!(::core::mem::size_of::<FunctoolsLruPayload::<()>>() == 64);
+
+impl<Order> FunctoolsLruPayload<Order> {
+    pub const INSTANCE_BYTES: usize =
+        ::core::mem::size_of::<Self>() + ::core::mem::size_of::<InstanceDictTail>();
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; 5] {
+        [
+            self.func,
+            self.maxsize,
+            self.typed,
+            self.cache,
+            self.cache_info_type,
+        ]
+    }
+
+    #[inline]
+    pub fn owned_slots(&mut self) -> [&mut u64; 5] {
+        [
+            &mut self.func,
+            &mut self.maxsize,
+            &mut self.typed,
+            &mut self.cache,
+            &mut self.cache_info_type,
+        ]
+    }
+}
+
+#[repr(C)]
+struct FrameBindingSourceTail<Trailing> {
+    source: u64,
+    trailing: Trailing,
+}
+
+impl<Trailing> FrameBindingSourceTail<Trailing> {
+    #[inline]
+    unsafe fn source_slot(payload: *mut u8, bytes: usize) -> Option<*mut u64> {
+        let offset = bytes.checked_sub(::core::mem::size_of::<Self>())?;
+        Some(unsafe { &raw mut (*payload.add(offset).cast::<Self>()).source })
+    }
+}
+
+#[repr(C)]
+pub struct FrameObjectTail {
+    location_owner: u64,
+    bindings: FrameBindingSourceTail<InstanceDictTail>,
+}
+
+impl FrameObjectTail {
+    pub const INSTANCE_BYTES: usize = ::core::mem::size_of::<Self>();
+
+    /// # Safety
+    /// The payload must be readable and belong to the typed frame object shape.
+    #[inline]
+    pub unsafe fn source_slot(payload: *mut u8, bytes: usize) -> Option<*mut u64> {
+        unsafe { FrameBindingSourceTail::<InstanceDictTail>::source_slot(payload, bytes) }
+    }
+
+    /// # Safety
+    /// The payload must be readable and belong to the typed frame object shape.
+    #[inline]
+    pub unsafe fn location_owner_slot(payload: *mut u8, bytes: usize) -> Option<*mut u64> {
+        let offset = bytes.checked_sub(Self::INSTANCE_BYTES)?;
+        Some(unsafe { &raw mut (*payload.add(offset).cast::<Self>()).location_owner })
+    }
+}
+
+#[repr(transparent)]
+pub struct FrameLocalsProxyTail(FrameBindingSourceTail<InstanceDictTail>);
+
+impl FrameLocalsProxyTail {
+    pub const INSTANCE_BYTES: usize = ::core::mem::size_of::<Self>();
+
+    /// # Safety
+    /// The payload must be readable and belong to the typed frame locals proxy shape.
+    #[inline]
+    pub unsafe fn source_slot(payload: *mut u8, bytes: usize) -> Option<*mut u64> {
+        unsafe { FrameBindingSourceTail::<InstanceDictTail>::source_slot(payload, bytes) }
+    }
+}
+
+const FRAME_OBJECT_STORAGE_ABI: u64 = crate::fingerprint_words([
+    FrameObjectTail::INSTANCE_BYTES as u64,
+    ::core::mem::offset_of!(FrameObjectTail, location_owner) as u64,
+    ::core::mem::offset_of!(FrameObjectTail, bindings) as u64,
+    ::core::mem::offset_of!(FrameBindingSourceTail<InstanceDictTail>, source) as u64,
+    ::core::mem::offset_of!(FrameBindingSourceTail<InstanceDictTail>, trailing) as u64,
+    FrameLocalsProxyTail::INSTANCE_BYTES as u64,
+]);
+
+pub const CLASS_SHAPED_STORAGE_ABI: u64 = crate::fingerprint_words([
+    ::core::mem::size_of::<ModulePayload>() as u64,
+    ::core::mem::offset_of!(ModulePayload, name_bits) as u64,
+    ::core::mem::size_of::<InstanceDictTail>() as u64,
+    ::core::mem::offset_of!(InstanceDictTail, dict_bits) as u64,
+    ::core::mem::size_of::<DictSubclassTail>() as u64,
+    ::core::mem::offset_of!(DictSubclassTail, backing_bits) as u64,
+    ::core::mem::offset_of!(DictSubclassTail, instance) as u64,
+    ::core::mem::size_of::<SentinelPayload>() as u64,
+    ::core::mem::offset_of!(SentinelPayload, module) as u64,
+    ::core::mem::offset_of!(SentinelPayload, name) as u64,
+    ::core::mem::offset_of!(SentinelPayload, representation) as u64,
+    ::core::mem::size_of::<MappingProxyPayload>() as u64,
+    ::core::mem::offset_of!(MappingProxyPayload, mapping) as u64,
+    ::core::mem::size_of::<OperatorItemGetterPayload>() as u64,
+    ::core::mem::offset_of!(OperatorItemGetterPayload, items) as u64,
+    ::core::mem::size_of::<OperatorAttrGetterPayload>() as u64,
+    ::core::mem::offset_of!(OperatorAttrGetterPayload, attrs) as u64,
+    ::core::mem::size_of::<OperatorMethodCallerPayload>() as u64,
+    ::core::mem::offset_of!(OperatorMethodCallerPayload, args) as u64,
+    ::core::mem::offset_of!(OperatorMethodCallerPayload, kwargs) as u64,
+    ::core::mem::offset_of!(OperatorMethodCallerPayload, name) as u64,
+    ::core::mem::size_of::<FunctoolsPartialPayload>() as u64,
+    ::core::mem::offset_of!(FunctoolsPartialPayload, args) as u64,
+    ::core::mem::offset_of!(FunctoolsPartialPayload, func) as u64,
+    ::core::mem::offset_of!(FunctoolsPartialPayload, kwargs) as u64,
+    ::core::mem::size_of::<FunctoolsCmpKeyPayload>() as u64,
+    ::core::mem::offset_of!(FunctoolsCmpKeyPayload, cmp) as u64,
+    ::core::mem::offset_of!(FunctoolsCmpKeyPayload, obj) as u64,
+    SentinelPayload::INSTANCE_BYTES as u64,
+    MappingProxyPayload::INSTANCE_BYTES as u64,
+    OperatorItemGetterPayload::INSTANCE_BYTES as u64,
+    OperatorAttrGetterPayload::INSTANCE_BYTES as u64,
+    OperatorMethodCallerPayload::INSTANCE_BYTES as u64,
+    FunctoolsPartialPayload::INSTANCE_BYTES as u64,
+    FunctoolsCmpKeyPayload::INSTANCE_BYTES as u64,
+    CompiledExtensionLoaderPayload::INSTANCE_BYTES as u64,
+    ::core::mem::offset_of!(CompiledExtensionLoaderPayload, requested) as u64,
+    FunctoolsLruPayload::<()>::INSTANCE_BYTES as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, cache) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, cache_info_type) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, func) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, hits) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, maxsize) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, misses) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, order) as u64,
+    ::core::mem::offset_of!(FunctoolsLruPayload::<()>, typed) as u64,
+    FRAME_OBJECT_STORAGE_ABI,
+]);
+
+/// The immutable tuple held by the sealed struct-sequence class declaration.
+#[derive(Clone, Copy)]
+pub struct StructSequenceSpec {
+    pub names: u64,
+    pub docs: u64,
+    pub visible: u64,
+    pub constructor: u64,
+    pub name: u64,
+    pub doc: u64,
+}
+
+impl StructSequenceSpec {
+    pub const fn words(self) -> [u64; 6] {
+        [
+            self.names,
+            self.docs,
+            self.visible,
+            self.constructor,
+            self.name,
+            self.doc,
+        ]
+    }
+
+    pub const fn from_words(words: &[u64]) -> Option<Self> {
+        let &[names, docs, visible, constructor, name, doc] = words else {
+            return None;
+        };
+        Some(Self {
+            names,
+            docs,
+            visible,
+            constructor,
+            name,
+            doc,
+        })
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructSequenceConstructor {
+    Sequence = 0,
+    Forbidden = 1,
+    Stat = 2,
+    Time = 3,
+}
+
+impl StructSequenceConstructor {
+    pub const fn from_abi(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Sequence),
+            1 => Some(Self::Forbidden),
+            2 => Some(Self::Stat),
+            3 => Some(Self::Time),
+            _ => None,
+        }
+    }
+
+    pub const fn admits(self, visible: usize, total: usize) -> bool {
+        match self {
+            Self::Stat => visible == StatField::VISIBLE && total >= StatField::COMMON_FIELDS,
+            Self::Time => visible == StructTimeField::VISIBLE && total == StructTimeField::TOTAL,
+            Self::Sequence | Self::Forbidden => true,
+        }
+    }
+}
+
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatField {
+    Mode,
+    Ino,
+    Dev,
+    Nlink,
+    Uid,
+    Gid,
+    Size,
+    AtimeSeconds,
+    MtimeSeconds,
+    CtimeSeconds,
+    Atime,
+    Mtime,
+    Ctime,
+    AtimeNs,
+    MtimeNs,
+    CtimeNs,
+    #[cfg(any(unix, target_os = "wasi"))]
+    Blksize,
+    #[cfg(any(unix, target_os = "wasi"))]
+    Blocks,
+    #[cfg(any(unix, target_os = "wasi"))]
+    Rdev,
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    Flags,
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    Gen,
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        windows
+    ))]
+    Birthtime,
+    #[cfg(windows)]
+    BirthtimeNs,
+    #[cfg(windows)]
+    FileAttributes,
+    #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+    Fstype,
+    #[cfg(windows)]
+    ReparseTag,
+}
+
+impl StatField {
+    pub const VISIBLE: usize = 10;
+    pub const COMMON_FIELDS: usize = 16;
+    pub const TIME_DEFAULTS: [(Self, Self); 3] = [
+        (Self::AtimeSeconds, Self::Atime),
+        (Self::MtimeSeconds, Self::Mtime),
+        (Self::CtimeSeconds, Self::Ctime),
+    ];
+
+    pub const ALL: &'static [Self] = &[
+        Self::Mode,
+        Self::Ino,
+        Self::Dev,
+        Self::Nlink,
+        Self::Uid,
+        Self::Gid,
+        Self::Size,
+        Self::AtimeSeconds,
+        Self::MtimeSeconds,
+        Self::CtimeSeconds,
+        Self::Atime,
+        Self::Mtime,
+        Self::Ctime,
+        Self::AtimeNs,
+        Self::MtimeNs,
+        Self::CtimeNs,
+        #[cfg(any(unix, target_os = "wasi"))]
+        Self::Blksize,
+        #[cfg(any(unix, target_os = "wasi"))]
+        Self::Blocks,
+        #[cfg(any(unix, target_os = "wasi"))]
+        Self::Rdev,
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        Self::Flags,
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        Self::Gen,
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            windows
+        ))]
+        Self::Birthtime,
+        #[cfg(windows)]
+        Self::BirthtimeNs,
+        #[cfg(windows)]
+        Self::FileAttributes,
+        #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+        Self::Fstype,
+        #[cfg(windows)]
+        Self::ReparseTag,
+    ];
+
+    pub const fn description(
+        self,
+    ) -> (
+        Option<&'static ::core::ffi::CStr>,
+        &'static ::core::ffi::CStr,
+    ) {
+        match self {
+            Self::Mode => (Some(c"st_mode"), c"protection bits"),
+            Self::Ino => (Some(c"st_ino"), c"inode"),
+            Self::Dev => (Some(c"st_dev"), c"device"),
+            Self::Nlink => (Some(c"st_nlink"), c"number of hard links"),
+            Self::Uid => (Some(c"st_uid"), c"user ID of owner"),
+            Self::Gid => (Some(c"st_gid"), c"group ID of owner"),
+            Self::Size => (Some(c"st_size"), c"total size, in bytes"),
+            Self::AtimeSeconds => (None, c"integer time of last access"),
+            Self::MtimeSeconds => (None, c"integer time of last modification"),
+            Self::CtimeSeconds => (None, c"integer time of last change"),
+            Self::Atime => (Some(c"st_atime"), c"time of last access"),
+            Self::Mtime => (Some(c"st_mtime"), c"time of last modification"),
+            Self::Ctime => (Some(c"st_ctime"), c"time of last change"),
+            Self::AtimeNs => (Some(c"st_atime_ns"), c"time of last access in nanoseconds"),
+            Self::MtimeNs => (
+                Some(c"st_mtime_ns"),
+                c"time of last modification in nanoseconds",
+            ),
+            Self::CtimeNs => (Some(c"st_ctime_ns"), c"time of last change in nanoseconds"),
+            #[cfg(any(unix, target_os = "wasi"))]
+            Self::Blksize => (Some(c"st_blksize"), c"blocksize for filesystem I/O"),
+            #[cfg(any(unix, target_os = "wasi"))]
+            Self::Blocks => (Some(c"st_blocks"), c"number of blocks allocated"),
+            #[cfg(any(unix, target_os = "wasi"))]
+            Self::Rdev => (Some(c"st_rdev"), c"device type (if inode device)"),
+            #[cfg(any(
+                target_vendor = "apple",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            ))]
+            Self::Flags => (Some(c"st_flags"), c"user defined flags for file"),
+            #[cfg(any(
+                target_vendor = "apple",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                target_os = "dragonfly"
+            ))]
+            Self::Gen => (Some(c"st_gen"), c"generation number"),
+            #[cfg(any(
+                target_vendor = "apple",
+                target_os = "freebsd",
+                target_os = "openbsd",
+                target_os = "netbsd",
+                windows
+            ))]
+            Self::Birthtime => (Some(c"st_birthtime"), c"time of creation"),
+            #[cfg(windows)]
+            Self::BirthtimeNs => (Some(c"st_birthtime_ns"), c"time of creation in nanoseconds"),
+            #[cfg(windows)]
+            Self::FileAttributes => (Some(c"st_file_attributes"), c"Windows file attribute bits"),
+            #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+            Self::Fstype => (Some(c"st_fstype"), c"Type of filesystem"),
+            #[cfg(windows)]
+            Self::ReparseTag => (Some(c"st_reparse_tag"), c"Windows reparse tag"),
+        }
+    }
+}
+
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructTimeField {
+    Year,
+    Mon,
+    Mday,
+    Hour,
+    Min,
+    Sec,
+    Wday,
+    Yday,
+    Isdst,
+    Zone,
+    Gmtoff,
+}
+
+impl StructTimeField {
+    pub const VISIBLE: usize = 9;
+    pub const TOTAL: usize = 11;
+}
+
+#[repr(C)]
+pub struct NativeDescriptorReferences {
+    pub owner: u64,
+    pub name: u64,
+    pub doc: u64,
+    pub getter: u64,
+    pub setter: u64,
+    pub deleter: u64,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum NativeDescriptorReference {
+    Owner,
+    Name,
+    Doc,
+    Getter,
+    Setter,
+    Deleter,
+}
+
+impl NativeDescriptorReference {
+    pub const ALL: [Self; 6] = [
+        Self::Owner,
+        Self::Name,
+        Self::Doc,
+        Self::Getter,
+        Self::Setter,
+        Self::Deleter,
+    ];
+
+    /// # Safety
+    /// The caller holds the native descriptor's admitted reference record.
+    #[inline(always)]
+    pub unsafe fn address(self, source: *mut NativeDescriptorReferences) -> *mut u64 {
+        unsafe {
+            match self {
+                Self::Owner => &raw mut (*source).owner,
+                Self::Name => &raw mut (*source).name,
+                Self::Doc => &raw mut (*source).doc,
+                Self::Getter => &raw mut (*source).getter,
+                Self::Setter => &raw mut (*source).setter,
+                Self::Deleter => &raw mut (*source).deleter,
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn get(self, source: &NativeDescriptorReferences) -> u64 {
+        match self {
+            Self::Owner => source.owner,
+            Self::Name => source.name,
+            Self::Doc => source.doc,
+            Self::Getter => source.getter,
+            Self::Setter => source.setter,
+            Self::Deleter => source.deleter,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeDescriptorFlavor {
+    Member = 1,
+    GetSet = 2,
+    ManagedSlot = 3,
+    InstanceDictionary = 4,
+    CallableGetSet = 5,
+    RootMetadata = 6,
+    CallableMember = 7,
+    InstanceWeakref = 8,
+}
+
+impl NativeDescriptorFlavor {
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Member),
+            2 => Some(Self::GetSet),
+            3 => Some(Self::ManagedSlot),
+            4 => Some(Self::InstanceDictionary),
+            5 => Some(Self::CallableGetSet),
+            6 => Some(Self::RootMetadata),
+            7 => Some(Self::CallableMember),
+            8 => Some(Self::InstanceWeakref),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeDescriptorFamily {
+    NoSelector = 0,
+    StructSequence = 1,
+    Callable = 2,
+    RootMetadata = 3,
+    Exception = 4,
+    Wrapper = 5,
+    Numeric = 6,
+    Io = 7,
+    Partial = 8,
+    Sentinel = 9,
+    Context = 10,
+}
+impl NativeDescriptorFamily {
+    const fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::NoSelector),
+            1 => Some(Self::StructSequence),
+            2 => Some(Self::Callable),
+            3 => Some(Self::RootMetadata),
+            4 => Some(Self::Exception),
+            5 => Some(Self::Wrapper),
+            6 => Some(Self::Numeric),
+            7 => Some(Self::Io),
+            8 => Some(Self::Partial),
+            9 => Some(Self::Sentinel),
+            10 => Some(Self::Context),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeDescriptorSelectorWire {
+    pub family: NativeDescriptorFamily,
+    pub code: u32,
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NumericMember {
+    IntegerReal = 1,
+    IntegerImag = 2,
+    IntegerDenominator = 3,
+    FloatReal = 4,
+    FloatImag = 5,
+    ComplexReal = 6,
+    ComplexImag = 7,
+}
+impl NumericMember {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::IntegerReal),
+            2 => Some(Self::IntegerImag),
+            3 => Some(Self::IntegerDenominator),
+            4 => Some(Self::FloatReal),
+            5 => Some(Self::FloatImag),
+            6 => Some(Self::ComplexReal),
+            7 => Some(Self::ComplexImag),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IoOperation {
+    Dictionary = 1,
+    Closed = 2,
+    Name = 3,
+    Mode = 4,
+    Encoding = 5,
+    Errors = 6,
+    Newlines = 7,
+    LineBuffering = 8,
+    WriteThrough = 9,
+    Buffer = 10,
+    Closefd = 11,
+    Raw = 12,
+}
+impl IoOperation {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Dictionary),
+            2 => Some(Self::Closed),
+            3 => Some(Self::Name),
+            4 => Some(Self::Mode),
+            5 => Some(Self::Encoding),
+            6 => Some(Self::Errors),
+            7 => Some(Self::Newlines),
+            8 => Some(Self::LineBuffering),
+            9 => Some(Self::WriteThrough),
+            10 => Some(Self::Buffer),
+            11 => Some(Self::Closefd),
+            12 => Some(Self::Raw),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PartialMember {
+    Function = 0,
+    Arguments = 1,
+    Keywords = 2,
+    Dictionary = 3,
+}
+impl PartialMember {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Function),
+            1 => Some(Self::Arguments),
+            2 => Some(Self::Keywords),
+            3 => Some(Self::Dictionary),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SentinelMember {
+    Name = 0,
+    Module = 1,
+}
+impl SentinelMember {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Name),
+            1 => Some(Self::Module),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WrapperMemberSelector {
+    PrimaryReference = 1,
+    Setter = 2,
+    Deleter = 3,
+    Doc = 4,
+    Name = 5,
+    Abstract = 6,
+    Dictionary = 7,
+    LazyMetadata = 8,
+    SuperType = 9,
+    SuperReceiver = 10,
+    SuperReceiverClass = 11,
+    CoroutineRunning = 12,
+    CoroutineFrame = 13,
+    CoroutineCode = 14,
+    CoroutineAwait = 15,
+}
+impl WrapperMemberSelector {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::PrimaryReference),
+            2 => Some(Self::Setter),
+            3 => Some(Self::Deleter),
+            4 => Some(Self::Doc),
+            5 => Some(Self::Name),
+            6 => Some(Self::Abstract),
+            7 => Some(Self::Dictionary),
+            8 => Some(Self::LazyMetadata),
+            9 => Some(Self::SuperType),
+            10 => Some(Self::SuperReceiver),
+            11 => Some(Self::SuperReceiverClass),
+            12 => Some(Self::CoroutineRunning),
+            13 => Some(Self::CoroutineFrame),
+            14 => Some(Self::CoroutineCode),
+            15 => Some(Self::CoroutineAwait),
+            _ => None,
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextProperty {
+    VariableName = 1,
+    TokenVariable = 2,
+    TokenOldValue = 3,
+}
+impl ContextProperty {
+    pub const fn from_abi(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::VariableName),
+            2 => Some(Self::TokenVariable),
+            3 => Some(Self::TokenOldValue),
+            _ => None,
+        }
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeDescriptorControl(u64);
+
+impl NativeDescriptorControl {
+    pub const fn new(
+        flavor: NativeDescriptorFlavor,
+        selector: NativeDescriptorSelectorWire,
+    ) -> Self {
+        Self(flavor as u64 | ((selector.code as u64) << 8) | ((selector.family as u64) << 40))
+    }
+
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn as_raw(self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    pub fn parts(self) -> Option<(NativeDescriptorFlavor, NativeDescriptorSelectorWire)> {
+        let family = NativeDescriptorFamily::from_raw(self.0 >> 40)?;
+        let code = (self.0 >> 8) as u32;
+        let flavor = NativeDescriptorFlavor::from_raw(self.0 & 255)?;
+        Some((flavor, NativeDescriptorSelectorWire { family, code }))
+    }
+}
+
+#[repr(C)]
+pub struct NativeDescriptorPayload {
+    pub references: NativeDescriptorReferences,
+    pub control: NativeDescriptorControl,
+}
+
+const _: () = {
+    assert!(::core::mem::size_of::<NativeDescriptorReferences>() == 48);
+    assert!(::core::mem::size_of::<NativeDescriptorPayload>() == 56);
+};
+
+pub const NATIVE_DESCRIPTOR_STORAGE_ABI: u64 = crate::fingerprint_words([
+    8,
+    32,
+    8,
+    ::core::mem::size_of::<NativeDescriptorPayload>() as u64,
+    ::core::mem::offset_of!(NativeDescriptorPayload, control) as u64,
+    NativeDescriptorReference::Deleter as u64,
+    NativeDescriptorReference::Doc as u64,
+    NativeDescriptorReference::Getter as u64,
+    NativeDescriptorReference::Name as u64,
+    NativeDescriptorReference::Owner as u64,
+    NativeDescriptorReference::Setter as u64,
+    NativeDescriptorFlavor::CallableGetSet as u64,
+    NativeDescriptorFlavor::CallableMember as u64,
+    NativeDescriptorFlavor::GetSet as u64,
+    NativeDescriptorFlavor::InstanceDictionary as u64,
+    NativeDescriptorFlavor::InstanceWeakref as u64,
+    NativeDescriptorFlavor::ManagedSlot as u64,
+    NativeDescriptorFlavor::Member as u64,
+    NativeDescriptorFlavor::RootMetadata as u64,
+    NativeDescriptorFamily::Callable as u64,
+    NativeDescriptorFamily::Context as u64,
+    NativeDescriptorFamily::Exception as u64,
+    NativeDescriptorFamily::Io as u64,
+    NativeDescriptorFamily::NoSelector as u64,
+    NativeDescriptorFamily::Numeric as u64,
+    NativeDescriptorFamily::Partial as u64,
+    NativeDescriptorFamily::RootMetadata as u64,
+    NativeDescriptorFamily::Sentinel as u64,
+    NativeDescriptorFamily::StructSequence as u64,
+    NativeDescriptorFamily::Wrapper as u64,
+    NumericMember::ComplexImag as u64,
+    NumericMember::ComplexReal as u64,
+    NumericMember::FloatImag as u64,
+    NumericMember::FloatReal as u64,
+    NumericMember::IntegerDenominator as u64,
+    NumericMember::IntegerImag as u64,
+    NumericMember::IntegerReal as u64,
+    IoOperation::Buffer as u64,
+    IoOperation::Closed as u64,
+    IoOperation::Closefd as u64,
+    IoOperation::Dictionary as u64,
+    IoOperation::Encoding as u64,
+    IoOperation::Errors as u64,
+    IoOperation::LineBuffering as u64,
+    IoOperation::Mode as u64,
+    IoOperation::Name as u64,
+    IoOperation::Newlines as u64,
+    IoOperation::Raw as u64,
+    IoOperation::WriteThrough as u64,
+    PartialMember::Arguments as u64,
+    PartialMember::Dictionary as u64,
+    PartialMember::Function as u64,
+    PartialMember::Keywords as u64,
+    SentinelMember::Module as u64,
+    SentinelMember::Name as u64,
+    WrapperMemberSelector::Abstract as u64,
+    WrapperMemberSelector::CoroutineAwait as u64,
+    WrapperMemberSelector::CoroutineCode as u64,
+    WrapperMemberSelector::CoroutineFrame as u64,
+    WrapperMemberSelector::CoroutineRunning as u64,
+    WrapperMemberSelector::Deleter as u64,
+    WrapperMemberSelector::Dictionary as u64,
+    WrapperMemberSelector::Doc as u64,
+    WrapperMemberSelector::LazyMetadata as u64,
+    WrapperMemberSelector::Name as u64,
+    WrapperMemberSelector::PrimaryReference as u64,
+    WrapperMemberSelector::Setter as u64,
+    WrapperMemberSelector::SuperReceiver as u64,
+    WrapperMemberSelector::SuperReceiverClass as u64,
+    WrapperMemberSelector::SuperType as u64,
+    ContextProperty::TokenOldValue as u64,
+    ContextProperty::TokenVariable as u64,
+    ContextProperty::VariableName as u64,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+]);
+
+#[repr(C)]
+pub struct FunctionWrapperPayload {
+    pub function: u64,
+}
+const _: () = assert!(::core::mem::size_of::<FunctionWrapperPayload>() == 8);
+
+#[repr(C)]
+pub struct BoundMethodPayload {
+    pub function: u64,
+    pub receiver: u64,
+    pub module: u64,
+}
+const _: () = assert!(::core::mem::size_of::<BoundMethodPayload>() == 24);
+
+#[repr(C)]
+pub struct PropertyPayload {
+    pub getter: u64,
+    pub setter: u64,
+    pub deleter: u64,
+    pub doc: u64,
+    pub name: u64,
+    pub getter_doc: u64,
+}
+const _: () = assert!(::core::mem::size_of::<PropertyPayload>() == 48);
+
+#[repr(C)]
+pub struct SuperPayload {
+    pub type_bits: u64,
+    pub receiver: u64,
+    pub receiver_class: u64,
+}
+const _: () = assert!(::core::mem::size_of::<SuperPayload>() == 24);
+
+impl BoundMethodPayload {
+    pub const OWNED_COUNT: usize = 3;
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; Self::OWNED_COUNT] {
+        [self.function, self.receiver, self.module]
+    }
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; Self::OWNED_COUNT] {
+        [
+            ::core::mem::replace(&mut self.function, absent),
+            ::core::mem::replace(&mut self.receiver, absent),
+            ::core::mem::replace(&mut self.module, absent),
+        ]
+    }
+}
+
+impl SuperPayload {
+    pub const OWNED_COUNT: usize = 3;
+
+    #[inline]
+    pub fn owned_values(&self) -> [u64; Self::OWNED_COUNT] {
+        [self.type_bits, self.receiver, self.receiver_class]
+    }
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; Self::OWNED_COUNT] {
+        [
+            ::core::mem::replace(&mut self.type_bits, absent),
+            ::core::mem::replace(&mut self.receiver, absent),
+            ::core::mem::replace(&mut self.receiver_class, absent),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrapperReferenceSlot {
+    Function,
+    Getter,
+    Setter,
+    Deleter,
+    Doc,
+    Name,
+}
+
+impl WrapperReferenceSlot {
+    /// # Safety
+    /// The caller holds an admitted wrapper payload that owns this slot.
+    #[inline(always)]
+    pub unsafe fn address(self, payload: *mut u8) -> *mut u64 {
+        unsafe {
+            match self {
+                Self::Function => &raw mut (*payload.cast::<FunctionWrapperPayload>()).function,
+                Self::Getter => &raw mut (*payload.cast::<PropertyPayload>()).getter,
+                Self::Setter => &raw mut (*payload.cast::<PropertyPayload>()).setter,
+                Self::Deleter => &raw mut (*payload.cast::<PropertyPayload>()).deleter,
+                Self::Doc => &raw mut (*payload.cast::<PropertyPayload>()).doc,
+                Self::Name => &raw mut (*payload.cast::<PropertyPayload>()).name,
+            }
+        }
+    }
+}
+
+pub const FUNCTION_WRAPPER_OWNED_SLOTS: [WrapperReferenceSlot; 1] =
+    [WrapperReferenceSlot::Function];
+pub const PROPERTY_OWNED_SLOTS: [WrapperReferenceSlot; 5] = [
+    WrapperReferenceSlot::Getter,
+    WrapperReferenceSlot::Setter,
+    WrapperReferenceSlot::Deleter,
+    WrapperReferenceSlot::Doc,
+    WrapperReferenceSlot::Name,
+];
+
+pub const WRAPPER_STORAGE_ABI: u64 = crate::fingerprint_words([
+    ::core::mem::size_of::<FunctionWrapperPayload>() as u64,
+    ::core::mem::offset_of!(FunctionWrapperPayload, function) as u64,
+    ::core::mem::size_of::<BoundMethodPayload>() as u64,
+    ::core::mem::offset_of!(BoundMethodPayload, function) as u64,
+    ::core::mem::offset_of!(BoundMethodPayload, module) as u64,
+    ::core::mem::offset_of!(BoundMethodPayload, receiver) as u64,
+    ::core::mem::size_of::<PropertyPayload>() as u64,
+    ::core::mem::offset_of!(PropertyPayload, deleter) as u64,
+    ::core::mem::offset_of!(PropertyPayload, doc) as u64,
+    ::core::mem::offset_of!(PropertyPayload, getter) as u64,
+    ::core::mem::offset_of!(PropertyPayload, getter_doc) as u64,
+    ::core::mem::offset_of!(PropertyPayload, name) as u64,
+    ::core::mem::offset_of!(PropertyPayload, setter) as u64,
+    ::core::mem::size_of::<SuperPayload>() as u64,
+    ::core::mem::offset_of!(SuperPayload, receiver) as u64,
+    ::core::mem::offset_of!(SuperPayload, receiver_class) as u64,
+    ::core::mem::offset_of!(SuperPayload, type_bits) as u64,
+]);
+
 pub const BUFFER2D_ROWS_OFFSET: i32 = 0;
 pub const BUFFER2D_COLS_OFFSET: i32 = 8;
 pub const BUFFER2D_STORAGE_TAG_OFFSET: i32 = 16;
@@ -272,6 +2823,20 @@ pub const BUFFER2D_STORAGE_DATA_OFFSET: i32 =
     BUFFER2D_STORAGE_TAG_OFFSET + SEQUENCE_STORAGE_WORD_BYTES as i32;
 pub const BUFFER2D_STORAGE_BOXED: u64 = 1;
 pub const BUFFER2D_STORAGE_PACKED: u64 = 2;
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Buffer2DPackedElement(i64);
+impl Buffer2DPackedElement {
+    pub const fn new(value: i64) -> Self {
+        Self(value)
+    }
+    pub const fn value(self) -> i64 {
+        self.0
+    }
+}
+const BUFFER2D_PACKED_ELEMENT_BYTES: usize = ::core::mem::size_of::<Buffer2DPackedElement>();
+pub const BUFFER2D_PACKED_ELEMENT_SHIFT: u32 = BUFFER2D_PACKED_ELEMENT_BYTES.ilog2();
+const _: () = assert!(BUFFER2D_PACKED_ELEMENT_BYTES.is_power_of_two());
 pub const BUFFER2D_STORAGE_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES + LIST_STORAGE_BYTES;
 pub const BUFFER2D_PAYLOAD_BYTES: usize =
     BUFFER2D_STORAGE_TAG_OFFSET as usize + BUFFER2D_STORAGE_BYTES;
@@ -279,6 +2844,7 @@ pub const BUFFER2D_STORAGE_ABI: u64 = crate::fingerprint_words([
     BUFFER2D_STORAGE_BOXED,
     BUFFER2D_STORAGE_BYTES as u64,
     BUFFER2D_PAYLOAD_BYTES as u64,
+    BUFFER2D_PACKED_ELEMENT_BYTES as u64,
 ]);
 
 /// Declare the tagged storage around runtime-owned contiguous buffers.
@@ -319,70 +2885,358 @@ macro_rules! define_buffer2d {
     };
 }
 
-pub const C_HEAP_MAGIC: u64 = 0x4d4f4c54434f424a;
-pub const C_HEAP_REFCNT_IMMORTAL: u32 = 0xffffffff;
-const C_HEAP_KIND_TAG_MASK: u32 = 0x0000ff00;
-const C_HEAP_OBJECT_KIND_TAG: u32 = 0x00004100;
-const C_HEAP_TYPE_KIND_TAG: u32 = 0x00005400;
-
-/// A nonzero extension-owned kind word, admitted at the C boundary.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[repr(transparent)]
-pub struct CHeapKind(::core::num::NonZeroU32);
-impl CHeapKind {
-    pub fn decode(bits: u32) -> Option<Self> {
-        ::core::num::NonZeroU32::new(bits).map(Self)
+/// The linked initializer's word before target-specific pointer admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryInitializerWord(u64);
+impl RegistryInitializerWord {
+    pub const EMPTY_BITS: u64 = 0;
+    pub const fn from_abi(bits: u64) -> Self {
+        Self(bits)
     }
-    pub const fn is_type(self) -> bool {
-        self.0.get() & C_HEAP_KIND_TAG_MASK == C_HEAP_TYPE_KIND_TAG
+    pub const fn is_empty(self) -> bool {
+        self.0 == Self::EMPTY_BITS
     }
-    pub const fn matches_type(self, ty: Self) -> bool {
-        let bits = self.0.get();
-        bits & C_HEAP_KIND_TAG_MASK == C_HEAP_OBJECT_KIND_TAG
-            && ty.0.get() == ((bits & !C_HEAP_KIND_TAG_MASK) | C_HEAP_TYPE_KIND_TAG)
+    pub const fn bits(self) -> u64 {
+        self.0
     }
 }
 
-/// The direct C heap header. The raw kind must be admitted before use.
-#[repr(C)]
-pub struct CHeapHeader {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireHeader {
     pub magic: u64,
-    pub refcnt: u32,
-    pub kind: u32,
-    pub type_ptr: *mut ::core::ffi::c_void,
-    pub dealloc: *const ::core::ffi::c_void,
+    pub schema: u32,
+    pub count: u32,
+    pub digest: [u8; 16],
+    pub names_length: u64,
+    pub origins_length: u64,
+    pub portions_length: u64,
+    pub globals_length: u64,
+    pub roots_fingerprint: u64,
+    pub manifest_fingerprint: u64,
+    pub phf_seed: u64,
+    pub phf_buckets: u32,
+    pub reserved: u32,
+}
+impl RegistryWireHeader {
+    pub const BYTES: usize = 96;
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            magic: u64::from_le_bytes(bytes[0..8].try_into().expect("fixed wire field")),
+            schema: u32::from_le_bytes(bytes[8..12].try_into().expect("fixed wire field")),
+            count: u32::from_le_bytes(bytes[12..16].try_into().expect("fixed wire field")),
+            digest: bytes[16..32].try_into().expect("fixed wire field"),
+            names_length: u64::from_le_bytes(bytes[32..40].try_into().expect("fixed wire field")),
+            origins_length: u64::from_le_bytes(bytes[40..48].try_into().expect("fixed wire field")),
+            portions_length: u64::from_le_bytes(
+                bytes[48..56].try_into().expect("fixed wire field"),
+            ),
+            globals_length: u64::from_le_bytes(bytes[56..64].try_into().expect("fixed wire field")),
+            roots_fingerprint: u64::from_le_bytes(
+                bytes[64..72].try_into().expect("fixed wire field"),
+            ),
+            manifest_fingerprint: u64::from_le_bytes(
+                bytes[72..80].try_into().expect("fixed wire field"),
+            ),
+            phf_seed: u64::from_le_bytes(bytes[80..88].try_into().expect("fixed wire field")),
+            phf_buckets: u32::from_le_bytes(bytes[88..92].try_into().expect("fixed wire field")),
+            reserved: u32::from_le_bytes(bytes[92..96].try_into().expect("fixed wire field")),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..8].copy_from_slice(&self.magic.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.schema.to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.count.to_le_bytes());
+        bytes[16..32].copy_from_slice(&self.digest);
+        bytes[32..40].copy_from_slice(&self.names_length.to_le_bytes());
+        bytes[40..48].copy_from_slice(&self.origins_length.to_le_bytes());
+        bytes[48..56].copy_from_slice(&self.portions_length.to_le_bytes());
+        bytes[56..64].copy_from_slice(&self.globals_length.to_le_bytes());
+        bytes[64..72].copy_from_slice(&self.roots_fingerprint.to_le_bytes());
+        bytes[72..80].copy_from_slice(&self.manifest_fingerprint.to_le_bytes());
+        bytes[80..88].copy_from_slice(&self.phf_seed.to_le_bytes());
+        bytes[88..92].copy_from_slice(&self.phf_buckets.to_le_bytes());
+        bytes[92..96].copy_from_slice(&self.reserved.to_le_bytes());
+        bytes
+    }
 }
 
-const _: () = {
-    use ::core::mem::{offset_of, size_of};
-    const PTR: usize = size_of::<usize>();
-    assert!(offset_of!(CHeapHeader, dealloc) == if PTR == 4 { 20 } else { 24 });
-    assert!(offset_of!(CHeapHeader, kind) == 12);
-    assert!(offset_of!(CHeapHeader, magic) == 0);
-    assert!(offset_of!(CHeapHeader, refcnt) == 8);
-    assert!(offset_of!(CHeapHeader, type_ptr) == 16);
-    assert!(size_of::<CHeapHeader>() == if PTR == 4 { 24 } else { 32 });
-};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireRow {
+    pub name_offset: u32,
+    pub name_length: u32,
+    pub init_ptr: u64,
+    pub parent: u32,
+    pub alias_target: u32,
+    pub kind: u8,
+    pub flags: u8,
+    pub runtime_root: u8,
+    pub reserved_tag: u8,
+    pub origin_offset: u32,
+    pub origin_length: u32,
+    pub portions_offset: u32,
+    pub portions_length: u32,
+    pub reserved: u32,
+    pub globals_offset: u32,
+    pub globals_length: u32,
+}
+impl RegistryWireRow {
+    pub const BYTES: usize = 56;
+    const INIT_PTR_OFFSET: usize = 8;
+    pub const INIT_PTR_BYTES: usize = 8;
+    pub const INIT_PTR_ALIGNMENT: usize = Self::INIT_PTR_BYTES;
 
-pub const C_HEAP_HEADER_ABI: u64 = crate::fingerprint_words([
-    C_HEAP_MAGIC,
-    C_HEAP_REFCNT_IMMORTAL as u64,
-    C_HEAP_KIND_TAG_MASK as u64,
-    C_HEAP_OBJECT_KIND_TAG as u64,
-    C_HEAP_TYPE_KIND_TAG as u64,
-    20,
-    12,
-    0,
-    8,
-    16,
-    24,
-    12,
-    0,
-    8,
-    16,
-    24,
-    32,
-]);
+    pub fn init_ptr_relocation(row: usize) -> u64 {
+        (RegistryWireHeader::BYTES + Self::INIT_PTR_OFFSET) as u64 + row as u64 * Self::BYTES as u64
+    }
+
+    pub fn row_at_init_ptr_relocation(offset: u64) -> Option<usize> {
+        let relative = offset.checked_sub(Self::init_ptr_relocation(0))?;
+        if !relative.is_multiple_of(Self::BYTES as u64) {
+            return None;
+        }
+        usize::try_from(relative / Self::BYTES as u64).ok()
+    }
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            name_offset: u32::from_le_bytes(bytes[0..4].try_into().expect("fixed wire field")),
+            name_length: u32::from_le_bytes(bytes[4..8].try_into().expect("fixed wire field")),
+            init_ptr: u64::from_le_bytes(bytes[8..16].try_into().expect("fixed wire field")),
+            parent: u32::from_le_bytes(bytes[16..20].try_into().expect("fixed wire field")),
+            alias_target: u32::from_le_bytes(bytes[20..24].try_into().expect("fixed wire field")),
+            kind: u8::from_le_bytes(bytes[24..25].try_into().expect("fixed wire field")),
+            flags: u8::from_le_bytes(bytes[25..26].try_into().expect("fixed wire field")),
+            runtime_root: u8::from_le_bytes(bytes[26..27].try_into().expect("fixed wire field")),
+            reserved_tag: u8::from_le_bytes(bytes[27..28].try_into().expect("fixed wire field")),
+            origin_offset: u32::from_le_bytes(bytes[28..32].try_into().expect("fixed wire field")),
+            origin_length: u32::from_le_bytes(bytes[32..36].try_into().expect("fixed wire field")),
+            portions_offset: u32::from_le_bytes(
+                bytes[36..40].try_into().expect("fixed wire field"),
+            ),
+            portions_length: u32::from_le_bytes(
+                bytes[40..44].try_into().expect("fixed wire field"),
+            ),
+            reserved: u32::from_le_bytes(bytes[44..48].try_into().expect("fixed wire field")),
+            globals_offset: u32::from_le_bytes(bytes[48..52].try_into().expect("fixed wire field")),
+            globals_length: u32::from_le_bytes(bytes[52..56].try_into().expect("fixed wire field")),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..4].copy_from_slice(&self.name_offset.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.name_length.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.init_ptr.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.parent.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.alias_target.to_le_bytes());
+        bytes[24..25].copy_from_slice(&self.kind.to_le_bytes());
+        bytes[25..26].copy_from_slice(&self.flags.to_le_bytes());
+        bytes[26..27].copy_from_slice(&self.runtime_root.to_le_bytes());
+        bytes[27..28].copy_from_slice(&self.reserved_tag.to_le_bytes());
+        bytes[28..32].copy_from_slice(&self.origin_offset.to_le_bytes());
+        bytes[32..36].copy_from_slice(&self.origin_length.to_le_bytes());
+        bytes[36..40].copy_from_slice(&self.portions_offset.to_le_bytes());
+        bytes[40..44].copy_from_slice(&self.portions_length.to_le_bytes());
+        bytes[44..48].copy_from_slice(&self.reserved.to_le_bytes());
+        bytes[48..52].copy_from_slice(&self.globals_offset.to_le_bytes());
+        bytes[52..56].copy_from_slice(&self.globals_length.to_le_bytes());
+        bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireDisplacement {
+    pub first: u32,
+    pub second: u32,
+}
+impl RegistryWireDisplacement {
+    pub const BYTES: usize = 8;
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            first: u32::from_le_bytes(bytes[0..4].try_into().expect("fixed wire field")),
+            second: u32::from_le_bytes(bytes[4..8].try_into().expect("fixed wire field")),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..4].copy_from_slice(&self.first.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.second.to_le_bytes());
+        bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireSlot {
+    pub row: u32,
+}
+impl RegistryWireSlot {
+    pub const BYTES: usize = 4;
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            row: u32::from_le_bytes(bytes[0..4].try_into().expect("fixed wire field")),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..4].copy_from_slice(&self.row.to_le_bytes());
+        bytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryWireNameLength {
+    pub length: u32,
+}
+impl RegistryWireNameLength {
+    pub const BYTES: usize = 4;
+
+    #[inline]
+    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {
+        Self {
+            length: u32::from_le_bytes(bytes[0..4].try_into().expect("fixed wire field")),
+        }
+    }
+
+    pub fn encode(self) -> [u8; Self::BYTES] {
+        let mut bytes = [0; Self::BYTES];
+        bytes[0..4].copy_from_slice(&self.length.to_le_bytes());
+        bytes
+    }
+}
+
+pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = 8;
+pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"MOLTMOD8");
+pub const NO_MODULE_ID: u32 = 0xffffffff;
+pub const NO_RUNTIME_ROOT: u8 = 0xff;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum RegistryKind {
+    Source = 0,
+    Extension = 1,
+    Alias = 2,
+    NamespaceParent = 3,
+    RuntimeBuiltin = 4,
+}
+impl RegistryKind {
+    pub const fn from_abi(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Source),
+            1 => Some(Self::Extension),
+            2 => Some(Self::Alias),
+            3 => Some(Self::NamespaceParent),
+            4 => Some(Self::RuntimeBuiltin),
+            _ => None,
+        }
+    }
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ModuleLifecycleState {
+    Uninit = 0,
+    Initializing = 1,
+    Ready = 2,
+    Tombstone = 3,
+    Replaced = 4,
+    Retired = 6,
+}
+impl ModuleLifecycleState {
+    pub const fn from_abi(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Uninit),
+            1 => Some(Self::Initializing),
+            2 => Some(Self::Ready),
+            3 => Some(Self::Tombstone),
+            4 => Some(Self::Replaced),
+            6 => Some(Self::Retired),
+            _ => None,
+        }
+    }
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Borrowed module value from the application image's ready block.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct ModuleReadyWord(::core::sync::atomic::AtomicU64);
+impl ModuleReadyWord {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const ALIGNMENT: usize = ::core::mem::align_of::<Self>();
+    pub const SHIFT: u32 = Self::BYTES.ilog2();
+    pub const BITS: ::core::num::NonZeroU32 = ::core::num::NonZeroU32::new(u64::BITS).unwrap();
+    pub const EMPTY_BITS: u64 = 0;
+    pub fn block_words(rows: usize) -> usize {
+        rows.max(1)
+    }
+    #[inline]
+    pub fn load(&self, order: ::core::sync::atomic::Ordering) -> Option<::core::num::NonZeroU64> {
+        ::core::num::NonZeroU64::new(self.0.load(order))
+    }
+    #[inline]
+    pub fn publish(&self, value: ::core::num::NonZeroU64) {
+        self.0
+            .store(value.get(), ::core::sync::atomic::Ordering::Release);
+    }
+    #[inline]
+    pub fn clear(&self) {
+        self.0
+            .store(Self::EMPTY_BITS, ::core::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum RegistryFlag {
+    ReinitResurrect = 1 << 0,
+    Package = 1 << 1,
+    HasBody = 1 << 2,
+    HasLocation = 1 << 3,
+    StdlibProvider = 1 << 4,
+    Fixed = 1 << 5,
+}
+impl RegistryFlag {
+    pub const fn mask(self) -> u8 {
+        self as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegistryFlags(u8);
+impl RegistryFlags {
+    const MASK: u8 = 0x3f;
+    pub const fn from_abi(flags: u8) -> Option<Self> {
+        if flags & !Self::MASK != 0 {
+            return None;
+        }
+        Some(Self(flags))
+    }
+    pub const fn code(self) -> u8 {
+        self.0
+    }
+    pub const fn contains(self, flag: RegistryFlag) -> bool {
+        self.0 & flag.mask() != 0
+    }
+    pub const fn without(self, flag: RegistryFlag) -> Self {
+        Self(self.0 & !flag.mask())
+    }
+}
 
 /// Non-owning slots in a class payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -404,6 +3258,8 @@ impl ClassScalarSlot {
 }
 
 pub const CLASS_PAYLOAD_WORDS: usize = 18;
+pub const CLASS_PAYLOAD_BYTES: usize = CLASS_PAYLOAD_WORDS * SEQUENCE_STORAGE_WORD_BYTES;
+pub const CLASS_STRUCT_SEQUENCE_PAYLOAD_BYTES: usize = 19 * SEQUENCE_STORAGE_WORD_BYTES;
 pub const CLASS_LAYOUT_VERSION_OFFSET: i32 = ClassScalarSlot::LayoutVersion.byte_offset() as i32;
 pub const CLASS_LIFECYCLE_PLAN_OFFSET: i32 = ClassScalarSlot::LifecyclePlan.byte_offset() as i32;
 pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
@@ -426,9 +3282,366 @@ pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
     ClassScalarSlot::LayoutVersion as u64,
     ClassScalarSlot::LifecyclePlan as u64,
     ClassScalarSlot::NativeNext as u64,
+    2,
+    3,
+    1,
+    4,
+    1,
+    1,
+    1,
     SEQUENCE_STORAGE_WORD_BYTES as u64,
     CLASS_PAYLOAD_WORDS as u64,
+    ClassSlotRecord::WORDS as u64,
+    0,
+    1,
+    1,
+    2,
+    4,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    24,
+    63,
+    62,
+    48,
+    49,
+    50,
+    13,
+    2047,
+    255,
+    32,
+    16,
+    0,
+    1,
+    2,
+    0,
+    1,
+    0,
+    1,
+    2,
+    3,
+    0,
 ]);
+
+pub const CLASS_STATE_ABSTRACT: u64 = 1 << 63;
+pub const CLASS_STATE_HAS_SUBCLASS: u64 = 1 << 62;
+pub const CLASS_PATTERN_SEQUENCE: u64 = 1 << 48;
+pub const CLASS_PATTERN_MAPPING: u64 = 1 << 49;
+pub const CLASS_PATTERN_MATCH_SELF: u64 = 1 << 50;
+const CLASS_NATIVE_PROTOCOL_SHIFT: u32 = 13;
+const CLASS_NATIVE_PROTOCOL_MASK: u64 = 0x7ff;
+const CLASS_BUILTIN_EXCEPTION_SHIFT: u32 = 32;
+
+pub const fn class_native_protocol_word(mask: u64) -> u64 {
+    assert!(mask & !CLASS_NATIVE_PROTOCOL_MASK == 0);
+    mask << CLASS_NATIVE_PROTOCOL_SHIFT
+}
+pub const fn class_native_protocol_mask(word: u64) -> u64 {
+    (word >> CLASS_NATIVE_PROTOCOL_SHIFT) & CLASS_NATIVE_PROTOCOL_MASK
+}
+
+pub const fn class_builtin_exception_code(word: u64) -> u16 {
+    (word >> CLASS_BUILTIN_EXCEPTION_SHIFT) as u16
+}
+pub const fn class_builtin_exception_word(kind: crate::exception_layout::BuiltinExc) -> u64 {
+    (1 << 11) | ((kind as u64) << CLASS_BUILTIN_EXCEPTION_SHIFT)
+}
+
+#[macro_export]
+macro_rules! define_class_declarations {
+    () => {
+        #[derive(Clone, Copy)]
+        #[repr(u64)]
+        pub(crate) enum ClassDeclaration {
+            ExtensionLoader = 1 << 0,
+            IntrinsicLayout = 1 << 1,
+            IntValue = 1 << 2,
+            FloatValue = 1 << 3,
+            NativeSlotLayout = 1 << 4,
+            VariableSizedInstance = 1 << 5,
+            InstanceDictionary = 1 << 6,
+            InstanceWeakrefs = 1 << 7,
+            NativeNamespacePublished = 1 << 8,
+            BuiltinClass = 1 << 9,
+            StaticType = 1 << 10,
+            BuiltinException = 1 << 11,
+            SemanticPolicySealed = 1 << 12,
+            StructSequence = 1 << 24,
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! define_class_native_protocol_slots {
+    () => {
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum NativeProtocolSlot {
+            SequenceLength = 0,
+            SequenceConcat = 1,
+            SequenceRepeat = 2,
+            SequenceItem = 3,
+            SequenceAssignItem = 4,
+            SequenceContains = 5,
+            SequenceInPlaceConcat = 6,
+            SequenceInPlaceRepeat = 7,
+            MappingLength = 8,
+            MappingSubscript = 9,
+            MappingAssignSubscript = 10,
+        }
+        impl NativeProtocolSlot {
+            pub const fn bit(self) -> u64 {
+                1 << self as u8
+            }
+        }
+        #[derive(Clone, Copy)]
+        pub struct NativeProtocolMask(u64);
+        impl NativeProtocolMask {
+            pub const fn from_word(bits: u64) -> Option<Self> {
+                if bits & !0x7ff == 0 {
+                    Some(Self(bits))
+                } else {
+                    None
+                }
+            }
+            pub const fn bits(self) -> u64 {
+                self.0
+            }
+            pub const fn contains(self, slot: NativeProtocolSlot) -> bool {
+                self.0 & slot.bit() != 0
+            }
+            pub const fn has_sequence(self) -> bool {
+                self.0 & 0xff != 0
+            }
+        }
+    };
+}
+
+#[repr(usize)]
+pub enum ClassFieldRowSlot {
+    Name = 0,
+    Offset = 1,
+    Kind = 2,
+}
+pub const CLASS_FIELD_ROW_WORDS: usize = 3;
+pub const fn class_field_row(name: u64, offset: u64, kind: u64) -> [u64; CLASS_FIELD_ROW_WORDS] {
+    [name, offset, kind]
+}
+
+#[repr(usize)]
+pub enum ClassFieldRecordSlot {
+    Map = 0,
+    Rows = 1,
+}
+pub const CLASS_FIELD_RECORD_WORDS: usize = 2;
+pub const fn class_field_record(map: u64, rows: u64) -> [u64; CLASS_FIELD_RECORD_WORDS] {
+    [map, rows]
+}
+
+pub const CLASS_INTRINSIC_SCALAR_OFFSET: usize = 0;
+
+#[macro_export]
+macro_rules! define_class_field_kinds {
+    () => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum ScalarValueKind {
+            Int,
+            Float,
+        }
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum ClassFieldKind {
+            Inferred,
+            DeclaredSlot,
+            Intrinsic(ScalarValueKind),
+        }
+        impl ClassFieldKind {
+            pub(crate) const fn code(self) -> i64 {
+                match self {
+                    Self::Inferred => 0,
+                    Self::DeclaredSlot => 1,
+                    Self::Intrinsic(ScalarValueKind::Int) => 2,
+                    Self::Intrinsic(ScalarValueKind::Float) => 3,
+                }
+            }
+            pub(crate) const fn from_code(code: i64) -> Option<Self> {
+                match code {
+                    0 => Some(Self::Inferred),
+                    1 => Some(Self::DeclaredSlot),
+                    2 => Some(Self::Intrinsic(ScalarValueKind::Int)),
+                    3 => Some(Self::Intrinsic(ScalarValueKind::Float)),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+/// The boxed fields of a sealed class slot declaration tuple.
+#[derive(Clone, Copy)]
+pub struct ClassSlotRecord([u64; 2]);
+impl ClassSlotRecord {
+    pub const WORDS: usize = 2;
+    pub const fn new(names: u64, policy: u64) -> Self {
+        Self([names, policy])
+    }
+    pub const fn words(self) -> [u64; Self::WORDS] {
+        self.0
+    }
+    pub fn read(words: &[u64]) -> Option<Self> {
+        Some(Self(words.try_into().ok()?))
+    }
+    pub const fn names(self) -> u64 {
+        self.0[0]
+    }
+    pub const fn policy(self) -> u64 {
+        self.0[1]
+    }
+}
+
+#[macro_export]
+macro_rules! define_class_slot_policy {
+    () => {
+        /// The sealed capability result of class slot admission.
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+        pub(crate) struct ClassSlotPolicy {
+            pub(crate) allows_dict: bool,
+            pub(crate) allows_weakref: bool,
+            pub(crate) variable_sized: bool,
+        }
+        impl ClassSlotPolicy {
+            const MASK: i64 = 7;
+            const fn code(self) -> i64 {
+                ((self.allows_dict as i64) << 0)
+                    | ((self.allows_weakref as i64) << 1)
+                    | ((self.variable_sized as i64) << 2)
+            }
+            const fn from_code(flags: i64) -> Option<Self> {
+                if flags & !Self::MASK != 0 {
+                    return None;
+                }
+                Some(Self {
+                    allows_dict: flags & (1 << 0) != 0,
+                    allows_weakref: flags & (1 << 1) != 0,
+                    variable_sized: flags & (1 << 2) != 0,
+                })
+            }
+        }
+    };
+}
+
+/// Project exact storage types without extending the caller's borrow.
+#[macro_export]
+macro_rules! define_class_scalar_storage {
+    ($declarations:ty, $layout_policy:ty) => {
+        struct ClassScalarStorage;
+        impl ClassScalarStorage {
+            #[inline]
+            unsafe fn cached_size(class: *mut u8) -> *mut ::core::sync::atomic::AtomicUsize {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::CachedSize.byte_offset())
+                        .cast()
+                }
+            }
+            #[inline]
+            unsafe fn declarations(class: *mut u8) -> *mut $declarations {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::Declarations.byte_offset())
+                        .cast()
+                }
+            }
+            #[inline]
+            unsafe fn definition(class: *mut u8) -> *mut ::core::sync::atomic::AtomicU64 {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::Definition.byte_offset())
+                        .cast()
+                }
+            }
+            #[inline]
+            unsafe fn layout_policy(class: *mut u8) -> *mut $layout_policy {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::LayoutPolicy.byte_offset())
+                        .cast()
+                }
+            }
+            #[inline]
+            unsafe fn layout_version(class: *mut u8) -> *mut ::core::sync::atomic::AtomicU64 {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::LayoutVersion.byte_offset())
+                        .cast()
+                }
+            }
+            #[inline]
+            unsafe fn lifecycle_plan(class: *mut u8) -> *mut ::core::sync::atomic::AtomicU64 {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::LifecyclePlan.byte_offset())
+                        .cast()
+                }
+            }
+            #[inline]
+            unsafe fn native_next(class: *mut u8) -> *mut ::core::sync::atomic::AtomicU64 {
+                unsafe {
+                    class
+                        .add($crate::ClassScalarSlot::NativeNext.byte_offset())
+                        .cast()
+                }
+            }
+            /// Initialize every scalar exactly once while the class is unpublished.
+            unsafe fn initialize(
+                class: *mut u8,
+                declarations: $declarations,
+                layout_policy: $layout_policy,
+            ) {
+                unsafe {
+                    Self::cached_size(class).write(::core::sync::atomic::AtomicUsize::new(0));
+                    Self::declarations(class).write(declarations);
+                    Self::definition(class).write(::core::sync::atomic::AtomicU64::new(0));
+                    Self::layout_policy(class).write(layout_policy);
+                    Self::layout_version(class).write(::core::sync::atomic::AtomicU64::new(0));
+                    Self::lifecycle_plan(class).write(::core::sync::atomic::AtomicU64::new(0));
+                    Self::native_next(class).write(::core::sync::atomic::AtomicU64::new(0));
+                }
+            }
+        }
+        const _: () = {
+            use ::core::mem::{align_of, size_of};
+            assert!(
+                size_of::<::core::sync::atomic::AtomicU64>() <= $crate::SEQUENCE_STORAGE_WORD_BYTES
+            );
+            assert!(
+                align_of::<::core::sync::atomic::AtomicU64>()
+                    <= $crate::SEQUENCE_STORAGE_WORD_BYTES
+            );
+            assert!(
+                size_of::<::core::sync::atomic::AtomicUsize>()
+                    <= $crate::SEQUENCE_STORAGE_WORD_BYTES
+            );
+            assert!(
+                align_of::<::core::sync::atomic::AtomicUsize>()
+                    <= $crate::SEQUENCE_STORAGE_WORD_BYTES
+            );
+            assert!(size_of::<$declarations>() <= $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(align_of::<$declarations>() <= $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(size_of::<$layout_policy>() <= $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(align_of::<$layout_policy>() <= $crate::SEQUENCE_STORAGE_WORD_BYTES);
+        };
+    };
+}
 
 /// Declare the owning slots in their traversal and retirement order.
 #[macro_export]
@@ -469,6 +3682,189 @@ macro_rules! define_class_reference_slots {
         }
     };
 }
+
+const CLASS_POLICY_NOT_BASE: u64 = 1 << 0;
+const CLASS_POLICY_IMMUTABLE: u64 = 1 << 1;
+const CLASS_POLICY_INSTANCE_KIND_EXPLICIT: u64 = 1 << 2;
+const CLASS_POLICY_INSTANCE_SHAPE_EXPLICIT: u64 = 1 << 3;
+const CLASS_POLICY_DEFINITION_FINISHED: u64 = 1 << 4;
+const CLASS_POLICY_EXCEPTION_ROOT_EXPLICIT: u64 = 1 << 5;
+const CLASS_POLICY_DEFINITION_FINISHING: u64 = 1 << 6;
+const CLASS_POLICY_RUNTIME_RETIRING: u64 = 1 << 7;
+const CLASS_POLICY_INSTANCE_SHAPE_SHIFT: u32 = 8;
+const CLASS_POLICY_INSTANCE_SHAPE_MASK: u64 = 0xffff00;
+const CLASS_POLICY_EXCEPTION_ROOT_SHIFT: u32 = 24;
+const CLASS_POLICY_EXCEPTION_ROOT_MASK: u64 = 0xff000000;
+const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = 32;
+const CLASS_POLICY_INSTANCE_KIND_MASK: u64 = 0xffffffff00000000;
+
+/// Independently published flags of the class layout-policy word.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClassLayoutPolicyFlag {
+    NotBase = CLASS_POLICY_NOT_BASE,
+    Immutable = CLASS_POLICY_IMMUTABLE,
+    InstanceKindExplicit = CLASS_POLICY_INSTANCE_KIND_EXPLICIT,
+    InstanceShapeExplicit = CLASS_POLICY_INSTANCE_SHAPE_EXPLICIT,
+    DefinitionFinished = CLASS_POLICY_DEFINITION_FINISHED,
+    ExceptionRootExplicit = CLASS_POLICY_EXCEPTION_ROOT_EXPLICIT,
+    DefinitionFinishing = CLASS_POLICY_DEFINITION_FINISHING,
+    RuntimeRetiring = CLASS_POLICY_RUNTIME_RETIRING,
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClassLayoutPolicy(u64);
+
+impl ClassLayoutPolicy {
+    pub const EMPTY: Self = Self(0);
+    pub const fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    pub const fn contains(self, flag: ClassLayoutPolicyFlag) -> bool {
+        self.0 & flag as u64 != 0
+    }
+    pub const fn with(self, flag: ClassLayoutPolicyFlag) -> Self {
+        Self(self.0 | flag as u64)
+    }
+    pub const fn without(self, flag: ClassLayoutPolicyFlag) -> Self {
+        Self(self.0 & !(flag as u64))
+    }
+
+    pub const fn instance_shape(self) -> u16 {
+        ((self.0 & CLASS_POLICY_INSTANCE_SHAPE_MASK) >> CLASS_POLICY_INSTANCE_SHAPE_SHIFT) as u16
+    }
+    pub const fn with_instance_shape(self, value: u16) -> Self {
+        Self(
+            (self.0 & !CLASS_POLICY_INSTANCE_SHAPE_MASK)
+                | ((value as u64) << CLASS_POLICY_INSTANCE_SHAPE_SHIFT),
+        )
+    }
+
+    pub const fn exception_root(self) -> Option<crate::exception_layout::ExceptionLayoutRoot> {
+        crate::exception_layout::ExceptionLayoutRoot::from_u8(
+            ((self.0 & CLASS_POLICY_EXCEPTION_ROOT_MASK) >> CLASS_POLICY_EXCEPTION_ROOT_SHIFT)
+                as u8,
+        )
+    }
+    pub const fn with_exception_root(
+        self,
+        value: crate::exception_layout::ExceptionLayoutRoot,
+    ) -> Self {
+        Self(
+            (self.0 & !CLASS_POLICY_EXCEPTION_ROOT_MASK)
+                | ((value as u64) << CLASS_POLICY_EXCEPTION_ROOT_SHIFT),
+        )
+    }
+
+    pub const fn instance_kind(self) -> u32 {
+        ((self.0 & CLASS_POLICY_INSTANCE_KIND_MASK) >> CLASS_POLICY_INSTANCE_KIND_SHIFT) as u32
+    }
+    pub const fn with_instance_kind(self, value: u32) -> Self {
+        Self(
+            (self.0 & !CLASS_POLICY_INSTANCE_KIND_MASK)
+                | ((value as u64) << CLASS_POLICY_INSTANCE_KIND_SHIFT),
+        )
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BuiltinTypeTag {
+    Int = 1,
+    Float = 2,
+    Bool = 3,
+    Str = 5,
+    Bytes = 6,
+    ByteArray = 7,
+    List = 8,
+    Tuple = 9,
+    Dict = 10,
+    Set = 17,
+    FrozenSet = 18,
+    Range = 11,
+    Slice = 12,
+    MemoryView = 15,
+    Object = 100,
+    Type = 101,
+    ClassMethod = 226,
+    StaticMethod = 227,
+    Property = 228,
+    Super = 229,
+    BaseException = 102,
+    Exception = 103,
+    Any = 0,
+    None = 4,
+    Buffer2D = 14,
+    Complex = 19,
+}
+
+impl BuiltinTypeTag {
+    pub const fn from_abi(tag: i64) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Int),
+            2 => Some(Self::Float),
+            3 => Some(Self::Bool),
+            5 => Some(Self::Str),
+            6 => Some(Self::Bytes),
+            7 => Some(Self::ByteArray),
+            8 => Some(Self::List),
+            9 => Some(Self::Tuple),
+            10 => Some(Self::Dict),
+            17 => Some(Self::Set),
+            18 => Some(Self::FrozenSet),
+            11 => Some(Self::Range),
+            12 => Some(Self::Slice),
+            15 => Some(Self::MemoryView),
+            100 => Some(Self::Object),
+            101 => Some(Self::Type),
+            226 => Some(Self::ClassMethod),
+            227 => Some(Self::StaticMethod),
+            228 => Some(Self::Property),
+            229 => Some(Self::Super),
+            102 => Some(Self::BaseException),
+            103 => Some(Self::Exception),
+            0 => Some(Self::Any),
+            4 => Some(Self::None),
+            14 => Some(Self::Buffer2D),
+            19 => Some(Self::Complex),
+            _ => None,
+        }
+    }
+}
+
+pub const BUILTIN_TYPE_TAGS_ABI: u64 = crate::fingerprint_words([
+    BuiltinTypeTag::Int as u64,
+    BuiltinTypeTag::Float as u64,
+    BuiltinTypeTag::Bool as u64,
+    BuiltinTypeTag::Str as u64,
+    BuiltinTypeTag::Bytes as u64,
+    BuiltinTypeTag::ByteArray as u64,
+    BuiltinTypeTag::List as u64,
+    BuiltinTypeTag::Tuple as u64,
+    BuiltinTypeTag::Dict as u64,
+    BuiltinTypeTag::Set as u64,
+    BuiltinTypeTag::FrozenSet as u64,
+    BuiltinTypeTag::Range as u64,
+    BuiltinTypeTag::Slice as u64,
+    BuiltinTypeTag::MemoryView as u64,
+    BuiltinTypeTag::Object as u64,
+    BuiltinTypeTag::Type as u64,
+    BuiltinTypeTag::ClassMethod as u64,
+    BuiltinTypeTag::StaticMethod as u64,
+    BuiltinTypeTag::Property as u64,
+    BuiltinTypeTag::Super as u64,
+    BuiltinTypeTag::BaseException as u64,
+    BuiltinTypeTag::Exception as u64,
+    BuiltinTypeTag::Any as u64,
+    BuiltinTypeTag::None as u64,
+    BuiltinTypeTag::Buffer2D as u64,
+    BuiltinTypeTag::Complex as u64,
+]);
 
 pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
 pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
@@ -648,6 +4044,50 @@ pub const PLAN_VALUE_BITS: u32 = 16;
 pub const PLAN_VALUE_MASK: u64 = (1 << PLAN_VALUE_BITS) - 1;
 pub const PLAN_IDENTITY_FACTS: u64 = PLAN_UNTRACKED | PLAN_POLL_ADAPTER;
 
+/// State of the canonical builtin class anchor bank.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BuiltinClassAnchorPhase {
+    Published = 1,
+    BreakingCycles = 2,
+    CyclesBroken = 3,
+    Releasing = 4,
+    Released = 5,
+}
+impl BuiltinClassAnchorPhase {
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The legal adjacent transitions in the builtin anchor lifecycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BuiltinClassAnchorStep {
+    BeginCycleBreak,
+    CompleteCycleBreak,
+    BeginRelease,
+    CompleteRelease,
+}
+impl BuiltinClassAnchorStep {
+    pub const fn phases(self) -> (BuiltinClassAnchorPhase, BuiltinClassAnchorPhase) {
+        use BuiltinClassAnchorPhase::*;
+        match self {
+            Self::BeginCycleBreak => (Published, BreakingCycles),
+            Self::CompleteCycleBreak => (BreakingCycles, CyclesBroken),
+            Self::BeginRelease => (CyclesBroken, Releasing),
+            Self::CompleteRelease => (Releasing, Released),
+        }
+    }
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::BeginCycleBreak => "cycle break",
+            Self::CompleteCycleBreak => "cycle break completion",
+            Self::BeginRelease => "release",
+            Self::CompleteRelease => "release completion",
+        }
+    }
+}
+
 pub const ALLOCATION_LAYOUT_ABI: u64 = crate::fingerprint_words([
     SIZE_CLASS_TABLE[0] as u64,
     SIZE_CLASS_TABLE[1] as u64,
@@ -744,6 +4184,11 @@ pub const ALLOCATION_LAYOUT_ABI: u64 = crate::fingerprint_words([
     PLAN_SIZE_CLASS_SHIFT as u64,
     PLAN_VALUE_BITS as u64,
     PLAN_IDENTITY_FACTS,
+    BuiltinClassAnchorPhase::BreakingCycles.code() as u64,
+    BuiltinClassAnchorPhase::CyclesBroken.code() as u64,
+    BuiltinClassAnchorPhase::Published.code() as u64,
+    BuiltinClassAnchorPhase::Released.code() as u64,
+    BuiltinClassAnchorPhase::Releasing.code() as u64,
 ]);
 
 pub const GC_GENERATIONS: usize = 3;
@@ -782,6 +4227,43 @@ pub const GC_LAYOUT_ABI: u64 = crate::fingerprint_words([
     GC_MEMBER_SLOT_OFFSET as u64,
     GC_MEMBER_ORDINAL_OFFSET as u64,
 ]);
+
+/// Target features in the runtime-only collector policy word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u64)]
+pub enum GcTargetFeature {
+    TracksEmptyDicts = 1 << 0,
+    ReportsCollectionCost = 1 << 1,
+    CountsTrashcanNesting = 1 << 2,
+}
+impl GcTargetFeature {
+    pub const fn mask(self) -> u64 {
+        self as u64
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct GcTargetFeatures(u64);
+impl GcTargetFeatures {
+    const KNOWN: u64 = GcTargetFeature::TracksEmptyDicts.mask()
+        | GcTargetFeature::ReportsCollectionCost.mask()
+        | GcTargetFeature::CountsTrashcanNesting.mask();
+    pub const EMPTY: Self = Self(0);
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+    pub const fn from_bits(bits: u64) -> Option<Self> {
+        if bits & !Self::KNOWN == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+    pub const fn with(self, feature: GcTargetFeature) -> Self {
+        Self(self.0 | feature.mask())
+    }
+}
 
 /// Declare the GC head with the runtime's atomic storage word.
 #[macro_export]
@@ -857,10 +4339,225 @@ macro_rules! define_gc_runtime_state {
     };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GilCustodyToken {
+    Held,
+}
+
+impl GilCustodyToken {
+    const MASK: u64 = (1 << 8) - 1;
+    const HELD: u64 = 1;
+
+    const fn decode(word: u64) -> Option<Self> {
+        if word == Self::HELD {
+            Some(Self::Held)
+        } else {
+            None
+        }
+    }
+
+    const fn encode(self) -> u64 {
+        match self {
+            Self::Held => Self::HELD,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GilSuspensionToken {
+    Logical,
+    Native(::core::num::NonZeroU64),
+}
+
+impl GilSuspensionToken {
+    const LOGICAL: u64 = 0;
+
+    pub const fn from_abi(word: u64) -> Self {
+        match ::core::num::NonZeroU64::new(word) {
+            None => Self::Logical,
+            Some(id) => Self::Native(id),
+        }
+    }
+
+    pub const fn encode(self) -> u64 {
+        match self {
+            Self::Logical => Self::LOGICAL,
+            Self::Native(id) => id.get(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionCustodyFacts {
+    pub clear_worker_state: bool,
+    pub established_attachment: bool,
+    pub destroy_thread_state: bool,
+    pub established_cext_context: bool,
+    pub resumed_attachment: bool,
+}
+
+impl ExecutionCustodyFacts {
+    const CLEAR_WORKER_STATE: u64 = 1 << 8;
+    const ESTABLISHED_ATTACHMENT: u64 = 1 << 9;
+    const DESTROY_THREAD_STATE: u64 = 1 << 10;
+    const ESTABLISHED_CEXT_CONTEXT: u64 = 1 << 11;
+    const RESUMED_ATTACHMENT: u64 = 1 << 12;
+    const MASK: u64 = Self::CLEAR_WORKER_STATE
+        | Self::ESTABLISHED_ATTACHMENT
+        | Self::DESTROY_THREAD_STATE
+        | Self::ESTABLISHED_CEXT_CONTEXT
+        | Self::RESUMED_ATTACHMENT;
+
+    pub const EMPTY: Self = Self {
+        clear_worker_state: false,
+        established_attachment: false,
+        destroy_thread_state: false,
+        established_cext_context: false,
+        resumed_attachment: false,
+    };
+
+    pub const fn is_empty(self) -> bool {
+        self.encode() == 0
+    }
+
+    const fn encode(self) -> u64 {
+        (self.clear_worker_state as u64 * Self::CLEAR_WORKER_STATE)
+            | (self.established_attachment as u64 * Self::ESTABLISHED_ATTACHMENT)
+            | (self.destroy_thread_state as u64 * Self::DESTROY_THREAD_STATE)
+            | (self.established_cext_context as u64 * Self::ESTABLISHED_CEXT_CONTEXT)
+            | (self.resumed_attachment as u64 * Self::RESUMED_ATTACHMENT)
+    }
+
+    const fn decode(word: u64) -> Self {
+        Self {
+            clear_worker_state: word & Self::CLEAR_WORKER_STATE != 0,
+            established_attachment: word & Self::ESTABLISHED_ATTACHMENT != 0,
+            destroy_thread_state: word & Self::DESTROY_THREAD_STATE != 0,
+            established_cext_context: word & Self::ESTABLISHED_CEXT_CONTEXT != 0,
+            resumed_attachment: word & Self::RESUMED_ATTACHMENT != 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum RuntimeExecutionToken {
+    Borrowed,
+    Owned {
+        gil: GilCustodyToken,
+        custody: ExecutionCustodyFacts,
+        active_lifecycle_lease: bool,
+    },
+}
+
+impl RuntimeExecutionToken {
+    const LEASE: u64 = 1 << 13;
+    const BORROWED: u64 = 1 << 14;
+    const OWNED_MASK: u64 = GilCustodyToken::MASK | ExecutionCustodyFacts::MASK | Self::LEASE;
+
+    pub const fn from_abi(word: u64) -> Option<Self> {
+        if word == Self::BORROWED {
+            return Some(Self::Borrowed);
+        }
+        if word & !Self::OWNED_MASK != 0 {
+            return None;
+        }
+        let Some(gil) = GilCustodyToken::decode(word & GilCustodyToken::MASK) else {
+            return None;
+        };
+        Some(Self::Owned {
+            gil,
+            custody: ExecutionCustodyFacts::decode(word),
+            active_lifecycle_lease: word & Self::LEASE != 0,
+        })
+    }
+
+    pub const fn into_abi(self) -> u64 {
+        match self {
+            Self::Borrowed => Self::BORROWED,
+            Self::Owned {
+                gil,
+                custody,
+                active_lifecycle_lease,
+            } => gil.encode() | custody.encode() | (active_lifecycle_lease as u64 * Self::LEASE),
+        }
+    }
+}
+
+/// Custody for a retained C thread record, independent of ordinary execution.
+pub struct RetainedThreadDropToken {
+    pub gil: GilCustodyToken,
+    pub active_lifecycle_lease: bool,
+}
+
+impl RetainedThreadDropToken {
+    const LEASE: u64 = 1 << 8;
+
+    pub const fn from_abi(word: u64) -> Option<Self> {
+        if word & !(GilCustodyToken::MASK | Self::LEASE) != 0 {
+            return None;
+        }
+        let Some(gil) = GilCustodyToken::decode(word & GilCustodyToken::MASK) else {
+            return None;
+        };
+        Some(Self {
+            gil,
+            active_lifecycle_lease: word & Self::LEASE != 0,
+        })
+    }
+
+    pub const fn into_abi(self) -> u64 {
+        self.gil.encode() | (self.active_lifecycle_lease as u64 * Self::LEASE)
+    }
+}
+
+const EXECUTION_CUSTODY_ABI: u64 = crate::fingerprint_words([
+    GilCustodyToken::MASK,
+    GilCustodyToken::HELD,
+    GilSuspensionToken::LOGICAL,
+    RuntimeExecutionToken::LEASE,
+    RuntimeExecutionToken::BORROWED,
+    RetainedThreadDropToken::LEASE,
+    ExecutionCustodyFacts::CLEAR_WORKER_STATE,
+    ExecutionCustodyFacts::DESTROY_THREAD_STATE,
+    ExecutionCustodyFacts::ESTABLISHED_ATTACHMENT,
+    ExecutionCustodyFacts::ESTABLISHED_CEXT_CONTEXT,
+    ExecutionCustodyFacts::RESUMED_ATTACHMENT,
+]);
+
+/// A snapshot borrowed for one compiled invocation. The runtime grants plain
+/// access only under complete execution attachment, lifecycle lease, and GIL,
+/// with transition diagnostics disabled. Suspension expires the grant.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompiledRefcountAdmission {
+    Runtime = 0,
+    AttachedPlain = 1,
+    /// Frame owner transitions can omit debug pointer registration.
+    AttachedFrameOwners = 3,
+}
+
 /// Atomic eval-breaker word lent by the thread record.
 pub type PendingWorkWord = ::core::sync::atomic::AtomicU32;
 pub const THREAD_RECORD_PENDING_WORK_WORD_BYTES: u32 =
     ::core::mem::size_of::<PendingWorkWord>() as u32;
+
+/// An independent source in the shared eval-breaker summary.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PendingWorkKind {
+    Signals = 1 << 0,
+    GarbageCollection = 1 << 1,
+    PoolRetirement = 1 << 2,
+    PendingCalls = 1 << 3,
+    GilDropRequest = 1 << 4,
+    AsyncException = 1 << 5,
+}
+impl PendingWorkKind {
+    pub const fn mask(self) -> u32 {
+        self as u32
+    }
+}
+
 pub const NO_VIRTUAL_EXCEPTION_DEPTH: u64 = u64::MAX;
 pub const THREAD_RECORD_EXCEPTION_PENDING_OFFSET: i32 = 0;
 pub const THREAD_RECORD_PENDING_INVOCATION_OFFSET: i32 = 8;
@@ -907,6 +4604,7 @@ impl ThreadRecordWord {
 }
 
 pub const THREAD_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    EXECUTION_CUSTODY_ABI,
     THREAD_RECORD_EXCEPTION_PENDING_OFFSET as u64,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET as u64,
     THREAD_RECORD_PENDING_WORK_PTR_OFFSET as u64,
@@ -927,8 +4625,18 @@ pub const THREAD_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
     THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as u64,
     THREAD_RECORD_BYTES as u64,
     THREAD_RECORD_PENDING_WORK_WORD_BYTES as u64,
+    PendingWorkKind::AsyncException.mask() as u64,
+    PendingWorkKind::GarbageCollection.mask() as u64,
+    PendingWorkKind::GilDropRequest.mask() as u64,
+    PendingWorkKind::PendingCalls.mask() as u64,
+    PendingWorkKind::PoolRetirement.mask() as u64,
+    PendingWorkKind::Signals.mask() as u64,
     ::core::mem::size_of::<bool>() as u64,
     NO_VIRTUAL_EXCEPTION_DEPTH,
+    ::core::mem::size_of::<CompiledRefcountAdmission>() as u64,
+    CompiledRefcountAdmission::Runtime as u64,
+    CompiledRefcountAdmission::AttachedPlain as u64,
+    CompiledRefcountAdmission::AttachedFrameOwners as u64,
 ]);
 
 /// Declare the exposed prefix, followed by runtime-private thread state.
@@ -943,7 +4651,7 @@ macro_rules! define_execution_tls {
             pub(crate) frame_top: ::core::cell::Cell<u64>,
             pub(crate) arena_top: ::core::cell::Cell<u64>,
             pub(crate) arena_limit: ::core::cell::Cell<u64>,
-            pub(crate) refcount_admission: ::core::cell::Cell<u64>,
+            pub(crate) refcount_admission: ::core::cell::Cell<$crate::CompiledRefcountAdmission>,
             pub(crate) profile_enabled: ::core::cell::Cell<u64>,
             pub(crate) recursion_depth: ::core::cell::Cell<u64>,
             pub(crate) recursion_limit_ptr: ::core::cell::Cell<u64>,
@@ -960,6 +4668,8 @@ macro_rules! define_execution_tls {
         const _: () = {
             use ::core::mem::{offset_of, size_of};
             assert!(size_of::<::core::cell::Cell<bool>>() == size_of::<bool>());
+            assert!(size_of::<::core::cell::Cell<$crate::CompiledRefcountAdmission>>()
+                == $crate::SEQUENCE_STORAGE_WORD_BYTES);
             assert!(offset_of!(ExecutionTls, exception_pending) as i32 == $crate::THREAD_RECORD_EXCEPTION_PENDING_OFFSET);
             assert!(offset_of!(ExecutionTls, pending_invocation) as i32 == $crate::THREAD_RECORD_PENDING_INVOCATION_OFFSET);
             assert!(offset_of!(ExecutionTls, pending_work_ptr) as i32 == $crate::THREAD_RECORD_PENDING_WORK_PTR_OFFSET);
@@ -1007,6 +4717,8 @@ struct FrameRecordHeader {
     location: u64,
 }
 pub const FRAME_RECORD_HEADER_BYTES: i64 = ::core::mem::size_of::<FrameRecordHeader>() as i64;
+pub const FRAME_RECORD_HEADER_WORDS: usize =
+    FRAME_RECORD_HEADER_BYTES as usize / ::core::mem::size_of::<u64>();
 pub const FRAME_LOCATION_ABSENT: u64 = u64::MAX;
 
 /// A frame header field, addressed from the homes base.
@@ -1031,17 +4743,72 @@ impl FrameHeaderField {
         };
         field as i32 - FRAME_RECORD_HEADER_BYTES as i32
     }
+    pub const fn word_index(self) -> usize {
+        (self.offset() as i64 + FRAME_RECORD_HEADER_BYTES) as usize / ::core::mem::size_of::<u64>()
+    }
 }
 pub const FRAME_RECORD_OBSERVED: u64 = 1 << 0;
 pub const FRAME_RECORD_OWNED: u64 = 1 << 1;
 pub const FRAME_RECORD_CHUNK_FIRST: u64 = 1 << 2;
 pub const FRAME_RECORD_STATEFUL: u64 = 1 << 3;
 
+/// A storage kind published by a live frame or a retired binding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i64)]
+pub enum FrameHomeKind {
+    Cell = 3,
+    Plain = 1,
+    PrivateCell = 5,
+    RawInt = 2,
+    Unbound = 0,
+}
+impl FrameHomeKind {
+    pub const fn code(self) -> i64 {
+        self as i64
+    }
+    pub const fn from_code(code: i64) -> Option<Self> {
+        match code {
+            3 => Some(Self::Cell),
+            1 => Some(Self::Plain),
+            5 => Some(Self::PrivateCell),
+            2 => Some(Self::RawInt),
+            0 => Some(Self::Unbound),
+            _ => None,
+        }
+    }
+    pub const fn holds_reference(self) -> bool {
+        self.code() & FRAME_HOME_HOLDS_REFERENCE != 0
+    }
+}
+
 /// A physical binding-home pair. Kind is decoded before following a reference.
+#[derive(Clone, Copy)]
 #[repr(C)]
-struct FrameBindingHome {
-    kind: u64,
-    bits: u64,
+pub struct FrameBindingHome {
+    kind: i64,
+    pub bits: u64,
+}
+impl FrameBindingHome {
+    pub const UNBOUND: Self = Self::new(FrameHomeKind::Unbound, 0);
+    pub const RETIRED_MALFORMED: Self = Self { kind: -1, bits: 0 };
+    pub const fn new(kind: FrameHomeKind, bits: u64) -> Self {
+        Self {
+            kind: kind.code(),
+            bits,
+        }
+    }
+    pub const fn kind(self) -> Option<FrameHomeKind> {
+        FrameHomeKind::from_code(self.kind)
+    }
+    pub const fn holds_reference(self) -> bool {
+        match self.kind() {
+            Some(kind) => kind.holds_reference(),
+            None => false,
+        }
+    }
+    pub const fn is_retired_malformed(self) -> bool {
+        self.kind == Self::RETIRED_MALFORMED.kind
+    }
 }
 pub const FRAME_HOME_BYTES: i64 = ::core::mem::size_of::<FrameBindingHome>() as i64;
 pub const FRAME_HOME_WORDS: usize = FRAME_HOME_BYTES as usize / ::core::mem::size_of::<u64>();
@@ -1051,13 +4818,27 @@ pub const FRAME_HOME_KIND_OFFSET: i32 = ::core::mem::offset_of!(FrameBindingHome
 pub const FRAME_HOME_BITS_OFFSET: i32 = ::core::mem::offset_of!(FrameBindingHome, bits) as i32;
 pub const FRAME_HOME_BITS_WORD: usize =
     FRAME_HOME_BITS_OFFSET as usize / ::core::mem::size_of::<u64>();
-pub const FRAME_HOME_CELL: i64 = 3;
-pub const FRAME_HOME_PLAIN: i64 = 1;
-pub const FRAME_HOME_PRIVATE_CELL: i64 = 5;
-pub const FRAME_HOME_RAW_INT: i64 = 2;
-pub const FRAME_HOME_UNBOUND: i64 = 0;
 pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1 << 0;
 pub const ENTRY_CUSTODY_ADOPTS: u64 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SplicedHomeKeySpace {
+    CodeSlot = 0,
+    StatefulOffset = 1,
+}
+impl SplicedHomeKeySpace {
+    pub const fn from_abi(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::CodeSlot),
+            1 => Some(Self::StatefulOffset),
+            _ => None,
+        }
+    }
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
 
 pub const FRAME_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
     FRAME_RECORD_HEADER_BYTES as u64,
@@ -1076,22 +4857,2552 @@ pub const FRAME_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
     FRAME_HOME_WORDS as u64,
     FRAME_HOME_KIND_OFFSET as u64,
     FRAME_HOME_BITS_OFFSET as u64,
-    FRAME_HOME_CELL as u64,
-    FRAME_HOME_PLAIN as u64,
-    FRAME_HOME_PRIVATE_CELL as u64,
-    FRAME_HOME_RAW_INT as u64,
-    FRAME_HOME_UNBOUND as u64,
+    FrameHomeKind::Cell.code() as u64,
+    FrameHomeKind::Plain.code() as u64,
+    FrameHomeKind::PrivateCell.code() as u64,
+    FrameHomeKind::RawInt.code() as u64,
+    FrameHomeKind::Unbound.code() as u64,
     FRAME_HOME_HOLDS_REFERENCE as u64,
     ENTRY_CUSTODY_ADOPTS,
+    FrameBindingHome::RETIRED_MALFORMED.kind as u64,
+    SplicedHomeKeySpace::CodeSlot.code() as u64,
+    SplicedHomeKeySpace::StatefulOffset.code() as u64,
 ]);
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xb95d411b1456ff40;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 35;
+/// An observer's fixed frame prefix followed by its retired binding homes.
+#[repr(C, align(8))]
+pub struct FrameBindingsPayload {
+    code: u64,
+    state: FrameBindingState,
+    count: u64,
+    source: u64,
+    locals: u64,
+    history: u64,
+    location_pointer: u64,
+    location_frozen: u64,
+    identity_owners: u64,
+    frame_object: u64,
+    back: u64,
+    homes: [FrameBindingHome; 0],
+}
+impl FrameBindingsPayload {
+    pub const HOME_OFFSET: usize = ::core::mem::offset_of!(Self, homes);
+    pub fn byte_len(count: usize) -> Option<usize> {
+        count
+            .checked_mul(FRAME_HOME_BYTES as usize)?
+            .checked_add(Self::HOME_OFFSET)
+    }
+    pub fn state_slot(ptr: *mut u8) -> *mut FrameBindingState {
+        ptr.wrapping_add(::core::mem::offset_of!(Self, state))
+            .cast()
+    }
+    pub fn homes(ptr: *mut u8) -> *mut FrameBindingHome {
+        ptr.wrapping_add(Self::HOME_OFFSET).cast()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum FrameBindingField {
+    Code,
+    Count,
+    Source,
+    Locals,
+    History,
+    LocationPointer,
+    LocationFrozen,
+    IdentityOwners,
+    FrameObject,
+    Back,
+}
+impl FrameBindingField {
+    pub const fn byte_offset(self) -> usize {
+        match self {
+            Self::Code => ::core::mem::offset_of!(FrameBindingsPayload, code),
+            Self::Count => ::core::mem::offset_of!(FrameBindingsPayload, count),
+            Self::Source => ::core::mem::offset_of!(FrameBindingsPayload, source),
+            Self::Locals => ::core::mem::offset_of!(FrameBindingsPayload, locals),
+            Self::History => ::core::mem::offset_of!(FrameBindingsPayload, history),
+            Self::LocationPointer => {
+                ::core::mem::offset_of!(FrameBindingsPayload, location_pointer)
+            }
+            Self::LocationFrozen => ::core::mem::offset_of!(FrameBindingsPayload, location_frozen),
+            Self::IdentityOwners => ::core::mem::offset_of!(FrameBindingsPayload, identity_owners),
+            Self::FrameObject => ::core::mem::offset_of!(FrameBindingsPayload, frame_object),
+            Self::Back => ::core::mem::offset_of!(FrameBindingsPayload, back),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FrameBindingSource {
+    LiveHomes = 1,
+    LiveActivation = 2,
+    Retired = 4,
+    Detached = 8,
+    SuspendedSplice = 36,
+}
+impl FrameBindingSource {
+    pub const fn is_live(self) -> bool {
+        matches!(self, Self::LiveHomes | Self::LiveActivation)
+    }
+    pub const fn has_retired_slots(self) -> bool {
+        matches!(self, Self::Retired | Self::SuspendedSplice)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FramePolicyFlag {
+    Pep667 = 1,
+    Descending = 2,
+    KeepsHistory = 4,
+    ReleasesUnstarted = 8,
+    ClearMessage315 = 16,
+    UnlinksGeneratorCaller = 32,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct FramePolicyBits(u8);
+impl FramePolicyBits {
+    pub const fn contains(self, flag: FramePolicyFlag) -> bool {
+        self.0 & flag as u8 != 0
+    }
+    pub const fn with(self, flag: FramePolicyFlag) -> Self {
+        Self(self.0 | flag as u8)
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct FrameBindingState(u64);
+impl FrameBindingState {
+    const SOURCE_MASK: u64 = 47;
+    const OPTIMIZED: u64 = 1 << 4;
+    const POLICY_SHIFT: u32 = 8;
+    pub const fn new(source: FrameBindingSource, optimized: bool, policy: FramePolicyBits) -> Self {
+        Self(
+            source as u64
+                | if optimized { Self::OPTIMIZED } else { 0 }
+                | ((policy.0 as u64) << Self::POLICY_SHIFT),
+        )
+    }
+    pub const fn source(self) -> Option<FrameBindingSource> {
+        match self.0 & Self::SOURCE_MASK {
+            1 => Some(FrameBindingSource::LiveHomes),
+            2 => Some(FrameBindingSource::LiveActivation),
+            4 => Some(FrameBindingSource::Retired),
+            8 => Some(FrameBindingSource::Detached),
+            36 => Some(FrameBindingSource::SuspendedSplice),
+            _ => None,
+        }
+    }
+    pub const fn is_valid(self) -> bool {
+        let fields = Self::SOURCE_MASK | Self::OPTIMIZED | (63 << Self::POLICY_SHIFT);
+        self.0 & !fields == 0 && self.source().is_some()
+    }
+    pub const fn with_source(self, source: FrameBindingSource) -> Self {
+        Self((self.0 & !Self::SOURCE_MASK) | source as u64)
+    }
+    pub const fn optimized(self) -> bool {
+        self.0 & Self::OPTIMIZED != 0
+    }
+    pub const fn policy(self) -> FramePolicyBits {
+        FramePolicyBits(((self.0 >> Self::POLICY_SHIFT) as u8) & 63)
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct FramePlanWord(u64);
+impl FramePlanWord {
+    const OPTIMIZED: u64 = 1 << 63;
+    const POLICY_SHIFT: u32 = 32;
+    pub const fn pack(homes: u32, policy: FramePolicyBits) -> Self {
+        Self(Self::OPTIMIZED | ((policy.0 as u64) << Self::POLICY_SHIFT) | homes as u64)
+    }
+    pub const fn from_word(word: u64) -> Option<Self> {
+        let fields = Self::OPTIMIZED | (63 << Self::POLICY_SHIFT) | u32::MAX as u64;
+        if word == 0 || (word & Self::OPTIMIZED != 0 && word & !fields == 0) {
+            Some(Self(word))
+        } else {
+            None
+        }
+    }
+    pub const fn word(self) -> u64 {
+        self.0
+    }
+    pub const fn optimized(self) -> bool {
+        self.0 & Self::OPTIMIZED != 0
+    }
+    pub const fn homes(self) -> u32 {
+        self.0 as u32
+    }
+    pub const fn policy(self) -> FramePolicyBits {
+        FramePolicyBits(((self.0 >> Self::POLICY_SHIFT) as u8) & 63)
+    }
+}
+
+pub const FRAME_BINDINGS_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    FrameBindingsPayload::HOME_OFFSET as u64,
+    ::core::mem::align_of::<FrameBindingsPayload>() as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, code) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, state) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, count) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, source) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, locals) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, history) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, location_pointer) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, location_frozen) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, identity_owners) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, frame_object) as u64,
+    ::core::mem::offset_of!(FrameBindingsPayload, back) as u64,
+    FrameBindingSource::LiveHomes as u64,
+    FrameBindingSource::LiveActivation as u64,
+    FrameBindingSource::Retired as u64,
+    FrameBindingSource::Detached as u64,
+    FrameBindingSource::SuspendedSplice as u64,
+    FramePolicyFlag::Pep667 as u64,
+    FramePolicyFlag::Descending as u64,
+    FramePolicyFlag::KeepsHistory as u64,
+    FramePolicyFlag::ReleasesUnstarted as u64,
+    FramePolicyFlag::ClearMessage315 as u64,
+    FramePolicyFlag::UnlinksGeneratorCaller as u64,
+    FrameBindingState::OPTIMIZED,
+    FrameBindingState::POLICY_SHIFT as u64,
+    FramePlanWord::OPTIMIZED,
+    FramePlanWord::POLICY_SHIFT as u64,
+]);
+
+/// The raw control prefix before the compiled generator's payload slots.
+#[repr(C)]
+struct GeneratorControl {
+    send: u64,
+    throw: u64,
+    state: ::core::sync::atomic::AtomicU64,
+    name: u64,
+    yield_from: u64,
+    qualname: u64,
+}
+pub const GENERATOR_CONTROL_BYTES: i32 = ::core::mem::size_of::<GeneratorControl>() as i32;
+pub const GEN_SEND_OFFSET: usize = ::core::mem::offset_of!(GeneratorControl, send);
+pub const GEN_THROW_OFFSET: usize = ::core::mem::offset_of!(GeneratorControl, throw);
+pub const GEN_STATE_OFFSET: usize = ::core::mem::offset_of!(GeneratorControl, state);
+const GEN_NAME_OFFSET: usize = ::core::mem::offset_of!(GeneratorControl, name);
+const GEN_YIELD_FROM_OFFSET: usize = ::core::mem::offset_of!(GeneratorControl, yield_from);
+const GEN_QUALNAME_OFFSET: usize = ::core::mem::offset_of!(GeneratorControl, qualname);
+const _: () = assert!(GENERATOR_CONTROL_BYTES as usize == 6 * ::core::mem::size_of::<u64>());
+
+/// Only initialized boxed reference fields in the generator control prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeneratorEdgeSlot {
+    Send,
+    Throw,
+    Name,
+    YieldFrom,
+    Qualname,
+}
+
+impl GeneratorEdgeSlot {
+    pub const ALL: [Self; 5] = [
+        Self::Send,
+        Self::Throw,
+        Self::Name,
+        Self::YieldFrom,
+        Self::Qualname,
+    ];
+
+    #[inline]
+    pub const fn byte_offset(self) -> usize {
+        match self {
+            Self::Send => GEN_SEND_OFFSET,
+            Self::Throw => GEN_THROW_OFFSET,
+            Self::Name => GEN_NAME_OFFSET,
+            Self::YieldFrom => GEN_YIELD_FROM_OFFSET,
+            Self::Qualname => GEN_QUALNAME_OFFSET,
+        }
+    }
+
+    /// # Safety
+    /// The pointer must address a live generator control prefix.
+    #[inline]
+    pub unsafe fn at_payload(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.add(self.byte_offset()).cast() }
+    }
+}
+
+/// The two generator fields accessible by Python attribute name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeneratorNameSlot {
+    Name,
+    Qualname,
+}
+
+impl GeneratorNameSlot {
+    pub const fn from_name(name: crate::NameId) -> Option<Self> {
+        match name {
+            crate::NameId::DunderName => Some(Self::Name),
+            crate::NameId::DunderQualname => Some(Self::Qualname),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> crate::NameId {
+        match self {
+            Self::Name => crate::NameId::DunderName,
+            Self::Qualname => crate::NameId::DunderQualname,
+        }
+    }
+
+    pub const fn edge(self) -> GeneratorEdgeSlot {
+        match self {
+            Self::Name => GeneratorEdgeSlot::Name,
+            Self::Qualname => GeneratorEdgeSlot::Qualname,
+        }
+    }
+}
+
+/// # Safety
+/// The pointer must address a generator control prefix.
+#[inline]
+pub unsafe fn generator_state_ptr(payload: *mut u8) -> *mut ::core::sync::atomic::AtomicU64 {
+    unsafe { &raw mut (*payload.cast::<GeneratorControl>()).state }
+}
+
+/// The resume label that reports a body return, outside both backend label domains.
+pub const GENERATOR_RESUME_RETURNED: i64 = -9_223_372_036_854_775_808;
+
+/// A stateful activation's ordered lifecycle. Completed and cleared are terminal.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FrameState {
+    Created = 0,
+    Suspended = 1,
+    Executing = 2,
+    Completed = 3,
+    Cleared = 4,
+}
+impl FrameState {
+    pub const fn decode(word: u64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Created),
+            1 => Some(Self::Suspended),
+            2 => Some(Self::Executing),
+            3 => Some(Self::Completed),
+            4 => Some(Self::Cleared),
+            _ => None,
+        }
+    }
+    pub const fn is_terminal(self) -> bool {
+        self as u64 >= Self::Completed as u64
+    }
+}
+
+/// An aligned offset into an admitted stateful payload, including its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct StatefulBindingOffset(usize);
+impl StatefulBindingOffset {
+    pub const fn from_bytes(bytes: usize) -> Option<Self> {
+        if bytes.is_multiple_of(SEQUENCE_STORAGE_WORD_BYTES)
+            && bytes.checked_add(SEQUENCE_STORAGE_WORD_BYTES).is_some()
+        {
+            Some(Self(bytes))
+        } else {
+            None
+        }
+    }
+    pub const fn bytes(self) -> usize {
+        self.0
+    }
+    pub const fn end(self) -> usize {
+        self.0 + SEQUENCE_STORAGE_WORD_BYTES
+    }
+}
+
+/// Publication state of the body prefix and its cell bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct FrameLocalsState(u64);
+impl FrameLocalsState {
+    const PRESTART: u64 = 1 << 62;
+    pub const INITIALIZED: Self = Self(1);
+    pub const CREATED: Self = Self(0);
+    pub const PROXY_INITIALIZED: Self = Self(Self::PRESTART | Self::INITIALIZED.0);
+    pub const fn from_word(word: u64) -> Option<Self> {
+        if word == Self::CREATED.0
+            || (word >= Self::INITIALIZED.0 && word < Self::PRESTART)
+            || word == Self::PROXY_INITIALIZED.0
+        {
+            Some(Self(word))
+        } else {
+            None
+        }
+    }
+    pub const fn word(self) -> u64 {
+        self.0
+    }
+    pub const fn has_published(self, ordinal: usize) -> bool {
+        let phase = (self.0 & !Self::PRESTART).saturating_sub(Self::INITIALIZED.0);
+        phase > ordinal as u64
+    }
+    pub const fn publish_cell(self, ordinal: usize) -> Option<Self> {
+        if self.0 < Self::INITIALIZED.0
+            || self.0 >= Self::PRESTART - 1
+            || self.0 - Self::INITIALIZED.0 != ordinal as u64
+        {
+            return None;
+        }
+        Some(Self(self.0 + 1))
+    }
+}
+
+/// A compiled poll record ends immediately before the GC head of its task.
+pub const STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD: i32 = -HEADER_SIZE_BYTES - GC_HEAD_BYTES as i32;
+
+/// Physical geometry of a task's auxiliary record for the compiled target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuxSidecarLayout {
+    pub bytes: usize,
+    pub extent: usize,
+    pub raised_exception: usize,
+    pub frame_function: usize,
+    pub frame_record: usize,
+}
+
+impl AuxSidecarLayout {
+    /// The coallocated sidecar and optional GC head precede the fixed header.
+    pub const fn object_prefix_bytes(self, has_gc_head: bool) -> usize {
+        self.bytes + if has_gc_head { GC_HEAD_BYTES } else { 0 }
+    }
+
+    const fn fingerprint(self) -> u64 {
+        crate::fingerprint_words([
+            self.bytes as u64,
+            self.object_prefix_bytes(true) as u64,
+            self.extent as u64,
+            self.raised_exception as u64,
+            self.frame_function as u64,
+            self.frame_record as u64,
+        ])
+    }
+}
+
+pub const fn aux_sidecar_layout(width: crate::PointerWidth) -> AuxSidecarLayout {
+    match width {
+        crate::PointerWidth::Bits32 => AuxSidecarLayout {
+            bytes: 152,
+            extent: 88,
+            raised_exception: 92,
+            frame_function: 96,
+            frame_record: 104,
+        },
+        crate::PointerWidth::Bits64 => AuxSidecarLayout {
+            bytes: 160,
+            extent: 88,
+            raised_exception: 96,
+            frame_function: 104,
+            frame_record: 112,
+        },
+        crate::PointerWidth::Unknown => panic!("auxiliary sidecar requires a target pointer width"),
+    }
+}
+
+/// Declare the auxiliary record with runtime-owned atomic storage.
+#[macro_export]
+macro_rules! define_aux_sidecar {
+    ($word:ty $(,)?) => {
+        #[repr(C)]
+        pub(crate) struct MoltAuxSidecar {
+            pub(crate) class_edge: $word,
+            pub(crate) poll_fn: $word,
+            pub(crate) state: $word,
+            pub(crate) shape: $word,
+            frame_globals: $word,
+            frame_builtins: $word,
+            frame_code: $word,
+            frame_awaited: $word,
+            frame_locals_phase: $word,
+            frame_bindings: $word,
+            frame_exceptions: $word,
+            extent: usize,
+            raised_exception: ::core::sync::atomic::AtomicPtr<u8>,
+            frame_function: $word,
+            frame_record: [$word; $crate::FRAME_RECORD_HEADER_WORDS],
+        }
+        const _: () = {
+            use ::core::mem::{align_of, offset_of, size_of};
+            let layout = $crate::aux_sidecar_layout($crate::HOST_PLATFORM.pointer_width);
+            assert!(size_of::<$word>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(align_of::<MoltAuxSidecar>() <= $crate::HEADER_ALLOC_ALIGN_BYTES);
+            assert!(size_of::<MoltAuxSidecar>() == layout.bytes);
+            assert!(
+                offset_of!(MoltAuxSidecar, frame_record)
+                    + $crate::FRAME_RECORD_HEADER_BYTES as usize
+                    == layout.bytes
+            );
+            assert!(offset_of!(MoltAuxSidecar, extent) == layout.extent);
+            assert!(offset_of!(MoltAuxSidecar, raised_exception) == layout.raised_exception);
+            assert!(offset_of!(MoltAuxSidecar, frame_function) == layout.frame_function);
+            assert!(offset_of!(MoltAuxSidecar, frame_record) == layout.frame_record);
+        };
+    };
+}
+
+pub const ACTIVATION_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    GENERATOR_CONTROL_BYTES as u64,
+    GEN_SEND_OFFSET as u64,
+    GEN_THROW_OFFSET as u64,
+    GEN_STATE_OFFSET as u64,
+    GEN_NAME_OFFSET as u64,
+    GEN_YIELD_FROM_OFFSET as u64,
+    GEN_QUALNAME_OFFSET as u64,
+    GEN_SEND_OFFSET as u64,
+    GEN_THROW_OFFSET as u64,
+    GEN_NAME_OFFSET as u64,
+    GEN_YIELD_FROM_OFFSET as u64,
+    GEN_QUALNAME_OFFSET as u64,
+    FrameState::Created as u64,
+    FrameState::Suspended as u64,
+    FrameState::Executing as u64,
+    FrameState::Completed as u64,
+    FrameState::Cleared as u64,
+    GENERATOR_RESUME_RETURNED as u64,
+    FrameLocalsState::PRESTART,
+    FrameLocalsState::INITIALIZED.word(),
+    SEQUENCE_STORAGE_WORD_BYTES as u64,
+    STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD as u64,
+    aux_sidecar_layout(crate::PointerWidth::Bits32).fingerprint(),
+    aux_sidecar_layout(crate::PointerWidth::Bits64).fingerprint(),
+    ASYNC_IO_PAYLOAD_ABI,
+    IO_WAIT_PAYLOAD_ABI,
+    IO_READINESS_ABI,
+    FIXED_ACTIVATION_PAYLOAD_ABI,
+]);
+
+/// The typed task kind named by the constructor's raw ABI word.
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskRuntimeKind {
+    Future = 0,
+    Generator = 1,
+    Coroutine = 2,
+}
+impl TaskRuntimeKind {
+    pub const fn bits(self) -> u64 {
+        self as u64
+    }
+    pub const fn decode(bits: u64) -> Option<Self> {
+        match bits {
+            0 => Some(Self::Future),
+            1 => Some(Self::Generator),
+            2 => Some(Self::Coroutine),
+            _ => None,
+        }
+    }
+}
+pub const TASK_KIND_FUTURE: u64 = TaskRuntimeKind::Future.bits();
+pub const TASK_KIND_GENERATOR: u64 = TaskRuntimeKind::Generator.bits();
+pub const TASK_KIND_COROUTINE: u64 = TaskRuntimeKind::Coroutine.bits();
+#[repr(C)]
+pub struct AsyncGeneratorPayload {
+    pub generator: u64,
+    pub running: u64,
+    pub pending: u64,
+    pub firstiter: u64,
+    pub finalizer: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AsyncGeneratorSlot {
+    Generator,
+    Running,
+    Pending,
+    Firstiter,
+    Finalizer,
+}
+
+impl AsyncGeneratorSlot {
+    pub const OWNED: [Self; 4] = [
+        Self::Pending,
+        Self::Running,
+        Self::Generator,
+        Self::Finalizer,
+    ];
+
+    #[inline]
+    pub const fn byte_offset(self) -> usize {
+        match self {
+            Self::Generator => ::core::mem::offset_of!(AsyncGeneratorPayload, generator),
+            Self::Running => ::core::mem::offset_of!(AsyncGeneratorPayload, running),
+            Self::Pending => ::core::mem::offset_of!(AsyncGeneratorPayload, pending),
+            Self::Firstiter => ::core::mem::offset_of!(AsyncGeneratorPayload, firstiter),
+            Self::Finalizer => ::core::mem::offset_of!(AsyncGeneratorPayload, finalizer),
+        }
+    }
+
+    /// # Safety
+    /// The pointer must address an admitted async generator payload.
+    #[inline]
+    pub unsafe fn at_payload(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.add(self.byte_offset()).cast() }
+    }
+}
+
+/// The operation task holds boxed words for ordinary task tracing.
+#[repr(C)]
+pub struct AsyncGeneratorAwaitable {
+    pub generator: u64,
+    pub op: u64,
+    pub arg: u64,
+}
+
+impl AsyncGeneratorAwaitable {
+    pub const ARG_OFFSET: usize = ::core::mem::offset_of!(Self, arg);
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AsyncGeneratorOperation {
+    Anext = 0,
+    Asend = 1,
+    Athrow = 2,
+    Aclose = 3,
+}
+
+impl AsyncGeneratorOperation {
+    pub const fn is_asend(self) -> bool {
+        matches!(self, Self::Anext | Self::Asend)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AsyncGeneratorOpWord {
+    pub operation: AsyncGeneratorOperation,
+    pub primed_throw: bool,
+}
+
+impl AsyncGeneratorOpWord {
+    const THROWN: i64 = 1 << 2;
+
+    pub const fn new(operation: AsyncGeneratorOperation) -> Self {
+        Self {
+            operation,
+            primed_throw: false,
+        }
+    }
+
+    pub const fn mark_thrown(self) -> Self {
+        Self {
+            primed_throw: true,
+            ..self
+        }
+    }
+
+    pub const fn encode(self) -> i64 {
+        self.operation as i64 | if self.primed_throw { Self::THROWN } else { 0 }
+    }
+
+    pub const fn decode(word: i64) -> Option<Self> {
+        let operation = match word & !Self::THROWN {
+            0 => AsyncGeneratorOperation::Anext,
+            1 => AsyncGeneratorOperation::Asend,
+            2 => AsyncGeneratorOperation::Athrow,
+            3 => AsyncGeneratorOperation::Aclose,
+            _ => return None,
+        };
+        Some(Self {
+            operation,
+            primed_throw: word & Self::THROWN != 0,
+        })
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AsyncGeneratorResumeState {
+    Unstarted = 0,
+    Resuming = 1,
+}
+
+pub const TASK_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    TASK_KIND_FUTURE,
+    TASK_KIND_GENERATOR,
+    TASK_KIND_COROUTINE,
+    ::core::mem::size_of::<AsyncGeneratorPayload>() as u64,
+    AsyncGeneratorSlot::Finalizer.byte_offset() as u64,
+    AsyncGeneratorSlot::Firstiter.byte_offset() as u64,
+    AsyncGeneratorSlot::Generator.byte_offset() as u64,
+    AsyncGeneratorSlot::Pending.byte_offset() as u64,
+    AsyncGeneratorSlot::Running.byte_offset() as u64,
+    (::core::mem::size_of::<AsyncGeneratorAwaitable>() / ::core::mem::size_of::<u64>()) as u64,
+    (::core::mem::offset_of!(AsyncGeneratorAwaitable, arg) / ::core::mem::size_of::<u64>()) as u64,
+    (::core::mem::offset_of!(AsyncGeneratorAwaitable, generator) / ::core::mem::size_of::<u64>())
+        as u64,
+    (::core::mem::offset_of!(AsyncGeneratorAwaitable, op) / ::core::mem::size_of::<u64>()) as u64,
+    AsyncGeneratorOperation::Anext as u64,
+    AsyncGeneratorOperation::Asend as u64,
+    AsyncGeneratorOperation::Athrow as u64,
+    AsyncGeneratorOperation::Aclose as u64,
+    AsyncGeneratorOpWord::THROWN as u64,
+]);
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct AsyncIoWaitSlot(usize);
+
+impl AsyncIoWaitSlot {
+    pub const fn byte_offset(self) -> usize {
+        self.0
+    }
+
+    /// # Safety
+    /// The caller holds the admitted async I/O payload that declares this waiter.
+    #[inline]
+    pub unsafe fn address(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.add(self.0).cast() }
+    }
+}
+
+#[repr(C)]
+pub struct AsyncFdWatcherPayload {
+    pub registry: u64,
+    pub fileno: u64,
+    pub callback: u64,
+    pub args: u64,
+    pub events: u64,
+    pub wait: u64,
+}
+
+impl AsyncFdWatcherPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 6] {
+        [
+            ::core::mem::replace(&mut self.registry, absent),
+            ::core::mem::replace(&mut self.fileno, absent),
+            ::core::mem::replace(&mut self.callback, absent),
+            ::core::mem::replace(&mut self.args, absent),
+            ::core::mem::replace(&mut self.events, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncFdWatcherPayload::BYTES == 6 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncServerAcceptPayload {
+    pub sock: u64,
+    pub callback: u64,
+    pub loop_bits: u64,
+    pub reader_ctor: u64,
+    pub writer_ctor: u64,
+    pub closed_probe: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncServerAcceptPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 8] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.callback, absent),
+            ::core::mem::replace(&mut self.loop_bits, absent),
+            ::core::mem::replace(&mut self.reader_ctor, absent),
+            ::core::mem::replace(&mut self.writer_ctor, absent),
+            ::core::mem::replace(&mut self.closed_probe, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncServerAcceptPayload::BYTES == 8 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketAcceptPayload {
+    pub sock: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketAcceptPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 3] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketAcceptPayload::BYTES == 3 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketConnectPayload {
+    pub sock: u64,
+    pub addr: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketConnectPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 4] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.addr, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketConnectPayload::BYTES == 4 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketReaderReadPayload {
+    pub reader: u64,
+    pub n: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketReaderReadPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 4] {
+        [
+            ::core::mem::replace(&mut self.reader, absent),
+            ::core::mem::replace(&mut self.n, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketReaderReadPayload::BYTES == 4 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketReaderReadlinePayload {
+    pub reader: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketReaderReadlinePayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 3] {
+        [
+            ::core::mem::replace(&mut self.reader, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketReaderReadlinePayload::BYTES == 3 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketReceiveIntoPayload {
+    pub sock: u64,
+    pub buf: u64,
+    pub nbytes: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketReceiveIntoPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 5] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.buf, absent),
+            ::core::mem::replace(&mut self.nbytes, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketReceiveIntoPayload::BYTES == 5 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketReceivePayload {
+    pub sock: u64,
+    pub size: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketReceivePayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 4] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.size, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketReceivePayload::BYTES == 4 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketSendAllPayload {
+    pub sock: u64,
+    pub data: u64,
+    pub total: u64,
+    pub dlen: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketSendAllPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+    pub const TOTAL_OFFSET: usize = ::core::mem::offset_of!(Self, total);
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 6] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.data, absent),
+            ::core::mem::replace(&mut self.total, absent),
+            ::core::mem::replace(&mut self.dlen, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketSendAllPayload::BYTES == 6 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSocketSendToPayload {
+    pub sock: u64,
+    pub data: u64,
+    pub addr: u64,
+    pub fd: u64,
+    pub wait: u64,
+}
+
+impl AsyncSocketSendToPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 5] {
+        [
+            ::core::mem::replace(&mut self.sock, absent),
+            ::core::mem::replace(&mut self.data, absent),
+            ::core::mem::replace(&mut self.addr, absent),
+            ::core::mem::replace(&mut self.fd, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncSocketSendToPayload::BYTES == 5 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncStreamReadPayload {
+    pub reader: u64,
+    pub n: u64,
+    pub wait: u64,
+}
+
+impl AsyncStreamReadPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 3] {
+        [
+            ::core::mem::replace(&mut self.reader, absent),
+            ::core::mem::replace(&mut self.n, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncStreamReadPayload::BYTES == 3 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncStreamReadlinePayload {
+    pub reader: u64,
+    pub wait: u64,
+}
+
+impl AsyncStreamReadlinePayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 2] {
+        [
+            ::core::mem::replace(&mut self.reader, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncStreamReadlinePayload::BYTES == 2 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncStreamSendAllPayload {
+    pub stream: u64,
+    pub data: u64,
+    pub wait: u64,
+}
+
+impl AsyncStreamSendAllPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));
+
+    #[inline]
+    pub fn take_owned(&mut self, absent: u64) -> [u64; 3] {
+        [
+            ::core::mem::replace(&mut self.stream, absent),
+            ::core::mem::replace(&mut self.data, absent),
+            ::core::mem::replace(&mut self.wait, absent),
+        ]
+    }
+}
+const _: () = assert!(AsyncStreamSendAllPayload::BYTES == 3 * SEQUENCE_STORAGE_WORD_BYTES);
+
+const ASYNC_IO_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    AsyncFdWatcherPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncFdWatcherPayload, args) as u64,
+    ::core::mem::offset_of!(AsyncFdWatcherPayload, callback) as u64,
+    ::core::mem::offset_of!(AsyncFdWatcherPayload, events) as u64,
+    ::core::mem::offset_of!(AsyncFdWatcherPayload, fileno) as u64,
+    ::core::mem::offset_of!(AsyncFdWatcherPayload, registry) as u64,
+    ::core::mem::offset_of!(AsyncFdWatcherPayload, wait) as u64,
+    AsyncServerAcceptPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, callback) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, closed_probe) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, loop_bits) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, reader_ctor) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, wait) as u64,
+    ::core::mem::offset_of!(AsyncServerAcceptPayload, writer_ctor) as u64,
+    AsyncSocketAcceptPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketAcceptPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketAcceptPayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncSocketAcceptPayload, wait) as u64,
+    AsyncSocketConnectPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketConnectPayload, addr) as u64,
+    ::core::mem::offset_of!(AsyncSocketConnectPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketConnectPayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncSocketConnectPayload, wait) as u64,
+    AsyncSocketReaderReadPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadPayload, n) as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadPayload, reader) as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadPayload, wait) as u64,
+    AsyncSocketReaderReadlinePayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadlinePayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadlinePayload, reader) as u64,
+    ::core::mem::offset_of!(AsyncSocketReaderReadlinePayload, wait) as u64,
+    AsyncSocketReceiveIntoPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketReceiveIntoPayload, buf) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceiveIntoPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceiveIntoPayload, nbytes) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceiveIntoPayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceiveIntoPayload, wait) as u64,
+    AsyncSocketReceivePayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketReceivePayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceivePayload, size) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceivePayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncSocketReceivePayload, wait) as u64,
+    AsyncSocketSendAllPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketSendAllPayload, data) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendAllPayload, dlen) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendAllPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendAllPayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendAllPayload, total) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendAllPayload, wait) as u64,
+    AsyncSocketSendToPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncSocketSendToPayload, addr) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendToPayload, data) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendToPayload, fd) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendToPayload, sock) as u64,
+    ::core::mem::offset_of!(AsyncSocketSendToPayload, wait) as u64,
+    AsyncStreamReadPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncStreamReadPayload, n) as u64,
+    ::core::mem::offset_of!(AsyncStreamReadPayload, reader) as u64,
+    ::core::mem::offset_of!(AsyncStreamReadPayload, wait) as u64,
+    AsyncStreamReadlinePayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncStreamReadlinePayload, reader) as u64,
+    ::core::mem::offset_of!(AsyncStreamReadlinePayload, wait) as u64,
+    AsyncStreamSendAllPayload::BYTES as u64,
+    ::core::mem::offset_of!(AsyncStreamSendAllPayload, data) as u64,
+    ::core::mem::offset_of!(AsyncStreamSendAllPayload, stream) as u64,
+    ::core::mem::offset_of!(AsyncStreamSendAllPayload, wait) as u64,
+]);
+
+#[repr(C)]
+pub struct IoWaitPrefix {
+    pub target: u64,
+    pub events: u64,
+}
+
+impl IoWaitPrefix {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const FIRST_PYTHON_WORD: usize =
+        ::core::mem::offset_of!(Self, events) / SEQUENCE_STORAGE_WORD_BYTES;
+
+    /// # Safety
+    /// The caller holds a readiness future's admitted payload.
+    #[inline]
+    pub unsafe fn target_slot(payload: *mut u8, bytes: usize) -> Option<*mut u64> {
+        if bytes < Self::FIRST_PYTHON_WORD * SEQUENCE_STORAGE_WORD_BYTES {
+            return None;
+        }
+        Some(unsafe { &raw mut (*payload.cast::<Self>()).target })
+    }
+}
+
+#[repr(C)]
+pub struct IoWaitPayload {
+    pub prefix: IoWaitPrefix,
+    pub timeout_or_deadline: u64,
+}
+
+impl IoWaitPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const TIMEOUT_OFFSET: usize = ::core::mem::offset_of!(Self, timeout_or_deadline);
+
+    /// # Safety
+    /// The caller holds a readiness future's admitted payload.
+    #[inline]
+    pub unsafe fn timeout_bits(payload: *mut u8, bytes: usize) -> Option<u64> {
+        if bytes < Self::BYTES {
+            return None;
+        }
+        Some(unsafe { (*payload.cast::<Self>()).timeout_or_deadline })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i64)]
+pub enum IoWaitPhase {
+    Initial = 0,
+    Registered = 1,
+}
+
+const IO_WAIT_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    IoWaitPrefix::BYTES as u64,
+    IoWaitPayload::BYTES as u64,
+    IoWaitPayload::TIMEOUT_OFFSET as u64,
+    ::core::mem::offset_of!(IoWaitPrefix, events) as u64,
+    ::core::mem::offset_of!(IoWaitPrefix, target) as u64,
+    IoWaitPhase::Initial as u64,
+    IoWaitPhase::Registered as u64,
+]);
+
+/// Socket readiness bits shared with the Wasm host.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct IoEvents(u32);
+
+impl IoEvents {
+    pub const NONE: Self = Self(0);
+    pub const READ: Self = Self(1 << 0);
+    pub const WRITE: Self = Self(1 << 1);
+    pub const ERROR: Self = Self(1 << 2);
+    pub const ALL: Self = Self::READ.union(Self::WRITE).union(Self::ERROR);
+
+    /// Retain extension bits supplied by a transport.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl ::core::ops::BitOr for IoEvents {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        self.union(other)
+    }
+}
+
+impl ::core::ops::BitOrAssign for IoEvents {
+    fn bitor_assign(&mut self, other: Self) {
+        *self = self.union(other);
+    }
+}
+
+impl ::core::fmt::Display for IoEvents {
+    fn fmt(&self, out: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        self.0.fmt(out)
+    }
+}
+
+const IO_READINESS_ABI: u64 = crate::fingerprint_words([
+    IoEvents::ERROR.bits() as u64,
+    IoEvents::READ.bits() as u64,
+    IoEvents::WRITE.bits() as u64,
+]);
+
+/// A field tied to its admitted fixed activation payload.
+pub struct ActivationPayloadField<P>(usize, ::core::marker::PhantomData<fn() -> P>);
+
+impl<P> ActivationPayloadField<P> {
+    pub const fn byte_offset(&self) -> usize {
+        self.0
+    }
+    pub const fn fits(&self, extent: usize) -> bool {
+        self.0 + SEQUENCE_STORAGE_WORD_BYTES <= extent
+    }
+
+    /// # Safety
+    /// The caller holds a live, aligned, admitted record.
+    #[inline]
+    pub unsafe fn address(&self, payload: *mut P) -> *mut u64 {
+        unsafe { payload.cast::<u8>().add(self.0).cast() }
+    }
+}
+
+#[repr(C)]
+pub struct AnextDefaultPayload {
+    pub raw_awaitable: u64,
+    pub default_value: u64,
+    pub awaitable: u64,
+}
+
+impl AnextDefaultPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const RAW_AWAITABLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, raw_awaitable),
+        ::core::marker::PhantomData,
+    );
+    pub const DEFAULT_VALUE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, default_value),
+        ::core::marker::PhantomData,
+    );
+    pub const AWAITABLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, awaitable),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] =
+        [Self::RAW_AWAITABLE, Self::DEFAULT_VALUE, Self::AWAITABLE];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            raw_awaitable: word,
+            default_value: word,
+            awaitable: word,
+        }
+    }
+}
+const _: () = assert!(AnextDefaultPayload::BYTES == 3 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AsyncSleepPayload {
+    pub delay_or_deadline: u64,
+    pub result: u64,
+}
+
+impl AsyncSleepPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const DELAY_OR_DEADLINE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, delay_or_deadline),
+        ::core::marker::PhantomData,
+    );
+    pub const RESULT: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, result),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] =
+        [Self::DELAY_OR_DEADLINE, Self::RESULT];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            delay_or_deadline: word,
+            result: word,
+        }
+    }
+}
+const _: () = assert!(AsyncSleepPayload::BYTES == 2 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct AwaitIteratorPayload {
+    pub iterator: u64,
+    pub yielded: u64,
+    pub child: u64,
+    pub thrown: u64,
+}
+
+impl AwaitIteratorPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const ITERATOR: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, iterator),
+        ::core::marker::PhantomData,
+    );
+    pub const YIELDED: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, yielded),
+        ::core::marker::PhantomData,
+    );
+    pub const CHILD: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, child),
+        ::core::marker::PhantomData,
+    );
+    pub const THROWN: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, thrown),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] =
+        [Self::ITERATOR, Self::YIELDED, Self::CHILD, Self::THROWN];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            iterator: word,
+            yielded: word,
+            child: word,
+            thrown: word,
+        }
+    }
+}
+const _: () = assert!(AwaitIteratorPayload::BYTES == 4 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct ContextlibAsyncExitStackEnterPayload {
+    pub handle: u64,
+    pub manager: u64,
+    pub awaitable: u64,
+}
+
+impl ContextlibAsyncExitStackEnterPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const HANDLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, handle),
+        ::core::marker::PhantomData,
+    );
+    pub const MANAGER: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, manager),
+        ::core::marker::PhantomData,
+    );
+    pub const AWAITABLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, awaitable),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] =
+        [Self::HANDLE, Self::MANAGER, Self::AWAITABLE];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            handle: word,
+            manager: word,
+            awaitable: word,
+        }
+    }
+}
+const _: () =
+    assert!(ContextlibAsyncExitStackEnterPayload::BYTES == 3 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct ContextlibAsyncExitStackExitPayload {
+    pub handle: u64,
+    pub cur_type: u64,
+    pub cur_exc: u64,
+    pub cur_tb: u64,
+    pub received_exc: u64,
+    pub suppressed: u64,
+    pub active_await: u64,
+    pub active_kind: u64,
+    pub cur_exc_owned: u64,
+}
+
+impl ContextlibAsyncExitStackExitPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const HANDLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, handle),
+        ::core::marker::PhantomData,
+    );
+    pub const CUR_TYPE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, cur_type),
+        ::core::marker::PhantomData,
+    );
+    pub const CUR_EXC: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, cur_exc),
+        ::core::marker::PhantomData,
+    );
+    pub const CUR_TB: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, cur_tb),
+        ::core::marker::PhantomData,
+    );
+    pub const RECEIVED_EXC: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, received_exc),
+        ::core::marker::PhantomData,
+    );
+    pub const SUPPRESSED: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, suppressed),
+        ::core::marker::PhantomData,
+    );
+    pub const ACTIVE_AWAIT: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, active_await),
+        ::core::marker::PhantomData,
+    );
+    pub const ACTIVE_KIND: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, active_kind),
+        ::core::marker::PhantomData,
+    );
+    pub const CUR_EXC_OWNED: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, cur_exc_owned),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] = [
+        Self::HANDLE,
+        Self::CUR_TYPE,
+        Self::CUR_EXC,
+        Self::CUR_TB,
+        Self::RECEIVED_EXC,
+        Self::SUPPRESSED,
+        Self::ACTIVE_AWAIT,
+        Self::ACTIVE_KIND,
+        Self::CUR_EXC_OWNED,
+    ];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            handle: word,
+            cur_type: word,
+            cur_exc: word,
+            cur_tb: word,
+            received_exc: word,
+            suppressed: word,
+            active_await: word,
+            active_kind: word,
+            cur_exc_owned: word,
+        }
+    }
+}
+const _: () =
+    assert!(ContextlibAsyncExitStackExitPayload::BYTES == 9 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct ContextlibAsyncGenEnterPayload {
+    pub generator: u64,
+    pub awaitable: u64,
+}
+
+impl ContextlibAsyncGenEnterPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const GENERATOR: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, generator),
+        ::core::marker::PhantomData,
+    );
+    pub const AWAITABLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, awaitable),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] =
+        [Self::GENERATOR, Self::AWAITABLE];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            generator: word,
+            awaitable: word,
+        }
+    }
+}
+const _: () = assert!(ContextlibAsyncGenEnterPayload::BYTES == 2 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct ContextlibAsyncGenExitPayload {
+    pub generator: u64,
+    pub exc_type: u64,
+    pub exception: u64,
+    pub traceback: u64,
+    pub awaitable: u64,
+    pub mode: u64,
+    pub normalized_exc: u64,
+}
+
+impl ContextlibAsyncGenExitPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const GENERATOR: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, generator),
+        ::core::marker::PhantomData,
+    );
+    pub const EXC_TYPE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, exc_type),
+        ::core::marker::PhantomData,
+    );
+    pub const EXCEPTION: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, exception),
+        ::core::marker::PhantomData,
+    );
+    pub const TRACEBACK: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, traceback),
+        ::core::marker::PhantomData,
+    );
+    pub const AWAITABLE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, awaitable),
+        ::core::marker::PhantomData,
+    );
+    pub const MODE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, mode),
+        ::core::marker::PhantomData,
+    );
+    pub const NORMALIZED_EXC: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, normalized_exc),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] = [
+        Self::GENERATOR,
+        Self::EXC_TYPE,
+        Self::EXCEPTION,
+        Self::TRACEBACK,
+        Self::AWAITABLE,
+        Self::MODE,
+        Self::NORMALIZED_EXC,
+    ];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self {
+            generator: word,
+            exc_type: word,
+            exception: word,
+            traceback: word,
+            awaitable: word,
+            mode: word,
+            normalized_exc: word,
+        }
+    }
+}
+const _: () = assert!(ContextlibAsyncGenExitPayload::BYTES == 7 * SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct CoroutineWrapperPayload {
+    pub coroutine: u64,
+}
+
+impl CoroutineWrapperPayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const COROUTINE: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, coroutine),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] = [Self::COROUTINE];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self { coroutine: word }
+    }
+}
+const _: () = assert!(CoroutineWrapperPayload::BYTES == SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(C)]
+pub struct PromisePayload {
+    pub completion: u64,
+}
+
+impl PromisePayload {
+    pub const BYTES: usize = ::core::mem::size_of::<Self>();
+    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;
+    pub const COMPLETION: ActivationPayloadField<Self> = ActivationPayloadField(
+        ::core::mem::offset_of!(Self, completion),
+        ::core::marker::PhantomData,
+    );
+
+    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] = [Self::COMPLETION];
+
+    #[inline]
+    pub const fn initialized(word: u64) -> Self {
+        Self { completion: word }
+    }
+}
+const _: () = assert!(PromisePayload::BYTES == SEQUENCE_STORAGE_WORD_BYTES);
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AnextDefaultPhase {
+    Initial = 0,
+    Awaiting = 1,
+}
+
+impl AnextDefaultPhase {
+    pub const fn word(self) -> i64 {
+        self as i64
+    }
+    pub const fn decode(word: i64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Initial),
+            1 => Some(Self::Awaiting),
+            _ => None,
+        }
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AsyncSleepPhase {
+    Initial = 0,
+    Registered = 1,
+}
+
+impl AsyncSleepPhase {
+    pub const fn word(self) -> i64 {
+        self as i64
+    }
+    pub const fn decode(word: i64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Initial),
+            1 => Some(Self::Registered),
+            _ => None,
+        }
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextlibAsyncGenExitMode {
+    Initial = 0,
+    Next = 1,
+    Throw = 2,
+}
+
+impl ContextlibAsyncGenExitMode {
+    pub const fn word(self) -> i64 {
+        self as i64
+    }
+    pub const fn decode(word: i64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Initial),
+            1 => Some(Self::Next),
+            2 => Some(Self::Throw),
+            _ => None,
+        }
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextlibExitStackAwait {
+    Inactive = 0,
+    Exit = 1,
+    Callback = 2,
+}
+
+impl ContextlibExitStackAwait {
+    pub const fn word(self) -> i64 {
+        self as i64
+    }
+    pub const fn decode(word: i64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Inactive),
+            1 => Some(Self::Exit),
+            2 => Some(Self::Callback),
+            _ => None,
+        }
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextlibPollPhase {
+    Initial = 0,
+    Awaiting = 1,
+}
+
+impl ContextlibPollPhase {
+    pub const fn word(self) -> i64 {
+        self as i64
+    }
+    pub const fn decode(word: i64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Initial),
+            1 => Some(Self::Awaiting),
+            _ => None,
+        }
+    }
+}
+
+#[repr(i64)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromiseCompletion {
+    Pending = 0,
+    Result = 1,
+    Exception = 2,
+}
+
+impl PromiseCompletion {
+    pub const fn word(self) -> i64 {
+        self as i64
+    }
+    pub const fn decode(word: i64) -> Option<Self> {
+        match word {
+            0 => Some(Self::Pending),
+            1 => Some(Self::Result),
+            2 => Some(Self::Exception),
+            _ => None,
+        }
+    }
+}
+
+const FIXED_ACTIVATION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    AnextDefaultPayload::BYTES as u64,
+    AnextDefaultPayload::AWAITABLE.byte_offset() as u64,
+    AnextDefaultPayload::DEFAULT_VALUE.byte_offset() as u64,
+    AnextDefaultPayload::RAW_AWAITABLE.byte_offset() as u64,
+    AsyncSleepPayload::BYTES as u64,
+    AsyncSleepPayload::DELAY_OR_DEADLINE.byte_offset() as u64,
+    AsyncSleepPayload::RESULT.byte_offset() as u64,
+    AwaitIteratorPayload::BYTES as u64,
+    AwaitIteratorPayload::CHILD.byte_offset() as u64,
+    AwaitIteratorPayload::ITERATOR.byte_offset() as u64,
+    AwaitIteratorPayload::THROWN.byte_offset() as u64,
+    AwaitIteratorPayload::YIELDED.byte_offset() as u64,
+    ContextlibAsyncExitStackEnterPayload::BYTES as u64,
+    ContextlibAsyncExitStackEnterPayload::AWAITABLE.byte_offset() as u64,
+    ContextlibAsyncExitStackEnterPayload::HANDLE.byte_offset() as u64,
+    ContextlibAsyncExitStackEnterPayload::MANAGER.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::BYTES as u64,
+    ContextlibAsyncExitStackExitPayload::ACTIVE_AWAIT.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::ACTIVE_KIND.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::CUR_EXC.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::CUR_EXC_OWNED.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::CUR_TB.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::CUR_TYPE.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::HANDLE.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::RECEIVED_EXC.byte_offset() as u64,
+    ContextlibAsyncExitStackExitPayload::SUPPRESSED.byte_offset() as u64,
+    ContextlibAsyncGenEnterPayload::BYTES as u64,
+    ContextlibAsyncGenEnterPayload::AWAITABLE.byte_offset() as u64,
+    ContextlibAsyncGenEnterPayload::GENERATOR.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::BYTES as u64,
+    ContextlibAsyncGenExitPayload::AWAITABLE.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::EXC_TYPE.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::EXCEPTION.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::GENERATOR.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::MODE.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::NORMALIZED_EXC.byte_offset() as u64,
+    ContextlibAsyncGenExitPayload::TRACEBACK.byte_offset() as u64,
+    CoroutineWrapperPayload::BYTES as u64,
+    CoroutineWrapperPayload::COROUTINE.byte_offset() as u64,
+    PromisePayload::BYTES as u64,
+    PromisePayload::COMPLETION.byte_offset() as u64,
+    AnextDefaultPhase::Awaiting.word() as u64,
+    AnextDefaultPhase::Initial.word() as u64,
+    AsyncSleepPhase::Initial.word() as u64,
+    AsyncSleepPhase::Registered.word() as u64,
+    ContextlibAsyncGenExitMode::Initial.word() as u64,
+    ContextlibAsyncGenExitMode::Next.word() as u64,
+    ContextlibAsyncGenExitMode::Throw.word() as u64,
+    ContextlibExitStackAwait::Callback.word() as u64,
+    ContextlibExitStackAwait::Exit.word() as u64,
+    ContextlibExitStackAwait::Inactive.word() as u64,
+    ContextlibPollPhase::Awaiting.word() as u64,
+    ContextlibPollPhase::Initial.word() as u64,
+    PromiseCompletion::Exception.word() as u64,
+    PromiseCompletion::Pending.word() as u64,
+    PromiseCompletion::Result.word() as u64,
+]);
+
+/// Fixed words of the function object before its typed callable metadata.
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FunctionPayloadSlot {
+    Identity = 0,
+    Arity = 1,
+    Dict = 2,
+    Closure = 3,
+    Code = 4,
+    Trampoline = 5,
+    Annotations = 6,
+    Annotate = 7,
+    CallTarget = 8,
+    Globals = 9,
+    MutationVersion = 10,
+    Builtins = 11,
+    CallAbi = 12,
+}
+impl FunctionPayloadSlot {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+    pub const fn byte_offset(self) -> i32 {
+        (self.index() * ::core::mem::size_of::<u64>()) as i32
+    }
+    /// # Safety
+    /// The caller holds an admitted payload of this slot's layout.
+    #[inline]
+    pub unsafe fn address(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.cast::<u64>().add(self.index()) }
+    }
+}
+pub const FUNCTION_PAYLOAD_PREFIX_WORDS: usize = 13;
+pub const FUNCTION_PAYLOAD_WORDS: usize = FUNCTION_PAYLOAD_PREFIX_WORDS + 15;
+pub const FUNCTION_PAYLOAD_BYTES: usize = FUNCTION_PAYLOAD_WORDS * SEQUENCE_STORAGE_WORD_BYTES;
+pub const FUNCTION_RETIRE_PREFIX_SLOTS: [FunctionPayloadSlot; 6] = [
+    FunctionPayloadSlot::Closure,
+    FunctionPayloadSlot::Code,
+    FunctionPayloadSlot::Annotations,
+    FunctionPayloadSlot::Annotate,
+    FunctionPayloadSlot::Globals,
+    FunctionPayloadSlot::Builtins,
+];
+
+/// Declare the owned metadata slots and their native operation tags.
+#[macro_export]
+macro_rules! define_function_metadata_fields {
+    () => {
+        #[repr(u32)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum FunctionMetadataField {
+            Name = 0,
+            QualName = 1,
+            Doc = 2,
+            TextSignature = 3,
+            Module = 4,
+            SelfValue = 5,
+            Owner = 6,
+            Defaults = 7,
+            KeywordDefaults = 8,
+            ArgumentNames = 9,
+            PositionalOnly = 10,
+            KeywordOnlyNames = 11,
+            Varargs = 12,
+            VarKeywords = 13,
+            BindKind = 14,
+        }
+        impl FunctionMetadataField {
+            pub(crate) const ALL: [Self; 15] = [
+                Self::Name,
+                Self::QualName,
+                Self::Doc,
+                Self::TextSignature,
+                Self::Module,
+                Self::SelfValue,
+                Self::Owner,
+                Self::Defaults,
+                Self::KeywordDefaults,
+                Self::ArgumentNames,
+                Self::PositionalOnly,
+                Self::KeywordOnlyNames,
+                Self::Varargs,
+                Self::VarKeywords,
+                Self::BindKind,
+            ];
+
+            pub(crate) fn from_operation(operation: u32) -> Option<Self> {
+                Self::ALL.get(operation as usize).copied()
+            }
+            pub(crate) const fn byte_offset(self) -> usize {
+                ($crate::FUNCTION_PAYLOAD_PREFIX_WORDS + self as usize)
+                    * $crate::SEQUENCE_STORAGE_WORD_BYTES
+            }
+        }
+
+        /// Owned metadata and projections of already owned function fields.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum CallableMetadata {
+            Stored(FunctionMetadataField),
+            Builtins,
+            Code,
+            Globals,
+        }
+
+        impl CallableMetadata {
+            pub(crate) const PROJECTIONS: [Self; 3] = [Self::Builtins, Self::Code, Self::Globals];
+
+            pub(crate) const fn operation(self) -> u32 {
+                match self {
+                    Self::Stored(field) => field as u32,
+                    Self::Builtins => 15,
+                    Self::Code => 16,
+                    Self::Globals => 17,
+                }
+            }
+
+            pub(crate) fn from_operation(operation: u32) -> Option<Self> {
+                match operation {
+                    15 => Some(Self::Builtins),
+                    16 => Some(Self::Code),
+                    17 => Some(Self::Globals),
+                    _ => FunctionMetadataField::from_operation(operation).map(Self::Stored),
+                }
+            }
+        }
+    };
+}
+
+pub const FUNCTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    FUNCTION_PAYLOAD_PREFIX_WORDS as u64,
+    FunctionPayloadSlot::Annotate.byte_offset() as u64,
+    FunctionPayloadSlot::Annotations.byte_offset() as u64,
+    FunctionPayloadSlot::Arity.byte_offset() as u64,
+    FunctionPayloadSlot::Builtins.byte_offset() as u64,
+    FunctionPayloadSlot::CallAbi.byte_offset() as u64,
+    FunctionPayloadSlot::CallTarget.byte_offset() as u64,
+    FunctionPayloadSlot::Closure.byte_offset() as u64,
+    FunctionPayloadSlot::Code.byte_offset() as u64,
+    FunctionPayloadSlot::Dict.byte_offset() as u64,
+    FunctionPayloadSlot::Globals.byte_offset() as u64,
+    FunctionPayloadSlot::Identity.byte_offset() as u64,
+    FunctionPayloadSlot::MutationVersion.byte_offset() as u64,
+    FunctionPayloadSlot::Trampoline.byte_offset() as u64,
+    FUNCTION_RETIRE_PREFIX_SLOTS[0].index() as u64,
+    FUNCTION_RETIRE_PREFIX_SLOTS[1].index() as u64,
+    FUNCTION_RETIRE_PREFIX_SLOTS[2].index() as u64,
+    FUNCTION_RETIRE_PREFIX_SLOTS[3].index() as u64,
+    FUNCTION_RETIRE_PREFIX_SLOTS[4].index() as u64,
+    FUNCTION_RETIRE_PREFIX_SLOTS[5].index() as u64,
+    9,
+    14,
+    7,
+    2,
+    8,
+    11,
+    4,
+    0,
+    6,
+    10,
+    1,
+    5,
+    3,
+    13,
+    12,
+    15,
+    16,
+    17,
+]);
+
+/// The code object's fixed-width payload slots.
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CodePayloadSlot {
+    Filename = 0,
+    Name = 1,
+    Firstlineno = 2,
+    Linetable = 3,
+    Varnames = 4,
+    Names = 5,
+    Argcount = 6,
+    Posonlyargcount = 7,
+    Kwonlyargcount = 8,
+    Identity = 9,
+    Trampoline = 10,
+    CallableArity = 11,
+    ArgNames = 12,
+    Posonly = 13,
+    Kwonly = 14,
+    Vararg = 15,
+    Varkw = 16,
+    FrameSlot = 17,
+    ExecutionKind = 18,
+    Freevars = 19,
+    Cellvars = 20,
+    CallAbi = 21,
+    GpuDescriptor = 22,
+    Qualname = 23,
+    Doc = 24,
+    Auxiliary = 25,
+    Scope = 26,
+    CallTarget = 27,
+}
+impl CodePayloadSlot {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+    pub const fn byte_offset(self) -> i32 {
+        (self.index() * ::core::mem::size_of::<u64>()) as i32
+    }
+    /// # Safety
+    /// The caller holds an admitted payload of this slot's layout.
+    #[inline]
+    pub unsafe fn address(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.cast::<u64>().add(self.index()) }
+    }
+}
+pub const CODE_PAYLOAD_WORDS: usize = 28;
+pub const CODE_PAYLOAD_BYTES: usize = CODE_PAYLOAD_WORDS * SEQUENCE_STORAGE_WORD_BYTES;
+pub const CODE_FRAME_SLOT_UNPUBLISHED: u64 = 0;
+pub const CODE_FRAME_SLOT_BIAS: u64 = CODE_FRAME_SLOT_UNPUBLISHED + 1;
+pub const CODE_CALL_ABI_UNPUBLISHED: u64 = u64::MAX;
+pub const CODE_EXECUTION_KIND_UNPUBLISHED: u64 = u64::MAX;
+pub const CODE_OWNED_SLOTS: [CodePayloadSlot; 15] = [
+    CodePayloadSlot::Filename,
+    CodePayloadSlot::Name,
+    CodePayloadSlot::Linetable,
+    CodePayloadSlot::Varnames,
+    CodePayloadSlot::Names,
+    CodePayloadSlot::ArgNames,
+    CodePayloadSlot::Posonly,
+    CodePayloadSlot::Kwonly,
+    CodePayloadSlot::Vararg,
+    CodePayloadSlot::Varkw,
+    CodePayloadSlot::Freevars,
+    CodePayloadSlot::Cellvars,
+    CodePayloadSlot::GpuDescriptor,
+    CodePayloadSlot::Qualname,
+    CodePayloadSlot::Doc,
+];
+pub const CODE_LEXICAL_SLOTS: [CodePayloadSlot; 2] =
+    [CodePayloadSlot::Freevars, CodePayloadSlot::Cellvars];
+pub const CODE_SIGNATURE_SLOTS: [CodePayloadSlot; 5] = [
+    CodePayloadSlot::ArgNames,
+    CodePayloadSlot::Posonly,
+    CodePayloadSlot::Kwonly,
+    CodePayloadSlot::Vararg,
+    CodePayloadSlot::Varkw,
+];
+pub const CODE_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    CODE_PAYLOAD_WORDS as u64,
+    CodePayloadSlot::ArgNames.byte_offset() as u64,
+    CodePayloadSlot::Argcount.byte_offset() as u64,
+    CodePayloadSlot::Auxiliary.byte_offset() as u64,
+    CodePayloadSlot::CallAbi.byte_offset() as u64,
+    CodePayloadSlot::CallTarget.byte_offset() as u64,
+    CodePayloadSlot::CallableArity.byte_offset() as u64,
+    CodePayloadSlot::Cellvars.byte_offset() as u64,
+    CodePayloadSlot::Doc.byte_offset() as u64,
+    CodePayloadSlot::ExecutionKind.byte_offset() as u64,
+    CodePayloadSlot::Filename.byte_offset() as u64,
+    CodePayloadSlot::Firstlineno.byte_offset() as u64,
+    CodePayloadSlot::FrameSlot.byte_offset() as u64,
+    CodePayloadSlot::Freevars.byte_offset() as u64,
+    CodePayloadSlot::GpuDescriptor.byte_offset() as u64,
+    CodePayloadSlot::Identity.byte_offset() as u64,
+    CodePayloadSlot::Kwonly.byte_offset() as u64,
+    CodePayloadSlot::Kwonlyargcount.byte_offset() as u64,
+    CodePayloadSlot::Linetable.byte_offset() as u64,
+    CodePayloadSlot::Name.byte_offset() as u64,
+    CodePayloadSlot::Names.byte_offset() as u64,
+    CodePayloadSlot::Posonly.byte_offset() as u64,
+    CodePayloadSlot::Posonlyargcount.byte_offset() as u64,
+    CodePayloadSlot::Qualname.byte_offset() as u64,
+    CodePayloadSlot::Scope.byte_offset() as u64,
+    CodePayloadSlot::Trampoline.byte_offset() as u64,
+    CodePayloadSlot::Vararg.byte_offset() as u64,
+    CodePayloadSlot::Varkw.byte_offset() as u64,
+    CodePayloadSlot::Varnames.byte_offset() as u64,
+    CODE_OWNED_SLOTS[0].index() as u64,
+    CODE_OWNED_SLOTS[1].index() as u64,
+    CODE_OWNED_SLOTS[2].index() as u64,
+    CODE_OWNED_SLOTS[3].index() as u64,
+    CODE_OWNED_SLOTS[4].index() as u64,
+    CODE_OWNED_SLOTS[5].index() as u64,
+    CODE_OWNED_SLOTS[6].index() as u64,
+    CODE_OWNED_SLOTS[7].index() as u64,
+    CODE_OWNED_SLOTS[8].index() as u64,
+    CODE_OWNED_SLOTS[9].index() as u64,
+    CODE_OWNED_SLOTS[10].index() as u64,
+    CODE_OWNED_SLOTS[11].index() as u64,
+    CODE_OWNED_SLOTS[12].index() as u64,
+    CODE_OWNED_SLOTS[13].index() as u64,
+    CODE_OWNED_SLOTS[14].index() as u64,
+    CODE_LEXICAL_SLOTS[0].index() as u64,
+    CODE_LEXICAL_SLOTS[1].index() as u64,
+    CODE_SIGNATURE_SLOTS[0].index() as u64,
+    CODE_SIGNATURE_SLOTS[1].index() as u64,
+    CODE_SIGNATURE_SLOTS[2].index() as u64,
+    CODE_SIGNATURE_SLOTS[3].index() as u64,
+    CODE_SIGNATURE_SLOTS[4].index() as u64,
+    CODE_FRAME_SLOT_UNPUBLISHED,
+    CODE_FRAME_SLOT_BIAS,
+    CODE_CALL_ABI_UNPUBLISHED,
+    CODE_EXECUTION_KIND_UNPUBLISHED,
+]);
+
+pub const CALL_ABI_ADOPTING_BIT: u64 = 1 << 8;
+pub const CODE_EXECUTION_KIND_MASK: u64 = 3;
+
+/// Define the closed runtime types of the code and function control words.
+#[macro_export]
+macro_rules! define_code_word_kinds {
+    () => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u64)]
+        pub(crate) enum CodeScopeKind {
+            Function = 0,
+            Module = 1,
+            ClassBody = 2,
+        }
+        impl CodeScopeKind {
+            pub(crate) const fn decode(word: u64) -> Option<Self> {
+                match word {
+                    0 => Some(Self::Function),
+                    1 => Some(Self::Module),
+                    2 => Some(Self::ClassBody),
+                    _ => None,
+                }
+            }
+        }
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u64)]
+        pub(crate) enum FunctionCallAbi {
+            Positional = 0,
+            LexicalClosureFirst = 1,
+            OpaqueContextFirst = 2,
+        }
+        impl FunctionCallAbi {
+            pub(crate) const fn decode(word: u64) -> Option<Self> {
+                match word {
+                    0 => Some(Self::Positional),
+                    1 => Some(Self::LexicalClosureFirst),
+                    2 => Some(Self::OpaqueContextFirst),
+                    _ => None,
+                }
+            }
+        }
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u64)]
+        pub(crate) enum CodeExecutionKind {
+            Direct = 0,
+            Generator = 1,
+            Coroutine = 2,
+            AsyncGenerator = 3,
+        }
+        impl CodeExecutionKind {
+            pub(crate) const fn decode(word: u64) -> Option<Self> {
+                match word {
+                    0 => Some(Self::Direct),
+                    1 => Some(Self::Generator),
+                    2 => Some(Self::Coroutine),
+                    3 => Some(Self::AsyncGenerator),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+pub const CODE_WORD_KINDS_ABI: u64 = crate::fingerprint_words([
+    CALL_ABI_ADOPTING_BIT,
+    CODE_EXECUTION_KIND_MASK,
+    2,
+    0,
+    1,
+    1,
+    2,
+    0,
+    3,
+    2,
+    0,
+    1,
+]);
+
+pub const C_HEAP_MAGIC: u64 = 0x4d4f4c54434f424a;
+const C_HEAP_KIND_TAG_MASK: u32 = 0x0000ff00;
+const C_HEAP_OBJECT_KIND_TAG: u32 = 0x00004100;
+const C_HEAP_TYPE_KIND_TAG: u32 = 0x00005400;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct CHeapRefcount(u32);
+impl CHeapRefcount {
+    pub const OWNED: Self = Self(1);
+    pub const IMMORTAL: Self = Self(0xffffffff);
+    pub const fn is_immortal(self) -> bool {
+        self.0 == Self::IMMORTAL.0
+    }
+}
+
+/// A nonzero extension-owned kind word, admitted at the C boundary.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
+pub struct CHeapKind(::core::num::NonZeroU32);
+impl CHeapKind {
+    pub fn decode(bits: u32) -> Option<Self> {
+        ::core::num::NonZeroU32::new(bits).map(Self)
+    }
+    pub const fn is_type(self) -> bool {
+        self.0.get() & C_HEAP_KIND_TAG_MASK == C_HEAP_TYPE_KIND_TAG
+    }
+    pub const fn matches_type(self, ty: Self) -> bool {
+        let bits = self.0.get();
+        bits & C_HEAP_KIND_TAG_MASK == C_HEAP_OBJECT_KIND_TAG
+            && ty.0.get() == ((bits & !C_HEAP_KIND_TAG_MASK) | C_HEAP_TYPE_KIND_TAG)
+    }
+}
+
+/// The direct C heap header. The raw kind must be admitted before use.
+#[repr(C)]
+pub struct CHeapHeader {
+    pub magic: u64,
+    pub refcnt: CHeapRefcount,
+    pub kind: u32,
+    pub type_ptr: *mut ::core::ffi::c_void,
+    pub dealloc: *const ::core::ffi::c_void,
+}
+
+const _: () = {
+    use ::core::mem::{offset_of, size_of};
+    const PTR: usize = size_of::<usize>();
+    assert!(offset_of!(CHeapHeader, dealloc) == if PTR == 4 { 20 } else { 24 });
+    assert!(offset_of!(CHeapHeader, kind) == 12);
+    assert!(offset_of!(CHeapHeader, magic) == 0);
+    assert!(offset_of!(CHeapHeader, refcnt) == 8);
+    assert!(offset_of!(CHeapHeader, type_ptr) == 16);
+    assert!(size_of::<CHeapHeader>() == if PTR == 4 { 24 } else { 32 });
+};
+
+pub const C_HEAP_HEADER_ABI: u64 = crate::fingerprint_words([
+    C_HEAP_MAGIC,
+    CHeapRefcount::IMMORTAL.0 as u64,
+    C_HEAP_KIND_TAG_MASK as u64,
+    C_HEAP_OBJECT_KIND_TAG as u64,
+    C_HEAP_TYPE_KIND_TAG as u64,
+    20,
+    12,
+    0,
+    8,
+    16,
+    24,
+    12,
+    0,
+    8,
+    16,
+    24,
+    32,
+]);
+
+/// Physical CPython 3.15 GIL count storage.
+/// The logical count is separate from overflow and object flags on LP64/LLP64.
+#[cfg(target_pointer_width = "64")]
+#[repr(C, align(8))]
+pub struct CObjectRefcount {
+    #[cfg(target_endian = "little")]
+    count: u32,
+    #[cfg(target_endian = "little")]
+    overflow: u16,
+    #[cfg(target_endian = "little")]
+    flags: u16,
+    #[cfg(target_endian = "big")]
+    flags: u16,
+    #[cfg(target_endian = "big")]
+    overflow: u16,
+    #[cfg(target_endian = "big")]
+    count: u32,
+}
+
+#[cfg(target_pointer_width = "32")]
+#[repr(transparent)]
+pub struct CObjectRefcount {
+    count: isize,
+}
+
+impl CObjectRefcount {
+    /// Match the target's C unsigned-count conversion on LP64/LLP64.
+    pub const fn normalize(count: isize) -> isize {
+        #[cfg(target_pointer_width = "64")]
+        {
+            count as u32 as isize
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            count
+        }
+    }
+
+    pub const fn new(count: isize) -> Self {
+        #[cfg(target_pointer_width = "64")]
+        {
+            Self {
+                count: count as u32,
+                overflow: 0,
+                flags: 0,
+            }
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            Self { count }
+        }
+    }
+
+    pub const fn static_immortal() -> Self {
+        #[cfg(target_pointer_width = "64")]
+        {
+            Self {
+                count: IMMORTAL_REFCNT as u32,
+                overflow: 0,
+                flags: 5,
+            }
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            Self { count: 0x70000000 }
+        }
+    }
+
+    pub const fn get(&self) -> isize {
+        #[cfg(target_pointer_width = "64")]
+        {
+            self.count as isize
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            self.count
+        }
+    }
+
+    /// Ordinary ownership updates leave the adjoining fields alone.
+    pub fn set(&mut self, count: isize) {
+        #[cfg(target_pointer_width = "64")]
+        {
+            self.count = count as u32;
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            self.count = count;
+        }
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+pub const IMMORTAL_REFCNT: isize = 0xc0000000;
+#[cfg(target_pointer_width = "64")]
+pub const MINIMUM_IMMORTAL_REFCNT: isize = 0x80000000;
+#[cfg(target_pointer_width = "32")]
+pub const IMMORTAL_REFCNT: isize = 0x50000000;
+#[cfg(target_pointer_width = "32")]
+pub const MINIMUM_IMMORTAL_REFCNT: isize = 0x40000000;
+
+pub type CLongDigit = u32;
+pub const CPYTHON_LONG_DIGIT_BITS: usize = 30;
+pub const CPYTHON_LONG_SIGN_MASK: usize = (1 << 2) - 1;
+pub const CPYTHON_LONG_SMALL_BIT: usize = 1 << 2;
+pub const CPYTHON_LONG_TAG_BITS: usize = 3;
+pub const CPYTHON_LONG_SMALL_MIN: i64 = -5;
+pub const CPYTHON_LONG_SMALL_MAX: i64 = 1024;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CLongSign {
+    Positive = 0,
+    Zero = 1,
+    Negative = 2,
+}
+
+impl CLongSign {
+    pub const fn from_number(value: i64) -> Option<Self> {
+        match value {
+            -1 => Some(Self::Negative),
+            0 => Some(Self::Zero),
+            1 => Some(Self::Positive),
+            _ => None,
+        }
+    }
+
+    pub const fn as_number(self) -> i8 {
+        match self {
+            Self::Negative => -1,
+            Self::Zero => 0,
+            Self::Positive => 1,
+        }
+    }
+
+    pub const fn from_tag(tag: usize) -> Option<Self> {
+        match tag & CPYTHON_LONG_SIGN_MASK {
+            0 => Some(Self::Positive),
+            1 => Some(Self::Zero),
+            2 => Some(Self::Negative),
+            _ => None,
+        }
+    }
+}
+
+/// CPython's block retirement granularity.
+pub const TEE_BLOCK_CAPACITY: usize = 57;
+
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct TeeCursor {
+    pub block_bits: u64,
+    pub index: u64,
+}
+
+#[repr(u64)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum TeePullState {
+    Idle = 0,
+    Pulling = 1,
+}
+
+#[repr(C, align(8))]
+pub struct TeeBlock {
+    pub iterator_bits: u64,
+    pub next_bits: u64,
+    pub values: [u64; TEE_BLOCK_CAPACITY],
+    pub len: u64,
+    pub running: TeePullState,
+}
+
+pub const TEE_CURSOR_BLOCK_OFFSET: i32 = ::core::mem::offset_of!(TeeCursor, block_bits) as i32;
+pub const TEE_CURSOR_INDEX_OFFSET: i32 = ::core::mem::offset_of!(TeeCursor, index) as i32;
+pub const TEE_BLOCK_ITERATOR_OFFSET: i32 = ::core::mem::offset_of!(TeeBlock, iterator_bits) as i32;
+pub const TEE_BLOCK_NEXT_OFFSET: i32 = ::core::mem::offset_of!(TeeBlock, next_bits) as i32;
+pub const TEE_BLOCK_VALUES_OFFSET: i32 = ::core::mem::offset_of!(TeeBlock, values) as i32;
+pub const TEE_BLOCK_LEN_OFFSET: i32 = ::core::mem::offset_of!(TeeBlock, len) as i32;
+pub const TEE_BLOCK_RUNNING_OFFSET: i32 = ::core::mem::offset_of!(TeeBlock, running) as i32;
+
+pub const TEE_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    TEE_BLOCK_CAPACITY as u64,
+    ::core::mem::size_of::<TeeCursor>() as u64,
+    ::core::mem::size_of::<TeeBlock>() as u64,
+    ::core::mem::align_of::<TeeCursor>() as u64,
+    ::core::mem::align_of::<TeeBlock>() as u64,
+    TEE_CURSOR_BLOCK_OFFSET as u64,
+    TEE_CURSOR_INDEX_OFFSET as u64,
+    TEE_BLOCK_ITERATOR_OFFSET as u64,
+    TEE_BLOCK_NEXT_OFFSET as u64,
+    TEE_BLOCK_VALUES_OFFSET as u64,
+    TEE_BLOCK_LEN_OFFSET as u64,
+    TEE_BLOCK_RUNNING_OFFSET as u64,
+    TeePullState::Idle as u64,
+    TeePullState::Pulling as u64,
+    SEQUENCE_STORAGE_WORD_BYTES as u64,
+]);
+
+/// Captured lazy traceback location and its owned Python edges.
+#[repr(C, align(8))]
+pub struct TracebackPayload {
+    pub code: u64,
+    pub next: u64,
+    pub globals: u64,
+    pub binding_source: u64,
+    pub builtins: u64,
+    pub location: u64,
+    pub location_owner: u64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum TracebackOwnedMember {
+    Code = 0,
+    Next = 1,
+    Globals = 2,
+    BindingSource = 3,
+    Builtins = 4,
+    LocationOwner = 6,
+}
+
+impl TracebackOwnedMember {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+    pub const fn byte_offset(self) -> usize {
+        self.index() * SEQUENCE_STORAGE_WORD_BYTES
+    }
+    /// # Safety
+    /// The caller holds an admitted traceback payload.
+    #[inline]
+    pub unsafe fn address(self, payload: *mut u8) -> *mut u64 {
+        unsafe { payload.add(self.byte_offset()).cast() }
+    }
+}
+
+pub const TRACEBACK_PAYLOAD_OWNED_SLOTS: [TracebackOwnedMember; 6] = [
+    TracebackOwnedMember::Code,
+    TracebackOwnedMember::Next,
+    TracebackOwnedMember::Globals,
+    TracebackOwnedMember::BindingSource,
+    TracebackOwnedMember::Builtins,
+    TracebackOwnedMember::LocationOwner,
+];
+
+pub const TRACEBACK_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    ::core::mem::size_of::<TracebackPayload>() as u64,
+    ::core::mem::align_of::<TracebackPayload>() as u64,
+    ::core::mem::offset_of!(TracebackPayload, code) as u64,
+    ::core::mem::offset_of!(TracebackPayload, next) as u64,
+    ::core::mem::offset_of!(TracebackPayload, globals) as u64,
+    ::core::mem::offset_of!(TracebackPayload, binding_source) as u64,
+    ::core::mem::offset_of!(TracebackPayload, builtins) as u64,
+    ::core::mem::offset_of!(TracebackPayload, location) as u64,
+    ::core::mem::offset_of!(TracebackPayload, location_owner) as u64,
+    TracebackOwnedMember::Code as u64,
+    TracebackOwnedMember::Next as u64,
+    TracebackOwnedMember::Globals as u64,
+    TracebackOwnedMember::BindingSource as u64,
+    TracebackOwnedMember::Builtins as u64,
+    TracebackOwnedMember::LocationOwner as u64,
+]);
+
+const _: () = {
+    assert!(
+        ::core::mem::offset_of!(TracebackPayload, code) == TracebackOwnedMember::Code.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(TracebackPayload, next) == TracebackOwnedMember::Next.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(TracebackPayload, globals)
+            == TracebackOwnedMember::Globals.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(TracebackPayload, binding_source)
+            == TracebackOwnedMember::BindingSource.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(TracebackPayload, builtins)
+            == TracebackOwnedMember::Builtins.byte_offset()
+    );
+    assert!(
+        ::core::mem::offset_of!(TracebackPayload, location_owner)
+            == TracebackOwnedMember::LocationOwner.byte_offset()
+    );
+};
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x2a787bcc8c356d87;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 82;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_b95d411b1456ff40_", $mode, "_v35")
+        concat!("molt_generated_object_abi_2a787bcc8c356d87_", $mode, "_v82")
     };
 }

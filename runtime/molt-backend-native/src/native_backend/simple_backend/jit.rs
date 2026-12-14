@@ -147,6 +147,8 @@ pub enum JitCompileError {
     FunctionReferences(molt_ir::function_table::FunctionReferenceError),
     /// A final TIR body was refused before it could execute.
     Lowering(Vec<String>),
+    /// Cranelift rejected the assembled body.
+    Assembly(Box<AssemblyError>),
     /// The JIT tier compiles with Cranelift only.
     UnsupportedCodegenBackend(String),
     /// Generated code imports symbols the loaded runtime does not define.
@@ -155,8 +157,22 @@ pub enum JitCompileError {
     MissingProgramSymbol(&'static str),
     /// Generated code did not return what it was compiled to return.
     ProbeMismatch { expected: i64, actual: i64 },
-    /// `cranelift_jit` could not make the code executable.
+    /// The prepared application failed its terminal body or linkage checks.
     Finalize(String),
+    /// Cranelift could not publish a declaration or executable definition.
+    Module {
+        function: Option<String>,
+        cause: Box<cranelift_module::ModuleError>,
+    },
+}
+
+impl JitCompileError {
+    fn module(cause: cranelift_module::ModuleError) -> Self {
+        Self::Module {
+            function: None,
+            cause: Box::new(cause),
+        }
+    }
 }
 
 impl std::fmt::Display for JitCompileError {
@@ -166,6 +182,7 @@ impl std::fmt::Display for JitCompileError {
             Self::Lowering(errors) => {
                 write!(f, "Cranelift lowering failed:\n{}", errors.join("\n"))
             }
+            Self::Assembly(cause) => write!(f, "Cranelift lowering failed:\n{cause}"),
             Self::FunctionReferences(error) => {
                 write!(f, "program function references: {error}")
             }
@@ -187,11 +204,26 @@ impl std::fmt::Display for JitCompileError {
                 "generated probe code returned {actual:#x}, expected {expected:#x}"
             ),
             Self::Finalize(error) => write!(f, "cannot finalize JIT code: {error}"),
+            Self::Module { function, cause } => {
+                write!(f, "cannot finalize JIT code: ")?;
+                if let Some(function) = function {
+                    write!(f, "`{function}`: ")?;
+                }
+                write!(f, "{cause}")
+            }
         }
     }
 }
 
-impl std::error::Error for JitCompileError {}
+impl std::error::Error for JitCompileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Assembly(cause) => Some(cause.as_ref()),
+            Self::Module { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
@@ -291,6 +323,7 @@ impl SimpleBackend {
                 emit_resolver_here: true,
                 app_callable_manifest: callables,
                 final_functions,
+                late_tir: None,
             },
             timing,
             start,
@@ -324,6 +357,7 @@ impl SimpleBackend {
             final_functions,
             emit_resolver_here,
             app_callable_manifest,
+            late_tir: _,
         } = program;
         let functions = final_functions;
         let table = molt_ir::FunctionTable::of(&functions.ir().functions);
@@ -344,9 +378,7 @@ impl SimpleBackend {
         for (id, definition) in functions.into_local_functions() {
             owner.admit_explicit_imports(&definition.tir, &mut unresolved);
             Self::emit_walker_metadata(&mut owner.module, &definition.tir);
-            owner
-                .stage_definition(declarations[id.index()], definition)
-                .map_err(JitCompileError::Finalize)?;
+            owner.stage_definition(declarations[id.index()], definition)?;
         }
         if !unresolved.is_empty() {
             return Err(JitCompileError::UnresolvedImports(
@@ -393,7 +425,7 @@ impl JitCodeOwner {
         &mut self,
         id: cranelift_module::FuncId,
         definition: NativeFinalFunction,
-    ) -> Result<(), String> {
+    ) -> Result<(), JitCompileError> {
         let entry = self.code.stage(&mut self.module, id, definition)?;
         assert!(self.deferred.insert(id, entry).is_none());
         Ok(())
@@ -426,7 +458,7 @@ impl JitCodeOwner {
         validate_imports(&self.module, &self.lookup, 0, 0)?;
         self.module
             .finalize_definitions()
-            .map_err(|error| JitCompileError::Finalize(error.to_string()))?;
+            .map_err(JitCompileError::module)?;
         self.code.finish(
             environment,
             self.module,
@@ -488,7 +520,7 @@ pub fn probe_jit_execution(environment: Arc<BackendEnvironment>) -> Result<(), J
     signature.returns.push(AbiParam::new(types::I64));
     let id = module
         .declare_function(PROBE_SYMBOL, Linkage::Export, &signature)
-        .map_err(|error| JitCompileError::Finalize(error.to_string()))?;
+        .map_err(JitCompileError::module)?;
     let mut context = module.make_context();
     context.func.signature = signature;
     let mut builder_context = FunctionBuilderContext::new();
@@ -503,7 +535,7 @@ pub fn probe_jit_execution(environment: Arc<BackendEnvironment>) -> Result<(), J
     }
     module
         .define_function(id, &mut context)
-        .map_err(|error| JitCompileError::Finalize(error.to_string()))?;
+        .map_err(JitCompileError::module)?;
     let program = owner.finalize(None, backend.environment, false)?;
     let address = program
         .declared_function_address(PROBE_SYMBOL)

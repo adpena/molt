@@ -28,11 +28,14 @@ fn header_with_shared_exports(root: &std::path::Path, relative: &str) -> String 
                     .trim_matches(['"', '<', '>']);
                 (include.starts_with("shared/") || include.starts_with('_')).then(|| {
                     let sibling = path.parent().expect("header directory").join(include);
+                    let name = include.strip_prefix("shared/").unwrap_or(include);
+                    let shared = root.join("include/molt/shared").join(name);
                     if sibling.is_file() {
                         sibling
+                    } else if shared.is_file() {
+                        shared
                     } else {
-                        root.join("include/molt/shared")
-                            .join(include.strip_prefix("shared/").unwrap_or(include))
+                        root.join("include/molt/python-versions/runtime").join(name)
                     }
                 })
             })
@@ -153,12 +156,11 @@ fn module_and_cfunction_headers_have_one_linked_authority() {
         std::fs::read_to_string(root.join("include/molt/shared/_module_callable_exports.h"))
             .expect("read module/callable export authority");
 
+    let type_header = std::fs::read_to_string(root.join("include/molt/shared/_type_abi.h"))
+        .expect("read shared type header");
+    assert!(type_header.contains("#include \"_cfunction_abi.h\""));
     for (name, source_include, linked_include) in [
-        (
-            "_cfunction_abi.h",
-            "\"shared/_cfunction_abi.h\"",
-            "<_cfunction_abi.h>",
-        ),
+        ("_type_abi.h", "\"shared/_type_abi.h\"", "<_type_abi.h>"),
         (
             "_module_definition_abi.h",
             "\"shared/_module_definition_abi.h\"",

@@ -155,9 +155,12 @@ def build_receipt(
     postsubmit_only: Sequence[str] = (),
     status: ReceiptStatus = ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
+    deferred: Sequence[str] = (),
 ) -> dict[str, object]:
     """``postsubmit_only`` names the data readers presubmit did not run; they
-    passed nothing here, and postsubmit runs them."""
+    passed nothing here, and postsubmit runs them. ``deferred`` names each
+    selected gate this host cannot prove as ``deferred: <cell>: <command>``;
+    a deferral is not a failure."""
     if mode not in {"fast", "queue"}:
         raise ValueError(f"unknown landing mode {mode!r}")
     if status is ReceiptStatus.INTERRUPTED and mode != "queue":
@@ -177,6 +180,7 @@ def build_receipt(
         "gates": [dict(gate) for gate in gates],
         "waived": list(waived),
         "postsubmit_only": list(postsubmit_only),
+        "deferred": list(deferred),
     }
     if status is ReceiptStatus.FAILED:
         receipt["failures"] = list(failures)
@@ -342,6 +346,9 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     lines.append(
         "Waived to postsubmit: " + ("; ".join(waived) if waived else "none") + "."
     )
+    lines += [
+        f"{entry[:1].upper()}{entry[1:]}." for entry in receipt.get("deferred", ())
+    ]
     left = len(list(receipt.get("postsubmit_only", ())))
     if left:
         lines.append(

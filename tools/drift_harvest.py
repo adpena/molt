@@ -12,21 +12,14 @@ main counts as landed):
   * SUPERSEDED  — branch has 0 commits not already on origin/main → safe to prune.
   * FRESH       — a worktree with uncommitted changes OR a commit within
                   ``--fresh-hours`` (default 24h) → KEEP (active WIP; never prune).
-  * SIGNAL      — branch has unique commits and is not fresh → its commits are
-                  BUNDLED (durable backup) before anything is pruned, and it is
-                  listed for landing (cherry-pick onto main), never silently dropped.
-
-Zero signal loss: every unique-commit branch is written to a git bundle on the
-external volume BEFORE any prune. A prune only removes a worktree/branch whose
-commits are (a) already on main, or (b) captured in that bundle.
+  * SIGNAL      — branch has unique commits and is not fresh → it is listed for
+                  landing and never pruned. No bundle stands in for landing: only
+                  the owner drops unlanded work (HF-769).
 
 Modes:
   drift_harvest.py --report                 classify every worktree/branch (no changes)
-  drift_harvest.py --bundle <path>          bundle all unique-commit branches
-  drift_harvest.py --prune [--fresh-hours N]  bundle + remove non-fresh SUPERSEDED
+  drift_harvest.py --prune [--fresh-hours N]  remove non-fresh SUPERSEDED
                                             worktrees/branches (keeps SIGNAL + FRESH)
-  drift_harvest.py --prune --include-signal  ALSO prune SIGNAL worktrees (commits are
-                                            bundled first; use after landing them)
 
 Never touches: the OneDrive shared checkout, the CLI-source worktree, this
 worktree, or locked worktrees.
@@ -57,7 +50,6 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from molt.custody_layout import (  # noqa: E402
-    BUNDLES_DIRNAME,
     LANE_BRANCH_PREFIX,
     LIVE_WORKTREE_LIMIT,
     family_worktrees_root,
@@ -398,68 +390,14 @@ def gate(
     return violations
 
 
-def bundle_signal(rows: list[Worktree], bundle_path: Path, *, root: Path) -> set[Path]:
-    """Bundle every unique-commit worktree and return the set of worktree PATHS
-    whose commits are now durably captured.
-
-    A detached-HEAD worktree (no branch, but ``uniq > 0``) is captured by its
-    per-worktree ``worktrees/<id>/HEAD`` ref, so it can never be pruned without
-    a backup and the bundle writes no hidden ref (its HEAD already protects it
-    from GC while the worktree lives). The returned set is the prune-safety
-    predicate: a SIGNAL worktree is prunable only if it is in this set. This must
-    stay in lockstep with the prune gate; keying bundle-safety on ``branch`` while
-    keying prune-safety on ``state`` alone loses detached-HEAD commits (the exact
-    zero-signal-loss violation this guards).
-    """
-    captured: set[Path] = set()
-    refs: list[str] = []
-    for r in rows:
-        if r.uniq <= 0:
-            continue
-        head = r.registration.head or ""
-        if r.branch:
-            refs.append(r.branch)
-            captured.add(r.path)
-        elif head:
-            git_dir = _git(["rev-parse", "--absolute-git-dir"], cwd=r.path)
-            if git_dir.returncode == 0:
-                refs.append(f"worktrees/{Path(git_dir.stdout.strip()).name}/HEAD")
-                captured.add(r.path)
-    if not refs:
-        return captured
-    bundle_path.parent.mkdir(parents=True, exist_ok=True)
-    res = _git(["bundle", "create", str(bundle_path), *sorted(set(refs))], cwd=root)
-    if res.returncode != 0:
-        raise SystemExit(f"bundle failed: {res.stderr}")
-    return captured
-
-
-def prune(
-    root: Path,
-    rows: list[Worktree],
-    *,
-    captured: frozenset[Path] | set[Path] = frozenset(),
-    include_signal: bool = False,
-) -> tuple[int, int]:
-    """Retire every SUPERSEDED worktree, and with ``include_signal`` every SIGNAL
-    one whose commits ``captured`` holds; return (worktrees, branches) retired.
+def prune(root: Path, rows: list[Worktree]) -> tuple[int, int]:
+    """Retire every SUPERSEDED worktree; return (worktrees, branches) retired.
 
     A slot keeps its path, detached at origin/main, so the next lane inherits
     its Cargo target and environment warm (HF-491); any other worktree goes.
     """
 
-    def prunable(row: Worktree) -> bool:
-        if row.state is WorktreeState.SUPERSEDED:
-            return True  # commits already on origin/main
-        # NEVER prune SIGNAL unless its commits were durably captured this run
-        # (branch OR detached-HEAD synthetic ref). Prune-safety == bundle-safety.
-        return (
-            include_signal
-            and row.state is WorktreeState.SIGNAL
-            and row.path in captured
-        )
-
-    targets = [row for row in rows if prunable(row)]
+    targets = [row for row in rows if row.state is WorktreeState.SUPERSEDED]
     cleanup_cwd = _leave_prune_targets([row.path for row in targets], root)
     print(f"cleanup cwd: {cleanup_cwd}")
     slots_root = _slot_root(_worktrees(root))
@@ -483,10 +421,9 @@ def prune(
         removed += 1
         lane_maturity.complete_worktree_lanes_fail_open(repo_root=root, worktree=path)
         if r.branch:
-            # Force-delete the branch ONLY if we can PROVE its work is safe: the
-            # tip is an ancestor of origin/main (truly landed — immune to a
-            # git-cherry merge-commit miscount), OR its commits were captured in
-            # this run's bundle. Otherwise fall back to `-d` (refuses unmerged).
+            # Force-delete the branch ONLY if its tip is an ancestor of
+            # origin/main (truly landed — immune to a git-cherry merge-commit
+            # miscount). Otherwise fall back to `-d` (refuses unmerged).
             on_main = (
                 _git(
                     ["merge-base", "--is-ancestor", r.branch, "origin/main"],
@@ -494,7 +431,7 @@ def prune(
                 ).returncode
                 == 0
             )
-            flag = "-D" if (on_main or path in captured) else "-d"
+            flag = "-D" if on_main else "-d"
             if _git(["branch", flag, r.branch], cwd=root).returncode == 0:
                 deleted += 1
     _git(["worktree", "prune"], cwd=root)
@@ -527,9 +464,7 @@ def main() -> int:
     )
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--prune", action="store_true")
-    ap.add_argument("--include-signal", action="store_true")
     ap.add_argument("--fresh-hours", type=float, default=24.0)
-    ap.add_argument("--bundle", default=None, help="bundle output path")
     ap.add_argument("--now", type=float, default=None, help="override epoch (tests)")
     ap.add_argument(
         "--gate",
@@ -577,24 +512,10 @@ def main() -> int:
         print("\nDRIFT GATE PASSED (no sprawl, no aged unlanded signal)")
         return 0
 
-    captured: set[Path] = set()
-    if args.bundle or args.prune:
-        # Signal custody follows the checkout family, never scratch/build env.
-        # An explicit --bundle is an operator-chosen export destination.
-        default_root = canonical_molt_root(root)
-        bundle_path = Path(
-            args.bundle
-            or (default_root / BUNDLES_DIRNAME / f"drift-harvest-{int(now)}.bundle")
-        )
-        captured = bundle_signal(rows, bundle_path, root=root)
-        print(f"bundled {len(captured)} signal worktrees -> {bundle_path}")
-
     if not args.prune:
         return 0
 
-    removed, deleted = prune(
-        root, rows, captured=captured, include_signal=args.include_signal
-    )
+    removed, deleted = prune(root, rows)
     print(f"pruned worktrees={removed} branches={deleted}")
     print(f"remaining worktrees: {len(_worktrees(root))}")
     return 0

@@ -138,6 +138,9 @@ class PythonNamespacePremise:
     # Pairs (class statement source, reason), sorted: the first entry or
     # exposure that refused each constructed class statement its row.
     initializer_refusals: tuple[tuple[PythonSourceKey, str], ...] = ()
+    # The first site that writes a computed name into this namespace when
+    # ``foreign_writes`` is None; diagnostics name it.
+    foreign_writer: str | None = None
 
     def scan_view(
         self, universe: frozenset[str] | None = None
@@ -180,6 +183,12 @@ class PythonNamespacePremise:
         return dict(self.escape_writes).get(name)
 
 
+def _first_writer(premise: PythonNamespacePremise | None) -> str:
+    if premise is None or premise.foreign_writer is None:
+        return ""
+    return f" (first at {premise.foreign_writer})"
+
+
 def python_namespace_stability_reason(
     own_names: frozenset[str] | None, premise: PythonNamespacePremise | None, name: str
 ) -> str | None:
@@ -192,6 +201,7 @@ def python_namespace_stability_reason(
         return (
             "the program writes some module namespace by a computed name "
             "or mapping, so no module's foreign writers are known"
+            + _first_writer(premise)
         )
     writer = premise.escape_writer(name)
     if writer is not None:

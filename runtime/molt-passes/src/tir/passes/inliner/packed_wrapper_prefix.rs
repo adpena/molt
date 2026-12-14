@@ -12,9 +12,10 @@ use crate::tir::blocks::BlockId;
 use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
-use crate::tir::passes::spliced_frame::{Binding, KeySpace, Level};
+use crate::tir::passes::spliced_frame::{Binding, Level};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
+use molt_ir::runtime_fn_generated::SplicedHomeKeySpace;
 
 pub(super) struct Prefix<'p> {
     summary: &'p PackedWrapper,
@@ -55,7 +56,7 @@ impl BoundFrame {
             function: self.function,
             identity,
             location: at.location,
-            key_space: KeySpace::CodeSlot,
+            key_space: SplicedHomeKeySpace::CodeSlot,
             bindings: at
                 .homes
                 .iter()

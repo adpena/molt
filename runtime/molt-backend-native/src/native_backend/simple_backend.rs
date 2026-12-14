@@ -34,6 +34,8 @@ pub(crate) use refcount::*;
 mod backend_selection;
 mod config;
 mod deferred_codegen;
+#[cfg(feature = "jit")]
+pub use deferred_codegen::AssemblyError;
 mod machine_code_cache;
 mod thread_record;
 pub(in crate::native_backend) use deferred_codegen::inspect_native_cfg;
@@ -78,6 +80,9 @@ pub struct CompileOutput {
     pub bytes: Vec<u8>,
     /// The admitted input key if these bytes came from the LLVM artifact store.
     pub reused_object_key: Option<String>,
+    /// The terminal TIR these bytes were emitted from, also on a store hit;
+    /// `None` for a worker's terminal object.
+    pub late_tir: Option<crate::tir::pipeline_cache::LateTirFacts>,
 }
 
 #[cfg(feature = "native-backend")]

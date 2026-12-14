@@ -9,7 +9,6 @@ import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal
 
 import pytest
 
@@ -355,9 +354,9 @@ def test_lima_reservation_excludes_local_cargo_until_run_closure(
     if closure == "cancelled":
         trunk_loop.transition(record, trunk_loop.RunState.LAUNCHED)
         trunk_loop._write_run_record(record_path, record)
-    with pytest.raises(DiskCapacityError, match=first):
-        with volume.local_cargo():
-            pytest.fail("Cargo started on the reserved Lima device")
+    with volume.local_cargo() as committed:
+        # Local Cargo admits above the Lima run's bound instead of refusing.
+        assert committed == 20 * gib
     trunk_loop._release_terminal_holds(volume, tmp_path, "lima")
     with pytest.raises(DiskCapacityError) as excess:
         reserve(second)
@@ -543,7 +542,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=30,
         )
     except FileLockTimeout as exc:
-        assert "2 trunk worker slot(s)" in str(exc)
+        assert "among 2" in str(exc)
     else:
         raise AssertionError("a third run took a slot two runs hold")
     from molt.file_locks import _try_acquire_file_lock
@@ -582,8 +581,11 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     _release_file_lock(first.lock)
     # WSL admitted placement alongside postsubmit. A free lower slot
     # did not mean their two Cargo builds could both retain the floor.
+    # A run short of room reclaims once, then refuses with the numbers;
+    # it never waits (2026-12-13: a precheck waited 2,368 s).
     available = trunk_loop.disk_usage(tmp_path).free
-    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+    reclaims: list[int] = []
+    with pytest.raises(FileLockTimeout, match="farm admission refused"):
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
@@ -591,7 +593,9 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             arrival_ns=29,
             overlap_floor=available + 1024**4,
             growth_bytes=0,
+            reclaim=reclaims.append,
         )
+    assert len(reclaims) == 1 and reclaims[0] >= available + 1024**4
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
@@ -643,7 +647,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     )
     # Its declared growth is charged before Cargo writes any of it, so a
     # second build cannot overlap on free space the first will consume.
-    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+    with pytest.raises(FileLockTimeout, match="farm admission refused"):
         trunk_loop._acquire_worker_slot(
             tmp_path,
             locks,
@@ -652,314 +656,66 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
             overlap_floor=1,
             growth_bytes=0,
         )
-    _release_file_lock(lone.lock)
-
-
-@pytest.mark.parametrize("stalled", [False, True])
-@pytest.mark.parametrize("active_slots", [1, 4])
-def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], stalled: bool, active_slots: int
-) -> None:
-    from contextlib import ExitStack
-    from dataclasses import replace
-
-    from molt.artifact_index import record_artifact
-    from molt.checkout_state import LAST_USE_STAMP
-    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
-
-    host = cross_run.Host(
-        name="farm",
-        target="aarch64-unknown-linux-gnu",
-        transport="ssh",
-        os=cross_run.HostOS.LINUX,
-        custody_root=str(tmp_path),
-        remote_dir=str(tmp_path),
-        max_workers=4,
-    )
-    locks = trunk_loop.worker_slot_locks(host)
-    targets = []
-    records = []
-    for slot, lock in enumerate(locks):
-        root = trunk_loop.slot_cargo_target(tmp_path, slot)
-        root.mkdir(parents=True)
-        (root / "payload").write_bytes(b"warm target")
-        age = time.time() - (5 - slot) * 86400
-        record = record_artifact(root, root=root.parent.parent, lease=None, used_at=age)
-        assert record is not None
-        os.utime(root / "payload", (age, age))
-        os.utime(root, (age, age))
-        lock.touch()
-        targets.append(root)
-        records.append(record)
-
-    # A Cargo use can renew the target's stamp after the record was written.
-    newer_target_use = targets[3] / LAST_USE_STAMP
-    newer_target_use.touch()
-    before_slot_two = time.time() - 4 * 86400
-    os.utime(records[3].index.record_path(records[3].key), (before_slot_two,) * 2)
-
-    def collect() -> None:
-        def measure(_: Path) -> int:
-            return 0 if stalled or targets[2].exists() else 1 << 30
-
-        trunk_loop.collect_farm_targets(
-            replace(host, max_workers=active_slots),
-            required_free_bytes=1 << 20,
-            measure_free=measure,
-        )
-
-    def hold(stack: ExitStack, path: Path) -> None:
-        lock = _try_acquire_file_lock(path)
-        assert lock is not None
-        stack.callback(_release_file_lock, lock)
-
-    with ExitStack() as held:
-        hold(held, locks[0])
-        hold(held, records[1].index.lock_path(records[1].key))
-        with ExitStack() as competing:
-            hold(competing, tmp_path / "storage-collector.lock")
-            collect()
-            assert capsys.readouterr().out == "farm: collector already running\n"
-            assert all(target.exists() for target in targets)
-        collect()
-
-    assert [target.is_dir() for target in targets] == [True, True, False, True]
-    output = capsys.readouterr().out
-    assert "slot 0 skipped: slot in use" in output
-    assert "record-held" in output
-    assert ("collector stopped after low reclamation gain" in output) is stalled
-    assert f"free bytes before=0 after={0 if stalled else 1 << 30}" in output
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="the Linux farm inherits a flock")
-def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from molt import artifact_index, disk_capacity
-    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
-
-    host = cross_run.Host(
-        name="farm",
-        target="aarch64-unknown-linux-gnu",
-        transport="ssh",
-        os=cross_run.HostOS.LINUX,
-        custody_root=str(tmp_path),
-        remote_dir=str(tmp_path),
-        max_workers=1,
-        lima_vm="farm",
-    )
+    # Precheck 59d5116e (2026-12-13): 44,876,029,952 bytes free beside a
+    # post-submit. Charged the cold 20 GiB, the precheck needed 48.3 GB.
+    # Charged the measured 2,165,084,160, both builds fit.
+    headroom = 25 * 1024**3
+    free = 44_876_029_952
     monkeypatch.setattr(
-        trunk_loop,
-        "discard_lima_free_blocks",
-        lambda _: pytest.fail("guest pressure requested a backing discard"),
+        trunk_loop, "disk_usage", lambda _path: SimpleNamespace(free=free)
     )
-    target = trunk_loop.slot_cargo_target(tmp_path, 0)
-    profile = target / "dev-fast"
-    profile.mkdir(parents=True)
-    cargo = profile / ".cargo-build-lock"
-    cargo.touch()
-    (profile / ".cargo-artifact-lock").touch()
-    record = artifact_index.record_artifact(
-        target, root=target.parent.parent, lease=None, used_at=time.time()
+    assert lone.index is not None
+    trunk_loop._slot_growth_path(locks[lone.index]).write_text(
+        str(20 * 1024**3), encoding="ascii"
     )
-    assert record is not None
-
-    def unit(
-        tag: str,
-        used: float,
-        role: Literal[
-            "lib-molt_backend", "test-lib-molt_backend", "lib-molt_ir"
-        ] = "lib-molt_backend",
-        package: Literal["molt-backend", "molt-ir"] = "molt-backend",
-    ) -> Path:
-        path = profile / "build" / package / (tag * 16)
-        fp, out = path / "fingerprint", path / "out"
-        fp.mkdir(parents=True)
-        out.mkdir()
-        dep = fp / ("dep-" + role)
-        dep.touch()
-        (fp / role).write_text("0123456789abcdef", encoding="utf-8")
-        (fp / "invoked.timestamp").touch()
-        (fp / (role + ".json")).write_text(
-            json.dumps(
-                {
-                    "target": 8,
-                    "path": 2,
-                    "profile": 5,
-                    "compile_kind": 0,
-                    "local": [
-                        {
-                            "CheckDepInfo": {
-                                "dep_info": dep.relative_to(target).as_posix(),
-                                "fingerprint": "mtime",
-                            }
-                        }
-                    ],
-                }
-            ),
-            encoding="utf-8",
+    with pytest.raises(FileLockTimeout, match="farm admission refused"):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            purpose=cross_run.FarmPurpose.PRECHECK,
+            arrival_ns=52,
+            overlap_floor=headroom + 20 * 1024**3,
+            growth_bytes=20 * 1024**3,
         )
-        for suffix in (".d", ".rlib"):
-            (out / f"molt_backend-{path.name}{suffix}").write_bytes(b"compiled")
-        for item in (*fp.iterdir(), *out.iterdir(), fp, out, path):
-            os.utime(item, (used, used))
-        return path
+    # An idle slot's state with no writer ends under the probe, before free
+    # space is read (2026-12-14: a precheck was refused 364 MB short beside
+    # a 58 GB leftover slot target that only an admitted run retired).
+    retired: list[int] = []
 
-    old = unit("a", 3)
-    newer = unit("b", 4)
-    test = unit("c", 1, "test-lib-molt_backend")
-    uncertain = unit("d", 1)
-    (uncertain / "fingerprint" / "other.json").touch()
-    recent = unit("e", 1)
-    os.utime(next((recent / "out").glob("*.rlib")), (time.time(), 1))
-    latest = unit("f", time.time())
-    linked = old.parent / ("0" * 16)
-    linked.symlink_to(old, target_is_directory=True)
-    goal = disk_capacity.reclaim_target_bytes({})
-    free = disk_capacity.minimum_headroom_bytes({}) + 1
-    monkeypatch.setattr(
-        disk_capacity,
-        "_default_measure_free_bytes",
-        lambda _: free if old.exists() else goal,
-    )
-    slot = trunk_loop._acquire_worker_slot(
+    def retire(index: int) -> None:
+        nonlocal free
+        retired.append(index)
+        free += 58 * 10**9
+
+    freed = trunk_loop._acquire_worker_slot(
         tmp_path,
-        trunk_loop.worker_slot_locks(host),
-        overlap_floor=0,
-        growth_bytes=0,
-        purpose=cross_run.FarmPurpose.EXEC,
-        arrival_ns=10,
+        locks,
+        purpose=cross_run.FarmPurpose.PRECHECK,
+        arrival_ns=52,
+        overlap_floor=headroom + 20 * 1024**3,
+        growth_bytes=20 * 1024**3,
+        retire_idle=retire,
     )
-    try:
-
-        def admit() -> None:
-            trunk_loop.require_worker_capacity(
-                host,
-                trunk_loop._REPO_ROOT,
-                tmp_path,
-                target,
-                {},
-                held_slot_fd=slot.lock.file.fileno(),
-            )
-
-        lock = _try_acquire_file_lock(cargo)
-        assert lock is not None
-        try:
-            admit()
-            assert old.is_dir()
-            free = disk_capacity.minimum_headroom_bytes({}) - 1
-            with pytest.raises(disk_capacity.DiskCapacityError):
-                admit()
-            assert old.is_dir()
-        finally:
-            _release_file_lock(lock)
-        # The supervising worker still owns the slot. A peer cannot take it.
-        trunk_loop.collect_farm_targets(host, required_free_bytes=goal, proactive=True)
-        assert old.is_dir()
-        admit()
-        assert not old.exists() and linked.is_symlink()
-        assert all(path.is_dir() for path in (newer, test, uncertain, recent, latest))
-
-        # Under the watermark but above the floor, even an exhausted slice
-        # finishes one whole package. A busy first package cannot starve the
-        # other on the next admission. Keep an ambiguous unit in both passes.
-        free = disk_capacity.minimum_headroom_bytes({}) + 1
-        other = unit("1", 2, "lib-molt_ir", "molt-ir")
-        survivor = unit("2", time.time(), "lib-molt_ir", "molt-ir")
-        monkeypatch.setattr(artifact_index, "_ADMISSION_UNIT_SLICE_S", 0.0)
-        monkeypatch.setattr(
-            disk_capacity, "_default_measure_free_bytes", lambda _: free
-        )
-        # Explicit recovery after earlier collectors restored the floor
-        # must not scan every package or evict a complete warm target.
-        trunk_loop.collect_farm_targets(
-            host,
-            required_free_bytes=goal,
-            environ={},
-            held_slot_fd=slot.lock.file.fileno(),
-        )
-        assert newer.exists() != other.exists()
-        admit()
-        assert not newer.exists() and not other.exists()
-        # The same zero slice must never hide a recoverable disk shortage.
-        first = unit("3", 1)
-        second = unit("4", 2, "lib-molt_ir", "molt-ir")
-        free = disk_capacity.minimum_headroom_bytes({}) - 1
-        trunk_loop.collect_farm_targets(
-            host,
-            required_free_bytes=goal,
-            environ={},
-            held_slot_fd=slot.lock.file.fileno(),
-        )
-        assert not first.exists() and not second.exists()
-        # A hard shortfall can end halfway through the same lookup.
-        # Do not keep draining the warm target toward the high watermark.
-        first = unit("5", 1)
-        second = unit("6", 2, "lib-molt_ir", "molt-ir")
-        monkeypatch.setattr(
-            disk_capacity,
-            "_default_measure_free_bytes",
-            lambda _: free if first.exists() else free + 1,
-        )
-        admit()
-        assert not first.exists() and second.is_dir()
-
-        assert all(
-            path.is_dir() for path in (survivor, test, uncertain, recent, latest)
-        )
-        assert _try_acquire_file_lock(trunk_loop.worker_slot_locks(host)[0]) is None
-    finally:
-        _release_file_lock(slot.lock)
-
-
-@pytest.mark.parametrize("above_floor", [True, False])
-def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, above_floor: bool
-) -> None:
-    from molt import disk_capacity
-    from molt.artifact_index import record_artifact
-
-    monkeypatch.setattr(
-        "molt.artifact_index.retire_superseded_units",
-        lambda *args, **kwargs: pytest.fail("avoidable cold unit search"),
+    assert retired and freed.index in retired and freed.index != lone.index
+    _release_file_lock(freed.lock)
+    free = 44_876_029_952
+    trunk_loop.record_run_growth(tmp_path, free + 2_165_084_160)
+    measured = trunk_loop.measured_run_growth(tmp_path)
+    assert measured == 2_165_084_160
+    trunk_loop._slot_growth_path(locks[lone.index]).write_text(
+        str(measured), encoding="ascii"
     )
-    host = cross_run.Host(
-        name="farm",
-        target="aarch64-unknown-linux-gnu",
-        transport="ssh",
-        os=cross_run.HostOS.LINUX,
-        custody_root=str(tmp_path),
-        remote_dir=str(tmp_path),
-        max_workers=1,
+    beside = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.PRECHECK,
+        arrival_ns=53,
+        overlap_floor=headroom + measured,
+        growth_bytes=measured,
     )
-    target = trunk_loop.slot_cargo_target(tmp_path, 0)
-    old = target / ".molt-toolchains" / ("a" * 64)
-    current = target / ".molt-toolchains" / ("b" * 64)
-    for path in (old, current):
-        path.mkdir(parents=True)
-        (path / "object").write_bytes(b"compiled bytecode")
-    os.utime(old / "object", (1, 1))
-    os.utime(old, (1, 1))
-    trunk_loop.worker_slot_locks(host)[0].touch()
-    assert (
-        record_artifact(
-            target, root=target.parent.parent, lease=None, used_at=time.time()
-        )
-        is not None
-    )
-
-    free = disk_capacity.minimum_headroom_bytes({}) + (1 if above_floor else -1)
-    goal = disk_capacity.reclaim_target_bytes({})
-    monkeypatch.setattr(
-        disk_capacity,
-        "_default_measure_free_bytes",
-        lambda _: free if old.exists() else goal,
-    )
-    trunk_loop.require_worker_capacity(
-        host, trunk_loop._REPO_ROOT, tmp_path, target, {}
-    )
-    assert not old.exists()
-    assert current.is_dir() and target.is_dir()
+    assert beside.index not in (None, lone.index)
+    _release_file_lock(beside.lock)
+    _release_file_lock(lone.lock)
 
 
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
@@ -1213,9 +969,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A landing whose collector lease is free is cancelled. Postsubmit and
-    detached measurements remain collectable. A legacy run is
-    collected once without waiting after ORPHANED_RUN_AGE, and left alone
-    before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
+    detached measurements remain collectable. A launched run is collected
+    once without waiting ORPHANED_RUN_AGE after its launch, and left
+    alone before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
     preparing run whose starter lease is free and that never tried a launch
     is abandoned and retired; a live starter or a tried launch keeps it."""
@@ -1247,7 +1003,7 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
             "state": state,
             "created_at": created.isoformat(),
         }
-        if run_id == "launching":
+        if state == "launched" or run_id == "launching":
             record["launch_attempted_at"] = created.isoformat()
         if run_id in {"orphan", "attached", "postsubmit"}:
             purpose = (
@@ -1257,6 +1013,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
             )
             record["landing"] = {"purpose": purpose.value}
         (runs / run_id / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        marker = trunk_loop._open_run_marker(runs / run_id / "run.json")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"c0ffee/farm/runs/{run_id}/run.json", encoding="utf-8")
     collected: list[str] = []
     cancelled: list[str] = []
     retired: list[str] = []

@@ -67,3 +67,11 @@ class CountPoisonText(str):
 for encoding in ("utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
     source = CountPoisonText("aé\U0001f600")
     print("native-encode-count", encoding, codecs.getencoder(encoding)(source))
+
+# A shifted UTF-7 run consumes UTF-16 units but reports source characters.
+# Its terminator depends on whether the next direct byte could extend the run.
+for text in ("+", "é+", "é-", "éa", "é.", "~\\", "😀\ud800"):
+    print("utf7-shift", codecs.utf_7_encode(text))
+for encode in (codecs.utf_16_encode, codecs.utf_32_encode):
+    for order in (-1, 0, 1):
+        print("ordered-encode", encode("a😀", None, order))

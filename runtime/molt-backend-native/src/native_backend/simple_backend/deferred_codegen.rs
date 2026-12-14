@@ -97,11 +97,34 @@ pub(super) struct CompiledDefinition {
     pub(super) relocs: Vec<cranelift_module::ModuleReloc>,
 }
 
+/// Cranelift rejected a compiled body.
+#[derive(Debug)]
+pub struct AssemblyError {
+    name: String,
+    cause: cranelift_codegen::CodegenError,
+}
+
+impl std::fmt::Display for AssemblyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Cranelift compilation failed for `{}`: {:?}",
+            self.name, self.cause
+        )
+    }
+}
+
+impl std::error::Error for AssemblyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
 pub(super) fn assemble_definition(
     definition: DeferredDefine,
     isa: &dyn isa::TargetIsa,
     cache: Option<&MachineCodeCache>,
-) -> Result<CompiledDefinition, String> {
+) -> Result<CompiledDefinition, AssemblyError> {
     let DeferredDefine {
         func_id,
         func,
@@ -114,7 +137,12 @@ pub(super) fn assemble_definition(
         Some(cache) => cache.compile(&mut context, isa, &mut control),
         None => context.compile(isa, &mut control),
     };
-    compile.map_err(|error| format!("Cranelift compilation failed for `{name}`: {error:?}"))?;
+    if let Err(error) = compile {
+        return Err(AssemblyError {
+            name,
+            cause: error.inner,
+        });
+    }
     let compiled = context
         .compiled_code()
         .expect("successful Cranelift compilation");
@@ -191,42 +219,24 @@ impl SimpleBackend {
 
         // The AOT workers share an immutable ISA and define the bytes in
         // source order after parallel machine-code compilation.
-        let compile_isa = Self::rebuild_owned_isa(self.module.isa(), None)
-            .unwrap_or_else(|err| panic!("failed to rebuild TargetIsa for deferred flush: {err}"));
-
         let results: Vec<CompiledDefinition> = {
-            // Arc<dyn TargetIsa> contains a raw pointer that isn't marked
-            // Send/Sync, but the target ISA is immutable after construction and
-            // safe to share across parallel Cranelift compilation workers.
-            #[derive(Clone)]
-            struct SendIsa(std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>);
-            unsafe impl Send for SendIsa {}
-            unsafe impl Sync for SendIsa {}
-
-            let compile_isa = SendIsa(compile_isa);
+            let compile_isa = self.module.isa();
             let environment = self.environment.as_ref();
-            // The request's pool honors its CPU limit and keeps concurrent
-            // compiles within one shared set of threads.
             let pool = self.compile_threads.request_pool(environment);
-            let mut indexed: Vec<(usize, CompiledDefinition)> = pool.install(|| {
+            // Indexed collection preserves the input order for publication.
+            pool.install(|| {
                 deferred
                     .into_par_iter()
-                    .enumerate()
-                    .map(|(idx, item)| {
-                        let isa = compile_isa.clone().0;
-                        let result =
-                            assemble_definition(item, &*isa, cache).unwrap_or_else(|message| {
-                                let _ = environment
-                                    .debug_artifacts()
-                                    .append("native/cranelift_errors.txt", format!("{message}\n"));
-                                panic!("{message}");
-                            });
-                        (idx, result)
+                    .map(|item| {
+                        assemble_definition(item, compile_isa, cache).unwrap_or_else(|error| {
+                            let _ = environment
+                                .debug_artifacts()
+                                .append("native/cranelift_errors.txt", format!("{error}\n"));
+                            panic!("{error}");
+                        })
                     })
                     .collect()
-            });
-            indexed.sort_by_key(|(idx, _)| *idx);
-            indexed.into_iter().map(|(_, result)| result).collect()
+            })
         };
 
         // Sequential phase: define compiled functions in original order.

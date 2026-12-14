@@ -23,6 +23,9 @@ import pytest
 
 from molt.cli import source_extension_cython as cython_authority
 from molt.cli import source_extension_cython_tool as cython_tool
+from molt.cli.source_extension_toolchain import (
+    _source_extension_include_dirs_for_abi_tier,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -133,16 +136,18 @@ def test_regenerated_cython_safe_cpython_profile_is_fail_closed(
 
     clang = shutil.which("clang")
     assert clang is not None
-    abi_include = ROOT / "runtime" / "molt-cpython-abi" / "include"
+    include_flags = [
+        f"-I{path}"
+        for path in _source_extension_include_dirs_for_abi_tier(
+            molt_root=ROOT, abi_tier="cpython-abi", target=None
+        )
+    ]
     preprocess = run_guarded_test_process(
         [
             clang,
             "-E",
             *compile_args,
-            "-I",
-            str(abi_include),
-            "-I",
-            str(ROOT / "include" / "molt" / "shared"),
+            *include_flags,
             str(regeneration.regenerated_c),
         ],
         check=False,
@@ -156,10 +161,7 @@ def test_regenerated_cython_safe_cpython_profile_is_fail_closed(
             "-dM",
             "-E",
             *compile_args,
-            "-I",
-            str(abi_include),
-            "-I",
-            str(ROOT / "include" / "molt" / "shared"),
+            *include_flags,
             str(regeneration.regenerated_c),
         ],
         check=False,

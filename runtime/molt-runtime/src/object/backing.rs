@@ -16,6 +16,7 @@ use std::ptr::{self, NonNull};
 mod owner_words {
     use std::cell::Cell;
 
+    #[repr(transparent)]
     pub(crate) struct MutationLock(Cell<bool>);
 
     impl MutationLock {
@@ -42,6 +43,7 @@ mod owner_words {
         }
     }
 
+    #[repr(transparent)]
     pub(crate) struct Generation(Cell<u64>);
 
     impl Generation {
@@ -87,6 +89,7 @@ mod owner_words {
 mod owner_words {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+    #[repr(transparent)]
     pub(crate) struct MutationLock(AtomicBool);
 
     impl MutationLock {
@@ -116,6 +119,7 @@ mod owner_words {
         }
     }
 
+    #[repr(transparent)]
     pub(crate) struct Generation(AtomicU64);
 
     impl Generation {
@@ -169,39 +173,17 @@ enum OwnerPlacement {
     Inline,
 }
 
-#[repr(C)]
-struct TrackedVecBox<T> {
-    charge: BackingCharge,
-    placement: OwnerPlacement,
-    mutation_lock: MutationLock,
-    buffer_exports: super::buffer_exports::BufferExports,
-    /// Monotonic publication generation for object-owned mutable sequence
-    /// storage: the observation seam for callback reentrancy.
-    mutation_epoch: Generation,
-    /// Exact heap-reference edge count for generic list/tuple storage. Other
-    /// tracked Vec owners leave this at zero. Keeping it beside the stable
-    /// mutation generation removes full-sequence rescans from scalar mutation
-    /// hot paths.
-    heap_edge_count: EdgeCount,
-    vec: MoltVec<T>,
-}
-
-// Compiled list appends reach the generation and the edge count from the
-// storage pointer (molt-codegen-abi `list_append`): both are 64-bit words
-// immediately before the `MoltVec` on every target.
-const _: () = {
-    let vec = std::mem::offset_of!(TrackedVecBox<u64>, vec) as i32;
-    assert!(
-        std::mem::offset_of!(TrackedVecBox<u64>, mutation_epoch) as i32 - vec
-            == molt_codegen_abi::LIST_STORAGE_MUTATION_EPOCH_OFFSET
-    );
-    assert!(
-        std::mem::offset_of!(TrackedVecBox<u64>, heap_edge_count) as i32 - vec
-            == molt_codegen_abi::LIST_STORAGE_HEAP_EDGES_OFFSET
-    );
-    assert!(size_of::<Generation>() == molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES);
-    assert!(size_of::<EdgeCount>() == molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES);
-};
+// Compiled appends reach the mutation generation and exact heap-edge count
+// relative to the vector. Generation tracks reentrancy and the edge count
+// avoids rescanning scalar storage after mutation.
+molt_codegen_abi::define_tracked_vec_box!(
+    BackingCharge,
+    OwnerPlacement,
+    MutationLock,
+    Generation,
+    EdgeCount,
+    MoltVec
+);
 
 pub(crate) struct TrackedVecMutationGuard<T> {
     owner: NonNull<TrackedVecBox<T>>,
@@ -258,10 +240,6 @@ impl<T> Drop for TrackedVecOwner<T> {
     fn drop(&mut self) {
         unsafe {
             let owner = self.ptr.as_ptr();
-            if (*owner).buffer_exports.is_exported() {
-                eprintln!("molt fatal: destroying storage with live buffer exports");
-                std::process::abort();
-            }
             let charge = (*owner).charge;
             match (*owner).placement {
                 OwnerPlacement::Boxed => {
@@ -318,22 +296,15 @@ fn vec_charge<T>(capacity: usize) -> Option<usize> {
 }
 
 #[inline]
-fn amortized_target_capacity(current_capacity: usize, required_len: usize) -> usize {
+pub(crate) fn amortized_target_capacity(current_capacity: usize, required_len: usize) -> usize {
     required_len.max(current_capacity.saturating_mul(2)).max(4)
-}
-
-#[inline]
-fn vec_field_offset<T>() -> usize {
-    let uninit = std::mem::MaybeUninit::<TrackedVecBox<T>>::uninit();
-    let base = uninit.as_ptr();
-    unsafe { ptr::addr_of!((*base).vec) as usize - base as usize }
 }
 
 #[inline]
 unsafe fn owner_ptr_from_vec<T>(ptr: *mut MoltVec<T>) -> *mut TrackedVecBox<T> {
     unsafe {
         (ptr.cast::<u8>())
-            .sub(vec_field_offset::<T>())
+            .sub(TrackedVecBox::<T>::VECTOR_OFFSET)
             .cast::<TrackedVecBox<T>>()
     }
 }
@@ -527,8 +498,7 @@ fn tracked_vec_box_with_buffer<T>(
                 placement: OwnerPlacement::Boxed,
                 mutation_epoch: Generation::new(),
                 mutation_lock: MutationLock::new(),
-                heap_edge_count: EdgeCount::new(),
-                buffer_exports: super::buffer_exports::BufferExports::new(),
+                heap_edges: EdgeCount::new(),
                 vec: MoltVec::from_vec(vec),
             },
         );
@@ -543,7 +513,6 @@ pub(crate) const TRACKED_VEC_INLINE_BYTES: usize = size_of::<TrackedVecBox<u64>>
 const _: () = {
     assert!(size_of::<TrackedVecBox<u8>>() == TRACKED_VEC_INLINE_BYTES);
     assert!(size_of::<TrackedVecBox<[u64; 3]>>() == TRACKED_VEC_INLINE_BYTES);
-    assert!(std::mem::align_of::<TrackedVecBox<u64>>() == 8);
 };
 
 /// Build a tracked Vec owner inside its holding object, at `place`, with a
@@ -611,8 +580,7 @@ unsafe fn tracked_vec_init_inline_with<T>(
                 placement: OwnerPlacement::Inline,
                 mutation_epoch: Generation::new(),
                 mutation_lock: MutationLock::new(),
-                heap_edge_count: EdgeCount::new(),
-                buffer_exports: super::buffer_exports::BufferExports::new(),
+                heap_edges: EdgeCount::new(),
                 vec: MoltVec::from_vec(vec),
             },
         );
@@ -654,13 +622,6 @@ pub(crate) unsafe fn tracked_vec_mutation_epoch<T>(ptr: *mut MoltVec<T>) -> u64 
     unsafe { (*owner).mutation_epoch.get() }
 }
 
-/// Export state lives with the stable allocation, never in an address registry.
-pub(crate) unsafe fn tracked_vec_buffer_exports<T>(
-    ptr: *mut MoltVec<T>,
-) -> &'static super::buffer_exports::BufferExports {
-    unsafe { &(*owner_ptr_from_vec(ptr)).buffer_exports }
-}
-
 /// Publish one in-place mutation and return the new generation.
 ///
 /// # Safety
@@ -675,13 +636,13 @@ pub(crate) unsafe fn tracked_vec_bump_mutation_epoch<T>(ptr: *mut MoltVec<T>) ->
 #[inline]
 pub(crate) unsafe fn tracked_vec_heap_edge_count<T>(ptr: *mut MoltVec<T>) -> usize {
     let owner = unsafe { owner_ptr_from_vec(ptr) };
-    unsafe { (*owner).heap_edge_count.get() }
+    unsafe { (*owner).heap_edges.get() }
 }
 
 #[inline]
 pub(crate) unsafe fn tracked_vec_set_heap_edge_count<T>(ptr: *mut MoltVec<T>, count: usize) {
     let owner = unsafe { owner_ptr_from_vec(ptr) };
-    unsafe { (*owner).heap_edge_count.set(count) };
+    unsafe { (*owner).heap_edges.set(count) };
 }
 
 #[inline]
@@ -691,7 +652,7 @@ pub(crate) unsafe fn tracked_vec_adjust_heap_edge_count<T>(
     added: usize,
 ) -> usize {
     let owner = unsafe { owner_ptr_from_vec(ptr) };
-    let current = unsafe { (*owner).heap_edge_count.get() };
+    let current = unsafe { (*owner).heap_edges.get() };
     let next = current
         .checked_sub(removed)
         .and_then(|count| count.checked_add(added))
@@ -699,7 +660,7 @@ pub(crate) unsafe fn tracked_vec_adjust_heap_edge_count<T>(
             eprintln!("molt fatal: list heap-edge count underflow or overflow");
             std::process::abort();
         });
-    unsafe { (*owner).heap_edge_count.set(next) };
+    unsafe { (*owner).heap_edges.set(next) };
     next
 }
 
@@ -715,16 +676,14 @@ pub(crate) unsafe fn tracked_vec_swap_contents<T>(live: *mut MoltVec<T>, staged:
     let live_owner = unsafe { owner_ptr_from_vec(live) };
     let staged_owner = unsafe { owner_ptr_from_vec(staged) };
     unsafe {
-        assert!(!(*live_owner).buffer_exports.is_exported());
-        assert!(!(*staged_owner).buffer_exports.is_exported());
         std::mem::swap(
             &mut (*live_owner).charge.buffer_bytes,
             &mut (*staged_owner).charge.buffer_bytes,
         );
-        let live_edges = (*live_owner).heap_edge_count.get();
-        let staged_edges = (*staged_owner).heap_edge_count.get();
-        (*live_owner).heap_edge_count.set(staged_edges);
-        (*staged_owner).heap_edge_count.set(live_edges);
+        let live_edges = (*live_owner).heap_edges.get();
+        let staged_edges = (*staged_owner).heap_edges.get();
+        (*live_owner).heap_edges.set(staged_edges);
+        (*staged_owner).heap_edges.set(live_edges);
         std::mem::swap(&mut (*live_owner).vec, &mut (*staged_owner).vec);
     }
 }
@@ -736,10 +695,9 @@ pub(crate) unsafe fn tracked_vec_swap_contents<T>(live: *mut MoltVec<T>, staged:
 /// `ptr` must be a live tracked Vec pointer under exclusive mutation custody.
 pub(crate) unsafe fn tracked_vec_take_contents<T>(ptr: *mut MoltVec<T>) -> TrackedVecContents<T> {
     let owner = unsafe { owner_ptr_from_vec(ptr) };
-    assert!(!unsafe { (*owner).buffer_exports.is_exported() });
     let vec = unsafe { std::mem::take(&mut (*owner).vec) };
     let buffer_bytes = unsafe { std::mem::take(&mut (*owner).charge.buffer_bytes) };
-    unsafe { (*owner).heap_edge_count.set(0) };
+    unsafe { (*owner).heap_edges.set(0) };
     TrackedVecContents { vec, buffer_bytes }
 }
 
@@ -811,9 +769,6 @@ pub(crate) unsafe fn tracked_vec_reserve_for_len<T>(
 unsafe fn tracked_vec_grow_for_len<T>(ptr: *mut MoltVec<T>, required_len: usize) -> bool {
     let owner = unsafe { owner_ptr_from_vec(ptr) };
     let vec = unsafe { &mut *ptr };
-    if unsafe { (*owner).buffer_exports.is_exported() } {
-        return false;
-    }
     let old_capacity = vec.capacity();
     let target_capacity = amortized_target_capacity(old_capacity, required_len);
     let Some(old_bytes) = vec_buffer_bytes::<T>(old_capacity) else {
@@ -914,7 +869,10 @@ mod tests {
             .expect("an inline owner takes no allocation count");
         unsafe {
             assert_eq!((*ptr).as_slice(), &[1, 2, 3]);
-            assert_eq!(ptr.cast::<u8>(), place.add(vec_field_offset::<u64>()));
+            assert_eq!(
+                ptr.cast::<u8>(),
+                place.add(TrackedVecBox::<u64>::VECTOR_OFFSET)
+            );
             // Growing past the memory limit is refused and changes nothing.
             assert!(!tracked_vec_reserve_for_len(ptr, 64));
             (*ptr).push(4);

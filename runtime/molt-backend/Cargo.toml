@@ -52,7 +52,7 @@ wasmparser = "0.262.0"
 sha2 = "0.11"
 
 [target.'cfg(any(unix, windows))'.dependencies]
-molt-source-capture = { path = "../molt-source-capture", optional = true }
+molt-source-capture = { path = "../molt-source-capture" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -65,7 +65,7 @@ windows-sys = { version = "0.61", features = [
 default = ["native-backend"]
 # Source discovery is a hosted compiler responsibility. The IR library is
 # also used by standalone programs which already supply a closed program.
-filesystem-discovery = ["molt-discovery/filesystem", "dep:molt-source-capture"]
+filesystem-discovery = ["molt-discovery/filesystem"]
 free-threaded = ["native-backend", "molt-backend-native/free-threaded"]
 # The LLVM lane is driven by the native backend's program pipeline, for the
 # host and for wasm32 alike.

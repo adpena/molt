@@ -446,11 +446,19 @@ impl Emitter<'_> {
                         items: &annotations,
                     }),
                 )?;
-                self.set_attribute(&function, "__annotate__", evaluator);
+                self.set_attribute(
+                    &function,
+                    molt_codegen_abi::NameId::DunderAnnotate.as_str(),
+                    evaluator,
+                );
             } else {
                 let metadata =
                     self.annotation_mapping(&annotations, Some(location), &type_params)?;
-                self.set_attribute(&function, "__annotations__", metadata.name);
+                self.set_attribute(
+                    &function,
+                    molt_codegen_abi::NameId::DunderAnnotations.as_str(),
+                    metadata.name,
+                );
             }
         }
         if !type_params.is_empty() {
@@ -647,7 +655,7 @@ impl Emitter<'_> {
         let function = self.value(make, position).name;
         self.check(self.exception_label);
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], position);
-        let name = self.string("__name__");
+        let name = self.string(molt_codegen_abi::NameId::DunderName.as_str());
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         let runtime_name =
             self.emit_value(OpKind::DictGet, [globals.clone(), name, none], position);
@@ -735,7 +743,7 @@ impl Emitter<'_> {
         let args = params.iter().map(|p| p.value.clone()).collect::<Vec<_>>();
         let tuple = self.emit_value(OpKind::TupleNew, args, pos);
         let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
-        let module_key = self.string("__name__");
+        let module_key = self.string(molt_codegen_abi::NameId::DunderName.as_str());
         let module = self.emit_value(OpKind::Index, [globals, module_key], pos);
         let qualname = self.string(&self.type_qualname(name)?);
         let simple = self.string(name);

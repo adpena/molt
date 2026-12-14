@@ -27,12 +27,9 @@ from tests.llvm_sdk_test_support import verified_llvm_tools
     ]
     + [
         (entry, failure, False)
-        for entry in (
-            "(void)PyGILState_Ensure()",
-            "PyEval_AcquireLock()",
-            "PyEval_AcquireThread(NULL)",
-            "PyEval_RestoreThread(NULL)",
-        )
+        # Only these inline helpers delegate to molt_gil_acquire. The
+        # exported thread-state functions consume real attachment tokens.
+        for entry in ("PyEval_AcquireLock()", "PyEval_AcquireThread(NULL)")
         for failure in (None, "gil_acquire")
     ],
 )
@@ -101,7 +98,10 @@ def test_c_entry_helpers_publish_access_only_after_success(
     executable = tmp_path / (
         "initialize.exe" if sys.platform == "win32" else "initialize"
     )
-    command = [tools.clang, "-std=c11", f"-I{root / 'include'}"]
+    includes = _source_extension_include_dirs_for_abi_tier(
+        molt_root=root, abi_tier="source-compat", target=None
+    )
+    command = [tools.clang, "-std=c11", *(f"-I{path}" for path in includes)]
     if host_transport:
         command.append("-DMOLT_EXTENSION_HOST_ABI")
         if sys.platform == "darwin":
@@ -157,6 +157,13 @@ def test_headers_compile_with_traditional_object_layout(
 _Static_assert(offsetof(PyObject, ob_refcnt) == 0, "traditional reference count");
 _Static_assert(offsetof(PyObject, ob_type) == sizeof(Py_ssize_t), "traditional type pointer");
 _Static_assert(sizeof(PyObject) == sizeof(Py_ssize_t) + sizeof(void *), "traditional object header");
+/* Same nested callback as the standalone ABI suspension test. */
+void callback(void) {
+    PyThreadState *saved = PyEval_SaveThread();
+    PyGILState_STATE state = PyGILState_Ensure();
+    PyGILState_Release(state);
+    PyEval_RestoreThread(saved);
+}
 int probe(void) { return (int)sizeof(PyObject); }
 """,
         encoding="utf-8",
@@ -164,6 +171,7 @@ int probe(void) { return (int)sizeof(PyObject); }
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [clang, "-std=c11", *(f"-I{path}" for path in includes)]
     if transport == "source-host":
@@ -202,6 +210,7 @@ def test_unicode_inquiries_accept_concrete_extension_pointers(
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [clang, "-std=c11", "-Werror=incompatible-pointer-types"]
     command.extend(f"-I{path}" for path in includes)
@@ -221,7 +230,7 @@ def test_unicode_inquiries_accept_concrete_extension_pointers(
     ("selector", "diagnostic"),
     [
         ("Py_GIL_DISABLED", "CPython free-threaded object layout"),
-        ("Py_TRACE_REFS", "CPython 3.12 trace-reference object layout"),
+        ("Py_TRACE_REFS", "CPython trace-reference object layout"),
     ],
 )
 @pytest.mark.parametrize("value", ["", "=0", "=1"])
@@ -239,6 +248,7 @@ def test_headers_reject_unsupported_object_layout_before_compilation(
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [clang, "-std=c11", *(f"-I{path}" for path in includes)]
     if transport == "source-host":
@@ -373,6 +383,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -479,8 +490,6 @@ int probe(PyObject *value, PyVarObject *variable, PyTypeObject *type) {
     owner.write_text(
         """#include <stdint.h>
 typedef intptr_t Py_ssize_t;
-typedef uint32_t digit;
-typedef struct { double real; double imag; } Py_complex;
 """
         + f"#include <{scalar_header}>\n"
         + """
@@ -578,6 +587,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -663,6 +673,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -915,6 +926,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -1007,7 +1019,7 @@ def test_abi_tier_admits_only_the_two_canonical_spellings(
         )
     with pytest.raises(ValueError, match="must be source-compat or cpython-abi"):
         _source_extension_include_dirs_for_abi_tier(
-            molt_root=tmp_path, abi_tier=spelling
+            molt_root=tmp_path, abi_tier=spelling, target=None
         )
 
 
@@ -1020,7 +1032,7 @@ def test_scan_surface_follows_selected_tier_private_declarations(
         molt_root=tmp_path, abi_tier=abi_tier
     )
     roots = _source_extension_include_dirs_for_abi_tier(
-        molt_root=tmp_path, abi_tier=abi_tier
+        molt_root=tmp_path, abi_tier=abi_tier, target=None
     )
     header.parent.mkdir(parents=True, exist_ok=True)
     shared = tmp_path / "include" / "molt" / "shared"
@@ -1184,6 +1196,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -1236,7 +1249,7 @@ def test_optimize_flag_headers_share_data_across_translation_units(
     root = Path(__file__).resolve().parents[2]
     tier = "cpython-abi" if transport == "abi-linked" else "source-compat"
     includes = _source_extension_include_dirs_for_abi_tier(
-        molt_root=root, abi_tier=tier
+        molt_root=root, abi_tier=tier, target=None
     )
     header = _source_extension_python_header_for_abi_tier(molt_root=root, abi_tier=tier)
     if private_copy:
@@ -1398,6 +1411,7 @@ EXPORT void *PyMarshal_ReadObjectFromString(const char *data, intptr_t length) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [compiler, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
     if transport == "source-host":

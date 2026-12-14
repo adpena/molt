@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from molt import target_python_policy
 from molt.host_python import require_frontend_python
@@ -40,6 +41,17 @@ _SUPPORTED_TARGET_PYTHON_BY_SHORT = {
 _DEFAULT_TARGET_PYTHON_VERSION = _SUPPORTED_TARGET_PYTHON_BY_SHORT[
     target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
 ]
+
+
+def python_version_header_dir(
+    molt_root: Path, target: TargetPythonVersion | None
+) -> Path:
+    """The include directory whose header declares *target*'s version.
+
+    ``None`` names the runtime's own build, which is not built per target.
+    """
+    leaf = "runtime" if target is None else target.short
+    return molt_root / "include" / "molt" / "python-versions" / leaf
 
 
 def require_supported_target_python(

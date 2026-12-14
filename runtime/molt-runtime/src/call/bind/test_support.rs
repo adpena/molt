@@ -92,13 +92,13 @@ pub(super) fn with_target_minor<R>(
     body: impl FnOnce() -> R,
 ) -> R {
     let state = runtime_state(py);
-    let saved = state.sys_version_info.lock().unwrap().clone();
+    let saved = *state.sys_version_info.lock().unwrap();
     *state.sys_version_info.lock().unwrap() =
-        Some(crate::state::runtime_state::PythonVersionInfo {
+        Some(molt_obj_model::python_version::PythonVersionInfo {
             major: 3,
             minor,
             micro: 0,
-            releaselevel: "final".to_string(),
+            releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
             serial: 0,
         });
     let result = body();

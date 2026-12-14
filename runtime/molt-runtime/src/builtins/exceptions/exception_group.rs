@@ -1,4 +1,4 @@
-//! The one BaseExceptionGroup semantic authority (CPython 3.12
+//! The one BaseExceptionGroup semantic authority (CPython 3.15
 //! `Objects/exceptions.c`): constructor admission (`BaseExceptionGroup_new`),
 //! the default `derive`, `exceptiongroup_subset` and
 //! `exceptiongroup_split_recursive`. Managed allocation, native C allocation
@@ -7,7 +7,8 @@
 
 use super::*;
 use crate::BuiltinExc;
-use molt_cpython_abi::hooks::ExceptionGroupRequest;
+use crate::RuntimeName;
+use molt_cpython_abi::hooks::{ExceptionGroupAdmission, ExceptionGroupRequest};
 use molt_cpython_abi::{
     abi_types as cabi,
     api::{refcount as cref, sequences as cseq},
@@ -254,11 +255,12 @@ struct Admission<'a, 'py> {
     message: Owned<'a, 'py>,
     /// The canonical `PySequence_Tuple` result.
     exceptions: Owned<'a, 'py>,
+    sequence_repr: Option<Owned<'a, 'py>>,
     /// The exact BaseExceptionGroup request allocates ExceptionGroup instead.
     narrow: bool,
 }
 
-/// CPython 3.12 `BaseExceptionGroup_new` admission (CPy:697-794): argument
+/// CPython 3.15 `BaseExceptionGroup_new` admission: argument
 /// shape, sequence admission, `PySequence_Tuple`, item identity and the class
 /// decision. `args` is a positional tuple the caller keeps alive.
 fn exception_group_admit<'a, 'py>(
@@ -302,6 +304,18 @@ fn exception_group_admit<'a, 'py>(
             "second argument (exceptions) must be a sequence",
         );
     }
+    let sequence_repr = if crate::object::list_storage::ListStorage::from_bits(py, exceptions)
+        .is_some()
+        || crate::object::tuple_storage::TupleStorage::from_bits(py, exceptions).is_some()
+    {
+        None
+    } else {
+        let repr = Owned::adopt(py, molt_repr_from_obj_attached_body(py, exceptions));
+        if exception_pending(py) {
+            return None;
+        }
+        Some(repr)
+    };
     // PySequence_Tuple: an exact tuple keeps its identity, an exact list is
     // copied, and every subtype iterates under the target's hint policy.
     let exceptions = unsafe { tuple_from_iter_bits(py, exceptions) }?;
@@ -369,6 +383,7 @@ fn exception_group_admit<'a, 'py>(
     Some(Admission {
         message,
         exceptions,
+        sequence_repr,
         narrow,
     })
 }
@@ -392,11 +407,22 @@ fn exception_group_allocate(
         return None;
     }
     let group = Owned::adopt(py, MoltObject::from_ptr(ptr).bits());
-    if let Err(message) = exception_typed_field_replace_internal(
+    if let Err(message) = exception_typed_fields_replace_internal(
         py,
         group.bits(),
-        ExceptionTypedField::GroupExceptions,
-        admission.exceptions.bits(),
+        &[
+            (
+                ExceptionTypedField::GroupExceptions,
+                admission.exceptions.bits(),
+            ),
+            (
+                ExceptionTypedField::GroupExceptionsRepr,
+                admission
+                    .sequence_repr
+                    .as_ref()
+                    .map_or_else(exception_field_missing_bits, Owned::bits),
+            ),
+        ],
     ) {
         return fail(py, BuiltinExc::SystemError, message);
     }
@@ -427,19 +453,22 @@ pub(crate) fn alloc_exception_group_from_class_bits(
 
 /// Native C allocation (`RuntimeHooks::exception_group_admit`): the same
 /// admission with the requested identity of the exact native type. Returns
-/// owned message and exceptions handles plus the narrowing decision.
+/// owned field handles plus the narrowing decision.
 pub(crate) fn exception_group_admit_native(
     py: &PyToken<'_>,
     request: ExceptionGroupRequest,
     name: &[u8],
     args: u64,
-) -> Option<(u64, u64, bool)> {
+) -> Option<(ExceptionGroupAdmission, bool)> {
     let admission =
         exception_group_admit(py, &ExceptionGroupClass::Native { request, name }, args)?;
     let narrow = admission.narrow;
     Some((
-        admission.message.into_bits(),
-        admission.exceptions.into_bits(),
+        ExceptionGroupAdmission {
+            message: admission.message.into_bits(),
+            exceptions: admission.exceptions.into_bits(),
+            sequence_repr: admission.sequence_repr.map_or(0, Owned::into_bits),
+        },
         narrow,
     ))
 }

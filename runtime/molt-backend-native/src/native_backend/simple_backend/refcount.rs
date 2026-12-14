@@ -197,9 +197,10 @@ impl molt_codegen_abi::module_ready::ReadyBuilder for NativeRefcountBuilder<'_, 
         };
         // Cranelift's atomic load is at least acquire on every target
         // (`ldar` on aarch64, a plain `mov` under x86-64 TSO).
-        builder
-            .ins()
-            .atomic_load(types::I64, MemFlagsData::trusted(), at)
+        let width = molt_codegen_abi::ModuleReadyWord::BITS;
+        let ty = cranelift_codegen::ir::Type::int(width.get() as u16)
+            .expect("Cranelift supports the generated module ready word");
+        builder.ins().atomic_load(ty, MemFlagsData::trusted(), at)
     }
 }
 
@@ -281,16 +282,19 @@ impl molt_codegen_abi::static_cell::CellBuilder for NativeCellBuilder<'_, '_> {
         if atomic {
             let at = builder.ins().iadd_imm_s(address, i64::from(offset));
             return builder.ins().atomic_rmw(
-                types::I64,
+                native_namespace_word_type(),
                 MemFlagsData::new(),
                 cranelift_codegen::ir::AtomicRmwOp::Xchg,
                 at,
                 value,
             );
         }
-        let old = builder
-            .ins()
-            .load(types::I64, MemFlagsData::new(), address, offset);
+        let old = builder.ins().load(
+            native_namespace_word_type(),
+            MemFlagsData::new(),
+            address,
+            offset,
+        );
         builder
             .ins()
             .store(MemFlagsData::new(), value, address, offset);
@@ -370,12 +374,21 @@ impl BranchBuilder for NativeRefcountBuilder<'_, '_> {
 }
 
 #[cfg(feature = "native-backend")]
+fn native_namespace_word_type() -> cranelift_codegen::ir::Type {
+    let bits = molt_codegen_abi::NamespaceValueWord::BITS;
+    cranelift_codegen::ir::Type::int(bits.get() as u16)
+        .expect("Cranelift supports the generated namespace word")
+}
+
+#[cfg(feature = "native-backend")]
 impl molt_codegen_abi::global_slot::SlotBuilder for NativeRefcountBuilder<'_, '_> {
     fn load_word(&mut self, address: Value, offset: i32) -> Value {
-        self.words
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::new(), address, offset)
+        self.words.builder.ins().load(
+            native_namespace_word_type(),
+            MemFlagsData::new(),
+            address,
+            offset,
+        )
     }
     fn retain(&mut self, word: Value) {
         emit_refcount(&mut *self.words.builder, word, self.site);

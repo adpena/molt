@@ -416,20 +416,6 @@ def test_non_taken_paths_cannot_publish_exact_class_after_join(flow: str) -> Non
     }
 
 
-def test_method_self_is_not_an_exact_receiver_identity() -> None:
-    ops = _serialized_body(
-        "class Point:\n    x: int\n    def mutate(self):\n        self.x = 19\n",
-        "Point_mutate",
-    )
-    (guard,) = [op for op in ops if op["kind"] == "guarded_field_set"]
-    assert guard["s_value"] == "x"
-    assert (
-        guard["class_definition"]
-        == ClassId("exact_class_authority", "Point").definition_symbol
-    )
-    assert not any(op["kind"] == "store" for op in ops)
-
-
 def test_lowered_exact_result_is_the_binding_publication_authority() -> None:
     generator = SimpleTIRGenerator(module_name="exact_class_authority")
     lowered = generator._stamp_exact_class(
@@ -775,8 +761,8 @@ def test_retained_layout_differential_capsule_uses_the_live_receiver(
     # A method can guard the original statement. A backedge may replace
     # the entry operand. Neither path may resolve the class binding again.
     for method, kind in (
-        ("read", "guarded_field_get"),
-        ("write", "guarded_field_set"),
+        ("read", "get_attr_generic_obj"),
+        ("write", "set_attr_generic_obj"),
         ("loop", "get_attr_generic_obj"),
     ):
         ops = next(
@@ -787,11 +773,6 @@ def test_retained_layout_differential_capsule_uses_the_live_receiver(
         (access,) = [
             op for op in ops if op["kind"] == kind and op["s_value"] == "value"
         ]
-        if method != "loop":
-            assert (
-                access["class_definition"]
-                == ClassId(gen.module_name, "RetainedLayoutOwner").definition_symbol
-            )
         assert access["args"][0] in _binding_reads(ops, _local_reads(ops, "self"))
         assert not any(
             op["kind"] == "dict_get" or op.get("s_value") == "RetainedLayoutOwner"

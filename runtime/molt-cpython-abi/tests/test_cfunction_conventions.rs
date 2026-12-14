@@ -80,7 +80,7 @@ unsafe extern "C" fn one(self_: *mut PyObject, arg: *mut PyObject) -> *mut PyObj
 }
 unsafe extern "C" fn fast(
     self_: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargs: Py_ssize_t,
 ) -> *mut PyObject {
     let args = if nargs == 0 {
@@ -92,7 +92,7 @@ unsafe extern "C" fn fast(
 }
 unsafe extern "C" fn fast_kw(
     self_: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargs: Py_ssize_t,
     names: *mut PyObject,
 ) -> *mut PyObject {
@@ -112,8 +112,8 @@ unsafe extern "C" fn fast_kw(
 unsafe extern "C" fn method(
     self_: *mut PyObject,
     class: *mut PyTypeObject,
-    args: *mut *mut PyObject,
-    nargs: usize,
+    args: *const *mut PyObject,
+    nargs: Py_ssize_t,
     names: *mut PyObject,
 ) -> *mut PyObject {
     let keywords = if names.is_null() {
@@ -121,7 +121,7 @@ unsafe extern "C" fn method(
     } else {
         (unsafe { sequences::PyTuple_Size(names) }) as usize
     };
-    let total = nargs + keywords;
+    let total = nargs as usize + keywords;
     let args = if total == 0 {
         &[]
     } else {
@@ -474,16 +474,10 @@ fn cmethod_deallocation_releases_defining_class_and_receiver_exactly_once() {
         // Stack-owned foreign objects keep a sentinel owner, so reaching zero
         // would be observable instead of allowing a leaked class to pass.
         let mut class: PyTypeObject = std::mem::zeroed();
-        class.ob_base.ob_base.ob_refcnt = 1;
+        class.ob_base.ob_base.refcount.set(1);
         class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
-        let mut receiver = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyBaseObject_Type,
-        };
-        let mut module = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyBaseObject_Type,
-        };
+        let mut receiver = PyObject::new(1, &raw mut PyBaseObject_Type);
+        let mut module = PyObject::new(1, &raw mut PyBaseObject_Type);
         let mut def = definition(
             METH_METHOD | METH_FASTCALL | METH_KEYWORDS,
             method as *const (),
@@ -495,13 +489,13 @@ fn cmethod_deallocation_releases_defining_class_and_receiver_exactly_once() {
             &raw mut class,
         );
         assert!(!function.is_null());
-        assert_eq!(class.ob_base.ob_base.ob_refcnt, 2);
-        assert_eq!(receiver.ob_refcnt, 2);
-        assert_eq!(module.ob_refcnt, 2);
+        assert_eq!(class.ob_base.ob_base.refcount.get(), 2);
+        assert_eq!(receiver.refcount.get(), 2);
+        assert_eq!(module.refcount.get(), 2);
         refcount::Py_DECREF(function);
-        assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
-        assert_eq!(receiver.ob_refcnt, 1);
-        assert_eq!(module.ob_refcnt, 1);
+        assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
+        assert_eq!(receiver.refcount.get(), 1);
+        assert_eq!(module.refcount.get(), 1);
     }
 }
 
@@ -517,13 +511,13 @@ thread_local! {
 
 unsafe extern "C" fn reentrant_keywords(
     self_: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargs: Py_ssize_t,
     names: *mut PyObject,
 ) -> *mut PyObject {
     let key = unsafe { sequences::PyTuple_GetItem(names, 0) };
     let value = unsafe { *args.add(nargs as usize) };
-    REENTRY_RETAINED.set(unsafe { (*value).ob_refcnt } > VALUE_REFS_BEFORE.get());
+    REENTRY_RETAINED.set(unsafe { (*value).refcount.get() } > VALUE_REFS_BEFORE.get());
     let dictionary = REENTRY_DICT.get();
     if unsafe { mapping::PyDict_DelItem(dictionary, key) } != 0 {
         return ptr::null_mut();
@@ -557,7 +551,7 @@ fn cfunction_keyword_snapshot_retains_values_across_dict_mutation_and_reentry() 
         REENTRY_DICT.set(kwargs);
         REENTRY_TARGET.set(inner);
         REENTRY_RETAINED.set(false);
-        VALUE_REFS_BEFORE.set((*value).ob_refcnt);
+        VALUE_REFS_BEFORE.set((*value).refcount.get());
         let result = object::molt_cfunction_call(outer, ptr::null_mut(), kwargs);
         assert!(!result.is_null());
         assert!(errors::PyErr_Occurred().is_null());
@@ -612,10 +606,7 @@ fn cfunction_temporary_cleanup_preserves_exact_callee_exception_during_reentry()
     unsafe {
         let mut typ: PyTypeObject = std::mem::zeroed();
         typ.tp_dealloc = Some(observe_argument_drop);
-        let argument = Box::into_raw(Box::new(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut typ,
-        }));
+        let argument = Box::into_raw(Box::new(PyObject::new(1, &raw mut typ)));
         DESTRUCTOR_CALLS.set(0);
         DESTRUCTOR_ERROR_VALUE.set(ptr::null_mut());
         CALLEE_ERROR_VALUE.set(ptr::null_mut());
@@ -656,21 +647,18 @@ fn cfunction_static_modifier_masks_receiver_without_losing_owned_storage() {
     let _lock = LOCK.lock().unwrap();
     let _abi_test = setup();
     unsafe {
-        let mut receiver = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyBaseObject_Type,
-        };
+        let mut receiver = PyObject::new(1, &raw mut PyBaseObject_Type);
         let mut def = definition(METH_NOARGS | METH_STATIC, noargs as *const ());
         let function = object::PyCFunction_New(&raw mut def, &raw mut receiver);
         assert!(!function.is_null());
-        assert_eq!(receiver.ob_refcnt, 2);
+        assert_eq!(receiver.refcount.get(), 2);
         assert!(object::PyCFunction_GetSelf(function).is_null());
         let result = object::PyObject_CallNoArgs(function);
         assert!(!result.is_null());
         assert_eq!(REC.lock().unwrap().receiver, 0);
         refcount::Py_DECREF(result);
         refcount::Py_DECREF(function);
-        assert_eq!(receiver.ob_refcnt, 1);
+        assert_eq!(receiver.refcount.get(), 1);
     }
 }
 

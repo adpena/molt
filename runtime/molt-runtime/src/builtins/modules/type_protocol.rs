@@ -146,10 +146,10 @@ pub(crate) fn molt_module_type_new_attached_body(
     kwargs_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
-        let Some(args) = call_vararg_args(py, "__new__", args_bits) else {
+        let Some(args) = call_vararg_args(py, crate::NameId::DunderNew.as_str(), args_bits) else {
             return MoltObject::none().bits();
         };
-        if call_vararg_kwargs(py, "__new__", kwargs_bits).is_none() {
+        if call_vararg_kwargs(py, crate::NameId::DunderNew.as_str(), kwargs_bits).is_none() {
             return MoltObject::none().bits();
         }
         let Some((_, class_ptr)) = crate::builtins::type_ops::native_constructor_receiver(
@@ -174,7 +174,7 @@ pub(crate) fn molt_module_init_attached_body(
     crate::with_attached_entry_nopanic!(_py, py, {
         let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
             py,
-            "__init__",
+            crate::NameId::DunderInit.as_str(),
             args_bits,
             kwargs_bits,
         ) else {

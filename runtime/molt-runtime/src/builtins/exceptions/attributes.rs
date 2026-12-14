@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::types::{
-    NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
+    NativeDescriptorFlavor, NativeDescriptorSelector, NativeDescriptorSpec, alloc_native_descriptor,
 };
 use crate::object::layout;
 
@@ -36,10 +37,12 @@ unsafe fn callback_field(descriptor: u64, instance: u64) -> Option<(*mut u8, Fie
         }
         // The shared descriptor boundary already admits the real receiver
         // class. Field accessors validate the immutable physical layout.
-        Some((
-            object,
-            Field::from_operation(layout::native_descriptor_operation(descriptor)?)?,
-        ))
+        let NativeDescriptorSelector::Exception(field) =
+            layout::native_descriptor_operation(descriptor)?
+        else {
+            return None;
+        };
+        Some((object, field))
     }
 }
 /// A C-owned exception keeps its physical member/getset storage. Invoke the
@@ -317,8 +320,8 @@ pub(crate) fn publish_exception_fields(py: &PyToken<'_>, owner: u64) -> bool {
         if owner != exception_class_bits(py, root.owner_kind()) {
             return true;
         }
-        let declarations: Vec<_> = root.attribute_declarations().collect();
-        if declarations.is_empty() {
+        let mut declarations = root.attribute_declarations().peekable();
+        if declarations.peek().is_none() {
             return true;
         }
         let mut callbacks = Vec::new();
@@ -347,8 +350,8 @@ pub(crate) fn publish_exception_fields(py: &PyToken<'_>, owner: u64) -> bool {
             return false;
         };
         for declaration in declarations {
-            let operation = declaration.field.operation();
-            let name = crate::NameId::from(declaration.field);
+            let operation = NativeDescriptorSelector::Exception(declaration.field);
+            let name = declaration.name;
             let flavor = match declaration.field.descriptor_kind() {
                 ExceptionDescriptorKind::Member => NativeDescriptorFlavor::Member,
                 ExceptionDescriptorKind::GetSet => NativeDescriptorFlavor::GetSet,

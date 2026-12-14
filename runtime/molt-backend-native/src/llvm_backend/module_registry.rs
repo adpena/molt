@@ -10,9 +10,13 @@
 //! pointer exactly at its blob offset.
 
 #[cfg(feature = "llvm")]
-use super::LlvmBackend;
+use super::{LlvmBackend, program_slots::module_ready_word_type};
 #[cfg(feature = "llvm")]
 use inkwell::{AddressSpace, module::Linkage, types::BasicTypeEnum, values::BasicValueEnum};
+#[cfg(feature = "llvm")]
+use molt_codegen_abi::ModuleReadyWord;
+#[cfg(feature = "llvm")]
+use molt_codegen_abi::module_registry::RegistryWireRow;
 #[cfg(feature = "llvm")]
 use molt_ir::ModuleRegistryIR;
 
@@ -30,9 +34,10 @@ impl<'ctx> LlvmBackend<'ctx> {
         let module = &self.module;
         let i8_ty = ctx.i8_type();
         let ptr_ty = ctx.ptr_type(AddressSpace::default());
-        let pointer_bytes = self.pointer_sized_int_type().get_bit_width() / 8;
+        let pointer_bytes = (self.pointer_sized_int_type().get_bit_width() / u8::BITS) as usize;
+        let slot_bytes = RegistryWireRow::INIT_PTR_BYTES;
         assert!(
-            pointer_bytes == 4 || pointer_bytes == 8,
+            pointer_bytes == std::mem::size_of::<u32>() || pointer_bytes == slot_bytes,
             "module registry slots hold a 4- or 8-byte pointer"
         );
 
@@ -44,7 +49,7 @@ impl<'ctx> LlvmBackend<'ctx> {
         relocs.sort_by_key(|(offset, _)| *offset);
         for pair in relocs.windows(2) {
             assert!(
-                pair[0].0 + 8 <= pair[1].0,
+                pair[0].0 + slot_bytes as u64 <= pair[1].0,
                 "module registry relocations overlap: {} and {}",
                 pair[0].0,
                 pair[1].0
@@ -65,11 +70,8 @@ impl<'ctx> LlvmBackend<'ctx> {
             field_values.push(ctx.const_string(bytes, false).into());
         };
         for (offset, symbol) in &relocs {
+            crate::registry_initializer_at(registry, *offset, symbol);
             let offset = *offset as usize;
-            assert!(
-                offset.is_multiple_of(8),
-                "module registry reloc offset {offset} is not 8-aligned"
-            );
             push_bytes(&blob[cursor..offset], &mut field_types, &mut field_values);
             // The body may live in a sibling batch object or the shared stdlib
             // archive; its declaration carries the exact linkage row.
@@ -78,12 +80,12 @@ impl<'ctx> LlvmBackend<'ctx> {
             field_values.push(init_fn.as_global_value().as_pointer_value().into());
             // Each slot is a little-endian u64 (the runtime reads a word). A
             // 32-bit target's pointer fills its low half; the high half is 0.
-            let pad = 8 - pointer_bytes;
+            let pad = (slot_bytes - pointer_bytes) as u32;
             if pad > 0 {
                 field_types.push(i8_ty.array_type(pad).into());
                 field_values.push(i8_ty.array_type(pad).const_zero().into());
             }
-            cursor = offset + 8;
+            cursor = offset + slot_bytes;
         }
         push_bytes(&blob[cursor..], &mut field_types, &mut field_values);
 
@@ -93,17 +95,18 @@ impl<'ctx> LlvmBackend<'ctx> {
         let global = module.add_global(struct_ty, None, MODULE_REGISTRY_BLOB_SYMBOL);
         global.set_linkage(Linkage::External);
         global.set_constant(true);
-        global.set_alignment(8);
+        global.set_alignment(RegistryWireRow::INIT_PTR_ALIGNMENT as u32);
         global.set_initializer(&initializer);
 
         // The ready block: writable zeroed words the runtime stores borrowed
         // module pointers into (IC2).
-        let words = (registry.ready_block_bytes() / 8) as u32;
-        let ready_ty = ctx.i64_type().array_type(words);
+        let words = u32::try_from(ModuleReadyWord::block_words(registry.rows.len()))
+            .expect("validated registry rows fit a module ID");
+        let ready_ty = module_ready_word_type(ctx).array_type(words);
         let ready = module.add_global(ready_ty, None, "__molt_module_ready_new");
         ready.set_linkage(Linkage::External);
         ready.set_constant(false);
-        ready.set_alignment(8);
+        ready.set_alignment(ModuleReadyWord::ALIGNMENT as u32);
         ready.set_initializer(&ready_ty.const_zero());
         if let Some(declared) = module.get_global(molt_ir::MODULE_READY_SYMBOL) {
             // A closed import in this object declared the block as a word.

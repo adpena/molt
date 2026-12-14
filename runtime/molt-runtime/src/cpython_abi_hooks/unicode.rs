@@ -2,6 +2,40 @@
 
 use super::*;
 use crate::BuiltinExc;
+use molt_cpython_abi::abi_types::CUnicodeInterning;
+
+pub(super) unsafe extern "C" fn hook_unicode_interning(bits: u64) -> CUnicodeInterning {
+    with_gil(|_| {
+        let flags = MoltObject::from_bits(bits)
+            .as_ptr()
+            .map_or(0, |ptr| unsafe {
+                (*crate::header_from_obj_ptr(ptr)).load_synchronized_flags()
+            });
+        if flags & crate::object::HEADER_FLAG_INTERNED == 0 {
+            CUnicodeInterning::NotInterned
+        } else if flags & crate::object::HEADER_FLAG_IMMORTAL != 0 {
+            CUnicodeInterning::InternedImmortal
+        } else {
+            CUnicodeInterning::InternedMortal
+        }
+    })
+}
+
+pub(super) unsafe extern "C" fn hook_unicode_intern(bits: u64) -> OwnedHandleResult {
+    with_gil(|py| {
+        let Some(ptr) = MoltObject::from_bits(bits)
+            .as_ptr()
+            .filter(|ptr| unsafe { crate::object_type_id(*ptr) == crate::TYPE_ID_STRING })
+        else {
+            return OwnedHandleResult::missing();
+        };
+        let atom = crate::object::builders::intern_string_owned(py, ptr);
+        if atom.is_null() {
+            return OwnedHandleResult::error();
+        }
+        OwnedHandleResult::ok(MoltObject::from_ptr(atom).bits())
+    })
+}
 
 pub(super) unsafe extern "C" fn hook_unicode_new(len: usize, maxchar: u32) -> OwnedHandleResult {
     with_gil(|py| {
@@ -28,7 +62,7 @@ pub(super) unsafe extern "C" fn hook_unicode_new(len: usize, maxchar: u32) -> Ow
         unsafe {
             let data = crate::string_bytes(ptr) as *mut u8;
             std::ptr::write_bytes(data, 0, capacity + 1);
-            crate::object::layout::InlineBytesStorage::set_len(ptr, len);
+            crate::object::layout::set_inline_bytes_len(ptr, len);
         }
         OwnedHandleResult::ok(MoltObject::from_ptr(ptr).bits())
     })
@@ -73,7 +107,7 @@ pub(super) unsafe extern "C" fn hook_unicode_commit(
                 std::ptr::copy_nonoverlapping(data, target, len);
             }
             *target.add(len) = 0;
-            crate::object::layout::InlineBytesStorage::set_len(ptr, len);
+            crate::object::layout::set_inline_bytes_len(ptr, len);
         }
         crate::object::object_set_state(ptr, 0);
         0
@@ -94,6 +128,7 @@ pub(super) unsafe extern "C" fn hook_unicode_encode(
 
 #[cfg(test)]
 mod tests {
+    use crate::MoltObject;
     use molt_cpython_abi::{
         abi_types::*,
         api::{errors, numbers, object, refcount, strings, typeobj},
@@ -144,6 +179,13 @@ mod tests {
                 assert!(GLOBAL_BRIDGE.unicode_is_open(text));
                 let data = strings::molt_capi_unicode_data(text).cast::<u32>();
                 assert!(!data.is_null());
+                let view = text.cast::<molt_cpython_abi::abi_types::PyUnicodeObject>();
+                assert_eq!((*view)._base._base.length, 4);
+                assert_eq!((*view).data.cast::<u32>(), data);
+                assert_eq!(
+                    (*view)._base._base.state.kind(),
+                    Some(molt_cpython_abi::abi_types::CUnicodeKind::FourByte),
+                );
                 // The same raw writes emitted by PyUnicode_WRITE on both headers.
                 for (index, code) in [0xd800, 0xdfff, 0, 0x1f600].into_iter().enumerate() {
                     *data.add(index) = code;
@@ -162,6 +204,7 @@ mod tests {
                     Some(4)
                 );
                 assert_eq!(strings::molt_capi_unicode_data(text).cast::<u32>(), data);
+                assert_eq!((*view).data.cast::<u32>(), data);
                 assert!(strings::PyUnicode_AsUTF8AndSize(text, ptr::null_mut()).is_null());
                 assert_eq!(
                     errors::PyErr_ExceptionMatches((&raw mut PyExc_UnicodeEncodeError).cast()),
@@ -184,6 +227,49 @@ mod tests {
                     )),
                     expected
                 );
+                let fresh = strings::PyBytes_FromStringAndSize(ptr::null(), 3);
+                let owned_bytes_view = refcount::OwnedPyObject::from_owned(fresh);
+                assert!(!fresh.is_null());
+                let physical = fresh.cast::<PyBytesObject>();
+                let raw = (&raw mut (*physical).ob_sval).cast::<u8>();
+                assert_eq!(strings::PyBytes_AsString(fresh).cast::<u8>(), raw);
+                assert_eq!(strings::PyBytes_Size(fresh), 3);
+                std::ptr::copy_nonoverlapping(b"a\0c".as_ptr(), raw, 3);
+                let mut buf = std::mem::zeroed();
+                assert_eq!(
+                    molt_cpython_abi::api::buffer::PyObject_GetBuffer(
+                        fresh,
+                        &raw mut buf,
+                        PyBUF_SIMPLE,
+                    ),
+                    0,
+                );
+                assert_eq!(buf.buf.cast::<u8>(), raw);
+                molt_cpython_abi::api::buffer::PyBuffer_Release(&raw mut buf);
+                let bits = GLOBAL_BRIDGE
+                    .observed_handle_for_pyobj(fresh)
+                    .unwrap()
+                    .bits();
+                let ptr = crate::obj_from_bits(bits).as_ptr().unwrap();
+                assert_eq!(
+                    std::slice::from_raw_parts(crate::bytes_data(ptr), 3),
+                    b"a\0c"
+                );
+                let hash = typeobj::PyObject_Hash(fresh);
+                assert_ne!(hash, C_SEQUENCE_HASH_UNSET);
+                assert_eq!(
+                    (*physical)
+                        .ob_shash
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    hash
+                );
+                let mut resized = owned_bytes_view.into_ptr();
+                assert_eq!(strings::_PyBytes_Resize(&raw mut resized, 4), 0);
+                let resized_owner = refcount::OwnedPyObject::from_owned(resized);
+                let raw = strings::PyBytes_AsString(resized).cast::<u8>();
+                assert_eq!(std::slice::from_raw_parts(raw, 3), b"a\0c");
+                assert_eq!(*raw.add(4), 0);
+                drop(resized_owner);
                 assert_eq!(
                     owned_bytes(strings::PyUnicode_AsEncodedString(
                         text,
@@ -290,15 +376,12 @@ mod tests {
                 let units = [b'n' as u32, 0xd800, 0, b'm' as u32];
                 let name = strings::PyUnicode_FromKindAndData(4, units.as_ptr().cast(), 4);
                 let mut native_type: PyTypeObject = std::mem::zeroed();
-                native_type.ob_base.ob_base.ob_refcnt = IMMORTAL_REFCNT;
+                native_type.ob_base.ob_base.refcount.set(IMMORTAL_REFCNT);
                 native_type.ob_base.ob_base.ob_type = &raw mut PyType_Type;
                 native_type.tp_name = c"UnicodeOwner".as_ptr();
                 native_type.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
                 native_type.tp_flags = Py_TPFLAGS_DEFAULT;
-                let mut native = PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &mut native_type,
-                };
+                let mut native = PyObject::new(1, &mut native_type);
                 let mut found = ptr::null_mut();
                 assert_eq!(
                     object::PyObject_GetOptionalAttr(&mut native, name, &mut found),
@@ -323,6 +406,47 @@ mod tests {
                 );
                 errors::PyErr_Clear();
                 refcount::Py_DECREF(name);
+
+                let mut first = strings::PyUnicode_FromString(c"rivé".as_ptr());
+                let mut second = strings::PyUnicode_FromString(c"rivé".as_ptr());
+                let mut replacement = strings::PyUnicode_FromString(c"rivé".as_ptr());
+                assert!(!first.is_null() && !second.is_null() && !replacement.is_null());
+                assert_ne!(first, second);
+                let first_source = first;
+                strings::PyUnicode_InternInPlace(&raw mut first);
+                strings::PyUnicode_InternInPlace(&raw mut second);
+                assert_eq!(first, second);
+                let physical = first.cast::<molt_cpython_abi::abi_types::PyASCIIObject>();
+                let expected = if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {
+                    CUnicodeInterning::InternedImmortal
+                } else {
+                    assert_eq!(first, first_source);
+                    CUnicodeInterning::InternedMortal
+                };
+                assert_eq!((*physical).state.interning(), Some(expected),);
+                refcount::Py_DECREF(first);
+                refcount::Py_DECREF(second);
+                let replacement_source = replacement;
+                strings::PyUnicode_InternInPlace(&raw mut replacement);
+                if !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {
+                    assert_eq!(replacement, replacement_source);
+                    let atom =
+                        crate::object::builders::alloc_interned_string(_py, "rivé".as_bytes());
+                    let bits = MoltObject::from_ptr(atom).bits();
+                    assert_eq!(
+                        molt_cpython_abi::bridge::molt_capi_pyobj_to_handle(replacement),
+                        bits
+                    );
+                    let physical = replacement.cast::<molt_cpython_abi::abi_types::PyASCIIObject>();
+                    assert_eq!(
+                        (*physical).state.interning(),
+                        Some(CUnicodeInterning::InternedImmortal)
+                    );
+                    assert!(molt_cpython_abi::abi_types::is_immortal_refcnt(
+                        (*replacement).refcount.get(),
+                    ));
+                }
+                refcount::Py_DECREF(replacement);
             }
         });
     }

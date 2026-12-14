@@ -579,22 +579,32 @@ def checkout_state_control_claims(
     before atomic publication. Never admit a payload directory through its
     use protocol.
     """
-    from .dx import StorageWriteClaim
-
     claims: dict[Path, StorageWriteClaim] = {}
     for resource, owner in checkout_state_environment_roots(source_root, environment):
-        _, locks = _state_lock_plan(((resource, owner),))
-        if not locks:
-            continue
-        for lock in locks:
-            claims[lock] = StorageWriteClaim("coordination", lock, exact=True)
-        metadata = _state_metadata_root(resource)
-        if metadata != resource:
+        selections, locks = _state_lock_plan(((resource, owner),))
+        claims.update(_use_control_claims(selections, locks))
+    return tuple(claims.values())
+
+
+def _use_control_claims(
+    selections: Iterable[tuple[_ManagedStateRoot, CheckoutOwner | None]],
+    locks: Iterable[Path],
+) -> dict[Path, StorageWriteClaim]:
+    """The coordination writes of one use: its lock stripes, and each
+    root's last-use stamp and owner record. Exactly those paths."""
+    from .dx import StorageWriteClaim
+
+    claims = {
+        lock: StorageWriteClaim("coordination", lock, exact=True) for lock in locks
+    }
+    for coordinate, _owner in selections:
+        metadata = _state_metadata_root(coordinate.root)
+        if metadata != coordinate.root:
             claims[metadata] = StorageWriteClaim("coordination", metadata)
         else:
             for path in (metadata / LAST_USE_STAMP, metadata / OWNER_RECORD):
                 claims[path] = StorageWriteClaim("coordination", path, exact=True)
-    return tuple(claims.values())
+    return claims
 
 
 @contextmanager
@@ -618,9 +628,16 @@ def checkout_state_use(
     if not locks:
         yield ()
         return
+    from .dx import grant_storage_writes, storage_write_checks_active
     from .file_locks import _acquire_file_lock, _release_file_lock
 
     with ExitStack() as stack:
+        # Its locks and stamps are coordination writes of the roots it
+        # uses, whichever artifact holds them: a child under the producer's
+        # environment leases the producer's roots inside a test session.
+        if storage_write_checks_active():
+            claims = _use_control_claims(selections, locks)
+            stack.enter_context(grant_storage_writes(*claims.values()))
         handles = []
         for lock, root in sorted(
             locks.items(), key=lambda item: (len(item[1].parts), str(item[1]))

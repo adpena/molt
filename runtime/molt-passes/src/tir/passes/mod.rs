@@ -34,6 +34,7 @@ pub mod inliner;
 pub mod ip_summary;
 pub mod iter_devirt;
 mod iterator_loop;
+pub(crate) mod length_writer;
 pub mod licm;
 pub mod liveness;
 pub mod local_raise_transfer;
@@ -69,10 +70,10 @@ pub mod unboxing;
 pub mod value_identity;
 pub mod value_range;
 
-/// Statistics returned by each optimization pass.
+/// Statistics returned by each optimization pass. The pass manager pairs them
+/// with the pass's identity in a [`PassRun`]; a pass never names itself.
 #[derive(Debug, Default, Clone)]
 pub struct PassStats {
-    pub name: &'static str,
     pub values_changed: usize,
     /// Semantic metadata/attribute facts changed without necessarily rewriting
     /// executable ops or SSA values. These are real pass deltas: pipeline
@@ -95,6 +96,22 @@ impl PassStats {
             + self.ops_removed
             + self.ops_added
             + self.facts_changed
+    }
+}
+
+/// One pass's run inside a pipeline: which pass, and what it changed.
+#[derive(Debug, Clone)]
+pub struct PassRun {
+    pub pass: super::PassId,
+    pub stats: PassStats,
+}
+
+impl PassRun {
+    /// The passes that changed the body in `runs`: the fired bits.
+    pub fn fired(runs: &[PassRun]) -> super::PassSet {
+        runs.iter()
+            .filter(|run| run.stats.total_changes() > 0)
+            .fold(super::PassSet::default(), |set, run| set.with(run.pass))
     }
 }
 
@@ -132,7 +149,7 @@ pub fn run_pipeline(
     environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
-) -> Vec<PassStats> {
+) -> Vec<PassRun> {
     super::pass_manager::build_default_pipeline(tti.clone()).run(environment, func)
 }
 
@@ -146,7 +163,7 @@ pub fn reoptimize(
     environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
-) -> Vec<PassStats> {
+) -> Vec<PassRun> {
     super::type_refine::refine_types(func);
     let stats = super::pass_manager::build_default_pipeline_for(
         tti.clone(),
@@ -164,7 +181,7 @@ pub fn run_pipeline_with_translation_validation(
     environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
-) -> Vec<PassStats> {
+) -> Vec<PassRun> {
     super::pass_manager::build_default_pipeline(tti.clone())
         .run_with_translation_validation(environment, func)
 }
@@ -190,7 +207,7 @@ pub fn run_drop_phase(
     environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
-) -> Vec<PassStats> {
+) -> Vec<PassRun> {
     super::pass_manager::build_drop_pipeline(tti.clone()).run(environment, func)
 }
 
@@ -198,53 +215,4 @@ pub fn run_drop_phase(
 mod huge_function_tests;
 
 #[cfg(test)]
-mod tests {
-    use molt_ir::deterministic_hash::HashMap;
-
-    use crate::tir::blocks::{BlockId, Terminator, TirBlock};
-    use crate::tir::function::TirFunction;
-    use crate::tir::types::TirType;
-
-    use super::run_pipeline;
-
-    fn minimal_function() -> TirFunction {
-        let entry = BlockId(0);
-        let mut blocks = HashMap::default();
-        blocks.insert(
-            entry,
-            TirBlock {
-                id: entry,
-                args: Vec::new(),
-                ops: Vec::new(),
-                terminator: Terminator::Return { values: Vec::new() },
-            },
-        );
-        {
-            let mut function = TirFunction::new(
-                "pipeline_shape".into(),
-                Vec::new(),
-                TirType::None,
-                molt_ir::FunctionReturnAbi::Void,
-            );
-            function.param_names = Vec::new();
-            function.replace_blocks(blocks.into_values());
-            function.entry_block = entry;
-            function.next_value = 0;
-            function.next_block = 1;
-            function.value_types = HashMap::default();
-            function
-        }
-    }
-
-    #[test]
-    fn pipeline_records_every_pass_unconditionally() {
-        let mut func = minimal_function();
-        let target = crate::tir::target_info::TargetInfo::native_release_fast();
-        let stats = run_pipeline(&Default::default(), &mut func, &target);
-        let names: Vec<_> = stats.iter().map(|stat| stat.name).collect();
-        assert_eq!(
-            names,
-            crate::tir::pass_manager::build_default_pipeline(target).pass_names()
-        );
-    }
-}
+mod loop_fixtures;

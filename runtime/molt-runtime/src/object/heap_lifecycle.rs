@@ -21,6 +21,11 @@ use super::{
 };
 use crate::BuiltinExc;
 use crate::{MoltObject, PyToken, obj_from_bits};
+use molt_codegen_abi::{
+    DictionaryViewPayload, GenericAliasPayload, RangePayload, SEQUENCE_STORAGE_WORD_BYTES,
+    SlicePayload, UnionPayload, WeakIteratorPhase, WeakIteratorState,
+};
+use molt_cpython_abi::NativeGcEdge;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -504,8 +509,8 @@ unsafe fn visit_wrapper_prefix_values<V: FnMut(u64) + ?Sized>(
 ) {
     let kind = super::layout::WrapperKind::from_type_id(unsafe { object_type_id(ptr) })
         .expect("wrapper lifecycle handler requires wrapper storage");
-    for index in 0..kind.reference_words() {
-        let bits = unsafe { super::layout::wrapper_reference_bits(ptr, index) };
+    for &slot in kind.reference_slots() {
+        let bits = unsafe { *slot.address(ptr) };
         // Raw zero exists only while unpublished allocation is being rolled
         // back. Missing is native initialization state, never a Python referent.
         if bits != 0 && !crate::is_missing_bits(py, bits) {
@@ -516,8 +521,8 @@ unsafe fn visit_wrapper_prefix_values<V: FnMut(u64) + ?Sized>(
 
 #[inline]
 unsafe fn visit_native_descriptor_values<V: FnMut(u64) + ?Sized>(ptr: *mut u8, visit: &mut V) {
-    for index in 0..super::layout::NATIVE_DESCRIPTOR_REFERENCE_WORDS {
-        let bits = unsafe { super::layout::native_descriptor_reference_bits(ptr, index) };
+    for slot in molt_codegen_abi::NativeDescriptorReference::ALL {
+        let bits = unsafe { super::layout::native_descriptor_reference_bits(ptr, slot) };
         // Zero is possible only during exclusive unpublished rollback.
         if bits != 0 {
             visit_bits(bits, visit);
@@ -719,14 +724,14 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 visit_bits(crate::builtins::containers::dict_view_dict_bits(ptr), visit);
             }
             HeapLifecycleHandler::Slice => {
-                visit_bits(super::layout::slice_start_bits(ptr), visit);
-                visit_bits(super::layout::slice_stop_bits(ptr), visit);
-                visit_bits(super::layout::slice_step_bits(ptr), visit);
+                for bits in (*ptr.cast::<SlicePayload>()).owned_values() {
+                    visit_bits(bits, visit);
+                }
             }
             HeapLifecycleHandler::Range => {
-                visit_bits(super::layout::range_start_bits(ptr), visit);
-                visit_bits(super::layout::range_stop_bits(ptr), visit);
-                visit_bits(super::layout::range_step_bits(ptr), visit);
+                for bits in (*ptr.cast::<RangePayload>()).owned_values() {
+                    visit_bits(bits, visit);
+                }
             }
             HeapLifecycleHandler::Memoryview => {
                 visit_bits(super::memoryview_owner_bits(ptr), visit);
@@ -750,9 +755,9 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 visit_bits(super::layout::function_builtins_bits(ptr), visit);
             }
             HeapLifecycleHandler::BoundMethod => {
-                visit_bits(super::layout::bound_method_func_bits(ptr), visit);
-                visit_bits(super::layout::bound_method_self_bits(ptr), visit);
-                visit_bits(super::layout::bound_method_module_bits(ptr), visit);
+                for bits in (*ptr.cast::<molt_codegen_abi::BoundMethodPayload>()).owned_values() {
+                    visit_bits(bits, visit);
+                }
             }
             HeapLifecycleHandler::Module => {
                 visit_class_shaped_values(py, ptr, visit);
@@ -776,9 +781,9 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 visit_native_descriptor_values(ptr, visit);
             }
             HeapLifecycleHandler::Super => {
-                visit_bits(super::layout::super_type_bits(ptr), visit);
-                visit_bits(super::layout::super_obj_bits(ptr), visit);
-                visit_bits(super::layout::super_receiver_class_bits(ptr), visit);
+                for bits in (&*ptr.cast::<molt_codegen_abi::SuperPayload>()).owned_values() {
+                    visit_bits(bits, visit);
+                }
             }
             HeapLifecycleHandler::Enumerate => {
                 visit_bits(super::layout::enumerate_target_bits(ptr), visit);
@@ -819,20 +824,21 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 visit_bits(super::layout::filter_iter_bits(ptr), visit);
             }
             HeapLifecycleHandler::GenericAlias => {
-                visit_bits(super::layout::generic_alias_origin_bits(ptr), visit);
-                visit_bits(super::layout::generic_alias_args_bits(ptr), visit);
+                for bits in (*ptr.cast::<GenericAliasPayload>()).argument_values() {
+                    visit_bits(bits, visit);
+                }
                 visit_bits(super::layout::generic_alias_parameters_bits(ptr), visit);
             }
             HeapLifecycleHandler::Union => {
-                visit_bits(super::layout::union_type_args_bits(ptr), visit);
-                visit_bits(super::layout::union_type_parameters_bits(ptr), visit);
+                let union = &*ptr.cast::<UnionPayload>();
+                for bits in union.argument_values() {
+                    visit_bits(bits, visit);
+                }
+                visit_bits(union.parameters.load(), visit);
             }
             HeapLifecycleHandler::TracebackPayload => {
-                for slot in crate::builtins::frames::TRACEBACK_PAYLOAD_OWNED_SLOTS {
-                    visit_bits(
-                        *(ptr.add(slot * std::mem::size_of::<u64>()) as *const u64),
-                        visit,
-                    );
+                for slot in molt_codegen_abi::TRACEBACK_PAYLOAD_OWNED_SLOTS {
+                    visit_bits(slot.address(ptr).read(), visit);
                 }
             }
             HeapLifecycleHandler::ContextBitmapNode
@@ -844,12 +850,10 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             }
 
             HeapLifecycleHandler::Code => {
-                for slot in [0usize, 1, 3, 4, 5, 12, 13, 14, 15, 16, 19, 20, 22, 23, 24] {
-                    visit_bits(
-                        *(ptr.add(slot * std::mem::size_of::<u64>()) as *const u64),
-                        visit,
-                    );
+                for slot in molt_codegen_abi::CODE_OWNED_SLOTS {
+                    visit_bits(slot.address(ptr).read(), visit);
                 }
+                super::code_auxiliary::visit(ptr, |bits| visit_bits(bits, visit));
             }
             HeapLifecycleHandler::Cell => {
                 visit_bits(super::cells::cell_value_bits(ptr), visit);
@@ -862,15 +866,11 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 });
                 // The control region's raw words (state, reserved) are never
                 // edges; only its edge slots are visited.
-                for offset in crate::GEN_EDGE_OFFSETS {
-                    visit_bits(*(ptr.add(offset) as *const u64), visit);
+                for slot in molt_codegen_abi::GeneratorEdgeSlot::ALL {
+                    visit_bits(*slot.at_payload(ptr), visit);
                 }
-                let payload_size = super::object_payload_size(ptr);
-                debug_assert_eq!(payload_size % std::mem::size_of::<u64>(), 0);
-                for offset in
-                    (crate::GEN_CONTROL_SIZE..payload_size).step_by(std::mem::size_of::<u64>())
-                {
-                    visit_bits(*(ptr.add(offset) as *const u64), visit);
+                for slot in generator_capture_slots(ptr) {
+                    visit_bits(slot.read(), visit);
                 }
             }
             HeapLifecycleHandler::AsyncGenerator => {
@@ -912,6 +912,7 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
             | HeapLifecycleHandler::Complex
             | HeapLifecycleHandler::NotImplemented
             | HeapLifecycleHandler::Ellipsis
+            | HeapLifecycleHandler::EncodingMap
             | HeapLifecycleHandler::ListInt
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
@@ -1004,7 +1005,7 @@ pub(crate) unsafe fn visit_bare_container_values<V: FnMut(u64)>(
 /// Enumerate physical C ownership once, retaining both managed and native edges.
 pub(crate) unsafe fn visit_physical_owned_edges<V>(ptr: *mut u8, visit: &mut V)
 where
-    V: FnMut(molt_cpython_abi::NativeGcEdge) + ?Sized,
+    V: FnMut(NativeGcEdge) + ?Sized,
 {
     if unsafe { (*header_from_obj_ptr(ptr)).has_flag(HEADER_FLAG_HAS_ABI_VIEW) } {
         molt_cpython_abi::bridge::GLOBAL_BRIDGE
@@ -1023,11 +1024,7 @@ where
 {
     unsafe {
         visit_payload_owned_values(py, ptr, &mut |bits| {
-            visit(molt_cpython_abi::NativeGcEdge {
-                kind: molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8,
-                reserved: [0; 7],
-                value: bits,
-            })
+            visit(NativeGcEdge::ManagedHandle(bits))
         });
         visit_physical_owned_edges(ptr, visit);
         if object_type_id(ptr) == super::TYPE_ID_MEMORYVIEW
@@ -1070,8 +1067,8 @@ pub(crate) unsafe fn visit_owned_values(
         // Opaque C module state retires through its callbacks. Only declared
         // runtime-owned module slots use the managed sink.
         visit_local_owned_gc_edges(py, ptr, &mut |edge| {
-            if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8 {
-                visit_bits(edge.value, visit);
+            if let NativeGcEdge::ManagedHandle(bits) = edge {
+                visit_bits(bits, visit);
             }
         });
     }
@@ -1088,8 +1085,8 @@ pub(crate) unsafe fn visit_owned_edges<V: FnMut(*mut u8) + ?Sized>(
 ) {
     unsafe {
         visit_local_owned_gc_edges(py, ptr, &mut |edge| {
-            if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8
-                && let Some(child) = obj_from_bits(edge.value).as_ptr()
+            if let NativeGcEdge::ManagedHandle(bits) = edge
+                && let Some(child) = obj_from_bits(bits).as_ptr()
             {
                 visit(child);
             }
@@ -1164,8 +1161,8 @@ pub(crate) unsafe fn detached_managed_edge_count(py: &PyToken<'_>, ptr: *mut u8)
                     visit_class_shaped_values(py, ptr, &mut count_value);
                 }
                 visit_physical_owned_edges(ptr, &mut |edge| {
-                    if edge.kind == molt_cpython_abi::NativeGcEdgeKind::ManagedHandle as u8 {
-                        count_value(edge.value);
+                    if let NativeGcEdge::ManagedHandle(bits) = edge {
+                        count_value(bits);
                     }
                 });
             }
@@ -1221,11 +1218,11 @@ pub(crate) enum TerminalRetirement {
 pub(crate) unsafe fn terminal_retirement(
     ptr: *mut u8,
     header_flags: u32,
-    aux_kind: u16,
+    aux_kind: super::HeaderAuxKind,
 ) -> TerminalRetirement {
     const SIDE_OWNERS: u32 =
         HEADER_FLAG_HAS_ABI_VIEW | super::HEADER_FLAG_HAS_WEAKREF | crate::HEADER_FLAG_SPAWN_RETAIN;
-    if header_flags & SIDE_OWNERS != 0 || aux_kind == super::HEADER_AUX_KIND_SIDECAR {
+    if header_flags & SIDE_OWNERS != 0 || aux_kind == super::HeaderAuxKind::Sidecar {
         return TerminalRetirement::Detach;
     }
     unsafe {
@@ -1271,16 +1268,12 @@ pub(crate) unsafe fn terminal_retirement(
                 | HeapLifecycleHandler::Dict
                 | HeapLifecycleHandler::Exception,
             ) => TerminalRetirement::ReleaseInPlace,
-            Some(HeapLifecycleHandler::Slice) => no_heap_words([
-                super::layout::slice_start_bits(ptr),
-                super::layout::slice_stop_bits(ptr),
-                super::layout::slice_step_bits(ptr),
-            ]),
-            Some(HeapLifecycleHandler::Range) => no_heap_words([
-                super::layout::range_start_bits(ptr),
-                super::layout::range_stop_bits(ptr),
-                super::layout::range_step_bits(ptr),
-            ]),
+            Some(HeapLifecycleHandler::Slice) => {
+                no_heap_words((*ptr.cast::<SlicePayload>()).owned_values())
+            }
+            Some(HeapLifecycleHandler::Range) => {
+                no_heap_words((*ptr.cast::<RangePayload>()).owned_values())
+            }
             // A leaf payload holds bytes or machine words, never a reference:
             // `visit_payload_owned_values`, `clear_cycle_edges_with_sink` and
             // `detach_terminal_owned_edges` do nothing for these kinds, and
@@ -1493,15 +1486,22 @@ pub(crate) unsafe fn terminal_detach_capacity(py: &PyToken<'_>, ptr: *mut u8) ->
 pub(crate) unsafe fn detach_generator_owned_edges(ptr: *mut u8, sink: &mut DetachedEdgeSink) {
     unsafe {
         crate::async_rt::generators::generator_clear(ptr);
-        for offset in crate::GEN_EDGE_OFFSETS {
-            sink.detach_if_heap(super::payload_refs::take(ptr, offset));
+        for slot in molt_codegen_abi::GeneratorEdgeSlot::ALL {
+            sink.detach_if_heap(super::payload_refs::take(ptr, slot.byte_offset()));
         }
-        let payload_size = super::object_payload_size(ptr);
-        debug_assert_eq!(payload_size % std::mem::size_of::<u64>(), 0);
-        for offset in (crate::GEN_CONTROL_SIZE..payload_size).step_by(std::mem::size_of::<u64>()) {
-            sink.detach_if_heap(super::payload_refs::take(ptr, offset));
+        let none = MoltObject::none().bits();
+        for slot in generator_capture_slots(ptr) {
+            sink.detach_if_heap(slot.replace(none));
         }
     }
+}
+
+unsafe fn generator_capture_slots(ptr: *mut u8) -> impl Iterator<Item = *mut u64> {
+    let payload_size = unsafe { super::object_payload_size(ptr) };
+    debug_assert_eq!(payload_size % SEQUENCE_STORAGE_WORD_BYTES, 0);
+    (molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize..payload_size)
+        .step_by(SEQUENCE_STORAGE_WORD_BYTES)
+        .map(move |offset| unsafe { ptr.add(offset).cast() })
 }
 
 /// Close a native coroutine that has never entered its compiled body. The
@@ -1567,14 +1567,14 @@ unsafe fn clear_class_shaped_edges(py: &PyToken<'_>, ptr: *mut u8, sink: &mut De
 unsafe fn clear_wrapper_prefix_edges(py: &PyToken<'_>, ptr: *mut u8, sink: &mut DetachedEdgeSink) {
     let kind = super::layout::WrapperKind::from_type_id(unsafe { object_type_id(ptr) })
         .expect("wrapper lifecycle handler requires wrapper storage");
-    for index in 0..kind.reference_words() {
+    for &slot in kind.reference_slots() {
         // Every published wrapper proved these defaults available during its
         // unpublished construction. Losing the immortal missing singleton here
         // would violate that representation invariant; never reinterpret it as
         // an explicitly stored None.
-        let cleared = super::layout::wrapper_empty_reference_bits(py, kind, index)
+        let cleared = super::layout::wrapper_empty_reference_bits(py, slot)
             .unwrap_or_else(|| std::process::abort());
-        let slot = unsafe { ptr.cast::<u64>().add(index) };
+        let slot = unsafe { slot.address(ptr) };
         let old = unsafe { slot.replace(cleared) };
         if old != 0 && !crate::is_missing_bits(py, old) {
             sink.detach_if_heap(old);
@@ -1673,17 +1673,6 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
     sink: &mut DetachedEdgeSink,
 ) {
     #[inline]
-    unsafe fn detach_slots<const N: usize>(ptr: *mut u8, slots: [usize; N]) -> [u64; N] {
-        let none = MoltObject::none().bits();
-        let mut detached = [0; N];
-        for (index, slot) in slots.into_iter().enumerate() {
-            let target = unsafe { ptr.add(slot * std::mem::size_of::<u64>()) as *mut u64 };
-            detached[index] = unsafe { target.replace(none) };
-        }
-        detached
-    }
-
-    #[inline]
     fn detach(sink: &mut DetachedEdgeSink, detached: impl IntoIterator<Item = u64>) {
         for bits in detached {
             sink.detach_if_heap(bits);
@@ -1750,8 +1739,8 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
                 if !table.is_null() {
                     (*table).clear();
                 }
-                crate::set_storage(ptr).live = 0;
-                crate::set_storage(ptr).fill = 0;
+                (*crate::set_storage_ptr(ptr)).live = 0;
+                (*crate::set_storage_ptr(ptr)).fill = 0;
                 (*header_from_obj_ptr(ptr)).fetch_and_flags(!HEADER_FLAG_CONTAINS_REFS);
                 if !rows.is_null() {
                     super::backing::tracked_vec_bump_mutation_epoch(rows);
@@ -1794,25 +1783,19 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
                 if !(*super::header_from_obj_ptr(ptr)).has_flag(super::HEADER_FLAG_DEALLOCATING) {
                     super::ops_iter::resolve_deferred_iterator_class(py, ptr);
                 }
-                let target = super::layout::iter_target_bits(ptr);
+                let target = super::layout::iter_take_target_bits(ptr);
                 let cached = super::layout::iter_cached_tuple(ptr);
-                super::layout::iter_set_target_bits(ptr, MoltObject::none().bits());
                 super::layout::iter_set_cached_tuple(ptr, std::ptr::null_mut());
                 if let Some(target_ptr) = obj_from_bits(target).as_ptr()
                     && object_type_id(target_ptr) == super::TYPE_ID_WEAK_CONTAINER_STATE
                 {
-                    let version = super::layout::iter_expected_version(ptr);
-                    if version != super::weak_container::WEAK_ITER_VERSION_UNSTARTED
-                        && version != super::weak_container::WEAK_ITER_VERSION_FINISHED
-                    {
+                    let state = WeakIteratorState::at_payload(ptr);
+                    if matches!((*state).phase(), WeakIteratorPhase::Active(_)) {
                         super::weak_container::weakcontainer_iter_finish_detach(
                             py, target_ptr, sink,
                         );
                     }
-                    super::layout::iter_set_expected_version(
-                        ptr,
-                        super::weak_container::WEAK_ITER_VERSION_FINISHED,
-                    );
+                    (*state).finish();
                 }
                 sink.detach_if_heap(target);
                 if !cached.is_null() {
@@ -1833,7 +1816,11 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
                     None,
                 );
                 sink.detach_if_heap(std::mem::replace(&mut *dictionary, 0));
-                detach(sink, detach_slots(ptr, [3, 4, 6, 7, 9, 11]));
+                detach(
+                    sink,
+                    molt_codegen_abi::FUNCTION_RETIRE_PREFIX_SLOTS
+                        .map(|slot| slot.address(ptr).replace(MoltObject::none().bits())),
+                );
                 if (*header_from_obj_ptr(ptr)).has_flag(HEADER_FLAG_HAS_ABI_VIEW)
                     && let Some(fields) = molt_cpython_abi::bridge::GLOBAL_BRIDGE
                         .clear_owned_c_fields(MoltObject::from_ptr(ptr).bits())
@@ -1862,7 +1849,10 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             }
             HeapLifecycleHandler::Module => {
                 clear_class_shaped_edges(py, ptr, sink);
-                detach(sink, detach_slots(ptr, [0]));
+                sink.detach_if_heap(super::layout::module_replace_name_bits(
+                    ptr,
+                    MoltObject::none().bits(),
+                ));
                 crate::c_api::c_api_module_detach_handle_slots(py, ptr, |bits| {
                     sink.detach_if_heap(bits)
                 });
@@ -1948,6 +1938,7 @@ pub(crate) unsafe fn clear_cycle_edges_with_sink(
             | HeapLifecycleHandler::NotImplemented
             | HeapLifecycleHandler::Code
             | HeapLifecycleHandler::Ellipsis
+            | HeapLifecycleHandler::EncodingMap
             | HeapLifecycleHandler::ListInt
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
@@ -1975,15 +1966,10 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
     sink: &mut DetachedEdgeSink,
 ) {
     #[inline]
-    unsafe fn detach_slots(
-        ptr: *mut u8,
-        slots: impl IntoIterator<Item = usize>,
-        sink: &mut DetachedEdgeSink,
-    ) {
+    unsafe fn detach_slots(slots: impl IntoIterator<Item = *mut u64>, sink: &mut DetachedEdgeSink) {
         let none = MoltObject::none().bits();
         for slot in slots {
-            let target = unsafe { ptr.add(slot * std::mem::size_of::<u64>()) as *mut u64 };
-            sink.detach_if_heap(unsafe { target.replace(none) });
+            sink.detach_if_heap(unsafe { slot.replace(none) });
         }
     }
 
@@ -2022,8 +2008,8 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 if !table.is_null() {
                     (*table).clear();
                 }
-                crate::set_storage(ptr).live = 0;
-                crate::set_storage(ptr).fill = 0;
+                (*crate::set_storage_ptr(ptr)).live = 0;
+                (*crate::set_storage_ptr(ptr)).fill = 0;
                 (*header_from_obj_ptr(ptr)).fetch_and_flags(!HEADER_FLAG_CONTAINS_REFS);
                 if !rows.is_null() {
                     super::backing::tracked_vec_bump_mutation_epoch(rows);
@@ -2037,11 +2023,22 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             }
             HeapLifecycleHandler::DictKeysView
             | HeapLifecycleHandler::DictValuesView
-            | HeapLifecycleHandler::DictItemsView
-            | HeapLifecycleHandler::Reversed => detach_slots(ptr, [0], sink),
+            | HeapLifecycleHandler::DictItemsView => {
+                let view = &mut *ptr.cast::<DictionaryViewPayload>();
+                sink.detach_if_heap(std::mem::replace(
+                    &mut view.dictionary,
+                    MoltObject::none().bits(),
+                ));
+            }
+            HeapLifecycleHandler::Reversed => {
+                sink.detach_if_heap(super::layout::iter_take_target_bits(ptr));
+            }
             HeapLifecycleHandler::Union => {
-                sink.detach_if_heap(super::layout::union_type_take_parameters(ptr));
-                detach_slots(ptr, [0], sink);
+                let union = &mut *ptr.cast::<UnionPayload>();
+                sink.detach_if_heap(union.parameters.take());
+                for edge in union.take_arguments() {
+                    sink.detach_if_heap(edge);
+                }
             }
             HeapLifecycleHandler::BoundMethod => {
                 for edge in super::layout::bound_method_take_edges(ptr) {
@@ -2049,13 +2046,33 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 }
             }
             HeapLifecycleHandler::GenericAlias => {
-                sink.detach_if_heap(super::layout::generic_alias_take_parameters(ptr));
-                detach_slots(ptr, [0, 1], sink);
+                let alias = &mut *ptr.cast::<GenericAliasPayload>();
+                sink.detach_if_heap(alias.parameters.take());
+                for edge in alias.take_arguments() {
+                    sink.detach_if_heap(edge);
+                }
             }
-            HeapLifecycleHandler::Filter => detach_slots(ptr, [0, 1], sink),
-            HeapLifecycleHandler::Super => detach_slots(ptr, [0, 1, 2], sink),
-            HeapLifecycleHandler::Slice | HeapLifecycleHandler::Range => {
-                detach_slots(ptr, [0, 1, 2], sink)
+            HeapLifecycleHandler::Filter => {
+                let payload = &mut *ptr.cast::<molt_codegen_abi::FilterPayload>();
+                let none = MoltObject::none().bits();
+                sink.detach_if_heap(std::mem::replace(&mut payload.function, none));
+                sink.detach_if_heap(std::mem::replace(&mut payload.iterator, none));
+            }
+            HeapLifecycleHandler::Super => {
+                let payload = &mut *ptr.cast::<molt_codegen_abi::SuperPayload>();
+                for bits in payload.take_owned(MoltObject::none().bits()) {
+                    sink.detach_if_heap(bits);
+                }
+            }
+            HeapLifecycleHandler::Slice => {
+                for edge in (*ptr.cast::<SlicePayload>()).take_owned(MoltObject::none().bits()) {
+                    sink.detach_if_heap(edge);
+                }
+            }
+            HeapLifecycleHandler::Range => {
+                for edge in (*ptr.cast::<RangePayload>()).take_owned(MoltObject::none().bits()) {
+                    sink.detach_if_heap(edge);
+                }
             }
             HeapLifecycleHandler::Memoryview => {
                 let view = super::memoryview_ptr(ptr);
@@ -2071,11 +2088,12 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 ));
             }
             HeapLifecycleHandler::Enumerate => {
-                detach_slots(ptr, [0, 1], sink);
-                let inner = super::layout::enumerate_cached_inner(ptr);
-                let outer = super::layout::enumerate_cached_outer(ptr);
-                super::layout::enumerate_set_cached_inner(ptr, std::ptr::null_mut());
-                super::layout::enumerate_set_cached_outer(ptr, std::ptr::null_mut());
+                let payload = &mut *ptr.cast::<molt_codegen_abi::EnumeratePayload>();
+                let none = MoltObject::none().bits();
+                sink.detach_if_heap(std::mem::replace(&mut payload.iterator, none));
+                sink.detach_if_heap(std::mem::replace(&mut payload.index, none));
+                let inner = std::mem::replace(&mut payload.item, std::ptr::null_mut());
+                let outer = std::mem::replace(&mut payload.pair, std::ptr::null_mut());
                 if !inner.is_null() {
                     sink.detach(MoltObject::from_ptr(inner).bits());
                 }
@@ -2084,9 +2102,11 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 }
             }
             HeapLifecycleHandler::CallIter => {
-                detach_slots(ptr, [0, 1], sink);
-                let cached = super::layout::call_iter_cached_tuple(ptr);
-                super::layout::call_iter_set_cached_tuple(ptr, std::ptr::null_mut());
+                let payload = &mut *ptr.cast::<molt_codegen_abi::CallIterPayload>();
+                let none = MoltObject::none().bits();
+                sink.detach_if_heap(std::mem::replace(&mut payload.callable, none));
+                sink.detach_if_heap(std::mem::replace(&mut payload.sentinel, none));
+                let cached = std::mem::replace(&mut payload.pair, std::ptr::null_mut());
                 if !cached.is_null() {
                     sink.detach(MoltObject::from_ptr(cached).bits());
                 }
@@ -2106,15 +2126,19 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
                 sink.detach_if_heap(result);
             }
             HeapLifecycleHandler::Map => {
-                sink.detach_if_heap((ptr as *mut u64).replace(MoltObject::none().bits()));
-                let iters = super::layout::map_iters_ptr(ptr);
+                let payload =
+                    &mut *ptr.cast::<molt_codegen_abi::MapPayload<super::molt_vec::MoltVec<u64>>>();
+                sink.detach_if_heap(std::mem::replace(
+                    &mut payload.function,
+                    MoltObject::none().bits(),
+                ));
+                let iters = payload.iterators;
                 if !iters.is_null() {
                     for bits in std::mem::take(&mut *iters) {
                         sink.detach_if_heap(bits);
                     }
                 }
-                let cached = super::layout::map_cached_tuple(ptr);
-                super::layout::map_set_cached_tuple(ptr, std::ptr::null_mut());
+                let cached = std::mem::replace(&mut payload.pair, std::ptr::null_mut());
                 if !cached.is_null() {
                     sink.detach(MoltObject::from_ptr(cached).bits());
                 }
@@ -2122,20 +2146,26 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             HeapLifecycleHandler::TracebackPayload => {
                 sink.detach_if_heap(crate::builtins::frames::traceback_release_identity(ptr));
                 detach_slots(
-                    ptr,
-                    crate::builtins::frames::TRACEBACK_PAYLOAD_OWNED_SLOTS,
+                    molt_codegen_abi::TRACEBACK_PAYLOAD_OWNED_SLOTS.map(|slot| slot.address(ptr)),
                     sink,
                 );
             }
             HeapLifecycleHandler::Code => {
-                crate::builtins::types::dataclasses::drop_code_init_plan(ptr);
+                super::code_auxiliary::detach(ptr, |bits| sink.detach_if_heap(bits));
                 detach_slots(
-                    ptr,
-                    [0, 1, 3, 4, 5, 12, 13, 14, 15, 16, 19, 20, 22, 23, 24],
+                    molt_codegen_abi::CODE_OWNED_SLOTS.map(|slot| slot.address(ptr)),
                     sink,
                 );
             }
-            HeapLifecycleHandler::NativeDescriptor => detach_slots(ptr, [0, 1, 2, 3, 4, 5], sink),
+            HeapLifecycleHandler::NativeDescriptor => {
+                let payload = ptr.cast::<molt_codegen_abi::NativeDescriptorPayload>();
+                let references = &raw mut (*payload).references;
+                detach_slots(
+                    molt_codegen_abi::NativeDescriptorReference::ALL
+                        .map(|slot| slot.address(references)),
+                    sink,
+                );
+            }
             HeapLifecycleHandler::ListBuilder => {
                 let values = *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>);
                 if !values.is_null() {
@@ -2178,6 +2208,7 @@ pub(crate) unsafe fn detach_terminal_owned_edges(
             | HeapLifecycleHandler::Complex
             | HeapLifecycleHandler::NotImplemented
             | HeapLifecycleHandler::Ellipsis
+            | HeapLifecycleHandler::EncodingMap
             | HeapLifecycleHandler::ListInt
             | HeapLifecycleHandler::Float
             | HeapLifecycleHandler::ListBool
@@ -2268,7 +2299,7 @@ mod detach_sink_tests {
                 for ptr in leaves {
                     assert!(!ptr.is_null());
                     let flags = (*header_from_obj_ptr(ptr)).load_synchronized_flags();
-                    let aux = super::super::object_aux_snapshot(ptr).kind;
+                    let aux = (*super::super::header_from_obj_ptr(ptr)).aux_kind;
                     assert_eq!(
                         terminal_retirement(ptr, flags, aux),
                         TerminalRetirement::ClassEdgeOnly,
@@ -2281,7 +2312,7 @@ mod detach_sink_tests {
                 // A list of references is not a leaf.
                 let list = crate::alloc_list(py, &[]);
                 let flags = (*header_from_obj_ptr(list)).load_synchronized_flags();
-                let aux = super::super::object_aux_snapshot(list).kind;
+                let aux = (*super::super::header_from_obj_ptr(list)).aux_kind;
                 assert_eq!(
                     terminal_retirement(list, flags, aux),
                     TerminalRetirement::ReleaseInPlace

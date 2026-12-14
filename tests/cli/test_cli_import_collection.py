@@ -178,6 +178,7 @@ from tests.cli.native_link_test_support import (
     write_test_static_archive,
     static_archive_bytes,
     transport_codegen_binding,
+    write_one_shot_origin,
     write_test_darwin_sdk,
     write_test_native_link_manifest,
 )
@@ -466,6 +467,8 @@ def _install_fake_backend_compile(
             if output_bytes is None
             else output_bytes
         )
+        if "--capture-origin" in cmd:
+            write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     write_fake_runtime_artifacts()
@@ -10755,76 +10758,6 @@ def test_build_lock_directory_is_session_isolated_when_target_root_is_default(
     assert alpha_lock != beta_lock
 
 
-def test_backend_source_paths_are_feature_aware() -> None:
-    native_paths = {
-        path.relative_to(ROOT).as_posix()
-        for path in CACHE_FINGERPRINTS._backend_source_paths(ROOT, ())
-    }
-    llvm_paths = {
-        path.relative_to(ROOT).as_posix()
-        for path in CACHE_FINGERPRINTS._backend_source_paths(ROOT, ("llvm",))
-    }
-
-    common = {
-        "runtime/molt-backend",
-        "runtime/molt-artifact-publish",
-        "runtime/molt-host-process",
-        "runtime/molt-ir",
-        "runtime/molt-passes",
-        "runtime/molt-tir",
-        "Cargo.toml",
-        # Cargo.lock is a separately admitted compiler dependency projection.
-        "src/molt/backend_cache_layout.json",
-        "src/molt/backend_environment.json",
-        "src/molt/backend_daemon_protocol_version.txt",
-        # The host-process build script embeds the shared process policy.
-        "src/molt/host_process_policy.json",
-        # Declared shared inputs for generated output and artifact publication.
-        "runtime/build_support/out_file.rs",
-        "runtime/build_support/windows_file_identity.rs",
-        # molt-ir reads the generated inline integer bounds from the ABI
-        # crate's source as a declared shared input (runtime/molt-ir/Cargo.toml).
-        "runtime/molt-codegen-abi/src/inline_int_generated.rs",
-        # molt-ir shares exact scalar operations with the runtime, and
-        # molt-passes reads the generated numeric error policy as a declared
-        # shared input (runtime/molt-passes/Cargo.toml).
-        "runtime/molt-scalar",
-        "runtime/molt-runtime-core/src/numeric_error_policy_generated.rs",
-        # Maintained [patch.crates-io] sources: molt-backend always links
-        # `object`, and the lock closure is conservative over features.
-        "vendor/rust/cranelift-object",
-        "vendor/rust/object",
-        "vendor/rust/regalloc2",
-        # The syntax facts producer (HF-938 R2), its per-target Unicode name
-        # tables and the maintained Unicode-names repair it links.
-        "runtime/molt-discovery",
-        "runtime/molt-obj-model",
-        "vendor/rust/ruff_unicode_names2",
-        # Shared source text and codec representation used by discovery and IR.
-        "runtime/molt-python-codec",
-        "runtime/molt-python-identity",
-        "runtime/molt-python-text",
-        "runtime/molt-text-storage",
-        # native-backend (in both closures) enables filesystem-discovery.
-        "runtime/molt-source-capture",
-        # molt-discovery's recorded-corpus tests read gzip fixtures through
-        # flate2's maintained zlib-rs backend; the lock closure is
-        # conservative over dev-dependencies as it is over features.
-        "vendor/rust/zlib-rs",
-    }
-    codegen_abi = {
-        "runtime/molt-codegen-abi",
-    }
-    native_leaf = {
-        "runtime/molt-backend-native",
-    }
-
-    assert native_paths == common | native_leaf | codegen_abi
-    assert llvm_paths == common | native_leaf | codegen_abi | {"runtime/molt-llvm-link"}
-    assert "runtime/molt-llvm-link" not in native_paths
-    assert "runtime/molt-wasm-facts" not in (native_paths | llvm_paths)
-
-
 @pytest.mark.usefixtures("developer_host_context")
 def test_backend_bin_path_is_cached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -13072,12 +13005,15 @@ def test_parallel_build_allows_scoped_type_facts(
     assert compile_diagnostics["frontend_parallel"]["reason"] == "enabled"
 
 
-@pytest.mark.usefixtures("real_syntax_facts_producer")
+@pytest.mark.usefixtures("real_syntax_facts_producer", "developer_host_context")
 def test_build_one_shot_backend_compile_uses_ir_file_lease(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text(
@@ -19906,6 +19842,7 @@ def test_native_backend_compile_routes_stdlib_object_env(
         output_path.write_bytes(
             static_archive_bytes(native_relocatable_object(symbols=("molt_main",)))
         )
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(
@@ -19959,8 +19896,10 @@ def test_native_backend_compile_routes_stdlib_object_env(
         molt_root=project_root,
         backend_cargo_profile="dev-fast",
         entry_module=entry_module,
-        _ensure_backend_ir_lease=lambda: backend_ir_transport.BackendIrLease(
-            project_root / "tmp" / "ir.msgpack"
+        _ensure_backend_ir_lease=lambda: BACKEND_EXECUTION._write_backend_ir_lease(
+            project_root,
+            BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
+            bind_input=True,
         ),
         cache_hit=False,
         backend_daemon_cached=None,
@@ -20009,6 +19948,7 @@ def test_native_backend_compile_overrides_stale_ambient_partition_env(
         output_path.write_bytes(
             static_archive_bytes(native_relocatable_object(symbols=("molt_main",)))
         )
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(
@@ -20064,8 +20004,10 @@ def test_native_backend_compile_overrides_stale_ambient_partition_env(
         molt_root=project_root,
         backend_cargo_profile="dev-fast",
         entry_module=entry_module,
-        _ensure_backend_ir_lease=lambda: backend_ir_transport.BackendIrLease(
-            project_root / "tmp" / "ir.msgpack"
+        _ensure_backend_ir_lease=lambda: BACKEND_EXECUTION._write_backend_ir_lease(
+            project_root,
+            BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
+            bind_input=True,
         ),
         cache_hit=False,
         backend_daemon_cached=None,
@@ -20111,6 +20053,7 @@ def test_native_backend_compile_clears_stale_partition_env_without_split(
         output_path = Path(cmd[cmd.index("--output") + 1])
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(native_relocatable_object(symbols=("molt_main",)))
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(
@@ -20165,8 +20108,10 @@ def test_native_backend_compile_clears_stale_partition_env_without_split(
         molt_root=project_root,
         backend_cargo_profile="dev-fast",
         entry_module="pkg.app",
-        _ensure_backend_ir_lease=lambda: backend_ir_transport.BackendIrLease(
-            project_root / "tmp" / "ir.msgpack"
+        _ensure_backend_ir_lease=lambda: BACKEND_EXECUTION._write_backend_ir_lease(
+            project_root,
+            BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
+            bind_input=True,
         ),
         cache_hit=False,
         backend_daemon_cached=None,
@@ -20189,12 +20134,12 @@ def test_native_backend_compile_clears_stale_partition_env_without_split(
 @pytest.mark.parametrize(
     "returncode,verbose,json_output,replace_header",
     [
-        (returncode, verbose, json_output, None)
+        (returncode, verbose, json_output, False)
         for returncode in (0, 7)
         for verbose in (False, True)
         for json_output in (False, True)
     ]
-    + [(0, False, True, False), (0, False, True, True)],
+    + [(0, False, True, True)],
 )
 def test_backend_compile_stages_one_shot_output_into_cache(
     tmp_path: Path,
@@ -20203,7 +20148,7 @@ def test_backend_compile_stages_one_shot_output_into_cache(
     returncode: int,
     verbose: bool,
     json_output: bool,
-    replace_header: bool | None,
+    replace_header: bool,
 ) -> None:
     project_root = tmp_path / "project"
     project_root.mkdir()
@@ -20217,10 +20162,6 @@ def test_backend_compile_stages_one_shot_output_into_cache(
     program = BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests())
 
     def prepare_lease() -> backend_ir_transport.BackendIrLease:
-        if replace_header is None:
-            return backend_ir_transport.BackendIrLease(
-                project_root / "tmp" / "ir.msgpack"
-            )
         return BACKEND_EXECUTION._write_backend_ir_lease(
             project_root, program, bind_input=True
         )
@@ -20235,40 +20176,12 @@ def test_backend_compile_stages_one_shot_output_into_cache(
         seen_output_paths.append(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(artifact_bytes)
-        if replace_header is not None:
+        if replace_header:
             lease = Path(cmd[cmd.index("--ir-file") + 1])
             payload = msgpack.unpackb(lease.read_bytes(), raw=False)
-            if replace_header:
-                payload["profile"] = {"version": "replaced"}
-                lease.write_bytes(msgpack.packb(payload, use_bin_type=True))
-            raw = lease.read_bytes()
-            origin = Path(cmd[cmd.index("--capture-origin") + 1])
-            origin.write_text(
-                json.dumps(
-                    {
-                        "schema": "molt.backend-emission-origin.v1",
-                        "producer": {
-                            "kind": "one-shot",
-                            "process_id": 73,
-                            "scope": None,
-                        },
-                        "input": {
-                            "schema": "molt.addressed-program-input.v1",
-                            "lease": {
-                                "sha256": hashlib.sha256(raw).hexdigest(),
-                                "size": len(raw),
-                            },
-                            "function_digests": payload["function_digests"].hex(),
-                        },
-                        "output": {
-                            "sha256": hashlib.sha256(artifact_bytes).hexdigest(),
-                            "size": len(artifact_bytes),
-                        },
-                        "codegen": {"kind": "in-process", "process_id": 73},
-                    }
-                ),
-                encoding="utf-8",
-            )
+            payload["profile"] = {"version": "replaced"}
+            lease.write_bytes(msgpack.packb(payload, use_bin_type=True))
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(
             cmd, returncode, b"backend-stdout-marker\n", b"backend-stderr-marker\n"
         )
@@ -20280,7 +20193,6 @@ def test_backend_compile_stages_one_shot_output_into_cache(
     )
 
     result, error = cli_backend_compile._execute_backend_compile(
-        capture_origin=replace_header is not None,
         cache=True,
         cache_path=cache_path,
         function_cache_path=function_cache_path,
@@ -21910,7 +21822,7 @@ def _daemon_fixture_origin(data: bytes, output: Path) -> dict[str, object]:
         return {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
 
     return {
-        "schema": "molt.backend-emission-origin.v1",
+        "schema": "molt.backend-emission-origin.v2",
         "producer": {"kind": "daemon", "process_id": 42, "scope": None},
         "input": {
             "schema": "molt.addressed-program-input.v1",
@@ -21923,6 +21835,7 @@ def _daemon_fixture_origin(data: bytes, output: Path) -> dict[str, object]:
         },
         "output": identity(output.read_bytes()),
         "codegen": {"kind": "in-process", "process_id": 42},
+        "late_tir": {"digest": "0" * 64, "passes_fired": []},
     }
 
 

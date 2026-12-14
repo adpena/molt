@@ -9,6 +9,5 @@ The first tranche intentionally keeps implementation ownership unchanged:
 - enjoice remains the current source for the local experiment artifact tree.
 - Large weight blobs are external artifacts and must not be committed here.
 
-Tests should depend on `tests.helpers.falcon_ocr_paths` instead of hardcoded
-absolute paths so the artifact root can move to this directory in one future
-change.
+The tests that read this artifact tree are deleted with the tinygrad substitute
+tests (HF-615).

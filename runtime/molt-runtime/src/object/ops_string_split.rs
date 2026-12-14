@@ -126,7 +126,7 @@ unsafe fn validate_explicit_string_split_args(
 ) -> Option<(*mut u8, *mut u8)> {
     unsafe {
         Some((
-            validate_string_receiver(_py, hay_bits, "split")?,
+            validate_string_receiver(_py, hay_bits, NameId::Split)?,
             validate_string_split_separator(_py, needle_bits)?,
         ))
     }
@@ -473,7 +473,11 @@ fn string_split_impl(
 ) -> u64 {
     // Descriptor admission precedes user code. Separator validation and every
     // storage borrow follow __index__, which may mutate a separator's owner.
-    let method = if from_right { "rsplit" } else { "split" };
+    let method = if from_right {
+        NameId::Rsplit
+    } else {
+        NameId::Split
+    };
     let Some(hay_ptr) = validate_string_receiver(_py, hay_bits, method) else {
         return MoltObject::none().bits();
     };
@@ -782,10 +786,10 @@ mod split_contract_tests {
             let mut kind = NativeType::subtype(&raw mut PyBaseObject_Type, c"JoinCustodyProbe");
             kind.tp_dealloc = Some(join_custody_drop);
             let mut slots = PyBufferProcs {
-                bf_getbuffer: join_custody_get as *const () as *mut _,
-                bf_releasebuffer: join_custody_release as *const () as *mut _,
+                bf_getbuffer: Some(join_custody_get),
+                bf_releasebuffer: Some(join_custody_release),
             };
-            kind.tp_as_buffer = (&raw mut slots).cast();
+            kind.tp_as_buffer = &raw mut slots;
             assert_eq!(unsafe { kind.ready() }, 0);
             for (kind_id, join) in [
                 (
@@ -802,10 +806,7 @@ mod split_contract_tests {
                     let mut objects = Vec::new();
                     for (id, byte) in [(1, b'a'), (2, b'c')] {
                         let object = Box::into_raw(Box::new(JoinCustodyProbe {
-                            object: PyObject {
-                                ob_refcnt: 1,
-                                ob_type: &raw mut *kind,
-                            },
+                            object: PyObject::new(1, &raw mut *kind),
                             id,
                             byte,
                         }))
@@ -879,7 +880,7 @@ mod split_contract_tests {
                         pfunc: join_release as *const () as *mut std::ffi::c_void,
                     },
                     PyType_Slot {
-                        slot: 0,
+                        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                         pfunc: std::ptr::null_mut(),
                     },
                 ];

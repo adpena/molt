@@ -65,6 +65,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
     options.module_registry = backend.module_registry.take();
     drop(backend);
     let total_batches = plan.batches.len();
+    let late_tir = plan.archive.late_tir;
     options.app_callable_manifest = Some(std::mem::take(&mut plan.archive.callables));
 
     let tmp_dir = super::super::create_native_batch_temp_dir(options.resources)?;
@@ -96,7 +97,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
             && cache.executable_unchanged()?
         {
             if let (Some(record), Some(keys)) = (plan_record.as_mut(), keys) {
-                record.publish(&keys)?;
+                record.publish(&keys, late_tir)?;
             }
             #[cfg(molt_backend_daemon)]
             if let Some(resident) = options.terminal_batch_cache {
@@ -125,5 +126,6 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
         batch_count: total_batches,
         codegen: crate::backend_process::origin::CodegenOrigin::NativeWorkers { workers },
         output,
+        late_tir,
     })
 }

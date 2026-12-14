@@ -1,4 +1,5 @@
 use super::*;
+use molt_codegen_abi::IoEvents;
 mod abi;
 use abi::*;
 
@@ -31,70 +32,31 @@ fn host_resolver_failure(code: i32, system_error: std::io::Error) -> HostResolve
     }
 }
 
-fn decode_sockaddr(buf: &[u8]) -> Result<SockAddr> {
-    if buf.len() < 4 {
-        bail!("sockaddr buffer too small");
-    }
-    let family = u16::from_le_bytes([buf[0], buf[1]]) as i32;
-    use guest_socket_abi::GuestAddressFamily as Family;
-    let family = match Family::from_wire(family) {
-        Some(family) => family,
-        None => bail!("unknown guest address family"),
-    };
-    let family = match family {
-        Family::AF_INET => guest_socket_abi::AF_INET,
-        Family::AF_INET6 => guest_socket_abi::AF_INET6,
-        Family::AF_UNIX | Family::AF_UNSPEC => bail!("unsupported guest sockaddr family"),
-    };
-    let port = u16::from_le_bytes([buf[2], buf[3]]);
-    if family == guest_socket_abi::AF_INET {
-        if buf.len() < 8 {
-            bail!("invalid IPv4 sockaddr");
+fn decode_sockaddr(bytes: &[u8]) -> Result<SockAddr> {
+    use guest_socket_abi::GuestSocketAddressError as Error;
+
+    match guest_socket_abi::decode_guest_socket_address(bytes) {
+        Ok(address) => Ok(SockAddr::from(address)),
+        Err(error) => {
+            let message = match error {
+                Error::ShortPrefix => "sockaddr buffer too small",
+                Error::ShortIpv4 => "invalid IPv4 sockaddr",
+                Error::ShortIpv6 => "invalid IPv6 sockaddr",
+                Error::UnknownFamily => "unknown guest address family",
+                Error::UnsupportedFamily(_) => "unsupported guest sockaddr family",
+            };
+            bail!("{message}");
         }
-        let mut octets = [0u8; 4];
-        octets.copy_from_slice(&buf[4..8]);
-        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(octets), port));
-        return Ok(SockAddr::from(addr));
     }
-    if family == guest_socket_abi::AF_INET6 {
-        if buf.len() < 28 {
-            bail!("invalid IPv6 sockaddr");
-        }
-        let flowinfo = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-        let scope_id = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        let mut octets = [0u8; 16];
-        octets.copy_from_slice(&buf[12..28]);
-        let addr = SocketAddr::V6(SocketAddrV6::new(
-            Ipv6Addr::from(octets),
-            port,
-            flowinfo,
-            scope_id,
-        ));
-        return Ok(SockAddr::from(addr));
-    }
-    bail!("unsupported address family");
 }
 
 fn encode_sockaddr(addr: &SockAddr) -> Result<Vec<u8>> {
-    let Some(socket_addr) = addr.as_socket() else {
+    let Some(address) = addr.as_socket() else {
         bail!("unsupported sockaddr");
     };
-    let mut out = Vec::new();
-    match socket_addr {
-        SocketAddr::V4(addr) => {
-            out.extend_from_slice(&(guest_socket_abi::AF_INET as u16).to_le_bytes());
-            out.extend_from_slice(&addr.port().to_le_bytes());
-            out.extend_from_slice(&addr.ip().octets());
-        }
-        SocketAddr::V6(addr) => {
-            out.extend_from_slice(&(guest_socket_abi::AF_INET6 as u16).to_le_bytes());
-            out.extend_from_slice(&addr.port().to_le_bytes());
-            out.extend_from_slice(&addr.flowinfo().to_le_bytes());
-            out.extend_from_slice(&addr.scope_id().to_le_bytes());
-            out.extend_from_slice(&addr.ip().octets());
-        }
-    }
-    Ok(out)
+    Ok(guest_socket_abi::encode_guest_socket_address(address)
+        .as_ref()
+        .to_vec())
 }
 
 fn encode_addrinfo_entries(entries: Vec<AddrInfoEntry>) -> Vec<u8> {
@@ -405,12 +367,12 @@ fn socket_get_mut(state: &mut HostState, handle: i64) -> Result<&mut Socket, Gue
         .ok_or(GuestErrno::EBADF)
 }
 
-fn poll_socket(socket: &Socket, events: u32, timeout_ms: i32) -> Result<u32, GuestErrno> {
+fn poll_socket(socket: &Socket, events: IoEvents, timeout_ms: i32) -> Result<IoEvents, GuestErrno> {
     let mut poll_events: i16 = 0;
-    if (events & 1) != 0 {
+    if events.intersects(IoEvents::READ) {
         poll_events |= HOST_POLLIN;
     }
-    if (events & 2) != 0 {
+    if events.intersects(IoEvents::WRITE) {
         poll_events |= HOST_POLLOUT;
     }
     if poll_events == 0 {
@@ -429,22 +391,21 @@ fn poll_socket(socket: &Socket, events: u32, timeout_ms: i32) -> Result<u32, Gue
             return Err(last_socket_error());
         }
         if rc == 0 {
-            return Ok(0);
+            return Ok(IoEvents::NONE);
         }
         let revents = pfd.revents;
-        let mut ready = 0u32;
+        let mut ready = IoEvents::NONE;
         if (revents & HOST_POLLERR) != 0
             || (revents & HOST_POLLHUP) != 0
             || (revents & HOST_POLLNVAL) != 0
         {
-            ready |= 4 | 1 | 2;
-            return Ok(ready);
+            return Ok(IoEvents::ALL);
         }
         if (revents & HOST_POLLIN) != 0 {
-            ready |= 1;
+            ready |= IoEvents::READ;
         }
         if (revents & HOST_POLLOUT) != 0 {
-            ready |= 2;
+            ready |= IoEvents::WRITE;
         }
         Ok(ready)
     }
@@ -461,22 +422,21 @@ fn poll_socket(socket: &Socket, events: u32, timeout_ms: i32) -> Result<u32, Gue
             return Err(last_socket_error());
         }
         if rc == 0 {
-            return Ok(0);
+            return Ok(IoEvents::NONE);
         }
         let revents = pfd.revents;
-        let mut ready = 0u32;
+        let mut ready = IoEvents::NONE;
         if (revents & HOST_POLLERR) != 0
             || (revents & HOST_POLLHUP) != 0
             || (revents & HOST_POLLNVAL) != 0
         {
-            ready |= 4 | 1 | 2;
-            return Ok(ready);
+            return Ok(IoEvents::ALL);
         }
         if (revents & HOST_POLLIN) != 0 {
-            ready |= 1;
+            ready |= IoEvents::READ;
         }
         if (revents & HOST_POLLOUT) != 0 {
-            ready |= 2;
+            ready |= IoEvents::WRITE;
         }
         Ok(ready)
     }
@@ -1626,8 +1586,8 @@ pub(super) fn define_socket_host(
                 Ok(sock) => sock,
                 Err(errno) => return -errno,
             };
-            match poll_socket(socket, events as u32, 0) {
-                Ok(mask) => mask as i32,
+            match poll_socket(socket, IoEvents::from_bits(events as u32), 0) {
+                Ok(mask) => mask.bits() as i32,
                 Err(errno) => -errno,
             }
         },
@@ -1646,9 +1606,9 @@ pub(super) fn define_socket_host(
             } else {
                 timeout_ms as i32
             };
-            match poll_socket(socket, events as u32, timeout) {
+            match poll_socket(socket, IoEvents::from_bits(events as u32), timeout) {
                 Ok(mask) => {
-                    if mask == 0 {
+                    if mask.is_empty() {
                         return -GuestErrno::ETIMEDOUT;
                     }
                     0

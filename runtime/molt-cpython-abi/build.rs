@@ -73,6 +73,8 @@ fn main() {
     let layout_assert = manifest.join("shims/abi_layout_assert.c");
     let abi_include = manifest.join("include");
     let shared_abi_include = manifest.join("../../include/molt/shared");
+    // The runtime is not built per target; it takes the default version header.
+    let version_include = manifest.join("../../include/molt/python-versions/runtime");
     let shim_exports = manifest.join("shims/pyarg_variadic.exports");
     let variadic_export_symbols = variadic_exports::load_variadic_exports(&shim_exports);
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -100,6 +102,7 @@ fn main() {
         .file(&layout_assert)
         .include(&abi_include)
         .include(&shared_abi_include)
+        .include(&version_include)
         // Auto-vectorisation hints for clang/gcc.
         .flag_if_supported("-fvectorize")
         .flag_if_supported("-fslp-vectorize");

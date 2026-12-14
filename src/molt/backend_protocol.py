@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Literal
 
+from molt.build_record_schema_generated import LateTirFacts, PassId
+
 
 BACKEND_DAEMON_PROTOCOL_VERSION = int(
     Path(__file__).with_name("backend_daemon_protocol_version.txt").read_text("ascii")
@@ -28,6 +30,26 @@ def _content(value: object, label: str) -> tuple[str, int]:
     ):
         raise ValueError(f"backend origin {label} content identity is invalid")
     return value["sha256"], value["size"]
+
+
+def _late_tir(value: object) -> LateTirFacts:
+    """The backend's late-TIR facts: a hex digest and fired pass spellings."""
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"digest", "passes_fired"}
+        or not isinstance(value["digest"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", value["digest"]) is None
+        or not isinstance(value["passes_fired"], list)
+        or not all(isinstance(name, str) for name in value["passes_fired"])
+    ):
+        raise ValueError("backend origin late-TIR facts are invalid")
+    try:
+        fired = tuple(PassId[name.upper()] for name in value["passes_fired"])
+    except KeyError as exc:
+        raise ValueError(f"backend origin names an unknown pass: {exc}") from None
+    if list(fired) != sorted(set(fired)):
+        raise ValueError("backend origin fired passes are not in registry order")
+    return LateTirFacts(digest=bytes.fromhex(value["digest"]), passes_fired=fired)
 
 
 def _process_id(value: object) -> int:
@@ -211,13 +233,15 @@ class BackendEmissionOrigin:
     output_sha256: str
     output_size: int
     codegen: BackendCodegenOrigin
+    late_tir: LateTirFacts
 
     @classmethod
     def from_payload(cls, value: object) -> BackendEmissionOrigin:
         if (
             not isinstance(value, dict)
-            or set(value) != {"schema", "producer", "input", "output", "codegen"}
-            or value["schema"] != "molt.backend-emission-origin.v1"
+            or set(value)
+            != {"schema", "producer", "input", "output", "codegen", "late_tir"}
+            or value["schema"] != "molt.backend-emission-origin.v2"
         ):
             raise ValueError("backend emission origin schema is invalid")
         producer = BackendEmissionProducer.from_payload(value["producer"])
@@ -232,16 +256,26 @@ class BackendEmissionOrigin:
                 "application worker origin belongs to another emission scope"
             )
         return cls(
-            producer, input_identity, *_content(value["output"], "output"), codegen
+            producer,
+            input_identity,
+            *_content(value["output"], "output"),
+            codegen,
+            _late_tir(value["late_tir"]),
         )
 
     def payload(self) -> dict[str, object]:
         return {
-            "schema": "molt.backend-emission-origin.v1",
+            "schema": "molt.backend-emission-origin.v2",
             "producer": self.producer.payload(),
             "input": self.input.payload(),
             "output": {"sha256": self.output_sha256, "size": self.output_size},
             "codegen": self.codegen.payload(),
+            "late_tir": {
+                "digest": self.late_tir.digest.hex(),
+                "passes_fired": [
+                    pass_.name.lower() for pass_ in self.late_tir.passes_fired
+                ],
+            },
         }
 
     def verify_output(self, path: Path) -> None:

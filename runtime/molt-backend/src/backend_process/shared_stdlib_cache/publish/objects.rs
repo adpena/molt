@@ -239,10 +239,10 @@ impl NativeObjectCache {
         };
         fields.insert(
             "effective_codegen".into(),
-            molt_backend::SimpleBackend::object_codegen_identity(
+            serde_json::to_value(molt_backend::SimpleBackend::object_codegen_identity(
                 std::sync::Arc::clone(environment),
                 target,
-            ),
+            ))?,
         );
         // Every object key binds this identity, so two builds that print
         // different lines here share no object; the line makes such a miss
@@ -333,7 +333,7 @@ impl NativeObjectCache {
     /// The preterminal application action can outlive a change to the stdlib
     /// archive. Its record names existing objects and never owns object bytes.
     pub(crate) fn application_plan_key(&self, input: &impl Serialize) -> io::Result<String> {
-        self.application_action_key(b"native-application-archive-plan-v2\0", input)
+        self.application_action_key(b"native-application-archive-plan-v3\0", input)
             .map(|key| bytes_to_lower_hex(&key))
     }
 

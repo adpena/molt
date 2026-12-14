@@ -1,6 +1,10 @@
 //! Object-owned PEP 393 exports and the Unicode construction transaction.
 
 use super::*;
+use crate::abi_types::{
+    C_UNICODE_HASH_UNSET, CUnicodeInterning, CUnicodeKind, CUnicodeState, PyASCIIObject,
+    PyCompactUnicodeObject, PyUnicodeObject,
+};
 use crate::api::strings::{PythonStringBytes, push_codepoint_utf8};
 use std::ffi::c_void;
 
@@ -11,11 +15,11 @@ enum UnicodeUnits {
 }
 
 impl UnicodeUnits {
-    fn kind(&self) -> u32 {
+    fn kind(&self) -> CUnicodeKind {
         match self {
-            Self::One(_) => 1,
-            Self::Two(_) => 2,
-            Self::Four(_) => 4,
+            Self::One(_) => CUnicodeKind::OneByte,
+            Self::Two(_) => CUnicodeKind::TwoByte,
+            Self::Four(_) => CUnicodeKind::FourByte,
         }
     }
 
@@ -63,6 +67,7 @@ fn zeroed_units<T: Default + Clone>(len: usize) -> Option<Box<[T]>> {
 }
 
 pub(super) struct UnicodeProjection {
+    object: Box<UnsafeCell<PyUnicodeObject>>,
     units: UnsafeCell<UnicodeUnits>,
     /// An ASCII construction uses a 1-byte buffer but admits only ASCII.
     maxchar: u32,
@@ -71,34 +76,97 @@ pub(super) struct UnicodeProjection {
 }
 
 impl UnicodeProjection {
-    fn zeroed(len: usize, maxchar: u32, open: bool) -> Option<Self> {
-        let (units, maxchar) = if maxchar < 0x80 {
-            (UnicodeUnits::One(zeroed_units(len)?), 0x7f)
+    fn zeroed(len: usize, maxchar: u32) -> Option<(UnicodeUnits, u32)> {
+        if maxchar < 0x80 {
+            Some((UnicodeUnits::One(zeroed_units(len)?), 0x7f))
         } else if maxchar <= 0xff {
-            (UnicodeUnits::One(zeroed_units(len)?), 0xff)
+            Some((UnicodeUnits::One(zeroed_units(len)?), 0xff))
         } else if maxchar <= 0xffff {
-            (UnicodeUnits::Two(zeroed_units(len)?), 0xffff)
+            Some((UnicodeUnits::Two(zeroed_units(len)?), 0xffff))
         } else if maxchar <= 0x10ffff {
-            (UnicodeUnits::Four(zeroed_units(len)?), 0x10ffff)
+            Some((UnicodeUnits::Four(zeroed_units(len)?), 0x10ffff))
         } else {
-            return None;
+            None
+        }
+    }
+
+    pub(super) fn py_obj(&self) -> *mut PyObject {
+        self.object.get().cast()
+    }
+
+    pub(super) fn from_text(
+        count: isize,
+        class: *mut PyTypeObject,
+        text: PythonStringBytes<'_>,
+        interned: CUnicodeInterning,
+    ) -> Option<Self> {
+        let (len, maxchar) = text
+            .code_points()
+            .fold((0, 0), |(len, maxchar), cp| (len + 1, maxchar.max(cp)));
+        let (mut units, maxchar) = Self::zeroed(len, maxchar)?;
+        for (index, code) in text.code_points().enumerate() {
+            units.write(index, code);
+        }
+        let data = units.data();
+        let length = isize::try_from(len).ok()?;
+        let ascii = maxchar < 0x80;
+        let object = PyUnicodeObject {
+            _base: PyCompactUnicodeObject {
+                _base: PyASCIIObject {
+                    ob_base: PyObject::new(count, class),
+                    length,
+                    hash: C_UNICODE_HASH_UNSET,
+                    state: CUnicodeState::noncompact(units.kind(), ascii, interned),
+                },
+                utf8_length: if ascii { length } else { 0 },
+                utf8: if ascii {
+                    data.cast()
+                } else {
+                    std::ptr::null_mut()
+                },
+            },
+            data,
         };
         Some(Self {
+            object: Box::new(UnsafeCell::new(object)),
             units: UnsafeCell::new(units),
             maxchar,
-            open,
+            open: false,
             utf8: None,
         })
     }
 
-    pub(super) fn from_text(text: PythonStringBytes<'_>) -> Option<Self> {
-        let len = text.code_points().count();
-        let maxchar = text.code_points().max().unwrap_or(0);
-        let projection = Self::zeroed(len, maxchar, false)?;
-        for (index, code) in text.code_points().enumerate() {
-            unsafe { &mut *projection.units.get() }.write(index, code);
+    fn begin(&mut self, maxchar: u32) -> bool {
+        let Some((mut units, maxchar)) = Self::zeroed(self.units.get_mut().len(), maxchar) else {
+            return false;
+        };
+        let object = self.object.get();
+        unsafe {
+            (*object)._base._base.state = CUnicodeState::noncompact(
+                units.kind(),
+                maxchar < 0x80,
+                CUnicodeInterning::NotInterned,
+            );
+            (*object)._base.utf8_length = 0;
+            (*object)._base.utf8 = std::ptr::null_mut();
+            (*object).data = units.data();
         }
-        Some(projection)
+        *self.units.get_mut() = units;
+        self.open = true;
+        self.maxchar = maxchar;
+        self.utf8 = None;
+        true
+    }
+
+    fn finish(&mut self) {
+        self.open = false;
+        if self.maxchar < 0x80 {
+            let object = self.object.get();
+            unsafe {
+                (*object)._base.utf8 = (*object).data.cast();
+                (*object)._base.utf8_length = (*object)._base._base.length;
+            }
+        }
     }
 
     fn python_bytes(&self) -> Option<Vec<u8>> {
@@ -116,13 +184,66 @@ impl UnicodeProjection {
     }
 }
 
+impl ManagedView {
+    fn unicode(&self) -> Option<&UnicodeProjection> {
+        if let Self::Unicode(projection) = self {
+            Some(projection)
+        } else {
+            None
+        }
+    }
+
+    fn unicode_mut(&mut self) -> Option<&mut UnicodeProjection> {
+        if let Self::Unicode(projection) = self {
+            Some(projection)
+        } else {
+            None
+        }
+    }
+}
+
 impl ObjectBridge {
+    /// Publish the runtime's interning transition into a stable C view. A
+    /// mortal-to-immortal transition absorbs C references and their mirrors
+    /// into the canonical lifetime while holding both bridge identity locks.
+    pub fn set_runtime_unicode_interning(&self, bits: AbiHandle, state: CUnicodeInterning) {
+        let address = {
+            let handle = self.handle_shard(bits).lock();
+            let Some(entry) = handle.to_py.get(&bits) else {
+                return;
+            };
+            entry.view.py_obj().addr()
+        };
+        let (mut address_guard, handle) = self.lock_address_then_handle(address, bits);
+        let Some(entry) = handle.to_py.get(&bits) else {
+            return;
+        };
+        let projection = entry
+            .view
+            .unicode()
+            .expect("interning requires a Unicode view");
+        let header =
+            unsafe { &mut *std::ptr::addr_of_mut!((*projection.object.get())._base._base.state) };
+        if header.interning() == Some(CUnicodeInterning::InternedMortal)
+            && state == CUnicodeInterning::InternedImmortal
+        {
+            assert!(matches!(entry.lifecycle, BridgeLifecycle::RuntimeOwned));
+            unsafe {
+                (*entry.view.py_obj())
+                    .refcount
+                    .set(crate::abi_types::IMMORTAL_REFCNT)
+            };
+            address_guard.projection_refs.remove(&address);
+        }
+        *header = header.with_interning(state);
+    }
+
     /// Prepared before the C object is published: DATA and KIND only borrow
     /// this allocation and never cross the strict UTF-8 codec boundary.
-    pub fn unicode_layout(&self, op: *mut PyObject) -> Option<(u32, *mut c_void, usize)> {
+    pub fn unicode_layout(&self, op: *mut PyObject) -> Option<(CUnicodeKind, *mut c_void, usize)> {
         let bits = self.molt_handle_for_pyobj(op)?.bits();
         let handle = self.handle_shard(bits).lock();
-        let projection = handle.to_py.get(&bits)?.unicode.as_ref()?;
+        let projection = handle.to_py.get(&bits)?.view.unicode()?;
         let units = unsafe { &mut *projection.units.get() };
         Some((units.kind(), units.data(), units.len()))
     }
@@ -137,15 +258,10 @@ impl ObjectBridge {
         let Some(entry) = handle.to_py.get_mut(&bits) else {
             return false;
         };
-        let Some(previous) = entry.unicode.as_ref() else {
-            return false;
-        };
-        let len = unsafe { &*previous.units.get() }.len();
-        let Some(projection) = UnicodeProjection::zeroed(len, maxchar, true) else {
-            return false;
-        };
-        entry.unicode = Some(projection);
-        true
+        entry
+            .view
+            .unicode_mut()
+            .is_some_and(|projection| projection.begin(maxchar))
     }
 
     pub unsafe fn unicode_write(&self, op: *mut PyObject, index: usize, code: u32) -> bool {
@@ -156,13 +272,13 @@ impl ObjectBridge {
         let Some(projection) = handle
             .to_py
             .get(&bits)
-            .and_then(|entry| entry.unicode.as_ref())
+            .and_then(|entry| entry.view.unicode())
         else {
             return false;
         };
         let units = unsafe { &mut *projection.units.get() };
         projection.open
-            && unsafe { (*op).ob_refcnt == 1 }
+            && unsafe { (*op).refcount.get() == 1 }
             && index < units.len()
             && code <= projection.maxchar
             && units.write(index, code)
@@ -176,7 +292,7 @@ impl ObjectBridge {
         handle
             .to_py
             .get(&bits)
-            .and_then(|entry| entry.unicode.as_ref())
+            .and_then(|entry| entry.view.unicode())
             .is_some_and(|projection| projection.open)
     }
 
@@ -191,24 +307,40 @@ impl ObjectBridge {
         handle
             .to_py
             .get(&bits)
-            .and_then(|entry| entry.unicode.as_ref())
+            .and_then(|entry| entry.view.unicode())
             .map(|projection| projection.maxchar)
     }
 
     pub fn unicode_utf8_cache(&self, bits: AbiHandle, bytes: &[u8]) -> Option<(*const u8, usize)> {
         let mut handle = self.handle_shard(bits).lock();
-        let projection = handle.to_py.get_mut(&bits)?.unicode.as_mut()?;
+        let projection = handle.to_py.get_mut(&bits)?.view.unicode_mut()?;
         if projection.open {
             return None;
         }
+        if projection.maxchar < 0x80 {
+            let object = projection.object.get();
+            return unsafe {
+                Some((
+                    (*object)._base.utf8.cast(),
+                    (*object)._base.utf8_length as usize,
+                ))
+            };
+        }
         if projection.utf8.is_none() {
+            let length = isize::try_from(bytes.len()).ok()?;
             let mut terminated = Vec::new();
             terminated
                 .try_reserve_exact(bytes.len().checked_add(1)?)
                 .ok()?;
             terminated.extend_from_slice(bytes);
             terminated.push(0);
-            projection.utf8 = Some(terminated.into_boxed_slice());
+            let mut terminated = terminated.into_boxed_slice();
+            let object = projection.object.get();
+            unsafe {
+                (*object)._base.utf8 = terminated.as_mut_ptr().cast();
+                (*object)._base.utf8_length = length;
+            }
+            projection.utf8 = Some(terminated);
         }
         let cache = projection.utf8.as_ref()?;
         Some((cache.as_ptr(), cache.len() - 1))
@@ -220,7 +352,7 @@ impl ObjectBridge {
             let Some(projection) = handle
                 .to_py
                 .get(&bits)
-                .and_then(|entry| entry.unicode.as_ref())
+                .and_then(|entry| entry.view.unicode())
             else {
                 return true;
             };
@@ -246,12 +378,11 @@ impl ObjectBridge {
         let Some(projection) = handle
             .to_py
             .get_mut(&bits)
-            .and_then(|entry| entry.unicode.as_mut())
+            .and_then(|entry| entry.view.unicode_mut())
         else {
             return false;
         };
-        projection.open = false;
-        projection.utf8 = None;
+        projection.finish();
         true
     }
 }

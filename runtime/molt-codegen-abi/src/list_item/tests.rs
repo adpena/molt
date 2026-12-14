@@ -6,8 +6,8 @@
 use super::*;
 use crate::HEADER_AUX_KIND_OFFSET;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_FLAG_HAS_PTRS, TYPE_ID_DICT, TYPE_ID_LIST_BOOL,
-    TYPE_ID_LIST_INT, TYPE_ID_TUPLE, box_int_bits,
+    HEADER_FLAG_HAS_PTRS, TYPE_ID_DICT, TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_TUPLE,
+    box_int_bits,
 };
 
 const LIST: u64 = 0x1_0000;
@@ -36,13 +36,8 @@ impl Machine {
         let mut m = Self::default();
         m.write_u32(LIST, HEADER_TYPE_ID_OFFSET, type_id);
         m.write_u32(LIST, HEADER_FLAGS_OFFSET, HEADER_FLAG_HAS_PTRS);
-        // As the runtime allocates a list: an inline class word of zero.
-        m.write_u32(
-            LIST,
-            crate::HEADER_SIZE_CLASS_OFFSET,
-            u32::from(HEADER_AUX_KIND_CLASS_INLINE) << 16,
-        );
-        m.write_word(LIST, HEADER_AUX_OFFSET, 0);
+        // Exact lists have no class lane to read.
+        m.write_u32(LIST, crate::HEADER_SIZE_CLASS_OFFSET, 0);
         m.write_word(LIST, 0, STORAGE);
         m.write_word(STORAGE, LIST_STORAGE_DATA_OFFSET, DATA);
         m.write_word(STORAGE, LIST_STORAGE_LEN_OFFSET, elements.len() as u64);
@@ -59,6 +54,8 @@ impl Machine {
     /// An exact tuple at `LIST` holding `items` inline after its length word.
     fn tuple(items: &[u64]) -> Self {
         let mut m = Self::list(TYPE_ID_TUPLE, &[]);
+        // An exact tuple can carry a cached hash where a subclass stores a class.
+        m.set_aux(HeaderAuxKind::StateInline, 41);
         m.write_word(LIST, crate::TUPLE_STORAGE_LEN_OFFSET, items.len() as u64);
         for (index, &item) in items.iter().enumerate() {
             m.write_word(
@@ -68,6 +65,11 @@ impl Machine {
             );
         }
         m
+    }
+
+    fn set_aux(&mut self, kind: HeaderAuxKind, word: u64) {
+        self.write_bytes(LIST, HEADER_AUX_KIND_OFFSET, kind.code().into(), 2);
+        self.write_word(LIST, crate::inline_aux_payload_offset(false), word);
     }
 
     fn element(&self, index: u64) -> u64 {
@@ -180,9 +182,8 @@ fn list_length_reads_current_word_storage_and_preserves_the_runtime_boundary() {
     let mut occupied = Machine::list(TYPE_ID_LIST, &OBJECTS);
     occupied.write_u32(LIST, HEADER_FLAGS_OFFSET, HEADER_FLAG_HAS_ABI_VIEW);
     let mut subclass = Machine::list(TYPE_ID_LIST, &OBJECTS);
-    subclass.write_word(
-        LIST,
-        HEADER_AUX_OFFSET,
+    subclass.set_aux(
+        HeaderAuxKind::ClassInline,
         crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
     );
     for mut m in [occupied, subclass, Machine::list(TYPE_ID_LIST_BOOL, &[1])] {
@@ -210,9 +211,8 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
     type Refusal = (&'static str, fn(&mut Machine) -> u64);
     let refusals: [Refusal; 7] = [
         ("subclass class edge", |m| {
-            m.write_word(
-                LIST,
-                HEADER_AUX_OFFSET,
+            m.set_aux(
+                HeaderAuxKind::ClassInline,
                 crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
             );
             int(0)
@@ -221,7 +221,7 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
             m.write_bytes(
                 LIST,
                 HEADER_AUX_KIND_OFFSET,
-                crate::HEADER_AUX_KIND_SIDECAR.into(),
+                HeaderAuxKind::Sidecar.code().into(),
                 2,
             );
             int(0)
@@ -319,7 +319,7 @@ fn a_list_without_an_aux_word_is_exact_too() {
     m.write_bytes(
         LIST,
         HEADER_AUX_KIND_OFFSET,
-        crate::HEADER_AUX_KIND_NONE.into(),
+        HeaderAuxKind::None.code().into(),
         2,
     );
     assert_eq!(m.get(int(1)), OBJECTS[1]);
@@ -345,9 +345,8 @@ fn an_exact_tuple_read_matches_pythons_index_rule_and_a_store_is_the_runtimes() 
     assert_eq!(m.events, [Event::Cold]);
     // A tuple subclass carries its class word.
     let mut m = Machine::tuple(&OBJECTS);
-    m.write_word(
-        LIST,
-        HEADER_AUX_OFFSET,
+    m.set_aux(
+        HeaderAuxKind::ClassInline,
         crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
     );
     assert_eq!(m.get(int(0)), COLD);
@@ -468,7 +467,7 @@ fn a_full_list_a_first_heap_item_or_another_kind_takes_the_runtime() {
     assert_eq!(m.append(int(1)), COLD);
     // A subclass instance carries a class word.
     let mut m = Machine::appendable(&[], 4, false);
-    m.write_word(LIST, HEADER_AUX_OFFSET, 0x5000);
+    m.set_aux(HeaderAuxKind::ClassInline, 0x5000);
     assert_eq!(m.append(int(1)), COLD);
     // Not a pointer at all.
     let mut m = Machine::appendable(&[], 4, false);

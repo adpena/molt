@@ -1846,7 +1846,9 @@ def test_source_namespace_reclamation_failure_cannot_mix_wal_generations(
     # An interrupted physical reclamation after the live name was retired.
     real_delete = publication.delete_path
 
-    def partial_delete(path):
+    def partial_delete(
+        path: Path, *, owning_root: Path | None = None
+    ) -> tuple[bool, str]:
         (path / "records.sqlite").unlink()
         (path / "records.sqlite-wal").write_bytes(b"old incomplete WAL")
         return False, "fixture sharing violation"

@@ -42,7 +42,8 @@ impl SimpleBackend {
         }
     }
 
-    /// Consume transported operations into the terminal TIR used by every code owner.
+    /// Consume transported operations into the terminal TIR used by every code
+    /// owner. Also return the passes that fired and the target plan's key.
     fn prepare_final_tir(
         &mut self,
         ir: &mut SimpleIR,
@@ -50,12 +51,12 @@ impl SimpleBackend {
         backend: NativeCodegenBackend,
         owns_cell_layout: bool,
         mark: &mut impl FnMut(&str, usize),
-    ) -> NativeFinalFunctions {
+    ) -> (NativeFinalFunctions, molt_tir::tir::PassSet, String) {
         use crate::tir::pipeline_cache::{
             TirOwnedModulePipelineMode, TirOwnedModulePipelineOptions, TirPipelineCacheFlavor,
             TirPipelineRunOptions, run_cached_addressed_native_archive_tir_pipeline,
             run_cached_tir_pipeline, run_owned_module_pipeline_from_cached_tir,
-            tir_optimization_resource_plan,
+            tir_optimization_resource_plan, tir_pipeline_target_fingerprint,
         };
         use crate::tir::target_info::TargetInfo;
 
@@ -74,6 +75,7 @@ impl SimpleBackend {
                 "llvm_module",
             ),
         };
+        let target_contract = tir_pipeline_target_fingerprint(&target);
         let application_archive = self.program_scope == NativeProgramScope::ApplicationArchive;
         let options = TirPipelineRunOptions {
             environment: std::sync::Arc::clone(&self.environment),
@@ -167,7 +169,7 @@ impl SimpleBackend {
             sources.entries,
         );
         finalized.admit_checked_clone_returns(&self.environment, &typed.clones);
-        finalized
+        (finalized, typed.passes_fired, target_contract)
     }
 
     pub(in crate::native_backend::simple_backend) fn prepare_program_for_codegen(
@@ -357,7 +359,7 @@ impl SimpleBackend {
         if use_llvm && !self.skip_shared_stdlib_partition {
             externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots)?;
         }
-        let mut final_functions = self.prepare_final_tir(
+        let (mut final_functions, passes_fired, target_contract) = self.prepare_final_tir(
             ir,
             NativeSourceInputs {
                 contracts: source_contracts.as_deref(),
@@ -381,6 +383,11 @@ impl SimpleBackend {
             );
         }
         mark("manifest and partition", 0);
+        let late_tir = Some(crate::tir::pipeline_cache::LateTirFacts {
+            digest: final_functions.late_tir_digest(self.late_tir_context(&target_contract)),
+            passes_fired,
+        });
+        mark("late TIR digest", final_functions.ir().functions.len());
         if timing {
             let passes_elapsed = compile_start.elapsed();
             eprintln!("MOLT_BACKEND_TIMING: IR passes took {passes_elapsed:.2?}");
@@ -390,7 +397,35 @@ impl SimpleBackend {
             emit_resolver_here,
             app_callable_manifest,
             final_functions,
+            late_tir,
         })
+    }
+
+    /// The program facts the late-TIR digest binds outside the bodies: the
+    /// target plan, the module registry (initialization order and slot
+    /// tables) and the program-slot bindings. Runtime-function identity is in
+    /// the bodies as typed ids; the runtime ABI revision is a link input.
+    fn late_tir_context(
+        &self,
+        target_contract: &str,
+    ) -> molt_ir::content_digest::CompilationCacheKey {
+        let mut context = molt_ir::content_digest::CompilationCacheKey::new(b"molt-late-tir-v1");
+        context.field(b"target-plan", target_contract.as_bytes());
+        for (label, facts) in [
+            (
+                &b"module-registry"[..],
+                self.module_registry.as_ref().map(serde_json::to_vec),
+            ),
+            (
+                &b"code-slots"[..],
+                self.code_slots.as_ref().map(serde_json::to_vec),
+            ),
+        ] {
+            if let Some(facts) = facts {
+                context.field(label, &facts.expect("serializable program facts"));
+            }
+        }
+        context
     }
 }
 

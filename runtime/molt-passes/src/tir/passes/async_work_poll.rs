@@ -1009,10 +1009,7 @@ pub fn run(
     func: &mut TirFunction,
     am: &mut AnalysisManager,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "async_work_poll",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
 
     let plan = placement_plan(environment, func, am);
     for (block_id, index, _) in plan.call_sites {

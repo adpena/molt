@@ -340,6 +340,9 @@ impl NativeFinalFunctions {
                     &signatures,
                 );
                 crate::tir::type_refine::refine_types(&mut body);
+                crate::tir::passes::native_call_expansion::lower_positional_runtime_calls(
+                    &mut body,
+                );
                 (function.is_extern, body)
             })
             .collect();
@@ -503,6 +506,48 @@ impl NativeFinalFunctions {
             }
         }
         Ok(())
+    }
+
+    /// SHA-256 over every row's canonical terminal TIR in row order: a body's
+    /// HF-1069 wire (a cached body's wire digest is the same SHA-256), an
+    /// extern's name and signature, each compiled entry role, and `context`,
+    /// the program facts outside the bodies. Equal digests mean equal late TIR
+    /// (design 25, "Program digest and early cutoff").
+    pub(super) fn late_tir_digest(
+        &self,
+        mut context: molt_ir::content_digest::CompilationCacheKey,
+    ) -> [u8; 32] {
+        let table = molt_ir::FunctionTable::of(&self.ir.functions);
+        for (source, row) in self.ir.functions.iter().zip(&self.rows) {
+            if let Some(entry) = row.compiled_entry {
+                context.field(b"compiled-entry", entry.logical_symbol().as_bytes());
+            }
+            match &row.body {
+                Some(NativeFinalBody::Materialized(body)) => context
+                    .digest_field(b"body", |out| {
+                        molt_ir::tir::serialize::write_tir_function(&body.tir, &table, out)
+                            .map_err(|error| error.to_string())
+                    })
+                    .unwrap_or_else(|error| {
+                        panic!("terminal TIR digest failed for '{}': {error}", source.name)
+                    }),
+                Some(NativeFinalBody::CachedBody(body)) => {
+                    context.precomputed_digest_field(b"body", &body.wire_digest());
+                }
+                None => {
+                    context.field(b"extern", source.name.as_bytes());
+                    let signature = source
+                        .function_signature()
+                        .expect("admitted extern signature");
+                    context
+                        .digest_field(b"extern-signature", |out| {
+                            serde_json::to_writer(out, &signature).map_err(|e| e.to_string())
+                        })
+                        .expect("serializable extern signature");
+                }
+            }
+        }
+        context.finish_bytes()
     }
 
     pub(super) fn bodies(&self) -> impl Iterator<Item = &crate::tir::TirFunction> {

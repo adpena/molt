@@ -454,6 +454,9 @@ struct SourceDemands {
     descriptors: HashMap<Callable, (Binding, Vec<Callable>)>,
     /// The descriptors that hold each function.
     held: HashMap<Callable, Vec<Callable>>,
+    /// Functions a `property` holds. An attribute load or store on an
+    /// instance calls them with no call site, as a protocol calls a dunder.
+    accessors: HashSet<Callable>,
     /// The calls dispatched by each member name (`UnitScan::member_calls`).
     member_sites: HashMap<Name, Vec<usize>>,
     /// The live classes that define each member name. A class going live
@@ -575,17 +578,29 @@ impl SourceDemands {
                     );
                     continue;
                 }
-                ElementProtocol::ReflectedGlobals | ElementProtocol::ReflectedBuiltins => {
+                ElementProtocol::ReflectedGlobals => {
                     self.has_mapping_source = true;
-                    let owner = if element.protocol == ElementProtocol::ReflectedGlobals {
-                        MappingOwner::Globals(module)
-                    } else {
-                        MappingOwner::Builtins
-                    };
                     self.flow.produce(
                         Value::Source(module, element.source),
-                        Origin::Mapping(owner, module, element.source),
+                        Origin::Mapping(MappingOwner::Globals(module), module, element.source),
                     );
+                    continue;
+                }
+                // Only an owner with a builtins environment can yield the
+                // mapping (`__builtins__`, `f_builtins`); its origins decide.
+                ElementProtocol::ReflectedBuiltins => {
+                    self.has_mapping_source = true;
+                    for &owner in &element.origins {
+                        self.flow.register(
+                            Value::Source(module, owner),
+                            Use::BuiltinsEnvironment(module, element.source),
+                        );
+                    }
+                    continue;
+                }
+                ElementProtocol::Property => {
+                    self.accessors
+                        .extend(element.origins.iter().map(|&origin| (module, origin)));
                     continue;
                 }
                 ElementProtocol::ClassMethod => Binding::Class,
@@ -1106,6 +1121,25 @@ impl SourceDemands {
                 break;
             }
             for (origin, usage) in effects.drain(..) {
+                if let Use::BuiltinsEnvironment(module, source) = usage {
+                    // Modules, functions, bound methods and frames carry a
+                    // builtins environment. A class or instance has none: an
+                    // explicit `__builtins__` member is an ordinary selection.
+                    let environment = match origin {
+                        Origin::Instance(_) | Origin::Mapping(..) => false,
+                        Origin::Callable((owner, key)) => {
+                            self.origin_kind(owner, key) != MemberKind::Class
+                        }
+                        Origin::Import(_) | Origin::BoundMethod(_) => true,
+                    };
+                    if environment {
+                        self.flow.produce(
+                            Value::Source(module, source),
+                            Origin::Mapping(MappingOwner::Builtins, module, source),
+                        );
+                    }
+                    continue;
+                }
                 match origin {
                     Origin::Import(identity) => {
                         let Use::Invoke(index) = usage else {
@@ -1231,7 +1265,11 @@ impl SourceDemands {
                         Use::Demand(demand) => self
                             .flow
                             .register(Value::Source(function.0, function.1), Use::Demand(demand)),
-                        Use::InstanceLoss(_) | Use::Forward(_) | Use::Select(_) | Use::Base => {}
+                        Use::InstanceLoss(_)
+                        | Use::Forward(_)
+                        | Use::Select(_)
+                        | Use::Base
+                        | Use::BuiltinsEnvironment(..) => {}
                     }
                 }
                 return;
@@ -1286,6 +1324,20 @@ impl SourceDemands {
                     self.read.insert(origin);
                 }
                 DemandPhase::Call if declaration.kind != FunctionKind::Sync => {}
+                // Advancing a generator or awaiting a coroutine resumes its
+                // body: a for statement, yield from or await turns the
+                // call's Resume row into the protocol's own phase.
+                DemandPhase::Iterate | DemandPhase::AsyncIterate | DemandPhase::Await
+                    if declaration.kind != FunctionKind::Sync =>
+                {
+                    self.scheduled.insert((
+                        module,
+                        DemandOwner {
+                            source,
+                            arguments: Vec::new(),
+                        },
+                    ));
+                }
                 DemandPhase::Call
                 | DemandPhase::Escape
                 | DemandPhase::Expose
@@ -1304,7 +1356,11 @@ impl SourceDemands {
             Use::InvokeBound(site) => {
                 self.invoke(site, origin, Binding::Instance, members.declarations);
             }
-            Use::InstanceLoss(_) | Use::Forward(_) | Use::Select(_) | Use::Base => {
+            Use::InstanceLoss(_)
+            | Use::Forward(_)
+            | Use::Select(_)
+            | Use::Base
+            | Use::BuiltinsEnvironment(..) => {
                 unreachable!("handled above")
             }
         }
@@ -1731,7 +1787,13 @@ impl SourceDemands {
                     self.flow
                         .produce(Value::Source(module, receiver), Origin::Instance(origin));
                 }
-                if class.open || class.implicit.contains(&definition) {
+                // A live class's instances reach its dunders through
+                // protocols and its property accessors through attribute
+                // access: implicit call edges with no call site.
+                if class.open
+                    || class.implicit.contains(&definition)
+                    || self.accessors.contains(&(module, definition))
+                {
                     self.scheduled.insert((
                         module,
                         DemandOwner {

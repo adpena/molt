@@ -61,10 +61,7 @@ type Site = (BlockId, usize);
 /// Rewrite every proven reversed slice store of `func`. Requires: the module
 /// phase is done and drops are not inserted.
 pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "slice_reverse",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let report = environment.enabled(BackendEnv::MOLT_SLICE_REVERSE_REPORT);
     // One rewrite at a time: each splits blocks, so sites are found afresh.
     // The slow path keeps each rewritten store, so its target slice value,

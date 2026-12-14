@@ -870,6 +870,8 @@ shape = false
 # role. role = "caller_frame" marks a builtin that reads the calling frame's
 # local bindings. role = "observes_arguments" marks a builtin whose call reads
 # its arguments and neither keeps one nor returns a bound member of one.
+# role = "type_test" marks a builtin that hands its first argument to the
+# class operand's metaclass check and otherwise only reads it.
 # `getattr` is not one: `getattr(mapping, "update")` returns a bound writer. The exception_class role is derived from
 # runtime/exception_kinds.toml and is never declared here.
 [[builtin]]
@@ -1255,12 +1257,14 @@ identity = "BUILTIN_ISINSTANCE"
 guard = "BUILTINS_ISINSTANCE"
 shape = false
 # __instancecheck__ receives the subject and can mutate a supplied mapping.
+role = "type_test"
 
 [[builtin]]
 name = "issubclass"
 identity = "BUILTIN_ISSUBCLASS"
 guard = "BUILTINS_ISSUBCLASS"
 shape = false
+role = "type_test"
 
 [[acquisition]]
 owner = "DATACLASSES_MODULE"

@@ -6,7 +6,7 @@
 
 pub(crate) use super::class_layout::ClassField as InstanceField;
 use crate::*;
-use std::mem::size_of;
+use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 
 #[path = "field_storage_debug.rs"]
 pub(crate) mod debug;
@@ -73,10 +73,10 @@ impl Iterator for InstanceFields<'_> {
         };
         self.remaining -= 1;
         assert!(
-            field.offset % size_of::<u64>() == 0
+            field.offset % SEQUENCE_STORAGE_WORD_BYTES == 0
                 && field
                     .offset
-                    .checked_add(size_of::<u64>())
+                    .checked_add(SEQUENCE_STORAGE_WORD_BYTES)
                     .is_some_and(|end| end <= self.extent),
             "sealed physical field must fit the instance extent"
         );
@@ -118,8 +118,8 @@ pub(crate) unsafe fn with_instance_fields<R>(
                 return read(InstanceFields::empty());
             }
             // Layout-compatible __class__ assignment cannot move this payload.
-            let extent =
-                super::native_instance::field_payload_size(object).saturating_sub(size_of::<u64>());
+            let extent = super::native_instance::field_payload_size(object)
+                .saturating_sub(SEQUENCE_STORAGE_WORD_BYTES);
             let base = super::native_instance::field_base(object);
             let skip_inferred = dictionary_backed(object);
             read(InstanceFields::new(fields, base, extent, skip_inferred))
@@ -146,7 +146,7 @@ pub(crate) unsafe fn initialize_fields(
             if obj_from_bits(missing).as_ptr().is_none() {
                 return Err(());
             }
-            let extent = payload_bytes.saturating_sub(size_of::<u64>());
+            let extent = payload_bytes.saturating_sub(SEQUENCE_STORAGE_WORD_BYTES);
             let base = super::native_instance::field_base_for_class(object, class);
             for (_, slot) in InstanceFields::new(fields, base, extent, false) {
                 *slot = missing;
@@ -174,13 +174,13 @@ pub(crate) unsafe fn field_at_offset(
             // A dictionary-backed instance resolves this row by name only.
             return Some(field);
         }
-        let extent =
-            super::native_instance::field_payload_size(object).saturating_sub(size_of::<u64>());
+        let extent = super::native_instance::field_payload_size(object)
+            .saturating_sub(SEQUENCE_STORAGE_WORD_BYTES);
         assert!(
-            field.offset % size_of::<u64>() == 0
+            field.offset % SEQUENCE_STORAGE_WORD_BYTES == 0
                 && field
                     .offset
-                    .checked_add(size_of::<u64>())
+                    .checked_add(SEQUENCE_STORAGE_WORD_BYTES)
                     .is_some_and(|end| end <= extent),
             "sealed physical field must fit the instance extent"
         );
@@ -693,7 +693,10 @@ pub(crate) unsafe fn slot_state_names<'a, 'py>(
                             let key = obj_from_bits(name).as_ptr().expect("sealed slot name");
                             let bytes =
                                 std::slice::from_raw_parts(string_bytes(key), string_len(key));
-                            if bytes != b"__dict__" && bytes != b"__weakref__" {
+                            if !matches!(
+                                crate::NameId::from_bytes(bytes),
+                                Some(crate::NameId::DunderDict | crate::NameId::DunderWeakref)
+                            ) {
                                 visit(name);
                             }
                         }

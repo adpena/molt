@@ -31,7 +31,7 @@ from tools.dirty_tree_policy import (
     DEFAULT_DIRTY_TREE_IGNORE_GLOBS as DEFAULT_IGNORE_GLOBS,
 )
 from tools.molt_dev_change_ids import landing_representation
-from tools.driver_errors import EXIT_FAIL, EXIT_OK  # noqa: E402
+from tools.driver_errors import EXIT_FAIL, EXIT_OK, DriverError  # noqa: E402
 from tools.molt_dev_common import (  # noqa: E402
     COMMAND_TIMEOUT_EXIT,
     _fail,
@@ -260,6 +260,31 @@ def _checked_out_branches(git: Git) -> dict[str, Path]:
     return held
 
 
+def _retire_merged_lane(git: Git, name: str, tip: str, upstream_ref: str) -> str | None:
+    """Retire a merged lane through its record; None, or why it stayed."""
+    from tools import molt_dev_lanes as lanes
+
+    main = _driver()._main_worktree(git)
+    slug = name.removeprefix(lanes.LANE_BRANCH_PREFIX)
+    if main is None:
+        return "no main worktree"
+    try:
+        lane = lanes._managed_record(main, slug)["lane"]
+    except DriverError:
+        return "no lane record; `lane retire` names the hand removal"
+    if lane.get("base_commit") == tip:
+        return None  # a lane with no commits yet is starting, not landed
+    remote, _, branch = upstream_ref.partition("/")
+    return lanes.retire_landed_lane(
+        main,
+        slug=slug,
+        remote=remote,
+        branch=branch,
+        tip=tip,
+        worktree=Path(str(lane.get("worktree", ""))),
+    )
+
+
 def retire_landed_branches(
     git: Git,
     upstream_ref: str,
@@ -273,11 +298,14 @@ def retire_landed_branches(
 
     The source branch goes when its every commit is represented on upstream,
     together with the worktree that has it checked out (through
-    `cleanup_worktree`, which refuses dirty or unrepresented work). Then every
-    other local branch whose tip is an ancestor of upstream goes. Managed
-    `lane/` branches retire through `lane retire`, which also closes their
-    record; `keep` names refs that must stay (the local upstream branch).
-    A branch another worktree still has checked out stays and is reported.
+    `cleanup_worktree`, which refuses dirty or unrepresented work). Then a
+    merged `lane/` branch with its own landed commits retires through `lane
+    retire`, which also closes its record; a lane still at its base is new
+    work and stays. No other branch ends here: a branch's end is an event its
+    owner writes (its own landing, or `cleanup --force <sha>`). Every branch
+    sits on upstream when it is created, so "merged" alone retired fresh work
+    (2026-12-13: an empty lane and a new worktree within minutes of their
+    creation). `keep` names refs that must stay (the local upstream branch).
     Nothing is deleted silently and no failure is swallowed. The returned
     list names only why the source stayed; sweep leftovers are warnings.
     """
@@ -319,35 +347,17 @@ def retire_landed_branches(
             "for-each-ref",
             f"--merged={upstream_ref}",
             "--format=%(refname) %(objectname)",
-            "refs/heads",
+            "refs/heads/lane",
         ]
     ).stdout.split("\n")
-    deleted = 0
     for line in filter(None, merged):
         ref, tip = line.split(" ")
         name = ref.removeprefix("refs/heads/")
-        if ref in keep or name.startswith("lane/"):
+        if ref in keep or name == source or not name.startswith("lane/"):
             continue
-        worktree = held.get(ref)
-        if worktree is not None and worktree != main:
-            # A landed branch takes its checkout with it; cleanup still
-            # refuses a dirty tree or an untracked file.
-            rc = cleanup_worktree(
-                _driver().Git(worktree),
-                worktree,
-                upstream_ref,
-                ignore_globs,
-                force_sha=None,
-            )
-            if rc == EXIT_OK:
-                held.pop(ref)
-        if ref in held:
-            _warn(f"kept {name}: on {upstream_ref} but checked out in {held[ref]}")
-            continue
-        ref_git._run(["update-ref", "-d", ref, tip])
-        deleted += 1
-    if deleted:
-        _ok(f"deleted {deleted} local branch(es) already on {upstream_ref}")
+        reason = _retire_merged_lane(git, name, tip, upstream_ref)
+        if reason is not None:
+            _warn(f"kept {name}: {reason}")
     return kept
 
 

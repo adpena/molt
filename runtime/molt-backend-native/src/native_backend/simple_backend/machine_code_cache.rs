@@ -146,7 +146,10 @@ mod tests {
         AbiParam, ExtFuncData, ExternalName, Function, GlobalValueData, InstBuilder, Signature,
         UserExternalName, types,
     };
-    use cranelift_codegen::settings;
+    use cranelift_codegen::{
+        isa,
+        settings::{self, Configurable},
+    };
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_module::{FuncId, ModuleReloc, ModuleRelocTarget};
 
@@ -313,8 +316,16 @@ mod tests {
         } else {
             "none"
         };
-        let alternate_optimization =
-            super::super::SimpleBackend::rebuild_owned_isa(&*isa, Some(different_opt)).unwrap();
+        let mut alternate_flags = settings::builder();
+        for flag in isa.flags().iter() {
+            alternate_flags
+                .set(flag.name, &flag.value_string())
+                .unwrap();
+        }
+        alternate_flags.set("opt_level", different_opt).unwrap();
+        let alternate_optimization = isa::Builder::from_target_isa(&*isa)
+            .finish(settings::Flags::new(alternate_flags))
+            .unwrap();
         assert!(key != compute_cache_key(&*alternate_optimization, &body));
     }
 }

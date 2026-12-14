@@ -12,7 +12,7 @@
 use molt_ir::OpKind;
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::runtime_fn_generated::{RuntimeFn, SplicedHomeKeySpace};
 
 use crate::tir::blocks::{BlockId, TirBlock};
 use crate::tir::clone_support::LabelAllocator;
@@ -23,8 +23,8 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::passes::spliced_frame::{
-    Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
-    origin_cold_block, raise_ops,
+    Binding, Level, bracket_ops, linked_origin_block, may_observe_frames, origin_cold_block,
+    raise_ops,
 };
 use crate::tir::values::ValueId;
 
@@ -227,7 +227,7 @@ impl ObservableSite {
                     function,
                     identity,
                     location: point.location,
-                    key_space: KeySpace::CodeSlot,
+                    key_space: SplicedHomeKeySpace::CodeSlot,
                     bindings: point
                         .homes
                         .iter()

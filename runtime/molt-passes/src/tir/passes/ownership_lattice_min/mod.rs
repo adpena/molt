@@ -252,7 +252,14 @@ pub(crate) fn terminator_uses_root(
 /// is still borrowed for ABI/drop purposes; this fact only supplies the producer
 /// temp's finalizer release boundary.
 fn op_container_absorbed_operand(op: &TirOp) -> Option<usize> {
-    opcode_container_absorbed_operand(op.opcode).or_else(|| {
+    let semantic_opcode = if op.opcode == OpCode::CallRuntime {
+        op.runtime
+            .and_then(molt_ir::runtime_calls::RuntimeCall::terminal_opcode)
+            .unwrap_or(op.opcode)
+    } else {
+        op.opcode
+    };
+    opcode_container_absorbed_operand(semantic_opcode).or_else(|| {
         original_kind(op)
             .and_then(|kind| kind_container_absorbed_operand_table(kind, op.operands.len()))
     })

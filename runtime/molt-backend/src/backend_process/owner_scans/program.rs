@@ -181,6 +181,7 @@ impl OwnerSession {
         // with an unknown set would permanently expose every definition.
         let premise = NamespacePremise {
             foreign_writes: Some(Vec::new()),
+            foreign_writer: None,
             noncanonical_imports: Vec::new(),
             code_rebinding: false,
             opaque_activation_sources: Some(Vec::new()),

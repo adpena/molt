@@ -8,7 +8,11 @@ fn pickle_lookup_extension_code(
     module: &str,
     name: &str,
 ) -> Result<Option<i64>, u64> {
-    let registry_bits = pickle_resolve_global_bits(_py, "copyreg", "_extension_registry")?;
+    let registry_bits = pickle_resolve_global_bits(
+        _py,
+        "copyreg",
+        crate::NameId::PrivateExtensionRegistry.as_str(),
+    )?;
     let Some(registry_ptr) = obj_from_bits(registry_bits).as_ptr() else {
         dec_ref_bits(_py, registry_bits);
         return Ok(None);
@@ -131,7 +135,7 @@ fn pickle_emit_global_names(
     for _ in parts.clone() {
         // Below protocol four, find_class takes one name. Stack the callable
         // and tuple marks ahead of the outer class, then reduce each access.
-        pickle_emit_global_opcode(state, "builtins", "getattr");
+        pickle_emit_global_opcode(state, "builtins", crate::NameId::Getattr.as_str());
         if state.protocol < 2 {
             state.push(PICKLE_OP_MARK);
         }
@@ -218,7 +222,7 @@ fn pickle_dump_bytearray_binary(
         return Ok(());
     }
     // Protocols 2-4: bytearray(bytes(...)) reduce path.
-    pickle_emit_global_opcode(state, "builtins", "bytearray");
+    pickle_emit_known_global_opcode(state, PickleGlobal::Bytearray);
     let bytes_ptr = crate::alloc_bytes(_py, raw);
     if bytes_ptr.is_null() {
         return Err(MoltObject::none().bits());
@@ -992,7 +996,7 @@ fn pickle_dump_default_instance(
                 pickle_dump_obj_binary(_py, state, kwargs_bits, true)?;
                 state.push(PICKLE_OP_NEWOBJ_EX);
             } else {
-                pickle_emit_global_opcode(state, "copyreg", "__newobj_ex__");
+                pickle_emit_global_opcode(state, "copyreg", crate::NameId::DunderNewobjEx.as_str());
                 pickle_dump_obj_binary(_py, state, cls_bits, true)?;
                 pickle_dump_obj_binary(_py, state, args_bits, true)?;
                 pickle_dump_obj_binary(_py, state, kwargs_bits, true)?;
@@ -1099,7 +1103,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 PickleError::Pickling.raise(_py, "pickle.dumps: bytes conversion failed")
             })?;
             if state.protocol < PICKLE_PROTO_3 {
-                pickle_emit_global_opcode(state, "_codecs", "encode");
+                pickle_emit_known_global_opcode(state, PickleGlobal::CodecsEncode);
                 let latin1 = pickle_decode_latin1(raw);
                 pickle_dump_unicode_binary(_py, state, &latin1)?;
                 pickle_dump_unicode_binary(_py, state, "latin1")?;
@@ -1251,7 +1255,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 }
                 return Ok(());
             }
-            pickle_emit_global_opcode(state, "builtins", "set");
+            pickle_emit_known_global_opcode(state, PickleGlobal::Set);
             state.push(PICKLE_OP_EMPTY_LIST);
             let values = unsafe { crate::object::ops_set::set_snapshot(_py, ptr) }
                 .ok_or_else(|| MoltObject::none().bits())?;
@@ -1279,7 +1283,7 @@ pub(crate) fn pickle_dump_obj_binary(
                 let _ = pickle_memo_store_if_absent(state, obj_bits);
                 return Ok(());
             }
-            pickle_emit_global_opcode(state, "builtins", "frozenset");
+            pickle_emit_known_global_opcode(state, PickleGlobal::FrozenSet);
             state.push(PICKLE_OP_EMPTY_LIST);
             let values = unsafe { crate::object::ops_set::set_snapshot(_py, ptr) }
                 .ok_or_else(|| MoltObject::none().bits())?;
@@ -1296,7 +1300,7 @@ pub(crate) fn pickle_dump_obj_binary(
             return Ok(());
         }
         if type_id == crate::TYPE_ID_SLICE {
-            pickle_emit_global_opcode(state, "builtins", "slice");
+            pickle_emit_known_global_opcode(state, PickleGlobal::Slice);
             pickle_dump_obj_binary(_py, state, unsafe { crate::slice_start_bits(ptr) }, true)?;
             pickle_dump_obj_binary(_py, state, unsafe { crate::slice_stop_bits(ptr) }, true)?;
             pickle_dump_obj_binary(_py, state, unsafe { crate::slice_step_bits(ptr) }, true)?;

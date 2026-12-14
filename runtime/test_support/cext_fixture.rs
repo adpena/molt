@@ -152,6 +152,7 @@ pub fn build_extension(
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let abi_include = manifest.join("../molt-cpython-abi/include");
     let shared_include = manifest.join("../../include/molt/shared");
+    let version_include = manifest.join("../../include/molt/python-versions/runtime");
     let target = env!("MOLT_CARGO_TARGET");
     let mut compiler = cc::Build::new();
     // Outside a build script cc has no OPT_LEVEL/DEBUG environment; fix both.
@@ -165,8 +166,17 @@ pub fn build_extension(
     let tool = compiler
         .try_get_compiler()
         .unwrap_or_else(|error| panic!("discover C compiler for {target}: {error}"));
-    let mut command = tool.to_command();
-    command.current_dir(artifacts.path());
+    let compiler_command = tool.to_command();
+    let mut command = artifacts
+        .command(compiler_command.get_program())
+        .expect("resolve C compiler before entering its artifact directory");
+    // cc supplies a complete environment snapshot. Preserve it and any
+    // compiler-wrapper arguments when the artifact owner resolves the program.
+    command.args(compiler_command.get_args()).env_clear().envs(
+        compiler_command
+            .get_envs()
+            .filter_map(|(key, value)| value.map(|value| (key, value))),
+    );
 
     #[cfg(windows)]
     {
@@ -179,6 +189,7 @@ pub fn build_extension(
             .arg("/DMOLT_CPYTHON_ABI_SHARED=1")
             .arg(format!("/I{}", abi_include.display()))
             .arg(format!("/I{}", shared_include.display()))
+            .arg(format!("/I{}", version_include.display()))
             .arg(artifacts.argument("", &source_copy).expect("owned C input"))
             .arg("/link")
             .arg(
@@ -203,6 +214,8 @@ pub fn build_extension(
             .arg(&abi_include)
             .arg("-I")
             .arg(&shared_include)
+            .arg("-I")
+            .arg(&version_include)
             .arg(artifacts.argument("", &source_copy).expect("owned C input"))
             .arg("-L")
             .arg(&host.examples_dir)

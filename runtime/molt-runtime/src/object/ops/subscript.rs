@@ -1552,7 +1552,7 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                                 ptr,
                                 new_len,
                                 |elems| {
-                                    elems.splice_to_vec(s..e, src_bytes.iter().copied());
+                                    elems.replace_range(s..e, &src_bytes);
                                 },
                             )
                             .is_none()
@@ -1609,7 +1609,7 @@ fn store_index_impl(obj_bits: u64, key_bits: u64, val_bits: u64, builtin_only: b
                             "bytearray index out of range",
                         );
                     }
-                    let elems = bytearray_vec(ptr);
+                    let elems = bytearray_bytes_mut(ptr);
                     elems[i as usize] = byte;
                     return obj_bits;
                 }
@@ -2051,7 +2051,7 @@ fn del_index_impl(obj_bits: u64, key_bits: u64, builtin_only: bool) -> u64 {
                                 ptr,
                                 len - (e - s),
                                 |elems| {
-                                    elems.drain_to_vec(s..e);
+                                    elems.replace_range(s..e, &[]);
                                 },
                             )
                             .is_none()

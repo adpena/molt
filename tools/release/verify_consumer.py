@@ -590,7 +590,6 @@ def _verify_guest_cells(
     python: Path,
     portable_bundle: bool,
     compilation_evidence: Path,
-    archive_cache: Path,
     supervisor: Path,
     generation: dict[str, Any],
     projection: SealedExecutionProjection,
@@ -607,11 +606,12 @@ def _verify_guest_cells(
     )
     from molt.exact_json import read_exact
     from molt.toolchain_identity import find_executable
+    from molt.tool_releases import require_pinned_tool
     from molt.wasm_optimizer_identity import find_wasm_opt
 
     lanes = consumer_lanes(selected_lanes)
     selected = []
-    native_inputs = {}
+    native_inputs: dict[str, tuple[Path, CompilationInputRecord, object]] = {}
     tools: list[Path] = []
     for lane in lanes:
         cell_root = project / lane.id
@@ -663,7 +663,11 @@ def _verify_guest_cells(
                     label="installed native driver preparation",
                 )
             )
-            native_inputs[lane.id] = (outputs["input_reproducer"], link, preparation)
+            native_inputs[lane.id] = (
+                outputs["input_reproducer"],
+                observation,
+                preparation,
+            )
             driver_host = preparation["driver"]["path"]
             execution_root.linux_root_relative_path(driver_host)
             tools.append(Path(driver_host))
@@ -672,11 +676,15 @@ def _verify_guest_cells(
         if uv is None:
             raise ValueError("installed bundle has no selected uv launcher")
         tools.append(uv)
+    validator = None
     if any(lane.target == "wasm" for lane in lanes):
         optimizer = find_wasm_opt(environment=env, source_root=compiler.source_root)
         if optimizer is None:
             raise ValueError("installed WASM compilation has no selected optimizer")
-        tools.append(Path(optimizer))
+        validator = require_pinned_tool(
+            "wasm-tools", compiler.source_root, environ=env, cwd=root
+        )
+        tools.extend((Path(optimizer), validator.executable))
     frontend = _installed_frontend_python(
         compiler=compiler,
         python=python,
@@ -697,22 +705,6 @@ def _verify_guest_cells(
     # warm root imports its retained cache and raw original supervisor sessions;
     # Command durations exclude cache import/export and evidence verification;
     # neither these observations nor preparation timings grant performance admission.
-    preparation = dict(
-        compiler=compiler,
-        launcher=launcher,
-        python_executable=python,
-        python_captures=captures,
-        toolchain_capture=tool_capture,
-        cas_root=root / "capture-cas",
-        native_link_inputs=native_inputs,
-        environment=dict(env),
-        cells=selected,
-        python_minor=minor,
-        projection=projection,
-        archive_cache=archive_cache,
-        supervisor=supervisor,
-        generation=generation,
-    )
     cold_evidence = compilation_evidence.with_name(compilation_evidence.name + "-cold")
     compilation = None
     for destination, reuse in (
@@ -722,7 +714,20 @@ def _verify_guest_cells(
         plan = consumer_replay.prepare_compilation(
             evidence=destination,
             reuse_compilation=reuse,
-            **preparation,
+            compiler=compiler,
+            launcher=launcher,
+            python_executable=python,
+            python_captures=captures,
+            toolchain_capture=tool_capture,
+            validator=validator,
+            cas_root=root / "capture-cas",
+            native_link_inputs=native_inputs,
+            environment=dict(env),
+            cells=selected,
+            python_minor=minor,
+            projection=projection,
+            supervisor=supervisor,
+            generation=generation,
         )
         compilation = consumer_replay.execute_compilation(
             evidence=destination,
@@ -821,7 +826,6 @@ def _verify_pip_distribution(
     wheel_tag: str,
     evidence_dir: Path,
     compilation_evidence: Path,
-    archive_cache: Path,
     supervisor: Path,
     generation: dict[str, Any],
     projection: SealedExecutionProjection,
@@ -896,7 +900,6 @@ def _verify_pip_distribution(
         python=python,
         portable_bundle=False,
         compilation_evidence=compilation_evidence,
-        archive_cache=archive_cache,
         supervisor=supervisor,
         generation=generation,
         projection=projection,
@@ -947,7 +950,6 @@ def _verify_python_coordinate(
     wheel_tag: str,
     evidence_dir: Path,
     compilation_evidence: Path,
-    archive_cache: Path,
     supervisor: Path,
     generation: dict[str, Any],
     projection: SealedExecutionProjection,
@@ -1026,7 +1028,6 @@ def _verify_python_coordinate(
         python=python,
         portable_bundle=True,
         compilation_evidence=compilation_evidence,
-        archive_cache=archive_cache,
         supervisor=supervisor,
         generation=generation,
         projection=projection,
@@ -1296,7 +1297,6 @@ def verify(
                 compilation_evidence=receipt.parent
                 / "compilation-evidence"
                 / f"bundle-{minor}",
-                archive_cache=archive_cache,
                 supervisor=supervisor,
                 generation=generation,
                 projection=projection,
@@ -1322,7 +1322,6 @@ def verify(
             compilation_evidence=receipt.parent
             / "compilation-evidence"
             / f"pip-{minor}",
-            archive_cache=archive_cache,
             supervisor=supervisor,
             generation=generation,
             projection=projection,

@@ -613,8 +613,7 @@ import: a test may clear `molt.*` from `sys.modules`, and an import on another
 thread would load the real package into the middle of that test.
 
 A host test that exercises Molt stdlib sources loads them by path, through
-`tests/stdlib_intrinsic_registry.py` or `tests/helpers/tinygrad_stdlib_loader.py`,
-or runs them in a child interpreter. It never puts `src/molt/stdlib` on the
+`tests/stdlib_intrinsic_registry.py`, or runs them in a child interpreter. It never puts `src/molt/stdlib` on the
 host `sys.path`: Molt's stdlib would then shadow CPython's (`asyncio`,
 `concurrent`, `datetime`) for every later test on the worker and every child it
 spawns. `tests/conftest.py` fails the module or test that leaves it there.

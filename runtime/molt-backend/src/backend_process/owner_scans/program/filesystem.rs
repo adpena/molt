@@ -888,17 +888,120 @@ struct SourceAdmissionPolicy {
     program_roots: Vec<PathBuf>,
     external_roots: Vec<PathBuf>,
     external_packages: Vec<ModuleName>,
+    upstream: Option<UpstreamStdlib>,
+}
+
+/// The pinned CPython Lib and the modules discovery resolves only there.
+/// The backend's member table, not the request, owns each admitted digest.
+/// `lib` is the upstream root's physical path, as the resolver reports files.
+struct UpstreamStdlib {
+    lib: PathBuf,
+    release: String,
+    modules: BTreeSet<ModuleName>,
+    /// The listed modules whose receipts name runtime imports.
+    import_members: Vec<ModuleName>,
+}
+
+impl UpstreamStdlib {
+    fn from_input(
+        roots: &RootTable,
+        input: &wire::UpstreamStdlib,
+        target: TargetMinor,
+    ) -> Result<Self, String> {
+        let lib = roots
+            .kind_physical(input.root, wire::ProgramRootKind::Upstream)?
+            .to_path_buf();
+        if !input
+            .release
+            .strip_prefix(&format!("3.{}.", target.minor()))
+            .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(format!(
+                "CPython {} does not serve target 3.{}",
+                input.release,
+                target.minor()
+            ));
+        }
+        let modules = module_names(&input.modules)?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        if let Some(unpinned) = modules.iter().find(|module| {
+            crate::backend_process::stdlib_members_generated::member_sha256(
+                &input.release,
+                module.as_str(),
+            )
+            .is_none()
+        }) {
+            return Err(format!(
+                "no pinned source for {} on CPython {}",
+                unpinned.as_str(),
+                input.release
+            ));
+        }
+        let import_members = modules
+            .iter()
+            .filter(|module| {
+                !crate::backend_process::stdlib_members_generated::member_runtime_imports(
+                    &input.release,
+                    module.as_str(),
+                )
+                .is_empty()
+            })
+            .cloned()
+            .collect();
+        Ok(Self {
+            lib,
+            release: input.release.clone(),
+            modules,
+            import_members,
+        })
+    }
+
+    /// The modules the runtime imports for a listed module.
+    fn runtime_imports(&self, name: &str) -> &'static [&'static str] {
+        crate::backend_process::stdlib_members_generated::member_runtime_imports(
+            &self.release,
+            name,
+        )
+    }
+
+    /// The pinned digest of a listed module's file under Lib, with Lib as the
+    /// capture root. A file under Lib that no listed module names is refused.
+    fn expected(&self, name: &str, path: &Path) -> Result<Option<([u8; 32], &Path)>, String> {
+        if !path.starts_with(&self.lib) {
+            return Ok(None);
+        }
+        let pinned = ModuleName::new(name)
+            .filter(|module| self.modules.contains(module))
+            .and_then(|_| {
+                crate::backend_process::stdlib_members_generated::member_sha256(&self.release, name)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "unlisted CPython {} source: {}",
+                    self.release,
+                    path.display()
+                )
+            })?;
+        Ok(Some((hex_digest(pinned)?, self.lib.as_path())))
+    }
 }
 
 impl SourceAdmissionPolicy {
     fn from_input(
         roots: &RootTable,
         input: &wire::ProgramFilesystemInputs,
+        target: TargetMinor,
     ) -> Result<Self, String> {
         Ok(Self {
             program_roots: roots.physical_of(wire::ProgramRootKind::Program),
             external_roots: roots.physical_of(wire::ProgramRootKind::External),
             external_packages: module_names(&input.external_packages)?,
+            upstream: input
+                .upstream_stdlib
+                .as_ref()
+                .map(|upstream| UpstreamStdlib::from_input(roots, upstream, target))
+                .transpose()?,
         })
     }
 
@@ -969,6 +1072,8 @@ struct DiscoveryStage<'prior> {
     entry_slots: BTreeSet<ModuleId>,
     entry_packages: BTreeSet<PathBuf>,
     closed_native_imports: BTreeSet<ModuleId>,
+    /// Pinned CPython members whose runtime imports are resolved.
+    closed_upstream_imports: BTreeSet<ModuleId>,
     context: String,
     next_slot: usize,
     prior: Option<&'prior DiscoveredSources>,
@@ -1059,8 +1164,16 @@ impl DiscoveryStage<'_> {
         let source_view =
             |digest| SourceView::new(Some(path_text), digest, target, &view.support_roots);
         let sdk_expected = self.sdk_sources.expected_digest(&path)?;
-        let sdk_root = sdk_expected.and(self.sdk_sources.root());
-        let expected = sdk_expected.or(binding.pinned.as_ref());
+        let upstream = match &self.admission.upstream {
+            Some(upstream) => upstream.expected(&name, &path)?,
+            None => None,
+        };
+        let sdk_root = sdk_expected
+            .and(self.sdk_sources.root())
+            .or(upstream.as_ref().map(|(_, root)| *root));
+        let expected = sdk_expected
+            .or(upstream.as_ref().map(|(digest, _)| digest))
+            .or(binding.pinned.as_ref());
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
         if self.namespaces.contains_key(&name) || self.fixed.contains_key(&name) {
             return Err(format!("conflicting provider kinds for {}", name));
@@ -1475,11 +1588,27 @@ impl DiscoveryStage<'_> {
         }
     }
 
-    fn pending_native_imports<'a>(
+    fn pending_runtime_imports<'a>(
         &self,
         requests: &'a SettledProgram,
     ) -> VecDeque<(&'a str, ModuleId)> {
-        if self.closed_native_imports.len() == self.native_artifacts.len() {
+        let open_upstream = |name: &str, id: ModuleId| {
+            !self.closed_upstream_imports.contains(&id)
+                && self
+                    .admission
+                    .upstream
+                    .as_ref()
+                    .is_some_and(|upstream| !upstream.runtime_imports(name).is_empty())
+        };
+        let natives_closed = self.closed_native_imports.len() == self.native_artifacts.len();
+        let upstream_closed = self.admission.upstream.as_ref().is_none_or(|upstream| {
+            upstream.import_members.iter().all(|name| {
+                self.sources
+                    .get(name.as_str())
+                    .is_none_or(|source| !open_upstream(name.as_str(), source.input.id))
+            })
+        });
+        if natives_closed && upstream_closed {
             return VecDeque::new();
         }
         requests
@@ -1490,12 +1619,13 @@ impl DiscoveryStage<'_> {
                 {
                     Some((name, id))
                 }
+                SourceAdmission::Admitted(id) if open_upstream(name, id) => Some((name, id)),
                 _ => None,
             })
             .collect()
     }
 
-    fn close_native_imports<'a>(
+    fn close_runtime_imports<'a>(
         &'a mut self,
         session: &mut OwnerSession,
         search: &PlannedSearch<'_>,
@@ -1506,16 +1636,33 @@ impl DiscoveryStage<'_> {
     ) -> Result<(), String> {
         let fixed = self.fixed;
         while let Some((name, id)) = pending.pop_front() {
-            if !self.closed_native_imports.insert(id) {
+            let closed = if self.native_artifacts.contains_key(name) {
+                &mut self.closed_native_imports
+            } else {
+                &mut self.closed_upstream_imports
+            };
+            if !closed.insert(id) {
                 continue;
             }
-            let Some(FixedProvider::NativeArtifact {
-                runtime_imports,
-                support,
-                ..
-            }) = fixed.get(name)
-            else {
-                return Err(format!("native provider {name} lost its admitted manifest"));
+            // A native artifact's manifest, or a pinned CPython member's
+            // receipt, names the modules the runtime imports for it.
+            let (runtime_imports, support): (Vec<&str>, &[ModuleName]) = match fixed.get(name) {
+                Some(FixedProvider::NativeArtifact {
+                    runtime_imports,
+                    support,
+                    ..
+                }) => (
+                    runtime_imports.iter().map(ModuleName::as_str).collect(),
+                    support,
+                ),
+                _ => match &self.admission.upstream {
+                    Some(upstream) if !upstream.runtime_imports(name).is_empty() => {
+                        (upstream.runtime_imports(name).to_vec(), &[])
+                    }
+                    _ => {
+                        return Err(format!("provider {name} lost its admitted runtime imports"));
+                    }
+                },
             };
             // A support source runs under its artifact's package, which
             // native code may provide: its source parents are optional.
@@ -1554,8 +1701,7 @@ impl DiscoveryStage<'_> {
                     }
                 }
             }
-            for request in runtime_imports.iter() {
-                let name = request.as_str();
+            for &name in &runtime_imports {
                 for candidate in import_ancestors(name).chain(std::iter::once(name)) {
                     match self.resolve_provider(
                         session,
@@ -1871,12 +2017,33 @@ impl OwnerSession {
             let root = roots
                 .stdlib()
                 .ok_or("SDK search requires the selected stdlib root")?;
-            apply_sdk_search(&mut search, root, policy)?;
+            apply_sdk_search(&mut search, root, policy, target)?;
         }
+        let absent = absent_sdk_roots(target)?;
         for alias in &input.aliases {
             let directory = roots.kind_path(alias.root, wire::ProgramRootKind::Alias)?;
+            // An alias of the SDK names no root the target release lacks.
+            if roots.stdlib() == Some(directory) {
+                let package = module_name(&alias.package)?;
+                search.withhold_packages(absent.iter().map(|root| package.join(root)));
+            }
             search
                 .alias_package(&alias.package, directory.to_path_buf())
+                .map_err(|error| error.to_string())?;
+        }
+        // A pinned CPython member resolves only from its release's Lib.
+        if let Some(upstream) = &input.upstream_stdlib {
+            search
+                .restrict_packages(
+                    module_names(&upstream.modules)?
+                        .into_iter()
+                        .map(|name| (name, SearchExtent::Module)),
+                    vec![
+                        roots
+                            .kind_path(upstream.root, wire::ProgramRootKind::Upstream)?
+                            .to_path_buf(),
+                    ],
+                )
                 .map_err(|error| error.to_string())?;
         }
         let explicit = module_names(&input.explicit_roots)?;
@@ -1973,7 +2140,7 @@ impl OwnerSession {
         }
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
-        let admission = SourceAdmissionPolicy::from_input(&roots, input)?;
+        let admission = SourceAdmissionPolicy::from_input(&roots, input, target)?;
         let normal_none_intrinsics = super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
         // The driver's diagnostic authority answers each rejected generation
         // it was shown. An unanswered rejection is returned, not guessed.
@@ -2333,6 +2500,12 @@ impl RootTable {
         Ok(path)
     }
 
+    /// Where the resolver reports files under root `index` of `kind`.
+    fn kind_physical(&self, index: u32, kind: wire::ProgramRootKind) -> Result<&Path, String> {
+        self.kind_path(index, kind)?;
+        Ok(&self.physical[index as usize])
+    }
+
     fn stdlib(&self) -> Option<&Path> {
         self.roots
             .iter()
@@ -2396,6 +2569,7 @@ fn apply_sdk_search(
     plan: &mut SearchPlan,
     sdk: &Path,
     policy: &wire::ProgramSdkSearch,
+    target: TargetMinor,
 ) -> Result<(), String> {
     let toolchain = module_name(&policy.toolchain_package)?;
     let tests = module_name(&policy.regression_package)?;
@@ -2403,11 +2577,19 @@ fn apply_sdk_search(
     if fixtures == tests || !fixtures.starts_with(&tests) {
         return Err("regression data must belong to the regression package".into());
     }
-    let modules: BTreeSet<_> = module_names(&policy.stdlib_modules)?.into_iter().collect();
+    // A root the target release lacks takes no SDK candidate. User sources
+    // still resolve under normal precedence.
+    let absent = absent_sdk_roots(target)?;
+    let present = |name: &ModuleName| !absent.iter().any(|root| name.starts_with(root));
+    let modules: BTreeSet<_> = module_names(&policy.stdlib_modules)?
+        .into_iter()
+        .filter(present)
+        .collect();
     let mut preferred: BTreeSet<_> = module_names(&policy.extension_modules)?
         .into_iter()
         .filter(|name| {
-            !name.starts_with(&toolchain)
+            present(name)
+                && !name.starts_with(&toolchain)
                 && !name.ancestors().any(|parent| modules.contains(&parent))
         })
         .collect();
@@ -2448,14 +2630,30 @@ fn apply_sdk_search(
     let members = module_names(&policy.toolchain_members)?;
     let allowed = std::iter::once((toolchain.clone(), SearchExtent::Module))
         .chain(members.iter().map(|member| subtree(toolchain.join(member))));
+    let without_sdk: Vec<_> = plan
+        .default_roots()
+        .iter()
+        .filter(|root| *root != sdk)
+        .cloned()
+        .collect();
     plan.restrict_packages(sealed.map(subtree), vec![sdk.to_path_buf()])
         .and_then(|()| plan.restrict_packages(preferred.into_iter().map(subtree), sdk_first))
         .and_then(|()| plan.restrict_packages(allowed, program_first))
+        .and_then(|()| plan.restrict_packages(absent.into_iter().map(subtree), without_sdk))
         .map_err(|error| error.to_string())
 }
 
 fn module_name(value: &str) -> Result<ModuleName, String> {
     ModuleName::new(value).ok_or_else(|| format!("invalid filesystem module name: {value}"))
+}
+
+/// The stdlib roots the target release lacks.
+fn absent_sdk_roots(target: TargetMinor) -> Result<Vec<ModuleName>, String> {
+    crate::backend_process::stdlib_members_generated::absent_stdlib_roots(target.minor())
+        .iter()
+        .copied()
+        .map(module_name)
+        .collect()
 }
 
 fn module_names(values: &[String]) -> Result<Vec<ModuleName>, String> {
@@ -2786,6 +2984,9 @@ pub(super) fn discover(
         key.field(b"alias-name", name.as_str().as_bytes());
         key.field(b"alias-root", root.as_bytes());
     }
+    for name in plan.withheld_packages() {
+        key.field(b"withheld", name.as_str().as_bytes());
+    }
     let context = key.finish_hex();
     let next_slot = prior.map_or(0, |prior| prior.next_slot);
     let prior = prior.filter(|prior| prior.context == context);
@@ -2801,6 +3002,7 @@ pub(super) fn discover(
         entry_slots: BTreeSet::new(),
         entry_packages: BTreeSet::new(),
         closed_native_imports: BTreeSet::new(),
+        closed_upstream_imports: BTreeSet::new(),
         context,
         next_slot,
         prior,
@@ -3035,7 +3237,7 @@ pub(super) fn discover(
             .filter(|_| !support_roots.contains_key(&SupportRole::Spawn) && needs_spawn(&answer));
         let settled = spawn_root.is_none();
         let native_imports = if settled {
-            stage.pending_native_imports(&answer)
+            stage.pending_runtime_imports(&answer)
         } else {
             VecDeque::new()
         };
@@ -3074,7 +3276,7 @@ pub(super) fn discover(
 
         let mut native_roots = BTreeSet::new();
         if !native_imports.is_empty() {
-            stage.close_native_imports(
+            stage.close_runtime_imports(
                 session,
                 &search,
                 target,

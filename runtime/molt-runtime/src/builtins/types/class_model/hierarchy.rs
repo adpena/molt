@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::object::class_layout::{BestBase, NativeLayout};
 use crate::object::seq_access::snapshot;
 use crate::runtime_flags::{self, RuntimeFlag};
@@ -305,11 +306,13 @@ pub(crate) fn class_set_base(_py: &PyToken<'_>, class_bits: u64, base_bits: u64)
                 "validated exception-layout publication must succeed"
             );
             if let Some(best) = best {
-                crate::object::class_storage::class_inherit_pattern_flags(
-                    class_ptr,
-                    best,
-                    &mro[1..],
-                );
+                crate::object::class_subclasses::inherit_under_walk_lock(|| {
+                    crate::object::class_storage::class_inherit_pattern_flags(
+                        class_ptr,
+                        best,
+                        &mro[1..],
+                    );
+                });
             }
         }
         // Invalidate the committed hierarchy before the first displaced owner

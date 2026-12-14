@@ -346,10 +346,7 @@ pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStat
 /// [`run`], returning each allocation left on the heap with the fact it
 /// lacks, in site order.
 pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
-    let mut stats = PassStats {
-        name: "partial_escape",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let mut refused: BTreeMap<(BlockId, usize), EscapeRefusal> = BTreeMap::new();
     // The objects this pass's own materializations make: each sits where an
     // escape or a write needs it, so it is never a candidate again.

@@ -1,0 +1,58 @@
+# Object layout contract
+
+The compiler, runtime, image and source-built extensions admit one typed Python 3.15 target fact and bind to the same target and concurrency ABI. A packed fixed-width discriminant and indexed field offsets give constant-time decode and field access. Dense per-generation vectors give amortized O(1) enrollment and removal. Trial deletion walks vertices and edges in O(V + E), with O(V log V) sorting to preserve deterministic finalizer order. The boxed codec, refcount strategy, collector and aux placement remain replaceable behind the generated ABI identity.
+
+## Current layout and admission
+
+| Target | Physical header and alignment | Auxiliary word | Boxed payload pointer |
+| --- | --- | --- | --- |
+| Native 64-bit | 16 B, align 8 B | optional 64-bit class or state word | tag 4 in bits 48–50, 48-bit address |
+| wasm32 | 16 B, align 8 B | optional 64-bit class or state word | same tag and 48-bit field, address must fit 32 bits |
+
+The five header fields are physical kind, refcount, flags, size class and aux discriminator. Physical kind controls tracing and destruction. Python class identity is implied by builtin kind or carried as a boxed class edge in the inline aux word or sidecar. Both auxiliary forms precede any GC head. Boxed words preserve inline scalar values and use heap floats for colliding NaNs when their sign or payload is observable. `GeneratedObjectAbiFacts` carries the typed layout facts and fingerprints them for native link admission. `runtime/runtime_abi.toml` drives `runtime/molt-codegen-abi/src/object_layout_generated.rs` through `tools/gen_wasm_abi.py`. Consumers take shared typed accessors or generated offsets and never author layout literals.
+
+**Immortals.** Admitted plain compiled retain/release reads the refcount and skips the store and runtime call on the immortal sentinel. It uses the sentinel in place of a separate flag load. Atomic, unattached and ordinary hardened paths currently call the runtime, whose immortal transition also skips the store. Proved immortal constants should erase the transition entirely. A read-only image must guarantee zero stores from all retain/release paths before publication. Linux x86-64 release ran 17 Callgrind instructions with Cranelift and 10 with LLVM per retain of the immortal empty tuple at a generic list-store site. Both executed zero runtime calls and zero count stores. The instruction counts are simulated. Hardware counters and the other profile and concurrency cells remain open. [Shared transition](../../../runtime/molt-codegen-abi/src/inline_refcount.rs).
+
+**Header cost.** Moving the inline aux word out of Molt's former 24 B header gives an 8 B gross saving per allocation before paying for optional state. Its fixed prefix now matches the conventional 16 B 64-bit GIL CPython prefix in size. Heap and arena allocations retain the size class and aux discriminator in the fixed header, reserve an eight-byte word only for an inline aux kind, and derive any embedded sidecar from the prefix geometry.
+
+The 24 B baseline's Linux x86-64 LLVM release stdout matched pinned CPython 3.15.2. SQLGlot allocated 441,989 objects and 43,725,216 bytes, yielding 3,535,912 raw and 3,786,448 gross rebucketed bytes in the 16 B model. pprint allocated 19,548 objects and 2,226,696 bytes, yielding 156,384 raw and 184,568 gross rebucketed bytes. These totals count allocation events, including existing GC and aux prefixes and any oversized requests. The gross model re-buckets the traced requests with the smaller header. The compact build's measured aux charges, instruction count and peak RSS remain open.
+
+| Workload | Size class (B) / count / allocated bytes |
+| --- | --- |
+| SQLGlot | 24/4/112 · 32/30186/1205832 · 40/37559/1762592 · 48/136327/7539720 · 56/42483/2600696 · 64/36835/2526776 · 72/12178/950504 · 80/48737/4273840 · 88/1351/125320 · 96/3266/336488 |
+| ↳ | 104/9921/1462208 · 112/7674/1973424 · 120/18357/3183752 · 128/628/125472 · 144/2346/365240 · 160/1661/274624 · 176/2424/440920 · 192/956/236640 · 208/6460/1355112 · 224/2503/569488 |
+| ↳ | 240/337/81232 · 256/32808/8659584 · 288/918/265984 · 320/1646/527040 · 352/813/286328 · 384/835/331496 · 416/511/212888 · 448/310/138968 · 480/268/128808 · 512/176/90160 |
+| ↳ | 576/279/160872 · 640/204/130656 · 704/178/125416 · 768/125/96088 · 832/97/80712 · 896/94/84264 · 960/49/47064 · 1024/79/80944 · 1152/92/106048 · 1280/72/92208 |
+| ↳ | 1408/36/50688 · 1536/30/46088 · 1664/30/49944 · 1792/27/48440 · 1920/12/23040 · 2048/8/16384 · 2304/19/43784 · 2560/8/20480 · 2816/25/70536 · 3072/7/21512 |
+| ↳ | 3328/5/16648 · 3584/4/14336 · 3840/6/23048 · 4096/5/20480 · 4608/5/23040 · 5120/4/20496 · 5632/3/16896 · 6144/1/6144 · 7168/1/7176 · 9216/1/9224 |
+| ↳ | 14336/1/14336 · 20480/3/61440 · 65536/1/65536 |
+| pprint | 24/3/80 · 32/142/5584 · 40/3013/139824 · 48/3930/209400 · 56/2108/124032 · 64/1749/114408 · 72/679/50472 · 80/2310/198224 · 88/157/14432 · 96/117/11592 |
+| ↳ | 104/133/14528 · 112/76/8672 · 120/119/15016 · 128/41/5384 · 144/129/19040 · 160/123/19760 · 176/461/83656 · 192/179/34392 · 208/153/31888 · 224/137/30752 |
+| ↳ | 240/90/21624 · 256/3318/875400 · 288/97/27968 · 320/57/18248 · 352/34/11992 · 384/29/11160 · 416/26/10832 · 448/18/8072 · 480/18/8656 · 512/10/5128 |
+| ↳ | 576/15/8664 · 640/13/8336 · 704/10/7056 · 768/6/4608 · 832/9/7496 · 896/4/3584 · 960/4/3840 · 1024/5/5120 · 1152/5/5776 · 1408/3/4224 |
+| ↳ | 1536/3/4616 · 1664/4/6656 · 1792/5/8968 · 1920/1/1920 · 2304/1/2304 · 2816/2/5632 · 3840/2/7680 |
+
+**Cycle collection.** The GIL build uses an 8 B preceding `GcHead` on trackable managed objects. Its atomic word carries tracked, generation and dense vector position. The per-runtime generation vectors hold slots and deterministic ordinals, with no intrusive prev/next links. Header flags carry GC custody, and trial counts live in collection scratch. Foreign C nodes have registry entries. The current free-threaded build uses the same membership representation and serializes membership writes under the runtime GIL, with relaxed atomic head reads available outside it. A genuinely concurrent collector needs a synchronized snapshot of edges, ownership and membership. [Membership](../../../runtime/molt-runtime/src/object/gc/membership.rs), [Collection](../../../runtime/molt-runtime/src/object/gc.rs).
+
+**Free threading.** First eliminate refcount traffic with ownership proofs. A biased count keeps O(1) owner-local updates and adds publication, shared atomic updates and merge state. Compare the current single atomic count against owner-local plus shared counts on an eight-thread shared-object retain/release workload, with one thread as a control and parallel SQLGlot and pprint jobs as held-out workloads. Record throughput, retired instructions per transition, failed CAS per 1,000 transitions and peak process RSS. Adopt the split count only after five interleaved pairs show at least a 10% median gain on shared throughput and no more than 2% median regression in either held-out workload's throughput or RSS. Keep the current count until a true concurrent baseline and correctness proof exist. [CPython biased reference counting](https://peps.python.org/pep-0703/#biased-reference-counting), [Perceus](https://www.microsoft.com/en-us/research/publication/perceus-garbage-free-reference-counting-with-reuse/).
+
+**C boundary.** Keep the public `PyObject`/`PyVarObject` field sequence, target-specific widths, slot signatures and ownership contract for admitted C extensions. Stable C views have managed-count bias. Foreign-native pointers retain their deallocation custody. A count snapshot grants neither ownership nor uniqueness. Borrowing requires a live backing owner, critical section or explicit buffer export. Generated C layout assertions check the Rust C-view types. [Layout generator](../../../tools/gen_cpython_abi_layout.py), [PyPy cpyext](https://pypy.org/posts/2018/09/inside-cpyext-why-emulating-cpython-c-8083064623681286567.html), [HPy](https://docs.hpyproject.org/en/latest/overview.html).
+
+**Compiled-unit entry ABI.** A Molt library callable from C, Rust or Molt needs versioned, typed entry signatures, calling convention, execution context, value transport, ownership transfer, error/unwind and initialization rules. Admit the caller and callee identities before sharing values or direct field access. Direct boxed values require the same layout, target, concurrency and runtime/heap identity. An opaque public boundary can keep internal layouts private while preserving the published calling and ownership contract.
+
+## Migration order
+
+1. **Boxing and fixed heap header.** Finish the shared boxed codec and header facts. Keep register/storage facts, native and LLVM lowering, Rust runtime and target projections synchronized. Any residual copies fail the typed-facts gate.
+2. **Compiler-visible layout closure.** Move payload/accessor layouts first, then lifecycle/allocator/GC and frame/thread records through their shared typed generators. Preserve field/lifetime invariants and bind every consumed fact to the object ABI identity.
+3. **C layout closure.** Generate and check the C shim heap prefix, tags and count domains, and close the public C-view layouts through the C generator. Qualify source-built C extensions, both native backends, wasm32 linkage and the free-threaded ABI cell.
+4. **Image and concurrency.** Serialize typed relocations or relative edges for classes, aux and payload pointers. Resolve them and rebuild runtime-owned locks, counts and views before publication. Deeply immutable objects admit read-only pages after the no-store invariant holds. Preserve exact-class fast loads and invalidate on the actual writer. [GraalVM image initialization](https://www.graalvm.org/latest/reference-manual/native-image/optimizations-and-performance/ClassInitialization/).
+
+## Future representations
+
+| Direction | Smallest enabling change |
+| --- | --- |
+| Wasm GC and typed references | Add a typed-reference value/storage codec behind the ABI. Define rooting and retain linear-memory views for C. |
+| MTE and CHERI | Preserve address tags or capabilities through typed storage or handles. |
+| Free threading by default | Qualify shared ownership, concurrent collectors and C-extension synchronization before changing the default. |
+| Moving or compacting collector | Supply precise roots and relocation for managed edges. Pin exported C addresses and explicitly borrowed buffers or keep their C views stable. |
+| Different count strategy | The lifetime contract allows new count fields or side state behind the generated layout identity and preserved transitions. |

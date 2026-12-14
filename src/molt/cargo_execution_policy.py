@@ -296,21 +296,14 @@ KACHE_TOOL: Final = "kache"
 _KACHE_MAX_SIZE: Final = "KACHE_MAX_SIZE"
 
 
-def farm_build_cache_environment(device_bytes: int) -> dict[str, str]:
-    """Project both cache ceilings from the admitted WSL block-device budget."""
+def farm_compile_cache_environment(device_bytes: int) -> dict[str, str]:
+    """Project the compile-cache ceiling from the admitted block-device budget."""
     from molt.custody_layout import Regenerable, storage_rule
 
-    kache = storage_rule("kache").retention
     compiled = storage_rule("compile-cache").retention
-    assert isinstance(kache, Regenerable) and kache.max_bytes is not None
     assert isinstance(compiled, Regenerable) and compiled.max_bytes is not None
-    ceilings = kache.max_bytes + compiled.max_bytes
-    pool = min(ceilings, device_bytes // 8)
-    kache_bytes = pool * kache.max_bytes // ceilings
-    return {
-        _KACHE_MAX_SIZE: str(kache_bytes),
-        "MOLT_CACHE_MAX_GB": str((pool - kache_bytes) / 1024**3),
-    }
+    pool = min(compiled.max_bytes, device_bytes // 8)
+    return {"MOLT_CACHE_MAX_GB": str(pool / 1024**3)}
 
 
 class RustCompilerCacheRefusal(ValueError):

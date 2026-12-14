@@ -27,15 +27,19 @@ fn managed_unique_reference_queries_count_runtime_and_c_owners() {
         let view = GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits);
         assert!(!view.is_null());
         assert_eq!(hook_ref_count(bits), 2);
-        assert_eq!((*view).ob_refcnt, 1);
+        assert_eq!((*view).refcount.get(), 1);
         assert_unique(view, 1);
 
         inc_ref_bits(py, bits);
         assert_eq!(hook_ref_count(bits), 3);
-        assert_eq!((*view).ob_refcnt, 1, "the C header is still only a bias");
+        assert_eq!(
+            (*view).refcount.get(),
+            1,
+            "the C header is still only a bias"
+        );
         assert_unique(view, 0);
         assert_eq!(object::PyUnstable_SetImmortal(view), 0);
-        assert_eq!((*view).ob_refcnt, 1);
+        assert_eq!((*view).refcount.get(), 1);
         dec_ref_bits(py, bits);
         assert_unique(view, 1);
 
@@ -50,7 +54,7 @@ fn managed_unique_reference_queries_count_runtime_and_c_owners() {
         let owned = GLOBAL_BRIDGE.owned_handle_to_pyobj(bits);
         assert_eq!(owned, view);
         assert_eq!(hook_ref_count(bits), 1);
-        assert_eq!((*view).ob_refcnt, 1);
+        assert_eq!((*view).refcount.get(), 1);
         assert_unique(view, 1);
         refcount::Py_INCREF(view);
         assert_unique(view, 0);
@@ -75,7 +79,7 @@ fn managed_unique_reference_queries_discount_only_mirrored_c_owners() {
         dec_ref_bits(py, child);
         assert_eq!(hook_ref_count(child), 2);
         assert_eq!(GLOBAL_BRIDGE.mirrored_c_refcount(child_view.addr()), 1);
-        assert_eq!((*child_view).ob_refcnt, 2);
+        assert_eq!((*child_view).refcount.get(), 2);
         assert_unique(child_view, 1);
 
         let direct = GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(child);
@@ -102,7 +106,7 @@ fn immortal_promotion_rejects_a_unique_managed_unicode_without_error() {
         assert_eq!(hook_ref_count(bits), 1);
         assert_unique(view, 1);
         assert_eq!(object::PyUnstable_SetImmortal(view), 0);
-        assert_eq!((*view).ob_refcnt, 1);
+        assert_eq!((*view).refcount.get(), 1);
         refcount::Py_DECREF(view);
         assert!(errors::PyErr_Occurred().is_null());
         assert!(!crate::exception_pending(py));
@@ -148,9 +152,9 @@ fn immortal_c_views_preserve_runtime_roots_and_gc() {
                     assert_eq!(memory::PyObject_GC_IsTracked(view), 0);
                 }
                 1 => molt_cpython_abi::bridge::molt_capi_set_refcnt(view, IMMORTAL_REFCNT),
-                _ => (*view).ob_refcnt = IMMORTAL_REFCNT,
+                _ => (*view).refcount.set(IMMORTAL_REFCNT),
             }
-            assert_eq!((*view).ob_refcnt, IMMORTAL_REFCNT);
+            assert_eq!((*view).refcount.get(), IMMORTAL_REFCNT);
             assert_eq!(
                 (*header_from_obj_ptr(runtime)).load_synchronized_flags()
                     & crate::object::HEADER_FLAG_IMMORTAL,
@@ -170,7 +174,7 @@ fn immortal_c_views_preserve_runtime_roots_and_gc() {
             refcount::Py_INCREF(view);
             refcount::Py_DECREF(view);
             molt_cpython_abi::bridge::molt_capi_set_refcnt(view, 1);
-            assert_eq!((*view).ob_refcnt, IMMORTAL_REFCNT);
+            assert_eq!((*view).refcount.get(), IMMORTAL_REFCNT);
 
             assert_eq!(sequences::PyList_Append(view, view), 0);
             let collection = crate::object::gc::collect_cycles(py);
@@ -186,7 +190,7 @@ fn immortal_c_views_preserve_runtime_roots_and_gc() {
             assert_eq!(retained, view);
             refcount::Py_DECREF(retained);
             assert_eq!(hook_ref_count(bits), 1);
-            assert_eq!((*view).ob_refcnt, IMMORTAL_REFCNT);
+            assert_eq!((*view).refcount.get(), IMMORTAL_REFCNT);
             assert!(errors::PyErr_Occurred().is_null());
             assert!(!crate::exception_pending(py));
             // The interpreter cannot revoke explicit C immortality. Its stable
@@ -223,7 +227,7 @@ fn immortal_c_views_preserve_runtime_roots_and_gc() {
         refcount::Py_DECREF(child);
         refcount::Py_DECREF(key);
         assert_eq!(hook_ref_count(dict_bits), 1);
-        assert_eq!((*dictionary).ob_refcnt, IMMORTAL_REFCNT);
+        assert_eq!((*dictionary).refcount.get(), IMMORTAL_REFCNT);
         assert!(errors::PyErr_Occurred().is_null());
         assert!(!crate::exception_pending(py));
     });
@@ -268,7 +272,7 @@ fn canonical_special_singletons_share_native_value_and_type_identity() {
             assert_eq!((*pointer).ob_type, kind, "physical singleton type");
             let runtime = crate::obj_from_bits(bits).as_ptr().unwrap();
             assert_eq!(object_type_id(runtime), type_id);
-            let native_refs = (*pointer).ob_refcnt;
+            let native_refs = (*pointer).refcount.get();
             let runtime_refs = hook_ref_count(bits);
             for channel in 0..3 {
                 if channel != 0 {
@@ -324,7 +328,7 @@ fn canonical_special_singletons_share_native_value_and_type_identity() {
                     let selected = OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
                     assert_eq!(selected.as_ptr(), prior.as_ptr());
                 }
-                assert_eq!((*pointer).ob_refcnt, native_refs);
+                assert_eq!((*pointer).refcount.get(), native_refs);
                 assert_eq!(hook_ref_count(bits), runtime_refs);
             }
             // The existing class constructor must return this same value through

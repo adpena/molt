@@ -37,13 +37,14 @@
 //! from a fresh recompute and the assert fires immediately, pinning the
 //! offending pass. (Off by default — it doubles analysis cost.)
 
+use super::PassId;
 use super::analysis::{
     AnalysisManager, DefMap, DomChildren, ExecReachable, ImmediateDoms, LoopForest, PredMap,
     StrictReachable,
 };
 use super::function::TirFunction;
 use super::op_kinds_generated::SimpleIrRuntimeRequirements;
-use super::passes::{self, PassStats};
+use super::passes::{self, PassRun, PassStats};
 use super::target_info::TargetInfo;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
@@ -130,8 +131,8 @@ pub(super) enum LoweringBoundary {
 
 /// A uniform optimization pass over a [`TirFunction`].
 pub trait TirPass {
-    /// Stable pass name (matches the legacy `PassStats.name`).
-    fn name(&self) -> &'static str;
+    /// The pass's registry identity.
+    fn id(&self) -> PassId;
 
     /// What this pass may mutate — drives CFG-analysis invalidation. Default is
     /// the conservative `Cfg` (fail-closed: over-invalidate, never under).
@@ -157,14 +158,14 @@ pub trait TirPass {
 /// mutation class. The function pointer form keeps the pipeline table compact
 /// and branch-predictable.
 struct FnPass {
-    name: &'static str,
+    id: PassId,
     mutates: Mutates,
     run: fn(&BackendEnvironment, &mut TirFunction, &mut AnalysisManager, &TargetInfo) -> PassStats,
 }
 
 impl TirPass for FnPass {
-    fn name(&self) -> &'static str {
-        self.name
+    fn id(&self) -> PassId {
+        self.id
     }
     fn mutation_class(&self) -> Mutates {
         self.mutates
@@ -182,11 +183,11 @@ impl TirPass for FnPass {
 
 /// Construct an [`FnPass`] boxed as `dyn TirPass`.
 fn pass(
-    name: &'static str,
+    id: PassId,
     mutates: Mutates,
     run: fn(&BackendEnvironment, &mut TirFunction, &mut AnalysisManager, &TargetInfo) -> PassStats,
 ) -> Box<dyn TirPass> {
-    Box::new(FnPass { name, mutates, run })
+    Box::new(FnPass { id, mutates, run })
 }
 
 /// The TIR pass pipeline: an ordered list of passes, the unified cost model
@@ -215,9 +216,9 @@ impl PassManager {
         &self.target_info
     }
 
-    /// Pass names in pipeline order (test/diagnostic aid).
-    pub fn pass_names(&self) -> Vec<&'static str> {
-        self.passes.iter().map(|p| p.name()).collect()
+    /// Pass identities in pipeline order (test/diagnostic aid).
+    pub fn pass_ids(&self) -> Vec<PassId> {
+        self.passes.iter().map(|p| p.id()).collect()
     }
 
     /// Run every pass on `func`, threading a fresh [`AnalysisManager`].
@@ -226,7 +227,7 @@ impl PassManager {
     /// run all passes recording stats, restore the snapshot on zero net delta,
     /// dump pre/post TIR when requested, and panic if post-pipeline
     /// verification fails.
-    pub fn run(&self, environment: &BackendEnvironment, func: &mut TirFunction) -> Vec<PassStats> {
+    pub fn run(&self, environment: &BackendEnvironment, func: &mut TirFunction) -> Vec<PassRun> {
         let verify_analysis = environment.enabled(BackendEnv::MOLT_VERIFY_ANALYSIS);
         self.run_inner(environment, func, verify_analysis)
     }
@@ -239,7 +240,7 @@ impl PassManager {
         &self,
         environment: &BackendEnvironment,
         func: &mut TirFunction,
-    ) -> Vec<PassStats> {
+    ) -> Vec<PassRun> {
         self.run_inner_with_options(environment, func, false, true, |_, _, _| {})
     }
 
@@ -251,7 +252,7 @@ impl PassManager {
         environment: &BackendEnvironment,
         func: &mut TirFunction,
         verify_analysis: bool,
-    ) -> Vec<PassStats> {
+    ) -> Vec<PassRun> {
         self.run_inner_with_options(environment, func, verify_analysis, false, |_, _, _| {})
     }
 
@@ -264,7 +265,7 @@ impl PassManager {
         verify_analysis: bool,
         force_translation_validation: bool,
         mut observe: impl FnMut(PassBoundary, &'static str, &TirFunction),
-    ) -> Vec<PassStats> {
+    ) -> Vec<PassRun> {
         // Snapshot BEFORE any mutation so unchanged pipelines lower the
         // original IR structurally without pass-induced metadata drift.
         let snapshot = func.clone();
@@ -303,7 +304,7 @@ impl PassManager {
                 eprintln!(
                     "[TIR-PASS] {} before {}: blocks={} ops={}",
                     func.name,
-                    p.name(),
+                    p.id(),
                     func.block_count(),
                     function_op_count(func),
                 );
@@ -311,13 +312,12 @@ impl PassManager {
             let started = std::time::Instant::now();
             let mut stat = p.run(environment, func, &mut am, &self.target_info);
             stat.elapsed = started.elapsed();
-            stat.name = p.name();
-            observe(PassBoundary::Applied(position), p.name(), func);
+            observe(PassBoundary::Applied(position), p.id().as_str(), func);
             if trace_this {
                 eprintln!(
                     "[TIR-PASS] {} after {}: blocks={} ops={} changed={} removed={} added={} facts={} elapsed={:.2?}",
                     func.name,
-                    p.name(),
+                    p.id(),
                     func.block_count(),
                     function_op_count(func),
                     stat.values_changed,
@@ -345,7 +345,7 @@ impl PassManager {
             // analysis must equal a fresh recompute. A pass that mutated the
             // CFG but declared OpsOnly/ReadOnly would diverge here.
             if verify_analysis {
-                assert_analyses_fresh(func, &mut am, p.name());
+                assert_analyses_fresh(func, &mut am, p.id());
             }
 
             // Debug builds (the dev backend daemon and `cargo test`) check
@@ -361,14 +361,14 @@ impl PassManager {
                             if dump_tir {
                                 dump_tir_artifact(environment, func, phase, &stats);
                             }
-                            panic!("[TIR] pass '{}' {message}", p.name());
+                            panic!("[TIR] pass '{}' {message}", p.id());
                         }
                         violation => *held = violation.is_none(),
                     }
                 }
                 if trace_this {
                     let held: Vec<_> = self.contracts.iter().zip(held.iter()).collect();
-                    eprintln!("[TIR-CONTRACT] {} after {}: {held:?}", func.name, p.name());
+                    eprintln!("[TIR-CONTRACT] {} after {}: {held:?}", func.name, p.id());
                 }
             }
 
@@ -383,7 +383,7 @@ impl PassManager {
                     super::pass_delta::emit_pass_delta(
                         environment,
                         func,
-                        p.name(),
+                        p.id(),
                         mutation_class,
                         &self.target_info,
                         &stat,
@@ -395,16 +395,19 @@ impl PassManager {
                 if validate_translation && !translation_validation.passed {
                     panic!(
                         "{}",
-                        translation_validation.panic_message(&func.name, p.name())
+                        translation_validation.panic_message(&func.name, p.id().as_str())
                     );
                 }
                 pass_delta_before = Some(after);
             }
 
-            stats.push(stat);
+            stats.push(PassRun {
+                pass: p.id(),
+                stats: stat,
+            });
         }
 
-        let total_changes: usize = stats.iter().map(PassStats::total_changes).sum();
+        let total_changes: usize = stats.iter().map(|run| run.stats.total_changes()).sum();
         if total_changes == 0 {
             *func = snapshot;
             observe(PassBoundary::Restored, "restore", func);
@@ -450,15 +453,10 @@ impl PassManager {
         }
 
         if environment.enabled(BackendEnv::TIR_OPT_STATS) {
-            for s in &stats {
+            for PassRun { pass, stats: s } in &stats {
                 eprintln!(
                     "[TIR] {}: {} values changed, {} ops removed, {} ops added, {} facts changed, {:?}",
-                    s.name,
-                    s.values_changed,
-                    s.ops_removed,
-                    s.ops_added,
-                    s.facts_changed,
-                    s.elapsed
+                    pass, s.values_changed, s.ops_removed, s.ops_added, s.facts_changed, s.elapsed
                 );
             }
         }
@@ -554,131 +552,146 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         // ── Lowering ────────────────────────────────────────────────
         // A loop over a function-built tuple becomes one body per item, so
         // each item's producer reaches the loops that iterate it.
-        pass("tuple_unroll", Cfg, |environment, f, _am, _tti| {
+        pass(PassId::TupleUnroll, Cfg, |environment, f, _am, _tti| {
             passes::tuple_unroll::run(environment, f)
         }),
-        pass("range_devirt", Cfg, |_environment, f, _am, _tti| {
+        pass(PassId::RangeDevirt, Cfg, |_environment, f, _am, _tti| {
             passes::range_devirt::run(f)
         }),
         // A raise its own function catches branches to its handler (HF-906).
-        pass("local_raise_transfer", Cfg, |_environment, f, _am, tti| {
-            passes::local_raise_transfer::run(f, tti)
-        }),
-        pass("iter_devirt", Cfg, |_environment, f, _am, _tti| {
-            passes::iter_devirt::run(f)
+        pass(
+            PassId::LocalRaiseTransfer,
+            Cfg,
+            |_environment, f, _am, tti| passes::local_raise_transfer::run(f, tti),
+        ),
+        pass(PassId::IterDevirt, Cfg, |_environment, f, am, _tti| {
+            passes::iter_devirt::run(f, am)
         }),
         // After both devirtualizations: list, tuple-list and range loops keep
         // their index form; any other two-target loop steps and unpacks in one
         // call when its item is unobservable (call_anatomy.md 4.5a).
-        pass("pair_unpack", Cfg, |environment, f, _am, _tti| {
+        pass(PassId::PairUnpack, Cfg, |environment, f, _am, _tti| {
             passes::pair_unpack::run(environment, f)
         }),
-        pass("tuple_scalarize", OpsOnly, |_environment, f, _am, _tti| {
-            passes::deforestation::run_tuple_scalarize(f)
-        }),
-        pass("loop_unroll", Cfg, |environment, f, _am, tti| {
+        pass(
+            PassId::TupleScalarize,
+            OpsOnly,
+            |_environment, f, _am, _tti| passes::deforestation::run_tuple_scalarize(f),
+        ),
+        pass(PassId::LoopUnroll, Cfg, |environment, f, _am, tti| {
             passes::loop_unroll::run(environment, f, tti)
         }),
         // ── Canonicalization (phase 1) ──────────────────────────────
-        pass("canonicalize", OpsOnly, |_environment, f, _am, _tti| {
-            passes::canonicalize::run(f)
-        }),
+        pass(
+            PassId::Canonicalize,
+            OpsOnly,
+            |_environment, f, _am, _tti| passes::canonicalize::run(f),
+        ),
         // ── Type-directed optimization ──────────────────────────────
-        pass("unboxing", OpsOnly, |_environment, f, _am, _tti| {
+        pass(PassId::Unboxing, OpsOnly, |_environment, f, _am, _tti| {
             passes::unboxing::run(f)
         }),
         // ── Canonicalization (phase 2) ──────────────────────────────
         pass(
-            "canonicalize_post",
+            PassId::CanonicalizePost,
             OpsOnly,
             |_environment, f, _am, _tti| passes::canonicalize::run(f),
         ),
         // ── Global redundancy elimination ───────────────────────────
-        pass("gvn", OpsOnly, |_environment, f, am, _tti| {
+        pass(PassId::Gvn, OpsOnly, |_environment, f, am, _tti| {
             passes::gvn::run(f, am)
         }),
-        pass("licm", Cfg, |_environment, f, am, _tti| {
+        pass(PassId::Licm, Cfg, |_environment, f, am, _tti| {
             passes::licm::run(f, am)
         }),
         // ── Memory optimization ─────────────────────────────────────
-        pass("refcount_elim", OpsOnly, |_environment, f, am, _tti| {
-            passes::refcount_elim::run(f, am)
-        }),
-        pass("dead_store_elim", OpsOnly, |_environment, f, am, _tti| {
-            passes::dead_store_elim::run(f, am)
-        }),
+        pass(
+            PassId::RefcountElim,
+            OpsOnly,
+            |_environment, f, am, _tti| passes::refcount_elim::run(f, am),
+        ),
+        pass(
+            PassId::DeadStoreElim,
+            OpsOnly,
+            |_environment, f, am, _tti| passes::dead_store_elim::run(f, am),
+        ),
         // MemGVN consumes MemorySSA (built on the physical Field alias
         // regions) to forward stores into proven-pure typed-slot loads and dedup
         // redundant loads. Placed AFTER dead_store_elim so it sees the final set
         // of live stores. OpsOnly: replaces a load with a Copy in place, an
         // owned alias that keeps the load's reference unless the value is raw.
-        pass("mem_gvn", OpsOnly, |environment, f, am, _tti| {
+        pass(PassId::MemGvn, OpsOnly, |environment, f, am, _tti| {
             passes::mem_gvn::run(environment, f, am)
         }),
         // Whole-object scalar replacement follows load forwarding and deletes
         // callback-free allocation/alias/store/RC operations atomically. Class
         // construction remains observable; no later DCE is needed for ownership.
-        pass("sroa", OpsOnly, |environment, f, am, _tti| {
+        pass(PassId::Sroa, OpsOnly, |environment, f, am, _tti| {
             passes::sroa::run(environment, f, am)
         }),
         // ── Value optimization ──────────────────────────────────────
-        pass("sccp", Cfg, |environment, f, _am, _tti| {
+        pass(PassId::Sccp, Cfg, |environment, f, _am, _tti| {
             passes::sccp::run(environment, f)
         }),
         pass(
-            "strength_reduction",
+            PassId::StrengthReduction,
             OpsOnly,
             |_environment, f, _am, _tti| passes::strength_reduction::run(f),
         ),
         // A slice store of a reversed slice of the same list, over a range
         // the bounds prove equal, becomes one in-place reverse.
-        pass("slice_reverse", Cfg, |environment, f, _am, _tti| {
+        pass(PassId::SliceReverse, Cfg, |environment, f, _am, _tti| {
             passes::slice_reverse::run(environment, f)
         }),
         // branchless_count rewrites a `CondBranch` cond-block into a `Branch`
         // and removes the then/else blocks → CFG mutation. Gated by the cost
         // model's branchless-rewrite profitability query.
-        pass("branchless_count", Cfg, |_environment, f, _am, tti| {
+        pass(PassId::BranchlessCount, Cfg, |_environment, f, _am, tti| {
             passes::branchless_count::run(f, tti)
         }),
-        pass("bce", ReadOnly, |_environment, f, am, _tti| {
+        pass(PassId::Bce, ReadOnly, |_environment, f, am, _tti| {
             passes::bce::run(f, am)
         }),
     ];
     // ── Cleanup ─────────────────────────────────────────────────
     if entry == PipelineEntry::First {
-        passes.push(pass("async_work_poll", Cfg, |environment, f, am, tti| {
-            if tti.supports_pending_call_eval_breaker_poll() {
-                passes::async_work_poll::run(environment, f, am)
-            } else {
-                PassStats {
-                    name: "async_work_poll",
-                    ..Default::default()
+        passes.push(pass(
+            PassId::AsyncWorkPoll,
+            Cfg,
+            |environment, f, am, tti| {
+                if tti.supports_pending_call_eval_breaker_poll() {
+                    passes::async_work_poll::run(environment, f, am)
+                } else {
+                    PassStats::default()
                 }
-            }
-        }));
+            },
+        ));
     }
     passes.extend([
         // The first entry has placed its async polls. Give subsequent exact
         // type flow the recovered SSA input before it visits the callee.
         pass(
-            "frame_home_forwarding",
+            PassId::FrameHomeForwarding,
             OpsOnly,
             |_environment, f, am, _tti| passes::frame_home_placement::forward_loads(f, am),
         ),
-        pass("check_exception_elim", Cfg, |_environment, f, _am, _tti| {
-            passes::check_exception_elim::run(f)
-        }),
+        pass(
+            PassId::CheckExceptionElim,
+            Cfg,
+            |_environment, f, _am, _tti| passes::check_exception_elim::run(f),
+        ),
         // checked_int_loops versions accumulator loops after the value
         // optimizations have settled the loop body, and before copy_prop/dce
         // clean up the copies the split leaves.
-        pass("checked_int_loops", Cfg, |environment, f, am, _tti| {
+        pass(PassId::CheckedIntLoops, Cfg, |environment, f, am, _tti| {
             passes::checked_int_loops::run(environment, f, am)
         }),
-        pass("copy_prop", OpsOnly, |_environment, f, _am, _tti| {
+        pass(PassId::CopyProp, OpsOnly, |_environment, f, _am, _tti| {
             passes::copy_prop::run(f)
         }),
-        pass("dce", Cfg, |_environment, f, _am, _tti| passes::dce::run(f)),
+        pass(PassId::Dce, Cfg, |_environment, f, _am, _tti| {
+            passes::dce::run(f)
+        }),
         // NOTE: RC drop insertion (`drop_insertion` + `refcount_elim_post`,
         // design 20) is NOT here. It runs in a SEPARATE terminal phase
         // ([`build_drop_pipeline`], invoked by `run_module_pipeline` after the
@@ -686,6 +699,21 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         // the `build_default_pipeline` doc comment for the full rationale.
     ]);
     PassManager::new(passes, target_info)
+}
+
+/// Run one slot of the default pipeline on `func`, as the pipeline runs it.
+#[cfg(test)]
+pub(crate) fn run_slot(pass: PassId, func: &mut TirFunction) -> PassStats {
+    let mut pipeline = build_default_pipeline(TargetInfo::native_release_fast());
+    let index = pipeline
+        .passes
+        .iter()
+        .position(|slot| slot.id() == pass)
+        .unwrap_or_else(|| panic!("the default pipeline has no {pass} slot"));
+    let slot = pipeline.passes.swap_remove(index);
+    let mut runs = PassManager::new(vec![slot], TargetInfo::native_release_fast())
+        .run(&Default::default(), func);
+    runs.pop().expect("one slot runs").stats
 }
 
 /// Compiled module global slot sites (call_anatomy.md 4.5): rewrite each
@@ -702,13 +730,15 @@ pub fn run_global_slot_sites(
         return false;
     }
     let cleanup: Vec<Box<dyn TirPass>> = vec![
-        pass("gvn", OpsOnly, |_environment, f, am, _tti| {
+        pass(PassId::Gvn, OpsOnly, |_environment, f, am, _tti| {
             passes::gvn::run(f, am)
         }),
-        pass("licm", Cfg, |_environment, f, am, _tti| {
+        pass(PassId::Licm, Cfg, |_environment, f, am, _tti| {
             passes::licm::run(f, am)
         }),
-        pass("dce", Cfg, |_environment, f, _am, _tti| passes::dce::run(f)),
+        pass(PassId::Dce, Cfg, |_environment, f, _am, _tti| {
+            passes::dce::run(f)
+        }),
     ];
     PassManager::new(cleanup, target_info.clone()).run(environment, func);
     true
@@ -771,17 +801,17 @@ pub(super) fn lower_observed(
         return native != 0 || identity || placed != 0 || scalar_edges != 0 || calls;
     }
     let mut cleanup: Vec<Box<dyn TirPass>> =
-        vec![pass("gvn", OpsOnly, |_environment, f, am, _tti| {
+        vec![pass(PassId::Gvn, OpsOnly, |_environment, f, am, _tti| {
             passes::gvn::run(f, am)
         })];
     if cfg!(debug_assertions) {
         cleanup.push(pass(
-            "verify_after_gvn",
+            PassId::VerifyAfterGvn,
             ReadOnly,
             verify_late_lowering_step,
         ));
     }
-    cleanup.push(pass("dce", Cfg, |_environment, f, _am, _tti| {
+    cleanup.push(pass(PassId::Dce, Cfg, |_environment, f, _am, _tti| {
         passes::dce::run(f)
     }));
     PassManager::new(cleanup, target_info.clone()).run_inner_with_options(
@@ -862,7 +892,7 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
         // First: drop insertion places the moved poll's exception-edge releases
         // and frame-home placement its home writes. Every backend consumes
         // final TIR and lowers the boundary block (`poll_strip_mining`).
-        pass("poll_strip_mining", Cfg, |environment, f, am, _tti| {
+        pass(PassId::PollStripMining, Cfg, |environment, f, am, _tti| {
             passes::poll_strip_mining::run(environment, f, am)
         }),
         // Owned bindings are placed before drop insertion (design 79, part
@@ -870,23 +900,18 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
         // fresh instances quiet, and drop insertion then releases each
         // binding at its last use and retains each placed write.
         pass(
-            "check_exception_elim_pre_drop",
+            PassId::CheckExceptionElimPreDrop,
             Cfg,
             |_environment, f, _am, tti| {
                 if target_uses_tir_drop_insertion(tti) {
-                    let mut stats = passes::check_exception_elim::run(f);
-                    stats.name = "check_exception_elim_pre_drop";
-                    stats
+                    passes::check_exception_elim::run(f)
                 } else {
-                    PassStats {
-                        name: "check_exception_elim_pre_drop",
-                        ..Default::default()
-                    }
+                    PassStats::default()
                 }
             },
         ),
         pass(
-            "frame_home_placement_owned",
+            PassId::FrameHomePlacementOwned,
             Cfg,
             |environment, f, am, tti| {
                 if target_uses_tir_drop_insertion(tti) {
@@ -898,17 +923,14 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
                         passes::frame_home_placement::Bindings::Owned,
                     )
                 } else {
-                    PassStats {
-                        name: "frame_home_placement_owned",
-                        ..Default::default()
-                    }
+                    PassStats::default()
                 }
             },
         ),
         // A quiet allocation whose only uses are field accesses and the
         // home writes placement left on cold paths becomes field values,
         // allocated only where a write materializes it (design 79, part 4).
-        pass("partial_escape", Cfg, |environment, f, _am, tti| {
+        pass(PassId::PartialEscape, Cfg, |environment, f, _am, tti| {
             if target_uses_tir_drop_insertion(tti) {
                 let mut stats = passes::partial_escape::run(environment, f);
                 // A virtualized allocation's check observes nothing now: it
@@ -919,80 +941,74 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
                 }
                 stats
             } else {
-                PassStats {
-                    name: "partial_escape",
-                    ..Default::default()
-                }
+                PassStats::default()
             }
         }),
-        pass("drop_insertion", Cfg, |environment, f, am, tti| {
+        pass(PassId::DropInsertion, Cfg, |environment, f, am, tti| {
             if target_uses_tir_drop_insertion(tti) {
                 passes::drop_insertion::run(environment, f, am)
             } else {
-                PassStats {
-                    name: "drop_insertion",
-                    ..Default::default()
-                }
-            }
-        }),
-        pass("refcount_elim_post", OpsOnly, |_environment, f, am, tti| {
-            if target_uses_tir_drop_insertion(tti) {
-                passes::refcount_elim::run_post_drop(f, am)
-            } else {
-                PassStats {
-                    name: "refcount_elim",
-                    ..Default::default()
-                }
+                PassStats::default()
             }
         }),
         pass(
-            "materialized_tuple_fields",
+            PassId::RefcountElimPost,
+            OpsOnly,
+            |_environment, f, am, tti| {
+                if target_uses_tir_drop_insertion(tti) {
+                    passes::refcount_elim::run_post_drop(f, am)
+                } else {
+                    PassStats::default()
+                }
+            },
+        ),
+        pass(
+            PassId::MaterializedTupleFields,
             OpsOnly,
             |_environment, f, am, tti| {
                 if target_uses_tir_drop_insertion(tti) {
                     passes::sroa::forward_materialized_tuple_fields(f, am)
                 } else {
-                    PassStats {
-                        name: "materialized_tuple_fields",
-                        ..Default::default()
-                    }
+                    PassStats::default()
                 }
             },
         ),
         // A release drop insertion placed for a quiet value runs no code.
-        pass("quiet_releases", OpsOnly, |_environment, f, _am, _tti| {
-            passes::release_observability::prove_quiet_releases(f)
-        }),
         pass(
-            "block_arg_prune_post_drop",
-            Cfg,
-            |_environment, f, _am, _tti| {
-                let mut stats = passes::block_arg_prune::run(f);
-                stats.name = "block_arg_prune_post_drop";
-                stats
-            },
+            PassId::QuietReleases,
+            OpsOnly,
+            |_environment, f, _am, _tti| passes::release_observability::prove_quiet_releases(f),
         ),
         pass(
-            "check_exception_elim_post_drop",
+            PassId::BlockArgPrunePostDrop,
+            Cfg,
+            |_environment, f, _am, _tti| passes::block_arg_prune::run(f),
+        ),
+        pass(
+            PassId::CheckExceptionElimPostDrop,
             Cfg,
             |_environment, f, _am, _tti| passes::check_exception_elim::run_post_drop(f),
         ),
         // Homes and the location word are written where a reader can run
         // (item 2). `Cfg`: a loop's poll moves to a cold block, and a loop
         // exit edge may split.
-        pass("frame_home_placement", Cfg, |environment, f, am, tti| {
-            passes::frame_home_placement::run(
-                environment,
-                f,
-                am,
-                tti.supports_pending_call_eval_breaker_poll(),
-                passes::frame_home_placement::Bindings::Unowned,
-            )
-        }),
+        pass(
+            PassId::FrameHomePlacement,
+            Cfg,
+            |environment, f, am, tti| {
+                passes::frame_home_placement::run(
+                    environment,
+                    f,
+                    am,
+                    tti.supports_pending_call_eval_breaker_poll(),
+                    passes::frame_home_placement::Bindings::Unowned,
+                )
+            },
+        ),
         // Last: it sees final types and inserted releases. `OpsOnly`: it
         // deletes publications and adds check attrs, never edges.
         pass(
-            "frame_location_placement",
+            PassId::FrameLocationPlacement,
             OpsOnly,
             |_environment, f, _am, _tti| passes::frame_location_placement::run(f),
         ),
@@ -1013,7 +1029,7 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
 /// Recompute every CFG-sensitive analysis from a fresh manager and assert it
 /// equals what `am` currently has cached. Any divergence means a pass mutated
 /// the CFG without declaring `Mutates::Cfg`.
-fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pass: &str) {
+fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pass: PassId) {
     use super::analysis::AnalysisId;
 
     let mut fresh = AnalysisManager::new();
@@ -1136,7 +1152,7 @@ pub(crate) fn dump_tir_artifact(
     environment: &BackendEnvironment,
     func: &TirFunction,
     phase: &str,
-    stats: &[PassStats],
+    stats: &[PassRun],
 ) {
     let sanitized: String = func
         .name
@@ -1166,9 +1182,9 @@ pub(crate) fn dump_tir_artifact(
             "// stats: {:?}\n",
             stats
                 .iter()
-                .map(|s| {
+                .map(|PassRun { pass, stats: s }| {
                     (
-                        s.name,
+                        pass.as_str(),
                         s.values_changed,
                         s.ops_removed,
                         s.ops_added,
@@ -1195,6 +1211,10 @@ mod tests {
     use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
+
+    fn names(pm: &PassManager) -> Vec<&'static str> {
+        pm.pass_ids().into_iter().map(PassId::as_str).collect()
+    }
 
     /// The default pipeline must preserve the EXACT canonical pass order (30
     /// `run` invocations — canonicalize runs twice). The RC drop-insertion passes
@@ -1239,7 +1259,7 @@ mod tests {
     fn default_pipeline_preserves_canonical_pass_order() {
         let pm = build_default_pipeline(TargetInfo::native_release_fast());
         assert_eq!(
-            pm.pass_names(),
+            names(&pm),
             vec![
                 "tuple_unroll",
                 "range_devirt",
@@ -1343,7 +1363,7 @@ mod tests {
     fn drop_pipeline_is_rc_then_block_arg_cleanup() {
         let pm = build_drop_pipeline(TargetInfo::native_release_fast());
         assert_eq!(
-            pm.pass_names(),
+            names(&pm),
             vec![
                 "poll_strip_mining",
                 "check_exception_elim_pre_drop",
@@ -1364,11 +1384,11 @@ mod tests {
         // structural separation — drops must not run mid-transform).
         let opt = build_default_pipeline(TargetInfo::native_release_fast());
         assert!(
-            !opt.pass_names().contains(&"drop_insertion"),
+            !names(&opt).contains(&"drop_insertion"),
             "drop_insertion must not be in the default optimization pipeline"
         );
         assert!(
-            !opt.pass_names().contains(&"refcount_elim_post"),
+            !names(&opt).contains(&"refcount_elim_post"),
             "refcount_elim_post must not be in the default optimization pipeline"
         );
     }
@@ -1383,7 +1403,7 @@ mod tests {
             .passes
             .iter()
             .filter(|p| p.mutation_class() == Mutates::Cfg)
-            .map(|p| p.name())
+            .map(|p| p.id().as_str())
             .collect();
         assert_eq!(
             cfg_passes,
@@ -1415,7 +1435,7 @@ mod tests {
             .passes
             .iter()
             .filter(|p| p.mutation_class() == Mutates::Cfg)
-            .map(|p| p.name())
+            .map(|p| p.id().as_str())
             .collect();
         assert_eq!(
             dp_cfg,
@@ -1496,8 +1516,8 @@ mod tests {
         let pm = build_default_pipeline(TargetInfo::native_release_fast());
         // Force the per-pass analysis self-check on for this run.
         let stats = pm.run_inner(&Default::default(), &mut func, true);
-        let recorded: Vec<_> = stats.iter().map(|stat| stat.name).collect();
-        assert_eq!(recorded, pm.pass_names());
+        let recorded: Vec<_> = stats.iter().map(|run| run.pass).collect();
+        assert_eq!(recorded, pm.pass_ids());
         assert!(
             func.blocks()
                 .any(|block| matches!(block.terminator, Terminator::CondBranch { .. })),
@@ -1509,7 +1529,7 @@ mod tests {
         // inserts nothing; every pass still RUNS and reports stats.)
         let dp = build_drop_pipeline(TargetInfo::native_release_fast());
         let dstats = dp.run_inner(&Default::default(), &mut func, true);
-        assert_eq!(dstats.len(), dp.pass_names().len());
+        assert_eq!(dstats.len(), names(&dp).len());
     }
 
     fn exception_match_ref_without_reachable_pop_function() -> TirFunction {
@@ -1607,7 +1627,7 @@ mod tests {
     /// Debug builds verify after every mutating pass once the IR verifies, so
     /// a pass that breaks a valid function is named, not "after optimization".
     #[test]
-    #[should_panic(expected = "pass 'returns_undefined' broke verification of 'valid_input'")]
+    #[should_panic(expected = "pass 'dce' broke verification of 'valid_input'")]
     fn per_pass_verification_names_the_pass_that_breaks_valid_ir() {
         let mut func = TirFunction::new(
             "valid_input".into(),
@@ -1623,14 +1643,14 @@ mod tests {
                 .iter()
                 .all(|c| c.violation(&Default::default(), &func, &tti).is_none())
         );
-        let breaks = pass("returns_undefined", Mutates::OpsOnly, |_, func, _, _| {
+        let breaks = pass(PassId::Dce, Mutates::OpsOnly, |_, func, _, _| {
             let entry = func.entry_block;
             func.block_mut(entry).terminator = Terminator::Return {
                 values: vec![ValueId(9_999)],
             };
             PassStats::default()
         });
-        let keeps = pass("keeps_contracts", Mutates::OpsOnly, |_, _, _, _| {
+        let keeps = pass(PassId::Gvn, Mutates::OpsOnly, |_, _, _, _| {
             PassStats::default()
         });
         PassManager::new(vec![keeps, breaks], tti).run(&Default::default(), &mut func);
@@ -1640,7 +1660,7 @@ mod tests {
     /// optimization pipeline (HF-1045): a pass that removes a loop's only poll
     /// fails under its own name.
     #[test]
-    #[should_panic(expected = "pass 'unpolls' broke async-work coverage of 'polled_loop'")]
+    #[should_panic(expected = "pass 'licm' broke async-work coverage of 'polled_loop'")]
     fn per_pass_coverage_names_the_pass_that_unpolls_a_loop() {
         use crate::tir::ops::{OpCode, TirOp};
         let mut func = TirFunction::new(
@@ -1691,7 +1711,7 @@ mod tests {
                 .iter()
                 .all(|c| c.violation(&Default::default(), &func, &tti).is_none())
         );
-        let unpolls = pass("unpolls", Mutates::OpsOnly, |_, func, _, _| {
+        let unpolls = pass(PassId::Licm, Mutates::OpsOnly, |_, func, _, _| {
             for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
                 op.clear_async_work_poll();
             }

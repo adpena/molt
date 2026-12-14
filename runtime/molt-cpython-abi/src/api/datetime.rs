@@ -1,9 +1,10 @@
 //! Datetime C-API constructors and packed object layouts.
 
 use crate::abi_types::{
-    Py_None, Py_ssize_t, PyDateTime_Date, PyDateTime_DateTime, PyDateTime_DateTimeType,
-    PyDateTime_DateType, PyDateTime_Delta, PyDateTime_DeltaType, PyDateTime_Time,
-    PyDateTime_TimeType, PyObject, PyTypeObject,
+    C_DATETIME_HASH_UNSET, Py_None, Py_ssize_t, PyDateTime_Date, PyDateTime_DateTime,
+    PyDateTime_DateTimeType, PyDateTime_DateType, PyDateTime_Delta, PyDateTime_DeltaType,
+    PyDateTime_Time, PyDateTime_TimeType, PyDateTime_TimeZone, PyObject, PyTypeObject, pack_date,
+    pack_datetime, pack_time,
 };
 use std::os::raw::{c_char, c_int};
 use std::ptr;
@@ -83,29 +84,6 @@ unsafe fn set_overflow_error(message: &'static std::ffi::CStr) {
     }
 }
 
-fn write_date_data(data: &mut [u8], offset: usize, year: c_int, month: c_int, day: c_int) {
-    data[offset] = ((year >> 8) & 0xff) as u8;
-    data[offset + 1] = (year & 0xff) as u8;
-    data[offset + 2] = month as u8;
-    data[offset + 3] = day as u8;
-}
-
-fn write_time_data(
-    data: &mut [u8],
-    offset: usize,
-    hour: c_int,
-    minute: c_int,
-    second: c_int,
-    usecond: c_int,
-) {
-    data[offset] = hour as u8;
-    data[offset + 1] = minute as u8;
-    data[offset + 2] = second as u8;
-    data[offset + 3] = ((usecond >> 16) & 0xff) as u8;
-    data[offset + 4] = ((usecond >> 8) & 0xff) as u8;
-    data[offset + 5] = (usecond & 0xff) as u8;
-}
-
 unsafe fn alloc_datetime_object<T>(typeobj: *mut PyTypeObject) -> *mut T {
     unsafe { crate::api::memory::molt_object_alloc(typeobj, 0).cast::<T>() }
 }
@@ -162,9 +140,9 @@ pub unsafe extern "C" fn molt_cpython_abi_date_from_date(
         return ptr::null_mut();
     }
     unsafe {
-        (*obj).hashcode = -1;
+        (*obj).hashcode = C_DATETIME_HASH_UNSET;
         (*obj).hastzinfo = 0;
-        write_date_data(&mut (*obj).data, 0, year, month, day);
+        (*obj).data = pack_date(year as u16, month as u8, day as u8);
     }
     obj.cast::<PyObject>()
 }
@@ -220,9 +198,16 @@ pub unsafe extern "C" fn molt_cpython_abi_datetime_from_date_and_time_and_fold(
         return ptr::null_mut();
     }
     unsafe {
-        (*obj).hashcode = -1;
-        write_date_data(&mut (*obj).data, 0, year, month, day);
-        write_time_data(&mut (*obj).data, 4, hour, minute, second, usecond);
+        (*obj).hashcode = C_DATETIME_HASH_UNSET;
+        (*obj).data = pack_datetime(
+            year as u16,
+            month as u8,
+            day as u8,
+            hour as u8,
+            minute as u8,
+            second as u8,
+            usecond as u32,
+        );
         (*obj).fold = fold as u8;
         (*obj).hastzinfo = own_tzinfo(&raw mut (*obj).tzinfo, tzinfo);
     }
@@ -270,8 +255,8 @@ pub unsafe extern "C" fn molt_cpython_abi_time_from_time_and_fold(
         return ptr::null_mut();
     }
     unsafe {
-        (*obj).hashcode = -1;
-        write_time_data(&mut (*obj).data, 0, hour, minute, second, usecond);
+        (*obj).hashcode = C_DATETIME_HASH_UNSET;
+        (*obj).data = pack_time(hour as u8, minute as u8, second as u8, usecond as u32);
         (*obj).fold = fold as u8;
         (*obj).hastzinfo = own_tzinfo(&raw mut (*obj).tzinfo, tzinfo);
     }
@@ -311,7 +296,7 @@ pub unsafe extern "C" fn molt_cpython_abi_delta_from_delta(
         return ptr::null_mut();
     }
     unsafe {
-        (*obj).hashcode = -1;
+        (*obj).hashcode = C_DATETIME_HASH_UNSET;
         (*obj).days = d as c_int;
         (*obj).seconds = s as c_int;
         (*obj).microseconds = us as c_int;
@@ -323,24 +308,10 @@ pub unsafe extern "C" fn molt_cpython_abi_delta_from_delta(
 // CPython's PyDateTime_TimeZone wraps (offset: timedelta, name: str | NULL).
 // The type subclasses tzinfo so PyTZInfo_Check / check_tzinfo_subclass pass.
 
-#[repr(C)]
-struct TimeZoneObject {
-    ob_base: PyObject,
-    offset: *mut PyObject,
-    name: *mut PyObject,
-}
-
 fn timezone_type() -> *mut PyTypeObject {
-    static TIMEZONE_TYPE: once_cell::sync::Lazy<usize> = once_cell::sync::Lazy::new(|| {
-        let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
-        ty.tp_name = c"datetime.timezone".as_ptr();
-        ty.tp_basicsize = std::mem::size_of::<TimeZoneObject>() as Py_ssize_t;
-        ty.tp_base = &raw mut crate::abi_types::PyDateTime_TZInfoType;
-        ty.ob_base.ob_base.ob_type = &raw mut crate::abi_types::PyType_Type;
-        ty.ob_base.ob_base.ob_refcnt = 1;
-        Box::into_raw(ty) as usize
-    });
-    *TIMEZONE_TYPE as *mut PyTypeObject
+    crate::bridge::GLOBAL_BRIDGE
+        .datetime_state()
+        .timezone_type()
 }
 
 #[unsafe(no_mangle)]
@@ -381,9 +352,13 @@ pub unsafe extern "C" fn molt_cpython_abi_timezone_from_timezone(
     let name_is_none = name.is_null() || std::ptr::eq(name, &raw mut Py_None);
     if total_us == 0 && name_is_none {
         // Reuse the UTC singleton exactly like CPython.
-        let utc = &raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object;
+        let utc = (&raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object).cast();
         unsafe { crate::api::refcount::Py_INCREF(utc) };
         return utc;
+    }
+    let obj = unsafe { alloc_datetime_object::<PyDateTime_TimeZone>(timezone_type()) };
+    if obj.is_null() {
+        return ptr::null_mut();
     }
     unsafe { crate::api::refcount::Py_INCREF(offset) };
     let owned_name = if name_is_none {
@@ -392,15 +367,11 @@ pub unsafe extern "C" fn molt_cpython_abi_timezone_from_timezone(
         unsafe { crate::api::refcount::Py_INCREF(name) };
         name
     };
-    let obj = Box::new(TimeZoneObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: timezone_type(),
-        },
-        offset,
-        name: owned_name,
-    });
-    Box::into_raw(obj).cast::<PyObject>()
+    unsafe {
+        (*obj).offset = offset;
+        (*obj).name = owned_name;
+    }
+    obj.cast()
 }
 
 // ── POSIX timestamp conversion (civil-from-days, Howard Hinnant algorithm) ───
@@ -450,12 +421,12 @@ unsafe fn tz_fixed_offset_us(tz: *mut PyObject) -> Option<i64> {
     }
     if std::ptr::eq(
         tz,
-        &raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object,
+        (&raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object).cast(),
     ) {
         return Some(0);
     }
     if std::ptr::eq(unsafe { (*tz).ob_type }, timezone_type()) {
-        let tzo = tz.cast::<TimeZoneObject>();
+        let tzo = tz.cast::<PyDateTime_TimeZone>();
         let delta = unsafe { (*tzo).offset }.cast::<PyDateTime_Delta>();
         if delta.is_null() {
             return Some(0);
@@ -583,174 +554,119 @@ pub unsafe extern "C" fn molt_cpython_abi_date_from_timestamp(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn molt_datetime_dealloc(op: *mut PyObject) {
-    if op.is_null() {
+    let Some(allocation) = (unsafe { crate::api::typeobj::NativeDeallocation::storage(op) }) else {
         return;
-    }
-    unsafe {
-        let typeobj = (*op).ob_type;
-        // Branch on a SUBTYPE walk, not exact base-type identity: a datetime/
-        // time SUBCLASS instance carries ob_type != the base type, and the old
-        // exact compare leaked its aware tzinfo reference on every dealloc.
-        if crate::api::typeobj::PyObject_TypeCheck(op, &raw mut PyDateTime_DateTimeType) == 1 {
-            let dt = op.cast::<PyDateTime_DateTime>();
-            if (*dt).hastzinfo != 0 {
-                crate::api::refcount::Py_XDECREF((*dt).tzinfo);
-            }
-        } else if crate::api::typeobj::PyObject_TypeCheck(op, &raw mut PyDateTime_TimeType) == 1 {
-            let time = op.cast::<PyDateTime_Time>();
-            if (*time).hastzinfo != 0 {
-                crate::api::refcount::Py_XDECREF((*time).tzinfo);
-            }
-        } else if std::ptr::eq(typeobj, timezone_type()) {
-            let tz = op.cast::<TimeZoneObject>();
-            crate::api::refcount::Py_XDECREF((*tz).offset);
-            crate::api::refcount::Py_XDECREF((*tz).name);
-        }
-        // Free through the type's own tp_free when installed (CPython:
-        // Py_TYPE(self)->tp_free(self)); PyMem_Free is object's default here.
-        if !typeobj.is_null()
-            && let Some(tp_free) = (*typeobj).tp_free
-        {
-            tp_free(op.cast());
-        } else {
-            crate::api::memory::PyMem_Free(op.cast());
-        }
-    }
-}
-
-#[allow(dead_code)]
-const _: Py_ssize_t = std::mem::size_of::<PyDateTime_DateTime>() as Py_ssize_t;
-
-// ── datetime C-API capsule (`datetime.datetime_CAPI`) ────────────────────────
-//
-// A C extension that uses the datetime types (numpy, pandas, ...) does
-// `PyDateTime_IMPORT`, which expands to
-// `PyDateTimeAPI = (PyDateTime_CAPI *)PyCapsule_Import("datetime.datetime_CAPI", 0)`
-// (CPython 3.12 `Include/datetime.h`). CPython's `_datetimemodule.c` publishes
-// this capsule at module init via
-// `PyModule_AddObject(m, "datetime_CAPI", PyCapsule_New(&CAPI, PyDateTime_CAPSULE_NAME, NULL))`.
-//
-// molt has no importable `datetime` C module, so before this fix
-// `PyCapsule_Import` recorded a *silent failure* and returned NULL — numpy then
-// returned NULL from `PyInit__multiarray_umath` (M34/M05 silent-failure class).
-// We register the exact same capsule at ABI init (`molt_cpython_abi_init`), so
-// `PyCapsule_Import`'s registry fast-path resolves it. Every field points at a
-// molt symbol that already exists: the five static datetime type objects, the
-// UTC `timezone` singleton, and the nine `molt_cpython_abi_*` constructors,
-// whose signatures are byte-for-byte the CPython declarations below.
-
-/// CPython 3.12 `PyDateTime_CAPI` (`Include/datetime.h`). The field **order and
-/// count are ABI** — `PyDateTime_IMPORT` reads `PyDateTimeAPI->DateType`,
-/// `->DateTimeType`, ... by fixed struct offset. Layout: 5 type objects + 1
-/// singleton + 9 constructor function pointers = 15 pointer-sized fields.
-#[allow(non_snake_case)]
-#[repr(C)]
-pub struct PyDateTime_CAPI {
-    /// type objects
-    pub DateType: *mut PyTypeObject,
-    pub DateTimeType: *mut PyTypeObject,
-    pub TimeType: *mut PyTypeObject,
-    pub DeltaType: *mut PyTypeObject,
-    pub TZInfoType: *mut PyTypeObject,
-    /// singletons
-    pub TimeZone_UTC: *mut PyObject,
-    /// constructors
-    pub Date_FromDate:
-        unsafe extern "C" fn(c_int, c_int, c_int, *mut PyTypeObject) -> *mut PyObject,
-    pub DateTime_FromDateAndTime: unsafe extern "C" fn(
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *mut PyObject,
-        *mut PyTypeObject,
-    ) -> *mut PyObject,
-    pub Time_FromTime: unsafe extern "C" fn(
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *mut PyObject,
-        *mut PyTypeObject,
-    ) -> *mut PyObject,
-    pub Delta_FromDelta:
-        unsafe extern "C" fn(c_int, c_int, c_int, c_int, *mut PyTypeObject) -> *mut PyObject,
-    pub TimeZone_FromTimeZone: unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject,
-    /// constructors for the DB API
-    pub DateTime_FromTimestamp:
-        unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> *mut PyObject,
-    pub Date_FromTimestamp: unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject,
-    /// PEP 495 constructors
-    pub DateTime_FromDateAndTimeAndFold: unsafe extern "C" fn(
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *mut PyObject,
-        c_int,
-        *mut PyTypeObject,
-    ) -> *mut PyObject,
-    pub Time_FromTimeAndFold: unsafe extern "C" fn(
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        *mut PyObject,
-        c_int,
-        *mut PyTypeObject,
-    ) -> *mut PyObject,
-}
-
-/// The canonical CPython capsule name for the datetime C API
-/// (`PyDateTime_CAPSULE_NAME`). Static storage so `PyCapsule_New` — which
-/// stores the name pointer WITHOUT copying — retains a valid pointer forever.
-const DATETIME_CAPSULE_NAME: &std::ffi::CStr = c"datetime.datetime_CAPI";
-
-/// Assemble the `PyDateTime_CAPI` struct from molt's real datetime symbols and
-/// publish it as the `datetime.datetime_CAPI` capsule, exactly like CPython's
-/// `_datetimemodule.c`. Called once from the `Once`-guarded
-/// `molt_cpython_abi_init`, after its process-storage phase has patched the datetime
-/// type objects and the UTC singleton's `ob_type`.
-///
-/// The `PyDateTime_CAPI` is leaked (process-lifetime singleton): numpy stores
-/// `PyDateTimeAPI` pointing at it for the life of the process, matching
-/// CPython, where the module owns the struct forever.
-pub fn register_datetime_capi() {
-    let capi = Box::new(PyDateTime_CAPI {
-        DateType: &raw mut crate::abi_types::PyDateTime_DateType,
-        DateTimeType: &raw mut crate::abi_types::PyDateTime_DateTimeType,
-        TimeType: &raw mut crate::abi_types::PyDateTime_TimeType,
-        DeltaType: &raw mut crate::abi_types::PyDateTime_DeltaType,
-        TZInfoType: &raw mut crate::abi_types::PyDateTime_TZInfoType,
-        TimeZone_UTC: &raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object,
-        Date_FromDate: molt_cpython_abi_date_from_date,
-        DateTime_FromDateAndTime: molt_cpython_abi_datetime_from_date_and_time,
-        Time_FromTime: molt_cpython_abi_time_from_time,
-        Delta_FromDelta: molt_cpython_abi_delta_from_delta,
-        TimeZone_FromTimeZone: molt_cpython_abi_timezone_from_timezone,
-        DateTime_FromTimestamp: molt_cpython_abi_datetime_from_timestamp,
-        Date_FromTimestamp: molt_cpython_abi_date_from_timestamp,
-        DateTime_FromDateAndTimeAndFold: molt_cpython_abi_datetime_from_date_and_time_and_fold,
-        Time_FromTimeAndFold: molt_cpython_abi_time_from_time_and_fold,
-    });
-    let capi_ptr = Box::into_raw(capi).cast::<std::ffi::c_void>();
-    // `PyCapsule_New` inserts into the capsule registry (so `PyCapsule_Import`'s
-    // fast path resolves it) and into the object bridge. The returned capsule
-    // object is intentionally never DECREF'd — like CPython's module-owned
-    // capsule it lives for the process lifetime.
-    let capsule = unsafe {
-        crate::api::capsule::PyCapsule_New(capi_ptr, DATETIME_CAPSULE_NAME.as_ptr(), None)
     };
-    debug_assert!(
-        !capsule.is_null(),
-        "datetime CAPI capsule registration failed"
-    );
+    unsafe {
+        let timezone =
+            if crate::api::typeobj::PyObject_TypeCheck(op, &raw mut PyDateTime_DateTimeType) == 1 {
+                let value = op.cast::<PyDateTime_DateTime>();
+                ((*value).hastzinfo != 0)
+                    .then(|| (&raw mut (*value).tzinfo).replace(ptr::null_mut()))
+            } else if crate::api::typeobj::PyObject_TypeCheck(op, &raw mut PyDateTime_TimeType) == 1
+            {
+                let value = op.cast::<PyDateTime_Time>();
+                ((*value).hastzinfo != 0)
+                    .then(|| (&raw mut (*value).tzinfo).replace(ptr::null_mut()))
+            } else {
+                None
+            };
+        if let Some(timezone) = timezone {
+            crate::api::errors::release_preserving_error(&[timezone]);
+        }
+        allocation.finish();
+    }
+}
+
+unsafe extern "C" fn molt_timezone_dealloc(op: *mut PyObject) {
+    let Some(allocation) = (unsafe { crate::api::typeobj::NativeDeallocation::storage(op) }) else {
+        return;
+    };
+    unsafe {
+        let object = op.cast::<PyDateTime_TimeZone>();
+        let offset = (&raw mut (*object).offset).replace(ptr::null_mut());
+        let name = (&raw mut (*object).name).replace(ptr::null_mut());
+        crate::api::errors::release_preserving_error(&[offset, name]);
+        allocation.finish();
+    }
+}
+
+use crate::abi_types::{DATETIME_CAPSULE_NAME, PyDateTime_CAPI};
+
+/// The process bridge owns one table of C entry addresses. Module capsules
+/// borrow that table, including across module reload and interpreter teardown.
+pub(crate) struct DateTimeNativeState {
+    table: std::cell::UnsafeCell<PyDateTime_CAPI>,
+    timezone: std::cell::UnsafeCell<PyTypeObject>,
+    zero_delta: std::cell::UnsafeCell<PyDateTime_Delta>,
+}
+
+// These entries are process-stable ABI addresses. Rust publishes the table
+// once, then hands out only raw C pointers to the API consumer.
+unsafe impl Send for DateTimeNativeState {}
+unsafe impl Sync for DateTimeNativeState {}
+
+impl DateTimeNativeState {
+    pub(crate) fn new() -> Self {
+        let mut timezone: PyTypeObject = unsafe { std::mem::zeroed() };
+        timezone.tp_name = c"datetime.timezone".as_ptr();
+        timezone.tp_basicsize = std::mem::size_of::<PyDateTime_TimeZone>() as Py_ssize_t;
+        timezone.tp_base = &raw mut crate::abi_types::PyDateTime_TZInfoType;
+        timezone.tp_dealloc = Some(molt_timezone_dealloc);
+        timezone.tp_flags = crate::abi_types::Py_TPFLAGS_DEFAULT;
+        timezone.ob_base.ob_base =
+            PyObject::static_immortal(&raw mut crate::abi_types::PyType_Type);
+        Self {
+            table: std::cell::UnsafeCell::new(PyDateTime_CAPI {
+                DateType: &raw mut crate::abi_types::PyDateTime_DateType,
+                DateTimeType: &raw mut crate::abi_types::PyDateTime_DateTimeType,
+                TimeType: &raw mut crate::abi_types::PyDateTime_TimeType,
+                DeltaType: &raw mut crate::abi_types::PyDateTime_DeltaType,
+                TZInfoType: &raw mut crate::abi_types::PyDateTime_TZInfoType,
+                TimeZone_UTC: (&raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object).cast(),
+                Date_FromDate: molt_cpython_abi_date_from_date,
+                DateTime_FromDateAndTime: molt_cpython_abi_datetime_from_date_and_time,
+                Time_FromTime: molt_cpython_abi_time_from_time,
+                Delta_FromDelta: molt_cpython_abi_delta_from_delta,
+                TimeZone_FromTimeZone: molt_cpython_abi_timezone_from_timezone,
+                DateTime_FromTimestamp: molt_cpython_abi_datetime_from_timestamp,
+                Date_FromTimestamp: molt_cpython_abi_date_from_timestamp,
+                DateTime_FromDateAndTimeAndFold:
+                    molt_cpython_abi_datetime_from_date_and_time_and_fold,
+                Time_FromTimeAndFold: molt_cpython_abi_time_from_time_and_fold,
+            }),
+            timezone: std::cell::UnsafeCell::new(timezone),
+            zero_delta: std::cell::UnsafeCell::new(PyDateTime_Delta {
+                ob_base: PyObject::static_immortal(&raw mut PyDateTime_DeltaType),
+                hashcode: C_DATETIME_HASH_UNSET,
+                days: 0,
+                seconds: 0,
+                microseconds: 0,
+            }),
+        }
+    }
+
+    pub(crate) fn as_ptr(&self) -> *mut PyDateTime_CAPI {
+        self.table.get()
+    }
+
+    pub(crate) fn timezone_type(&self) -> *mut PyTypeObject {
+        self.timezone.get()
+    }
+
+    pub(crate) fn zero_delta(&self) -> *mut PyObject {
+        self.zero_delta.get().cast()
+    }
+}
+
+pub fn new_datetime_capsule() -> Option<crate::api::refcount::OwnedPyObject> {
+    crate::bridge::molt_cpython_abi_init();
+    let table = crate::bridge::GLOBAL_BRIDGE.datetime_state().as_ptr();
+    let capsule = unsafe {
+        crate::api::capsule::PyCapsule_New(table.cast(), DATETIME_CAPSULE_NAME.as_ptr(), None)
+    };
+    (!capsule.is_null())
+        .then(|| unsafe { crate::api::refcount::OwnedPyObject::from_owned(capsule) })
 }
 
 #[cfg(test)]
@@ -765,23 +681,23 @@ mod capi_tests {
         assert_eq!(
             std::mem::size_of::<PyDateTime_CAPI>(),
             15 * std::mem::size_of::<*mut std::ffi::c_void>(),
-            "PyDateTime_CAPI must be 15 pointer-sized fields (CPython 3.12 layout)"
+            "PyDateTime_CAPI must be 15 pointer-sized fields (CPython 3.15 layout)"
         );
     }
 
-    /// After ABI init the `datetime.datetime_CAPI` capsule is importable and its
-    /// fields resolve to molt's real datetime symbols — the roundtrip numpy's
-    /// `PyDateTime_IMPORT` performs.
+    /// Each module capsule names the same live process table.
     #[test]
     fn datetime_capi_capsule_roundtrips() {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
-        crate::bridge::molt_cpython_abi_init();
-        let ptr =
-            unsafe { crate::api::capsule::PyCapsule_Import(DATETIME_CAPSULE_NAME.as_ptr(), 0) };
-        assert!(
-            !ptr.is_null(),
-            "PyCapsule_Import(datetime.datetime_CAPI) returned NULL"
-        );
+        let capsule = new_datetime_capsule().expect("initialized datetime capsule");
+        let peer = new_datetime_capsule().expect("second datetime module capsule");
+        let table = |object| unsafe {
+            crate::api::capsule::PyCapsule_GetPointer(object, DATETIME_CAPSULE_NAME.as_ptr())
+        };
+        let ptr = table(capsule.as_ptr());
+        assert!(!ptr.is_null());
+        assert_eq!(ptr, table(peer.as_ptr()));
+        assert_ne!(capsule.as_ptr(), peer.as_ptr());
         let capi = ptr.cast::<PyDateTime_CAPI>();
         unsafe {
             assert!(
@@ -808,7 +724,7 @@ mod capi_tests {
             assert!(
                 std::ptr::eq(
                     (*capi).TimeZone_UTC,
-                    &raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object
+                    (&raw mut crate::abi_types::PyDateTime_TimeZone_UTC_Object).cast()
                 ),
                 "TimeZone_UTC must alias molt's UTC singleton"
             );

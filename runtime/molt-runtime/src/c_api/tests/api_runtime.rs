@@ -330,8 +330,7 @@ fn buffer_export_contract_all_bytearray_resize_families() {
             let _ = run();
             assert_pending_exception_class(py, crate::BuiltinExc::BufferError);
             assert_eq!(
-                unsafe { crate::bytearray_vec_ref(obj_from_bits(owner).as_ptr().unwrap()) }
-                    .as_slice(),
+                unsafe { crate::bytearray_bytes(obj_from_bits(owner).as_ptr().unwrap()) },
                 b"abc",
                 "operation {operation}"
             );
@@ -727,7 +726,7 @@ fn buffer_export_contract_writable_consumer_uses_typed_shaped_byte_capacity() {
                 assert_eq!(to_i64(obj_from_bits(copied)), Some(expected_len as i64));
                 assert!(!exception_pending(py));
                 let owner_bytes =
-                    unsafe { crate::bytearray_vec_ref(obj_from_bits(owner).as_ptr().unwrap()) };
+                    unsafe { crate::bytearray_bytes(obj_from_bits(owner).as_ptr().unwrap()) };
                 assert_eq!(&owner_bytes[..2], b"..");
                 assert_eq!(
                     &owner_bytes[2..2 + expected_len],
@@ -1437,7 +1436,8 @@ fn err_pending_peek_restore_roundtrip() {
     let _guard = CApiTestGuard::new();
     crate::with_gil_entry_nopanic!(_py, {
         let runtime_error = runtime_error_type_bits(_py);
-        let task_owner = crate::task_new_for_pending_invocation(_py, 0, 0, crate::TASK_KIND_FUTURE);
+        let task_owner =
+            crate::task_new_for_pending_invocation(_py, 0, 0, molt_codegen_abi::TASK_KIND_FUTURE);
         let task = obj_from_bits(task_owner).as_ptr().expect("test task");
 
         for current in [std::ptr::null_mut(), task] {

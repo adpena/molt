@@ -117,6 +117,8 @@ def execute_commands[CommandT: ReceiptCommand](
     _cache_disposition: Callable[[CommandT], str],
     _pytest_worker_bytes: Callable[[CommandT], int],
     _pytest_memory_floor: Callable[[CommandT], int] = lambda _command: 0,
+    _pytest_requested_workers: Callable[[CommandT], int | None] = lambda _command: None,
+    _command_memory_bytes: Callable[[CommandT], int] | None = None,
 ) -> int:
     if not isinstance(failure_policy, FailurePolicy):
         raise ValueError("receipt execution requires a typed failure policy")
@@ -465,6 +467,18 @@ def execute_commands[CommandT: ReceiptCommand](
                                     (available_cpus + slots - 1) // slots,
                                     max(1, available_memory // slots // worker_bytes),
                                 )
+                            elif (fit := available_memory // worker_bytes) >= 2:
+                                # Two or more workers now beat a wait for the
+                                # whole CPU share's memory, which can exceed
+                                # the block (24 CPUs at 2.5 GiB is 60 GiB of
+                                # 21 GiB): on 2026-12-13 ready sessions waited
+                                # 795 s for an empty block. One worker still
+                                # waits (2026-12-08, gate-028 ran at -n 1).
+                                cpus = min(cpus, fit)
+                            requested = _pytest_requested_workers(command)
+                            if requested is not None:
+                                # `-n N` runs at most N workers; `-n 0` one.
+                                cpus = min(cpus, max(1, requested))
                             demand = max(worker_bytes * cpus, floor)
                             if demand > available_memory:
                                 if active:
@@ -476,6 +490,20 @@ def execute_commands[CommandT: ReceiptCommand](
                                     f"of {demand} bytes",
                                     file=sys.stderr,
                                 )
+                            memory_bytes = min(demand, available_memory)
+                        if (
+                            available_memory is not None
+                            and memory_bytes is None
+                            and cpus is None
+                            and _command_memory_bytes is not None
+                            and not distribute_spare_memory
+                        ):
+                            # A non-pytest gate reserves its declared demand,
+                            # not a share of every byte the block has left.
+                            demand = _command_memory_bytes(command)
+                            if demand > available_memory and active:
+                                waiting.add(resource)
+                                continue
                             memory_bytes = min(demand, available_memory)
                         if available_memory is not None and (
                             memory_bytes is None or distribute_spare_memory

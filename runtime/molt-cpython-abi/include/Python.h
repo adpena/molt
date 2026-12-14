@@ -19,8 +19,8 @@
  * MOLT_CPYTHON_ABI_SHARED=1 when importing C-API data from that DLL.
  *
  * Add include/molt/shared as a second include root (source or installed).
- * ABI note: CPython 3.12 traditional layouts are checked against the Rust
- * authority for the target C data model; this is not a newer-version ABI claim.
+ * CPython 3.15 GIL layouts use the shared ABI authority for the target C
+ * data model.
  */
 #pragma once
 #ifndef Py_PYTHON_H
@@ -68,13 +68,7 @@ extern "C" {
 
 /* ── Version ──────────────────────────────────────────────────────────────── */
 
-#define PY_MAJOR_VERSION 3
-#define PY_MINOR_VERSION 12
-#define PY_MICRO_VERSION 0
-#define PY_RELEASE_LEVEL 0xF
-#define PY_RELEASE_SERIAL 0
-#define PY_VERSION_HEX ((PY_MAJOR_VERSION << 24) | (PY_MINOR_VERSION << 16) | (PY_MICRO_VERSION << 8) | (PY_RELEASE_LEVEL << 4) | PY_RELEASE_SERIAL)
-#define PY_VERSION "3.12.0 (Molt runtime)"
+#include <_molt_python_version.generated.h>
 
 #define CO_OPTIMIZED 0x0001
 #define CO_NEWLOCALS 0x0002
@@ -91,56 +85,16 @@ typedef intptr_t Py_hash_t;
 typedef size_t  Py_uhash_t;
 typedef int64_t PY_INT64_T;
 typedef uint64_t PY_UINT64_T;
-typedef uint8_t Py_UCS1;
-typedef uint16_t Py_UCS2;
-typedef uint32_t Py_UCS4;
 typedef wchar_t Py_UNICODE;
 typedef uintptr_t Py_uintptr_t;
 typedef intptr_t Py_intptr_t;
-typedef uint32_t digit;
-typedef int32_t sdigit;
 
 #define Py_USING_UNICODE 1
 
-typedef struct {
-    double real;
-    double imag;
-} Py_complex;
-
 #define PY_LONG_LONG long long
-#define PYLONG_BITS_IN_DIGIT 30
-#define PyLong_SHIFT 30
-#define PyLong_BASE ((digit)1 << PyLong_SHIFT)
-#define PyLong_MASK ((digit)(PyLong_BASE - 1))
 
 #define PY_SSIZE_T_MAX  ((Py_ssize_t)(((size_t)-1)>>1))
 #define PY_SSIZE_T_MIN  (-PY_SSIZE_T_MAX - 1)
-
-/* Immortal ob_refcnt — the SINGLE authority, mirroring CPython's
- * _Py_IMMORTAL_REFCNT (Include/object.h in 3.12/3.13). Width-gated so the value
- * matches molt's Rust `abi_types::IMMORTAL_REFCNT` byte-for-byte on both wasm32
- * (ILP32) and 64-bit through the shared target C data model.
- * 3.12/3.13: UINT_MAX / UINT_MAX>>2. */
-#if SIZEOF_VOID_P > 4
-#  define _Py_IMMORTAL_REFCNT ((Py_ssize_t)0xFFFFFFFF)   /* UINT_MAX (64-bit) */
-#else
-#  define _Py_IMMORTAL_REFCNT ((Py_ssize_t)0x3FFFFFFF)   /* UINT_MAX >> 2 (32-bit) */
-#endif
-/* Back-compat aliases — both resolve to the one authority above. */
-#define _Py_IMMORTAL_REFCNT_LOCAL   _Py_IMMORTAL_REFCNT
-#define _Py_IMMORTAL_INITIAL_REFCNT _Py_IMMORTAL_REFCNT
-
-/* _Py_IsImmortal / Py_IsImmortal — the sole immortal predicate for C consumers,
- * mirroring CPython. 64-bit: low-word bit 31 set (== (int32)ob_refcnt < 0);
- * 32-bit: equals the immortal sentinel. Matches abi_types::is_immortal_refcnt. */
-#if SIZEOF_VOID_P > 4
-#  define _Py_IsImmortal(op) \
-       ((int)((((PyObject *)(op))->ob_refcnt & (Py_ssize_t)0x80000000) != 0))
-#else
-#  define _Py_IsImmortal(op) \
-       ((int)((((PyObject *)(op))->ob_refcnt) == _Py_IMMORTAL_REFCNT))
-#endif
-#define Py_IsImmortal(op) _Py_IsImmortal(op)
 
 #define Py_ASNATIVEBYTES_DEFAULTS -1
 #define Py_ASNATIVEBYTES_BIG_ENDIAN 0
@@ -153,38 +107,18 @@ typedef struct {
 /* ── Forward declarations ─────────────────────────────────────────────────── */
 
 #include <_numeric_scalar_abi.h>
-
-typedef struct PyCodeObject PyCodeObject;
-typedef struct _frame PyFrameObject;
+#include <_molt_cpython_source_records.generated.h>
+#include <_molt_cpython_inspection.generated.h>
+#include <_molt_cpython_unicode.generated.h>
 
 /* ── Ob_refcnt / Ob_type helpers ──────────────────────────────────────────── */
 
-/* Static objects are immortal (CPython inits them to _Py_IMMORTAL_REFCNT under
- * Py_BUILD_CORE). Route through the one authority so an extension's statically
- * declared PyObject/PyTypeObject starts immortal — a net over-DECREF can never
- * free static storage. Was `1` (mortal under molt's own out-of-line Py_DECREF). */
-#define PyObject_HEAD_INIT(type) _Py_IMMORTAL_INITIAL_REFCNT, (type),
-#define PyVarObject_HEAD_INIT(type, size) PyObject_HEAD_INIT(type) (size),
-
 /* ── PyObject ─────────────────────────────────────────────────────────────── */
-
-struct PyCodeObject {
-    PyObject_HEAD
-    int _co_firsttraceable;
-};
-
-struct _frame {
-    PyObject_HEAD
-    PyFrameObject *f_back;
-    PyCodeObject *f_code;
-    PyObject *f_globals;
-    PyObject *f_locals;
-    int f_lineno;
-};
 
 /* ── Function pointer typedefs ────────────────────────────────────────────── */
 
 #include <_type_abi.h>
+#include <_molt_capsule_abi.generated.h>
 #include <_sequence_abi.h>
 #include <_sequence_exports.h>
 #include <_container_exports.h>
@@ -194,34 +128,6 @@ struct _frame {
 
 #include <_buffer_abi.h>
 
-typedef struct {
-    PyObject_HEAD
-    Py_buffer view;
-    PyObject *base;
-    /* Geometry projection. Runtime MemoryView owns all exporter custody. */
-    Py_ssize_t ob_shape[64];
-    Py_ssize_t ob_strides[64];
-} PyMemoryViewObject;
-
-#define PyBUF_SIMPLE 0
-#define PyBUF_WRITABLE 0x0001
-#define PyBUF_WRITEABLE PyBUF_WRITABLE
-#define PyBUF_FORMAT 0x0004
-#define PyBUF_ND 0x0008
-#define PyBUF_STRIDES (0x0010 | PyBUF_ND)
-#define PyBUF_C_CONTIGUOUS (0x0020 | PyBUF_STRIDES)
-#define PyBUF_F_CONTIGUOUS (0x0040 | PyBUF_STRIDES)
-#define PyBUF_ANY_CONTIGUOUS (0x0080 | PyBUF_STRIDES)
-#define PyBUF_INDIRECT (0x0100 | PyBUF_STRIDES)
-#define PyBUF_CONTIG_RO (PyBUF_ND)
-#define PyBUF_CONTIG (PyBUF_ND | PyBUF_WRITABLE)
-#define PyBUF_RECORDS_RO (PyBUF_STRIDES | PyBUF_FORMAT)
-#define PyBUF_RECORDS (PyBUF_STRIDES | PyBUF_FORMAT | PyBUF_WRITABLE)
-#define PyBUF_FULL_RO (PyBUF_INDIRECT | PyBUF_FORMAT)
-#define PyBUF_FULL (PyBUF_INDIRECT | PyBUF_FORMAT | PyBUF_WRITABLE)
-#define PyBUF_READ 0x100
-#define PyBUF_WRITE 0x200
-#define Py_CLEANUP_SUPPORTED 0x20000
 #ifndef Py_ABS
 #define Py_ABS(x) ((x) >= 0 ? (x) : -(x))
 #endif
@@ -249,262 +155,21 @@ typedef struct {
 #endif
 #define Py_CHARMASK(c) ((unsigned char)((c) & 0xff))
 
-typedef struct {
-    PyObject_HEAD
-    Py_ssize_t ma_used;
-    uint64_t ma_version_tag;
-} PyDictObject;
-
-typedef struct {
-    PyObject_VAR_HEAD
-    Py_hash_t ob_shash;
-    char ob_sval[1];
-} PyBytesObject;
-
-typedef struct {
-    PyObject_VAR_HEAD
-    Py_ssize_t ob_alloc;
-    char *ob_bytes;
-    char *ob_start;
-    Py_ssize_t ob_exports;
-} PyByteArrayObject;
-
-typedef struct {
-    PyObject_HEAD
-    PyObject *start;
-    PyObject *stop;
-    PyObject *step;
-} PySliceObject;
+#include <_molt_cpython_bytearray.generated.h>
+#include <_molt_cpython_dict.generated.h>
 
 /* The runtime owns mappingproxy semantics; C receives an opaque bridge view. */
 typedef PyObject PyDictProxyObject;
 
 /* GenericAlias is opaque; Py_GenericAlias returns the runtime-owned view. */
 
-/* ── PyTypeObject ─────────────────────────────────────────────────────────── */
-
-/* ── tp_flags ─────────────────────────────────────────────────────────────── */
-
-#define Py_TPFLAGS_DEFAULT      (0)
-#define Py_TPFLAGS_HEAPTYPE     (1UL << 9)
-#define Py_TPFLAGS_BASETYPE     (1UL << 10)
-#define Py_TPFLAGS_HAVE_VECTORCALL (1UL << 11)
-#define _Py_TPFLAGS_HAVE_VECTORCALL Py_TPFLAGS_HAVE_VECTORCALL
-#define Py_TPFLAGS_METHOD_DESCRIPTOR (1UL << 17)
-#define Py_TPFLAGS_MANAGED_DICT (1UL << 4)
-#define Py_TPFLAGS_HAVE_GC      (1UL << 14)
-#define Py_TPFLAGS_READY        (1UL << 12)
-#define Py_TPFLAGS_HAVE_VERSION_TAG (1UL << 18)
-#define Py_TPFLAGS_CHECKTYPES   (0)
-#define Py_TPFLAGS_HAVE_NEWBUFFER (0)
-#define Py_TPFLAGS_IS_ABSTRACT  (1UL << 20)
-/* Fast-subclass + protocol flags (CPython v3.12.0 Include/object.h). Previously
- * absent from this header -> Cython/numpy source referencing them failed to
- * compile (undeclared identifier); the runtime now sets them on the builtin
- * type shells so PyType_FastSubclass answers correctly. */
-#define Py_TPFLAGS_MANAGED_WEAKREF (1UL << 3)
-#define Py_TPFLAGS_SEQUENCE     (1UL << 5)
-#define Py_TPFLAGS_MAPPING      (1UL << 6)
-#define Py_TPFLAGS_DISALLOW_INSTANTIATION (1UL << 7)
-#define Py_TPFLAGS_IMMUTABLETYPE (1UL << 8)
-#define Py_TPFLAGS_READYING     (1UL << 13)
-#define Py_TPFLAGS_VALID_VERSION_TAG (1UL << 19)
-#define Py_TPFLAGS_ITEMS_AT_END (1UL << 23)
-#define Py_TPFLAGS_LONG_SUBCLASS   (1UL << 24)
-#define Py_TPFLAGS_LIST_SUBCLASS   (1UL << 25)
-#define Py_TPFLAGS_TUPLE_SUBCLASS  (1UL << 26)
-#define Py_TPFLAGS_BYTES_SUBCLASS  (1UL << 27)
-#define Py_TPFLAGS_UNICODE_SUBCLASS (1UL << 28)
-#define Py_TPFLAGS_DICT_SUBCLASS   (1UL << 29)
-#define Py_TPFLAGS_BASE_EXC_SUBCLASS (1UL << 30)
-#define Py_TPFLAGS_TYPE_SUBCLASS   (1UL << 31)
-
-#define Py_T_SHORT              0
-#define Py_T_INT                1
-#define Py_T_LONG               2
-#define Py_T_FLOAT              3
-#define Py_T_DOUBLE             4
-#define Py_T_STRING             5
-#define _Py_T_OBJECT            6
-#define Py_T_OBJECT             _Py_T_OBJECT
-#define Py_T_CHAR               7
-#define Py_T_BYTE               8
-#define Py_T_UBYTE              9
-#define Py_T_USHORT             10
-#define Py_T_UINT               11
-#define Py_T_ULONG              12
-#define Py_T_STRING_INPLACE     13
-#define Py_T_BOOL               14
-#define Py_T_OBJECT_EX          16
-#define Py_T_LONGLONG           17
-#define Py_T_ULONGLONG          18
-#define Py_T_PYSSIZET           19
-#define _Py_T_NONE              20
-#define Py_T_NONE               _Py_T_NONE
-#define Py_READONLY             1
-#define Py_AUDIT_READ           2
-#define _Py_WRITE_RESTRICTED    4
-
 /* PyMethodDef, call conventions, and concrete callable layouts are shared. */
-#include <_cfunction_abi.h>
 
-typedef struct {
-    PyObject_HEAD
-    Py_ssize_t length;
-    Py_hash_t hash;
-    unsigned int state;
-    wchar_t *wstr;
-} PyASCIIObject;
-
-typedef struct {
-    PyASCIIObject _base;
-    Py_ssize_t utf8_length;
-    char *utf8;
-    Py_ssize_t wstr_length;
-} PyCompactUnicodeObject;
-
-typedef struct {
-    PyCompactUnicodeObject _base;
-    union {
-        void *any;
-        Py_UCS1 *latin1;
-        Py_UCS2 *ucs2;
-        Py_UCS4 *ucs4;
-    } data;
-} PyUnicodeObject;
-
-typedef struct PyMutex {
-    uintptr_t _bits;
-} PyMutex;
-
-typedef void *PyThread_type_lock;
-typedef struct {
-    int _is_initialized;
-    uintptr_t _key;
-} Py_tss_t;
-#define Py_tss_NEEDS_INIT {0, 0}
-
-#define WAIT_LOCK 1
-#define NOWAIT_LOCK 0
-
-extern PyThread_type_lock PyThread_allocate_lock(void);
-extern int PyThread_acquire_lock(PyThread_type_lock lock, int waitflag);
-extern void PyThread_release_lock(PyThread_type_lock lock);
-extern void PyThread_free_lock(PyThread_type_lock lock);
-extern Py_tss_t *PyThread_tss_alloc(void);
-extern void PyThread_tss_free(Py_tss_t *key);
-extern int PyThread_tss_create(Py_tss_t *key);
-extern void PyThread_tss_delete(Py_tss_t *key);
-extern int PyThread_tss_is_created(Py_tss_t *key);
-extern int PyThread_tss_set(Py_tss_t *key, void *value);
-extern void *PyThread_tss_get(Py_tss_t *key);
-
-#define Py_BEGIN_CRITICAL_SECTION(op) do { (void)(op); } while (0)
-#define Py_END_CRITICAL_SECTION() do { } while (0)
-#define Py_BEGIN_CRITICAL_SECTION2(op1, op2) do { (void)(op1); (void)(op2); } while (0)
-#define Py_END_CRITICAL_SECTION2() do { } while (0)
-
-typedef struct _is {
-    int _molt_reserved;
-} PyInterpreterState;
-
-typedef struct _err_stackitem {
-    PyObject *exc_type;
-    PyObject *exc_value;
-    PyObject *exc_traceback;
-    struct _err_stackitem *previous_item;
-} _PyErr_StackItem;
-
-typedef struct _ts {
-    PyInterpreterState *interp;
-    PyObject *current_exception;
-    _PyErr_StackItem *exc_info;
-    _PyErr_StackItem exc_state;
-    int _molt_reserved;
-} PyThreadState;
+#include <_molt_cpython_thread_state.generated.h>
 
 #include <_gil_state_abi.h>
 
-#define PyException_HEAD PyObject_HEAD PyObject *dict; \
-    PyObject *args; PyObject *notes; PyObject *traceback; \
-    PyObject *context; PyObject *cause; char suppress_context;
-
-typedef struct {
-    PyException_HEAD
-} PyBaseExceptionObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *msg;
-    PyObject *excs;
-} PyBaseExceptionGroupObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *msg;
-    PyObject *filename;
-    PyObject *lineno;
-    PyObject *offset;
-    PyObject *end_lineno;
-    PyObject *end_offset;
-    PyObject *text;
-    PyObject *print_file_and_line;
-} PySyntaxErrorObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *msg;
-    PyObject *name;
-    PyObject *path;
-    PyObject *name_from;
-} PyImportErrorObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *encoding;
-    PyObject *object;
-    Py_ssize_t start;
-    Py_ssize_t end;
-    PyObject *reason;
-} PyUnicodeErrorObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *code;
-} PySystemExitObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *myerrno;
-    PyObject *strerror;
-    PyObject *filename;
-    PyObject *filename2;
-#if defined(_WIN32) || defined(MS_WINDOWS)
-    PyObject *winerror;
-#endif
-    Py_ssize_t written;
-} PyOSErrorObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *value;
-} PyStopIterationObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *name;
-} PyNameErrorObject;
-
-typedef struct {
-    PyException_HEAD
-    PyObject *obj;
-    PyObject *name;
-} PyAttributeErrorObject;
-
-typedef PyOSErrorObject PyEnvironmentErrorObject;
-#if defined(_WIN32) || defined(MS_WINDOWS)
-typedef PyOSErrorObject PyWindowsErrorObject;
-#endif
+#include <_molt_cpython_exceptions.generated.h>
 
 #include <_descriptor_abi.h>
 #include <_descriptor_exports.h>
@@ -516,20 +181,6 @@ typedef PyOSErrorObject PyWindowsErrorObject;
 
 #include <_module_callable_exports.h>
 #include <_exception_attribute_exports.h>
-
-/* Slot IDs (PyModuleDef_Slot.slot, an int) match CPython 3.12 Include/moduleobject.h. */
-#define Py_mod_create 1
-#define Py_mod_exec 2
-#define Py_mod_multiple_interpreters 3
-#define Py_mod_gil 4
-/* Slot VALUES (PyModuleDef_Slot.value, a void*) — CPython 3.12 casts these to
- * (void *) so they are usable directly as the slot's pointer value. A plain int
- * here triggers -Wint-conversion when placed in the void* slot field. */
-#define Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED ((void *)0)
-#define Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED ((void *)1)
-#define Py_MOD_PER_INTERPRETER_GIL_SUPPORTED ((void *)2)
-#define Py_MOD_GIL_USED ((void *)0)
-#define Py_MOD_GIL_NOT_USED ((void *)1)
 
 /* ── PyMODINIT_FUNC ───────────────────────────────────────────────────────── */
 
@@ -621,8 +272,6 @@ extern PyObject *Py_XNewRef(PyObject *op);
 #define Py_IsTrue(ob) Py_Is((ob), Py_True)
 #define Py_IsFalse(ob) Py_Is((ob), Py_False)
 
-#define PY_VECTORCALL_ARGUMENTS_OFFSET ((size_t)1 << (8 * sizeof(size_t) - 1))
-#define PyVectorcall_NARGS(n) ((Py_ssize_t)((n) & ~PY_VECTORCALL_ARGUMENTS_OFFSET))
 
 /* ── Return helpers ───────────────────────────────────────────────────────── */
 
@@ -640,12 +289,6 @@ extern PyObject *Py_XNewRef(PyObject *op);
 
 /* ── Numeric comparison ops ───────────────────────────────────────────────── */
 
-#define Py_LT 0
-#define Py_LE 1
-#define Py_EQ 2
-#define Py_NE 3
-#define Py_GT 4
-#define Py_GE 5
 
 /* ── API declarations ─────────────────────────────────────────────────────── */
 
@@ -664,31 +307,7 @@ extern PyObject  **_PyObject_GetDictPtr(PyObject *op);
 extern void         _PyObject_ClearManagedDict(PyObject *op);
 extern int          _PyObject_VisitManagedDict(PyObject *op, visitproc visit, void *arg);
 extern void         PyObject_ClearWeakRefs(PyObject *op);
-extern PyCodeObject *PyCode_NewEmpty(const char *filename, const char *funcname, int firstlineno);
-extern PyFrameObject *PyFrame_New(PyThreadState *tstate, PyCodeObject *code, PyObject *globals, PyObject *locals);
-extern PyCodeObject *PyFrame_GetCode(PyFrameObject *frame);
-extern PyFrameObject *PyFrame_GetBack(PyFrameObject *frame);
-extern int          PyTraceBack_Here(PyFrameObject *frame);
 extern int          _PyObject_LookupAttr(PyObject *op, PyObject *name, PyObject **result);
-extern PyCodeObject *PyUnstable_Code_NewWithPosOnlyArgs(
-    int argcount,
-    int posonlyargcount,
-    int kwonlyargcount,
-    int nlocals,
-    int stacksize,
-    int flags,
-    PyObject *code,
-    PyObject *consts,
-    PyObject *names,
-    PyObject *varnames,
-    PyObject *freevars,
-    PyObject *cellvars,
-    PyObject *filename,
-    PyObject *name,
-    PyObject *qualname,
-    int firstlineno,
-    PyObject *linetable,
-    PyObject *exceptiontable);
 
 #define Py_VISIT(op) do { if ((op) && visit((PyObject *)(op), arg)) return -1; } while (0)
 
@@ -814,9 +433,6 @@ extern PyObject    *PyUnicode_InternFromString    (const char *s);
 extern Py_UCS4      PyUnicode_ReadChar            (PyObject *unicode, Py_ssize_t index);
 
 extern int PyUnicode_CheckExact(PyObject *op);
-#define PyUnicode_1BYTE_KIND 1
-#define PyUnicode_2BYTE_KIND 2
-#define PyUnicode_4BYTE_KIND 4
 extern unsigned int molt_capi_unicode_kind(PyObject *op);
 extern void *molt_capi_unicode_data(PyObject *op);
 extern Py_UCS4 molt_capi_unicode_maxchar(PyObject *op);
@@ -826,15 +442,6 @@ extern int PyUnicode_WriteChar(PyObject *op, Py_ssize_t index, Py_UCS4 character
 #define PyUnicode_1BYTE_DATA(op) ((Py_UCS1 *)PyUnicode_DATA(op))
 #define PyUnicode_2BYTE_DATA(op) ((Py_UCS2 *)PyUnicode_DATA(op))
 #define PyUnicode_4BYTE_DATA(op) ((Py_UCS4 *)PyUnicode_DATA(op))
-#define PyUnicode_READ(kind, data, index) \
-    ((kind) == PyUnicode_1BYTE_KIND ? (Py_UCS4)((const uint8_t *)(data))[(index)] : \
-     (kind) == PyUnicode_2BYTE_KIND ? (Py_UCS4)((const uint16_t *)(data))[(index)] : \
-     (Py_UCS4)((const uint32_t *)(data))[(index)])
-static inline void PyUnicode_WRITE(int kind, void *data, Py_ssize_t index, Py_UCS4 value) {
-    if (kind == 1) ((Py_UCS1 *)data)[index] = (Py_UCS1)value;
-    else if (kind == 2) ((Py_UCS2 *)data)[index] = (Py_UCS2)value;
-    else ((Py_UCS4 *)data)[index] = value;
-}
 #define PyUnicode_READ_CHAR(op, index) PyUnicode_READ(PyUnicode_KIND(op), PyUnicode_DATA(op), (index))
 #define PyUnicode_IS_READY(op) ((void)(op), 1)
 #define PyUnicode_READY(op) ((void)(op), 0)
@@ -872,18 +479,6 @@ static inline int Py_UNICODE_ISALNUM(Py_UCS4 ch) {
         || Py_UNICODE_ISDIGIT(ch)
         || Py_UNICODE_ISNUMERIC(ch);
 }
-
-/* Bytes */
-extern PyObject *PyBytes_FromString        (const char *s);
-extern PyObject *PyBytes_FromStringAndSize (const char *s, Py_ssize_t len);
-extern int       PyBytes_AsStringAndSize   (PyObject *op, char **buf, Py_ssize_t *length);
-extern Py_ssize_t PyBytes_Size             (PyObject *op);
-extern int       PyBytes_Check             (PyObject *op);
-extern char     *PyBytes_AsString          (PyObject *op);
-extern char     *PyBytes_AS_STRING         (PyObject *op);
-
-#define PyBytes_GET_SIZE(op) PyBytes_Size(op)
-extern int PyBytes_CheckExact(PyObject *op);
 
 /* Bytearray */
 extern PyObject *PyByteArray_FromStringAndSize(const char *s, Py_ssize_t len);
@@ -979,12 +574,6 @@ extern void      Py_LeaveRecursiveCall (void);
 #define PyMem_REALLOC(ptr, size) PyMem_Realloc((ptr), (size))
 #define PyMem_FREE(ptr) PyMem_Free(ptr)
 
-typedef enum {
-    PYMEM_DOMAIN_RAW = 0,
-    PYMEM_DOMAIN_MEM = 1,
-    PYMEM_DOMAIN_OBJ = 2
-} PyMemAllocatorDomain;
-
 static inline size_t _Py_SIZE_ROUND_UP(size_t n, size_t alignment) {
     return (n + alignment - 1U) & ~(alignment - 1U);
 }
@@ -1008,28 +597,9 @@ extern int       PyTraceMalloc_Untrack (unsigned int domain, uintptr_t ptr);
 
 /* Function objects */
 
-/* Capsules */
-typedef void (*PyCapsule_Destructor)(PyObject *);
-extern PyObject *PyCapsule_New(void *pointer, const char *name, PyCapsule_Destructor destructor);
-extern int       PyCapsule_CheckExact(PyObject *capsule);
-extern void     *PyCapsule_GetPointer(PyObject *capsule, const char *name);
-extern const char *PyCapsule_GetName(PyObject *capsule);
-extern void     *PyCapsule_GetContext(PyObject *capsule);
-extern int       PyCapsule_IsValid(PyObject *capsule, const char *name);
-extern int       PyCapsule_SetPointer(PyObject *capsule, void *pointer);
-extern int       PyCapsule_SetContext(PyObject *capsule, void *context);
-extern int       PyCapsule_SetName(PyObject *capsule, const char *name);
-extern void     *PyCapsule_Import(const char *name, int no_block);
-
 /* Thread state */
 extern int Py_IsInitialized(void);
-extern PyThreadState *PyThreadState_Get(void);
 extern PyThreadState *_PyThreadState_UncheckedGet(void);
-extern PyGILState_STATE PyGILState_Ensure(void);
-extern void PyGILState_Release(PyGILState_STATE state);
-extern int PyGILState_Check(void);
-extern PyThreadState *PyEval_SaveThread(void);
-extern void PyEval_RestoreThread(PyThreadState *tstate);
 extern int Py_AddPendingCall(int (*func)(void *), void *arg);
 extern int Py_MakePendingCalls(void);
 
@@ -1047,15 +617,7 @@ extern int Py_MakePendingCalls(void);
 #define Py_UNBLOCK_THREADS      _save = PyEval_SaveThread();
 #define Py_END_ALLOW_THREADS    PyEval_RestoreThread(_save); \
                  }
-extern PyInterpreterState *PyInterpreterState_Get(void);
-extern PyInterpreterState *PyInterpreterState_Main(void);
-extern PyInterpreterState *PyThreadState_GetInterpreter(PyThreadState *tstate);
-extern PyFrameObject *PyThreadState_GetFrame(PyThreadState *tstate);
-extern uint64_t PyThreadState_GetID(PyThreadState *tstate);
-extern int64_t PyInterpreterState_GetID(PyInterpreterState *interp);
 extern int64_t PyInterpreterState_GetIDFromThreadState(PyThreadState *tstate);
-extern void PyMutex_Lock(PyMutex *mutex);
-extern void PyMutex_Unlock(PyMutex *mutex);
 extern PyObject *PyEval_GetBuiltins(void);
 extern PyObject *PyEval_EvalCode(PyObject *co, PyObject *globals, PyObject *locals);
 extern int _Py_IsFinalizing(void);
@@ -1172,7 +734,6 @@ extern PyObject *PyWeakref_GetObject(PyObject *ref);
 
 /* ── Module API version used by PyModule_Create macro ────────────────────── */
 
-#define PYTHON_API_VERSION 1013
 
 /*
  * Single-authority layout enforcement.

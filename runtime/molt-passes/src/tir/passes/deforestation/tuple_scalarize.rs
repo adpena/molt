@@ -43,10 +43,7 @@ struct TupleScalarizeCandidate {
 /// too (the copies take its place); otherwise the tuple stays for its other
 /// uses and the copies take the unpack's place.
 pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "tuple_scalarize",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let mut tuples: HashMap<ValueId, (BlockId, usize, Vec<ValueId>)> = HashMap::default();
     for (bid, block) in func.block_entries() {
         for (index, op) in block.ops.iter().enumerate() {

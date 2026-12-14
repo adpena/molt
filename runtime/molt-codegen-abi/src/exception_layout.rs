@@ -5,10 +5,67 @@
 //! semantics, and the CPython ABI projection all consume this table so the
 //! field order and class-to-layout mapping cannot drift independently.
 
+impl TryFrom<ExceptionTypedField> for crate::NameId {
+    type Error = ();
+
+    fn try_from(field: ExceptionTypedField) -> Result<Self, Self::Error> {
+        use ExceptionTypedField as Field;
+        Ok(match field {
+            Field::AttributeErrorName => crate::NameId::Name,
+            Field::AttributeErrorObject => crate::NameId::Obj,
+            Field::GroupExceptions => crate::NameId::Exceptions,
+            Field::GroupMessage => crate::NameId::Message,
+            Field::ImportMessage => crate::NameId::Msg,
+            Field::ImportName => crate::NameId::Name,
+            Field::ImportNameFrom => crate::NameId::NameFrom,
+            Field::ImportPath => crate::NameId::Path,
+            Field::NameErrorName => crate::NameId::Name,
+            Field::OSErrorCharactersWritten => crate::NameId::CharactersWritten,
+            Field::OSErrorErrno => crate::NameId::Errno,
+            Field::OSErrorFilename => crate::NameId::Filename,
+            Field::OSErrorFilename2 => crate::NameId::Filename2,
+            Field::OSErrorStrError => crate::NameId::Strerror,
+            Field::OSErrorWinError => crate::NameId::Winerror,
+            Field::StopIterationValue => crate::NameId::Value,
+            Field::SyntaxEndLineNumber => crate::NameId::EndLineno,
+            Field::SyntaxEndOffset => crate::NameId::EndOffset,
+            Field::SyntaxFilename => crate::NameId::Filename,
+            Field::SyntaxLineNumber => crate::NameId::Lineno,
+            Field::SyntaxMetadata => crate::NameId::MetadataPrivate,
+            Field::SyntaxMessage => crate::NameId::Msg,
+            Field::SyntaxOffset => crate::NameId::Offset,
+            Field::SyntaxPrintFileAndLine => crate::NameId::PrintFileAndLine,
+            Field::SyntaxText => crate::NameId::Text,
+            Field::SystemExitCode => crate::NameId::Code,
+            Field::UnicodeEncoding => crate::NameId::Encoding,
+            Field::UnicodeEnd => crate::NameId::End,
+            Field::UnicodeObject => crate::NameId::Object,
+            Field::UnicodeReason => crate::NameId::Reason,
+            Field::UnicodeStart => crate::NameId::Start,
+            Field::GroupExceptionsRepr => return Err(()),
+        })
+    }
+}
+
+impl TryFrom<ExceptionAttributeField> for crate::NameId {
+    type Error = ();
+
+    fn try_from(field: ExceptionAttributeField) -> Result<Self, Self::Error> {
+        use ExceptionAttributeField as Field;
+        Ok(match field {
+            Field::Dictionary => crate::NameId::DunderDict,
+            Field::Args => crate::NameId::Args,
+            Field::Traceback => crate::NameId::DunderTraceback,
+            Field::Context => crate::NameId::DunderContext,
+            Field::Cause => crate::NameId::DunderCause,
+            Field::SuppressContext => crate::NameId::DunderSuppressContext,
+            Field::Typed(field) => Self::try_from(field)?,
+        })
+    }
+}
+
 /// An absent object member: the pending word, not None (`del` writes it back).
 pub const EXCEPTION_FIELD_MISSING_BITS: u64 = crate::box_pending_bits() as u64;
-/// An absent `Py_ssize_t` member.
-pub const EXCEPTION_PY_SSIZE_MISSING: u64 = (-1isize) as u64;
 
 /// The word slot that holds `field` in an exception of `layout`: the message
 /// slot for a message alias, else its position in the typed tail. None when
@@ -16,18 +73,18 @@ pub const EXCEPTION_PY_SSIZE_MISSING: u64 = (-1isize) as u64;
 pub const fn exception_field_slot(
     layout: ExceptionLayoutKind,
     field: ExceptionTypedField,
-) -> Option<usize> {
+) -> Option<ExceptionPayloadSlot> {
     let policies = layout.field_policies();
     let mut tail = 0;
     let mut index = 0;
     while index < policies.len() {
         let policy = &policies[index];
-        let message = policy.storage as u8 == ExceptionFieldStorage::RuntimeMessage as u8;
+        let message = matches!(policy.storage, ExceptionFieldStorage::RuntimeMessage);
         if policy.field as u8 == field as u8 {
             return Some(if message {
-                EXCEPTION_MSG_SLOT
+                ExceptionPayloadSlot::MSG
             } else {
-                EXCEPTION_FIXED_WORDS + tail
+                ExceptionPayloadSlot::tail(tail)
             });
         }
         if !message {
@@ -40,6 +97,55 @@ pub const fn exception_field_slot(
 
 pub const MAX_EXCEPTION_TYPED_FIELDS: usize = max_exception_typed_fields();
 pub const MAX_EXCEPTION_TYPED_TAIL_WORDS: usize = max_exception_typed_tail_words();
+
+/// The location tuple accepted by the Python 3.15 SyntaxError constructor.
+pub const SYNTAX_LOCATION_FIELDS: [ExceptionTypedField; 7] = [
+    ExceptionTypedField::SyntaxFilename,
+    ExceptionTypedField::SyntaxLineNumber,
+    ExceptionTypedField::SyntaxOffset,
+    ExceptionTypedField::SyntaxText,
+    ExceptionTypedField::SyntaxEndLineNumber,
+    ExceptionTypedField::SyntaxEndOffset,
+    ExceptionTypedField::SyntaxMetadata,
+];
+pub const SYNTAX_LOCATION_REQUIRED_FIELDS: usize = 4;
+
+pub enum SyntaxLocationError {
+    TooFew(usize),
+    TooMany(usize),
+    MissingEndOffset,
+}
+
+impl core::fmt::Display for SyntaxLocationError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooFew(count) => write!(
+                formatter,
+                "function takes at least {SYNTAX_LOCATION_REQUIRED_FIELDS} arguments ({count} given)"
+            ),
+            Self::TooMany(count) => write!(
+                formatter,
+                "function takes at most {} arguments ({count} given)",
+                SYNTAX_LOCATION_FIELDS.len()
+            ),
+            Self::MissingEndOffset => {
+                formatter.write_str("end_offset must be provided when end_lineno is provided")
+            }
+        }
+    }
+}
+
+pub fn syntax_location_error(count: usize) -> Option<SyntaxLocationError> {
+    if count < SYNTAX_LOCATION_REQUIRED_FIELDS {
+        Some(SyntaxLocationError::TooFew(count))
+    } else if count > SYNTAX_LOCATION_FIELDS.len() {
+        Some(SyntaxLocationError::TooMany(count))
+    } else if count == SYNTAX_LOCATION_REQUIRED_FIELDS + 1 {
+        Some(SyntaxLocationError::MissingEndOffset)
+    } else {
+        None
+    }
+}
 
 /// Positional constructor forms for the concrete Unicode error roots.
 /// Argument positions are shared by materialization and field projection.
@@ -150,12 +256,20 @@ impl ExceptionLayoutKind {
         let mut count = 0;
         let mut index = 0;
         while index < policies.len() {
-            if policies[index].storage as u8 != ExceptionFieldStorage::RuntimeMessage as u8 {
+            if !matches!(
+                policies[index].storage,
+                ExceptionFieldStorage::RuntimeMessage
+            ) {
                 count += 1;
             }
             index += 1;
         }
         count
+    }
+
+    pub const fn payload_bytes(self) -> usize {
+        core::mem::size_of::<ExceptionPrefix>()
+            + self.tail_word_count() * core::mem::size_of::<u64>()
     }
 
     pub const fn field_policies(self) -> &'static [ExceptionFieldPolicy] {
@@ -222,7 +336,7 @@ impl ExceptionLayoutKind {
         python_name: &str,
     ) -> Option<&'static ExceptionFieldPolicy> {
         self.constructor_keyword_policies()
-            .find(|policy| policy.python_name == python_name)
+            .find(|policy| policy.python_name == Some(python_name))
     }
 }
 
@@ -246,7 +360,7 @@ pub enum ExceptionMissingRead {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExceptionFieldPolicy {
     pub field: ExceptionTypedField,
-    pub python_name: &'static str,
+    pub python_name: Option<&'static str>,
     pub storage: ExceptionFieldStorage,
     pub writable: bool,
     pub deletable: bool,
@@ -255,19 +369,14 @@ pub struct ExceptionFieldPolicy {
     pub missing_read: ExceptionMissingRead,
 }
 
-/// Python-visible field identity shared by runtime and native C declarations.
-/// Reserved physical notes metadata deliberately has no attribute declaration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExceptionAttributeField {
-    Dictionary,
-    Args,
-    Traceback,
-    Context,
-    Cause,
-    SuppressContext,
-    Typed(ExceptionTypedField),
+impl ExceptionFieldPolicy {
+    pub fn diagnostic_name(&self) -> &'static str {
+        self.python_name.unwrap_or("private exception field")
+    }
 }
 
+/// Python-visible field identity shared by runtime and native C declarations.
+/// Reserved physical notes metadata deliberately has no attribute declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExceptionDescriptorKind {
     Member,
@@ -275,32 +384,6 @@ pub enum ExceptionDescriptorKind {
 }
 
 impl ExceptionAttributeField {
-    pub const fn operation(self) -> u32 {
-        match self {
-            Self::Dictionary => 1,
-            Self::Args => 2,
-            Self::Traceback => 3,
-            Self::Context => 4,
-            Self::Cause => 5,
-            Self::SuppressContext => 6,
-            Self::Typed(field) => 256 + field as u32,
-        }
-    }
-
-    pub fn from_operation(operation: u32) -> Option<Self> {
-        Some(match operation {
-            1 => Self::Dictionary,
-            2 => Self::Args,
-            3 => Self::Traceback,
-            4 => Self::Context,
-            5 => Self::Cause,
-            6 => Self::SuppressContext,
-            operation => Self::Typed(ExceptionTypedField::from_u8(
-                u8::try_from(operation.checked_sub(256)?).ok()?,
-            )?),
-        })
-    }
-
     pub const fn descriptor_kind(self) -> ExceptionDescriptorKind {
         match self {
             Self::SuppressContext => ExceptionDescriptorKind::Member,
@@ -316,50 +399,25 @@ impl ExceptionAttributeField {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExceptionAttributeDeclaration {
     pub field: ExceptionAttributeField,
-    pub python_name: &'static str,
+    pub name: crate::NameId,
 }
-
-const BASE_ATTRIBUTE_DECLARATIONS: &[ExceptionAttributeDeclaration] = &[
-    ExceptionAttributeDeclaration {
-        field: ExceptionAttributeField::Dictionary,
-        python_name: "__dict__",
-    },
-    ExceptionAttributeDeclaration {
-        field: ExceptionAttributeField::Args,
-        python_name: "args",
-    },
-    ExceptionAttributeDeclaration {
-        field: ExceptionAttributeField::Traceback,
-        python_name: "__traceback__",
-    },
-    ExceptionAttributeDeclaration {
-        field: ExceptionAttributeField::Context,
-        python_name: "__context__",
-    },
-    ExceptionAttributeDeclaration {
-        field: ExceptionAttributeField::Cause,
-        python_name: "__cause__",
-    },
-    ExceptionAttributeDeclaration {
-        field: ExceptionAttributeField::SuppressContext,
-        python_name: "__suppress_context__",
-    },
-];
 
 impl ExceptionLayoutRoot {
     /// Only the declaring root publishes these entries. Descendants inherit
-    /// through their real MRO; Python names do not select physical accessors.
+    /// through their real MRO.
     pub fn attribute_declarations(self) -> impl Iterator<Item = ExceptionAttributeDeclaration> {
-        BASE_ATTRIBUTE_DECLARATIONS
-            .iter()
-            .copied()
+        ExceptionAttributeField::BASE
+            .into_iter()
             .filter(move |_| self == Self::Base)
-            .chain(self.kind().field_policies().iter().map(|policy| {
-                ExceptionAttributeDeclaration {
-                    field: ExceptionAttributeField::Typed(policy.field),
-                    python_name: policy.python_name,
-                }
+            .chain(self.kind().field_policies().iter().filter_map(|policy| {
+                policy.python_name?;
+                Some(ExceptionAttributeField::Typed(policy.field))
             }))
+            .map(|field| ExceptionAttributeDeclaration {
+                field,
+                name: crate::NameId::try_from(field)
+                    .expect("generated public exception attribute has a runtime name"),
+            })
     }
 }
 
@@ -414,6 +472,12 @@ pub enum ExceptionStrSlot {
     UnicodeTranslate,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExceptionReprSlot {
+    Base,
+    Group,
+}
+
 /// Canonical rows own inheritance and physical layout. Compatibility aliases
 /// own only their public name and canonical identity, so alias rows cannot
 /// silently fork the canonical class's hierarchy or storage.
@@ -446,7 +510,7 @@ pub struct BuiltinExceptionSpec {
     builtin_binding: bool,
     name_lookup: bool,
     declared_str_slot: Option<ExceptionStrSlot>,
-    declares_repr: bool,
+    declared_repr_slot: Option<ExceptionReprSlot>,
     heap_type: bool,
     module: &'static str,
 }
@@ -470,7 +534,7 @@ pub(crate) const fn exception_spec(
         builtin_binding: true,
         name_lookup: true,
         declared_str_slot: None,
-        declares_repr: false,
+        declared_repr_slot: None,
         heap_type: false,
         module: "builtins",
     }
@@ -489,7 +553,7 @@ pub(crate) const fn exception_alias(
         builtin_binding: true,
         name_lookup: true,
         declared_str_slot: None,
-        declares_repr: false,
+        declared_repr_slot: None,
         heap_type: false,
         module: "builtins",
     }
@@ -535,8 +599,8 @@ impl BuiltinExceptionSpec {
         self
     }
 
-    pub(crate) const fn with_repr(mut self) -> Self {
-        self.declares_repr = true;
+    pub(crate) const fn with_repr_slot(mut self, slot: ExceptionReprSlot) -> Self {
+        self.declared_repr_slot = Some(slot);
         self
     }
 
@@ -553,23 +617,26 @@ impl BuiltinExceptionSpec {
         self.canonical().declared_str_slot
     }
 
-    pub fn declares_repr(&'static self) -> bool {
-        self.canonical().declares_repr
+    pub fn declared_repr_slot(&'static self) -> Option<ExceptionReprSlot> {
+        self.canonical().declared_repr_slot
     }
 
     /// Effective immutable builtin slots, including inherited declarations.
     /// Cold exception reporting needs these before runtime dictionaries exist;
     /// dictionary publication still uses only the declarations above.
-    pub fn effective_render_slots(&'static self) -> (ExceptionStrSlot, bool) {
+    pub fn effective_render_slots(&'static self) -> (ExceptionStrSlot, ExceptionReprSlot) {
         let mut current = self.canonical();
         let mut string = None;
-        let mut repr = false;
+        let mut repr = None;
         loop {
             string = string.or(current.declared_str_slot);
-            repr |= current.declares_repr;
+            repr = repr.or(current.declared_repr_slot);
             match current.bases() {
                 ExceptionBaseSpec::Root => {
-                    return (string.expect("exception root must declare str"), repr);
+                    return (
+                        string.expect("exception root must declare str"),
+                        repr.expect("exception root must declare repr"),
+                    );
                 }
                 ExceptionBaseSpec::One(parent) | ExceptionBaseSpec::Two(parent, _) => {
                     current = parent.spec();
@@ -705,11 +772,10 @@ mod exception_kinds_generated;
 pub(crate) use exception_kinds_generated::EXCEPTION_PAYLOAD_ABI;
 use exception_kinds_generated::{BUILTIN_EXCEPTION_SPECS, builtin_exception_alias};
 pub use exception_kinds_generated::{
-    BuiltinExc, EXCEPTION_ARGS_PAYLOAD_SLOT, EXCEPTION_ARGS_SLOT, EXCEPTION_CAUSE_SLOT,
-    EXCEPTION_CONTEXT_SLOT, EXCEPTION_DICT_SLOT, EXCEPTION_FIXED_WORDS, EXCEPTION_LAYOUT_KIND_SLOT,
-    EXCEPTION_MSG_SLOT, EXCEPTION_NOTES_SLOT, EXCEPTION_SUPPRESS_SLOT, EXCEPTION_TRACE_SLOT,
-    ExcKind, ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionTypedField, MODULE_EXCEPTION_SPECS,
-    ModuleExc, ModuleExcOwner, ModuleExceptionSpec,
+    BuiltinExc, EXCEPTION_FIXED_WORDS, EXCEPTION_PY_SSIZE_MISSING, ExcKind,
+    ExceptionAttributeField, ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionPayloadSlot,
+    ExceptionPrefix, ExceptionTypedField, MODULE_EXCEPTION_SPECS, ModuleExc, ModuleExcOwner,
+    ModuleExceptionSpec,
 };
 
 #[cfg(test)]
@@ -768,7 +834,7 @@ mod tests {
             assert_eq!(kind as usize, raw);
             let policies = kind.field_policies();
             for policy in policies {
-                assert!(!policy.python_name.is_empty());
+                assert!(policy.python_name.is_none_or(|name| !name.is_empty()));
             }
             assert_eq!(
                 kind.tail_word_count(),
@@ -853,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn cpython_312_special_field_policies_are_explicit() {
+    fn cpython_315_special_field_policies_are_explicit() {
         let group = ExceptionLayoutKind::Group.field_policies();
         assert!(
             group
@@ -867,8 +933,13 @@ mod tests {
                 .iter()
                 .map(|policy| policy.field)
                 .collect::<std::vec::Vec<_>>(),
-            [ExceptionTypedField::GroupExceptions]
+            [
+                ExceptionTypedField::GroupExceptions,
+                ExceptionTypedField::GroupExceptionsRepr
+            ]
         );
+
+        assert!(crate::NameId::try_from(ExceptionTypedField::GroupExceptionsRepr).is_err());
 
         let name_from = ExceptionLayoutKind::Import
             .field_policy(ExceptionTypedField::ImportNameFrom)

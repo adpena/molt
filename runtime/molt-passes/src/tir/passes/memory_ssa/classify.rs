@@ -27,7 +27,8 @@ pub(super) enum MemRole {
 /// surface — the single source of truth for memory-aliasing facts.
 ///
 /// * `ScalarRegister` region ⇒ [`MemRole::None`] (no heap footprint).
-/// * A known read-only access or proven-pure typed slot load ⇒ [`MemRole::Use`].
+/// * A known read-only access, a container read that runs no code, or a
+///   proven-pure typed slot load ⇒ [`MemRole::Use`].
 /// * Everything else touching non-scalar memory ⇒ [`MemRole::Def`] (a
 ///   conservative clobber). This subsumes every heap-barrier opcode — the alias
 ///   oracle already widens calls/raises/yields/module-mutations to `GenericHeap`
@@ -43,6 +44,7 @@ pub(super) fn classify(
         return MemRole::None;
     }
     if AliasAnalysisResult::is_read_only_access(op)
+        || alias.is_code_free_container_read(op)
         || slots.load_purity_at(site, op) == LoadPurity::ProvenPure
     {
         MemRole::Use

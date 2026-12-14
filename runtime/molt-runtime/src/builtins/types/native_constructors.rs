@@ -419,14 +419,13 @@ pub(crate) extern "C" fn complex_new(__context: u64, args: u64, kwargs: u64) -> 
             dec_ref_bits(py, result);
             return MoltObject::none().bits();
         };
-        let parts = unsafe { *complex_ref(source) };
+        let parts = unsafe { complex_parts(source) };
         let ptr = unsafe {
             crate::object::native_instance::alloc_unpublished(py, class, NativePayload::Complex, 0)
         };
         if !ptr.is_null() {
             unsafe {
-                ptr.cast::<crate::builtins::numbers::ComplexParts>()
-                    .write(parts);
+                ptr.cast::<molt_codegen_abi::ComplexParts>().write(parts);
             }
         }
         let ptr = unsafe { crate::object::native_instance::publish(py, ptr, class) };
@@ -617,7 +616,9 @@ pub(crate) extern "C" fn list_init(__context: u64, args: u64, kwargs: u64) -> u6
         let Some(receiver) = call.receiver(py) else {
             return MoltObject::none().bits();
         };
-        if crate::object::ops_list::list_receiver(py, receiver, "__init__").is_none() {
+        if crate::object::list_storage::ListStorage::admit(py, receiver, crate::NameId::DunderInit)
+            .is_none()
+        {
             return MoltObject::none().bits();
         }
         let Some(value) = call.positional_only(py, "list", false) else {

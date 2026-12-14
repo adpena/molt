@@ -9,8 +9,10 @@
 
 mod support;
 
+use molt_cpython_abi::abi_types::{CLongSign, CLongTag};
 use molt_cpython_abi::abi_types::{
-    Py_False, Py_NotImplementedSentinel, Py_True, PyMemberDef, PyObject, PyTypeObject,
+    MemberFlags, MemberType, Py_False, Py_NotImplementedSentinel, Py_True, PyMemberDef, PyObject,
+    PyTypeObject,
 };
 use std::os::raw::c_int;
 use std::ptr;
@@ -32,10 +34,7 @@ fn leak_type(t: Box<PyTypeObject>) -> *mut PyTypeObject {
     Box::into_raw(t)
 }
 fn make_instance(ty: *mut PyTypeObject) -> *mut PyObject {
-    Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ty,
-    }))
+    Box::into_raw(Box::new(PyObject::new(1, ty)))
 }
 
 // ===========================================================================
@@ -171,10 +170,7 @@ fn hash_of_unhashable_foreign_raises_typeerror() {
 static ALLOC_CALLED: Mutex<bool> = Mutex::new(false);
 unsafe extern "C" fn custom_alloc(_t: *mut PyTypeObject, _n: isize) -> *mut PyObject {
     *ALLOC_CALLED.lock().unwrap() = true;
-    Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    }))
+    Box::into_raw(Box::new(PyObject::new(1, ptr::null_mut())))
 }
 
 #[test]
@@ -198,16 +194,12 @@ fn generic_new_dispatches_custom_tp_alloc() {
 // PyMember_SetOne — numeric / bool / char writes + delete rules
 // ===========================================================================
 
-const T_INT: c_int = 1;
-const T_BOOL: c_int = 14;
-const T_CHAR: c_int = 7;
-
-fn member(type_: c_int, offset: isize) -> PyMemberDef {
+fn member(type_: MemberType, offset: isize) -> PyMemberDef {
     let mut m: PyMemberDef = unsafe { std::mem::zeroed() };
     m.name = c"field".as_ptr();
     m.type_ = type_;
     m.offset = offset;
-    m.flags = 0;
+    m.flags = MemberFlags::NONE;
     m
 }
 
@@ -215,7 +207,7 @@ fn member(type_: c_int, offset: isize) -> PyMemberDef {
 fn set_one_writes_int_member() {
     let _abi_test = install();
     let mut storage: [u8; 32] = [0; 32];
-    let mut m = member(T_INT, 0);
+    let mut m = member(MemberType::INT, 0);
     let v = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(999) };
     let rc = unsafe {
         molt_cpython_abi::api::typeobj::PyMember_SetOne(storage.as_mut_ptr().cast(), &mut m, v)
@@ -224,7 +216,7 @@ fn set_one_writes_int_member() {
     let got = i32::from_ne_bytes(storage[0..4].try_into().unwrap());
     assert_eq!(
         got, 999,
-        "T_INT member must be written (was a fail-closed no-op)"
+        "MemberType::INT member must be written (was a fail-closed no-op)"
     );
 }
 
@@ -233,12 +225,12 @@ fn set_one_bool_rejects_non_bool() {
     let _abi_test = install();
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
     let mut storage: [u8; 8] = [0; 8];
-    let mut m = member(T_BOOL, 0);
+    let mut m = member(MemberType::BOOL, 0);
     let v = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1) };
     let rc = unsafe {
         molt_cpython_abi::api::typeobj::PyMember_SetOne(storage.as_mut_ptr().cast(), &mut m, v)
     };
-    assert_eq!(rc, -1, "T_BOOL rejects a non-bool value");
+    assert_eq!(rc, -1, "MemberType::BOOL rejects a non-bool value");
     assert!(!unsafe { molt_cpython_abi::api::errors::PyErr_Occurred() }.is_null());
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
     // A real bool is accepted.
@@ -257,7 +249,7 @@ fn set_one_bool_rejects_non_bool() {
 fn set_one_char_requires_single_char_string() {
     let _abi_test = install();
     let mut storage: [u8; 8] = [0; 8];
-    let mut m = member(T_CHAR, 0);
+    let mut m = member(MemberType::CHAR, 0);
     let v = unsafe { molt_cpython_abi::api::strings::PyUnicode_FromString(c"Q".as_ptr()) };
     let rc = unsafe {
         molt_cpython_abi::api::typeobj::PyMember_SetOne(storage.as_mut_ptr().cast(), &mut m, v)
@@ -271,7 +263,7 @@ fn set_one_delete_numeric_is_typeerror() {
     let _abi_test = install();
     unsafe { molt_cpython_abi::api::errors::PyErr_Clear() };
     let mut storage: [u8; 8] = [0; 8];
-    let mut m = member(T_INT, 0);
+    let mut m = member(MemberType::INT, 0);
     let rc = unsafe {
         molt_cpython_abi::api::typeobj::PyMember_SetOne(
             storage.as_mut_ptr().cast(),
@@ -290,24 +282,7 @@ fn set_one_delete_numeric_is_typeerror() {
 use molt_cpython_abi::abi_types as member_abi;
 use molt_cpython_abi::api::{errors, numbers, object, refcount, typeobj};
 use std::cell::{Cell, RefCell};
-use std::ffi::{c_char, c_long, c_ulong, c_void};
-
-const T_SHORT: c_int = 0;
-const T_LONG: c_int = 2;
-const T_FLOAT: c_int = 3;
-const T_DOUBLE: c_int = 4;
-const T_BYTE: c_int = 8;
-const T_UBYTE: c_int = 9;
-const T_USHORT: c_int = 10;
-const T_UINT: c_int = 11;
-const T_ULONG: c_int = 12;
-const T_LONGLONG: c_int = 17;
-const T_ULONGLONG: c_int = 18;
-const T_PYSSIZET: c_int = 19;
-const T_STRING: c_int = 5;
-const T_STRING_INPLACE: c_int = 13;
-const T_OBJECT: c_int = 6;
-const T_OBJECT_EX: c_int = 16;
+use std::ffi::{c_char, c_long, c_ulong};
 
 unsafe fn assert_member_error(exception: *mut PyObject, message: &str) {
     assert_eq!(unsafe { errors::PyErr_ExceptionMatches(exception) }, 1);
@@ -323,10 +298,15 @@ fn member_relative_offset_is_rejected_before_other_admission() {
             MEMBER_TARGET_VERSION.with(|target| target.set((3, minor)));
             // All addresses are in bounds even for an implementation missing
             // the guard. NONE and unknown types also prove type-independent admission.
-            for ty in [T_INT, T_STRING_INPLACE, 20, 999] {
+            for ty in [
+                MemberType::INT,
+                MemberType::STRING_INPLACE,
+                MemberType::NONE,
+                MemberType::from_abi(999),
+            ] {
                 for flags in [
-                    member_abi::Py_RELATIVE_OFFSET,
-                    member_abi::Py_RELATIVE_OFFSET | 1,
+                    MemberFlags::RELATIVE_OFFSET,
+                    MemberFlags::RELATIVE_OFFSET.with(MemberFlags::READONLY),
                 ] {
                     let mut storage = [0u64; 4];
                     let before = storage;
@@ -359,7 +339,7 @@ fn member_relative_offset_is_rejected_before_other_admission() {
             }
             // Clearing the error leaves ordinary member access usable.
             let mut field: c_int = 41;
-            let mut definition = member(T_INT, 0);
+            let mut definition = member(MemberType::INT, 0);
             assert_eq!(
                 typeobj::PyMember_SetOne(
                     (&raw mut field).cast(),
@@ -374,6 +354,47 @@ fn member_relative_offset_is_rejected_before_other_admission() {
 }
 
 #[test]
+fn member_after_items_reads_and_writes_the_pointer_aligned_tail() {
+    use molt_cpython_abi::abi_types::PyVarObject;
+
+    #[repr(C)]
+    struct Record {
+        base: PyVarObject,
+        items: [u8; std::mem::size_of::<*mut PyObject>()],
+        tail: c_int,
+    }
+
+    let _abi_test = install();
+    unsafe {
+        let mut ty: PyTypeObject = std::mem::zeroed();
+        ty.tp_itemsize = 1;
+        let mut record = Record {
+            base: PyVarObject {
+                ob_base: PyObject::new(1, &raw mut ty),
+                ob_size: 3,
+            },
+            items: [0xcd; std::mem::size_of::<*mut PyObject>()],
+            tail: 41,
+        };
+        let mut declaration = member(MemberType::INT, std::mem::size_of::<PyVarObject>() as isize);
+        declaration.flags = MemberFlags::AFTER_ITEMS;
+        let address = (&raw mut record).cast();
+        let old = refcount::OwnedPyObject::from_owned(typeobj::PyMember_GetOne(
+            address,
+            &raw mut declaration,
+        ));
+        assert_eq!(numbers::PyLong_AsLong(old.as_ptr()), 41);
+        let new = refcount::OwnedPyObject::from_owned(numbers::PyLong_FromLong(99));
+        assert_eq!(
+            typeobj::PyMember_SetOne(address, &raw mut declaration, new.as_ptr()),
+            0
+        );
+        assert_eq!(record.tail, 99);
+        assert!(record.items.iter().all(|&byte| byte == 0xcd));
+    }
+}
+
+#[test]
 fn member_inline_string_reads_storage_and_preserves_readonly_precedence() {
     let _abi_test = install();
     unsafe {
@@ -383,7 +404,7 @@ fn member_inline_string_reads_storage_and_preserves_readonly_precedence() {
                 let mut storage = [0xa5u8; 24];
                 storage[1..1 + payload.len()].copy_from_slice(payload);
                 let before = storage;
-                let mut definition = member(T_STRING_INPLACE, 1);
+                let mut definition = member(MemberType::STRING_INPLACE, 1);
                 let value = refcount::OwnedPyObject::from_owned(typeobj::PyMember_GetOne(
                     storage.as_ptr().cast(),
                     &raw mut definition,
@@ -392,7 +413,7 @@ fn member_inline_string_reads_storage_and_preserves_readonly_precedence() {
                 let end = payload.iter().position(|byte| *byte == 0).unwrap();
                 assert_eq!(read_str(value.as_ptr()), &payload[..end]);
                 assert_eq!(storage, before);
-                for flags in [0, 1] {
+                for flags in [MemberFlags::NONE, MemberFlags::READONLY] {
                     definition.flags = flags;
                     for replacement in [(&raw mut Py_True).cast::<PyObject>(), ptr::null_mut()] {
                         assert_eq!(
@@ -403,7 +424,7 @@ fn member_inline_string_reads_storage_and_preserves_readonly_precedence() {
                             ),
                             -1
                         );
-                        let (exception, message) = if flags != 0 {
+                        let (exception, message) = if flags.contains(MemberFlags::READONLY) {
                             (
                                 (&raw mut member_abi::PyExc_AttributeError).cast(),
                                 "readonly attribute",
@@ -427,7 +448,7 @@ fn member_inline_string_reads_storage_and_preserves_readonly_precedence() {
             // STRING still dereferences a pointer; STRING_INPLACE reads the
             // bytes at the field. Both use the canonical UTF-8 string constructor.
             let indirect = c"indirect".as_ptr();
-            let mut definition = member(T_STRING, 0);
+            let mut definition = member(MemberType::STRING, 0);
             let result = refcount::OwnedPyObject::from_owned(typeobj::PyMember_GetOne(
                 (&raw const indirect).cast(),
                 &raw mut definition,
@@ -435,7 +456,7 @@ fn member_inline_string_reads_storage_and_preserves_readonly_precedence() {
             assert!(!result.as_ptr().is_null());
             assert_eq!(read_str(result.as_ptr()), b"indirect");
             let invalid = [0xffu8, 0];
-            definition.type_ = T_STRING_INPLACE;
+            definition.type_ = MemberType::STRING_INPLACE;
             assert!(
                 typeobj::PyMember_GetOne(invalid.as_ptr().cast(), &raw mut definition).is_null()
             );
@@ -460,20 +481,17 @@ fn member_missing_object_and_unknown_type_use_pinned_diagnostics() {
     }
     let name = std::ffi::CString::new(format!("pkg.{}", "Q".repeat(205))).unwrap();
     let mut class = new_type();
-    class.ob_base.ob_base = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut member_abi::PyType_Type,
-    };
+    class.ob_base.ob_base = PyObject::new(1, &raw mut member_abi::PyType_Type);
     class.tp_base = &raw mut member_abi::PyBaseObject_Type;
     class.tp_name = name.as_ptr();
     let mut record = Record {
-        base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *class,
-        },
+        base: PyObject::new(1, &raw mut *class),
         value: ptr::null_mut(),
     };
-    let mut definition = member(T_OBJECT_EX, std::mem::offset_of!(Record, value) as isize);
+    let mut definition = member(
+        MemberType::OBJECT_EX,
+        std::mem::offset_of!(Record, value) as isize,
+    );
     unsafe {
         for minor in [12, 13, 14] {
             MEMBER_TARGET_VERSION.with(|target| target.set((3, minor)));
@@ -502,14 +520,14 @@ fn member_missing_object_and_unknown_type_use_pinned_diagnostics() {
                 -1
             );
             assert_member_error((&raw mut member_abi::PyExc_AttributeError).cast(), "field");
-            definition.type_ = T_OBJECT;
+            definition.type_ = MemberType::OBJECT;
             let none = refcount::OwnedPyObject::from_owned(typeobj::PyMember_GetOne(
                 (&raw const record).cast(),
                 &raw mut definition,
             ));
             assert_eq!(none.as_ptr(), &raw mut member_abi::Py_None);
             assert!(errors::PyErr_Occurred().is_null());
-            definition.type_ = 999;
+            definition.type_ = MemberType::from_abi(999);
             assert!(
                 typeobj::PyMember_GetOne((&raw const record).cast(), &raw mut definition,)
                     .is_null()
@@ -531,8 +549,8 @@ fn member_missing_object_and_unknown_type_use_pinned_diagnostics() {
                 "bad memberdescr type for field",
             );
             assert!(record.value.is_null());
-            assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
-            definition.type_ = T_OBJECT_EX;
+            assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
+            definition.type_ = MemberType::OBJECT_EX;
         }
     }
 }
@@ -551,8 +569,9 @@ thread_local! {
     static MEMBER_FINALIZER_PENDING: Cell<(usize, usize)> = const { Cell::new((usize::MAX, usize::MAX)) };
 }
 
-unsafe extern "C" fn member_target_at_least(major: i64, minor: i64) -> bool {
-    MEMBER_TARGET_VERSION.with(Cell::get) >= (major, minor)
+unsafe extern "C" fn member_target_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    support::fixture_python_version(MEMBER_TARGET_VERSION.with(Cell::get))
 }
 
 unsafe extern "C" fn member_index(_object: *mut PyObject) -> *mut PyObject {
@@ -630,7 +649,7 @@ fn install() -> support::AbiTestThreadStateTransaction {
     // Structured UnicodeDecodeError owns the offending bytes as well as text.
     hooks.alloc_bytes = support::fake_runtime::alloc_bytes;
     hooks.bytes_data = support::fake_runtime::bytes_data;
-    hooks.target_python_at_least = member_target_at_least;
+    hooks.target_python_version = member_target_version;
     hooks.warning_emit = support::warnings::emit;
     let transaction = support::enter_runtime_class_abi_test(hooks);
     MEMBER_TARGET_VERSION.with(|value| value.set((3, 12)));
@@ -649,7 +668,7 @@ unsafe fn member_integer(value: i128) -> refcount::OwnedPyObject {
     unsafe { refcount::OwnedPyObject::from_owned(result) }
 }
 
-unsafe fn write_member(ty: c_int, value: *mut PyObject, offset: usize) -> (c_int, [u8; 24]) {
+unsafe fn write_member(ty: MemberType, value: *mut PyObject, offset: usize) -> (c_int, [u8; 24]) {
     // Wide fields deliberately use offset 1. Other fields start aligned.
     let mut storage = [u64::from_ne_bytes([0xa5; 8]); 3];
     let mut descriptor = member(ty, offset as isize);
@@ -671,14 +690,14 @@ fn expected_member_bytes(offset: usize, field: &[u8]) -> [u8; 24] {
     expected
 }
 
-fn integer_field_bytes(ty: c_int, value: i128) -> Vec<u8> {
+fn integer_field_bytes(ty: MemberType, value: i128) -> Vec<u8> {
     match ty {
-        T_BYTE | T_UBYTE => vec![value as u8],
-        T_SHORT | T_USHORT => (value as u16).to_ne_bytes().to_vec(),
-        T_INT | T_UINT => (value as u32).to_ne_bytes().to_vec(),
-        T_LONG | T_ULONG => (value as c_ulong).to_ne_bytes().to_vec(),
-        T_PYSSIZET => (value as usize).to_ne_bytes().to_vec(),
-        T_LONGLONG | T_ULONGLONG => (value as u64).to_ne_bytes().to_vec(),
+        MemberType::BYTE | MemberType::UBYTE => vec![value as u8],
+        MemberType::SHORT | MemberType::USHORT => (value as u16).to_ne_bytes().to_vec(),
+        MemberType::INT | MemberType::UINT => (value as u32).to_ne_bytes().to_vec(),
+        MemberType::LONG | MemberType::ULONG => (value as c_ulong).to_ne_bytes().to_vec(),
+        MemberType::PYSSIZET => (value as usize).to_ne_bytes().to_vec(),
+        MemberType::LONGLONG | MemberType::ULONGLONG => (value as u64).to_ne_bytes().to_vec(),
         _ => panic!("noninteger fixture type"),
     }
 }
@@ -704,31 +723,31 @@ fn member_narrow_boundaries_warn_after_write_including_warning_errors() {
             MEMBER_TARGET_VERSION.with(|value| value.set((3, minor)));
             for (ty, minimum, maximum, message) in [
                 (
-                    T_BYTE,
+                    MemberType::BYTE,
                     c_char::MIN as i128,
                     c_char::MAX as i128,
                     "Truncation of value to char",
                 ),
                 (
-                    T_UBYTE,
+                    MemberType::UBYTE,
                     0,
                     u8::MAX as i128,
                     "Truncation of value to unsigned char",
                 ),
                 (
-                    T_SHORT,
+                    MemberType::SHORT,
                     i16::MIN as i128,
                     i16::MAX as i128,
                     "Truncation of value to short",
                 ),
                 (
-                    T_USHORT,
+                    MemberType::USHORT,
                     0,
                     u16::MAX as i128,
                     "Truncation of value to unsigned short",
                 ),
                 (
-                    T_INT,
+                    MemberType::INT,
                     c_int::MIN as i128,
                     c_int::MAX as i128,
                     "Truncation of value to int",
@@ -791,24 +810,21 @@ fn member_unsigned_index_once_full_width_and_c_long_negative_boundary() {
     support::warnings::with_provider(|| unsafe {
         support::warnings::set_observer(Some(observe_member_warning));
         let mut slots: member_abi::PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = member_index as *const () as *mut c_void;
+        slots.nb_index = Some(member_index);
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut member_abi::PyType_Type;
         class.tp_name = c"MemberIndex".as_ptr();
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut input_object = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut input_object = PyObject::new(1, class.as_ptr());
         for minor in [12, 13, 14] {
             MEMBER_TARGET_VERSION.with(|value| value.set((3, minor)));
-            for ty in [T_UINT, T_ULONG, T_ULONGLONG] {
-                let maximum = if ty == T_ULONGLONG {
+            for ty in [MemberType::UINT, MemberType::ULONG, MemberType::ULONGLONG] {
+                let maximum = if ty == MemberType::ULONGLONG {
                     u64::MAX as i128
                 } else {
                     c_ulong::MAX as i128
                 };
-                let offset = usize::from(ty == T_ULONGLONG);
+                let offset = usize::from(ty == MemberType::ULONGLONG);
                 for input in [
                     -1,
                     c_long::MIN as i128,
@@ -820,14 +836,14 @@ fn member_unsigned_index_once_full_width_and_c_long_negative_boundary() {
                     maximum + 1,
                 ] {
                     let integer = member_integer(input);
-                    let refs = (*integer.as_ptr()).ob_refcnt;
+                    let refs = (*integer.as_ptr()).refcount.get();
                     MEMBER_RESULT.with(|value| value.set(integer.as_ptr() as usize));
                     for warning_error in [false, true] {
                         support::warnings::clear();
                         support::warnings::set_as_error(warning_error);
                         let (result, bytes) = write_member(ty, &raw mut input_object, offset);
                         assert_eq!(MEMBER_INDEX_CALLS.with(Cell::get), 1);
-                        assert_eq!((*integer.as_ptr()).ob_refcnt, refs);
+                        assert_eq!((*integer.as_ptr()).refcount.get(), refs);
                         if input < c_long::MIN as i128 || input > maximum {
                             assert_eq!(result, -1);
                             assert_eq!(bytes, [0xa5; 24]);
@@ -844,7 +860,7 @@ fn member_unsigned_index_once_full_width_and_c_long_negative_boundary() {
                             assert_eq!(bytes, expected);
                             let warning = if input < 0 {
                                 Some("Writing negative value into unsigned field")
-                            } else if ty == T_UINT && input > u32::MAX as i128 {
+                            } else if ty == MemberType::UINT && input > u32::MAX as i128 {
                                 Some("Truncation of value to unsigned int")
                             } else {
                                 None
@@ -872,7 +888,7 @@ fn member_unsigned_index_once_full_width_and_c_long_negative_boundary() {
             }
         }
         MEMBER_RESULT.with(|value| value.set(0));
-        assert_eq!(input_object.ob_refcnt, 1);
+        assert_eq!(input_object.refcount.get(), 1);
     });
 }
 
@@ -881,16 +897,13 @@ fn member_converter_errors_preserve_identity_and_versioned_write_order() {
     let _abi_test = install();
     support::warnings::with_provider(|| unsafe {
         let mut slots: member_abi::PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = member_index as *const () as *mut c_void;
-        slots.nb_float = member_index as *const () as *mut c_void;
+        slots.nb_index = Some(member_index);
+        slots.nb_float = Some(member_index);
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut member_abi::PyType_Type;
         class.tp_name = c"FailingMemberNumber".as_ptr();
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut input = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut input = PyObject::new(1, class.as_ptr());
         errors::PyErr_SetString(
             (&raw mut member_abi::PyExc_ValueError).cast(),
             c"member callback failed exactly".as_ptr(),
@@ -898,33 +911,40 @@ fn member_converter_errors_preserve_identity_and_versioned_write_order() {
         let error = refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
         assert!(!error.as_ptr().is_null());
         MEMBER_ERROR.with(|value| value.set(error.as_ptr() as usize));
-        let refs = (*error.as_ptr()).ob_refcnt;
+        let refs = (*error.as_ptr()).refcount.get();
         for minor in [12, 13, 14] {
             MEMBER_TARGET_VERSION.with(|value| value.set((3, minor)));
             for ty in [
-                T_BYTE,
-                T_UBYTE,
-                T_SHORT,
-                T_USHORT,
-                T_INT,
-                T_UINT,
-                T_LONG,
-                T_ULONG,
-                T_LONGLONG,
-                T_ULONGLONG,
-                T_FLOAT,
-                T_DOUBLE,
+                MemberType::BYTE,
+                MemberType::UBYTE,
+                MemberType::SHORT,
+                MemberType::USHORT,
+                MemberType::INT,
+                MemberType::UINT,
+                MemberType::LONG,
+                MemberType::ULONG,
+                MemberType::LONGLONG,
+                MemberType::ULONGLONG,
+                MemberType::FLOAT,
+                MemberType::DOUBLE,
             ] {
-                let offset = usize::from(matches!(ty, T_LONGLONG | T_ULONGLONG | T_DOUBLE));
+                let offset = usize::from(matches!(
+                    ty,
+                    MemberType::LONGLONG | MemberType::ULONGLONG | MemberType::DOUBLE
+                ));
                 let (result, bytes) = write_member(ty, &raw mut input, offset);
                 assert_eq!(result, -1);
                 assert_eq!(MEMBER_INDEX_CALLS.with(Cell::get), 1);
                 let raised = errors::PyErr_GetRaisedException();
                 assert_eq!(raised, error.as_ptr());
                 refcount::Py_DECREF(raised);
-                assert_eq!((*error.as_ptr()).ob_refcnt, refs);
-                let expected = if minor == 12 && matches!(ty, T_LONG | T_LONGLONG | T_DOUBLE) {
-                    let field = if ty == T_DOUBLE {
+                assert_eq!((*error.as_ptr()).refcount.get(), refs);
+                let expected = if minor == 12
+                    && matches!(
+                        ty,
+                        MemberType::LONG | MemberType::LONGLONG | MemberType::DOUBLE
+                    ) {
+                    let field = if ty == MemberType::DOUBLE {
                         (-1.0_f64).to_ne_bytes().to_vec()
                     } else {
                         integer_field_bytes(ty, -1)
@@ -937,7 +957,7 @@ fn member_converter_errors_preserve_identity_and_versioned_write_order() {
                 assert!(support::warnings::emissions().is_empty());
             }
             // Ssize_t is intentionally strict, unlike the signed index users.
-            let (result, bytes) = write_member(T_PYSSIZET, &raw mut input, 0);
+            let (result, bytes) = write_member(MemberType::PYSSIZET, &raw mut input, 0);
             assert_eq!(result, -1);
             assert_eq!(MEMBER_INDEX_CALLS.with(Cell::get), 0);
             assert_eq!(
@@ -947,7 +967,7 @@ fn member_converter_errors_preserve_identity_and_versioned_write_order() {
             assert_eq!(
                 bytes,
                 if minor == 12 {
-                    expected_member_bytes(0, &integer_field_bytes(T_PYSSIZET, -1))
+                    expected_member_bytes(0, &integer_field_bytes(MemberType::PYSSIZET, -1))
                 } else {
                     [0xa5; 24]
                 }
@@ -955,7 +975,7 @@ fn member_converter_errors_preserve_identity_and_versioned_write_order() {
             errors::PyErr_Clear();
         }
         MEMBER_ERROR.with(|value| value.set(0));
-        assert_eq!(input.ob_refcnt, 1);
+        assert_eq!(input.refcount.get(), 1);
     });
 }
 
@@ -966,13 +986,13 @@ fn member_wide_signed_boundaries_and_legitimate_minus_one() {
         for minor in [12, 13, 14] {
             MEMBER_TARGET_VERSION.with(|value| value.set((3, minor)));
             for (ty, minimum, maximum) in [
-                (T_LONG, c_long::MIN as i128, c_long::MAX as i128),
-                (T_PYSSIZET, isize::MIN as i128, isize::MAX as i128),
-                (T_LONGLONG, i64::MIN as i128, i64::MAX as i128),
+                (MemberType::LONG, c_long::MIN as i128, c_long::MAX as i128),
+                (MemberType::PYSSIZET, isize::MIN as i128, isize::MAX as i128),
+                (MemberType::LONGLONG, i64::MIN as i128, i64::MAX as i128),
             ] {
                 for input in [minimum - 1, minimum, -1, maximum, maximum + 1] {
                     let integer = member_integer(input);
-                    let offset = usize::from(ty == T_LONGLONG);
+                    let offset = usize::from(ty == MemberType::LONGLONG);
                     let (result, bytes) = write_member(ty, integer.as_ptr(), offset);
                     let overflow = input < minimum || input > maximum;
                     assert_eq!(result, if overflow { -1 } else { 0 });
@@ -1000,11 +1020,11 @@ fn member_wide_signed_boundaries_and_legitimate_minus_one() {
                 }
             }
             let real = refcount::OwnedPyObject::from_owned(numbers::PyFloat_FromDouble(-1.0));
-            for ty in [T_FLOAT, T_DOUBLE] {
-                let offset = usize::from(ty == T_DOUBLE);
+            for ty in [MemberType::FLOAT, MemberType::DOUBLE] {
+                let offset = usize::from(ty == MemberType::DOUBLE);
                 let (result, bytes) = write_member(ty, real.as_ptr(), offset);
                 assert_eq!(result, 0);
-                let field = if ty == T_DOUBLE {
+                let field = if ty == MemberType::DOUBLE {
                     (-1.0_f64).to_ne_bytes().to_vec()
                 } else {
                     (-1.0_f32).to_ne_bytes().to_vec()
@@ -1022,25 +1042,19 @@ fn member_index_subtype_warning_precedes_release_write_and_negative_warning() {
     support::warnings::with_provider(|| unsafe {
         support::warnings::set_observer(Some(observe_member_warning));
         let mut slots: member_abi::PyNumberMethods = std::mem::zeroed();
-        slots.nb_index = member_index as *const () as *mut c_void;
+        slots.nb_index = Some(member_index);
         let mut class = support::StaticType::new();
         class.ob_base.ob_base.ob_type = &raw mut member_abi::PyType_Type;
         class.tp_name = c"MemberIndex".as_ptr();
-        class.tp_as_number = (&raw mut slots).cast();
-        let mut input = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        class.tp_as_number = &raw mut slots;
+        let mut input = PyObject::new(1, class.as_ptr());
         let mut subtype = support::StaticType::new();
         subtype.ob_base.ob_base.ob_type = &raw mut member_abi::PyType_Type;
         subtype.tp_base = &raw mut member_abi::PyLong_Type;
         subtype.tp_name = c"MemberIndexResult".as_ptr();
-        subtype.tp_as_number = (&raw mut slots).cast();
+        subtype.tp_as_number = &raw mut slots;
         subtype.tp_dealloc = Some(member_result_finalizer);
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut member_abi::PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut member_abi::PyTraceBack_Type);
         let _pending_reset = pending_error_reset();
         errors::PyErr_SetString(
             (&raw mut member_abi::PyExc_DeprecationWarning).cast(),
@@ -1057,12 +1071,9 @@ fn member_index_subtype_warning_precedes_release_write_and_negative_warning() {
                 MEMBER_TARGET_VERSION.with(|value| value.set((3, minor)));
                 for warning_error in [false, true] {
                     let mut result = member_abi::PyLongObject {
-                        ob_base: PyObject {
-                            ob_refcnt: 1,
-                            ob_type: subtype.as_ptr(),
-                        },
+                        ob_base: PyObject::new(1, subtype.as_ptr()),
                         long_value: member_abi::PyLongValue {
-                            lv_tag: 10,
+                            lv_tag: CLongTag::new(CLongSign::Negative, 1).unwrap(),
                             ob_digit: [1],
                         },
                     };
@@ -1072,7 +1083,7 @@ fn member_index_subtype_warning_precedes_release_write_and_negative_warning() {
                     MEMBER_FINALIZER_PENDING.with(|value| value.set((usize::MAX, usize::MAX)));
                     support::warnings::clear();
                     support::warnings::set_as_error(warning_error);
-                    let (status, bytes) = write_member(T_UINT, &raw mut input, 0);
+                    let (status, bytes) = write_member(MemberType::UINT, &raw mut input, 0);
                     assert_eq!(MEMBER_INDEX_CALLS.with(Cell::get), 1);
                     assert_eq!(MEMBER_FINALIZERS.with(Cell::get), 1);
                     assert_eq!(MEMBER_FINALIZER_BYTES.with(Cell::get), [0xa5; 24]);
@@ -1132,34 +1143,40 @@ fn member_index_subtype_warning_precedes_release_write_and_negative_warning() {
                         assert!(errors::PyErr_Occurred().is_null());
                     }
                     assert_eq!(
-                        result.ob_base.ob_refcnt, 0,
+                        result.ob_base.refcount.get(),
+                        0,
                         "the protocol transfers its sole result owner"
                     );
                 }
             }
         });
         drop(warning);
-        assert_eq!(traceback.ob_refcnt, 1);
+        assert_eq!(traceback.refcount.get(), 1);
 
         // A genuine subtype result with magnitude 2**120 overflows every C
         // carrier used by these branches, on both LP64 and LLP64 targets.
         #[repr(C)]
         struct WideInteger {
             ob_base: PyObject,
-            lv_tag: usize,
+            lv_tag: CLongTag,
             digits: [u32; 5],
         }
         support::warnings::set_as_error(false);
         for minor in [12, 13, 14] {
             MEMBER_TARGET_VERSION.with(|value| value.set((3, minor)));
-            for ty in [T_UINT, T_ULONG, T_ULONGLONG] {
+            for ty in [MemberType::UINT, MemberType::ULONG, MemberType::ULONGLONG] {
                 for negative in [false, true] {
                     let mut result = WideInteger {
-                        ob_base: PyObject {
-                            ob_refcnt: 1,
-                            ob_type: subtype.as_ptr(),
-                        },
-                        lv_tag: (5 << 3) | if negative { 2 } else { 0 },
+                        ob_base: PyObject::new(1, subtype.as_ptr()),
+                        lv_tag: CLongTag::new(
+                            if negative {
+                                CLongSign::Negative
+                            } else {
+                                CLongSign::Positive
+                            },
+                            5,
+                        )
+                        .unwrap(),
                         digits: [0, 0, 0, 0, 1],
                     };
                     MEMBER_RESULT.with(|value| value.set((&raw mut result) as usize));
@@ -1167,7 +1184,7 @@ fn member_index_subtype_warning_precedes_release_write_and_negative_warning() {
                     MEMBER_FINALIZERS.with(|value| value.set(0));
                     MEMBER_FINALIZER_PENDING.with(|value| value.set((usize::MAX, usize::MAX)));
                     support::warnings::clear();
-                    let offset = usize::from(ty == T_ULONGLONG);
+                    let offset = usize::from(ty == MemberType::ULONGLONG);
                     let (status, bytes) = write_member(ty, &raw mut input, offset);
                     assert_eq!(status, -1);
                     assert_eq!(bytes, [0xa5; 24]);
@@ -1189,14 +1206,14 @@ fn member_index_subtype_warning_precedes_release_write_and_negative_warning() {
                     MEMBER_WARNING_BYTES
                         .with(|value| assert_eq!(*value.borrow(), vec![[0xa5; 24]]));
                     MEMBER_WARNING_FINALIZERS.with(|value| assert_eq!(*value.borrow(), vec![0]));
-                    assert_eq!(result.ob_base.ob_refcnt, 0);
+                    assert_eq!(result.ob_base.refcount.get(), 0);
                     assert!(errors::PyErr_Occurred().is_null());
                 }
             }
         }
         MEMBER_RESULT.with(|value| value.set(0));
         MEMBER_TRANSFER_RESULT.with(|value| value.set(false));
-        assert_eq!(input.ob_refcnt, 1);
+        assert_eq!(input.refcount.get(), 1);
     });
 }
 
@@ -1247,20 +1264,14 @@ fn stringifier_and_richcompare_results_retire_with_the_exact_active_error() {
         class.tp_str = Some(semantic_result);
         class.tp_repr = Some(semantic_result);
         class.tp_richcompare = Some(semantic_compare_result);
-        let mut input = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
-        let mut other = PyObject {
-            ob_refcnt: 1,
-            ob_type: class.as_ptr(),
-        };
+        let mut input = PyObject::new(1, class.as_ptr());
+        let mut other = PyObject::new(1, class.as_ptr());
         let mut result_slots: member_abi::PyNumberMethods = std::mem::zeroed();
-        result_slots.nb_bool = semantic_result_bool as *const () as *mut c_void;
+        result_slots.nb_bool = Some(semantic_result_bool);
         let mut result_class = support::StaticType::new();
         result_class.ob_base.ob_base.ob_type = &raw mut member_abi::PyType_Type;
         result_class.tp_name = c"SemanticResult".as_ptr();
-        result_class.tp_as_number = (&raw mut result_slots).cast();
+        result_class.tp_as_number = &raw mut result_slots;
         result_class.tp_dealloc = Some(semantic_result_finalizer);
         for (stringify, message) in [
             (
@@ -1272,10 +1283,7 @@ fn stringifier_and_richcompare_results_retire_with_the_exact_active_error() {
                 "__repr__ returned non-string (type SemanticResult)",
             ),
         ] {
-            let mut result = PyObject {
-                ob_refcnt: 1,
-                ob_type: result_class.as_ptr(),
-            };
+            let mut result = PyObject::new(1, result_class.as_ptr());
             SEMANTIC_RESULT.with(|value| value.set((&raw mut result) as usize));
             SEMANTIC_RETIREMENTS.with(|value| value.set(0));
             SEMANTIC_PENDING.with(|value| value.set((usize::MAX, usize::MAX)));
@@ -1291,14 +1299,11 @@ fn stringifier_and_richcompare_results_retire_with_the_exact_active_error() {
                 SEMANTIC_PENDING.with(Cell::get),
                 (raised.as_ptr() as usize, 0)
             );
-            assert_eq!(result.ob_refcnt, 0);
+            assert_eq!(result.refcount.get(), 0);
             errors::PyErr_SetRaisedException(raised.into_ptr());
             assert_eq!(support::take_current_error_text().as_deref(), Some(message));
         }
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut member_abi::PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut member_abi::PyTraceBack_Type);
         let _pending_reset = pending_error_reset();
         errors::PyErr_SetString(
             (&raw mut member_abi::PyExc_ValueError).cast(),
@@ -1311,10 +1316,7 @@ fn stringifier_and_richcompare_results_retire_with_the_exact_active_error() {
             0
         );
         for truth in [-1, 0, 1] {
-            let mut result = PyObject {
-                ob_refcnt: 1,
-                ob_type: result_class.as_ptr(),
-            };
+            let mut result = PyObject::new(1, result_class.as_ptr());
             SEMANTIC_RESULT.with(|value| value.set((&raw mut result) as usize));
             SEMANTIC_BOOL_ERROR.with(|value| {
                 value.set(if truth < 0 {
@@ -1333,7 +1335,7 @@ fn stringifier_and_richcompare_results_retire_with_the_exact_active_error() {
             );
             assert_eq!(SEMANTIC_BOOL_CALLS.with(Cell::get), 1);
             assert_eq!(SEMANTIC_RETIREMENTS.with(Cell::get), 1);
-            assert_eq!(result.ob_refcnt, 0);
+            assert_eq!(result.refcount.get(), 0);
             if truth < 0 {
                 let raised =
                     refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
@@ -1353,9 +1355,9 @@ fn stringifier_and_richcompare_results_retire_with_the_exact_active_error() {
         }
         SEMANTIC_BOOL_ERROR.with(|value| value.set(0));
         drop(failure);
-        assert_eq!(traceback.ob_refcnt, 1);
-        assert_eq!(input.ob_refcnt, 1);
-        assert_eq!(other.ob_refcnt, 1);
+        assert_eq!(traceback.refcount.get(), 1);
+        assert_eq!(input.refcount.get(), 1);
+        assert_eq!(other.refcount.get(), 1);
     }
 }
 
@@ -1377,7 +1379,7 @@ unsafe extern "C" fn local_attribute_get(
     TYPE_ATTRIBUTE_GET_CALLS.with(|value| value.set(value.get() + 1));
     let meta = TYPE_ATTRIBUTE_META.with(Cell::get) as *mut PyObject;
     if !meta.is_null() {
-        TYPE_ATTRIBUTE_OBSERVED_REFS.with(|value| value.set(unsafe { (*meta).ob_refcnt }));
+        TYPE_ATTRIBUTE_OBSERVED_REFS.with(|value| value.set(unsafe { (*meta).refcount.get() }));
     }
     unsafe { object::Py_NewRef(&raw mut member_abi::Py_None) }
 }
@@ -1439,16 +1441,12 @@ fn type_attribute_descriptors_retire_at_their_public_lookup_boundaries() {
         class.tp_flags = member_abi::Py_TPFLAGS_READY;
         class.tp_dict = mapping::PyDict_New();
         assert!(!class.tp_dict.is_null());
-        let meta_descriptor =
-            refcount::OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: meta_descriptor_type.as_ptr(),
-            })));
-        let local_descriptor =
-            refcount::OwnedPyObject::from_owned(Box::into_raw(Box::new(PyObject {
-                ob_refcnt: 1,
-                ob_type: local_descriptor_type.as_ptr(),
-            })));
+        let meta_descriptor = refcount::OwnedPyObject::from_owned(Box::into_raw(Box::new(
+            PyObject::new(1, meta_descriptor_type.as_ptr()),
+        )));
+        let local_descriptor = refcount::OwnedPyObject::from_owned(Box::into_raw(Box::new(
+            PyObject::new(1, local_descriptor_type.as_ptr()),
+        )));
         assert_eq!(
             mapping::PyDict_SetItemString(
                 metaclass.tp_dict,
@@ -1465,10 +1463,7 @@ fn type_attribute_descriptors_retire_at_their_public_lookup_boundaries() {
             ),
             0
         );
-        let mut traceback = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut member_abi::PyTraceBack_Type,
-        };
+        let mut traceback = PyObject::new(1, &raw mut member_abi::PyTraceBack_Type);
         let _pending_reset = pending_error_reset();
         errors::PyErr_SetString(
             (&raw mut member_abi::PyExc_LookupError).cast(),
@@ -1491,7 +1486,7 @@ fn type_attribute_descriptors_retire_at_their_public_lookup_boundaries() {
         TYPE_ATTRIBUTE_GET_CALLS.with(|value| value.set(0));
         TYPE_ATTRIBUTE_OBSERVED_REFS.with(|value| value.set(-1));
         TYPE_ATTRIBUTE_DROPS.with(|value| value.set(0));
-        let baseline = (*meta_descriptor.as_ptr()).ob_refcnt;
+        let baseline = (*meta_descriptor.as_ptr()).refcount.get();
         let found = refcount::OwnedPyObject::from_owned(object::PyObject_GetAttrString(
             class.as_ptr().cast(),
             c"field".as_ptr(),
@@ -1503,7 +1498,7 @@ fn type_attribute_descriptors_retire_at_their_public_lookup_boundaries() {
             baseline,
             "the unused metatype snapshot must retire before the local descriptor is invoked"
         );
-        assert_eq!((*meta_descriptor.as_ptr()).ob_refcnt, baseline);
+        assert_eq!((*meta_descriptor.as_ptr()).refcount.get(), baseline);
         assert_eq!(TYPE_ATTRIBUTE_DROPS.with(Cell::get), 0);
         assert!(errors::PyErr_Occurred().is_null());
         drop(found);
@@ -1532,7 +1527,7 @@ fn type_attribute_descriptors_retire_at_their_public_lookup_boundaries() {
         drop(observed_traceback);
         drop(raised);
         drop(failure);
-        assert_eq!(traceback.ob_refcnt, 1);
+        assert_eq!(traceback.refcount.get(), 1);
         assert!(errors::PyErr_Occurred().is_null());
     }
 }

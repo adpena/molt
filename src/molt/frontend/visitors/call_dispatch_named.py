@@ -102,40 +102,6 @@ def construction_entry(
 
 
 class CallNamedDispatchMixin(GeneratorMixinBase):
-    def _try_emit_imported_exception_class_constructor(
-        self,
-        node: ast.Call,
-        *,
-        func_id: str,
-        imported_from: str | None,
-    ) -> Any:
-        if imported_from is None:
-            return CALL_NOT_HANDLED
-        original_attr = self._imported_attr_name(func_id)
-        class_id = self._class_exports.get((imported_from, original_attr))
-        if class_id is None or not self._class_is_exception_subclass(class_id):
-            return CALL_NOT_HANDLED
-        if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
-            return CALL_NOT_HANDLED
-        args: list[MoltValue] = []
-        for arg in node.args:
-            arg_val = self.visit(arg)
-            if arg_val is None:
-                raise FrontendRejection(
-                    Diagnostic.OPERAND_VALUE,
-                    f"{original_attr} with unsupported arg expression",
-                    f"{original_attr} with simple arguments",
-                    "argument expression could not be lowered",
-                )
-            args.append(arg_val)
-        class_val = self.visit(node.func)
-        if class_val is None:
-            raise FrontendRejection(
-                Diagnostic.CALL_TARGET,
-                "Unsupported exception class call target",
-            )
-        return self._emit_exception_new_from_class(class_val, args)
-
     def _try_emit_imported_classlike_call_bind(
         self,
         node: ast.Call,
@@ -177,13 +143,6 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
         )
         if native_call is not None:
             return native_call
-        imported_exception_ctor = self._try_emit_imported_exception_class_constructor(
-            node,
-            func_id=func_id,
-            imported_from=imported_from,
-        )
-        if imported_exception_ctor is not CALL_NOT_HANDLED:
-            return imported_exception_ctor
         visible_import_authorized = self._should_attempt_runtime_module_import(
             imported_from
         ) or self._is_internal_module(imported_from)
@@ -269,15 +228,6 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 )
                 if lowered_intrinsic_early is not None:
                     return lowered_intrinsic_early
-            imported_exception_ctor = (
-                self._try_emit_imported_exception_class_constructor(
-                    node,
-                    func_id=func_id,
-                    imported_from=imported_from,
-                )
-            )
-            if imported_exception_ctor is not CALL_NOT_HANDLED:
-                return imported_exception_ctor
             imported_classlike_call = self._try_emit_imported_classlike_call_bind(
                 node,
                 func_id=func_id,

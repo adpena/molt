@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared
+# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared,env.read
 """Purpose: differential coverage for urllib proxy auth handler."""
 
 import socket
@@ -17,9 +17,11 @@ def proxy() -> None:
     srv.bind(("127.0.0.1", 0))
     port_holder.append(srv.getsockname()[1])
     srv.listen(1)
+    srv.settimeout(5.0)
     ready.set()
 
     conn, _addr = srv.accept()
+    conn.settimeout(5.0)
     data = conn.recv(4096).decode("latin-1")
     headers_seen.append("Proxy-Authorization:" in data)
     conn.sendall(
@@ -35,7 +37,8 @@ def proxy() -> None:
 
 t = threading.Thread(target=proxy)
 t.start()
-ready.wait(timeout=1.0)
+if not ready.wait(timeout=5.0):
+    raise TimeoutError("listener did not start")
 
 proxy_url = f"http://127.0.0.1:{port_holder[0]}"
 password_mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()

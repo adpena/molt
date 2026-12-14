@@ -18,7 +18,8 @@ static STRINGS: LazyLock<Mutex<HashMap<u64, Vec<u8>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static INTERNED: LazyLock<Mutex<HashMap<Vec<u8>, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static DICTS: LazyLock<Mutex<HashMap<u64, HashMap<u64, u64>>>> =
+type Namespace = HashMap<u64, u64>;
+static DICTS: LazyLock<Mutex<HashMap<u64, Box<Namespace>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static MODULES: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 static MODULE_DICTS: LazyLock<Mutex<HashMap<u64, u64>>> =
@@ -58,7 +59,7 @@ fn retire_fixture_handle(bits: u64) {
         unsafe { dec_ref(dict) };
     }
     if let Some(entries) = entries {
-        for (key, value) in entries {
+        for (key, value) in *entries {
             unsafe {
                 dec_ref(key);
                 dec_ref(value);
@@ -116,21 +117,34 @@ unsafe extern "C" fn str_data(bits: u64, out_len: *mut usize) -> *const u8 {
     bytes.as_ptr()
 }
 
-unsafe extern "C" fn classify_heap(bits: u64) -> u8 {
+unsafe extern "C" fn classify_heap(bits: u64) -> MoltTypeTag {
     if STRINGS.lock().unwrap().contains_key(&bits) {
-        MoltTypeTag::Str as u8
+        MoltTypeTag::Str
     } else if DICTS.lock().unwrap().contains_key(&bits) {
-        MoltTypeTag::Dict as u8
+        MoltTypeTag::Dict
     } else if MODULES.lock().unwrap().contains(&bits) {
-        MoltTypeTag::Module as u8
+        MoltTypeTag::Module
     } else {
-        MoltTypeTag::Other as u8
+        MoltTypeTag::Other
     }
+}
+
+unsafe extern "C" fn dict_snapshot(
+    bits: u64,
+    out: *mut molt_cpython_abi::abi_types::DictViewState,
+) -> i32 {
+    let dicts = DICTS.lock().unwrap();
+    let (Some(entries), Some(out)) = (dicts.get(&bits), unsafe { out.as_mut() }) else {
+        return -1;
+    };
+    out.used = entries.len() as isize;
+    out.keys = std::ptr::from_ref(entries.as_ref()).cast_mut().cast();
+    0
 }
 
 fn alloc_dict_handle() -> u64 {
     let bits = fresh_handle();
-    DICTS.lock().unwrap().insert(bits, HashMap::new());
+    DICTS.lock().unwrap().insert(bits, Box::default());
     bits
 }
 
@@ -380,6 +394,7 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
     hooks.dec_ref = dec_ref;
     hooks.ref_count = Some(ref_count);
     hooks.try_mark_abi_view = support::fake_runtime::try_mark_abi_view;
+    hooks.dict_snapshot = dict_snapshot;
     hooks.alloc_module = alloc_module;
     hooks.module_get_dict_borrowed = module_get_dict_borrowed;
     hooks.import_add_module_borrowed = import_add_module_borrowed;
@@ -461,12 +476,12 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
     let get_key = unsafe { alloc_str(b"published".as_ptr(), b"published".len()) };
     let get_name = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(get_key) };
     let before_get = unsafe { ref_count(first_bits) };
-    let before_c_get = unsafe { (*first).ob_refcnt };
+    let before_c_get = unsafe { (*first).refcount.get() };
     let found = unsafe { molt_cpython_abi::api::imports::PyImport_GetModule(get_name) };
     assert_eq!(found, first, "GetModule returns the canonical C view");
     assert_eq!(bits_of(found), first_bits);
     assert_eq!(
-        unsafe { (*found).ob_refcnt },
+        unsafe { (*found).refcount.get() },
         before_c_get + 1,
         "GetModule returns a new direct C reference"
     );
@@ -476,7 +491,7 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
         "the hook's owned runtime result transfers into the existing C view"
     );
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(found) };
-    assert_eq!(unsafe { (*first).ob_refcnt }, before_c_get);
+    assert_eq!(unsafe { (*first).refcount.get() }, before_c_get);
     assert_eq!(unsafe { ref_count(first_bits) }, before_get);
 
     // A hook miss can mean post-probe identity changed. The ABI must not
@@ -505,7 +520,7 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
         "only the C view hold remains"
     );
     assert_eq!(
-        unsafe { (*retained).ob_refcnt },
+        unsafe { (*retained).refcount.get() },
         1,
         "only the returned C reference remains"
     );
@@ -561,7 +576,7 @@ fn imports_share_one_namespace_and_publication_is_transactional() {
     );
     assert_eq!(
         unsafe { classify_heap(replacement_bits) },
-        MoltTypeTag::Module as u8,
+        MoltTypeTag::Module,
         "AddModule must replace a cached non-module with a fresh module"
     );
 

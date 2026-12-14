@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -448,6 +449,55 @@ def test_git_config_append_refuses_invalid_inherited_count(tmp_path, count):
     with pytest.raises(ValueError, match="GIT_CONFIG_COUNT"):
         add_git_config(environment, "user.name", "must not replace settings")
     assert environment == original
+
+
+@pytest.mark.parametrize("inherited", [None, "true", "false"])
+def test_guarded_git_commit_starts_no_maintenance_child(
+    tmp_path: Path, inherited: str | None
+) -> None:
+    """Git's own trace names every child a commit starts: none may be
+    `git maintenance`, whose `--detach` leaves the guard's process group."""
+    from tools.git_identity import without_auto_maintenance
+
+    executor = command_execution.CommandExecutor.for_file(__file__, stem="MOLT_PYTEST")
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_CONFIG_")
+    }
+    if inherited is not None:
+        environment.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="maintenance.auto",
+            GIT_CONFIG_VALUE_0=inherited,
+        )
+    without_auto_maintenance(environment)
+    without_auto_maintenance(environment)
+    assert _configured(environment)["maintenance.auto"] == "false"
+    assert int(environment["GIT_CONFIG_COUNT"]) == (2 if inherited == "true" else 1)
+    trace = tmp_path / "trace2.json"
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for argv in (
+        ["init", "-q"],
+        ["commit", "-q", "--allow-empty", "-m", "a"],
+    ):
+        result = executor.run(
+            ["git", "-C", str(tmp_path), *identity, *argv],
+            cwd=tmp_path,
+            env={**environment, "GIT_TRACE2_EVENT": str(trace)},
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+    children = [
+        json.loads(line)["argv"]
+        for line in trace.read_text(encoding="utf-8").splitlines()
+        if json.loads(line).get("event") == "child_start"
+    ]
+    assert not [argv for argv in children if "maintenance" in argv], children
 
 
 def _configured(env) -> dict[str, str]:

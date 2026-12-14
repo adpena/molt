@@ -195,10 +195,7 @@ impl UnprovenIterable {
 /// reaches here: `iter_devirt` and `range_devirt` already made it an index
 /// loop.
 pub fn mark_iter_steps(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "iter_step_placement",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let mut sites: Vec<(BlockId, usize)> = Vec::new();
     for (block, body) in func.block_entries() {
         for (index, op) in body.ops.iter().enumerate() {
@@ -374,10 +371,7 @@ pub fn run(
     func: &mut TirFunction,
     targets: &GuardedTargets,
 ) -> PassStats {
-    let mut stats = PassStats {
-        name: "fast_path_expansion",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     stats.values_changed += demote_boxed_checked_ops(environment, func);
     let hot = func.code_temperature.inline_fast_paths();
     // The verifier and both emitters admit executable blocks. Structural

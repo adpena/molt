@@ -1155,10 +1155,7 @@ fn finalize_with_guarded_targets(
         None,
         Some(audit_start.elapsed().as_millis()),
     );
-    let changed: usize = stats
-        .iter()
-        .map(super::passes::PassStats::total_changes)
-        .sum();
+    let changed: usize = stats.iter().map(|run| run.stats.total_changes()).sum();
     let changed = lowering_changed || changed > 0 || previous_drop_placement != func.drop_placement;
     emit_drop_function_audit(
         environment,

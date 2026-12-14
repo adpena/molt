@@ -413,6 +413,8 @@ class GeneratorStateMixin(GeneratorMixinBase):
         # Serialization carries them as assembly metadata; integration
         # publishes them with the closed-world binding diagnostics.
         self.constructor_fallbacks: dict[str, list[str]] = {}
+        # Function -> missing Rust class fact -> generic source-body sites.
+        self.class_fact_declines: dict[str, dict[str, int]] = {}
         # Initializer symbol -> every construction site of its class, when
         # only resolved constructions enter it; and the construction sites
         # lowered to a direct entry (allocation plus inline or direct
@@ -432,7 +434,6 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.stable_module_classes: set[str] = set()
         self.module_defined_funcs: set[str] = set()
         self.module_elided_deleted_funcs: set[str] = set()
-        # Whether any scope of the module binds ``globals`` (HF-844).
         # Module-level class statements whose body has not finished lowering.
         self.class_definition_pending: set[ClassId] = set()
         self.module_global_mutations: set[str] = set()

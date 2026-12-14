@@ -32,9 +32,7 @@ fn full_case_conversion_keeps_context_expansion_and_surrogate_boundaries() {
     // Public CPython oracle; these contextual strings distinguish a scalar
     // case-map loop from Python's complete string operation.
     for version in crate::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS {
-        let (major, minor) = version.split_once('.').unwrap();
-        let (major, minor) = (major.parse::<i64>().unwrap(), minor.parse::<i64>().unwrap());
-        let data = UnicodeData::for_version((major, minor)).unwrap();
+        let data = UnicodeData::for_version(version).unwrap();
         for (text, operation, expected) in [
             ("AΣ", CaseOperation::Lower, "aς"),
             ("AΣ'A", CaseOperation::Lower, "aσ'a"),
@@ -79,9 +77,7 @@ fn numeric_whitespace_keeps_bytes_and_string_domains_separate() {
 #[test]
 fn admitted_tables_share_ascii_facts() {
     for version in crate::python_version_generated::SUPPORTED_TARGET_PYTHON_VERSIONS {
-        let (major, minor) = version.split_once('.').unwrap();
-        let (major, minor) = (major.parse::<i64>().unwrap(), minor.parse::<i64>().unwrap());
-        let data = UnicodeData::for_version((major, minor)).unwrap();
+        let data = UnicodeData::for_version(version).unwrap();
         for code in 0..128 {
             assert_eq!(
                 data.record(code).flags,

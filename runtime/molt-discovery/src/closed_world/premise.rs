@@ -98,11 +98,6 @@ impl CallbackWritable {
         self.answer(CallbackQuestion::MayRebind(name))
     }
 
-    #[cfg(test)]
-    pub(super) fn is_unrestricted(&self) -> bool {
-        self.answer(CallbackQuestion::Unrestricted)
-    }
-
     fn answer(&self, question: CallbackQuestion) -> bool {
         match (&self.writes, question) {
             (_, CallbackQuestion::ForeignWrite(name)) => self

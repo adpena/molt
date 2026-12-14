@@ -8,8 +8,10 @@ use super::*;
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::ExecutionModuleExt;
+use crate::llvm_backend::program_slots::namespace_value_word_type;
 use inkwell::builder::Builder;
 use inkwell::values::{IntValue, PointerValue};
+use molt_codegen_abi::ModuleReadyWord;
 use molt_codegen_abi::global_slot::{SlotBuilder, generate_global_slot_read};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::static_cell::{CellBuilder, generate_static_cell_store};
@@ -69,7 +71,11 @@ impl<'ctx> SlotBuilder for LlvmSlotBuilder<'_, 'ctx> {
         let pointer = self.word_pointer(address, offset);
         self.words
             .builder
-            .build_load(self.words.context.i64_type(), pointer, "slot_word")
+            .build_load(
+                namespace_value_word_type(self.words.context),
+                pointer,
+                "slot_word",
+            )
             .unwrap()
             .into_int_value()
     }
@@ -103,7 +109,11 @@ impl<'ctx> CellBuilder for LlvmSlotBuilder<'_, 'ctx> {
                 .unwrap();
         }
         let old = builder
-            .build_load(self.words.context.i64_type(), pointer, "cell_old")
+            .build_load(
+                namespace_value_word_type(self.words.context),
+                pointer,
+                "cell_old",
+            )
             .unwrap()
             .into_int_value();
         builder.build_store(pointer, value).unwrap();
@@ -245,13 +255,19 @@ impl<'ctx> molt_codegen_abi::module_ready::ReadyBuilder for LlvmSlotBuilder<'_, 
         let load = self
             .words
             .builder
-            .build_load(self.words.context.i64_type(), pointer, "ready_word")
+            .build_load(
+                crate::llvm_backend::program_slots::module_ready_word_type(self.words.context),
+                pointer,
+                "ready_word",
+            )
             .unwrap();
         let instruction = inkwell::values::BasicValue::as_instruction_value(&load).unwrap();
         instruction
             .set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
             .unwrap();
-        instruction.set_alignment(8).unwrap();
+        instruction
+            .set_alignment(ModuleReadyWord::ALIGNMENT as u32)
+            .unwrap();
         load.into_int_value()
     }
 }

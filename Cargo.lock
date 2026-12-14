@@ -2796,7 +2796,6 @@ dependencies = [
 name = "molt-discovery"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "indexmap",
  "molt-lang-obj-model",
  "molt-python-identity",
@@ -2812,7 +2811,6 @@ dependencies = [
  "ruff_text_size",
  "ruff_unicode_names2",
  "salsa",
- "serde_json",
  "tempfile",
  "ty_module_resolver",
  "ty_vendored",

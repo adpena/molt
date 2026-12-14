@@ -36,116 +36,24 @@ typedef Py_ssize_t Py_hash_t;
 typedef intptr_t Py_intptr_t;
 typedef uintptr_t Py_uintptr_t;
 typedef uintptr_t Py_uhash_t;
-typedef uint32_t digit;
-typedef struct {
-    double real;
-    double imag;
-} Py_complex;
 #include "shared/_numeric_scalar_abi.h"
+#include "shared/_molt_cpython_source_records.generated.h"
+#include "shared/_molt_cpython_inspection.generated.h"
+#include "shared/_molt_cpython_unicode.generated.h"
+#include "shared/_molt_cpython_bytearray.generated.h"
+#include "shared/_molt_cpython_dict.generated.h"
+#include "shared/_molt_cpython_exceptions.generated.h"
 #include "shared/_gil_state_abi.h"
 
-typedef uint32_t Py_UCS4;
-typedef uint8_t Py_UCS1;
-typedef uint16_t Py_UCS2;
 #include "shared/_buffer_abi.h"
 
-/* Buffer protocol flags. Keep these before PyObject_GetBuffer so header users
-   cannot compile a policy-less buffer acquisition path. */
-#ifndef PyBUF_SIMPLE
-#define PyBUF_SIMPLE 0
-#endif
-#ifndef PyBUF_WRITABLE
-#define PyBUF_WRITABLE 0x0001
-#endif
-#ifndef PyBUF_WRITEABLE
-#define PyBUF_WRITEABLE PyBUF_WRITABLE
-#endif
-#ifndef PyBUF_READ
-#define PyBUF_READ 0x0100
-#endif
-#ifndef PyBUF_WRITE
-#define PyBUF_WRITE 0x0200
-#endif
-#ifndef PyBUF_FORMAT
-#define PyBUF_FORMAT 0x0004
-#endif
-#ifndef PyBUF_ND
-#define PyBUF_ND 0x0008
-#endif
-#ifndef PyBUF_STRIDES
-#define PyBUF_STRIDES (0x0010 | PyBUF_ND)
-#endif
-#ifndef PyBUF_C_CONTIGUOUS
-#define PyBUF_C_CONTIGUOUS (0x0020 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_F_CONTIGUOUS
-#define PyBUF_F_CONTIGUOUS (0x0040 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_ANY_CONTIGUOUS
-#define PyBUF_ANY_CONTIGUOUS (0x0080 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_INDIRECT
-#define PyBUF_INDIRECT (0x0100 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_CONTIG_RO
-#define PyBUF_CONTIG_RO PyBUF_ND
-#endif
-#ifndef PyBUF_CONTIG
-#define PyBUF_CONTIG (PyBUF_ND | PyBUF_WRITABLE)
-#endif
-#ifndef PyBUF_RECORDS_RO
-#define PyBUF_RECORDS_RO (PyBUF_STRIDES | PyBUF_FORMAT)
-#endif
-#ifndef PyBUF_RECORDS
-#define PyBUF_RECORDS (PyBUF_STRIDES | PyBUF_FORMAT | PyBUF_WRITABLE)
-#endif
-#ifndef PyBUF_FULL_RO
-#define PyBUF_FULL_RO (PyBUF_INDIRECT | PyBUF_FORMAT)
-#endif
-#ifndef PyBUF_FULL
-#define PyBUF_FULL (PyBUF_INDIRECT | PyBUF_FORMAT | PyBUF_WRITABLE)
-#endif
-#define _MOLT_PYBUF_C_CONTIGUOUS_BIT 0x0020
-#define _MOLT_PYBUF_F_CONTIGUOUS_BIT 0x0040
-#define _MOLT_PYBUF_ANY_CONTIGUOUS_BIT 0x0080
-
-typedef struct _molt_pyinterpreterstate {
-    int _molt_reserved;
-} PyInterpreterState;
-
-typedef struct _molt_pyerr_stackitem {
-    PyObject *exc_type;
-    PyObject *exc_value;
-    PyObject *exc_traceback;
-    struct _molt_pyerr_stackitem *previous_item;
-} _PyErr_StackItem;
-
-typedef struct _molt_pythreadstate {
-    PyInterpreterState *interp;
-    PyObject *current_exception;
-    _PyErr_StackItem *exc_info;
-    _PyErr_StackItem exc_state;
-    int _molt_reserved;
-} PyThreadState;
-
-typedef void (*PyCapsule_Destructor)(PyObject *);
+#include "shared/_molt_cpython_thread_state.generated.h"
 
 #include "shared/_type_abi.h"
-#include "shared/_cfunction_abi.h"
+#include "shared/_molt_capsule_abi.generated.h"
 
-typedef PyObject PyBytesObject;
 #include "shared/_sequence_abi.h"
 typedef PyObject PyDictProxyObject;
-
-typedef struct PyMutex {
-    int _molt_reserved;
-} PyMutex;
-
-typedef PyMutex *PyThread_type_lock;
-
-typedef struct PyCriticalSection {
-    PyObject *object;
-} PyCriticalSection;
 
 #include "shared/_module_definition_abi.h"
 
@@ -245,7 +153,6 @@ extern PyObject *PyUnicode_FromFormatV(const char *format, va_list vargs);
 extern PyObject *PyUnicode_FromString(const char *value);
 extern const char *PyUnicode_AsUTF8(PyObject *value);
 extern int PyUnicode_Check(PyObject *obj);
-static inline PyObject *PyBytes_FromStringAndSize(const char *value, Py_ssize_t size);
 extern PyObject *PyLong_FromLong(long value);
 extern PyObject *PyLong_FromLongLong(long long value);
 extern PyObject *PyLong_FromSsize_t(Py_ssize_t value);
@@ -298,62 +205,21 @@ extern PyObject *PyImport_GetModuleDict(void);
 extern PyObject *PyEval_GetBuiltins(void);
 extern PyObject *PySys_GetObject(const char *name);
 #endif
-static inline void *PyCapsule_Import(const char *name, int no_block);
-static inline PyThreadState *PyThreadState_Get(void);
-static inline PyGILState_STATE PyGILState_Ensure(void);
-static inline void PyGILState_Release(PyGILState_STATE state);
-
-#ifndef PYTHON_API_VERSION
-#define PYTHON_API_VERSION 1013
-#endif
-
-#define Py_LT 0
-#define Py_LE 1
-#define Py_EQ 2
-#define Py_NE 3
-#define Py_GT 4
-#define Py_GE 5
-
-#define Py_TPFLAGS_DEFAULT 0UL
-#define Py_TPFLAGS_BASETYPE (1UL << 10)
-#define Py_TPFLAGS_HAVE_VECTORCALL (1UL << 11)
-#define _Py_TPFLAGS_HAVE_VECTORCALL Py_TPFLAGS_HAVE_VECTORCALL
-#define Py_TPFLAGS_HAVE_GC (1UL << 14)
-#define Py_TPFLAGS_METHOD_DESCRIPTOR (1UL << 17)
-#define Py_TPFLAGS_HEAPTYPE (1UL << 9)
-#define Py_TPFLAGS_LONG_SUBCLASS (1UL << 24)
-#define Py_TPFLAGS_READY (1UL << 12)
-
 #define Py_SUCCESS 0
 #define Py_FAILURE -1
 
-#define PY_MAJOR_VERSION 3
-#define PY_MINOR_VERSION 12
-#define PY_MICRO_VERSION 0
+#include <_molt_python_version.generated.h>
 #define Py_USING_UNICODE 1
 
 #define PyOS_snprintf snprintf
 
-#define NOWAIT_LOCK 0
-#define WAIT_LOCK 1
 
-#define Py_MOD_GIL_USED ((void *)0)
-#define Py_MOD_GIL_NOT_USED ((void *)1)
-#define Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED ((void *)0)
-#define Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED ((void *)1)
-#define Py_MOD_PER_INTERPRETER_GIL_SUPPORTED ((void *)2)
-#define Py_mod_create 1
-#define Py_mod_exec 2
-#define Py_mod_multiple_interpreters 3
-#define Py_mod_gil 4
-
-#define Py_CLEANUP_SUPPORTED 0x20000
 
 /* Both header transports observe the runtime-owned process flag. */
 PyAPI_DATA(int) Py_OptimizeFlag;
 
 #ifndef Py_LIMITED_API
-#define Py_LIMITED_API 0x030C0000
+#define Py_LIMITED_API (PY_VERSION_HEX & 0xffff0000u)
 #endif
 
 #ifndef PyAPI_FUNC
@@ -364,14 +230,6 @@ PyAPI_DATA(int) Py_OptimizeFlag;
 #include "shared/_module_init_export.h"
 #define PyMODINIT_FUNC MOLT_PYMODINIT_FUNC
 #endif
-
-#if SIZEOF_VOID_P > 4
-#define _Py_IMMORTAL_REFCNT ((Py_ssize_t)UINT32_MAX)
-#else
-#define _Py_IMMORTAL_REFCNT ((Py_ssize_t)(UINT32_MAX >> 2))
-#endif
-#define PyObject_HEAD_INIT(type) _Py_IMMORTAL_REFCNT, (type),
-#define PyVarObject_HEAD_INIT(type, size) PyObject_HEAD_INIT(type) (size),
 
 PyAPI_DATA(PyTypeObject) PyDictProxy_Type;
 
@@ -415,7 +273,7 @@ static inline void _molt_c_heap_init(
     _MoltCHeapDealloc dealloc
 ) {
     header->magic = _MOLT_C_HEAP_MAGIC;
-    header->refcnt = 1;
+    header->refcnt = _MOLT_C_HEAP_REFCNT_UNIQUE;
     header->kind = kind;
     header->type = type;
     header->dealloc = dealloc;
@@ -549,35 +407,12 @@ static inline void Py_Finalize(void) {
     (void)molt_shutdown();
 }
 
-static inline PyThreadState *PyThreadState_Get(void) {
-    static PyThreadState state = {0};
-    if (molt_gil_is_held() == 0) {
-        PyErr_SetString(PyExc_RuntimeError, "PyThreadState_Get requires the GIL");
-        return NULL;
-    }
-    return &state;
-}
-
-static inline PyGILState_STATE PyGILState_Ensure(void) {
-    PyGILState_STATE state = molt_gil_is_held() != 0 ? PyGILState_LOCKED : PyGILState_UNLOCKED;
-    if (state == PyGILState_UNLOCKED && molt_gil_acquire() != 0) {
-        Py_FatalError("Molt GIL acquisition failed");
-    }
-    return state;
-}
-
-static inline void PyGILState_Release(PyGILState_STATE state) {
-    if (state == PyGILState_UNLOCKED) {
-        (void)molt_gil_release();
-    }
-}
-
 static inline void Py_IncRef(PyObject *obj) {
     if (obj != NULL) {
         if (_molt_c_heap_object_is(obj)) {
             _MoltCHeapObject *header = _molt_c_heap_header_from_object(obj);
             if (header->magic == _MOLT_C_HEAP_MAGIC
-                    && header->refcnt != _MOLT_C_HEAP_REFCNT_IMMORTAL) {
+                    && !_molt_c_heap_refcnt_is_immortal(header)) {
                 header->refcnt++;
             }
             return;
@@ -591,10 +426,10 @@ static inline void Py_DecRef(PyObject *obj) {
         if (_molt_c_heap_object_is(obj)) {
             _MoltCHeapObject *header = _molt_c_heap_header_from_object(obj);
             if (header->magic == _MOLT_C_HEAP_MAGIC
-                    && header->refcnt != _MOLT_C_HEAP_REFCNT_IMMORTAL
-                    && header->refcnt > 0) {
+                    && !_molt_c_heap_refcnt_is_immortal(header)
+                    && header->refcnt > _MOLT_C_HEAP_REFCNT_DEAD) {
                 header->refcnt--;
-                if (header->refcnt == 0) {
+                if (header->refcnt == _MOLT_C_HEAP_REFCNT_DEAD) {
                     _MoltCHeapDealloc dealloc = header->dealloc;
                     header->magic = 0;
                     (void)molt_c_heap_unregister((uintptr_t)header);
@@ -698,7 +533,7 @@ static inline void _molt_py_set_refcnt(PyObject *obj, Py_ssize_t refcnt) {
     }
     if (_molt_c_heap_object_is(obj)) {
         _MoltCHeapObject *header = _molt_c_heap_header_from_object(obj);
-        if (header->refcnt != _MOLT_C_HEAP_REFCNT_IMMORTAL) {
+        if (!_molt_c_heap_refcnt_is_immortal(header)) {
             header->refcnt = (uint32_t)refcnt;
         }
         return;
@@ -793,47 +628,6 @@ static inline void PyMem_Free(void *ptr) {
 #define PyObject_Del PyObject_Free
 #define PyObject_FREE PyObject_Free
 
-static inline PyThread_type_lock PyThread_allocate_lock(void) {
-    return (PyThread_type_lock)PyMem_Calloc(1, sizeof(PyMutex));
-}
-
-static inline int PyThread_acquire_lock(PyThread_type_lock lock, int waitflag) {
-    (void)lock;
-    (void)waitflag;
-    return 1;
-}
-
-static inline void PyThread_release_lock(PyThread_type_lock lock) {
-    (void)lock;
-}
-
-static inline void PyThread_free_lock(PyThread_type_lock lock) {
-    PyMem_Free(lock);
-}
-
-static inline void PyMutex_Lock(PyMutex *mutex) {
-    (void)mutex;
-}
-
-static inline void PyMutex_Unlock(PyMutex *mutex) {
-    (void)mutex;
-}
-
-static inline void PyCriticalSection_Begin(PyCriticalSection *section, PyObject *obj) {
-    if (section != NULL) {
-        section->object = obj;
-    }
-}
-
-static inline void PyCriticalSection_End(PyCriticalSection *section) {
-    if (section != NULL) {
-        section->object = NULL;
-    }
-}
-
-#define Py_BEGIN_CRITICAL_SECTION(op) do { (void)(op)
-#define Py_END_CRITICAL_SECTION() } while (0)
-
 static inline int PyTraceMalloc_Track(unsigned int domain, uintptr_t ptr, size_t size) {
     (void)domain;
     (void)ptr;
@@ -851,11 +645,6 @@ static inline int PyTraceMalloc_Untrack(unsigned int domain, uintptr_t ptr) {
 
 /* ---- Vectorcall protocol (PEP 590) ---- */
 
-#define PY_VECTORCALL_ARGUMENTS_OFFSET ((size_t)1 << (8 * sizeof(size_t) - 1))
-
-static inline Py_ssize_t PyVectorcall_NARGS(size_t nargsf) {
-    return (Py_ssize_t)(nargsf & ~PY_VECTORCALL_ARGUMENTS_OFFSET);
-}
 
 extern int PyObject_Print(PyObject *obj, FILE *fp, int flags);
 
@@ -894,7 +683,7 @@ static inline int _molt_py_is_unique_referenced_temporary(PyObject *obj) {
 
 static inline int _molt_py_is_uniquely_referenced(PyObject *obj) {
     if (_molt_c_heap_object_is(obj)) {
-        return _molt_c_heap_header_from_object(obj)->refcnt == 1;
+        return _molt_c_heap_header_from_object(obj)->refcnt == _MOLT_C_HEAP_REFCNT_UNIQUE;
     }
 #ifdef MOLT_EXTENSION_HOST_ABI
     return ((int (*)(PyObject *))_molt_host_abi_symbol("PyUnstable_Object_IsUniquelyReferenced"))(obj);
@@ -1001,71 +790,10 @@ extern PyObject *PyUnicode_AsASCIIString(PyObject *value);
 
 extern PyObject *PyUnicode_AsLatin1String(PyObject *value);
 
-#define PyUnicode_1BYTE_KIND 1
-#define PyUnicode_2BYTE_KIND 2
-#define PyUnicode_4BYTE_KIND 4
-#define PyUnicode_READ(kind, data, index) \
-    ((kind) == 1 ? (Py_UCS4)((const Py_UCS1 *)(data))[(index)] : \
-     (kind) == 2 ? (Py_UCS4)((const Py_UCS2 *)(data))[(index)] : \
-                   ((const Py_UCS4 *)(data))[(index)])
-static inline void PyUnicode_WRITE(int kind, void *data, Py_ssize_t index, Py_UCS4 value) {
-    if (kind == 1) ((Py_UCS1 *)data)[index] = (Py_UCS1)value;
-    else if (kind == 2) ((Py_UCS2 *)data)[index] = (Py_UCS2)value;
-    else ((Py_UCS4 *)data)[index] = value;
-}
-
 /* PyUnicode_READY — no-op on 3.12+ (PEP 393 compact is always ready) */
 #define PyUnicode_READY(op) (0)
 
-static inline PyObject *PyBytes_FromStringAndSize(const char *value, Py_ssize_t size) {
-    if (value == NULL && size > 0) {
-        PyErr_SetString(PyExc_TypeError, "bytes source must not be NULL when size > 0");
-        return NULL;
-    }
-    return _molt_pyobject_from_result(
-        molt_bytes_from((const uint8_t *)value, size < 0 ? 0u : (uint64_t)size));
-}
-
-static inline PyObject *PyBytes_FromString(const char *s) {
-    return PyBytes_FromStringAndSize(s, (Py_ssize_t)strlen(s));
-}
-
-static inline int PyBytes_AsStringAndSize(PyObject *value, char **buf, Py_ssize_t *len_out) {
-    uint64_t len = 0;
-    const uint8_t *ptr = molt_bytes_as_ptr(_molt_py_handle(value), &len);
-    if (ptr == NULL || molt_err_pending() != 0) {
-        return -1;
-    }
-    if (buf != NULL) {
-        *buf = (char *)ptr;
-    }
-    if (len_out != NULL) {
-        *len_out = (Py_ssize_t)len;
-    }
-    return 0;
-}
-
 #include "shared/_buffer_exports.h"
-
-static inline char *PyBytes_AsString(PyObject *value) {
-    char *buf = NULL;
-    if (PyBytes_AsStringAndSize(value, &buf, NULL) < 0) {
-        return NULL;
-    }
-    return buf;
-}
-
-#define PyBytes_AS_STRING(op)                                                      \
-    ((char *)molt_bytes_as_ptr(_molt_py_handle((PyObject *)(op)), NULL))
-static inline Py_ssize_t _molt_pybytes_get_size(PyObject *value) {
-    uint64_t len = 0;
-    (void)molt_bytes_as_ptr(_molt_py_handle(value), &len);
-    if (molt_err_pending() != 0) {
-        return -1;
-    }
-    return (Py_ssize_t)len;
-}
-#define PyBytes_GET_SIZE(op) _molt_pybytes_get_size((PyObject *)(op))
 
 extern PyObject *PyUnicode_FromStringAndSize(const char *value, Py_ssize_t size);
 
@@ -1090,7 +818,6 @@ PyAPI_DATA(PyTypeObject) PyRange_Type;
 
 extern int PyUnicode_Check(PyObject *obj);
 
-extern int PyBytes_Check(PyObject *obj);
 
 extern int PyBool_Check(PyObject *obj);
 extern int PyFloat_Check(PyObject *obj);
@@ -1100,7 +827,6 @@ extern int PyLong_CheckExact(PyObject *obj);
 extern int PyFloat_CheckExact(PyObject *obj);
 extern int PyComplex_CheckExact(PyObject *obj);
 extern int PyUnicode_CheckExact(PyObject *obj);
-extern int PyBytes_CheckExact(PyObject *obj);
 extern int PyByteArray_CheckExact(PyObject *obj);
 
 PyAPI_DATA(PyTypeObject) PyNone_Type;
@@ -1144,175 +870,6 @@ static inline PyObject *PyImport_ImportModule(const char *name) {
     molt_handle_decref(name_bits);
     return _molt_pyobject_from_result(module_bits);
 }
-
-#define _MOLT_CAPSULE_PTR_KEY "__molt_capsule_ptr__"
-#define _MOLT_CAPSULE_NAME_KEY "__molt_capsule_name__"
-#define _MOLT_CAPSULE_DESTRUCTOR_KEY "__molt_capsule_destructor__"
-
-static inline PyObject *PyCapsule_New(
-    void *pointer,
-    const char *name,
-    PyCapsule_Destructor destructor
-) {
-    PyObject *capsule;
-    PyObject *ptr_value;
-    PyObject *name_value;
-    if (pointer == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_New called with NULL pointer");
-        return NULL;
-    }
-    capsule = PyDict_New();
-    if (capsule == NULL) {
-        return NULL;
-    }
-    ptr_value = PyLong_FromLongLong((long long)(uintptr_t)pointer);
-    if (ptr_value == NULL) {
-        Py_DECREF(capsule);
-        return NULL;
-    }
-    if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_PTR_KEY, ptr_value) < 0) {
-        Py_DECREF(ptr_value);
-        Py_DECREF(capsule);
-        return NULL;
-    }
-    Py_DECREF(ptr_value);
-    if (name != NULL) {
-        name_value = PyUnicode_FromString(name);
-    } else {
-        name_value = Py_None;
-        Py_INCREF(name_value);
-    }
-    if (name_value == NULL) {
-        Py_DECREF(capsule);
-        return NULL;
-    }
-    if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_NAME_KEY, name_value) < 0) {
-        Py_DECREF(name_value);
-        Py_DECREF(capsule);
-        return NULL;
-    }
-    Py_DECREF(name_value);
-    if (destructor != NULL) {
-        PyObject *destructor_value = PyLong_FromLongLong((long long)(uintptr_t)destructor);
-        if (destructor_value == NULL) {
-            Py_DECREF(capsule);
-            return NULL;
-        }
-        if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_DESTRUCTOR_KEY, destructor_value) < 0) {
-            Py_DECREF(destructor_value);
-            Py_DECREF(capsule);
-            return NULL;
-        }
-        Py_DECREF(destructor_value);
-    }
-    return capsule;
-}
-
-static inline const char *PyCapsule_GetName(PyObject *capsule) {
-    PyObject *name_obj;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_TypeError, "capsule must not be NULL");
-        return NULL;
-    }
-    name_obj = PyDict_GetItemString(capsule, _MOLT_CAPSULE_NAME_KEY);
-    if (name_obj == NULL) {
-        PyErr_SetString(PyExc_TypeError, "object is not a valid capsule");
-        return NULL;
-    }
-    if (_molt_py_handle(name_obj) == molt_none()) {
-        return NULL;
-    }
-    return PyUnicode_AsUTF8(name_obj);
-}
-
-static inline void *PyCapsule_GetPointer(PyObject *capsule, const char *name) {
-    PyObject *ptr_obj;
-    const char *capsule_name;
-    long long raw_ptr;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_TypeError, "capsule must not be NULL");
-        return NULL;
-    }
-    ptr_obj = PyDict_GetItemString(capsule, _MOLT_CAPSULE_PTR_KEY);
-    if (ptr_obj == NULL) {
-        PyErr_SetString(PyExc_TypeError, "object is not a valid capsule");
-        return NULL;
-    }
-    capsule_name = PyCapsule_GetName(capsule);
-    if (molt_err_pending() != 0) {
-        return NULL;
-    }
-    if (name != NULL) {
-        if (capsule_name == NULL || strcmp(capsule_name, name) != 0) {
-            PyErr_SetString(PyExc_ValueError, "capsule name mismatch");
-            return NULL;
-        }
-    }
-    raw_ptr = PyLong_AsLongLong(ptr_obj);
-    if (molt_err_pending() != 0) {
-        return NULL;
-    }
-    return (void *)(uintptr_t)raw_ptr;
-}
-
-static inline int PyCapsule_IsValid(PyObject *capsule, const char *name) {
-    void *ptr = PyCapsule_GetPointer(capsule, name);
-    if (ptr == NULL) {
-        PyErr_Clear();
-        return 0;
-    }
-    return 1;
-}
-
-static inline int PyCapsule_CheckExact(PyObject *capsule) {
-    return PyCapsule_IsValid(capsule, NULL);
-}
-
-static inline void *PyCapsule_Import(const char *name, int no_block) {
-    const char *last_dot;
-    size_t module_len;
-    char *module_name;
-    const char *attr_name;
-    PyObject *module_obj;
-    PyObject *capsule_obj;
-    void *ptr;
-    (void)no_block;
-    if (name == NULL || name[0] == '\0') {
-        PyErr_SetString(PyExc_ValueError, "capsule import name must not be empty");
-        return NULL;
-    }
-    last_dot = strrchr(name, '.');
-    if (last_dot == NULL || last_dot == name || last_dot[1] == '\0') {
-        PyErr_SetString(
-            PyExc_ValueError,
-            "capsule import name must contain module and attribute");
-        return NULL;
-    }
-    module_len = (size_t)(last_dot - name);
-    module_name = (char *)PyMem_Malloc(module_len + 1);
-    if (module_name == NULL) {
-        return NULL;
-    }
-    memcpy(module_name, name, module_len);
-    module_name[module_len] = '\0';
-    attr_name = last_dot + 1;
-
-    module_obj = PyImport_ImportModule(module_name);
-    PyMem_Free(module_name);
-    if (module_obj == NULL) {
-        return NULL;
-    }
-    capsule_obj = PyObject_GetAttrString(module_obj, attr_name);
-    Py_DECREF(module_obj);
-    if (capsule_obj == NULL) {
-        return NULL;
-    }
-    ptr = PyCapsule_GetPointer(capsule_obj, name);
-    Py_DECREF(capsule_obj);
-    return ptr;
-}
-
-#define PyCObject_Import(name) PyCapsule_Import((name), 0)
 
 /*
  * Returns:
@@ -1639,38 +1196,13 @@ static inline PyThreadState *PyThreadState_Swap(PyThreadState *tstate) {
     return old;
 }
 
-static inline PyObject *PyThreadState_GetDict(void) {
-    static MoltHandle tstate_dict = 0;
-    if (tstate_dict == 0) {
-        tstate_dict = molt_dict_from_pairs(NULL, NULL, 0);
-        if (tstate_dict == 0 || molt_err_pending() != 0) {
-            tstate_dict = 0;
-            return NULL;
-        }
-    }
-    return _molt_pyobject_from_borrowed_handle(tstate_dict);
-}
-
 static inline void PyThreadState_Clear(PyThreadState *tstate) {
     (void)tstate;
 }
 
-static inline int PyGILState_Check(void) {
-    return molt_gil_is_held() != 0 ? 1 : 0;
-}
-
 /* ========================================================================
- * Interpreter State C API (single-interpreter stubs)
+ * Interpreter State C API
  * ======================================================================== */
-
-static inline PyInterpreterState *PyInterpreterState_Get(void) {
-    static PyInterpreterState interp = {0};
-    return &interp;
-}
-
-static inline PyInterpreterState *PyInterpreterState_Main(void) {
-    return PyInterpreterState_Get();
-}
 
 static inline PyThreadState *PyInterpreterState_ThreadHead(PyInterpreterState *interp) {
     (void)interp;
@@ -2164,15 +1696,6 @@ extern PyObject *PyUnicode_Format(PyObject *format, PyObject *args);
  * Bytes / ByteArray (remaining)
  * ======================================================================== */
 
-static inline Py_ssize_t PyBytes_Size(PyObject *o) {
-    uint64_t len = 0;
-    if (o == NULL) { PyErr_SetString(PyExc_TypeError, "NULL argument"); return -1; }
-    if (molt_bytes_as_ptr(_molt_py_handle(o), &len) == NULL) {
-        if (molt_err_pending() != 0) return -1;
-    }
-    return (Py_ssize_t)len;
-}
-
 static inline PyObject *PyBytes_FromFormat(const char *format, ...) {
     va_list va;
     char stack_buf[512];
@@ -2185,8 +1708,7 @@ static inline PyObject *PyBytes_FromFormat(const char *format, ...) {
         return NULL;
     }
     if ((size_t)needed < sizeof(stack_buf)) {
-        return _molt_pyobject_from_result(
-            molt_bytes_from((const uint8_t *)stack_buf, (uint64_t)needed));
+        return PyBytes_FromStringAndSize(stack_buf, (Py_ssize_t)needed);
     }
     {
         char *heap_buf = (char *)malloc((size_t)needed + 1);
@@ -2198,25 +1720,10 @@ static inline PyObject *PyBytes_FromFormat(const char *format, ...) {
         va_start(va, format);
         vsnprintf(heap_buf, (size_t)needed + 1, format, va);
         va_end(va);
-        out = _molt_pyobject_from_result(
-            molt_bytes_from((const uint8_t *)heap_buf, (uint64_t)needed));
+        out = PyBytes_FromStringAndSize(heap_buf, (Py_ssize_t)needed);
         free(heap_buf);
         return out;
     }
-}
-
-static inline void PyBytes_Concat(PyObject **bytes, PyObject *newpart) {
-    PyObject *result;
-    if (bytes == NULL || *bytes == NULL) return;
-    if (newpart == NULL) { Py_CLEAR(*bytes); return; }
-    result = _molt_pyobject_from_result(molt_number_add(_molt_py_handle(*bytes), _molt_py_handle(newpart)));
-    Py_DECREF(*bytes);
-    *bytes = result;
-}
-
-static inline void PyBytes_ConcatAndDel(PyObject **bytes, PyObject *newpart) {
-    PyBytes_Concat(bytes, newpart);
-    Py_XDECREF(newpart);
 }
 
 static inline PyObject *PyBytes_DecodeEscape(const char *s, Py_ssize_t len,
@@ -2225,8 +1732,7 @@ static inline PyObject *PyBytes_DecodeEscape(const char *s, Py_ssize_t len,
                                                const char *recode_encoding) {
     (void)errors; (void)unicode; (void)recode_encoding;
     if (s == NULL) { PyErr_SetString(PyExc_TypeError, "NULL argument"); return NULL; }
-    return _molt_pyobject_from_result(
-        molt_bytes_from((const uint8_t *)s, (uint64_t)len));
+    return PyBytes_FromStringAndSize(s, len);
 }
 
 extern int PyByteArray_Check(PyObject *o);
@@ -2304,321 +1810,17 @@ static inline void *PyObject_Realloc(void *ptr, size_t new_size) {
 }
 
 /* ========================================================================
- * Frame Object API — lightweight AOT frame for C extension compatibility
- * ======================================================================== */
-
-typedef struct _molt_pycodeobject {
-    PyObject ob_base;
-    PyObject *co_filename;    /* str: source filename */
-    PyObject *co_name;        /* str: function/module name */
-    PyObject *co_varnames;    /* tuple of local variable names */
-    int co_nlocals;
-    int co_nfreevars;
-    int co_firstlineno;
-} PyCodeObject;
-
-typedef struct _molt_pyframeobject {
-    PyObject ob_base;
-    struct _molt_pyframeobject *f_back;   /* previous frame (caller) */
-    PyCodeObject *f_code;                  /* code object for this frame */
-    PyObject *f_builtins;                  /* builtins dict */
-    PyObject *f_globals;                   /* module globals dict */
-    PyObject *f_locals;                    /* locals dict */
-    int f_lineno;                          /* current line number */
-    int f_lasti;                           /* last bytecode index (always -1 for AOT) */
-} PyFrameObject;
-
-typedef struct _molt_pytracebackobject {
-    PyObject ob_base;
-    struct _molt_pytracebackobject *tb_next;
-    PyFrameObject *tb_frame;
-    int tb_lineno;
-    int tb_lasti;
-} PyTracebackObject;
-
-typedef int (*Py_tracefunc)(PyObject *, PyFrameObject *, int, PyObject *);
-
-/* ---------- frame stack (thread-local, single-threaded in molt) ---------- */
-
-#define _MOLT_FRAME_STACK_MAX 256
-
-static inline PyFrameObject **_molt_frame_stack(void) {
-    static PyFrameObject *stack[_MOLT_FRAME_STACK_MAX];
-    return stack;
-}
-
-static inline int *_molt_frame_stack_top(void) {
-    static int top = 0;
-    return &top;
-}
-
-static inline PyFrameObject *_molt_get_current_frame(void) {
-    int top = *_molt_frame_stack_top();
-    if (top <= 0) return NULL;
-    return _molt_frame_stack()[top - 1];
-}
-
-static inline void _molt_push_frame(PyFrameObject *frame) {
-    int *top = _molt_frame_stack_top();
-    if (*top < _MOLT_FRAME_STACK_MAX) {
-        _molt_frame_stack()[*top] = frame;
-        (*top)++;
-    }
-}
-
-static inline void _molt_pop_frame(void) {
-    int *top = _molt_frame_stack_top();
-    if (*top > 0) {
-        (*top)--;
-    }
-}
-
-/* ---------- code object constructor ---------- */
-
-static inline PyCodeObject *_molt_code_new(const char *filename,
-                                            const char *funcname,
-                                            int firstlineno) {
-    PyCodeObject *co = (PyCodeObject *)PyObject_Malloc(sizeof(PyCodeObject));
-    if (co == NULL) return NULL;
-    memset(co, 0, sizeof(*co));
-    /* ob_base: set refcount to 1 via a raw handle, or just memset is fine
-       since C extensions check the fields, not the type pointer */
-    co->co_filename = PyUnicode_FromString(filename ? filename : "<molt-compiled>");
-    co->co_name = PyUnicode_FromString(funcname ? funcname : "<module>");
-    co->co_varnames = PyTuple_New(0);
-    co->co_nlocals = 0;
-    co->co_nfreevars = 0;
-    co->co_firstlineno = firstlineno;
-    return co;
-}
-
-/* ---------- frame object constructor ---------- */
-
-static inline PyFrameObject *_molt_frame_new(PyCodeObject *code,
-                                              PyObject *globals,
-                                              PyObject *locals,
-                                              int lineno) {
-    PyFrameObject *f = (PyFrameObject *)PyObject_Malloc(sizeof(PyFrameObject));
-    if (f == NULL) return NULL;
-    memset(f, 0, sizeof(*f));
-    f->f_back = _molt_get_current_frame();
-    f->f_code = code;
-    f->f_builtins = PyEval_GetBuiltins();
-    f->f_globals = globals ? globals : PyEval_GetBuiltins();
-    f->f_locals = locals ? locals : PyDict_New();
-    f->f_lineno = lineno;
-    f->f_lasti = -1;
-    Py_XINCREF(f->f_builtins);
-    Py_XINCREF(f->f_globals);
-    Py_XINCREF(f->f_locals);
-    _molt_push_frame(f);
-    return f;
-}
-
-static inline void _molt_frame_destroy(PyFrameObject *f) {
-    if (f == NULL) return;
-    _molt_pop_frame();
-    Py_XDECREF(f->f_builtins);
-    Py_XDECREF(f->f_globals);
-    Py_XDECREF(f->f_locals);
-    /* code objects are owned separately — don't free here */
-    PyObject_Free(f);
-}
-
-/* ---------- PyFrame_* accessors ---------- */
-
-static inline PyObject *PyFrame_GetBack(PyFrameObject *frame) {
-    if (frame == NULL || frame->f_back == NULL) {
-        Py_RETURN_NONE;
-    }
-    return (PyObject *)frame->f_back;
-}
-
-static inline PyObject *PyFrame_GetBuiltins(PyFrameObject *frame) {
-    if (frame == NULL || frame->f_builtins == NULL) {
-        Py_RETURN_NONE;
-    }
-    Py_INCREF(frame->f_builtins);
-    return frame->f_builtins;
-}
-
-static inline PyObject *PyFrame_GetGlobals(PyFrameObject *frame) {
-    if (frame == NULL || frame->f_globals == NULL) {
-        Py_RETURN_NONE;
-    }
-    Py_INCREF(frame->f_globals);
-    return frame->f_globals;
-}
-
-static inline PyObject *PyFrame_GetLocals(PyFrameObject *frame) {
-    if (frame == NULL || frame->f_locals == NULL) {
-        Py_RETURN_NONE;
-    }
-    Py_INCREF(frame->f_locals);
-    return frame->f_locals;
-}
-
-static inline int PyFrame_GetLineNumber(PyFrameObject *frame) {
-    if (frame == NULL) return -1;
-    return frame->f_lineno;
-}
-
-static inline PyCodeObject *PyFrame_GetCode(PyFrameObject *frame) {
-    if (frame == NULL || frame->f_code == NULL) {
-        /* Return a default code object so callers never get NULL */
-        return _molt_code_new("<molt-compiled>", "<module>", 0);
-    }
-    /* Return borrowed-ish: caller typically doesn't decref code objects */
-    return frame->f_code;
-}
-
-static inline PyObject *PyFrame_GetGenerator(PyFrameObject *frame) {
-    (void)frame;
-    /* Molt AOT does not expose generator objects from frames */
-    Py_RETURN_NONE;
-}
-
-static inline int PyFrame_GetLasti(PyFrameObject *frame) {
-    if (frame == NULL) return -1;
-    return frame->f_lasti;
-}
-
-static inline PyObject *PyFrame_GetVar(PyFrameObject *frame, PyObject *name) {
-    PyObject *val;
-    if (frame == NULL || frame->f_locals == NULL || name == NULL) {
-        PyErr_SetString(PyExc_NameError, "frame variable not found");
-        return NULL;
-    }
-    val = PyDict_GetItem(frame->f_locals, name);
-    if (val == NULL) {
-        PyErr_Format(PyExc_NameError, "name not found in frame locals");
-        return NULL;
-    }
-    Py_INCREF(val);
-    return val;
-}
-
-static inline PyObject *PyFrame_GetVarString(PyFrameObject *frame, const char *name) {
-    PyObject *key = PyUnicode_FromString(name);
-    PyObject *val;
-    if (key == NULL) return NULL;
-    val = PyFrame_GetVar(frame, key);
-    Py_DECREF(key);
-    return val;
-}
-
-/* ========================================================================
  * Code Object API
  * ======================================================================== */
 
-/* _molt_code_type_tag: a unique address used to identify code objects */
-static inline void *_molt_code_type_tag(void) {
-    static int tag = 0;
-    return &tag;
-}
-
-static inline int PyCode_Check(PyObject *co) {
-    /* Heuristic: check if the object looks like our MoltCodeObject.
-       Since we allocate code objects ourselves, check co_filename is set. */
-    PyCodeObject *c;
-    if (co == NULL) return 0;
-    c = (PyCodeObject *)co;
-    /* If co_filename is a valid string, this is likely a code object */
-    return (c->co_filename != NULL && PyUnicode_Check(c->co_filename)) ? 1 : 0;
-}
-
-static inline PyObject *PyCode_GetFileName(PyCodeObject *co) {
-    if (co == NULL || co->co_filename == NULL) {
-        return PyUnicode_FromString("<molt-compiled>");
-    }
-    Py_INCREF(co->co_filename);
-    return co->co_filename;
-}
-
-static inline int PyCode_GetNumFree(PyCodeObject *co) {
+static inline Py_ssize_t PyCode_GetNumFree(PyCodeObject *co) {
     if (co == NULL) return 0;
     return co->co_nfreevars;
 }
 
 static inline int PyCode_GetFirstFreeVar(PyCodeObject *co) {
     if (co == NULL) return 0;
-    return co->co_nlocals;
-}
-
-static inline PyObject *PyCode_GetCode(PyCodeObject *co) {
-    (void)co;
-    /* AOT compiled — no bytecode to return */
-    return PyBytes_FromStringAndSize("", 0);
-}
-
-static inline PyObject *PyCode_GetVarnames(PyCodeObject *co) {
-    if (co != NULL && co->co_varnames != NULL) {
-        Py_INCREF(co->co_varnames);
-        return co->co_varnames;
-    }
-    return PyTuple_New(0);
-}
-
-static inline PyObject *PyCode_GetFreevars(PyCodeObject *co) {
-    (void)co;
-    return PyTuple_New(0);
-}
-
-static inline PyObject *PyCode_GetCellvars(PyCodeObject *co) {
-    (void)co;
-    return PyTuple_New(0);
-}
-
-/* ========================================================================
- * Traceback API — lightweight linked list for exception chains
- * ======================================================================== */
-
-/* Traceback head for the current exception chain */
-static inline PyTracebackObject **_molt_traceback_head(void) {
-    static PyTracebackObject *head = NULL;
-    return &head;
-}
-
-static inline int PyTraceBack_Here(PyFrameObject *frame) {
-    PyTracebackObject *tb;
-    if (frame == NULL) return 0;
-    tb = (PyTracebackObject *)PyObject_Malloc(sizeof(PyTracebackObject));
-    if (tb == NULL) return -1;
-    memset(tb, 0, sizeof(*tb));
-    tb->tb_next = *_molt_traceback_head();
-    tb->tb_frame = frame;
-    tb->tb_lineno = frame->f_lineno;
-    tb->tb_lasti = frame->f_lasti;
-    *_molt_traceback_head() = tb;
-    return 0;
-}
-
-static inline int PyTraceBack_Print(PyObject *tb, PyObject *f) {
-    PyTracebackObject *cur = (PyTracebackObject *)tb;
-    const char *header = "Traceback (most recent call last):\n";
-    (void)f; /* TODO: write to f if it's a real file object */
-    if (cur == NULL) return 0;
-    fprintf(stderr, "%s", header);
-    while (cur != NULL) {
-        const char *filename = "<unknown>";
-        const char *funcname = "<unknown>";
-        if (cur->tb_frame != NULL && cur->tb_frame->f_code != NULL) {
-            PyObject *fn = cur->tb_frame->f_code->co_filename;
-            PyObject *nm = cur->tb_frame->f_code->co_name;
-            if (fn != NULL && PyUnicode_Check(fn)) {
-                filename = PyUnicode_AsUTF8(fn);
-                if (filename == NULL) filename = "<unknown>";
-            }
-            if (nm != NULL && PyUnicode_Check(nm)) {
-                funcname = PyUnicode_AsUTF8(nm);
-                if (funcname == NULL) funcname = "<unknown>";
-            }
-        }
-        fprintf(stderr, "  File \"%s\", line %d, in %s\n",
-                filename, cur->tb_lineno, funcname);
-        cur = cur->tb_next;
-    }
-    return 0;
+    return co->co_nlocalsplus - co->co_nfreevars;
 }
 
 PyAPI_DATA(PyTypeObject) PyTraceBack_Type;
@@ -2894,11 +2096,6 @@ static inline void Py_InitializeEx(int initsigs) {
  * PyRun API — molt does not support runtime eval/exec
  * ======================================================================== */
 
-typedef struct {
-    int cf_flags;
-    int cf_feature_version;
-} PyCompilerFlags;
-
 #define _MOLT_NO_EVAL_MSG \
     "molt does not support runtime eval/exec — use compile-time imports"
 
@@ -3000,27 +2197,10 @@ static inline void PyEval_ReleaseThread(PyThreadState *tstate) {
     (void)molt_gil_release();
 }
 
-static inline PyThreadState *PyEval_SaveThread(void) {
-    PyThreadState *ts = PyThreadState_Get();
-    (void)molt_gil_release();
-    return ts;
-}
-
-static inline void PyEval_RestoreThread(PyThreadState *tstate) {
-    (void)tstate;
-    if (molt_gil_acquire() != 0) {
-        Py_FatalError("Molt GIL acquisition failed");
-    }
-}
-
-static inline PyFrameObject *PyEval_GetFrame(void) {
-    return _molt_get_current_frame();
-}
-
 static inline int PyEval_MergeCompilerFlags(PyCompilerFlags *cf) {
     if (cf != NULL) {
         cf->cf_flags = 0;
-        cf->cf_feature_version = 12; /* Python 3.12 compat */
+        cf->cf_feature_version = PY_MINOR_VERSION;
     }
     return 0;
 }
@@ -3064,28 +2244,6 @@ static inline void PyThreadState_Delete(PyThreadState *tstate) {
     (void)tstate;
 }
 
-static inline PyInterpreterState *PyThreadState_GetInterpreter(PyThreadState *tstate) {
-    (void)tstate;
-    static PyInterpreterState _molt_main_interp = {0};
-    return &_molt_main_interp;
-}
-
-/* Forward declaration — implemented after MoltFrameObject is defined */
-static inline PyFrameObject *_molt_get_current_frame(void);
-static inline PyFrameObject *PyThreadState_GetFrame(PyThreadState *tstate) {
-    (void)tstate;
-    return _molt_get_current_frame();
-}
-
-static inline uint64_t PyThreadState_GetID(PyThreadState *tstate) {
-    (void)tstate;
-    return 1;
-}
-
-static inline int64_t PyInterpreterState_GetID(PyInterpreterState *interp) {
-    (void)interp;
-    return 0;
-}
 
 static inline PyObject *PyInterpreterState_GetDict(PyInterpreterState *interp) {
     static PyObject *cached_dict = NULL;
@@ -3102,7 +2260,7 @@ static inline PyObject *PyInterpreterState_GetDict(PyInterpreterState *interp) {
  * ======================================================================== */
 
 static inline const char *Py_GetVersion(void) {
-    return "3.12.0 (molt AOT)";
+    return PY_VERSION " (molt AOT)";
 }
 
 static inline const char *Py_GetPlatform(void) {
@@ -3382,9 +2540,6 @@ static inline int PyImport_ImportFrozenModuleObject(PyObject *name) {
  * Py_BEGIN/END_ALLOW_THREADS
  * ======================================================================== */
 
-#ifndef Py_PRINT_RAW
-#define Py_PRINT_RAW 1
-#endif
 
 #ifndef Py_BEGIN_ALLOW_THREADS
 #define Py_BEGIN_ALLOW_THREADS {
@@ -3444,21 +2599,6 @@ static inline PyObject *PyNumber_ToBase(PyObject *n, int base) {
     Py_DECREF(idx);
     return result;
 }
-
-/* ========================================================================
- * _Py_Identifier
- * ======================================================================== */
-
-typedef struct _Py_Identifier {
-    const char *string;
-    PyObject *object;
-} _Py_Identifier;
-
-#define _Py_IDENTIFIER(varname) \
-    static _Py_Identifier PyId_##varname = { .string = #varname, .object = NULL }
-
-#define _Py_static_string(varname, value) \
-    static _Py_Identifier varname = { .string = value, .object = NULL }
 
 /* ========================================================================
  * Py_SetProgramName / Py_SetPythonHome
@@ -3647,12 +2787,6 @@ static inline int _molt_gc_is_finalized(PyObject *obj) {
  * PyObject arena / memory allocator structs
  * ======================================================================== */
 
-typedef struct {
-    void *ctx;
-    void *(*alloc)(void *ctx, size_t size);
-    void (*free)(void *ctx, void *ptr, size_t size);
-} PyObjectArenaAllocator;
-
 static inline void PyObject_GetArenaAllocator(PyObjectArenaAllocator *allocator) {
     if (allocator) memset(allocator, 0, sizeof(*allocator));
 }
@@ -3660,20 +2794,6 @@ static inline void PyObject_GetArenaAllocator(PyObjectArenaAllocator *allocator)
 static inline void PyObject_SetArenaAllocator(PyObjectArenaAllocator *allocator) {
     (void)allocator;
 }
-
-typedef enum {
-    PYMEM_DOMAIN_RAW = 0,
-    PYMEM_DOMAIN_MEM = 1,
-    PYMEM_DOMAIN_OBJ = 2
-} PyMemAllocatorDomain;
-
-typedef struct {
-    void *ctx;
-    void *(*malloc)(void *ctx, size_t size);
-    void *(*calloc)(void *ctx, size_t nelem, size_t elsize);
-    void *(*realloc)(void *ctx, void *ptr, size_t new_size);
-    void (*free)(void *ctx, void *ptr);
-} PyMemAllocatorEx;
 
 static inline void PyMem_GetAllocator(PyMemAllocatorDomain domain, PyMemAllocatorEx *allocator) {
     (void)domain;
@@ -3693,28 +2813,6 @@ static inline void PyMem_SetupDebugHooks(void) {
  * ======================================================================== */
 
 #ifndef T_SHORT
-#define Py_T_SHORT 0
-#define Py_T_INT 1
-#define Py_T_LONG 2
-#define Py_T_FLOAT 3
-#define Py_T_DOUBLE 4
-#define Py_T_STRING 5
-#define _Py_T_OBJECT 6
-#define Py_T_OBJECT _Py_T_OBJECT
-#define Py_T_CHAR 7
-#define Py_T_BYTE 8
-#define Py_T_UBYTE 9
-#define Py_T_USHORT 10
-#define Py_T_UINT 11
-#define Py_T_ULONG 12
-#define Py_T_STRING_INPLACE 13
-#define Py_T_BOOL 14
-#define Py_T_OBJECT_EX 16
-#define Py_T_LONGLONG 17
-#define Py_T_ULONGLONG 18
-#define Py_T_PYSSIZET 19
-#define _Py_T_NONE 20
-#define Py_T_NONE _Py_T_NONE
 #define T_SHORT Py_T_SHORT
 #define T_INT Py_T_INT
 #define T_LONG Py_T_LONG
@@ -3735,22 +2833,6 @@ static inline void PyMem_SetupDebugHooks(void) {
 #define T_ULONGLONG Py_T_ULONGLONG
 #define T_PYSSIZET Py_T_PYSSIZET
 #define T_NONE _Py_T_NONE
-#endif
-
-#ifndef Py_READONLY
-#define Py_READONLY 1
-#endif
-
-#ifndef Py_AUDIT_READ
-#define Py_AUDIT_READ 2
-#endif
-
-#ifndef Py_RELATIVE_OFFSET
-#define Py_RELATIVE_OFFSET 8
-#endif
-
-#ifndef _Py_WRITE_RESTRICTED
-#define _Py_WRITE_RESTRICTED 4
 #endif
 
 #ifndef READONLY
@@ -3775,71 +2857,6 @@ static inline void PyMem_SetupDebugHooks(void) {
 #endif
 #ifndef Py_HUGE_VAL
 #define Py_HUGE_VAL HUGE_VAL
-#endif
-
-/* Buffer protocol flags */
-#ifndef PyBUF_SIMPLE
-#define PyBUF_SIMPLE 0
-#endif
-#ifndef PyBUF_WRITABLE
-#define PyBUF_WRITABLE 0x0001
-#endif
-#ifndef PyBUF_WRITEABLE
-#define PyBUF_WRITEABLE PyBUF_WRITABLE
-#endif
-#ifndef PyBUF_READ
-#define PyBUF_READ 0x0100
-#endif
-#ifndef PyBUF_WRITE
-#define PyBUF_WRITE 0x0200
-#endif
-#ifndef PyBUF_FORMAT
-#define PyBUF_FORMAT 0x0004
-#endif
-#ifndef PyBUF_ND
-#define PyBUF_ND 0x0008
-#endif
-#ifndef PyBUF_STRIDES
-#define PyBUF_STRIDES (0x0010 | PyBUF_ND)
-#endif
-#ifndef PyBUF_C_CONTIGUOUS
-#define PyBUF_C_CONTIGUOUS (0x0020 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_F_CONTIGUOUS
-#define PyBUF_F_CONTIGUOUS (0x0040 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_ANY_CONTIGUOUS
-#define PyBUF_ANY_CONTIGUOUS (0x0080 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_INDIRECT
-#define PyBUF_INDIRECT (0x0100 | PyBUF_STRIDES)
-#endif
-#ifndef PyBUF_CONTIG_RO
-#define PyBUF_CONTIG_RO PyBUF_ND
-#endif
-#ifndef PyBUF_CONTIG
-#define PyBUF_CONTIG (PyBUF_ND | PyBUF_WRITABLE)
-#endif
-#ifndef PyBUF_RECORDS_RO
-#define PyBUF_RECORDS_RO (PyBUF_STRIDES | PyBUF_FORMAT)
-#endif
-#ifndef PyBUF_RECORDS
-#define PyBUF_RECORDS (PyBUF_STRIDES | PyBUF_FORMAT | PyBUF_WRITABLE)
-#endif
-#ifndef PyBUF_FULL_RO
-#define PyBUF_FULL_RO (PyBUF_INDIRECT | PyBUF_FORMAT)
-#endif
-#ifndef PyBUF_FULL
-#define PyBUF_FULL (PyBUF_INDIRECT | PyBUF_FORMAT | PyBUF_WRITABLE)
-#endif
-#ifndef _MOLT_PYBUF_C_CONTIGUOUS_BIT
-#define _MOLT_PYBUF_C_CONTIGUOUS_BIT 0x0020
-#endif
-#ifndef _MOLT_PYBUF_F_CONTIGUOUS_BIT
-#define _MOLT_PYBUF_F_CONTIGUOUS_BIT 0x0040
-#endif
-#ifndef _MOLT_PYBUF_ANY_CONTIGUOUS_BIT
-#define _MOLT_PYBUF_ANY_CONTIGUOUS_BIT 0x0080
 #endif
 
 /* GC traversal types */
@@ -3903,14 +2920,6 @@ static inline const char *_molt_type_name_cstr(PyObject *obj) {
  * PyObject_RichCompare — rich comparison with op argument.
  * op is one of Py_LT, Py_LE, Py_EQ, Py_NE, Py_GT, Py_GE.
  */
-#ifndef Py_LT
-#define Py_LT 0
-#define Py_LE 1
-#define Py_EQ 2
-#define Py_NE 3
-#define Py_GT 4
-#define Py_GE 5
-#endif
 
 /* Heap-type factories and observers use the shared linked ABI declarations. */
 
@@ -3950,119 +2959,6 @@ static inline PyObject *PyErr_SetFromErrnoWithFilename(PyObject *exc, const char
         PyErr_SetString(exc ? exc : PyExc_OSError, msg);
     }
     return NULL;
-}
-
-/* ---- Capsule: Set/Get helpers ---- */
-
-static inline int PyCapsule_SetPointer(PyObject *capsule, void *pointer) {
-    PyObject *ptr_value;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_SetPointer called with NULL capsule");
-        return -1;
-    }
-    if (pointer == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_SetPointer called with NULL pointer");
-        return -1;
-    }
-    ptr_value = PyLong_FromLongLong((long long)(uintptr_t)pointer);
-    if (ptr_value == NULL) return -1;
-    if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_PTR_KEY, ptr_value) < 0) {
-        Py_DECREF(ptr_value);
-        return -1;
-    }
-    Py_DECREF(ptr_value);
-    return 0;
-}
-
-static inline int PyCapsule_SetName(PyObject *capsule, const char *name) {
-    PyObject *name_value;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_SetName called with NULL capsule");
-        return -1;
-    }
-    if (name != NULL) {
-        name_value = PyUnicode_FromString(name);
-    } else {
-        name_value = Py_None;
-        Py_INCREF(name_value);
-    }
-    if (name_value == NULL) return -1;
-    if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_NAME_KEY, name_value) < 0) {
-        Py_DECREF(name_value);
-        return -1;
-    }
-    Py_DECREF(name_value);
-    return 0;
-}
-
-static inline PyCapsule_Destructor PyCapsule_GetDestructor(PyObject *capsule) {
-    PyObject *dtor_obj;
-    long long raw;
-    if (capsule == NULL) return NULL;
-    dtor_obj = PyDict_GetItemString(capsule, _MOLT_CAPSULE_DESTRUCTOR_KEY);
-    if (dtor_obj == NULL) return NULL;
-    raw = PyLong_AsLongLong(dtor_obj);
-    if (molt_err_pending() != 0) {
-        PyErr_Clear();
-        return NULL;
-    }
-    return (PyCapsule_Destructor)(uintptr_t)raw;
-}
-
-static inline int PyCapsule_SetDestructor(PyObject *capsule, PyCapsule_Destructor destructor) {
-    PyObject *dtor_value;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_SetDestructor called with NULL capsule");
-        return -1;
-    }
-    if (destructor != NULL) {
-        dtor_value = PyLong_FromLongLong((long long)(uintptr_t)destructor);
-        if (dtor_value == NULL) return -1;
-    } else {
-        dtor_value = Py_None;
-        Py_INCREF(dtor_value);
-    }
-    if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_DESTRUCTOR_KEY, dtor_value) < 0) {
-        Py_DECREF(dtor_value);
-        return -1;
-    }
-    Py_DECREF(dtor_value);
-    return 0;
-}
-
-#define _MOLT_CAPSULE_CONTEXT_KEY "__molt_capsule_context__"
-
-static inline void *PyCapsule_GetContext(PyObject *capsule) {
-    PyObject *ctx_obj;
-    long long raw;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_GetContext called with NULL capsule");
-        return NULL;
-    }
-    ctx_obj = PyDict_GetItemString(capsule, _MOLT_CAPSULE_CONTEXT_KEY);
-    if (ctx_obj == NULL) return NULL;
-    raw = PyLong_AsLongLong(ctx_obj);
-    if (molt_err_pending() != 0) {
-        PyErr_Clear();
-        return NULL;
-    }
-    return (void *)(uintptr_t)raw;
-}
-
-static inline int PyCapsule_SetContext(PyObject *capsule, void *context) {
-    PyObject *ctx_value;
-    if (capsule == NULL) {
-        PyErr_SetString(PyExc_ValueError, "PyCapsule_SetContext called with NULL capsule");
-        return -1;
-    }
-    ctx_value = PyLong_FromLongLong((long long)(uintptr_t)context);
-    if (ctx_value == NULL) return -1;
-    if (PyDict_SetItemString(capsule, _MOLT_CAPSULE_CONTEXT_KEY, ctx_value) < 0) {
-        Py_DECREF(ctx_value);
-        return -1;
-    }
-    Py_DECREF(ctx_value);
-    return 0;
 }
 
 /* ---- Unicode: Decode, Append, Translate, RSplit, IsIdentifier, Tailmatch ---- */
@@ -4341,60 +3237,6 @@ static inline PyObject *PyUnicode_DecodeRawUnicodeEscape(const char *s, Py_ssize
 
 /* ---- Tuple / List slice helpers ---- */
 
-/* ---- Thread-specific Storage (TSS) API — CPython 3.7+ stable ABI ---- */
-
-typedef struct {
-    int _is_initialized;
-    void *_key;
-} Py_tss_t;
-
-#define Py_tss_NEEDS_INIT {0, NULL}
-
-static inline Py_tss_t *PyThread_tss_alloc(void) {
-    Py_tss_t *key = (Py_tss_t *)PyMem_Malloc(sizeof(Py_tss_t));
-    if (key != NULL) {
-        key->_is_initialized = 0;
-        key->_key = NULL;
-    }
-    return key;
-}
-
-static inline void PyThread_tss_free(Py_tss_t *key) {
-    if (key != NULL) {
-        PyMem_Free(key);
-    }
-}
-
-static inline int PyThread_tss_is_created(Py_tss_t *key) {
-    if (key == NULL) return 0;
-    return key->_is_initialized;
-}
-
-static inline int PyThread_tss_create(Py_tss_t *key) {
-    if (key == NULL) return -1;
-    key->_is_initialized = 1;
-    key->_key = NULL;
-    return 0;
-}
-
-static inline void PyThread_tss_delete(Py_tss_t *key) {
-    if (key != NULL) {
-        key->_is_initialized = 0;
-        key->_key = NULL;
-    }
-}
-
-static inline int PyThread_tss_set(Py_tss_t *key, void *value) {
-    if (key == NULL || !key->_is_initialized) return -1;
-    key->_key = value;
-    return 0;
-}
-
-static inline void *PyThread_tss_get(Py_tss_t *key) {
-    if (key == NULL || !key->_is_initialized) return NULL;
-    return key->_key;
-}
-
 /* ---- PyIndex_Check ---- */
 
 static inline int PyIndex_Check(PyObject *obj) {
@@ -4592,9 +3434,6 @@ static inline void Py_SetPath(const wchar_t *path) {
    PyEval_GetBuiltins, PyEval_GetGlobals, PyEval_GetLocals,
    PyFrameObject — already defined earlier in this file. */
 
-/* PyFrame_GetBack, PyFrame_GetCode, PyFrame_GetLineNumber,
-   PyFrame_GetLocals, PyFrame_GetGlobals, PyFrame_GetBuiltins,
-   PyFrame_GetLasti — already defined earlier in this file. */
 
 /* Descriptor exports are declared in shared/_descriptor_exports.h. */
 

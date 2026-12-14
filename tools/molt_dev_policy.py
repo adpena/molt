@@ -1619,6 +1619,14 @@ def changed_differential_gate(
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
         try_run=mode is LandingMode.PRESUBMIT,
+        # The native comparison runs the prebuilt release-fast backend. Unbound,
+        # it built a second, `release` backend: 308 s beside the 209 s
+        # prebuild on molt-gate run da337ef171 (2026-12-13).
+        backend=mode is LandingMode.PRESUBMIT,
+        # A changed program is the change's own proof: the consumer gate,
+        # which every path runs, compares it before the commit (2026-12-13: a
+        # witness landed without its fix and turned the LLVM cell red).
+        commit=mode is LandingMode.PRESUBMIT,
     )
 
 
@@ -1764,9 +1772,8 @@ def uncovered_red_failures(
     ran = {
         argument
         for gate in precheck
-        if isinstance(gate.command, tuple)
-        for argument in gate.command
-        if isinstance(argument, str) and argument.startswith("tests/")
+        for argument in gate.argv
+        if argument.startswith("tests/")
     }
     executions = {_red_gate_execution(gate) for gate in precheck}
     return tuple(
@@ -1780,61 +1787,88 @@ def uncovered_red_failures(
     )
 
 
-def _test_node_defined(source: str, node: str) -> bool:
-    """Whether ``node`` (``Class::test[param]`` after the file) can still be
-    collected from ``source``. Only a definite absence is False: a file that
-    does not parse, a name bound by assignment, or a class whose method may
-    be inherited stays a failure for collection to decide."""
-    import ast
+def _uncollected_tests(repo: Path, names: Sequence[str]) -> frozenset[str]:
+    """The node ids that pytest collection of ``repo`` no longer finds.
 
-    try:
-        body = ast.parse(source).body
-    except SyntaxError:
-        return True
-    inherits = False
-    for part in (piece.partition("[")[0] for piece in node.split("::")):
-        match = None
-        for statement in body:
-            if isinstance(statement, (ast.Assign, ast.AnnAssign)):
-                targets = (
-                    statement.targets
-                    if isinstance(statement, ast.Assign)
-                    else [statement.target]
-                )
-                if any(isinstance(t, ast.Name) and t.id == part for t in targets):
-                    return True
-            elif (
-                isinstance(
-                    statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                )
-                and statement.name == part
-            ):
-                match = statement
-        if match is None:
-            # A class with bases may inherit the method.
-            return inherits
-        inherits = isinstance(match, ast.ClassDef) and bool(match.bases)
-        body = match.body if isinstance(match, ast.ClassDef) else []
-    return True
+    One ``--collect-only`` over the ids' files lists every collectable node,
+    parameter cases included; an id missing from a file that collected
+    cleanly is gone. A file that fails to import or parse removes nothing,
+    and neither does a collection run that did not complete."""
+    import os
+    import sys
+
+    from tools.molt_dev_common import _COMMANDS
+    from tools.proof_command_argv import proof_child_environment
+
+    root = repo.resolve()
+    files = sorted({name.partition("::")[0] for name in names})
+    env = dict(proof_child_environment(os.environ))
+    env["PYTHONPATH"] = os.pathsep.join((str(root), str(root / "src")))
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    collected = _COMMANDS.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "--rootdir",
+            str(root),
+            "--continue-on-collection-errors",
+            "-p",
+            "no:cacheprovider",
+            *files,
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+    )
+    # 0: collected; 1: collected with a collection error (reported per file).
+    if collected.returncode not in (0, 1):
+        return frozenset()
+    lines = collected.stdout.splitlines()
+    nodes = {line.strip() for line in lines if "::" in line}
+    broken = {
+        path
+        for path in files
+        if any(line.startswith(f"ERROR {path}") for line in lines)
+    }
+    return frozenset(
+        name
+        for name in names
+        if name.partition("::")[0] not in broken and name not in nodes
+    )
 
 
 def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]:
-    """The recorded failing tests ``head`` still contains. A test whose file
-    ``head`` deletes, or whose definition it removed, is resolved by removal:
-    it is printed and retired, never selected (pytest would exit 5 on it)."""
-    kept: list[str] = []
-    for name in names:
-        path, _, node = name.partition("::")
-        shown = git._run(["show", f"{head}:{path}"], check=False)
-        if shown.returncode == 0 and (
-            not node or _test_node_defined(shown.stdout, node)
-        ):
-            kept.append(name)
-        else:
-            print(
-                f"    red failure {name} resolved by removal at {head[:12]}", flush=True
-            )
-    return tuple(kept)
+    """Select recorded failures still present in the tree of ``head``.
+
+    Recent failures can predate the base. Collection decides which nodes
+    can run, including parameter cases. It cannot attribute a deletion.
+    """
+    if not names:
+        return ()
+    if git._run(["diff", "--quiet", head, "--"], check=False).returncode != 0:
+        raise DriverError(
+            f"red-test collection needs the tree of {head[:12]} in {git.repo}"
+        )
+    removed = {
+        name
+        for name in names
+        if git._run(
+            ["cat-file", "-e", f"{head}:{name.partition('::')[0]}"], check=False
+        ).returncode
+        != 0
+    }
+    nodes = sorted({name for name in names if "::" in name} - removed)
+    if nodes:
+        removed |= _uncollected_tests(git.repo, nodes)
+    return tuple(name for name in names if name not in removed)
 
 
 def red_failures_left(
@@ -1842,8 +1876,7 @@ def red_failures_left(
 ) -> tuple[MainFailure, ...]:
     """The red main's failures ``gates`` leave unrun on ``head``.
 
-    A test that ``head`` removed is fixed by the removal (``live_red_tests``);
-    every other uncovered failure blocks the push (stop the line).
+    Every uncovered gate or still-present test blocks the push.
     """
     uncovered = uncovered_red_failures(red, gates)
     live = set(live_red_tests(git, head, [f.name for f in uncovered if f.gate is None]))
@@ -1854,14 +1887,72 @@ def red_failures_left(
     )
 
 
-def red_failure_gates(failures: Sequence[MainFailure]) -> list[SelectedGate]:
-    """The gates that run ``failures``: their tests as one try-run pytest gate,
-    each failed gate as itself."""
+def red_failure_gates(
+    failures: Sequence[MainFailure], config: GateConfig, *, upstream_commit: str
+) -> list[SelectedGate]:
+    """The gates that run ``failures``, each failed gate as itself.
+
+    A test that a rule's declared gate runs reruns with all of that rule's
+    gates in plan order, so the products it reads are built first. The other
+    tests run as one try-run pytest gate."""
+    from tools.proof_command_argv import pytest_arguments
+    from tools.proof_plan import bind_local_gate_command
+
     tests = [failure.name for failure in failures if failure.gate is None]
+    owned: set[str] = set()
+    declared: list[SelectedGate] = []
+    binding = LandingMode.PRESUBMIT.gate_binding
+    for rule in config.rules:
+        if binding not in rule.modes:
+            continue
+        argvs = [
+            tuple(shlex.split(command)) if isinstance(command, str) else command
+            for command in rule.gates
+        ]
+        named = {
+            test
+            for test in tests
+            if any(test in argv or test.partition("::")[0] in argv for argv in argvs)
+        }
+        if not named:
+            continue
+        owned |= named
+        for index, (command, argv) in enumerate(zip(rule.gates, argvs)):
+            prerequisite = config.prerequisites[f"local.{rule.name}.{index}"]
+            declared.append(
+                SelectedGate(
+                    bind_local_gate_command(
+                        command, upstream_commit=upstream_commit, landing_mode=binding
+                    ),
+                    prerequisite.toolchains,
+                    pytest=pytest_arguments(argv, root=config.root) is not None,
+                    cargo_target_access=prerequisite.cargo_target_access,
+                    pinned_assets=prerequisite.pinned_assets,
+                    try_run=True,
+                    rules=(rule.name,),
+                    commit=rule.commit,
+                    backend=rule.backend,
+                )
+            )
+    rest = [test for test in tests if test not in owned]
     return [
-        *([red_test_gate(tests)] if tests else []),
+        *([red_test_gate(rest)] if rest else []),
+        *dict.fromkeys(declared),
         *(failure.gate for failure in failures if failure.gate is not None),
     ]
+
+
+def landing_gate_config(git: Git, repo: Path, commit: str) -> tuple[str, GateConfig]:
+    """The gate policy text of ``commit`` and its parsed configuration."""
+    policy = git._run(["show", f"{commit}:tools/{GATES_CONFIG_NAME}"]).stdout
+    try:
+        config = GateConfig.parse(
+            policy, f"{commit}:tools/{GATES_CONFIG_NAME}", root=repo
+        )
+    except DriverError as exc:
+        # The selected commit's own gate policy is invalid.
+        raise CandidateFailure(str(exc), code=exc.code) from exc
+    return policy, config
 
 
 def select_landing_gates(
@@ -1894,14 +1985,7 @@ def select_landing_gates(
         raise DriverError(
             "presubmit selection requires an upstream commit", code=EXIT_USAGE
         )
-    policy = git._run(["show", f"{commit}:tools/{GATES_CONFIG_NAME}"]).stdout
-    try:
-        config = GateConfig.parse(
-            policy, f"{commit}:tools/{GATES_CONFIG_NAME}", root=repo
-        )
-    except DriverError as exc:
-        # The selected commit's own gate policy is invalid.
-        raise CandidateFailure(str(exc), code=exc.code) from exc
+    policy, config = landing_gate_config(git, repo, commit)
     if execution_os is not None and config.matrix_cells:
         config.selection_os = execution_os()
     if trigger_paths is not None:
@@ -2008,7 +2092,13 @@ def select_landing_gates(
         # after binding: a recorded gate already carries the base it failed
         # on, and it reruns on that base.
         gates = [gate.bind_backend_profile(profile) for gate in gates]
-        gates.extend(red_failure_gates(red_failures_left(git, commit, red, gates)))
+        gates.extend(
+            red_failure_gates(
+                red_failures_left(git, commit, red, gates),
+                config,
+                upstream_commit=diff_base or upstream or commit,
+            )
+        )
     bound = [gate.bind_backend_profile(profile) for gate in gates]
     return (
         policy,

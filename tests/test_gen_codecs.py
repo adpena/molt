@@ -70,6 +70,13 @@ def test_generated_python_aliases_cover_local_encoding_modules() -> None:
         for path in gen.ENCODINGS.glob("*.py")
         if path.name not in {"__init__.py", "aliases.py"}
     }
+    from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
+
+    available_modules.update(
+        module.split(".", 1)[1]
+        for module in CPYTHON_SOURCE_MODULES[gen._encoding_pins()[0]]
+        if module.startswith("encodings.")
+    )
     for alias_name, module_name in gen._load_aliases().items():
         if module_name not in available_modules:
             continue

@@ -20,11 +20,12 @@ use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{
-    Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
-    origin_cold_block, raise_ops,
+    Binding, Level, bracket_ops, linked_origin_block, may_observe_frames, origin_cold_block,
+    raise_ops,
 };
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::runtime_fn_generated::SplicedHomeKeySpace;
 
 use super::attr_original_kind;
 use super::slots::{SlotDef, SlotPlan};
@@ -395,7 +396,7 @@ pub(super) fn clone_and_rewrite_poll(
             function: frame.function,
             identity: frame.identity,
             location: locations.get(&(bid, op_index)).copied(),
-            key_space: KeySpace::StatefulOffset,
+            key_space: SplicedHomeKeySpace::StatefulOffset,
             bindings: state
                 .iter()
                 .enumerate()

@@ -71,7 +71,7 @@ macro_rules! native_comparison_descriptor {
             crate::builtins::functions::native_callable::NativeCallableSpec::declared(
                 crate::builtins::functions::native_callable::NativeCallableKind::WrapperDescriptor,
                 $family.owner($py),
-                crate::NameId::from(RichCompareOp::$op),
+                crate::object::ops_compare::rich_compare_name_id(RichCompareOp::$op),
             )
             .with_text_signature("($self, value, /)"),
             fn_ref!($entry),

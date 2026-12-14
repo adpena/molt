@@ -56,10 +56,7 @@ fn direct_symbol(op: &TirOp) -> Option<(molt_ir::tir::names::TirNameId, NativeCa
 
 /// Rewrite direct-symbol calls in `func`.
 pub fn run(func: &mut TirFunction) -> PassStats {
-    let mut stats = PassStats {
-        name: "native_call_expansion",
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     let blocks: Vec<_> = func.block_ids().collect();
     for block in blocks {
         if !func
@@ -124,15 +121,30 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     stats
 }
 
-pub(crate) fn lower_positional_runtime_calls(func: &mut TirFunction) -> bool {
+/// Lower terminal runtime operations for both production and final TIR fixtures.
+pub fn lower_positional_runtime_calls(func: &mut TirFunction) -> bool {
     let mut changed = false;
-    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
-        if let Some(call) = RuntimeCall::from_opcode(op.opcode) {
+    let mut discarded = Vec::new();
+    for block in func.blocks_mut() {
+        for (index, op) in block.ops.iter_mut().enumerate() {
+            let Some(call) = RuntimeCall::from_opcode(op.opcode) else {
+                continue;
+            };
+            let runtime = call.function();
             op.opcode = OpCode::CallRuntime;
             op.origin = None;
-            op.runtime = Some(call.function());
+            op.runtime = Some(runtime);
+            if op.results.is_empty() && runtime.returns_word() {
+                discarded.push((block.id, index));
+            }
             changed = true;
         }
+    }
+    // Only a discarded owning return needs a new definition for drop insertion.
+    for (block, index) in discarded {
+        let result = func.fresh_value();
+        func.value_types.insert(result, TirType::DynBox);
+        func.block_mut(block).ops[index].results.push(result);
     }
     changed
 }

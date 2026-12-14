@@ -55,7 +55,7 @@ fn native_deallocation_deep_list_tuple_and_heap_subtype_chains() {
         for minor in [12, 13, 14] {
             transaction.with_target_python_minor(py, minor, || {
                 let mut slots = [PyType_Slot {
-                    slot: 0,
+                    slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                     pfunc: ptr::null_mut(),
                 }];
                 let mut spec = PyType_Spec {
@@ -70,7 +70,7 @@ fn native_deallocation_deep_list_tuple_and_heap_subtype_chains() {
                     (&raw mut PyList_Type).cast(),
                 ));
                 assert!(!subclass.as_ptr().is_null());
-                let type_refs = (*subclass.as_ptr()).ob_refcnt;
+                let type_refs = (*subclass.as_ptr()).refcount.get();
                 let prior = prior_error();
                 for (type_, tuple) in [
                     (&raw mut PyList_Type, false),
@@ -91,8 +91,8 @@ fn native_deallocation_deep_list_tuple_and_heap_subtype_chains() {
                         errors::PyErr_SetRaisedException(object::Py_NewRef(prior.as_ptr()));
                         if macro_entry {
                             let object = root.into_ptr();
-                            assert_eq!((*object).ob_refcnt, 1);
-                            (*object).ob_refcnt = 0;
+                            assert_eq!((*object).refcount.get(), 1);
+                            (*object).refcount.set(0);
                             refcount::_Py_Dealloc(object);
                         } else {
                             drop(root);
@@ -100,13 +100,13 @@ fn native_deallocation_deep_list_tuple_and_heap_subtype_chains() {
                         let restored =
                             OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
                         assert_eq!(restored.as_ptr(), prior.as_ptr());
-                        assert_eq!((*leaf.as_ptr()).ob_refcnt, 1);
+                        assert_eq!((*leaf.as_ptr()).refcount.get(), 1);
                         assert!(
                             addresses
                                 .into_iter()
                                 .all(|address| !crate::object::gc::native_gc_is_enrolled(address))
                         );
-                        assert_eq!((*subclass.as_ptr()).ob_refcnt, type_refs);
+                        assert_eq!((*subclass.as_ptr()).refcount.get(), type_refs);
                     }
                 }
                 assert_eq!(typeobj::molt_type_clear(subclass.as_ptr()), 0);
@@ -199,7 +199,7 @@ fn native_deallocation_interleaves_immediate_non_gc_nodes_without_deferring_them
 
 unsafe extern "C" fn custom_gc_traverse(
     object: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
     context: *mut c_void,
 ) -> std::os::raw::c_int {
     unsafe {
@@ -207,8 +207,7 @@ unsafe extern "C" fn custom_gc_traverse(
         if child.is_null() {
             return 0;
         }
-        let visit: unsafe extern "C" fn(*mut PyObject, *mut c_void) -> std::os::raw::c_int =
-            std::mem::transmute(visit);
+        let visit = visit.expect("native traversal includes a visitor");
         visit(child, context)
     }
 }
@@ -300,7 +299,7 @@ fn native_deallocation_queue_retains_identity_and_restores_only_requested_tracki
                 if !tracked {
                     memory::PyObject_GC_UnTrack(object.cast());
                 }
-                (*object).ob_refcnt = 0;
+                (*object).refcount.set(0);
                 let mut owner = ZeroReferenceOwner {
                     object,
                     queued: false,
@@ -367,7 +366,7 @@ unsafe extern "C" fn queue_observer_dealloc(object: *mut PyObject) {
             && crate::object::gc::native_gc_is_enrolled(address)
         {
             let child = ptr::with_exposed_provenance_mut::<PyObject>(address);
-            if (*child).ob_refcnt == 0 {
+            if (*child).refcount.get() == 0 {
                 (*witness).selected = child;
                 (*witness).saw_queued_untracked = !crate::object::gc::native_gc_is_tracked(address);
                 (*witness).saw_queued_unfinalized =
@@ -425,7 +424,7 @@ fn native_deallocation_resurrects_a_deferred_heap_list_before_releasing_its_payl
                         pfunc: list_finalizer as *const () as *mut c_void,
                     },
                     PyType_Slot {
-                        slot: 0,
+                        slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
                         pfunc: ptr::null_mut(),
                     },
                 ];
@@ -441,7 +440,7 @@ fn native_deallocation_resurrects_a_deferred_heap_list_before_releasing_its_payl
                     (&raw mut PyList_Type).cast(),
                 ));
                 assert!(!class.as_ptr().is_null());
-                let type_refs = (*class.as_ptr()).ob_refcnt;
+                let type_refs = (*class.as_ptr()).refcount.get();
                 let _cleanup = ResurrectionCleanup(&raw mut witness);
                 let prior = prior_error();
                 witness.prior = prior.as_ptr();
@@ -505,7 +504,7 @@ fn native_deallocation_resurrects_a_deferred_heap_list_before_releasing_its_payl
                         .into_iter()
                         .all(|address| !crate::object::gc::native_gc_is_enrolled(address))
                 );
-                assert_eq!((*class.as_ptr()).ob_refcnt, type_refs);
+                assert_eq!((*class.as_ptr()).refcount.get(), type_refs);
                 assert_eq!(typeobj::molt_type_clear(class.as_ptr()), 0);
             });
         }

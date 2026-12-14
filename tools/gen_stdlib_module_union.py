@@ -331,6 +331,22 @@ def c_modules(snapshot: SourceSnapshot) -> frozenset[str]:
     )
 
 
+def absent_stdlib_roots(
+    snapshots: Mapping[str, SourceSnapshot],
+) -> dict[str, tuple[str, ...]]:
+    # sys.stdlib_module_names owns the roots. Children can be published
+    # by package execution without a file of their own (collections.abc).
+    available = {
+        version: set(parse_stdlib_module_names(snapshot.header_lines))
+        for version, snapshot in snapshots.items()
+    }
+    union = set.union(*available.values())
+    return {
+        version: tuple(sorted(union - available[version]))
+        for version in sorted(available, key=_version_key)
+    }
+
+
 def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
     """Tiny installed data over all source pins, independent of admission."""
     rows = [
@@ -385,6 +401,18 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
     )
     for version in sorted(snapshots, key=_version_key):
         names = tuple(sorted(c_modules(snapshots[version])))
+        rows.append(f"        {json.dumps(version)}: frozenset(")
+        rows.append("            " + _format_tuple(names, indent=16))
+        rows.append("        ),")
+    rows.extend(("    }", ")", ""))
+    absent = absent_stdlib_roots(snapshots)
+    rows.extend(
+        (
+            "ABSENT_STDLIB_ROOTS_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
+            "    {",
+        )
+    )
+    for version, names in absent.items():
         rows.append(f"        {json.dumps(version)}: frozenset(")
         rows.append("            " + _format_tuple(names, indent=16))
         rows.append("        ),")
@@ -1232,12 +1260,10 @@ def _prerequisite_assessment(
 
     syntax_owner = ROOT / "src/molt/compiler_analysis/python_syntax.py"
 
-    def namespace_paths() -> tuple[Path, ...]:
-        return tuple(
-            path
-            for path in sorted(stdlib.STDLIB_ROOT.rglob("*.py"))
-            if not path.name.startswith(".")
-        )
+    analysis_target = _parse_target_python_version(DEFAULT_TARGET_PYTHON_SHORT_VERSION)
+
+    def namespace_paths() -> tuple[tuple[Path, Path], ...]:
+        return tuple(stdlib._provider_sources(analysis_target))
 
     left = set(before.modules) | set(before.py_modules)
     right = set(after.modules) | set(after.py_modules)
@@ -1262,7 +1288,10 @@ def _prerequisite_assessment(
         ),
     )
     namespace = namespace_paths()
-    current_paths = {stdlib._module_name(path): path for path in namespace}
+    current_paths = {
+        stdlib._module_entry(logical)[0]: path for logical, path in namespace
+    }
+    logical_paths = {path: logical for logical, path in namespace}
     needs_status = any(
         names & current_paths.keys()
         for change, names, _ in changes
@@ -1274,7 +1303,7 @@ def _prerequisite_assessment(
     # Absence needs only namespace membership; removed names need physical
     # retention facts. Added/changed status needs the full namespace, once.
     paths = (
-        (*namespace, stdlib.STDLIB_FULL_COVERAGE_MANIFEST, numeric.SOURCE)
+        (*current_paths.values(), stdlib.STDLIB_FULL_COVERAGE_MANIFEST, numeric.SOURCE)
         if needs_status
         else (*removed_paths, numeric.SOURCE)
     )
@@ -1282,7 +1311,6 @@ def _prerequisite_assessment(
         path: capture_stable_regular_file(path, label="source assessment input")[0]
         for path in paths
     }
-    analysis_target = _parse_target_python_version(DEFAULT_TARGET_PYTHON_SHORT_VERSION)
     statuses = stdlib.stdlib_module_statuses(analysis_target) if needs_status else {}
     contexts = numeric.load_policy(numeric.SOURCE)
     if namespace_paths() != namespace:
@@ -1314,7 +1342,9 @@ def _prerequisite_assessment(
                     upstream_kind=expected_kind,
                     upstream_source=source,
                     current_status=status,
-                    current_path=stdlib._display_path(path) if path else None,
+                    current_path=stdlib._display_path(logical_paths[path])
+                    if path
+                    else None,
                     current_kind=current_kind,
                     current_sha256=identities[path].sha256 if path else None,
                     status_assessed=assessed,
@@ -1357,15 +1387,18 @@ def _prerequisite_assessment(
             identity, label="source assessment input", hash_content=True
         )
     source_rows = [
-        {"path": stdlib._display_path(path), "sha256": identity.sha256}
+        {
+            "path": stdlib._display_path(logical_paths.get(path, path)),
+            "sha256": identity.sha256,
+        }
         for path, identity in identities.items()
     ]
     return {
         "analysis_target": analysis_target.short,
         "current_namespace_sha256": _sha256(
-            json.dumps([stdlib._display_path(path) for path in namespace]).encode(
-                "utf-8"
-            )
+            json.dumps(
+                [stdlib._display_path(logical) for logical, _ in namespace]
+            ).encode("utf-8")
         ),
         "status_analysis_used": needs_status,
         "current_source_inputs": source_rows,

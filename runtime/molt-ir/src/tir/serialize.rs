@@ -542,12 +542,22 @@ pub fn serialize_tir_function(
     func: &TirFunction,
     table: &crate::FunctionTable,
 ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    let artifact = TirFunctionArtifactRef::new(func, table);
     let mut out = Vec::with_capacity(TIR_FUNCTION_CACHE_MAGIC.len() + 1024);
-    out.extend_from_slice(TIR_FUNCTION_CACHE_MAGIC);
-    let mut serializer = rmp_serde::Serializer::new(&mut out).with_struct_map();
-    artifact.serialize(&mut serializer)?;
+    write_tir_function(func, table, &mut out)?;
     Ok(out)
+}
+
+/// Write the bytes [`serialize_tir_function`] returns to `out`, so a digest
+/// of the wire needs no buffer.
+pub fn write_tir_function(
+    func: &TirFunction,
+    table: &crate::FunctionTable,
+    mut out: impl std::io::Write,
+) -> Result<(), rmp_serde::encode::Error> {
+    out.write_all(TIR_FUNCTION_CACHE_MAGIC)
+        .map_err(|error| rmp_serde::encode::Error::Syntax(error.to_string()))?;
+    let mut serializer = rmp_serde::Serializer::new(out).with_struct_map();
+    TirFunctionArtifactRef::new(func, table).serialize(&mut serializer)
 }
 
 /// Deserialize a cached [`TirFunction`] written by

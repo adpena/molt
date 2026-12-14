@@ -565,10 +565,6 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                     item,
                     params,
                     generated=nested_callable is not None,
-                    receiver_class=defining_class
-                    if receiver_hint is not None
-                    and receiver_hint.kind is ReceiverKind.INSTANCE
-                    else None,
                 )
                 != SourceCallableDecision.ACCEPTED
             ):

@@ -7,13 +7,17 @@
 use crate::BuiltinExc;
 use crate::object::iterable::{IterationExhaustion, SpecialIterationKind, SpecialIterationStep};
 use crate::object::memoryview::memoryview_prepare_iter;
+use crate::object::molt_vec::MoltVec;
 use crate::object::{
-    ObjectAuxPreselection, dec_ref_ptr, inc_ref_ptr, object_init_poll_fn_unpublished,
-    object_init_state_unpublished,
+    ObjectAuxPreselection, dec_ref_ptr, inc_ref_ptr, object_init_task_unpublished,
 };
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
-use molt_codegen_abi::{ITER_EXHAUSTED, ITER_PAYLOAD_BYTES, REVERSED_PAYLOAD_BYTES};
+use molt_codegen_abi::{
+    AnextDefaultPayload, AnextDefaultPhase, CallIterPayload, DictionaryViewKind, EnumeratePayload,
+    FilterPayload, HashIteratorState, ITER_EXHAUSTED, ITER_PAYLOAD_BYTES, MapPayload,
+    REVERSED_PAYLOAD_BYTES, WeakIteratorPhase, WeakIteratorState, WeakOrderCursor, ZipPayload,
+};
 use molt_obj_model::MoltObject;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -407,7 +411,8 @@ pub(crate) unsafe fn map_new_impl(_py: &PyToken<'_>, func_bits: u64, iterables: 
             }
             return MoltObject::none().bits();
         };
-        let total = std::mem::size_of::<MoltHeader>() + MAP_PAYLOAD_SIZE;
+        let total =
+            std::mem::size_of::<MoltHeader>() + std::mem::size_of::<MapPayload<MoltVec<u64>>>();
         let map_ptr = alloc_object(_py, total, TYPE_ID_MAP);
         if map_ptr.is_null() {
             // Dropping u64 backing releases its tracked charge, not its Python
@@ -418,11 +423,13 @@ pub(crate) unsafe fn map_new_impl(_py: &PyToken<'_>, func_bits: u64, iterables: 
             }
             return MoltObject::none().bits();
         }
-        *(map_ptr as *mut u64) = func_bits;
-        *(map_ptr.add(std::mem::size_of::<u64>())
-            as *mut *mut crate::object::molt_vec::MoltVec<u64>) = iters_ptr;
-        // Publish the complete payload with no subsequent fallible allocation.
-        map_set_cached_tuple(map_ptr, std::ptr::null_mut());
+        map_ptr
+            .cast::<MapPayload<MoltVec<u64>>>()
+            .write(MapPayload {
+                function: func_bits,
+                iterators: iters_ptr,
+                pair: std::ptr::null_mut(),
+            });
         inc_ref_bits(_py, func_bits);
         MoltObject::from_ptr(map_ptr).bits()
     }
@@ -462,14 +469,16 @@ pub(crate) unsafe fn filter_new_impl(_py: &PyToken<'_>, func_bits: u64, iterable
         if obj_from_bits(iter_bits).is_none() {
             return raise_not_iterable(_py, iterable_bits);
         }
-        let total = std::mem::size_of::<MoltHeader>() + 2 * std::mem::size_of::<u64>();
+        let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<FilterPayload>();
         let filter_ptr = alloc_object(_py, total, TYPE_ID_FILTER);
         if filter_ptr.is_null() {
             dec_ref_bits(_py, iter_bits);
             return MoltObject::none().bits();
         }
-        *(filter_ptr as *mut u64) = func_bits;
-        *(filter_ptr.add(std::mem::size_of::<u64>()) as *mut u64) = iter_bits;
+        filter_ptr.cast::<FilterPayload>().write(FilterPayload {
+            function: func_bits,
+            iterator: iter_bits,
+        });
         inc_ref_bits(_py, func_bits);
         MoltObject::from_ptr(filter_ptr).bits()
     }
@@ -522,7 +531,7 @@ pub(crate) unsafe fn zip_new_impl(_py: &PyToken<'_>, iterables: &[u64], strict: 
             return MoltObject::none().bits();
         }
         let total =
-            std::mem::size_of::<MoltHeader>() + std::mem::size_of::<super::layout::ZipPayload>();
+            std::mem::size_of::<MoltHeader>() + std::mem::size_of::<ZipPayload<MoltVec<u64>>>();
         let zip_ptr = alloc_object(_py, total, TYPE_ID_ZIP);
         if zip_ptr.is_null() {
             for &bits in (&*iters_ptr).iter().rev() {
@@ -533,8 +542,8 @@ pub(crate) unsafe fn zip_new_impl(_py: &PyToken<'_>, iterables: &[u64], strict: 
             return MoltObject::none().bits();
         }
         zip_ptr
-            .cast::<super::layout::ZipPayload>()
-            .write(super::layout::ZipPayload {
+            .cast::<ZipPayload<MoltVec<u64>>>()
+            .write(ZipPayload {
                 iterators: iters_ptr,
                 strict: strict_bits,
                 result: MoltObject::from_ptr(result).bits(),
@@ -743,8 +752,8 @@ pub(crate) fn molt_anext_builtin_attached_body(
             dec_ref_bits(_py, awaitable);
             return MoltObject::none().bits();
         }
-        let total = std::mem::size_of::<MoltHeader>() + 3 * std::mem::size_of::<u64>();
-        let obj_ptr = alloc_object_zeroed_with_aux(
+        let total = std::mem::size_of::<MoltHeader>() + AnextDefaultPayload::BYTES;
+        let obj_ptr = crate::object::alloc_object_zeroed_unpublished_with_aux(
             _py,
             total,
             TYPE_ID_OBJECT,
@@ -757,22 +766,21 @@ pub(crate) fn molt_anext_builtin_attached_body(
         let obj_bits = MoltObject::from_ptr(obj_ptr).bits();
         unsafe {
             (*header_from_obj_ptr(obj_ptr)).fetch_or_flags(crate::object::HEADER_FLAG_RAW_ALLOC);
-            if !object_init_poll_fn_unpublished(obj_ptr, anext_default_poll_fn_addr())
-                || !crate::object::object_init_shape_unpublished(
-                    obj_ptr,
-                    crate::object::task_shape_for_poll_fn(anext_default_poll_fn_addr()),
-                )
-                || !object_init_state_unpublished(obj_ptr, 0)
-            {
-                dec_ref_bits(_py, obj_bits);
-                dec_ref_bits(_py, awaitable);
-                return MoltObject::none().bits();
-            }
-            let payload_ptr = obj_ptr as *mut u64;
-            *payload_ptr = awaitable; // transfer the acquired result
-            *payload_ptr.add(1) = default_bits;
+            const _: () = assert!(AnextDefaultPhase::Initial.word() == 0);
+            object_init_task_unpublished(
+                obj_ptr,
+                anext_default_poll_fn_addr(),
+                crate::object::task_shape_for_poll_fn(anext_default_poll_fn_addr()),
+            );
             inc_ref_bits(_py, default_bits);
-            *payload_ptr.add(2) = MoltObject::none().bits();
+            obj_ptr
+                .cast::<AnextDefaultPayload>()
+                .write(AnextDefaultPayload {
+                    raw_awaitable: awaitable,
+                    default_value: default_bits,
+                    awaitable: MoltObject::none().bits(),
+                });
+            crate::object::gc::gc_publish_initialized(_py, obj_ptr);
         }
         obj_bits
     })
@@ -818,17 +826,17 @@ pub(crate) unsafe fn enumerate_new_impl(
         } else {
             MoltObject::from_int(0).bits()
         };
-        let total = std::mem::size_of::<MoltHeader>() + ENUMERATE_PAYLOAD_SIZE;
+        let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<EnumeratePayload>();
         let enum_ptr = alloc_object(_py, total, TYPE_ID_ENUMERATE);
         if enum_ptr.is_null() {
             return MoltObject::none().bits();
         }
-        *(enum_ptr as *mut u64) = iter_bits;
-        *(enum_ptr.add(std::mem::size_of::<u64>()) as *mut u64) = index_bits;
-        // Initialize cached-tuple slots to null (alloc_object doesn't zero
-        // payload bytes when served from the nursery / pool).
-        enumerate_set_cached_inner(enum_ptr, std::ptr::null_mut());
-        enumerate_set_cached_outer(enum_ptr, std::ptr::null_mut());
+        enum_ptr.cast::<EnumeratePayload>().write(EnumeratePayload {
+            iterator: iter_bits,
+            index: index_bits,
+            item: std::ptr::null_mut(),
+            pair: std::ptr::null_mut(),
+        });
         inc_ref_bits(_py, iter_bits);
         inc_ref_bits(_py, index_bits);
         MoltObject::from_ptr(enum_ptr).bits()
@@ -1088,10 +1096,10 @@ pub(crate) fn molt_iter_checked_attached_body(_py: &crate::PyToken<'_>, iter_bit
 /// recursively advance this iterator, so callable retirement is the gate.
 unsafe fn call_iter_finish(py: &PyToken<'_>, ptr: *mut u8) {
     let none = MoltObject::none().bits();
-    let callable = unsafe { std::ptr::replace(ptr.cast::<u64>(), none) };
+    let payload = ptr.cast::<CallIterPayload>();
+    let callable = unsafe { std::ptr::replace(&raw mut (*payload).callable, none) };
     dec_ref_bits(py, callable);
-    let sentinel =
-        unsafe { std::ptr::replace(ptr.add(std::mem::size_of::<u64>()).cast::<u64>(), none) };
+    let sentinel = unsafe { std::ptr::replace(&raw mut (*payload).sentinel, none) };
     dec_ref_bits(py, sentinel);
 }
 pub(super) fn iter_sentinel(_py: &PyToken<'_>, callable_bits: u64, sentinel_bits: u64) -> u64 {
@@ -1102,16 +1110,17 @@ pub(super) fn iter_sentinel(_py: &PyToken<'_>, callable_bits: u64, sentinel_bits
     if !callable_ok {
         return raise_exception::<_>(_py, BuiltinExc::TypeError, "iter(v, w): v must be callable");
     }
-    let total = std::mem::size_of::<MoltHeader>() + CALL_ITER_PAYLOAD_SIZE;
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<CallIterPayload>();
     let iter_ptr = alloc_object(_py, total, TYPE_ID_CALL_ITER);
     if iter_ptr.is_null() {
         return MoltObject::none().bits();
     }
     unsafe {
-        *(iter_ptr as *mut u64) = callable_bits;
-        *(iter_ptr.add(std::mem::size_of::<u64>()) as *mut u64) = sentinel_bits;
-        // Initialize cached-tuple slot to null.
-        call_iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
+        iter_ptr.cast::<CallIterPayload>().write(CallIterPayload {
+            callable: callable_bits,
+            sentinel: sentinel_bits,
+            pair: std::ptr::null_mut(),
+        });
     }
     inc_ref_bits(_py, callable_bits);
     inc_ref_bits(_py, sentinel_bits);
@@ -1271,32 +1280,70 @@ unsafe fn cached_pair_clear(_py: &PyToken<'_>, slot_ptr: *mut *mut u8) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashIteratorKind {
+    Set,
+    Forward(DictionaryViewKind),
+    Reverse(DictionaryViewKind),
+}
+
+impl HashIteratorKind {
+    fn new(type_id: u32, reverse: bool) -> Self {
+        let projection = match type_id {
+            TYPE_ID_DICT | TYPE_ID_DICT_KEYS_VIEW => DictionaryViewKind::Keys,
+            TYPE_ID_DICT_VALUES_VIEW => DictionaryViewKind::Values,
+            TYPE_ID_DICT_ITEMS_VIEW => DictionaryViewKind::Items,
+            TYPE_ID_SET | TYPE_ID_FROZENSET if !reverse => return Self::Set,
+            _ => unreachable!("unsupported hash iterator target and direction"),
+        };
+        if reverse {
+            Self::Reverse(projection)
+        } else {
+            Self::Forward(projection)
+        }
+    }
+
+    #[inline]
+    fn is_reverse(self) -> bool {
+        matches!(self, Self::Reverse(_))
+    }
+
+    #[inline]
+    fn projection(self) -> DictionaryViewKind {
+        match self {
+            Self::Set => DictionaryViewKind::Keys,
+            Self::Forward(projection) | Self::Reverse(projection) => projection,
+        }
+    }
+}
+
 /// Canonical class edges identify both the public type and the specialized
 /// physical tail, including after exhaustion has released the target.
 #[inline(always)]
-unsafe fn hash_iterator_kind(py: &PyToken<'_>, ptr: *mut u8) -> Option<(bool, u32)> {
+unsafe fn hash_iterator_kind(py: &PyToken<'_>, ptr: *mut u8) -> Option<HashIteratorKind> {
+    use DictionaryViewKind::{Items, Keys, Values};
     unsafe {
         let class = object_class_bits(ptr);
         let b = builtin_classes(py);
         if object_type_id(ptr) == TYPE_ID_ITER {
             if class == b.dict_keyiterator {
-                Some((false, TYPE_ID_DICT_KEYS_VIEW))
+                Some(HashIteratorKind::Forward(Keys))
             } else if class == b.dict_valueiterator {
-                Some((false, TYPE_ID_DICT_VALUES_VIEW))
+                Some(HashIteratorKind::Forward(Values))
             } else if class == b.dict_itemiterator {
-                Some((false, TYPE_ID_DICT_ITEMS_VIEW))
+                Some(HashIteratorKind::Forward(Items))
             } else if class == b.set_iterator {
-                Some((false, TYPE_ID_SET))
+                Some(HashIteratorKind::Set)
             } else {
                 None
             }
         } else if object_type_id(ptr) == TYPE_ID_REVERSED {
             if class == b.dict_reversekeyiterator {
-                Some((true, TYPE_ID_DICT_KEYS_VIEW))
+                Some(HashIteratorKind::Reverse(Keys))
             } else if class == b.dict_reversevalueiterator {
-                Some((true, TYPE_ID_DICT_VALUES_VIEW))
+                Some(HashIteratorKind::Reverse(Values))
             } else if class == b.dict_reverseitemiterator {
-                Some((true, TYPE_ID_DICT_ITEMS_VIEW))
+                Some(HashIteratorKind::Reverse(Items))
             } else {
                 None
             }
@@ -1319,36 +1366,29 @@ unsafe fn hash_iterator_target(target: *mut u8) -> Option<*mut u8> {
 }
 
 unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool) -> u64 {
+    use DictionaryViewKind::{Items, Keys, Values};
     unsafe {
         let target = obj_from_bits(target_bits)
             .as_ptr()
             .expect("live hash iterable");
         let storage = hash_iterator_target(target).expect("hash iterable storage");
-        let ty = object_type_id(target);
-        let set = matches!(ty, TYPE_ID_SET | TYPE_ID_FROZENSET);
-        let expected = if set {
+        let kind = HashIteratorKind::new(object_type_id(target), reverse);
+        let expected = if kind == HashIteratorKind::Set {
             set_len(storage)
         } else {
             dict_len(storage)
         };
         let b = builtin_classes(py);
-        let class = match (reverse, ty) {
-            (true, TYPE_ID_DICT_VALUES_VIEW) => b.dict_reversevalueiterator,
-            (true, TYPE_ID_DICT_ITEMS_VIEW) => b.dict_reverseitemiterator,
-            (true, _) => b.dict_reversekeyiterator,
-            (false, TYPE_ID_DICT_VALUES_VIEW) => b.dict_valueiterator,
-            (false, TYPE_ID_DICT_ITEMS_VIEW) => b.dict_itemiterator,
-            (false, TYPE_ID_SET | TYPE_ID_FROZENSET) => b.set_iterator,
-            (false, _) => b.dict_keyiterator,
+        let class = match kind {
+            HashIteratorKind::Reverse(Keys) => b.dict_reversekeyiterator,
+            HashIteratorKind::Reverse(Values) => b.dict_reversevalueiterator,
+            HashIteratorKind::Reverse(Items) => b.dict_reverseitemiterator,
+            HashIteratorKind::Forward(Keys) => b.dict_keyiterator,
+            HashIteratorKind::Forward(Values) => b.dict_valueiterator,
+            HashIteratorKind::Forward(Items) => b.dict_itemiterator,
+            HashIteratorKind::Set => b.set_iterator,
         };
-        let base = if reverse {
-            REVERSED_PAYLOAD_BYTES
-        } else {
-            ITER_PAYLOAD_BYTES
-        };
-        let total = std::mem::size_of::<MoltHeader>()
-            + base
-            + std::mem::size_of::<super::layout::HashIteratorState>();
+        let total = std::mem::size_of::<MoltHeader>() + HashIteratorState::payload_size(reverse);
         let ptr = super::alloc_object_zeroed_unpublished_with_aux(
             py,
             total,
@@ -1372,9 +1412,7 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
                 0
             },
         );
-        let state = super::layout::hash_iterator_state(ptr, reverse);
-        state.expected = expected;
-        state.remaining = expected as isize;
+        HashIteratorState::at_payload(ptr, reverse).write(HashIteratorState::new(expected));
         if !super::object_init_class_edge_unpublished(
             py,
             ptr,
@@ -1395,10 +1433,9 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
 
 unsafe fn hash_iterator_finish(py: &PyToken<'_>, ptr: *mut u8, reverse: bool) {
     unsafe {
-        let target = iter_target_bits(ptr);
-        super::layout::iter_set_target_bits(ptr, MoltObject::none().bits());
+        let target = super::layout::iter_take_target_bits(ptr);
         iter_set_index(ptr, ITER_EXHAUSTED);
-        super::layout::hash_iterator_state(ptr, reverse).remaining = 0;
+        (*HashIteratorState::at_payload(ptr, reverse)).remaining = 0;
         // Only terminal retirement can release the last owner of these edges.
         // Its finalizers must not replace the original keys-changed error (or
         // manufacture an error when ordinary exhaustion entered cleanly).
@@ -1426,15 +1463,15 @@ impl HashIteratorRow<'_, '_> {
     /// `items_slot` is a forward items iterator's result cache. As CPython's
     /// `dictiter_iternextitem` does, the step reuses its last pair when only the
     /// iterator still holds it, so an unpacking loop allocates no tuple per item.
-    fn value(mut self, projection: u32, items_slot: Option<*mut *mut u8>) -> u64 {
-        if projection == TYPE_ID_DICT_ITEMS_VIEW
+    fn value(mut self, projection: DictionaryViewKind, items_slot: Option<*mut *mut u8>) -> u64 {
+        if projection == DictionaryViewKind::Items
             && let Some(slot) = items_slot
         {
             let key = std::mem::take(&mut self.key);
             let value = std::mem::take(&mut self.value);
             return unsafe { cached_pair_return(self.py, slot, key, value, true, true) };
         }
-        if projection == TYPE_ID_DICT_ITEMS_VIEW {
+        if projection == DictionaryViewKind::Items {
             let tuple = alloc_tuple(self.py, &[self.key, self.value]);
             if tuple.is_null() {
                 // Allocation may have run callbacks that removed the dict's
@@ -1444,7 +1481,7 @@ impl HashIteratorRow<'_, '_> {
             } else {
                 MoltObject::from_ptr(tuple).bits()
             }
-        } else if projection == TYPE_ID_DICT_VALUES_VIEW {
+        } else if projection == DictionaryViewKind::Values {
             std::mem::take(&mut self.value)
         } else {
             std::mem::take(&mut self.key)
@@ -1458,8 +1495,7 @@ impl HashIteratorRow<'_, '_> {
 unsafe fn hash_iterator_step<'a, 'py>(
     py: &'a PyToken<'py>,
     ptr: *mut u8,
-    reverse: bool,
-    projection: u32,
+    kind: HashIteratorKind,
 ) -> Result<Option<HashIteratorRow<'a, 'py>>, ()> {
     unsafe {
         let Some(target) = obj_from_bits(iter_target_bits(ptr)).as_ptr() else {
@@ -1468,15 +1504,15 @@ unsafe fn hash_iterator_step<'a, 'py>(
         let Some(storage) = hash_iterator_target(target) else {
             return Ok(None);
         };
-        let set = projection == TYPE_ID_SET;
+        let set = kind == HashIteratorKind::Set;
+        let reverse = kind.is_reverse();
         let len = if set {
             set_len(storage)
         } else {
             dict_len(storage)
         };
-        let expected = super::layout::hash_iterator_state(ptr, reverse).expected;
-        if expected == usize::MAX || expected != len {
-            super::layout::hash_iterator_state(ptr, reverse).expected = usize::MAX;
+        let state = HashIteratorState::at_payload(ptr, reverse);
+        if !(*state).observe_size(len) {
             raise_exception::<()>(
                 py,
                 BuiltinExc::RuntimeError,
@@ -1492,14 +1528,20 @@ unsafe fn hash_iterator_step<'a, 'py>(
         let selected = if set {
             set_next_entry(storage, &mut cursor).map(|row| (row.key, 0))
         } else if reverse {
-            // Same-size mutation may shrink the backing below the saved
-            // cursor. Some supported CPython patches read past their entries
-            // here; retain memory safety instead of reproducing that fault.
-            cursor = cursor.min(dict_entries(storage).len());
+            // Same-size mutation can replace the backing with a shorter row
+            // array. CPython 3.15 exhausts the reverse iterator in this case.
+            let entries = dict_entries(storage);
+            if cursor > entries.len() {
+                if super::ops_sys::runtime_target_at_least(py, 3, 15) {
+                    hash_iterator_finish(py, ptr, reverse);
+                    return Ok(None);
+                }
+                cursor = entries.len();
+            }
             let mut selected = None;
             while cursor > 0 {
                 cursor -= 1;
-                let row = dict_entries(storage)[cursor];
+                let row = entries[cursor];
                 if row.hash.is_some() {
                     selected = Some((row.key, row.value));
                     break;
@@ -1513,10 +1555,11 @@ unsafe fn hash_iterator_step<'a, 'py>(
             hash_iterator_finish(py, ptr, reverse);
             return Ok(None);
         };
-        let remaining = super::layout::hash_iterator_state(ptr, reverse).remaining;
-        // Canonical CPython 3.12.13/3.13.11/3.14.3 reverse iterators omit
-        // this check. Later maintenance releases changed that behavior.
-        if !set && !reverse && remaining == 0 {
+        let remaining = (*state).remaining;
+        if !set
+            && remaining == 0
+            && (!reverse || super::ops_sys::runtime_target_at_least(py, 3, 15))
+        {
             raise_exception::<()>(
                 py,
                 BuiltinExc::RuntimeError,
@@ -1528,7 +1571,7 @@ unsafe fn hash_iterator_step<'a, 'py>(
         inc_ref_bits(py, key);
         inc_ref_bits(py, value);
         iter_set_index(ptr, cursor);
-        super::layout::hash_iterator_state(ptr, reverse).remaining = remaining - 1;
+        (*state).remaining = remaining - 1;
         Ok(Some(HashIteratorRow { py, key, value }))
     }
 }
@@ -1646,20 +1689,20 @@ pub(crate) extern "C" fn hash_iterator_length_hint(__context: u64, bits: u64) ->
             return raise_exception(py, BuiltinExc::TypeError, "hash iterator required");
         };
         unsafe {
-            let Some((reverse, projection)) = hash_iterator_kind(py, ptr) else {
+            let Some(kind) = hash_iterator_kind(py, ptr) else {
                 return raise_exception(py, BuiltinExc::TypeError, "hash iterator required");
             };
             let remaining = if let Some(target) = obj_from_bits(iter_target_bits(ptr))
                 .as_ptr()
                 .and_then(|target| hash_iterator_target(target))
             {
-                let len = if projection == TYPE_ID_SET {
+                let len = if kind == HashIteratorKind::Set {
                     set_len(target)
                 } else {
                     dict_len(target)
                 };
-                let state = super::layout::hash_iterator_state(ptr, reverse);
-                if state.expected == len {
+                let state = &*HashIteratorState::at_payload(ptr, kind.is_reverse());
+                if state.matches_size(len) {
                     state.remaining
                 } else {
                     0
@@ -1667,7 +1710,7 @@ pub(crate) extern "C" fn hash_iterator_length_hint(__context: u64, bits: u64) ->
             } else {
                 0
             };
-            if projection == TYPE_ID_SET {
+            if kind == HashIteratorKind::Set {
                 int_bits_from_i64(py, remaining as i64)
             } else {
                 int_bits_from_i128(py, remaining as usize as i128)
@@ -1680,8 +1723,7 @@ pub(crate) extern "C" fn hash_iterator_length_hint(__context: u64, bits: u64) ->
 unsafe fn iter_finish(py: &PyToken<'_>, iter_ptr: *mut u8) {
     unsafe {
         resolve_deferred_iterator_class(py, iter_ptr);
-        let target = iter_target_bits(iter_ptr);
-        crate::object::layout::iter_set_target_bits(iter_ptr, MoltObject::none().bits());
+        let target = super::layout::iter_take_target_bits(iter_ptr);
         iter_set_index(iter_ptr, ITER_EXHAUSTED);
         cached_pair_clear(py, iter_pair_slot(iter_ptr));
         dec_ref_bits(py, target);
@@ -1693,35 +1735,33 @@ unsafe fn weak_container_iter_advance(
     iter_ptr: *mut u8,
     state_ptr: *mut u8,
 ) -> Result<Option<u64>, ()> {
-    let mut version = unsafe { crate::object::layout::iter_expected_version(iter_ptr) };
-    if version == crate::object::weak_container::WEAK_ITER_VERSION_FINISHED {
-        return Ok(None);
-    }
-    if version == crate::object::weak_container::WEAK_ITER_VERSION_UNSTARTED {
-        let started = match crate::object::weak_container::weakcontainer_iter_begin(_py, state_ptr)
-        {
-            Ok(Some(started)) => started,
-            Ok(None) => {
-                unsafe {
-                    crate::object::layout::iter_set_expected_version(
-                        iter_ptr,
-                        crate::object::weak_container::WEAK_ITER_VERSION_FINISHED,
-                    )
+    let state = unsafe { WeakIteratorState::at_payload(iter_ptr) };
+    let cursor = WeakOrderCursor::decode(unsafe { iter_index(iter_ptr) }).ok_or_else(|| {
+        raise_exception::<()>(_py, BuiltinExc::SystemError, "invalid weak iterator cursor")
+    })?;
+    let version = match unsafe { (*state).phase() } {
+        WeakIteratorPhase::Finished => return Ok(None),
+        WeakIteratorPhase::Active(version) => version,
+        WeakIteratorPhase::Unstarted => {
+            let started =
+                match crate::object::weak_container::weakcontainer_iter_begin(_py, state_ptr) {
+                    Ok(Some(started)) => started,
+                    Ok(None) => {
+                        unsafe { (*state).finish() };
+                        return Ok(None);
+                    }
+                    Err(_) => return Err(()),
                 };
-                return Ok(None);
-            }
-            Err(_) => return Err(()),
-        };
-        version = started;
-        unsafe { crate::object::layout::iter_set_expected_version(iter_ptr, version) };
-    }
-    let cursor = unsafe { iter_index(iter_ptr) };
-    let projection = unsafe { crate::object::layout::iter_projection(iter_ptr) } as u8;
+            unsafe { (*state).start(started) };
+            started
+        }
+    };
+    let projection = unsafe { (*state).projection };
     match crate::object::weak_container::weakcontainer_iter_next_value(
         _py, state_ptr, cursor, version, projection,
     ) {
-        Ok((next, Some(value))) => {
-            unsafe { iter_set_index(iter_ptr, next) };
+        Ok(Some((next, value))) => {
+            unsafe { iter_set_index(iter_ptr, next.encode()) };
             Ok(Some(value))
         }
         terminal => {
@@ -1731,12 +1771,7 @@ unsafe fn weak_container_iter_advance(
             // through iter_finish while the outer cleanup still drains it.
             inc_ref_bits(_py, MoltObject::from_ptr(state_ptr).bits());
             let state_guard = PtrDropGuard::new(_py, state_ptr);
-            unsafe {
-                crate::object::layout::iter_set_expected_version(
-                    iter_ptr,
-                    crate::object::weak_container::WEAK_ITER_VERSION_FINISHED,
-                )
-            };
+            unsafe { (*state).finish() };
             crate::object::weak_container::weakcontainer_iter_finish(_py, state_ptr);
             drop(state_guard);
             if terminal.is_err() || exception_pending(_py) {
@@ -1797,9 +1832,9 @@ fn native_step(
     // slot and no StopIteration to reinterpret. Allocation and terminal edge
     // retirement retain their local error custody in the shared hash owner.
     if unsafe { matches!(object_type_id(ptr), TYPE_ID_ITER | TYPE_ID_REVERSED) }
-        && let Some((reverse, projection)) = unsafe { hash_iterator_kind(py, ptr) }
+        && let Some(kind) = unsafe { hash_iterator_kind(py, ptr) }
     {
-        return Some(unsafe { hash_iterator_next(py, ptr, reverse, projection) });
+        return Some(unsafe { hash_iterator_next(py, ptr, kind) });
     }
     let frame = crate::builtins::exceptions::ExceptionStackScope::push(py);
     let result = (|| unsafe {
@@ -1907,20 +1942,19 @@ unsafe fn generator_next_step(py: &PyToken<'_>, ptr: *mut u8) -> IterationResult
 unsafe fn hash_iterator_next(
     py: &PyToken<'_>,
     ptr: *mut u8,
-    reverse: bool,
-    projection: u32,
+    kind: HashIteratorKind,
 ) -> IterationResult {
     unsafe {
-        match hash_iterator_step(py, ptr, reverse, projection) {
+        match hash_iterator_step(py, ptr, kind) {
             Err(()) => Err(()),
             Ok(None) if exception_pending(py) => Err(()),
             Ok(None) => exhausted(),
             Ok(Some(row)) => {
                 // A forward hash iterator is a TYPE_ID_ITER whose pair slot the
                 // items projection owns (`pair_cache_slot` yields it to no one else).
-                let items_slot = (!reverse && projection == TYPE_ID_DICT_ITEMS_VIEW)
+                let items_slot = (kind == HashIteratorKind::Forward(DictionaryViewKind::Items))
                     .then(|| iter_pair_slot(ptr));
-                let value = row.value(projection, items_slot);
+                let value = row.value(kind.projection(), items_slot);
                 if exception_pending(py) {
                     molt_cpython_abi::api::errors::with_preserved_error(|| {
                         dec_ref_bits(py, value);
@@ -1951,7 +1985,7 @@ unsafe fn glob_iter_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationResult {
 /// The `(idx, val)` result tuple cache of an enumerate object.
 #[inline]
 unsafe fn enumerate_pair_slot(ptr: *mut u8) -> *mut *mut u8 {
-    unsafe { ptr.add(2 * std::mem::size_of::<u64>()) as *mut *mut u8 }
+    unsafe { &raw mut (*ptr.cast::<EnumeratePayload>()).item }
 }
 
 /// One enumerate step, as CPython's `enum_next`: the inner item, then the
@@ -2735,20 +2769,15 @@ unsafe fn pair_cache_slot(py: &PyToken<'_>, ptr: *mut u8) -> Option<*mut *mut u8
             // A forward dict items iterator's slot caches its item tuple, which
             // the `(value, done)` wrapper holds; one slot cannot cache both.
             TYPE_ID_ITER
-                if hash_iterator_kind(py, ptr) == Some((false, TYPE_ID_DICT_ITEMS_VIEW)) =>
+                if hash_iterator_kind(py, ptr)
+                    == Some(HashIteratorKind::Forward(DictionaryViewKind::Items)) =>
             {
                 None
             }
             TYPE_ID_ITER => Some(iter_pair_slot(ptr)),
-            TYPE_ID_ENUMERATE => Some(
-                ptr.add(2 * std::mem::size_of::<u64>() + std::mem::size_of::<*mut u8>())
-                    as *mut *mut u8,
-            ),
-            TYPE_ID_CALL_ITER => Some(ptr.add(2 * std::mem::size_of::<u64>()) as *mut *mut u8),
-            TYPE_ID_MAP => Some(ptr.add(
-                std::mem::size_of::<u64>()
-                    + std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>(),
-            ) as *mut *mut u8),
+            TYPE_ID_ENUMERATE => Some(&raw mut (*ptr.cast::<EnumeratePayload>()).pair),
+            TYPE_ID_CALL_ITER => Some(&raw mut (*ptr.cast::<CallIterPayload>()).pair),
+            TYPE_ID_MAP => Some(&raw mut (*ptr.cast::<MapPayload<MoltVec<u64>>>()).pair),
             _ => None,
         }
     }
@@ -2949,15 +2978,16 @@ fn iter_next_pair(py: &PyToken<'_>, iter_bits: u64) -> Result<Option<(u64, u64)>
         unsafe {
             let type_id = object_type_id(ptr);
             if matches!(type_id, TYPE_ID_ITER | TYPE_ID_REVERSED)
-                && let Some((reverse, TYPE_ID_DICT_ITEMS_VIEW)) = hash_iterator_kind(py, ptr)
+                && let Some(kind) = hash_iterator_kind(py, ptr)
+                && kind.projection() == DictionaryViewKind::Items
             {
-                return match hash_iterator_step(py, ptr, reverse, TYPE_ID_DICT_ITEMS_VIEW)? {
+                return match hash_iterator_step(py, ptr, kind)? {
                     None if exception_pending(py) => Err(()),
                     None => Ok(None),
                     Some(mut row) => {
                         let pair = (std::mem::take(&mut row.key), std::mem::take(&mut row.value));
                         // As the tuple path, only a forward iterator owns a cache.
-                        if reverse {
+                        if kind.is_reverse() {
                             Ok(Some(pair))
                         } else {
                             retain_in_result_slot(py, iter_pair_slot(ptr), pair).map(Some)
@@ -3503,29 +3533,45 @@ mod tests {
                     int(1),
                     int(1)
                 ));
-                // CPython 3.12.13/3.13.11/3.14.3 allow the additional reverse
-                // row and project the negative hint through PyLong_FromSize_t.
-                assert_eq!(hash_test_next(reverse), (false, int(1)));
                 let name = MoltObject::from_ptr(alloc_string(py, b"__length_hint__")).bits();
-                let method = crate::molt_get_attr_name_attached_body(py, reverse, name);
-                let hint = crate::call_callable0(py, method);
-                assert_eq!(
-                    crate::builtins::numbers::index_bigint_integral_bits(hint),
-                    Some(num_bigint::BigInt::from(usize::MAX))
-                );
-                crate::molt_operator_length_hint_attached_body(py, reverse, int(0));
-                let error =
-                    crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
-                assert!(crate::builtins::exceptions::exception_matches_kind(
-                    py,
-                    error,
-                    crate::BuiltinExc::OverflowError
-                ));
-                crate::molt_exception_clear_attached_body(py);
-                dec_ref_bits(py, error);
-                for value in [hint, method, reverse, bits] {
-                    dec_ref_bits(py, value);
+                if crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                    assert_eq!(hash_test_next(reverse), (true, MoltObject::none().bits()));
+                    assert!(!crate::exception_pending(py));
+                    let method = crate::molt_get_attr_name_attached_body(py, reverse, name);
+                    let hint = crate::call_callable0(py, method);
+                    assert_eq!(hint, int(0));
+                    assert_eq!(
+                        crate::molt_operator_length_hint_attached_body(py, reverse, int(9)),
+                        int(0)
+                    );
+                    dec_ref_bits(py, hint);
+                    dec_ref_bits(py, method);
+                } else {
+                    // CPython 3.12.13/3.13.11/3.14.3 allow the additional reverse
+                    // row and project the negative hint through PyLong_FromSize_t.
+                    assert_eq!(hash_test_next(reverse), (false, int(1)));
+                    let method = crate::molt_get_attr_name_attached_body(py, reverse, name);
+                    let hint = crate::call_callable0(py, method);
+                    assert_eq!(
+                        crate::builtins::numbers::index_bigint_integral_bits(hint),
+                        Some(num_bigint::BigInt::from(usize::MAX))
+                    );
+                    crate::molt_operator_length_hint_attached_body(py, reverse, int(0));
+                    let error =
+                        crate::builtins::exceptions::molt_exception_last_pending_attached_body(py);
+                    assert!(crate::builtins::exceptions::exception_matches_kind(
+                        py,
+                        error,
+                        crate::BuiltinExc::OverflowError
+                    ));
+                    crate::molt_exception_clear_attached_body(py);
+                    dec_ref_bits(py, error);
+                    for value in [hint, method] {
+                        dec_ref_bits(py, value);
+                    }
                 }
+                dec_ref_bits(py, reverse);
+                dec_ref_bits(py, bits);
                 let set = crate::molt_set_new_attached_body(py, 0);
                 crate::molt_set_add_attached_body(py, set, int(0));
                 let iter = molt_iter_attached_body(py, set);
@@ -3644,7 +3690,10 @@ mod tests {
                 );
                 let state = crate::object::weak_container::molt_weakcontainer_new_attached_body(
                     _py,
-                    MoltObject::from_int(1).bits(),
+                    MoltObject::from_int(
+                        crate::object::weak_container::WeakContainerKind::KeyDict as i64,
+                    )
+                    .bits(),
                 );
                 crate::object::weak_container::molt_weakcontainer_store_commit_attached_body(
                     _py,
@@ -3657,7 +3706,8 @@ mod tests {
                 let iter = crate::object::weak_container::molt_weakcontainer_iter_attached_body(
                     _py,
                     state,
-                    MoltObject::from_int(1).bits(),
+                    MoltObject::from_int(molt_codegen_abi::WeakIteratorProjection::Keys as i64)
+                        .bits(),
                 );
                 assert!(
                     !crate::exception_pending(_py),

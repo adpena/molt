@@ -14,11 +14,14 @@ from pathlib import Path
 import math
 import os
 import re
-from typing import Mapping, Sequence
+from typing import TYPE_CHECKING, Mapping, NamedTuple, Sequence
 
 from molt import python_interpreter
 from molt.process_environment import ProcessEnvironment
 from tools.proof_queue_pkg.python_payload_authority import is_molt_cli_payload
+
+if TYPE_CHECKING:
+    from molt.pytest_memory_guard_bootstrap import PytestTarget
 
 
 PYTEST_OPTION_ENVIRONMENT = (
@@ -679,7 +682,21 @@ def staged_pytest_timing_directory(
 
 
 def pytest_run_selections(arguments: Sequence[str], *, root: Path) -> tuple[str, ...]:
-    """The checkout test paths a focused run selects, read as pytest reads them.
+    """The checkout paths used to admit a focused pytest run."""
+    return tuple(
+        dict.fromkeys(
+            target.path for target in pytest_run_selection(arguments, root=root).targets
+        )
+    )
+
+
+class PytestRunSelection(NamedTuple):
+    targets: tuple[PytestTarget, ...]
+    filters_cases: bool
+
+
+def pytest_run_selection(arguments: Sequence[str], *, root: Path) -> PytestRunSelection:
+    """The checkout test targets a focused run selects, read as pytest reads them.
 
     The pytest custody check (``read_pytest_run``) reads the run as the
     sitecustomize bootstrap does when it starts: the configuration pytest
@@ -690,9 +707,9 @@ def pytest_run_selections(arguments: Sequence[str], *, root: Path) -> tuple[str,
     never reads as a target. The queue strips ``PYTEST_ADDOPTS`` from every
     run, so none applies here. ``testpaths`` applies only to a run that names
     no target, which a focused proof refuses. The result holds
-    checkout-relative POSIX paths in the order pytest receives them.
+    checkout-relative POSIX paths and optional nodes in the order pytest receives them.
     """
-    from molt.pytest_memory_guard_bootstrap import read_pytest_run
+    from molt.pytest_memory_guard_bootstrap import PytestTarget, read_pytest_run
 
     run = read_pytest_run(
         arguments,
@@ -710,7 +727,7 @@ def pytest_run_selections(arguments: Sequence[str], *, root: Path) -> tuple[str,
             "whose owning proof cells cannot be resolved"
         )
     checkout = root.resolve()
-    selections: dict[str, None] = {}
+    selections: dict[PytestTarget, None] = {}
     for target in run.effective.targets:
         candidate = Path(target.path)
         resolved = (
@@ -726,8 +743,8 @@ def pytest_run_selections(arguments: Sequence[str], *, root: Path) -> tuple[str,
             raise ValueError(
                 f"focused pytest selection {str(target)!r} is outside the checkout"
             ) from None
-        selections[relative] = None
-    return tuple(selections)
+        selections[PytestTarget(relative, target.node)] = None
+    return PytestRunSelection(tuple(selections), run.effective.filters_cases)
 
 
 def pytest_allocation_request(

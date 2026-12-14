@@ -230,7 +230,7 @@ fn test_stub_classify_heap() {
     let _abi_test = init();
     let h = hooks_or_stubs();
     let tag = unsafe { h.classify_heap(0) };
-    assert_eq!(tag, molt_cpython_abi::abi_types::MoltTypeTag::Other as u8);
+    assert_eq!(tag, molt_cpython_abi::abi_types::MoltTypeTag::Other);
 }
 
 #[test]
@@ -262,7 +262,8 @@ fn test_stub_number_hooks_fail_closed() {
             DecodedHandleResult::Error
         ));
     }
-    for op in 0..=molt_cpython_abi::hooks::NumberUnaryOp::Long as u32 {
+    for op in molt_cpython_abi::hooks::NumberUnaryOp::ALL {
+        let op = op as u32;
         assert!(matches!(
             unsafe { (h.number_unary_op)(op, 1) }.decode(),
             DecodedHandleResult::Error
@@ -335,9 +336,10 @@ fn numeric_mode_and_semantic_target_are_strict_hook_contracts() {
     for invalid in [2, u32::MAX] {
         assert_eq!(NumberOperationMode::from_abi(invalid), None);
     }
-    assert!(unsafe { (STUB_HOOKS.target_python_at_least)(3, 12) });
-    assert!(!unsafe { (STUB_HOOKS.target_python_at_least)(3, 13) });
-    assert!(!unsafe { (STUB_HOOKS.target_python_at_least)(4, 0) });
+    let version = unsafe { (STUB_HOOKS.target_python_version)() };
+    assert_eq!(version.major_minor(), (3, 12));
+    assert!(!version.at_least(3, 13));
+    assert!(!version.at_least(4, 0));
     use molt_cpython_abi::api::typeobj::BuiltinSlotNamespacePolicy;
     for (version, paired) in [
         ((3, 13), false),

@@ -1,20 +1,4 @@
-"""Tests for tools/gen_cpython_abi_layout.py — the single-authority layout gate.
-
-The CPython-ABI standalone tier (libmolt_cpython_abi) exposes traditional
-ob_refcnt/ob_type structs whose layout is authored ONCE in Rust repr(C) form at
-runtime/molt-cpython-abi/src/abi_types.rs. This generator emits a _Static_assert
-parity block from that authority, #included by the ABI Python.h, so a drift
-between the C header and the Rust authority the dylib operates on fails to compile
-(the D1 duplicate_authority poison's memory-unsafe half).
-
-Covered:
-  * the checked-in generated artifact is IN SYNC with the authority (--check green);
-  * the Rust authority parser extracts the canonical object-model structs;
-  * NEGATIVE CONTROL: mutating the authority (a new field / a reordered field)
-    changes the emitted parity block, i.e. the generator actually tracks the
-    authority rather than emitting a constant — a gate that cannot detect drift
-    is theater.
-"""
+"""Check the Python 3.15 ABI model, generated layouts and drift diagnostics."""
 
 from __future__ import annotations
 
@@ -26,6 +10,24 @@ import pytest
 from tools import gen_cpython_abi_layout
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _published_rust_layout_source() -> str:
+    gen = gen_cpython_abi_layout
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (
+            gen.AUTHORITY_RS,
+            gen.RUST_SCALAR_LAYOUT,
+            gen.RUST_BUFFER_LAYOUT,
+            gen.RUST_CAPSULE_LAYOUT,
+            gen.RUST_TYPE_ABI_LAYOUT,
+            gen.RUST_EXCEPTION_LAYOUT,
+            gen.RUST_DESCRIPTOR_LAYOUT,
+            gen.RUST_MODULE_LAYOUT,
+            gen.RUST_TYPE_SPEC_LAYOUT,
+        )
+    )
 
 
 def test_check_is_green_on_checked_in_artifact() -> None:
@@ -41,42 +43,49 @@ def test_check_is_green_on_checked_in_artifact() -> None:
 
 def test_authority_parser_extracts_object_model_structs() -> None:
     gen = gen_cpython_abi_layout
-    authority = gen.parse_rust_authority(gen.AUTHORITY_RS.read_text(encoding="utf-8"))
+    authority = gen.parse_rust_authority(_published_rust_layout_source())
     # The parser must find the object-model spine, with correct field categories.
     assert "PyObject" in authority
     pyobj = authority["PyObject"]
-    assert [f.name for f in pyobj.fields] == ["ob_refcnt", "ob_type"]
+    assert [f.name for f in pyobj.fields] == ["refcount", "ob_type"]
     assert [f.category for f in pyobj.fields] == [gen.WORD, gen.PTR]
     # PyTypeObject is the big one; it must parse every field (embedded ob_base +
-    # 49 tp_* fields = 50) without dropping the multi-line Option<fn> fields.
+    # 51 slot and metadata fields) without dropping multi-line Option<fn> fields.
     tp = authority["PyTypeObject"]
-    assert len(tp.fields) == 50, [f.name for f in tp.fields]
+    assert len(tp.fields) == 52, [f.name for f in tp.fields]
     assert tp.fields[0].name == "ob_base"
-    assert tp.fields[-1].name == "tp_watched"
-    assert tp.fields[-1].category == gen.BYTE
+    assert tp.fields[-2].name == "tp_versions_used"
+    assert tp.fields[-2].category == gen.I16
+    assert tp.fields[-1].name == "_tp_iteritem"
+    assert tp.fields[-1].category == gen.PTR
 
 
 def test_generated_header_pins_pyobject_and_pytypeobject_size() -> None:
     gen = gen_cpython_abi_layout
-    text = gen.build()
+    text = gen.generated_outputs()[gen.GENERATED_H]
     # PyObject is 2 words on LP64/LLP64 native (ob_refcnt + ob_type).
     assert "sizeof(PyObject) == 16u" in text
-    # PyTypeObject matches CPython 3.12 native size.
-    assert "sizeof(PyTypeObject) == 416u" in text
+    # PyTypeObject matches CPython 3.15 native size.
+    assert "sizeof(PyTypeObject) == 424u" in text
     assert "offsetof(PyTypeObject, tp_watched) == 408u" in text
     assert gen.GENERATED_BANNER in text
 
 
-def test_generated_header_pins_truthful_pylistobject_layout() -> None:
+def test_generated_sequence_header_pins_cpython_315_record_layout() -> None:
     gen = gen_cpython_abi_layout
-    text = gen.build()
-    # CPython 3.12: PyVarObject head followed by ob_item and allocated.
+    text = gen.generated_outputs()[gen.C_SEQUENCE_LAYOUT_H]
+    # CPython 3.15 list retains its separate item array and capacity.
     assert "sizeof(PyListObject) == 40u" in text
     assert "offsetof(PyListObject, ob_item) == 24u" in text
     assert "offsetof(PyListObject, allocated) == 32u" in text
     assert "sizeof(PyListObject) == 20u" in text
     assert "offsetof(PyListObject, ob_item) == 12u" in text
     assert "offsetof(PyListObject, allocated) == 16u" in text
+    # CPython 3.15 tuple inserts the hash before its inline item tail.
+    assert "offsetof(PyTupleObject, ob_hash) == 24u" in text
+    assert "offsetof(PyTupleObject, ob_item) == 32u" in text
+    assert "offsetof(PyTupleObject, ob_hash) == 12u" in text
+    assert "offsetof(PyTupleObject, ob_item) == 16u" in text
 
 
 def test_generated_header_pins_wasm32_ilp32_layout() -> None:
@@ -86,7 +95,7 @@ def test_generated_header_pins_wasm32_ilp32_layout() -> None:
     when the LP64-only header was compiled for wasm32 (the drift that blocked the
     numpy _multiarray_umath wasm seal rebuild)."""
     gen = gen_cpython_abi_layout
-    text = gen.build()
+    text = gen.generated_outputs()[gen.GENERATED_H]
     # Pointer-width model select must be present.
     assert "#if SIZEOF_VOID_P == 4" in text
     assert "#elif SIZEOF_LONG == 4" in text
@@ -94,9 +103,9 @@ def test_generated_header_pins_wasm32_ilp32_layout() -> None:
     # ILP32 pins: PyObject is 2 pointers = 8 bytes; ob_type at offset 4.
     assert "sizeof(PyObject) == 8u" in text
     assert "offsetof(PyObject, ob_type) == 4u" in text
-    # PyVarObject 12; PyTypeObject 208; tp_watched at 204 (half of the LP64 408).
+    # The 3.15 indexed iterator slot follows the packed metadata on ILP32.
     assert "sizeof(PyVarObject) == 12u" in text
-    assert "sizeof(PyTypeObject) == 208u" in text
+    assert "sizeof(PyTypeObject) == 212u" in text
     assert "offsetof(PyTypeObject, tp_watched) == 204u" in text
     # Both models are emitted for pointer-width-dependent structs.
     assert "sizeof(PyObject) == 16u" in text  # LP64 branch still present
@@ -107,13 +116,13 @@ def test_ilp32_and_lp64_layouts_derive_from_same_authority() -> None:
     (no second hand-maintained table). Mutating the authority must move BOTH the
     LP64 and the ILP32 emitted sizes in lock-step."""
     gen = gen_cpython_abi_layout
-    authority = gen.parse_rust_authority(gen.AUTHORITY_RS.read_text(encoding="utf-8"))
+    authority = gen.parse_rust_authority(_published_rust_layout_source())
     size64, _ = gen._compute_layout("PyObject", authority, gen._PTR_SIZE_LP64)
     size32, _ = gen._compute_layout("PyObject", authority, gen._PTR_SIZE_ILP32)
     assert (size64, size32) == (16, 8)
     tp64, off64 = gen._compute_layout("PyTypeObject", authority, 8, long_size=8)
     tp32, off32 = gen._compute_layout("PyTypeObject", authority, 4, long_size=4)
-    assert (tp64, tp32) == (416, 208)
+    assert (tp64, tp32) == (424, 212)
     # Every pointer-dependent offset scales; fixed-width leading field stays at 0.
     off64_map = dict(off64)
     off32_map = dict(off32)
@@ -123,7 +132,7 @@ def test_ilp32_and_lp64_layouts_derive_from_same_authority() -> None:
 
 def test_c_long_is_not_a_pointer_word_and_version_tag_is_unsigned_int() -> None:
     gen = gen_cpython_abi_layout
-    authority = gen.parse_rust_authority(gen.AUTHORITY_RS.read_text(encoding="utf-8"))
+    authority = gen.parse_rust_authority(_published_rust_layout_source())
     fields = {f.name: f.category for f in authority["PyTypeObject"].fields}
     assert fields["tp_flags"] == gen.LONG
     assert fields["tp_version_tag"] == gen.I32
@@ -158,14 +167,12 @@ def test_c_long_is_not_a_pointer_word_and_version_tag_is_unsigned_int() -> None:
     assert "sizeof(((PyTypeObject *)0)->tp_flags) == 8u" in text
 
 
-def test_negative_control_new_field_changes_emitted_layout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_negative_control_new_field_changes_emitted_layout() -> None:
     """Inject a synthetic extra field into the PyObject authority struct and prove
     the emitted parity block reflects the larger struct. If the generator emitted a
     constant, this would not change — proving the gate tracks the real authority."""
     gen = gen_cpython_abi_layout
-    real = gen.AUTHORITY_RS.read_text(encoding="utf-8")
+    real = _published_rust_layout_source()
     mutated = real.replace(
         "    pub ob_type: *mut PyTypeObject,\n}",
         "    pub ob_type: *mut PyTypeObject,\n    pub _synthetic_extra: Py_ssize_t,\n}",
@@ -175,7 +182,7 @@ def test_negative_control_new_field_changes_emitted_layout(
 
     authority = gen.parse_rust_authority(mutated)
     assert [f.name for f in authority["PyObject"].fields] == [
-        "ob_refcnt",
+        "refcount",
         "ob_type",
         "_synthetic_extra",
     ]
@@ -188,23 +195,19 @@ def test_negative_control_new_field_changes_emitted_layout(
 def test_negative_control_reordered_field_changes_offsets() -> None:
     """Reordering fields must change the emitted offsets (order is layout)."""
     gen = gen_cpython_abi_layout
-    real = gen.AUTHORITY_RS.read_text(encoding="utf-8")
-    # Swap ob_refcnt and ob_type in PyObject.
+    real = _published_rust_layout_source()
+    # Swap the complete reference-count word and ob_type in PyObject.
     mutated = real.replace(
-        "    pub ob_refcnt: Py_ssize_t,\n"
-        "\n"
-        "    /// Pointer to the type object. Points into our static type registry.\n"
-        "    pub ob_type: *mut PyTypeObject,",
-        "    pub ob_type: *mut PyTypeObject,\n    pub ob_refcnt: Py_ssize_t,",
+        "    pub refcount: CObjectRefcount,\n    pub ob_type: *mut PyTypeObject,",
+        "    pub ob_type: *mut PyTypeObject,\n    pub refcount: CObjectRefcount,",
         1,
     )
-    if mutated == real:
-        pytest.skip("abi_types.rs PyObject shape changed; update this negative control")
+    assert mutated != real, "failed to reorder fields in PyObject"
     authority = gen.parse_rust_authority(mutated)
     emitted = gen.emit_header(authority)
     # After the swap, ob_type is at 0 and ob_refcnt at 8.
     assert "offsetof(PyObject, ob_type) == 0u" in emitted
-    assert "offsetof(PyObject, ob_refcnt) == 8u" in emitted
+    assert "offsetof(PyObject, ob_refcnt) == 8u + _MOLT_CPYTHON_COUNT_OFFSET" in emitted
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -213,7 +216,7 @@ if __name__ == "__main__":  # pragma: no cover
 
 def test_generated_header_pins_physical_bound_method_vector_layout() -> None:
     gen = gen_cpython_abi_layout
-    text = gen.build()
+    text = gen.generated_outputs()[gen.C_CALLABLE_LAYOUT_H]
     # CPython classobject.h: object head, function, self, weakref head, vector.
     # Weakref capability is not implied by reserving its required layout field.
     assert "sizeof(PyMethodObject) == 48u" in text
@@ -229,7 +232,7 @@ def test_generated_header_pins_physical_bound_method_vector_layout() -> None:
 def test_shared_type_shell_projection_tracks_each_physical_owner(name: str) -> None:
     """A tail field must change both the shell extent and its generated oracle."""
     gen = gen_cpython_abi_layout
-    authority = gen.parse_rust_authority(gen.AUTHORITY_RS.read_text(encoding="utf-8"))
+    authority = gen.parse_rust_authority(_published_rust_layout_source())
     baseline = gen.emit_header(authority, type_shell=True)
     original = authority[name]
     authority[name] = gen.Struct(
@@ -248,12 +251,12 @@ def test_shared_type_shell_layout_is_the_public_and_linked_allocation_contract()
     gen = gen_cpython_abi_layout
     outputs = gen.generated_outputs()
     shared = outputs[gen.TYPE_LAYOUT_H]
-    # Independent CPython 3.12 C object.h allocation extents on LP64/LLP64.
-    assert "sizeof(PyTypeObject) == 416u" in shared
-    assert "sizeof(PyHeapTypeObject) == 920u" in shared
+    # CPython 3.15 Include/cpython/object.h allocation extents on LP64/LLP64.
+    assert "sizeof(PyTypeObject) == 424u" in shared
+    assert "sizeof(PyHeapTypeObject) == 944u" in shared
     assert "sizeof(PyNumberMethods) == 288u" in shared
     assert "sizeof(PySequenceMethods) == 80u" in shared
-    assert "offsetof(PyHeapTypeObject, ht_name) == 856u" in shared
-    assert "offsetof(PyHeapTypeObject, _spec_cache) == 904u" in shared
-    assert "sizeof(PyTypeObject) == 208u" in shared
+    assert "offsetof(PyHeapTypeObject, ht_name) == 864u" in shared
+    assert "offsetof(PyHeapTypeObject, _spec_cache) == 920u" in shared
+    assert "sizeof(PyTypeObject) == 212u" in shared
     assert gen.TYPE_LAYOUT_H.read_text(encoding="utf-8") == shared

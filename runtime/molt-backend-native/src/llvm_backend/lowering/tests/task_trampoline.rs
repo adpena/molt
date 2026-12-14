@@ -263,7 +263,8 @@ fn molt_refcount_admission() -> u64 { 0 }
 
 // This provider owns a stable record and the token header passed through every
 // compiled/runtime entry. No TLS lookup supplies either address.
-static FIXTURE_THREAD_RECORD: [u64; 16] = [0; 16];
+@THREAD_RECORD_STORAGE@
+static mut FIXTURE_THREAD_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 fn fixture_thread_record() -> u64 { core::ptr::addr_of!(FIXTURE_THREAD_RECORD) as u64 }
 
 #[export_name = "molt_inc_ref_obj@EXECUTION_SUFFIX@"]
@@ -311,8 +312,8 @@ pub extern "C" fn molt_func_new_closure_attached(context: u64, poll: u64, entry:
 pub extern "C" fn molt_task_new_attached(context: u64, poll: u64, extent: u64, kind: u64, function: u64) -> u64 {
     assert_eq!(context, fixed_execution_context(), "molt_task_new forwards its attached context");
     // A trampoline names the function its caller published as the pending
-    // invocation (the thread record's word at offset 8).
-    assert_eq!(function, unsafe { core::ptr::addr_of!(FIXTURE_THREAD_RECORD).cast::<u64>().add(1).read() });
+    // invocation.
+    assert_eq!(function, unsafe { *FixtureThreadRecord::invocation(core::ptr::addr_of_mut!(FIXTURE_THREAD_RECORD)) });
     molt_task_new(poll, extent, kind)
 }
 

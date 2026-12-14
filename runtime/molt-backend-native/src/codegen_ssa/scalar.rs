@@ -437,7 +437,7 @@ pub(crate) mod tests {
             self.refcounts.push((site, word));
         }
         fn refcount_admission(&mut self) -> u64 {
-            molt_codegen_abi::inline_refcount::CompiledRefcountAdmission::Runtime as u64
+            molt_codegen_abi::CompiledRefcountAdmission::Runtime as u64
         }
         fn profile_enabled(&mut self) -> u64 {
             u64::from(self.profile_enabled)

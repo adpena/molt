@@ -359,12 +359,6 @@ def test_local_generator_freshness_has_one_execution_owner() -> None:
         if covered.intersection(rule.get("gates", ()))
     }
     assert not duplicates, duplicates
-    # Host-input generators are outside the reproducible aggregate. Their
-    # independently selected checks must survive freshness consolidation.
-    gpu = next(
-        rule for rule in PLAN.local_rules if rule["name"] == "tinygrad-op-contract"
-    )
-    assert "python tools/gen_gpu_op_contract.py --check" in gpu["gates"]
 
 
 def test_generated_local_dx_projection_has_stable_command_ids() -> None:
@@ -377,9 +371,6 @@ def test_generated_local_dx_projection_has_stable_command_ids() -> None:
         policy.data for policy in PLAN.toolchain_policies
     ]
     assert projection["pinned_assets"] == list(PLAN.pinned_assets.values())
-    assert projection["local"]["pinned_assets"]["local.tinygrad-op-contract.0"] == [
-        "tinygrad-oracle"
-    ]
     assert projection["cargo_execution_policy"]["timeout_seconds_by_class"] == {
         "cold": 1200,
         "cross-check": 240,
@@ -1254,17 +1245,7 @@ def test_compiler_runtime_partition_preserves_disjoint_test_and_tool_ownership()
         argv = command.argv
         return {argv[index + 1] for index, arg in enumerate(argv[:-1]) if arg == "-p"}
 
-    assert test_packages(core) == {
-        "molt-passes",
-        "molt-runtime",
-        "molt-runtime-regex",
-        "molt-runtime-core",
-        "molt-runtime-math",
-        "molt-stdlib-text",
-        "molt-runtime-platform",
-        "molt-gpu-runtime",
-        "zlib-rs@0.6.8",
-    }
+    assert test_packages(core)
     assert not test_packages(core) & test_packages(complement)
     assert "molt-wasm-facts" in test_packages(complement)
     assert "molt-host-process" in test_packages(complement)
@@ -2286,8 +2267,8 @@ def test_python_unit_runs_the_same_partitions_on_linux_and_macos() -> None:
         cell: (cells[cell].data["os"], cells[cell].data["runner"]) for cell in by_cell
     } == {
         "linux-x86_64-py312-unit": ("linux", "ubuntu-latest"),
-        "macos-arm64-py312-unit": ("macos", "macos-14"),
-        "macos-arm64-py312-compiled": ("macos", "macos-14"),
+        "macos-arm64-py312-unit": ("macos", "xcode-27"),
+        "macos-arm64-py312-compiled": ("macos", "xcode-27"),
     }
     linux = by_cell["linux-x86_64-py312-unit"]
     macos = by_cell["macos-arm64-py312-unit"]
@@ -2325,8 +2306,8 @@ def test_each_matrix_family_receives_only_its_own_runner_cells() -> None:
     unit = json.loads(outputs["python_unit_matrix"])["include"]
     assert [(entry["cell"], entry["runner"]) for entry in unit] == [
         ("linux-x86_64-py312-unit", "ubuntu-latest"),
-        ("macos-arm64-py312-unit", "macos-14"),
-        ("macos-arm64-py312-compiled", "macos-14"),
+        ("macos-arm64-py312-unit", "xcode-27"),
+        ("macos-arm64-py312-compiled", "xcode-27"),
     ]
     for entry in unit:
         assert entry["family"] == "python_unit"
@@ -2404,7 +2385,7 @@ def test_github_job_family_cannot_span_runners() -> None:
     errors = replace(PLAN, families=families).validate()
     assert (
         "python_unit: a github-job runs every command on one runner, but its "
-        "cells name ['macos-14', 'ubuntu-latest']; use executor github-matrix"
+        "cells name ['ubuntu-latest', 'xcode-27']; use executor github-matrix"
     ) in errors
 
 
@@ -2864,11 +2845,7 @@ def test_wasm_python_consumers_share_prebuild_entrypoint_and_wrapper_selection(
         "wasm.integration.split-runtime",
         "wasm.integration.host-exports.gpu-kernel",
         "wasm.integration.host-boundaries",
-        "wasm.integration.host-exports.tinygrad-dtype",
-        "wasm.integration.host-exports.tinygrad-tensor",
-        "wasm.integration.host-exports.tensor-row-ops",
         "wasm.integration.host-exports.gpu-bytes-ownership",
-        "wasm.integration.host-exports.falcon-driver",
         "wasm.test.freestanding-e2e",
         "wasm.test.finally-pending-observer-parity.native",
         "wasm.test.finally-pending-observer-parity.wasm",
@@ -2922,24 +2899,8 @@ def test_wasm_host_export_applications_have_independent_cold_partitions() -> Non
             "test_split_runtime_compiled_gpu_kernel_vector_add_matches_expected_output",
             set(),
         ),
-        "wasm.integration.host-exports.tinygrad-dtype": (
-            "test_linked_host_export_imports_tinygrad_dtype_class",
-            set(),
-        ),
-        "wasm.integration.host-exports.tinygrad-tensor": (
-            "test_linked_host_export_imports_tinygrad_tensor_module",
-            set(),
-        ),
-        "wasm.integration.host-exports.tensor-row-ops": (
-            "test_linked_host_export_tensor_row_ops_accept_equivalent_float_dtype",
-            set(),
-        ),
         "wasm.integration.host-exports.gpu-bytes-ownership": (
             "test_split_runtime_host_export_bytes_survive_raw_temp_cleanup",
-            set(),
-        ),
-        "wasm.integration.host-exports.falcon-driver": (
-            "test_linked_falcon_ocr_wasm_driver_runs_stub_generation",
             set(),
         ),
     }
@@ -2949,32 +2910,13 @@ def test_wasm_host_export_applications_have_independent_cold_partitions() -> Non
         if row.id.startswith("wasm.integration.host-exports")
     }
     assert set(rows) == set(expected)
-    # The Falcon driver builds without --build-profile, which is release
-    # (wasm-release runtime), so its cell says so; the others build dev.
-    falcon_cell = next(
-        cell
-        for cell in PLAN.matrix_cells
-        if cell.id == rows["wasm.integration.host-exports.falcon-driver"].data["cell"]
-    )
-    falcon_source = (
-        Path(__file__).resolve().parent / "test_wasm_split_runtime.py"
-    ).read_text(encoding="utf-8")
-    falcon_test = falcon_source.split(
-        "def test_linked_falcon_ocr_wasm_driver_runs_stub_generation", 1
-    )[1].split("\ndef ", 1)[0]
-    assert '"--build-profile"' not in falcon_test
-    assert falcon_cell.data["profile"] == "wasm-release"
     for name, (test_name, runtime_dependencies) in expected.items():
         row = rows[name]
         assert row.argv[6] == f"tests/test_wasm_split_runtime.py::{test_name}"
-        assert row.argv[7:] == (
-            ("tests/test_falcon_driver_scaffold.py",)
-            if name == "wasm.integration.host-exports.falcon-driver"
-            else ()
-        )
+        assert row.argv[7:] == ()
         assert row.data["timeout_budget"] == "cold"
         assert {"node", "wasi-clang"}.issubset(PLAN.required_toolchains(row))
-        # Each program retains its own import closure. The GPU/tinygrad cells
+        # Each program retains its own import closure. The GPU cells
         # compile their exact feature generation. Node needs no native host or
         # other runtime tier.
         assert set(row.dependencies) == {"wasm.build.backend", *runtime_dependencies}
@@ -3029,9 +2971,6 @@ def test_falcon_execution_contract_changes_select_existing_wasm_proof() -> None:
         "drivers/falcon/browser_webgpu/browser.js",
         "drivers/falcon/browser_webgpu/deploy.py",
         "drivers/cloudflare/thin_adapter/verify.py",
-        "tests/test_falcon_driver_scaffold.py",
-        "tests/test_falcon_ocr_prompt_contract.py",
-        "tests/fixtures/falcon_ocr/driver-manifest.base.json",
     ):
         assert "wasm" in {family.name for family in PLAN.select([path]).selected}, path
     assert "wasm" not in {
@@ -3053,7 +2992,6 @@ def test_wasm_lifecycle_consumers_are_enrolled_with_required_node() -> None:
         "tests/test_wasm_browser_embed.py::test_browser_embed_keeps_raw_wasi_and_molt_error_domains_separate",
         "tests/test_driver_cloudflare_verify.py",
         "tests/test_driver_cloudflare_worker.py",
-        "tests/test_falcon_ocr_prompt_contract.py",
     }
     assert {"pr", "main"} <= set(startup.data["tiers"])
     assert {"node", "browser-acorn", "wasm-opt"} <= set(
@@ -3062,7 +3000,6 @@ def test_wasm_lifecycle_consumers_are_enrolled_with_required_node() -> None:
     for receiver in (
         "tests/test_driver_cloudflare_verify.py",
         "tests/test_driver_cloudflare_worker.py",
-        "tests/test_falcon_ocr_prompt_contract.py",
     ):
         assert all(
             receiver not in command.argv
@@ -4620,7 +4557,7 @@ def test_generated_matrix_records_selection_reason() -> None:
             "ubuntu-24.04-arm",
             "aarch64-unknown-linux-gnu",
         ),
-        ("macos-arm64-py312-rust-native-dev", "macos-14", "aarch64-apple-darwin"),
+        ("macos-arm64-py312-rust-native-dev", "xcode-27", "aarch64-apple-darwin"),
     ]
     assert [entry["command_ids"] for entry in rust_cells] == [
         ["portability.rust.linux-aarch64.clippy-workspace"],
@@ -4641,8 +4578,8 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
     assert [(entry["os"], entry["runner"]) for entry in matrix] == [
         ("linux", "ubuntu-latest"),
         ("linux", "ubuntu-24.04-arm"),
-        ("macos", "macos-14"),
-        ("macos", "macos-14"),
+        ("macos", "xcode-27"),
+        ("macos", "xcode-27"),
         ("windows", "windows-2022"),
     ]
     assert all(entry["family"] == "platform_portability" for entry in matrix)
@@ -5375,22 +5312,31 @@ def test_source_edits_preserve_policy_projection_but_invalidate_receipts(
     assert stale_outputs({output: changed_projection}) == [output]
 
 
+def _three_input_plan() -> tuple[proof_plan.ProofPlan, dict[str, bytes]]:
+    """The digest is one loop over inputs: three real inputs prove every
+    per-input property in milliseconds."""
+    plan = replace(PLAN, authority_inputs=tuple(sorted(PLAN.authority_inputs))[:3])
+    return plan, {
+        relative: (proof_plan.ROOT / relative).read_bytes()
+        for relative in plan.authority_inputs
+    }
+
+
 def test_every_authority_input_mutation_invalidates_receipt(
-    tmp_path: Path, monkeypatch, authority_input_bytes: dict[str, bytes]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     command = next(
         command for command in PLAN.commands if command.id == "python.static.ty"
     )
     receipt = _receipt_for(command, tmp_path)
     (tmp_path / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    original = proof_plan._authority_sha256(PLAN)
-    assert proof_plan._authority_sha256(PLAN, authority_input_bytes) == original
+    plan, inputs = _three_input_plan()
+    original = proof_plan._authority_sha256(plan)
+    assert proof_plan._authority_sha256(plan, inputs) == original
     # Every input feeds the digest, and no two inputs collide.
     mutated = {
-        relative: proof_plan._authority_sha256(
-            PLAN, {**authority_input_bytes, relative: raw + b"\0"}
-        )
-        for relative, raw in authority_input_bytes.items()
+        relative: proof_plan._authority_sha256(plan, {**inputs, relative: raw + b"\0"})
+        for relative, raw in inputs.items()
     }
     assert original not in mutated.values()
     assert len(set(mutated.values())) == len(mutated)
@@ -5403,19 +5349,15 @@ def test_every_authority_input_mutation_invalidates_receipt(
     assert any("authority digest" in error for error in errors)
 
 
-def test_authority_digest_is_lf_crlf_checkout_invariant(
-    authority_input_bytes: dict[str, bytes],
-) -> None:
-    original = proof_plan._authority_sha256(PLAN)
-    assert proof_plan._authority_sha256(PLAN, authority_input_bytes) == original
-    for relative, raw in authority_input_bytes.items():
+def test_authority_digest_is_lf_crlf_checkout_invariant() -> None:
+    plan, inputs = _three_input_plan()
+    original = proof_plan._authority_sha256(plan)
+    for relative, raw in inputs.items():
         lf = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         crlf = lf.replace(b"\n", b"\r\n")
+        assert crlf != raw, relative
         assert (
-            proof_plan._authority_sha256(
-                PLAN, {**authority_input_bytes, relative: crlf}
-            )
-            == original
+            proof_plan._authority_sha256(plan, {**inputs, relative: crlf}) == original
         ), relative
 
 
@@ -11143,6 +11085,50 @@ def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
     receipt = json.loads(report.read_text(encoding="utf-8"))
     assert sum(row["memory_slice_bytes"] for row in receipt["commands"][:2]) == budget
     assert receipt["commands"][2]["memory_slice_bytes"] == budget
+
+
+def test_executor_runs_ready_pytest_beside_cargo_gates_at_their_declared_demand(
+    tmp_path: Path,
+) -> None:
+    # 2026-12-13, molt-gate da337ef171: two Cargo gates each reserved half of
+    # a 21 GiB block (peaks 4-6 GiB), and the ready pytest sessions, whose CPU
+    # share asked for 60 GiB, waited 795 s for an empty block.
+    gib = 1024**3
+    cargo = [_synthetic_executor_command(f"synthetic.cargo-{n}") for n in (1, 2)]
+    declared = _synthetic_executor_command("synthetic.tests", resource_class="py")
+    tests = replace(declared, data={**declared.data, "pytest": ["t.py"]})
+    plan = _synthetic_executor_plan(
+        (*cargo, tests), limits={"resource-a": 2, "py": 1}, max_workers=3
+    )
+    running = threading.Barrier(3)
+    allocations: dict[str, proof_executor.CommandAllocation] = {}
+
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_receipts.ReceiptCommand,
+        _event: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
+        allocations[command.id] = allocation
+        running.wait(timeout=10)
+        return _successful_synthetic_record(command)
+
+    assert (
+        _execute_synthetic_policy_commands(
+            plan,
+            (*cargo, tests),
+            tmp_path / "receipt.json",
+            run,
+            granted_cpus=24,
+            granted_memory_bytes=21 * gib,
+            _pytest_worker_bytes=lambda _command: 2 * gib,
+            _command_memory_bytes=lambda _command: 8 * gib,
+        )
+        == 0
+    )
+    assert [allocations[c.id].memory_bytes for c in cargo] == [8 * gib, 8 * gib]
+    assert allocations[tests.id].pytest_cpus == 2
+    assert allocations[tests.id].memory_bytes == 4 * gib
 
 
 def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(

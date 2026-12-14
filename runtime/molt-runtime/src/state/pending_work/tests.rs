@@ -47,7 +47,7 @@ fn take_reports_and_clears_only_its_own_request() {
     assert!(!word.take(PendingWorkKind::GilDropRequest));
     assert_eq!(
         word.0.load(Ordering::Relaxed),
-        PendingWorkKind::Signals as u32
+        PendingWorkKind::Signals.mask()
     );
 }
 
@@ -98,7 +98,7 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
         };
         enqueue();
         assert_ne!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
             0
         );
         let origin = crate::state::runtime_state::RuntimeWorkerOrigin::new(state);
@@ -123,7 +123,7 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
             "a worker cannot dispatch the main thread's C call"
         );
         assert_ne!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
             0,
             "a worker cannot clear main-thread-only work"
         );
@@ -135,14 +135,14 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
         }
         assert_eq!(CALLBACKS.load(Ordering::Relaxed), 1);
         assert_eq!(
-            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls as u32,
+            word.load(Ordering::Relaxed) & PendingWorkKind::PendingCalls.mask(),
             0
         );
 
         enqueue();
         // Mutation control: remove just the producer's notification. Real
         // queued work remains, but the inline word gate cannot discover it.
-        word.fetch_and(!(PendingWorkKind::PendingCalls as u32), Ordering::AcqRel);
+        word.fetch_and(!PendingWorkKind::PendingCalls.mask(), Ordering::AcqRel);
         if word.load(Ordering::Relaxed) != 0 {
             crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(
                 py,
@@ -157,6 +157,57 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
 }
 
 #[test]
+fn failed_call_defers_pending_callback_through_both_exception_observers() {
+    use crate::builtins::exceptions::{
+        molt_async_work_poll_and_exception_last_pending_attached_body,
+        molt_async_work_poll_and_exception_pending_attached_body,
+        molt_exception_last_pending_attached_body,
+    };
+    use molt_cpython_abi::api::{errors::PyErr_Clear, pending_calls::Py_AddPendingCall};
+    use std::sync::atomic::AtomicUsize;
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn clear_error(_: *mut std::ffi::c_void) -> i32 {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { PyErr_Clear() };
+        0
+    }
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    crate::with_gil_entry_nopanic!(py, {
+        CALLS.store(0, Ordering::Relaxed);
+        let work = &crate::runtime_state(py).pending_work;
+        let pending_calls = PendingWorkKind::PendingCalls as u32;
+        assert_eq!(
+            unsafe { Py_AddPendingCall(Some(clear_error), std::ptr::null_mut()) },
+            0
+        );
+        crate::object::ops_sys::molt_raise_recursion_error_attached_body(py);
+        let original = molt_exception_last_pending_attached_body(py);
+        assert!(crate::MoltObject::from_bits(original).as_ptr().is_some());
+
+        assert_eq!(
+            molt_async_work_poll_and_exception_pending_attached_body(py),
+            1
+        );
+        let observed = molt_async_work_poll_and_exception_last_pending_attached_body(py);
+        assert_eq!(observed, original);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        assert_ne!(work.0.load(Ordering::Relaxed) & pending_calls, 0);
+
+        crate::clear_exception(py);
+        crate::dec_ref_bits(py, observed);
+        crate::dec_ref_bits(py, original);
+        assert_eq!(
+            molt_async_work_poll_and_exception_pending_attached_body(py),
+            0
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(work.0.load(Ordering::Relaxed) & pending_calls, 0);
+    });
+}
+
+#[test]
 fn interrupt_publication_reaches_inline_gate_before_exception_is_raised() {
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     crate::with_gil_entry_nopanic!(py, {
@@ -167,7 +218,7 @@ fn interrupt_publication_reaches_inline_gate_before_exception_is_raised() {
         );
         assert!(!crate::exception_pending(py));
         assert_ne!(
-            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals as u32,
+            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals.mask(),
             0
         );
         assert_eq!(
@@ -184,7 +235,7 @@ fn interrupt_publication_reaches_inline_gate_before_exception_is_raised() {
         );
         crate::builtins::exceptions::molt_exception_clear_attached_body(py);
         assert_eq!(
-            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals as u32,
+            state.pending_work.0.load(Ordering::Relaxed) & PendingWorkKind::Signals.mask(),
             0
         );
     });
@@ -205,14 +256,14 @@ fn allocation_pressure_notifies_the_inline_gate_and_service_collects_it() {
         assert_eq!(state.gc.generation_stats()[0].collections, before);
         assert_ne!(
             state.pending_work.0.load(Ordering::Relaxed)
-                & PendingWorkKind::GarbageCollection as u32,
+                & PendingWorkKind::GarbageCollection.mask(),
             0
         );
         crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(py);
         assert_eq!(state.gc.generation_stats()[0].collections, before + 1);
         assert_eq!(
             state.pending_work.0.load(Ordering::Relaxed)
-                & PendingWorkKind::GarbageCollection as u32,
+                & PendingWorkKind::GarbageCollection.mask(),
             0
         );
         for ptr in roots {
