@@ -330,7 +330,8 @@ impl<'t> Emitter<'t> {
         let has_throw = self.emit_value(OpKind::IsNot, [thrown.clone(), none.clone()], pos);
         let mut branch = OpIR::new(OpKind::If);
         branch.args = Some(vec![has_throw]);
-        branch.type_hint = Some("bool".into());
+        branch.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(branch, pos);
         self.store_task_word(throw_offset, none.clone(), pos);
         self.raise_origin(thrown, pos);
@@ -380,7 +381,7 @@ impl<'t> Emitter<'t> {
         let done = self.iteration_result(&pair, one, pos);
         let mut stop = OpIR::new(OpKind::LoopBreakIfTrue);
         stop.args = Some(vec![done]);
-        stop.type_hint = Some("bool".into());
+        stop.type_hint = crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(stop, pos);
         let zero = self.int(0);
         let item = self.iteration_result(&pair, zero, pos);
@@ -472,7 +473,8 @@ impl<'t> Emitter<'t> {
         self.forward_exception(outer, pos);
         let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
         exhausted.args = Some(vec![done]);
-        exhausted.type_hint = Some("bool".into());
+        exhausted.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(exhausted, pos);
         self.emit_label(OpKind::Jump, outer, pos);
         self.emit_label(OpKind::Label, ready, pos);

@@ -27,6 +27,7 @@ use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
 use molt_discovery::catalog_generated::{ContainerMethod, DictLookup, SyntaxMember};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
+use molt_discovery::facts::result::Kind as ResultKind;
 use molt_discovery::{
     BoolOp, CmpOp, Constant, ConversionFlag, Ctx, Node, NodeId, Position, SourceKey, TargetMinor,
     Tree, UnaryOp,
@@ -41,6 +42,11 @@ use molt_ir::tir::op_kinds_generated::{
 };
 use molt_ir::{CallArgumentForm, OpIR, OpKind, ParameterCustody};
 use serde::{Serialize, Serializer, ser::SerializeMap};
+
+/// The SimpleIR type hint of a value whose builtin kind the emitter proves.
+pub(crate) fn kind_hint(kind: ResultKind) -> Option<String> {
+    Some(kind.name().to_owned())
+}
 
 /// Only source nodes that introduced callable activations appear in the census.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1110,7 +1116,7 @@ impl<'t> Emitter<'t> {
     fn begin_if(&mut self, truth: String, pos: Option<Position>) {
         let mut op = OpIR::new(OpKind::If);
         op.args = Some(vec![truth]);
-        op.type_hint = Some("bool".into());
+        op.type_hint = kind_hint(ResultKind::Bool);
         self.push(op, pos);
     }
 
@@ -1257,7 +1263,7 @@ impl<'t> Emitter<'t> {
         let done = self.iteration_result(&pair, done, Some(pos));
         let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
         exhausted.args = Some(vec![done]);
-        exhausted.type_hint = Some("bool".into());
+        exhausted.type_hint = kind_hint(ResultKind::Bool);
         self.push(exhausted, Some(pos));
         let value = self.iteration_result(&pair, item, Some(pos));
         self.assign_target(target, value, pos)?;
@@ -1267,7 +1273,7 @@ impl<'t> Emitter<'t> {
     fn iteration_result(&mut self, pair: &str, index: String, pos: Option<Position>) -> String {
         let mut op = OpIR::new(OpKind::Index);
         op.args = Some(vec![pair.to_owned(), index]);
-        op.cold_mut().container_type = Some("tuple".into());
+        op.cold_mut().container_type = Some(ResultKind::Tuple.name().to_owned());
         self.value(op, pos).name
     }
 
@@ -1297,7 +1303,7 @@ impl<'t> Emitter<'t> {
         let keep_going = self.condition(test)?;
         let mut done = OpIR::new(OpKind::LoopBreakIfFalse);
         done.args = Some(vec![keep_going.name]);
-        done.type_hint = Some("bool".into());
+        done.type_hint = kind_hint(ResultKind::Bool);
         self.push(done, Some(pos));
         self.finish_loop(body, orelse, entry, None, pos)
     }
@@ -2580,12 +2586,12 @@ impl<'t> Emitter<'t> {
                 ctx: Ctx::Load,
             }
             | Node::Set { elts } => {
-                let (kind, hint) = match self.tree.node(id) {
-                    Node::Tuple { .. } => (OpKind::TupleNew, "tuple"),
-                    Node::List { .. } => (OpKind::ListNew, "list"),
-                    _ => (OpKind::SetNew, "set"),
+                let kind = match self.tree.node(id) {
+                    Node::Tuple { .. } => OpKind::TupleNew,
+                    Node::List { .. } => OpKind::ListNew,
+                    _ => OpKind::SetNew,
                 };
-                self.sequence_display(kind, hint, elts, None, pos)
+                self.sequence_display(kind, elts, None, pos)
             }
             Node::Dict { keys, values } => self.dict_display(keys, values, pos),
             Node::Call {
@@ -2603,7 +2609,6 @@ impl<'t> Emitter<'t> {
     fn sequence_display(
         &mut self,
         kind: OpKind,
-        hint: &str,
         elts: &[NodeId],
         trailing: Option<String>,
         pos: Option<Position>,
@@ -2621,17 +2626,17 @@ impl<'t> Emitter<'t> {
         }
         if prefix == elts.len() {
             operands.extend(trailing);
-            return Ok(self.collection(kind, hint, operands, pos));
+            return Ok(self.collection(kind, operands, pos));
         }
         let (collection, add, extend) = if kind == OpKind::SetNew {
             (
-                self.collection(kind, hint, operands, pos),
+                self.collection(kind, operands, pos),
                 OpKind::SetAdd,
                 OpKind::SetUpdate,
             )
         } else {
             (
-                self.collection(OpKind::ListNew, "list", operands, pos),
+                self.collection(OpKind::ListNew, operands, pos),
                 OpKind::ListAppend,
                 OpKind::ListExtend,
             )
@@ -2668,9 +2673,8 @@ impl<'t> Emitter<'t> {
         let mut start = 0;
         while start < keys.len() {
             if keys[start].is_none() {
-                let target = result.get_or_insert_with(|| {
-                    self.collection(OpKind::DictNew, "dict", Vec::new(), pos)
-                });
+                let target =
+                    result.get_or_insert_with(|| self.collection(OpKind::DictNew, Vec::new(), pos));
                 let source = self.captured_expression(values[start])?;
                 self.emit_effect(OpKind::DictUnpack, [target.name.clone(), source.name], pos);
                 start += 1;
@@ -2687,8 +2691,7 @@ impl<'t> Emitter<'t> {
             }
             let large = 2 * (end - start) > STACK_USE_GUIDELINE;
             let mut pairs = Vec::new();
-            let incremental =
-                large.then(|| self.collection(OpKind::DictNew, "dict", Vec::new(), pos));
+            let incremental = large.then(|| self.collection(OpKind::DictNew, Vec::new(), pos));
             for i in start..end {
                 let key = self.captured_expression(keys[i].expect("explicit dictionary key"))?;
                 let value = self.captured_expression(values[i])?;
@@ -2702,8 +2705,7 @@ impl<'t> Emitter<'t> {
                     pairs.extend([key.name, value.name]);
                 }
             }
-            let part =
-                incremental.unwrap_or_else(|| self.collection(OpKind::DictNew, "dict", pairs, pos));
+            let part = incremental.unwrap_or_else(|| self.collection(OpKind::DictNew, pairs, pos));
             if let Some(dict) = &result {
                 self.emit_effect(OpKind::DictUnpack, [dict.name.clone(), part.name], pos);
             } else {
@@ -2711,19 +2713,26 @@ impl<'t> Emitter<'t> {
             }
             start = end;
         }
-        Ok(result.unwrap_or_else(|| self.collection(OpKind::DictNew, "dict", Vec::new(), pos)))
+        Ok(result.unwrap_or_else(|| self.collection(OpKind::DictNew, Vec::new(), pos)))
     }
 
+    /// A display's result kind follows from its constructor alone.
     fn collection(
         &mut self,
         kind: OpKind,
-        hint: &str,
         operands: Vec<String>,
         pos: Option<Position>,
     ) -> Operand {
+        let result = match kind {
+            OpKind::TupleNew => ResultKind::Tuple,
+            OpKind::ListNew => ResultKind::List,
+            OpKind::SetNew => ResultKind::Set,
+            OpKind::DictNew => ResultKind::Dict,
+            _ => unreachable!("collection constructor"),
+        };
         let mut op = OpIR::new(kind);
         op.args = Some(operands);
-        op.type_hint = Some(hint.into());
+        op.type_hint = Some(result.name().to_owned());
         self.value(op, pos)
     }
 
@@ -2794,7 +2803,6 @@ impl<'t> Emitter<'t> {
         }
         let items = self.collection(
             OpKind::TupleNew,
-            "tuple",
             parts.into_iter().map(|part| part.name).collect(),
             pos,
         );

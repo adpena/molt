@@ -21,24 +21,19 @@ impl Emitter<'_> {
     pub(super) fn comprehension(&mut self, id: NodeId) -> Lowered<Operand> {
         let tree = self.tree;
         let pos = tree.position(id).ok_or(BodyRefusal::Expression)?;
-        let (kind, hint, insert, generators) = match tree.node(id) {
+        let (kind, insert, generators) = match tree.node(id) {
             Node::ListComp { elt, generators } | Node::SetComp { elt, generators } => {
                 let list = matches!(tree.node(id), Node::ListComp { .. });
-                let (kind, hint, add, extend) = if list {
-                    (
-                        OpKind::ListNew,
-                        "list",
-                        OpKind::ListAppend,
-                        OpKind::ListExtend,
-                    )
+                let (kind, add, extend) = if list {
+                    (OpKind::ListNew, OpKind::ListAppend, OpKind::ListExtend)
                 } else {
-                    (OpKind::SetNew, "set", OpKind::SetAdd, OpKind::SetUpdate)
+                    (OpKind::SetNew, OpKind::SetAdd, OpKind::SetUpdate)
                 };
                 let insert = match tree.node(*elt) {
                     Node::Starred { value, .. } => Insert::Single(extend, *value),
                     _ => Insert::Single(add, *elt),
                 };
-                (kind, hint, insert, generators)
+                (kind, insert, generators)
             }
             Node::DictComp {
                 key,
@@ -49,7 +44,7 @@ impl Emitter<'_> {
                     Some(value) => Insert::Pair(*key, *value),
                     None => Insert::Single(OpKind::DictUnpack, *key),
                 };
-                (OpKind::DictNew, "dict", insert, generators)
+                (OpKind::DictNew, insert, generators)
             }
             _ => unreachable!("materialized comprehension"),
         };
@@ -142,7 +137,7 @@ impl Emitter<'_> {
             };
             self.inline_slots.push((name, target));
         }
-        let result = self.collection(kind, hint, Vec::new(), Some(pos));
+        let result = self.collection(kind, Vec::new(), Some(pos));
         self.generate_items(
             generators,
             iterator,

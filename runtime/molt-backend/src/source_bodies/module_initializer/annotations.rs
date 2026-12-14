@@ -7,7 +7,7 @@ use molt_ir::{OpIR, OpKind};
 
 impl<'t> Emitter<'t> {
     pub(super) fn setup_string_annotations(&mut self, namespace: String, pos: Option<Position>) {
-        let key = self.string("__annotations__");
+        let key = self.string(molt_codegen_abi::NameId::DunderAnnotations.as_str());
         let missing = self.value(OpIR::new(OpKind::Missing), None).name;
         let existing = self.runtime_call(
             RuntimeFn::NamespaceGet,
@@ -17,7 +17,8 @@ impl<'t> Emitter<'t> {
         let absent = self.emit_value(OpKind::Is, [existing, missing], pos);
         let mut branch = OpIR::new(OpKind::If);
         branch.args = Some(vec![absent]);
-        branch.type_hint = Some("bool".into());
+        branch.type_hint =
+            crate::source_bodies::kind_hint(molt_discovery::facts::result::Kind::Bool);
         self.push(branch, pos);
         let annotations = self.emit_value(OpKind::DictNew, [], pos);
         self.emit_effect(OpKind::StoreIndex, [namespace, key, annotations], pos);
@@ -53,7 +54,13 @@ impl<'t> Emitter<'t> {
                 .push((name, annotation));
             return Ok(());
         };
-        let annotations = self.load_source_name(module, "__annotations__", pos)?.name;
+        let annotations = self
+            .load_source_name(
+                module,
+                molt_codegen_abi::NameId::DunderAnnotations.as_str(),
+                pos,
+            )?
+            .name;
         let key = self.string(name);
         self.emit_effect(OpKind::StoreIndex, [annotations, key, result], pos);
         Ok(())

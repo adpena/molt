@@ -678,9 +678,7 @@ impl<'t> Emitter<'t> {
         position: Position,
     ) -> Lowered<()> {
         let pos = Some(position);
-        let raised = self
-            .collection(OpKind::ListNew, "list", Vec::new(), pos)
-            .name;
+        let raised = self.collection(OpKind::ListNew, Vec::new(), pos).name;
         let mut rest = original.clone();
         let failed = self.exception_label;
         let none = self.literal(&Constant::None, pos).name;

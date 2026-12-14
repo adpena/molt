@@ -206,7 +206,7 @@ impl<'t> Emitter<'t> {
                     .map(|&key| self.captured_expression(key).map(|op| op.name))
                     .collect::<Lowered<Vec<_>>>()?;
                 if !keys.is_empty() {
-                    let tuple = self.collection(OpKind::TupleNew, "tuple", keys.clone(), pos);
+                    let tuple = self.collection(OpKind::TupleNew, keys.clone(), pos);
                     let items = self.runtime_call(
                         RuntimeFn::MatchKeys,
                         [value.to_owned(), tuple.name],
@@ -215,9 +215,7 @@ impl<'t> Emitter<'t> {
                     self.pattern_items(items, patterns.iter().copied(), fail, bindings, pos)?;
                 }
                 if let Some(name) = rest {
-                    let copy = self
-                        .collection(OpKind::DictNew, "dict", Vec::new(), pos)
-                        .name;
+                    let copy = self.collection(OpKind::DictNew, Vec::new(), pos).name;
                     self.emit_effect(OpKind::DictUnpack, [copy.clone(), value.to_owned()], pos);
                     for key in keys {
                         self.emit_value(OpKind::DelIndex, [copy.clone(), key], pos);
@@ -234,7 +232,7 @@ impl<'t> Emitter<'t> {
                 let class = self.expression(*cls)?;
                 let count = self.int(patterns.len() as i64);
                 let names = kwd_attrs.iter().map(|name| self.string(name)).collect();
-                let names = self.collection(OpKind::TupleNew, "tuple", names, pos);
+                let names = self.collection(OpKind::TupleNew, names, pos);
                 let items = self.runtime_call(
                     RuntimeFn::MatchClass,
                     [value.to_owned(), class.name, count, names.name],
