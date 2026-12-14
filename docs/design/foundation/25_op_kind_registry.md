@@ -1427,6 +1427,33 @@ The oracle and the cache compose:
 - Changed digest: run the oracle first. Run a backend only when its key
   (digest, backend, link and runtime identity, cell) has no result.
 
+**What slice 1 wires.** One carrier takes both facts from the
+backend to the build record: `late_tir` in the backend emission origin
+(`molt.backend-emission-origin.v2`). The daemon job cache, the CLI's
+artifact-sync state and the application archive plan record (v3) keep
+the origin with the bytes, so each hit returns the facts of the run that
+emitted them. The native link success reports them, and the record
+stores them as `BuildRecord.late_tir`, with `PassId` imported from
+`runtime/pass_registry.toml`.
+
+- The digest is SHA-256 over the final rows in row order: a body's
+  HF-1069 wire (streamed, or a cached terminal body's wire digest, the
+  same SHA-256), an extern's name and signature, each compiled-entry
+  role, the target plan, the module registry and the program-slot
+  bindings.
+- `passes_fired` is the union of `PassRun::fired` over the per-function
+  pipeline. Each pipeline-cache entry ends with its function's fired set
+  (8 bytes, semantic epoch v6), so a hit keeps it. Split re-runs add
+  theirs.
+
+Open losses, each a source not yet wired, never a claim that nothing
+fired: the module-phase re-optimizations, the drop phase and the cleanup
+pipeline discard their `PassRun`s. The set also counts functions that
+dead-function elimination or externalization later removes, so it
+over-approximates. Bodies and the module registry may hold host paths,
+so equal digests across hosts are not yet proven. The JIT path and the
+non-native outputs report no facts.
+
 **What the fired check found on day zero.** On main 2eee884196, with the
 Python front end and Cranelift, `range_devirt`, `iter_devirt` and `bce`
 fire in 0 functions in four programs: bench_range_iter, bench_sum_list,

@@ -710,6 +710,8 @@ def _emit_native_link_result(
             )
         if custody_error := _finish_build_input_custody(finalize_inputs):
             return emit_finalization_failure(custody_error)
+        if emission_origin is not None:
+            input_report.report_late_tir(emission_origin.late_tir)
         diagnostics_payload, diagnostics_error = _emit_build_diagnostics_if_present(
             diagnostics_enabled=diagnostics_enabled,
             build_diagnostics_payload=build_diagnostics_payload,

@@ -50,7 +50,7 @@ pub use self::fact_graph::{
 pub use self::function::{TirFunction, TirModule};
 pub use self::numeric_facts::{IntRange, ScevExpr, TripCount};
 pub use self::ops::{Dialect, OpCode, TirOp};
-pub use self::pass_id_generated::PassId;
+pub use self::pass_id_generated::{PassId, PassSet};
 pub use self::target_info::{BuildProfile, ProfileData, TargetInfo, TargetKind};
 pub use self::types::{FuncSignature, TirType};
 pub use self::value_range::ValueRangeResult;

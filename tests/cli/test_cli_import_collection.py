@@ -26674,7 +26674,7 @@ def test_backend_compile_stages_one_shot_output_into_cache(
             origin.write_text(
                 json.dumps(
                     {
-                        "schema": "molt.backend-emission-origin.v1",
+                        "schema": "molt.backend-emission-origin.v2",
                         "producer": {
                             "kind": "one-shot",
                             "process_id": 73,
@@ -26693,6 +26693,7 @@ def test_backend_compile_stages_one_shot_output_into_cache(
                             "size": len(artifact_bytes),
                         },
                         "codegen": {"kind": "in-process", "process_id": 73},
+                        "late_tir": {"digest": "0" * 64, "passes_fired": []},
                     }
                 ),
                 encoding="utf-8",
@@ -28338,7 +28339,7 @@ def _daemon_fixture_origin(data: bytes, output: Path) -> dict[str, object]:
         return {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
 
     return {
-        "schema": "molt.backend-emission-origin.v1",
+        "schema": "molt.backend-emission-origin.v2",
         "producer": {"kind": "daemon", "process_id": 42, "scope": None},
         "input": {
             "schema": "molt.addressed-program-input.v1",
@@ -28351,6 +28352,7 @@ def _daemon_fixture_origin(data: bytes, output: Path) -> dict[str, object]:
         },
         "output": identity(output.read_bytes()),
         "codegen": {"kind": "in-process", "process_id": 42},
+        "late_tir": {"digest": "0" * 64, "passes_fired": []},
     }
 
 

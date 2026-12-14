@@ -356,7 +356,7 @@ fn daemon_origin_tracks_production_workers_and_original_cache_entry() {
         assert_eq!(response["jobs"][0]["ok"], true, "{response}");
         assert_eq!(response["jobs"][0]["cached"], false, "{response}");
         let origin = response["jobs"][0]["origin"].clone();
-        assert_eq!(origin["schema"], "molt.backend-emission-origin.v1");
+        assert_eq!(origin["schema"], "molt.backend-emission-origin.v2");
         assert_eq!(origin["producer"]["process_id"], daemon.child.id());
         assert_eq!(origin["input"]["schema"], "molt.addressed-program-input.v1");
         assert_eq!(origin["input"]["lease"], identity(&consumed));

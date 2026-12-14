@@ -2,7 +2,7 @@ use super::super::entries::insert_daemon_cache_entries;
 use super::super::shared::DaemonCache;
 use crate::backend_process::input::ContentIdentity;
 use crate::backend_process::input::content::AddressedInputIdentity;
-use crate::backend_process::origin::{DaemonCacheEntry, EmissionOrigin};
+use crate::backend_process::origin::{DaemonCacheEntry, EmissionOrigin, EmittedArtifact};
 use crate::backend_process::protocol::DaemonArtifactCacheKeys;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -15,9 +15,9 @@ pub(crate) fn capture_native_output(
     output_path: &Path,
     keys: &DaemonArtifactCacheKeys,
     input: AddressedInputIdentity,
-    codegen: crate::backend_process::origin::CodegenOrigin,
-    emitted_output: ContentIdentity,
+    artifact: EmittedArtifact,
 ) -> Result<(Vec<String>, EmissionOrigin), String> {
+    let emitted_output = &artifact.output;
     let mut file =
         molt_artifact_publish::open_regular_artifact(output_path).map_err(|e| e.to_string())?;
     let expected = file.metadata().map_err(|e| e.to_string())?.len();
@@ -74,10 +74,10 @@ pub(crate) fn capture_native_output(
         sha256: molt_ir::content_digest::bytes_to_lower_hex(&digest.finalize()),
         size,
     };
-    if observed_output != emitted_output {
+    if &observed_output != emitted_output {
         return Err("daemon output changed after emission".into());
     }
-    let origin = EmissionOrigin::daemon(scope, input, emitted_output, codegen);
+    let origin = EmissionOrigin::daemon(scope, input, artifact);
     if let Some(bytes) = retained {
         insert_daemon_cache_entries(
             cache,
@@ -109,7 +109,7 @@ mod tests {
         use super::{DaemonCache, capture_native_output};
         use crate::backend_process::input::ContentIdentity;
         use crate::backend_process::input::content::AddressedInputIdentity;
-        use crate::backend_process::origin::CodegenOrigin;
+        use crate::backend_process::origin::EmittedArtifact;
         let output = molt_ir::backend_environment::BackendEnvironment::default()
             .debug_artifacts()
             .reserve_file("daemon-origin-substitution")
@@ -132,8 +132,7 @@ mod tests {
             &output,
             &keys,
             AddressedInputIdentity::fixture(),
-            CodegenOrigin::in_process(),
-            emitted.clone(),
+            EmittedArtifact::fixture(b"original"),
         )
         .unwrap();
         assert_eq!(origin.output, emitted);
@@ -146,8 +145,7 @@ mod tests {
             &output,
             &keys,
             AddressedInputIdentity::fixture(),
-            CodegenOrigin::in_process(),
-            emitted,
+            EmittedArtifact::fixture(b"original"),
         )
         .unwrap_err();
         assert!(error.contains("changed after emission"));
