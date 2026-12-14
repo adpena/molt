@@ -5,9 +5,14 @@ numeric objects are unshared in the exact-byte corpus; value round trips also
 cover CPython's shared numeric records.
 """
 
+# V1-35: marshal.version 6 needs frozendict (HF-1165), so Molt prints no
+# "wire 6" line at 3.15. The pin is that exact stdout; HF-1165 removes it.
+# MOLT_META: expect_fail=molt expect_fail_reason=open_finding finding=V1-35 expect_molt_returncode=0 expect_molt_stdout_sha256=974a6367305fa8524fb8baa40b8062c5a9c5ba7da57ba4933b9632eca8d75684
+
 import io
 import marshal
 import math
+import struct
 import sys
 
 
@@ -136,7 +141,10 @@ for version in range(3, marshal.version + 1):
 
 # The oracle must reject plausible defects: collapsed NaN keys, lost aliases,
 # spurious aliases, and a changed sign of zero, even nested in unordered values.
-assert not equivalent({float("nan"), float("nan")}, {float("nan")})
+# Two NaNs with the same bits may be one object (verified subset contract,
+# "Identity of immutable numbers"); quiet NaNs with different payloads are two.
+nan_a, nan_b = struct.unpack("<2d", struct.pack("<2Q", 0x7FF8000000000000, 0x7FF8000000000001))
+assert not equivalent({nan_a, nan_b}, {nan_a})
 assert not equivalent({float("nan"): -0.0}, {float("nan"): 0.0})
 shared = [123]
 assert not equivalent([shared, shared], [[123], [123]], True)

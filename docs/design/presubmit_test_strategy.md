@@ -31,6 +31,15 @@ linked module that a 30-line program pulls in.
 - Google TAP and Meta's predictive test selection select by dependency, order fail-fast, and
   demote costly tests that never catch a defect, from a per-test yield record.
 
+- Gyori et al., ISSRE 2018: class-level regression test selection runs 7.8% to 17.4% of what
+  project-level selection runs. Google, "Regression Test Selection at Scale" (2026, abstract
+  only): 2,000 tests, 0.9% of the cost, catch 40% of failing commits.
+- Measured here, 2026-12-13, one 97-gate precheck of 3,310 s: Cargo, clippy and Rust tests
+  1,646.9 s (50%), pytest 1,088.5 s (33%), native differentials 323.1 s (10%), static and
+  other 251.0 s (8%). A faster product compile moves only the 10%. Seven source files each
+  select all 968 test files, because the memory-guard pytest plugins import
+  `custody_layout` and `dx`. The cut is a small leaf module for the harness.
+
 ## Target presubmit (budget: 10 minutes p90 per lane, owner decision 2026-11-05)
 
 1. **Static gates first** (fail fast; already run by `consumer_gate run` before commit).

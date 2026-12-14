@@ -498,6 +498,27 @@ None of them produces the typed, per-module, incremental design the targets need
 - **Optimizing the Python implementation.** Kept only as bridge work that the Rust design reuses
   (the discovery lane's typed premise questions, M1). The measured floor is still ~70 s.
 
+## Open alternative: coarse stages with summaries
+
+Recorded 2026-12-13. Not decided. Measurement decides it, not reading.
+
+matklad, "Against Query Based Compilers" (2026-02), argues that the dependency structure of
+the language sets the cost of an incremental build, and that a fine-grained query database
+pays bookkeeping on every edge. The alternative is three coarse stages:
+
+1. Parse, resolve and lower each file in parallel. Emit one signature summary per file.
+2. Resolve signatures across files. Run this again only when a summary changes.
+3. Compile function bodies in parallel against the summaries.
+
+This design names a query database as the owner of dependency tracking (see "Query
+dependencies and persisted answers"). The closed-world stdlib plan already requires a
+content-addressed summary per module. So the two shapes share the summary and differ in
+what sits below it: queries per fact, or one stage per file.
+
+The test: on the named product cells, compare an edit that keeps a module's summary with an
+edit that changes it. Record wall time, queries or stages run again, and peak memory. The
+owner of the front-half integration row records which shape its code builds today.
+
 ## Python producer burndown
 
 Run `python3 tools/frontend_burndown.py <commit>` from the checkout to count the

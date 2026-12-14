@@ -97,6 +97,20 @@ only the targets a BUILD-file edit changes for the same reason.
   change and retests the ones behind it.
 - **GitHub merge queue** and **Chromium's CQ**: required checks on the merge
   result, not on the branch.
+- **Rust's rollup classes** (Rust Forge and the rustc-dev-guide, read 2026-12-13): each change
+  is `always`, `maybe`, `iffy` or `never`. A large or performance-sensitive change never
+  rides a rollup. When a rollup fails and the log names the suspect, the suspect is dropped
+  and the rollup is rebuilt. No bisection. A spurious failure is a retry with its own
+  outcome. Molt's rule from this: a compiler stack lands alone, and tooling changes roll up.
+  The 2026-12-13 batch that mixed a 678-file ABI stack with tooling deletions was a `never`
+  in a rollup.
+- **Uber SubmitQueue** (arXiv 2501.03440, ICSE 2025): a production queue with speculative batches.
+- **Unrelated failures** (arXiv 2605.05564, abstract only): the median time to decide that a
+  CI failure is unrelated to the change is 4 hours. This is the cost of a red main to every lane.
+- **Stale caches** (arXiv 2601.19146): 27% of studied projects hold stale cached artifacts. A
+  receipt that binds every declared input is the defence.
+- **sccache vendor benchmark:** a cold-cache build is 16.8% slower than no cache; a warm one
+  is 11.5% faster. Measure the cold-from-cache build before choosing per-run targets.
 
 ## Design
 
