@@ -609,6 +609,39 @@ pub fn refine_fresh_hash_aggregate(
     }
 }
 
+/// A container read that runs no code: `len(c)` of an exact `list`, `tuple`,
+/// `str` or `bytes`, or `c[i]` of an exact `list` or `tuple` at an exact `int`
+/// index. Neither dispatches `__len__` or `__getitem__`; the indexed read may
+/// still raise IndexError. `exact_type` must answer only from a proof (an
+/// allocation site, the exact scalar solver). An annotation admits overriding
+/// subclasses and never qualifies.
+pub fn code_free_container_read<'a>(
+    op: &TirOp,
+    exact_type: impl Fn(ValueId) -> Option<&'a TirType>,
+) -> bool {
+    use super::op_kinds_generated::copy_kind_is_code_free_read_table;
+    let exact = |value: ValueId| exact_type(value).map(TirType::semantic_type);
+    match (op.opcode, op.operands.as_slice(), op.results.as_slice()) {
+        (OpCode::Copy, [container], [_]) => {
+            op.origin.is_some_and(copy_kind_is_code_free_read_table)
+                && matches!(
+                    exact(*container),
+                    Some(TirType::List(_) | TirType::Tuple(_) | TirType::Str | TirType::Bytes)
+                )
+        }
+        (opcode, [container, index], [_]) if opcode.definition().code_free_read => {
+            matches!(
+                exact(*container),
+                Some(TirType::List(_) | TirType::Tuple(_))
+            ) && matches!(
+                exact(*index),
+                Some(TirType::I64 | TirType::BigInt | TirType::Bool)
+            )
+        }
+        _ => false,
+    }
+}
+
 /// Conditional CFG transfer applies Python truthiness just like `Bool`.
 /// Integer Switch and saved-state dispatch are structural machine operations;
 /// they do not imply Python equality or poll invocation. Inputs must be exact
