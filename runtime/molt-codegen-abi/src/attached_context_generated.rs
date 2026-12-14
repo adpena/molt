@@ -2902,6 +2902,7 @@ macro_rules! attached_symbol {
     ("molt_select_constants") => { "molt_select_constants__molt_context_66fa900595616b00" };
     ("molt_select_devpoll") => { "molt_select_devpoll__molt_context_66fa900595616b00" };
     ("molt_select_epoll") => { "molt_select_epoll__molt_context_66fa900595616b00" };
+    ("molt_select_epoll_poll") => { "molt_select_epoll_poll__molt_context_66fa900595616b00" };
     ("molt_select_fileno") => { "molt_select_fileno__molt_context_66fa900595616b00" };
     ("molt_select_poll") => { "molt_select_poll__molt_context_66fa900595616b00" };
     ("molt_select_select") => { "molt_select_select__molt_context_66fa900595616b00" };
@@ -2909,7 +2910,6 @@ macro_rules! attached_symbol {
     ("molt_select_selector_drop") => { "molt_select_selector_drop__molt_context_66fa900595616b00" };
     ("molt_select_selector_events") => { "molt_select_selector_events__molt_context_66fa900595616b00" };
     ("molt_select_selector_fileno") => { "molt_select_selector_fileno__molt_context_66fa900595616b00" };
-    ("molt_select_selector_len") => { "molt_select_selector_len__molt_context_66fa900595616b00" };
     ("molt_select_selector_modify") => { "molt_select_selector_modify__molt_context_66fa900595616b00" };
     ("molt_select_selector_modify_obj") => { "molt_select_selector_modify_obj__molt_context_66fa900595616b00" };
     ("molt_select_selector_new") => { "molt_select_selector_new__molt_context_66fa900595616b00" };

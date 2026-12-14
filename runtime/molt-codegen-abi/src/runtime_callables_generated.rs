@@ -2362,6 +2362,7 @@ pub enum RuntimeCallable {
     molt_select_constants = 0xFFFFFFD8A4314F70,
     molt_select_devpoll = 0xFFFFFFBA9DC70E03,
     molt_select_epoll = 0xFFFFFFDBD3A1C500,
+    molt_select_epoll_poll = 0xFFFFFFC10AD8A33A,
     molt_select_fileno = 0xFFFFFFF903D0F902,
     molt_select_poll = 0xFFFFFFD38093B44E,
     molt_select_select = 0xFFFFFF2968E41D1F,
@@ -2369,7 +2370,6 @@ pub enum RuntimeCallable {
     molt_select_selector_drop = 0xFFFFFF7E78D8BFDA,
     molt_select_selector_events = 0xFFFFFFB3D5B12AD4,
     molt_select_selector_fileno = 0xFFFFFF6CEAD1DA71,
-    molt_select_selector_len = 0xFFFFFF8D33CD2F15,
     molt_select_selector_modify = 0xFFFFFF993DB58670,
     molt_select_selector_modify_obj = 0xFFFFFFF2C0519C20,
     molt_select_selector_new = 0xFFFFFF6910798F28,
@@ -5567,6 +5567,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_select_constants.key() == runtime_callable_key("molt_select_constants"));
     assert!(RuntimeCallable::molt_select_devpoll.key() == runtime_callable_key("molt_select_devpoll"));
     assert!(RuntimeCallable::molt_select_epoll.key() == runtime_callable_key("molt_select_epoll"));
+    assert!(RuntimeCallable::molt_select_epoll_poll.key() == runtime_callable_key("molt_select_epoll_poll"));
     assert!(RuntimeCallable::molt_select_fileno.key() == runtime_callable_key("molt_select_fileno"));
     assert!(RuntimeCallable::molt_select_poll.key() == runtime_callable_key("molt_select_poll"));
     assert!(RuntimeCallable::molt_select_select.key() == runtime_callable_key("molt_select_select"));
@@ -5574,7 +5575,6 @@ const _: () = {
     assert!(RuntimeCallable::molt_select_selector_drop.key() == runtime_callable_key("molt_select_selector_drop"));
     assert!(RuntimeCallable::molt_select_selector_events.key() == runtime_callable_key("molt_select_selector_events"));
     assert!(RuntimeCallable::molt_select_selector_fileno.key() == runtime_callable_key("molt_select_selector_fileno"));
-    assert!(RuntimeCallable::molt_select_selector_len.key() == runtime_callable_key("molt_select_selector_len"));
     assert!(RuntimeCallable::molt_select_selector_modify.key() == runtime_callable_key("molt_select_selector_modify"));
     assert!(RuntimeCallable::molt_select_selector_modify_obj.key() == runtime_callable_key("molt_select_selector_modify_obj"));
     assert!(RuntimeCallable::molt_select_selector_new.key() == runtime_callable_key("molt_select_selector_new"));

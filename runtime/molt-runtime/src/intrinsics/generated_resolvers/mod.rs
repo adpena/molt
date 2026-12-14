@@ -1016,6 +1016,8 @@ mod declared_absent {
     #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_epoll: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]
+    pub(super) const molt_select_epoll_poll: DeclaredAbsent = DeclaredAbsent;
+    #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_fileno: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_poll: DeclaredAbsent = DeclaredAbsent;
@@ -1029,8 +1031,6 @@ mod declared_absent {
     pub(super) const molt_select_selector_events: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_selector_fileno: DeclaredAbsent = DeclaredAbsent;
-    #[cfg(not(feature = "stdlib_select"))]
-    pub(super) const molt_select_selector_len: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]
     pub(super) const molt_select_selector_modify: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_select"))]

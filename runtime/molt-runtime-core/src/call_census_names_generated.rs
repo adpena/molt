@@ -1227,7 +1227,7 @@ pub static CALL_CENSUS_NAMES: [&str; CALL_CENSUS_SLOTS] = [
     "molt_select_fileno",
     "molt_select_selector_new",
     "molt_select_selector_fileno",
-    "molt_select_selector_len",
+    "molt_select_epoll_poll",
     "molt_select_selector_events",
     "molt_select_selector_register",
     "molt_select_selector_register_fd",
@@ -4702,7 +4702,7 @@ pub mod id {
     pub const molt_select_fileno: usize = 1220;
     pub const molt_select_selector_new: usize = 1221;
     pub const molt_select_selector_fileno: usize = 1222;
-    pub const molt_select_selector_len: usize = 1223;
+    pub const molt_select_epoll_poll: usize = 1223;
     pub const molt_select_selector_events: usize = 1224;
     pub const molt_select_selector_register: usize = 1225;
     pub const molt_select_selector_register_fd: usize = 1226;

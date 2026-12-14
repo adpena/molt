@@ -20,7 +20,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         #[cfg(feature = "stdlib_select")]
         "molt_select_selector_fileno" => Some(crate::molt_select_selector_fileno as *const ()),
         #[cfg(feature = "stdlib_select")]
-        "molt_select_selector_len" => Some(crate::molt_select_selector_len as *const ()),
+        "molt_select_epoll_poll" => Some(crate::molt_select_epoll_poll as *const ()),
         #[cfg(feature = "stdlib_select")]
         "molt_select_selector_events" => Some(crate::molt_select_selector_events as *const ()),
         #[cfg(feature = "stdlib_select")]
@@ -66,7 +66,7 @@ const _: () = {
     let _ = molt_select_fileno;
     let _ = molt_select_selector_new;
     let _ = molt_select_selector_fileno;
-    let _ = molt_select_selector_len;
+    let _ = molt_select_epoll_poll;
     let _ = molt_select_selector_events;
     let _ = molt_select_selector_register;
     let _ = molt_select_selector_register_fd;

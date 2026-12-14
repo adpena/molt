@@ -2244,6 +2244,7 @@ pub enum RuntimeFn {
     SelectConstants,
     SelectDevpoll,
     SelectEpoll,
+    SelectEpollPoll,
     SelectFileno,
     SelectPoll,
     SelectSelect,
@@ -2251,7 +2252,6 @@ pub enum RuntimeFn {
     SelectSelectorDrop,
     SelectSelectorEvents,
     SelectSelectorFileno,
-    SelectSelectorLen,
     SelectSelectorModify,
     SelectSelectorModifyObj,
     SelectSelectorNew,
@@ -5117,6 +5117,7 @@ impl RuntimeFn {
         Self::SelectConstants,
         Self::SelectDevpoll,
         Self::SelectEpoll,
+        Self::SelectEpollPoll,
         Self::SelectFileno,
         Self::SelectPoll,
         Self::SelectSelect,
@@ -5124,7 +5125,6 @@ impl RuntimeFn {
         Self::SelectSelectorDrop,
         Self::SelectSelectorEvents,
         Self::SelectSelectorFileno,
-        Self::SelectSelectorLen,
         Self::SelectSelectorModify,
         Self::SelectSelectorModifyObj,
         Self::SelectSelectorNew,
@@ -41008,6 +41008,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_select_epoll_poll",
+        linker_symbol: "molt_select_epoll_poll__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFC10AD8A33A,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_select_fileno",
         linker_symbol: "molt_select_fileno__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -41118,23 +41135,6 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF6CEAD1DA71,
-            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
-        }),
-        result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
-        effects: RuntimeEffects::Impure,
-        release_observer: None,
-        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
-    },
-    RuntimeFnAbi {
-        symbol: "molt_select_selector_len",
-        linker_symbol: "molt_select_selector_len__molt_context_66fa900595616b00",
-        context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
-        result_type: Some(RuntimeMachineType::Word),
-        callable: Some(RuntimeCallableFacts {
-            key: 0xFFFFFF8D33CD2F15,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,
@@ -53778,7 +53778,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "16282e8d3d87765c17125aa404624270ebf4c0129837085a483a53ab57a9119e";
+    "7fe7894f1e637a6e53137f630818162a8751e6542125498053255f84d0304ea7";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

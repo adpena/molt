@@ -23,7 +23,7 @@ _MOLT_SELECT_DEVPOLL = _require_intrinsic("molt_select_devpoll")
 _MOLT_SELECT_FILENO = _require_intrinsic("molt_select_fileno")
 _MOLT_SELECTOR_NEW = _require_intrinsic("molt_select_selector_new")
 _MOLT_SELECTOR_FILENO = _require_intrinsic("molt_select_selector_fileno")
-_MOLT_SELECTOR_LEN = _require_intrinsic("molt_select_selector_len")
+_MOLT_EPOLL_POLL = _require_intrinsic("molt_select_epoll_poll")
 _MOLT_SELECTOR_EVENTS = _require_intrinsic("molt_select_selector_events")
 _MOLT_SELECTOR_REGISTER = _require_intrinsic("molt_select_selector_register")
 _MOLT_SELECTOR_REGISTER_FD = _require_intrinsic("molt_select_selector_register_fd")
@@ -75,7 +75,6 @@ _POLLWRBAND = _const("POLLWRBAND", 0x100)
 _EPOLLIN = _const("EPOLLIN", _POLLIN)
 _EPOLLPRI = _const("EPOLLPRI", _POLLPRI)
 _EPOLLOUT = _const("EPOLLOUT", _POLLOUT)
-_EPOLLERR = _const("EPOLLERR", _POLLERR)
 
 _KQ_FILTER_READ = _const("KQ_FILTER_READ", -1)
 _KQ_FILTER_WRITE = _const("KQ_FILTER_WRITE", -2)
@@ -186,14 +185,6 @@ def _io_events_to_poll(eventmask: int) -> int:
     )
 
 
-def _io_events_to_epoll(eventmask: int) -> int:
-    return (
-        (_EPOLLIN if eventmask & _IO_EVENT_READ else 0)
-        | (_EPOLLOUT if eventmask & _IO_EVENT_WRITE else 0)
-        | (_EPOLLERR if eventmask & _IO_EVENT_ERROR else 0)
-    )
-
-
 _POLLLIKE_DEFAULT_MASK = _POLLIN | _POLLPRI | _POLLOUT
 
 
@@ -204,13 +195,6 @@ def _poll_timeout_to_seconds(timeout: int | float | None) -> float | None:
     if timeout_ms < 0:
         return None
     return timeout_ms / 1000.0
-
-
-def _epoll_timeout_to_seconds(timeout: float) -> float | None:
-    value = float(timeout)
-    if value < 0.0:
-        return None
-    return value
 
 
 def _kqueue_timeout_to_seconds(timeout: float | None) -> float | None:
@@ -235,9 +219,6 @@ class _SelectorBackend:
 
     def fileno(self) -> int:
         return int(_MOLT_SELECTOR_FILENO(self._require_handle()))
-
-    def _entry_count(self) -> int:
-        return int(_MOLT_SELECTOR_LEN(self._require_handle()))
 
     def _fd_events(self, fd: int) -> int:
         return int(_MOLT_SELECTOR_EVENTS(self._require_handle(), int(fd)))
@@ -386,23 +367,6 @@ def _poll_like_wait(
     return [(int(fd), _io_events_to_poll(int(mask))) for fd, mask in ready]
 
 
-def _epoll_wait(
-    self: epoll,
-    timeout: float = -1.0,
-    maxevents: int = -1,
-) -> list[tuple[int, int]]:
-    limit = int(maxevents)
-    if limit == -1:
-        limit = self._entry_count() or 1
-    elif limit <= 0:
-        raise ValueError("maxevents must be greater than 0")
-    timeout_seconds = _epoll_timeout_to_seconds(float(timeout))
-    ready = _MOLT_SELECTOR_POLL(self._require_handle(), timeout_seconds)
-    if len(ready) > limit:
-        ready = ready[:limit]
-    return [(int(fd), _io_events_to_epoll(int(mask))) for fd, mask in ready]
-
-
 if _HAS_KQUEUE:
 
     def _kqueue_control(
@@ -483,12 +447,26 @@ if _HAS_POLL:
 
 if _HAS_EPOLL:
 
-    class epoll(_PollLikeObject):
+    class epoll(_SelectorBackend):
         def __init__(self, sizehint: int = -1, flags: int = 0) -> None:
             self._handle = _MOLT_SELECT_EPOLL(sizehint, flags)
             self._closed = False
 
-        poll = _epoll_wait
+        def register(
+            self, fd: _Any, eventmask: int = _EPOLLIN | _EPOLLPRI | _EPOLLOUT
+        ) -> None:
+            _MOLT_SELECTOR_REGISTER(self._require_handle(), fd, eventmask)
+
+        def modify(self, fd: _Any, eventmask: int) -> None:
+            _MOLT_SELECTOR_MODIFY_OBJ(self._require_handle(), fd, eventmask)
+
+        def unregister(self, fd: _Any) -> None:
+            _MOLT_SELECTOR_UNREGISTER_OBJ(self._require_handle(), fd)
+
+        def poll(
+            self, timeout: float | None = -1, maxevents: int = -1
+        ) -> list[tuple[int, int]]:
+            return _MOLT_EPOLL_POLL(self._require_handle(), timeout, maxevents)
 
 
 if _HAS_DEVPOLL:

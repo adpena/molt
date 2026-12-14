@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod epoll;
+
 use crate::BuiltinExc;
 use crate::RuntimeName;
 use molt_codegen_abi::IoEvents;
@@ -68,6 +71,8 @@ struct SelectorRegistryEntry {
 }
 
 struct SelectorRegistry {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    epoll: Option<epoll::Handle>,
     entries: HashMap<i64, SelectorRegistryEntry>,
     obj_to_fd: HashMap<u64, i64>,
     closed: bool,
@@ -770,7 +775,8 @@ pub(crate) fn molt_select_epoll_attached_body(
         if let Err(err) = require_select_capability(_py, crate::OperationId::SelectEpoll) {
             return err;
         }
-        let Some(sizehint) = crate::builtins::numbers::index_c_int_from_obj(_py, sizehint_bits) else {
+        let Some(sizehint) = crate::builtins::numbers::index_c_int_from_obj(_py, sizehint_bits)
+        else {
             return MoltObject::none().bits();
         };
         let Some(flags) = crate::builtins::numbers::index_c_int_from_obj(_py, flags_bits) else {
@@ -785,7 +791,7 @@ pub(crate) fn molt_select_epoll_attached_body(
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let _ = flags;
-        molt_select_selector_new_attached_body(_py, int_bits_from_i64(_py, SELECT_KIND_EPOLL))
+        new_registry(_py, SELECT_KIND_EPOLL)
     })
 }
 
@@ -815,9 +821,6 @@ pub(crate) fn molt_select_selector_new_attached_body(
     kind_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if let Err(err) = require_select_capability(_py, crate::OperationId::SelectSelectorNew) {
-            return err;
-        }
         let Some(kind) = to_i64(obj_from_bits(kind_bits)) else {
             return raise_exception::<u64>(
                 _py,
@@ -827,7 +830,7 @@ pub(crate) fn molt_select_selector_new_attached_body(
         };
         if !matches!(
             kind,
-            SELECT_KIND_POLL | SELECT_KIND_EPOLL | SELECT_KIND_KQUEUE | SELECT_KIND_DEVPOLL
+            SELECT_KIND_POLL | SELECT_KIND_KQUEUE | SELECT_KIND_DEVPOLL
         ) {
             return raise_exception::<u64>(
                 _py,
@@ -835,15 +838,46 @@ pub(crate) fn molt_select_selector_new_attached_body(
                 "unsupported selector kind",
             );
         }
-        let fileno = SELECTOR_FILENO_NEXT.fetch_add(1, AtomicOrdering::Relaxed);
-        let selector = Box::new(SelectorRegistry {
-            entries: HashMap::new(),
-            obj_to_fd: HashMap::new(),
-            closed: false,
-            fileno,
-        });
-        selector_handle_from_ptr(Box::into_raw(selector) as *mut u8)
+        new_registry(_py, kind)
     })
+}
+
+fn new_registry(_py: &crate::PyToken<'_>, kind: i64) -> u64 {
+    if let Err(err) = require_select_capability(_py, crate::OperationId::SelectSelectorNew) {
+        return err;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let epoll = if kind == SELECT_KIND_EPOLL {
+        match epoll::create(_py) {
+            Ok(handle) => Some(handle),
+            Err(err) => return err,
+        }
+    } else {
+        None
+    };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let fileno = epoll.as_ref().map(|handle| {
+        use std::os::fd::AsRawFd;
+        i64::from(handle.as_raw_fd())
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let fileno: Option<i64> = {
+        if kind == SELECT_KIND_EPOLL {
+            return raise_exception(_py, BuiltinExc::NotImplementedError, "epoll is unavailable");
+        }
+        None
+    };
+    let fileno =
+        fileno.unwrap_or_else(|| SELECTOR_FILENO_NEXT.fetch_add(1, AtomicOrdering::Relaxed));
+    let selector = Box::new(SelectorRegistry {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        epoll,
+        entries: HashMap::new(),
+        obj_to_fd: HashMap::new(),
+        closed: false,
+        fileno,
+    });
+    selector_handle_from_ptr(Box::into_raw(selector) as *mut u8)
 }
 
 pub(crate) fn molt_select_selector_fileno_attached_body(
@@ -859,17 +893,28 @@ pub(crate) fn molt_select_selector_fileno_attached_body(
     })
 }
 
-pub(crate) fn molt_select_selector_len_attached_body(
+pub(crate) fn molt_select_epoll_poll_attached_body(
     _py: &crate::PyToken<'_>,
     handle_bits: u64,
+    timeout_bits: u64,
+    maxevents_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let selector = match selector_state(_py, handle_bits) {
-            Ok(selector) => selector,
+        if let Err(err) = require_select_capability(_py, crate::OperationId::SelectSelectorPoll) {
+            return err;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        match selector_state(_py, handle_bits) {
             Err(err) => return err,
-        };
-        let count = i64::try_from(selector.entries.len()).unwrap_or(i64::MAX);
-        int_bits_from_i64(_py, count)
+            Ok(selector) => {
+                if let Some(handle) = selector.epoll.clone() {
+                    return epoll::wait(_py, handle, timeout_bits, maxevents_bits);
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = (handle_bits, timeout_bits, maxevents_bits);
+        raise_exception::<u64>(_py, BuiltinExc::ValueError, "expected an epoll handle")
     })
 }
 
@@ -912,6 +957,16 @@ pub(crate) fn molt_select_selector_register_attached_body(
             Err(err) => return err,
         };
         let selector = unsafe { &mut *selector_ptr };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(handle) = selector.epoll.clone() {
+            return epoll::control(
+                _py,
+                handle,
+                libc::EPOLL_CTL_ADD,
+                fileobj_bits,
+                Some(events_bits),
+            );
+        }
         let events = match parse_selector_events(_py, events_bits) {
             Ok(events) => events,
             Err(err) => return err,
@@ -1019,6 +1074,10 @@ pub(crate) fn molt_select_selector_unregister_obj_attached_body(
             Err(err) => return err,
         };
         let selector = unsafe { &mut *selector_ptr };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(handle) = selector.epoll.clone() {
+            return epoll::control(_py, handle, libc::EPOLL_CTL_DEL, fileobj_bits, None);
+        }
         let fd = match selector_resolve_fd_from_obj(_py, selector, fileobj_bits) {
             Ok(fd) => fd,
             Err(err) => return err,
@@ -1082,6 +1141,16 @@ pub(crate) fn molt_select_selector_modify_obj_attached_body(
             Err(err) => return err,
         };
         let selector = unsafe { &mut *selector_ptr };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Some(handle) = selector.epoll.clone() {
+            return epoll::control(
+                _py,
+                handle,
+                libc::EPOLL_CTL_MOD,
+                fileobj_bits,
+                Some(events_bits),
+            );
+        }
         let fd = match selector_resolve_fd_from_obj(_py, selector, fileobj_bits) {
             Ok(fd) => fd,
             Err(err) => return err,
@@ -1189,40 +1258,44 @@ pub(crate) fn molt_select_selector_poll_attached_body(
             }
         }
 
-        let ready_count = ready_masks.iter().filter(|mask| !mask.is_empty()).count();
-        let mut tuple_bits: Vec<u64> = Vec::with_capacity(ready_count);
-        for (watch, mask) in watches.iter().zip(ready_masks.into_iter()) {
-            if mask.is_empty() {
-                continue;
-            }
-            let fd = watch.handle;
-            let fd_bits = int_bits_from_i64(_py, fd);
-            if obj_from_bits(fd_bits).is_none() {
-                release_bits(_py, &tuple_bits);
-                return MoltObject::none().bits();
-            }
-            let mask_bits = int_bits_from_i64(_py, i64::from(mask.bits()));
-            if obj_from_bits(mask_bits).is_none() {
-                dec_ref_bits(_py, fd_bits);
-                release_bits(_py, &tuple_bits);
-                return MoltObject::none().bits();
-            }
-            let tup_ptr = alloc_tuple(_py, &[fd_bits, mask_bits]);
-            dec_ref_bits(_py, fd_bits);
-            dec_ref_bits(_py, mask_bits);
-            if tup_ptr.is_null() {
-                release_bits(_py, &tuple_bits);
-                return MoltObject::none().bits();
-            }
-            tuple_bits.push(MoltObject::from_ptr(tup_ptr).bits());
-        }
-        let list_ptr = alloc_list(_py, &tuple_bits);
-        release_bits(_py, &tuple_bits);
-        if list_ptr.is_null() {
+        ready_list(
+            _py,
+            watches.iter().zip(ready_masks).filter_map(|(watch, mask)| {
+                (!mask.is_empty()).then_some((watch.handle, i64::from(mask.bits())))
+            }),
+        )
+    })
+}
+
+fn ready_list(_py: &crate::PyToken<'_>, ready: impl Iterator<Item = (i64, i64)>) -> u64 {
+    let mut tuple_bits = Vec::with_capacity(ready.size_hint().0);
+    for (fd, mask) in ready {
+        let fd_bits = int_bits_from_i64(_py, fd);
+        if obj_from_bits(fd_bits).is_none() {
+            release_bits(_py, &tuple_bits);
             return MoltObject::none().bits();
         }
-        MoltObject::from_ptr(list_ptr).bits()
-    })
+        let mask_bits = int_bits_from_i64(_py, mask);
+        if obj_from_bits(mask_bits).is_none() {
+            dec_ref_bits(_py, fd_bits);
+            release_bits(_py, &tuple_bits);
+            return MoltObject::none().bits();
+        }
+        let tup_ptr = alloc_tuple(_py, &[fd_bits, mask_bits]);
+        dec_ref_bits(_py, fd_bits);
+        dec_ref_bits(_py, mask_bits);
+        if tup_ptr.is_null() {
+            release_bits(_py, &tuple_bits);
+            return MoltObject::none().bits();
+        }
+        tuple_bits.push(MoltObject::from_ptr(tup_ptr).bits());
+    }
+    let list_ptr = alloc_list(_py, &tuple_bits);
+    release_bits(_py, &tuple_bits);
+    if list_ptr.is_null() {
+        return MoltObject::none().bits();
+    }
+    MoltObject::from_ptr(list_ptr).bits()
 }
 
 pub(crate) fn molt_select_selector_close_attached_body(
@@ -1242,6 +1315,8 @@ pub(crate) fn molt_select_selector_close_attached_body(
             selector_release_obj_bits(_py, entry.obj_bits);
         }
         selector.obj_to_fd.clear();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        drop(selector.epoll.take());
         selector.closed = true;
         MoltObject::none().bits()
     })
