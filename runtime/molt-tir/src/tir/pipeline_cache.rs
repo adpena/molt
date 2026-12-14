@@ -1123,6 +1123,36 @@ where
     }
 }
 
+/// What the TIR pipeline produced for one emitted object: a digest of its
+/// terminal TIR and the passes that fired (design 25, "Program digest and
+/// early cutoff"). The build record carries both to the keyed-result reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LateTirFacts {
+    pub digest: [u8; 32],
+    pub passes_fired: PassSet,
+}
+
+impl LateTirFacts {
+    pub const ENCODED_LEN: usize = 40;
+
+    /// The digest, then the fired set's bits little-endian.
+    pub fn to_bytes(self) -> [u8; Self::ENCODED_LEN] {
+        let mut bytes = [0; Self::ENCODED_LEN];
+        bytes[..32].copy_from_slice(&self.digest);
+        bytes[32..].copy_from_slice(&self.passes_fired.bits().to_le_bytes());
+        bytes
+    }
+
+    /// The facts [`Self::to_bytes`] wrote, or `None` if a bit names no pass.
+    pub fn from_bytes(bytes: &[u8; Self::ENCODED_LEN]) -> Option<Self> {
+        let (digest, bits) = bytes.split_first_chunk::<32>()?;
+        Some(Self {
+            digest: *digest,
+            passes_fired: PassSet::from_bits(u64::from_le_bytes(bits.try_into().ok()?))?,
+        })
+    }
+}
+
 /// The final bodies of a document, one per row in row order (`is_extern`,
 /// body), and the specialized clones the module phase appended after the
 /// source rows (design 78, slice 3).
