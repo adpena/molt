@@ -52,6 +52,13 @@ impl FrameHomePlacement {
 }
 
 /// A function in TIR: a collection of basic blocks in SSA form.
+///
+/// Rollback rule ([`TirFunction::restore`]): every field except `declines`
+/// states a fact about the body, so a rollback reverts it with the body, and
+/// a pass that writes one counts the write in its stats (drop insertion
+/// counts `drop_placement` as a fact change), so a run that writes it never
+/// nets zero. `declines` alone observes the run, not the body: a rollback
+/// keeps it, and recording one is not a change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
     pub name: String,
