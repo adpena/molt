@@ -1413,8 +1413,6 @@ CPython 3.12.16 as oracle and denominator.
 
 - `tests/test_python_namespace_writes.py`: every recognized construct, reads that are not writes, and
   object writes that are not namespace writes, driven through the Rust producer.
-- `runtime/molt-discovery/src/namespace_summary_vectors.rs`: the Rust summary against summaries
-  recorded from the deleted Python producer.
 - `tests/test_python_binding_flow.py`: facts survive calls, imports and loops under a premise; an own
   `global` writer, own reflection, a foreign name and graph-written members each keep the conservative
   answer; the member mapping shares the direct-store authority.

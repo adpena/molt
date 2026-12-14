@@ -4,9 +4,7 @@
 //! This slice evaluates a module body's global name reads: the value each
 //! read can see (its identities), whether it may be unbound, and whether a
 //! callback may have replaced it since it was written (`_resolve_name` in
-//! `python_binding_flow.py`). The recorded binding facts of the Python
-//! producer are its oracle (`tools/record_discovery_vectors.py`,
-//! `bindings.jsonl`).
+//! `python_binding_flow.py`).
 //!
 //! An effect point of the graph is where code *may* run. Whether it does is
 //! decided here: an import whose modules are all canonical, or an import from

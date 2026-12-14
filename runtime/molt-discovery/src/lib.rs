@@ -24,8 +24,6 @@ pub mod lower;
 pub mod module_names;
 pub mod namespace_graph;
 pub mod namespace_summary;
-#[cfg(test)]
-mod namespace_summary_vectors;
 pub mod source;
 pub mod support_slice;
 pub mod symtable;

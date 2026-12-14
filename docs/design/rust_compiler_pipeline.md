@@ -2999,8 +2999,8 @@ patched stdlib, not exceptions.
   native-method write table and the import-spec attributes moved into the identity catalog, which
   projects them to Python and Rust. Before deletion the Rust summary matched the Python one on
   3,212 of 3,212 comparable sources (host stdlib at minors 12 and 14, Ruff's corpus, SQLGlot, and
-  1,064 native support slices); 431 of those cases (Ruff's corpus and construct-covering stdlib
-  sources, 1.98 MB of JSON lines) are the recorded vectors of `namespace_summary_vectors.rs`. Measurements: see
+  1,064 native support slices). Those recorded vectors were deleted on 2026-12-13 with the other
+  Python-mirror tests. Measurements: see
   the HF-938 row.
 - Next (HF-938, integrator decision of 2026-11-30): the binding solve becomes Molt's single
   closed-world analysis, not a port of the Python fixpoint. Part 1 is per-module tables built from
@@ -3029,10 +3029,10 @@ patched stdlib, not exceptions.
   `python_builtin_shapes.py`), keyed `globals()` methods, and class bodies started from the bindings
   captured at their definition. The recorded-premise adapter (`premise.rs`) gives Python's
   callback-writable set on all 375 recorded analyses (five-import and SQLGlot). Oracle: the five-import
-  program's 163 module-body binding analyses recorded from the Python producer
-  (`tests/fixtures/molt_discovery/module_bindings.jsonl.gz`, 278 KB, written by
-  `tools/record_discovery_vectors.py`); 35,245 of 35,377 module- and class-body expression identities
-  agree, and the crate test fails below that count. The Rust transfer also projects function,
+  program's 163 module-body binding analyses recorded from the Python producer;
+  35,245 of 35,377 module- and class-body expression identities agreed. On 2026-12-13 the
+  recorded-vector agreement tests and their fixtures were deleted: they only mirrored the
+  Python pipeline, and their recorder was gone. The Rust transfer also projects function,
   lambda, and generator-expression units. The five-import and SQLGlot replays agree on import
   lists, source bindings, and source sites for all 11,442 replayed module and owner scans. Other
   projections still differ, including callable and element provenance, call imports, and demands.

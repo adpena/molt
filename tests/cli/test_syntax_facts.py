@@ -1,8 +1,8 @@
 """The syntax facts carrier: CLI to ``molt-backend --stdio`` (HF-938 R2, Q1).
 
 The CPython differential (``tests/test_molt_discovery_syntax.py``) proves
-the declarations; the recorded vectors (``namespace_summary_vectors.rs``)
-and ``tests/test_python_namespace_writes.py`` prove the namespace summary.
+the declarations; ``tests/test_python_namespace_writes.py`` proves the
+namespace summary.
 These tests prove the boundary: one wave per flush, the content-addressed
 store and its miss reasons, one record per package and support selection,
 text sent for sources another process cannot decode, a file that changed
