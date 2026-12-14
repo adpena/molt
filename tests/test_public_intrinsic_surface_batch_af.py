@@ -3,13 +3,20 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.surface_process_guard import run_surface_test_process
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
-_PROBE = f"""
+
+def _probe() -> str:
+    from molt.cli.module_resolution import _ModuleResolutionCache
+
+    resolver = _ModuleResolutionCache()
+    return f"""
 import importlib.util
 import sys
 from tests.stdlib_intrinsic_registry import install_registry
@@ -31,16 +38,16 @@ install_registry({{
     "molt_uu_codec_decode": lambda data: bytes(data),
 }})
 
-quopri_mod = _load_module("molt_test_quopri_codec", {str(STDLIB_ROOT / "encodings" / "quopri_codec.py")!r})
-bz2_mod = _load_module("molt_test_bz2_codec", {str(STDLIB_ROOT / "encodings" / "bz2_codec.py")!r})
-hex_mod = _load_module("molt_test_hex_codec", {str(STDLIB_ROOT / "encodings" / "hex_codec.py")!r})
-base64_mod = _load_module("molt_test_base64_codec", {str(STDLIB_ROOT / "encodings" / "base64_codec.py")!r})
-uu_mod = _load_module("molt_test_uu_codec", {str(STDLIB_ROOT / "encodings" / "uu_codec.py")!r})
-utf_16_le_mod = _load_module("molt_test_utf_16_le", {str(STDLIB_ROOT / "encodings" / "utf_16_le.py")!r})
-utf_16_mod = _load_module("molt_test_utf_16", {str(STDLIB_ROOT / "encodings" / "utf_16.py")!r})
-utf_8_mod = _load_module("molt_test_utf_8", {str(STDLIB_ROOT / "encodings" / "utf_8.py")!r})
-utf_7_mod = _load_module("molt_test_utf_7", {str(STDLIB_ROOT / "encodings" / "utf_7.py")!r})
-utf_32_le_mod = _load_module("molt_test_utf_32_le", {str(STDLIB_ROOT / "encodings" / "utf_32_le.py")!r})
+quopri_mod = _load_module("molt_test_quopri_codec", {str(resolver._stdlib_source("encodings.quopri_codec", STDLIB_ROOT))!r})
+bz2_mod = _load_module("molt_test_bz2_codec", {str(resolver._stdlib_source("encodings.bz2_codec", STDLIB_ROOT))!r})
+hex_mod = _load_module("molt_test_hex_codec", {str(resolver._stdlib_source("encodings.hex_codec", STDLIB_ROOT))!r})
+base64_mod = _load_module("molt_test_base64_codec", {str(resolver._stdlib_source("encodings.base64_codec", STDLIB_ROOT))!r})
+uu_mod = _load_module("molt_test_uu_codec", {str(resolver._stdlib_source("encodings.uu_codec", STDLIB_ROOT))!r})
+utf_16_le_mod = _load_module("molt_test_utf_16_le", {str(resolver._stdlib_source("encodings.utf_16_le", STDLIB_ROOT))!r})
+utf_16_mod = _load_module("molt_test_utf_16", {str(resolver._stdlib_source("encodings.utf_16", STDLIB_ROOT))!r})
+utf_8_mod = _load_module("molt_test_utf_8", {str(resolver._stdlib_source("encodings.utf_8", STDLIB_ROOT))!r})
+utf_7_mod = _load_module("molt_test_utf_7", {str(resolver._stdlib_source("encodings.utf_7", STDLIB_ROOT))!r})
+utf_32_le_mod = _load_module("molt_test_utf_32_le", {str(resolver._stdlib_source("encodings.utf_32_le", STDLIB_ROOT))!r})
 
 checks = {{
     "quopri": quopri_mod.getregentry().name == "quopri"
@@ -65,9 +72,10 @@ for key in sorted(checks):
 """
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_public_intrinsic_surface_batch_af() -> None:
     proc = run_surface_test_process(
-        [sys.executable, "-c", _PROBE],
+        [sys.executable, "-c", _probe()],
         cwd=REPO_ROOT,
         text=True,
         capture_output=True,

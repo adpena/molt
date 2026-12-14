@@ -188,6 +188,7 @@ mod tests {
         let protocol = carrier.join("protocol/schema_generated.rs");
         write(&protocol, "pub struct OwnerScanAnswer {}\n");
         write(&carrier.join("syntax_facts.rs"), "\n");
+        write(&carrier.join("stdlib_members_generated.rs"), "\n");
         write(&carrier.join("owner_scans/mod.rs"), "\n");
         for input in SOURCE_BODY_INPUTS {
             write(&workspace.join(input), "\n");
@@ -203,6 +204,7 @@ mod tests {
                 discovery.join("src/lib.rs"),
                 protocol.clone(),
                 carrier.join("syntax_facts.rs"),
+                carrier.join("stdlib_members_generated.rs"),
                 carrier.join("owner_scans/mod.rs"),
             ]
             .into_iter()

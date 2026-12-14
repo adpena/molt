@@ -178,9 +178,14 @@ purpose and selected gate inputs. Routing, launch, collection and retirement
 use the admitted inventory. Admission names any missing capability. Each
 transition has one owner.
 
-After the terminal record and archive are durable, the farm gate delegates
-retirement of that exact run to the detached supervisor. The supervisor
-records its log and exit status under the run's `retirement` directory.
+Before launching a remote gate the requester arms its detached retirement
+supervisor. It holds the starter lease through collection. On release, even
+after SIGKILL, the supervisor collects any outstanding result and retires the
+stage after durable transfer. It records its log and exit status under the
+run's `retirement` directory. The staged commit, tree and request digest bind
+the result. Only publication checks that the local source is still current.
+On 2026-12-14 local edits caused the driver to reject a successful 3,509.946184 s
+measurement at 4fefcea0c8 after transfer.
 The run's collector lease excludes archive transfers and retirement from
 each other. Failed or abandoned cleanup remains in the run record for
 `trunk_loop retire --host HOST` to retry outside the landing path.
@@ -199,10 +204,12 @@ each other. Failed or abandoned cleanup remains in the run record for
 | Launched, Leased or Running | Vanished | The collector confirms the worker and its execution tree closed without a terminal record. |
 | Launched, Leased or Running | Cancelled | The cancellation owner binds the nonce-owned OS service and stops its execution tree. |
 
-Each landing host reserves slot zero for landing and precheck. Exec waits for an available slot.
-Postsubmit waits for a slot outside the reservation. An inventory that routes
-both classes to a host needs at least two slots. A worker owns its lease until
-closure. Collection and cancellation serialize on the run record. Recovery
+Numbered builds take the first free worker lock in ticket order with a
+finite head start by purpose. No slot number belongs to a purpose. A worker
+owns its lease until closure. A whole-device free-space change cannot tell
+what either of two concurrent runs wrote. Placement and admission use no
+such history. [Storage authority](storage_authority.md) owns the backing
+and workspace bounds. Collection and cancellation serialize on the run record. Recovery
 validates the host and nonce-owned service before stopping a worker.
 
 If main moves at submit, the integration driver prepares a new candidate.
