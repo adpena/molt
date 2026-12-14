@@ -204,10 +204,12 @@ each other. Failed or abandoned cleanup remains in the run record for
 | Launched, Leased or Running | Vanished | The collector confirms the worker and its execution tree closed without a terminal record. |
 | Launched, Leased or Running | Cancelled | The cancellation owner binds the nonce-owned OS service and stops its execution tree. |
 
-Each landing host reserves slot zero for landing and precheck. Exec waits for an available slot.
-Postsubmit waits for a slot outside the reservation. An inventory that routes
-both classes to a host needs at least two slots. A worker owns its lease until
-closure. Collection and cancellation serialize on the run record. Recovery
+Numbered builds take the first free worker lock in ticket order with a
+finite head start by purpose. No slot number belongs to a purpose. A worker
+owns its lease until closure. A whole-device free-space change cannot tell
+what either of two concurrent runs wrote. Placement and admission use no
+such history. [Storage authority](storage_authority.md) owns the backing
+and workspace bounds. Collection and cancellation serialize on the run record. Recovery
 validates the host and nonce-owned service before stopping a worker.
 
 If main moves at submit, the integration driver prepares a new candidate.

@@ -1560,29 +1560,15 @@ class FarmDemand:
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
         return "cargo-target" if self.builds else "integration-receipts"
 
-    def overlap_floor(
-        self,
-        host: cross_run.Host,
-        env: Mapping[str, str],
-        measured: int | None = None,
-    ) -> int | None:
-        """Numbered writers may overlap only with room for this run's growth."""
-        from molt.disk_capacity import minimum_headroom_bytes
-
-        if not self.shared:
-            return None
-        return minimum_headroom_bytes(env) + self.growth(host, measured)
-
-    def growth(self, host: cross_run.Host, measured: int | None = None) -> int:
-        """What the run writes: the host's last measured building run, or
-        the inventory's cold bound while no measurement stands."""
+    def backing_bytes(self, host: cross_run.Host) -> int:
+        """Backing reservation for a thin VM until its images are allocated."""
         from molt.disk_capacity import scratch_budget_bytes
 
         if self.reclaim_bytes is not None:
             return 0
         if not self.builds:
             return scratch_budget_bytes({})
-        return host.proof_build_gb * 1024**3 if measured is None else measured
+        return host.proof_build_gb * 1024**3
 
 
 def start(
@@ -1627,14 +1613,14 @@ def start(
         raise ValueError("serialized reclaim requires a Linux worker slot")
     if host.wsl_distribution:
         try:
-            admit_wsl_host(host, transport, growth_bytes=demand.growth(host))
+            admit_wsl_host(host, transport, growth_bytes=demand.backing_bytes(host))
         except WslShortfall as exc:
             from tools.trunk_landing import reclaim_remote
 
             if maintenance:
                 raise
             reclaim_remote(repo, host.name, reason=str(exc))
-            admit_wsl_host(host, transport, growth_bytes=demand.growth(host))
+            admit_wsl_host(host, transport, growth_bytes=demand.backing_bytes(host))
     from molt.disk_capacity import BuildVolume, require_build_capacity
     from molt.dx import artifact_root
 
@@ -1693,14 +1679,7 @@ def start(
         try:
             if backing is not None:
                 _release_terminal_holds(backing, runs, host.name)
-                # The guest's measured growth, as its worker charges it: the
-                # cold bound in every reservation refused local Cargo tests
-                # behind 3 x 20 GiB (2026-12-13).
-                from tools.trunk_landing import farm_state
-
-                growth = demand.growth(
-                    host, farm_state(host).measured if demand.shared else None
-                )
+                growth = demand.backing_bytes(host)
 
                 def reserve() -> None:
                     backing.reserve_lima(
@@ -3250,8 +3229,6 @@ def _empty_idle_compile_caches(
             if cache.is_dir() and cache.stat().st_dev == custody.stat().st_dev:
                 durable_remove_path(cache)
                 print(f"{host.name}: emptied idle compile cache {cache}")
-        # The next build is cold: its growth is the cold bound again.
-        Path(host.remote_dir, MEASURED_GROWTH).unlink(missing_ok=True)
         return measure(custody)
     finally:
         for handle in held:
@@ -3958,73 +3935,13 @@ class WorkerSlot(NamedTuple):
     index: int | None
 
 
-def _slot_growth_path(lock: Path) -> Path:
-    return lock.with_name(lock.name + ".growth")
-
-
-def _declared_slot_growth(lock: Path) -> int | None:
-    """The growth a held slot's holder declared at admission, if readable.
-
-    The record is valid only while its slot lock is held, so it needs no
-    expiry: a free slot is never charged. A holder that wrote no record
-    (an older controller, or the collector probing the slot) is unknown.
-    """
-    try:
-        value = int(_slot_growth_path(lock).read_text(encoding="ascii"))
-    except (FileNotFoundError, ValueError):
-        return None
-    return value if value >= 0 else None
-
-
-# One record per host: the free bytes each of the last MEASURED_RUNS complete
-# building runs took from the farm volume, Cargo target and compile caches
-# together. A run is charged their maximum. Each such run appends to it; emptying
-# the compile caches ends it, since the next build is cold again
-# (`_empty_idle_compile_caches`).
-MEASURED_GROWTH = "trunk-worker.measured-growth"
-MEASURED_RUNS = 8
-
-
-def _measured_runs(stage_root: Path) -> list[int]:
-    try:
-        text = (stage_root / MEASURED_GROWTH).read_text(encoding="ascii")
-        return [value for value in map(int, text.split()) if value >= 0]
-    except (FileNotFoundError, ValueError):
-        return []
-
-
-def measured_run_growth(stage_root: Path) -> int | None:
-    return max(_measured_runs(stage_root), default=None)
-
-
-def record_run_growth(stage_root: Path, free_before: int) -> None:
-    from molt.file_publication import atomic_write_bytes
-
-    taken = max(0, free_before - disk_usage(stage_root).free)
-    runs = [*_measured_runs(stage_root), taken][-MEASURED_RUNS:]
-    atomic_write_bytes(
-        stage_root / MEASURED_GROWTH, " ".join(map(str, runs)).encode("ascii")
-    )
-    print(f"farm admission: this run took {taken} bytes", flush=True)
-
-
-def overlap_room(free: int, declared: Sequence[int | None]) -> int | None:
-    """Free bytes beyond the busy slots' declared growth; unknown while any
-    holder declared none. Worker admission and farm placement share it."""
-    if None in declared:
-        return None
-    return free - sum(growth for growth in declared if growth is not None)
-
-
 def _acquire_worker_slot(
     stage_root: Path,
     locks: tuple[Path, ...],
     *,
     purpose: cross_run.FarmPurpose,
     arrival_ns: int,
-    overlap_floor: int | None,
-    growth_bytes: int,
-    reclaim: Callable[[int], None] = lambda _required: None,
+    numbered: bool,
     retire_idle: Callable[[int], None] = lambda _index: None,
 ) -> WorkerSlot:
     """Take one of the host's worker locks, waiting for a free one.
@@ -4037,22 +3954,18 @@ def _acquire_worker_slot(
     When the first poller won, a run waited
     4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
 
-    ``retire_idle`` ends an idle slot's state under the probe's lock, before
-    free space is measured, so state with no writer never refuses admission.
-    A run short of disk room reclaims once and then runs or refuses with the
-    numbers. It never waits for room: a precheck waited 2,368 s behind a
-    post-submit's declared growth (2026-12-13).
+    The holder retires the old target under its own lock. Capacity is
+    checked once the lease is held by require_worker_capacity.
     """
     from molt.file_locks import (
         FileLockTimeout,
         _release_file_lock,
         _try_acquire_file_lock,
     )
-    from molt.file_publication import atomic_write_bytes
     from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
-    if overlap_floor is None:
+    if not numbered:
         # Disk maintenance probes this flock exclusively. The collector
         # serializes separately and can retire only unlocked numbered targets.
         # A target-free postsubmit has no numbered slot to advertise its
@@ -4070,56 +3983,20 @@ def _acquire_worker_slot(
             time.sleep(1)
         return WorkerSlot(handle, None)
     queue = stage_root / "trunk-worker.queue"
-    reclaimed = False
     ticket, held = _take_ticket(queue, purpose.slot_rank, arrival_ns=arrival_ns)
     try:
         while True:
             if _first_in_line(queue, ticket):
-                # Probe every slot while holding the ticket. A held slot's
-                # declared growth stays charged until that holder's lock dies
-                # with its run, whether or not Cargo has written it yet.
-                idle: list[tuple[int, _FileLockHandle]] = []
-                declared: list[int | None] = []
-                try:
-                    for index, path in enumerate(locks):
-                        probe = _try_acquire_file_lock(path)
-                        if probe is not None:
-                            idle.append((index, probe))
-                            retire_idle(index)
-                        else:
-                            declared.append(_declared_slot_growth(path))
-                    free = disk_usage(stage_root).free
-                    lone = len(idle) == len(locks)
-                    room = overlap_room(free, declared)
-                    # A lone writer may reach collection even below the floor.
-                    if idle and (lone or (room is not None and room >= overlap_floor)):
-                        index, handle = idle.pop(0)
-                        try:
-                            atomic_write_bytes(
-                                _slot_growth_path(locks[index]),
-                                str(growth_bytes).encode("ascii"),
-                            )
-                        except BaseException:
-                            _release_file_lock(handle)
-                            raise
-                        return WorkerSlot(handle, index)
-                finally:
-                    for _, probe in idle:
-                        _release_file_lock(probe)
-                if idle and room is not None:
-                    # A slot is free and every holder declared its growth:
-                    # only room is short. An undeclared holder (the collector
-                    # probing a slot) is transient, so that case waits.
-                    shortfall = (
-                        f"{purpose} needs {overlap_floor} bytes beyond the busy "
-                        f"slots' declared growth; observed {free} free and room {room}"
-                    )
-                    if reclaimed:
-                        raise FileLockTimeout(f"farm admission refused: {shortfall}")
-                    print(f"farm admission: {shortfall}; reclaiming", flush=True)
-                    reclaim(free - room + overlap_floor)
-                    reclaimed = True
-                    continue
+                for index, path in enumerate(locks):
+                    handle = _try_acquire_file_lock(path)
+                    if handle is None:
+                        continue
+                    try:
+                        retire_idle(index)
+                    except BaseException:
+                        _release_file_lock(handle)
+                        raise
+                    return WorkerSlot(handle, index)
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
                     f"no free trunk worker slot among {len(locks)} "
@@ -4295,8 +4172,6 @@ def worker(record_path: Path) -> int:
                     say=lambda line: print(line, flush=True),
                 )
             )
-        measured = measured_run_growth(stage.parent) if demand.shared else None
-        overlap_floor = demand.overlap_floor(host, env, measured)
         custody = Path(record["host"]["custody_root"])
 
         def retire_resident(index: int) -> None:
@@ -4312,19 +4187,14 @@ def worker(record_path: Path) -> int:
         slot = _acquire_worker_slot(
             stage.parent,
             worker_slot_locks(host),
-            overlap_floor=overlap_floor if inherited_slot else (overlap_floor or 0),
-            growth_bytes=demand.growth(host, measured),
+            numbered=demand.shared or not inherited_slot,
             purpose=purpose,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
             ),
-            reclaim=lambda required: collect_farm_targets(
-                host, required_free_bytes=required, environ=env
-            ),
             retire_idle=retire_resident if inherited_slot else lambda _index: None,
         )
         lock = slot.lock
-        free_at_admission = disk_usage(stage.parent).free
         slot_acquired_at = datetime.now(UTC)
         print(
             f"farm admission: purpose={purpose} rank={purpose.slot_rank} target={demand.access.value} "
@@ -4528,15 +4398,6 @@ def worker(record_path: Path) -> int:
         unresolved_child = True
         raise
     finally:
-        if (
-            lock is not None
-            and demand.shared
-            and status is not TerminalStatus.INFRASTRUCTURE
-        ):
-            try:
-                record_run_growth(stage.parent, free_at_admission)
-            except OSError as error:
-                print(f"farm run growth not recorded: {error}", file=sys.stderr)
         if not unresolved_child:
             terminal = SERVICE_TERMINAL_RECORD if inherited_slot else TERMINAL_RECORD
             publish_worker_result(

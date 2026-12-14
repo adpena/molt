@@ -1365,22 +1365,34 @@ before deduplication. No profile below is qualified for deployment.
 
 | Device | Store + slots × workspace + reserve | Enforcement today |
 |---|---|---|
-| WSL ext4, 196 | 72 + 2 × 36 + 52 = 196 | No demonstrated unprivileged tree quota. Check VHDX backing separately. |
-| Lima ext4, 310.911 | 120 + 2 × 48 + 94 = 310 | No project quota mounted. Guest free 8.821. |
+| WSL ext4, 196 | 72 + 2 × 36 + 52 = 196 | Two thin ext4 mounts of 35,115,700,224 B each. Check VHDX backing separately. |
+| Lima ext4, 310.911 | 120 + 2 × 48 + 94 = 310 | Two thin ext4 mounts of 46,922,952,704 B each. |
 | Mac APFS MoltHot, 150.000 | 48 + 2 × 32 + 38 = 150 | Volume limit only. |
 | Mac external VertigoDataTier, 2,000.189 | 400 + 2 × 64 + 1,472 = 2,000 | Separate device. Stage same-volume immutable inputs once. |
 | Mac APFS container, 1,995.166 | Reserve 322.123 for Lima's entire sparse disk + 150 for MoltHot + 1,523 for other use = 1,995.123 | Shared container. Count guest backing once. |
 
-**Interim floor.** [Linux quotas](https://man7.org/linux/man-pages/man2/quotactl.2.html)
-need privileges. [APFS quotas](https://support.apple.com/en-ie/guide/disk-utility/dskua9e6a110/mac)
-bound volumes. A file limit cannot bound a tree. Until each slot has an
-enforced volume or writer bound, size its allowance at 1.25 × measured
-private peak (trial margin). Check statfs once at slot take and between
+**Slot provisioning (2026-12-14).** The operator installed
+[the slot script](../../tools/molt-farm-slots.sh) on both guests. Only
+the operator runs `install ROOT OWNER COUNT BYTES` for a new host or
+`remove ROOT COUNT` after draining and retiring the profile. ROOT is
+the absolute custody path ending in `/slots`. The boot unit mounts
+`.images/slot-N.img` at `N`. The worker must verify mount and size,
+never mount, resize or provision. Before each host switches, retire
+resident products and reserve both images as the farm user with
+`fallocate -l BYTES ROOT/.images/slot-N.img`. No discard. A slot bounds
+private bytes only after the worker routes all writes there. Cross-device
+immutable inputs need read-only references or charged copies.
+
+**Interim floor.** Both images per guest are still sparse. The lease
+no longer reads or records whole-device growth. At 340b4c415b a single
+42,270,760,960 B delta cost two slots 84,541,521,920 B before headroom.
+Keep the existing backing checks until reservation. Check statfs once
+at slot take and between
 gates against a constant profile reserve. A breach stops that unit only
 through its cgroup. A single gate can still fill the host, starving another
 slot, Git writes, store inserts and evidence publication. Do not assume
 atomic publication protects unfinished bytes. Remove this floor only after
-a forced overrun leaves the other slot, store and evidence writable.
+both images are allocated and a forced overrun leaves the other slot, store and evidence writable.
 Provision backing for the full WSL VHDX and Lima image in their host
 profiles. No dynamic second charge. The 52 and 94 GB reserves are proposals.
 
