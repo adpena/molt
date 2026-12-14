@@ -88,9 +88,6 @@ def _build(checkout: Path, program: Path, output: Path, scratch: Path) -> dict:
             "dev",
             "--emit",
             "obj",
-            # A one-shot backend reports its emission origin, and with it
-            # the late-TIR digest, only when asked to capture it.
-            "--capture-link-inputs",
             "--json",
             "--output",
             str(output),

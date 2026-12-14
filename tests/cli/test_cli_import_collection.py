@@ -499,6 +499,8 @@ def _install_fake_backend_compile(
             if output_bytes is None
             else output_bytes
         )
+        if "--capture-origin" in cmd:
+            write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     write_fake_runtime_artifacts()
@@ -26335,6 +26337,7 @@ def test_native_backend_compile_routes_stdlib_object_env(
         output_path.write_bytes(
             static_archive_bytes(native_relocatable_object(symbols=("molt_main",)))
         )
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(
@@ -26388,8 +26391,10 @@ def test_native_backend_compile_routes_stdlib_object_env(
         molt_root=project_root,
         backend_cargo_profile="dev-fast",
         entry_module=entry_module,
-        _ensure_backend_ir_lease=lambda: backend_ir_transport.BackendIrLease(
-            project_root / "tmp" / "ir.msgpack"
+        _ensure_backend_ir_lease=lambda: BACKEND_EXECUTION._write_backend_ir_lease(
+            project_root,
+            BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
+            bind_input=True,
         ),
         cache_hit=False,
         backend_daemon_cached=None,
@@ -26438,6 +26443,7 @@ def test_native_backend_compile_overrides_stale_ambient_partition_env(
         output_path.write_bytes(
             static_archive_bytes(native_relocatable_object(symbols=("molt_main",)))
         )
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(
@@ -26493,8 +26499,10 @@ def test_native_backend_compile_overrides_stale_ambient_partition_env(
         molt_root=project_root,
         backend_cargo_profile="dev-fast",
         entry_module=entry_module,
-        _ensure_backend_ir_lease=lambda: backend_ir_transport.BackendIrLease(
-            project_root / "tmp" / "ir.msgpack"
+        _ensure_backend_ir_lease=lambda: BACKEND_EXECUTION._write_backend_ir_lease(
+            project_root,
+            BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
+            bind_input=True,
         ),
         cache_hit=False,
         backend_daemon_cached=None,
@@ -26540,6 +26548,7 @@ def test_native_backend_compile_clears_stale_partition_env_without_split(
         output_path = Path(cmd[cmd.index("--output") + 1])
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(native_relocatable_object(symbols=("molt_main",)))
+        write_one_shot_origin(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
     monkeypatch.setattr(
@@ -26594,8 +26603,10 @@ def test_native_backend_compile_clears_stale_partition_env_without_split(
         molt_root=project_root,
         backend_cargo_profile="dev-fast",
         entry_module="pkg.app",
-        _ensure_backend_ir_lease=lambda: backend_ir_transport.BackendIrLease(
-            project_root / "tmp" / "ir.msgpack"
+        _ensure_backend_ir_lease=lambda: BACKEND_EXECUTION._write_backend_ir_lease(
+            project_root,
+            BackendIrProgram({"functions": []}, CACHE_KEYS.FunctionDigests()),
+            bind_input=True,
         ),
         cache_hit=False,
         backend_daemon_cached=None,
