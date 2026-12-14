@@ -395,7 +395,7 @@ impl PassManager {
                 if validate_translation && !translation_validation.passed {
                     panic!(
                         "{}",
-                        translation_validation.panic_message(&func.name, p.id())
+                        translation_validation.panic_message(&func.name, p.id().as_str())
                     );
                 }
                 pass_delta_before = Some(after);
@@ -1014,7 +1014,7 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
 /// Recompute every CFG-sensitive analysis from a fresh manager and assert it
 /// equals what `am` currently has cached. Any divergence means a pass mutated
 /// the CFG without declaring `Mutates::Cfg`.
-fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pass: &str) {
+fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pass: PassId) {
     use super::analysis::AnalysisId;
 
     let mut fresh = AnalysisManager::new();

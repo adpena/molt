@@ -178,18 +178,11 @@ pub fn run(
     split_polls: bool,
     bindings: Bindings,
 ) -> PassStats {
-    let name = match bindings {
-        Bindings::Unowned => "frame_home_placement",
-        Bindings::Owned => "frame_home_placement_owned",
-    };
     let placed = match bindings {
         Bindings::Unowned => func.frame_home_placement.unowned,
         Bindings::Owned => func.frame_home_placement.owned,
     };
-    let mut stats = PassStats {
-        name,
-        ..Default::default()
-    };
+    let mut stats = PassStats::default();
     if placed || !eligible(func) {
         return stats;
     }
@@ -228,10 +221,7 @@ pub fn run(
             .all(|value| repr_of(&after, value).carrier_refcount_is_noop());
     if moved {
         *func = snapshot;
-        return PassStats {
-            name,
-            ..Default::default()
-        };
+        return PassStats::default();
     }
     match bindings {
         Bindings::Unowned => func.frame_home_placement.unowned = true,
