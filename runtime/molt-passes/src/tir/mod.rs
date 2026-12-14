@@ -18,7 +18,8 @@ mod semantics;
 pub use semantics::ConstVal;
 #[cfg(feature = "reference")]
 pub use semantics::reference::{
-    Completion, Effect, ExecutionHost, check_translation, execute_terminal, execute_with,
+    Completion, Effect, ExecutionHost, ProgramStage, ProgramView, check_translation,
+    execute_terminal, execute_with, replay_document,
 };
 pub mod simple_value_names;
 pub mod ssa_update;

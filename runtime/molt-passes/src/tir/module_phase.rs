@@ -171,7 +171,7 @@ pub fn bind_module_calls(
 /// milestones such as building the call graph. A repeated optimization
 /// is identified by the document row it changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ModuleBoundary {
+pub enum ModuleBoundary {
     Input,
     CallBinding,
     TypeFlow,

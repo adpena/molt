@@ -153,13 +153,14 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<NumericFault> {
 /// Resolve document rows, not vector positions. Extern rows may interleave
 /// bodies. Verify only the functions actually entered in this frozen module.
 struct Program<'a> {
-    module: &'a TirModule,
+    view: ProgramView<'a>,
     positions: Vec<Option<usize>>,
     admitted: HashSet<FunctionId>,
 }
 
 impl<'a> Program<'a> {
-    fn new(module: &'a TirModule) -> Result<Self, String> {
+    fn new(view: ProgramView<'a>) -> Result<Self, String> {
+        let module = view.module;
         if module.ids.len() != module.functions.len()
             || module.ids.iter().any(|id| id.index() >= module.table.len())
         {
@@ -174,8 +175,14 @@ impl<'a> Program<'a> {
                 return Err(format!("inconsistent function row {id:?}"));
             }
         }
+        if let Some((id, body)) = view.current
+            && (positions.get(id.index()).is_none_or(Option::is_none)
+                || module.table.symbol(id) != body.name)
+        {
+            return Err(format!("invalid observed row {id:?}"));
+        }
         Ok(Self {
-            module,
+            view,
             positions,
             admitted: HashSet::default(),
         })
@@ -188,7 +195,10 @@ impl<'a> Program<'a> {
             .copied()
             .flatten()
             .ok_or_else(|| format!("missing compiled body {id:?}"))?;
-        let body = &self.module.functions[position];
+        let body = match self.view.current {
+            Some((row, current)) if row == id => current,
+            _ => &self.view.module.functions[position],
+        };
         if !self.admitted.contains(&id) {
             verify(body).map_err(|e| format!("function {id:?}: {e}"))?;
             self.admitted.insert(id);
@@ -231,9 +241,9 @@ impl<'a, W: Clone> Verified<'a, W> {
         Ok(Self::frame(body, None))
     }
 
-    fn linked(module: &'a TirModule, entry: FunctionId) -> Result<Self, String> {
-        let mut program = Program::new(module)?;
-        let body = program.enter(entry)?;
+    fn linked(view: ProgramView<'a>) -> Result<Self, String> {
+        let mut program = Program::new(view)?;
+        let body = program.enter(view.entry)?;
         Ok(Self::frame(body, Some(program)))
     }
 
@@ -430,6 +440,165 @@ impl Verified<'_, Value> {
     }
 }
 
+/// The exact, ordered position that produced a program observation. A
+/// function pass is identified by its document row and pass-list position,
+/// even when another invocation of the same pass later repairs the result.
+#[cfg(feature = "reference")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramStage {
+    Lift,
+    RefineInput(FunctionId),
+    Optimize(FunctionId, crate::tir::pass_manager::PassBoundary),
+    RefineOutput(FunctionId),
+    BindCapturedCalls,
+    Module(crate::tir::module_phase::ModuleBoundary),
+}
+
+/// A pass borrows one row mutably. Execute its current body in the frozen
+/// caller graph, including recursive calls, without copying a module per pass.
+#[derive(Clone, Copy)]
+pub struct ProgramView<'a> {
+    module: &'a TirModule,
+    entry: FunctionId,
+    current: Option<(FunctionId, &'a TirFunction)>,
+}
+
+impl ProgramView<'_> {
+    pub fn execute<H: ExecutionHost>(
+        self,
+        host: &mut H,
+        inputs: &[H::Word],
+        fuel: usize,
+        observe: impl FnMut(OpCode),
+    ) -> Result<Completion<H::Word, H::Exception>, String> {
+        Verified::linked(self)?.interpret(host, inputs, fuel, observe)
+    }
+}
+
+/// Observe the entry of a complete backend input. The caller supplies the
+/// independent oracle and creates a fresh host per observation. Stop at
+/// the first difference or refusal, never attribute through a missing step.
+#[cfg(feature = "reference")]
+pub fn replay_document(
+    document: molt_ir::BackendIrDocument,
+    target: &TargetInfo,
+    mut compare: impl FnMut(ProgramStage, ProgramView<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::tir::module_phase::{ModuleBoundary, ModuleInputs, run_module_observed};
+    use crate::tir::passes::call_binding::bind_captured_calls;
+    use crate::tir::type_refine::refine_types;
+    use molt_ir::backend_environment::BackendEnvironment;
+    let environment = BackendEnvironment::default();
+    let mut registry = document.module_registry;
+    let declarations = document.ir.functions;
+    let table = molt_ir::FunctionTable::of(&declarations);
+    let entry = table
+        .ids()
+        .find(|&id| table.defines(id) && table.symbol(id) == molt_ir::PROGRAM_ENTRY_SYMBOL)
+        .ok_or("missing local program entry")?;
+    let mut rows: Vec<_> = declarations
+        .iter()
+        .map(|header| {
+            (
+                header.is_extern,
+                crate::tir::lower_from_simple::lower_to_tir_for_target(
+                    &environment,
+                    header,
+                    target,
+                ),
+            )
+        })
+        .collect();
+    let mut module = TirModule::from_document(
+        molt_ir::PROGRAM_ENTRY_SYMBOL,
+        table,
+        rows.iter()
+            .enumerate()
+            .filter(|(_, (external, _))| !*external)
+            .map(|(i, (_, body))| (FunctionId::from_index(i), body.clone()))
+            .collect(),
+    );
+    let mut check = |stage: ProgramStage, view: ProgramView<'_>| {
+        compare(stage, view).map_err(|reason| format!("{stage:?}: {reason}"))
+    };
+    check(
+        ProgramStage::Lift,
+        ProgramView {
+            module: &module,
+            entry,
+            current: None,
+        },
+    )?;
+    let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
+    for pos in 0..module.ids.len() {
+        let id = module.ids[pos];
+        let body = &mut rows[id.index()].1;
+        let mut inspect = |stage, body: &TirFunction| {
+            check(
+                stage,
+                ProgramView {
+                    module: &module,
+                    entry,
+                    current: Some((id, body)),
+                },
+            )
+        };
+        refine_types(body);
+        inspect(ProgramStage::RefineInput(id), body)?;
+        let mut result = Ok(());
+        pipeline.run_inner_with_options(&environment, body, false, false, |pass, current| {
+            if result.is_ok() {
+                result = inspect(ProgramStage::Optimize(id, pass), current);
+            }
+        });
+        result?;
+        refine_types(body);
+        inspect(ProgramStage::RefineOutput(id), body)?;
+        module.functions[pos] = body.clone();
+    }
+    let table = module.table;
+    drop(module.functions);
+    bind_captured_calls(&environment, &mut rows);
+    let mut module = TirModule::from_document(
+        molt_ir::PROGRAM_ENTRY_SYMBOL,
+        table,
+        rows.into_iter()
+            .enumerate()
+            .filter(|(_, (external, _))| !*external)
+            .map(|(i, (_, body))| (FunctionId::from_index(i), body))
+            .collect(),
+    );
+    let mut result = Ok(());
+    run_module_observed(
+        ModuleInputs {
+            environment: &environment,
+            tti: target,
+            non_inlinable: &Default::default(),
+            linkage: None,
+        },
+        &mut module,
+        registry.as_mut(),
+        None,
+        |boundary, current| {
+            if result.is_ok() {
+                let stage = match boundary {
+                    ModuleBoundary::Input => ProgramStage::BindCapturedCalls,
+                    other => ProgramStage::Module(other),
+                };
+                result = check(
+                    stage,
+                    ProgramView {
+                        module: current,
+                        entry,
+                        current: None,
+                    },
+                );
+            }
+        },
+    );
+    result
+}
+
 /// The only linked execution path. A host is borrowed for one invocation,
 /// including all nested calls, and never survives into the next pass.
 pub fn execute_with<H: ExecutionHost>(
@@ -440,7 +609,12 @@ pub fn execute_with<H: ExecutionHost>(
     fuel: usize,
     observe: impl FnMut(OpCode),
 ) -> Result<Completion<H::Word, H::Exception>, String> {
-    Verified::linked(module, entry)?.interpret(host, inputs, fuel, observe)
+    ProgramView {
+        module,
+        entry,
+        current: None,
+    }
+    .execute(host, inputs, fuel, observe)
 }
 
 /// Relocate the same terminal rows as the native and JIT readers. The

@@ -306,3 +306,124 @@ fn length_after_alias_append_observes_the_writer() {
         assert_eq!(lengths, [Some(0), Some(1)]);
     });
 }
+
+// HF-204 (95ef454b96). A correct pre-pass pair of lengths cannot rule out
+// an iterator bound cached across a writer. Only the guest's complete trace
+// through the transforming pass distinguishes those cases. The differential
+// driver supplies its actual build input and pinned interpreter observations.
+// Run as the sole test so unrelated tests cannot write to the capture files.
+#[cfg(unix)]
+#[test]
+#[ignore = "tests/molt_diff supplies the backend input and owns both output streams"]
+fn guest_output_survives_optimization() -> Result<(), String> {
+    use molt_passes::tir::{TargetInfo, replay_document};
+    use std::fs::File;
+    use std::io::{self, Seek, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileExt;
+
+    // The memory guard already provides two seekable anonymous files.
+    // Positional reads leave their write offsets alone. Neither libtest
+    // banners nor compiler diagnostics are part of the observed guest.
+    fn mark(stream: &mut (impl Write + AsFd)) -> io::Result<(File, u64)> {
+        stream.flush()?;
+        let mut file = File::from(stream.as_fd().try_clone_to_owned()?);
+        let start = file.stream_position()?;
+        Ok((file, start))
+    }
+
+    fn compare(
+        (mut file, start): (File, u64),
+        expected: &[u8],
+        stream: &str,
+    ) -> Result<Option<String>, String> {
+        let end = file.stream_position().map_err(|error| error.to_string())?;
+        let len = end.checked_sub(start).ok_or("guest rewound output")?;
+        let mut buf = [0; 8192];
+        let mut pos = 0;
+        while pos < len.min(expected.len() as u64) {
+            let count = (len - pos)
+                .min(buf.len() as u64)
+                .min(expected.len() as u64 - pos) as usize;
+            file.read_exact_at(&mut buf[..count], start + pos)
+                .map_err(|error| error.to_string())?;
+            if let Some(i) = buf[..count]
+                .iter()
+                .zip(&expected[pos as usize..])
+                .position(|(a, b)| a != b)
+            {
+                return Ok(Some(format!(
+                    "{stream} differs at byte {}: expected {}, got {}",
+                    pos as usize + i,
+                    expected[pos as usize + i],
+                    buf[i]
+                )));
+            }
+            pos += count as u64;
+        }
+        if len != expected.len() as u64 {
+            return Ok(Some(format!(
+                "{stream} differs at byte {pos}: expected {} bytes, got {len}",
+                expected.len()
+            )));
+        }
+        Ok(None)
+    }
+
+    let (path, stdout, stderr, exit): (String, String, String, i32) =
+        serde_json::from_reader(io::stdin().lock()).map_err(|error| error.to_string())?;
+    let input = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let document = molt_ir::BackendIrDocument::from_json_str(&input)?;
+    drop(input);
+    let mut reached = std::collections::HashSet::new();
+    let mut observations = 0usize;
+    let mut difference = None;
+    let verdict = replay_document(
+        document,
+        &TargetInfo::native_release_fast(),
+        |stage, program| {
+            let mut result = Err("runtime transaction did not execute".to_string());
+            RuntimeTestTransaction::with_explicit_capabilities("", |py| {
+                result = (|| {
+                    let mut host = Invocation {
+                        py,
+                        owned: Vec::new(),
+                        operands: Vec::new(),
+                    };
+                    let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
+                    let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
+                    let completion = program.execute(&mut host, &[], 1_000_000, |op| {
+                        reached.insert(op);
+                    })?;
+                    drop(host);
+                    io::stdout().flush().map_err(|e| e.to_string())?;
+                    io::stderr().flush().map_err(|e| e.to_string())?;
+                    if let Completion::Raised(()) = completion {
+                        return Err("unobserved exception exit".into());
+                    }
+                    if let Some(reason) = compare(out, stdout.as_bytes(), "stdout")?
+                        .or(compare(err, stderr.as_bytes(), "stderr")?)
+                        .or_else(|| {
+                            (exit != 0).then(|| format!("expected exit {exit}, returned normally"))
+                        })
+                    {
+                        difference = Some(format!("{stage:?}"));
+                        return Err(reason);
+                    }
+                    Ok(())
+                })();
+            });
+            result?;
+            observations += 1;
+            Ok(())
+        },
+    );
+    let mut opcodes: Vec<_> = reached.iter().map(|op| format!("{op:?}")).collect();
+    opcodes.sort_unstable();
+    let report = serde_json::json!({
+        "observations": observations, "opcodes": opcodes,
+        "difference": difference, "error": verdict.as_ref().err(),
+    });
+    eprintln!("\nTIR {report}");
+    verdict
+}

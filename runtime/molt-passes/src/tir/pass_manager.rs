@@ -113,7 +113,7 @@ pub enum Mutates {
 /// Stable within a constructed pass sequence. A pass may occur twice with
 /// the same name and snapshot restoration is conditional on reported deltas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PassBoundary {
+pub enum PassBoundary {
     Applied { position: usize, pass: PassId },
     Restored,
 }
