@@ -159,6 +159,11 @@ pub struct AliasAnalysisResult {
     /// Exact allocation-site roots, resolved through transparent aliases.
     /// May-alias CFG parameters tracked by escape analysis are not identities.
     pub alloc_roots: HashSet<ValueId>,
+    /// Builtin-sequence allocation roots: an allocation site whose generated
+    /// intrinsic result type is a `list` or `tuple` (a `BuildList` result).
+    /// An allocation site is a proof; an annotation admits subclasses and
+    /// never enters this map.
+    pub(super) exact_sequences: HashMap<ValueId, crate::tir::types::TirType>,
 }
 
 impl AliasAnalysisResult {
@@ -191,11 +196,36 @@ impl AliasAnalysisResult {
             .flat_map(|op| op.results.iter().map(|&value| aliases.root(value)))
             .collect();
 
+        // An allocation site whose generated intrinsic result type is a
+        // builtin sequence produces exactly that type: a proof, unlike an
+        // annotation. `BuildList` is one today; `BuildTuple`'s type depends
+        // on its operands, so it waits for a tuple result-type fact.
+        let exact_sequences = func
+            .blocks()
+            .flat_map(|block| &block.ops)
+            .filter(|op| opcode_is_escape_alloc_site_table(op.opcode))
+            .filter_map(|op| {
+                let [result] = op.results.as_slice() else {
+                    return None;
+                };
+                let ty =
+                    crate::tir::op_kinds_generated::opcode_operand_independent_result_tir_type(
+                        op.opcode, 0,
+                    )?;
+                matches!(
+                    ty,
+                    crate::tir::types::TirType::List(_) | crate::tir::types::TirType::Tuple(_)
+                )
+                .then(|| (aliases.root(*result), ty))
+            })
+            .collect();
+
         Self {
             exact_scalar_types: crate::tir::type_refine::extract_exact_scalar_map(func).into(),
             aliases,
             escape,
             alloc_roots,
+            exact_sequences,
         }
     }
 
@@ -299,6 +329,11 @@ impl AliasAnalysisResult {
         if op.is_async_work_poll() {
             return MemRegion::GenericHeap;
         }
+        // A read of an exact builtin sequence runs no code: it touches only
+        // container storage, whatever the opcode's generic effect floor says.
+        if self.is_code_free_container_read(op) {
+            return MemRegion::ContainerElement;
+        }
         let coarse = op.opcode.definition().memory_region;
         if coarse == AliasMemoryRegionClass::CopyRefinement {
             let region = Self::copy_region(op);
@@ -344,6 +379,20 @@ impl AliasAnalysisResult {
     /// reaching definition alone does not authorize eliminating the check.
     pub(super) fn is_read_only_access(op: &TirOp) -> bool {
         op.opcode.definition().read_only_access
+    }
+
+    /// The exact type of `value` from a proof: the exact scalar solver, or a
+    /// builtin-sequence allocation site reached through transparent aliases.
+    fn exact_type(&self, value: ValueId) -> Option<&crate::tir::types::TirType> {
+        self.exact_scalar_types
+            .get(&value)
+            .or_else(|| self.exact_sequences.get(&self.aliases.root(value)))
+    }
+
+    /// A container read that runs no code (`op_semantics::code_free_container_read`).
+    /// MemorySSA counts it as a read of `ContainerElement`, not a clobber.
+    pub(super) fn is_code_free_container_read(&self, op: &TirOp) -> bool {
+        crate::tir::op_semantics::code_free_container_read(op, |value| self.exact_type(value))
     }
 
     pub(super) fn typed_slot_region(&self, op: &TirOp) -> MemRegion {
