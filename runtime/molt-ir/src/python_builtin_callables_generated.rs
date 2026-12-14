@@ -630,6 +630,110 @@ pub(crate) const fn builtin_callable_entry(
     })
 }
 
+/// One operand of a class overload's operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClassOperand {
+    /// The call's argument; `index` converts it through `operator.index`.
+    Argument {
+        position: usize,
+        index: bool,
+    },
+    Int(i64),
+    None,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ClassOverload {
+    pub operation: crate::OpKind,
+    pub operands: &'static [ClassOperand],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ClassSignature {
+    pub min_arity: usize,
+    pub overloads: &'static [ClassOverload],
+}
+
+impl ClassSignature {
+    pub fn overload(&self, arity: usize) -> Option<&'static ClassOverload> {
+        self.overloads.get(arity.checked_sub(self.min_arity)?)
+    }
+}
+
+const RANGE_SIGNATURE: ClassSignature = ClassSignature {
+    min_arity: 1,
+    overloads: &[
+        ClassOverload {
+            operation: crate::OpKind::RangeNew,
+            operands: &[
+                ClassOperand::Int(0),
+                ClassOperand::Argument {
+                    position: 0,
+                    index: true,
+                },
+                ClassOperand::Int(1),
+            ],
+        },
+        ClassOverload {
+            operation: crate::OpKind::RangeNew,
+            operands: &[
+                ClassOperand::Argument {
+                    position: 0,
+                    index: true,
+                },
+                ClassOperand::Argument {
+                    position: 1,
+                    index: true,
+                },
+                ClassOperand::Int(1),
+            ],
+        },
+        ClassOverload {
+            operation: crate::OpKind::RangeNew,
+            operands: &[
+                ClassOperand::Argument {
+                    position: 0,
+                    index: true,
+                },
+                ClassOperand::Argument {
+                    position: 1,
+                    index: true,
+                },
+                ClassOperand::Argument {
+                    position: 2,
+                    index: true,
+                },
+            ],
+        },
+    ],
+};
+
+const _: () = assert!(matches!(
+    crate::tir::op_kinds_generated::kind_to_opcode_table(crate::OpKind::RangeNew),
+    Some(crate::tir::ops::OpCode::CallBuiltin)
+));
+const _: () = assert!(matches!(
+    crate::tir::op_kinds_generated::kind_to_opcode_table(crate::OpKind::RangeNew),
+    Some(crate::tir::ops::OpCode::CallBuiltin)
+));
+const _: () = assert!(matches!(
+    crate::tir::op_kinds_generated::kind_to_opcode_table(crate::OpKind::RangeNew),
+    Some(crate::tir::ops::OpCode::CallBuiltin)
+));
+
+/// The bound class signature of a proven builtin class.
+pub const fn builtin_class_signature(identity: PythonIdentity) -> Option<&'static ClassSignature> {
+    Some(match identity {
+        PythonIdentity::BUILTIN_RANGE => &RANGE_SIGNATURE,
+        _ => return None,
+    })
+}
+
+/// A proven load of this identity has a binder: a function entry or a class signature.
+pub const fn builtin_binds(identity: PythonIdentity) -> bool {
+    builtin_callable_entry(identity).is_some() || builtin_class_signature(identity).is_some()
+}
+
 /// The boxed physical entry for a supplied positional argument vector.
 pub fn positional_builtin_entry(
     identity: PythonIdentity,

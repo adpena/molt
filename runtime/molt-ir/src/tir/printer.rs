@@ -71,12 +71,39 @@ pub fn print_function(func: &TirFunction) -> String {
             out.push_str(&print_block(block, func.names()));
         }
     }
+    for decline in func.declines.as_slice() {
+        out.push_str(&format!("  {}\n", print_decline(decline)));
+    }
 
     out.push('}');
     out
 }
 
 /// Print a single basic block.
+/// One decline line: `decline <reader> @<site> [callee] <reason>`.
+fn print_decline(decline: &super::decline::Decline) -> String {
+    use super::decline::Decline;
+    let site = |site: super::decline::DeclineSite| {
+        site.0
+            .map_or_else(|| "?".to_owned(), |index| index.to_string())
+    };
+    match decline {
+        Decline::Bind(bind) => format!(
+            "decline bind @{} callee={} {:?}",
+            site(bind.site),
+            bind.callee.name(),
+            bind.reason
+        ),
+        Decline::RangeLoop(range) => {
+            format!(
+                "decline range_loop @{} {:?}",
+                site(range.site),
+                range.reason
+            )
+        }
+    }
+}
+
 fn print_block(block: &TirBlock, names: &TirNameInterner) -> String {
     let mut out = String::new();
 

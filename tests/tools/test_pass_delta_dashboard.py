@@ -46,7 +46,7 @@ def _delta(**overrides):
 
 def _record(function: str, pass_name: str, **delta_overrides):
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "kind": "molt_tir_pass_delta",
         "function": function,
         "pass": pass_name,
@@ -70,6 +70,7 @@ def _record(function: str, pass_name: str, **delta_overrides):
         "before": {"ops": 1, "value_reprs": {"0": "MaybeBigInt"}},
         "after": {"ops": 1, "value_reprs": {"0": "RawI64Safe"}},
         "delta": _delta(**delta_overrides),
+        "declines": [],
     }
 
 

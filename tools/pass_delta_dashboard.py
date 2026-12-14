@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 
-PASS_DELTA_SCHEMA_VERSION = 2
+PASS_DELTA_SCHEMA_VERSION = 3
 PASS_DELTA_KIND = "molt_tir_pass_delta"
 DASHBOARD_KIND = "molt_tir_pass_delta_dashboard"
 
@@ -170,6 +170,8 @@ def validate_record(record: Mapping[str, Any], *, source: str = "<record>") -> N
         _int(delta, key, source=f"{source}.delta")
     _count_map(delta, "lost_repr_values", source=f"{source}.delta")
     _count_map(delta, "gained_repr_values", source=f"{source}.delta")
+    if not isinstance(record.get("declines"), list):
+        raise PassDeltaError(f"{source}: declines must be a list")
 
 
 def summarize_records(

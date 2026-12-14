@@ -127,6 +127,8 @@ pub struct TirFunction {
     /// `loop_break_if_*` test in SimpleIR. This lets later lowering reuse the
     /// real loop condition block instead of rediscovering it heuristically.
     pub loop_cond_blocks: HashMap<BlockId, BlockId>,
+    /// Why readers left proven facts unused here (`decline`): one store.
+    pub declines: super::decline::Declines,
 }
 
 impl TirFunction {
@@ -448,6 +450,7 @@ impl TirFunction {
             loop_pairs: HashMap::default(),
             loop_break_kinds: HashMap::default(),
             loop_cond_blocks: HashMap::default(),
+            declines: super::decline::Declines::default(),
         }
     }
 

@@ -9,13 +9,15 @@
 //! the identity of its result to positional call binding.
 //!
 //! A load is a candidate only when its name operand has one definition, a
-//! `const_str`, and it names no other module's global slot. Builtin types,
-//! exception classes and constants supply no callable proof.
+//! `const_str`, and it names no other module's global slot. A builtin binds
+//! when it has a function entry or a bound class signature
+//! (`builtin_binds`); other builtin types, exception classes and constants
+//! supply no callable proof.
 
 use crate::content_digest::CompilationCacheKey;
 use crate::deterministic_hash::HashMap;
 use crate::ir::ModuleRegistryIR;
-use crate::python_builtin_callables_generated::builtin_callable_entry;
+use crate::python_builtin_callables_generated::builtin_binds;
 use crate::tir::cfg::CFG;
 use crate::tir::dominators::{SimpleExecutionDominance, SimpleProgramPoint};
 use crate::tir::simple_def_use::{SimpleDefinitionSite, visit_simple_ir_defined_names};
@@ -82,7 +84,7 @@ impl BuiltinLoad {
                 }
                 let name = literal.s_value.as_deref()?;
                 let (identity, _) = builtin_identity(name)?;
-                builtin_callable_entry(identity)?;
+                builtin_binds(identity).then_some(())?;
                 let execution = if let Some(dominance) = dominance {
                     dominance
                 } else {

@@ -30,7 +30,7 @@ use super::types::TirType;
 use super::values::ValueId;
 use crate::repr::Repr;
 
-pub(crate) const PASS_DELTA_SCHEMA_VERSION: u32 = 2;
+pub(crate) const PASS_DELTA_SCHEMA_VERSION: u32 = 3;
 
 pub(crate) fn emit_enabled(environment: &BackendEnvironment) -> bool {
     environment.enabled(BackendEnv::MOLT_EMIT_PASS_DELTA)
@@ -59,6 +59,8 @@ pub(crate) struct FactProfile {
     pub exception_events: usize,
     pub heap_alloc_ops: usize,
     pub branch_census: BranchCensus,
+    /// Declines the function's store held (`molt_ir::tir::decline`).
+    pub declines: usize,
 }
 
 /// What the conditions of `CondBranch` terminators are made of (HF-773).
@@ -273,6 +275,7 @@ impl FactProfile {
             exception_events: 0,
             heap_alloc_ops: 0,
             branch_census: BranchCensus::capture(func),
+            declines: func.declines.len(),
         };
 
         let repr_by_value = crate::representation_facts::analyze_representations(func);
@@ -525,6 +528,8 @@ struct PassDeltaRecord<'a> {
     after: &'a FactProfile,
     translation_validation: &'a TranslationValidation,
     delta: FactDelta,
+    /// The declines this pass recorded.
+    declines: &'a [molt_ir::tir::decline::Decline],
 }
 
 pub(crate) fn emit_pass_delta(
@@ -551,6 +556,11 @@ pub(crate) fn emit_pass_delta(
         after,
         translation_validation,
         delta: FactDelta::between(before, after),
+        declines: func
+            .declines
+            .as_slice()
+            .get(before.declines..)
+            .unwrap_or_default(),
     };
 
     match serde_json::to_vec(&record) {
@@ -1015,6 +1025,7 @@ mod tests {
             after: &after,
             translation_validation: &translation_validation,
             delta: FactDelta::between(&before, &after),
+            declines: &[],
         };
 
         let encoded = serde_json::to_value(record).expect("record serializes");

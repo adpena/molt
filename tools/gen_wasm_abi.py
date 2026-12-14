@@ -1056,6 +1056,8 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             "        _ => return None,\n",
             "    })\n",
             "}\n\n",
+            *render_class_signatures_ir(_builtin_class_signatures()),
+            "\n",
             "/// The boxed physical entry for a supplied positional argument vector.\n",
             "pub fn positional_builtin_entry(identity: PythonIdentity, arity: usize) -> Option<(RuntimeFn, PositionalLayout)> {\n",
             "    let (runtime, layout) = builtin_callable_entry(identity)?;\n",
@@ -1120,6 +1122,108 @@ def _builtin_class_signatures() -> list:
 
 def _camel(name: str) -> str:
     return "".join(part.title() for part in name.split("_"))
+
+
+def _call_builtin_kinds() -> frozenset[str]:
+    """Every op kind, canonical or alias, whose opcode is ``CallBuiltin``,
+    read from the op-kind table (``gen_op_kinds``), never its projections."""
+    from tools.gen_op_kinds import load_table  # noqa: PLC0415
+
+    return frozenset(
+        name
+        for row in load_table()["kind"]
+        if row.get("mapper_opcode") == "CallBuiltin"
+        for name in (row["canonical"], *row.get("aliases", ()))
+    )
+
+
+def render_class_signatures_ir(signatures: list) -> list[str]:
+    """The binder's view: bound rows only, keyed on identity."""
+    from molt.builtin_callables import OverloadArgument  # noqa: PLC0415
+    from molt.compiler_analysis.python_identity_catalog_generated import (  # noqa: PLC0415
+        BUILTIN_IDENTITIES,
+    )
+
+    lines = [
+        "/// One operand of a class overload's operation.\n",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n",
+        "pub enum ClassOperand {\n",
+        "    /// The call's argument; `index` converts it through `operator.index`.\n",
+        "    Argument { position: usize, index: bool },\n",
+        "    Int(i64),\n",
+        "    None,\n",
+        "}\n\n",
+        "#[derive(Clone, Copy, Debug)]\n",
+        "pub struct ClassOverload {\n",
+        "    pub operation: crate::OpKind,\n",
+        "    pub operands: &'static [ClassOperand],\n",
+        "}\n\n",
+        "#[derive(Clone, Copy, Debug)]\n",
+        "pub struct ClassSignature {\n",
+        "    pub min_arity: usize,\n",
+        "    pub overloads: &'static [ClassOverload],\n",
+        "}\n\n",
+        "impl ClassSignature {\n",
+        "    pub fn overload(&self, arity: usize) -> Option<&'static ClassOverload> {\n",
+        "        self.overloads.get(arity.checked_sub(self.min_arity)?)\n",
+        "    }\n",
+        "}\n\n",
+    ]
+    arms = []
+    binders = _call_builtin_kinds()
+    for signature in signatures:
+        # A row binds when its operation is a `call_builtin` kind in the
+        # op-kind table: the binder rewrites the call to that opcode.
+        if not all(overload.operation in binders for overload in signature.overloads):
+            continue
+        identity, _ = BUILTIN_IDENTITIES[signature.python_name]
+        const = f"{signature.python_name.upper()}_SIGNATURE"
+        lines.append(f"const {const}: ClassSignature = ClassSignature {{\n")
+        lines.append(f"    min_arity: {signature.overloads[0].arity},\n")
+        lines.append("    overloads: &[\n")
+        for overload in signature.overloads:
+            operands = []
+            for operand in overload.operands:
+                if isinstance(operand, OverloadArgument):
+                    convert = _rust_bool_lit(operand.conversion == "index")
+                    operands.append(
+                        f"ClassOperand::Argument {{ position: {operand.index}, index: {convert} }}"
+                    )
+                elif operand.value is None:
+                    operands.append("ClassOperand::None")
+                else:
+                    operands.append(f"ClassOperand::Int({operand.value})")
+            lines.append(
+                f"        ClassOverload {{ operation: crate::OpKind::{_wire_kind_variant(overload.operation)}, "
+                f"operands: &[{', '.join(operands)}] }},\n"
+            )
+        lines.append("    ],\n};\n\n")
+        # rustc holds the table's fact: each operation lowers to `CallBuiltin`.
+        for overload in signature.overloads:
+            lines.append(
+                "const _: () = assert!(matches!(\n"
+                f"    crate::tir::op_kinds_generated::kind_to_opcode_table(crate::OpKind::{_wire_kind_variant(overload.operation)}),\n"
+                "    Some(crate::tir::ops::OpCode::CallBuiltin)\n"
+                "));\n"
+            )
+        lines.append("\n")
+        arms.append(f"        PythonIdentity::{identity.name} => &{const},\n")
+    lines.extend(
+        [
+            "/// The bound class signature of a proven builtin class.\n",
+            "pub const fn builtin_class_signature(identity: PythonIdentity) -> Option<&'static ClassSignature> {\n",
+            "    Some(match identity {\n",
+            *arms,
+            "        _ => return None,\n",
+            "    })\n",
+            "}\n\n",
+            "/// A proven load of this identity has a binder: a function entry or a class signature.\n",
+            "pub const fn builtin_binds(identity: PythonIdentity) -> bool {\n",
+            "    builtin_callable_entry(identity).is_some() || builtin_class_signature(identity).is_some()\n",
+            "}\n",
+        ]
+    )
+    return lines
 
 
 def render_class_signatures_runtime(signatures: list) -> str:
