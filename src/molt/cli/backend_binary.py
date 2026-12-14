@@ -1380,7 +1380,11 @@ def _admit_backend_binary(
                 [*source_paths, project_root / "Cargo.lock"]
             )
             inputs = source_generation.cargo_inputs(
-                project_root, product, cargo_output, fingerprint["hash"]
+                project_root,
+                product,
+                cargo_output,
+                fingerprint["hash"],
+                memo_path=memo_path,
             )
             plan = build_admission.plan.with_compiler_inputs(inputs)
         except (OSError, ValueError) as exc:
