@@ -131,3 +131,63 @@ try:
         pass
 except ValueError as exc:
     print("module zero step", exc)
+
+
+# A range value outside a loop: the call binds to the operation itself.
+def make1(stop):
+    return range(stop)
+
+
+def make2(start, stop):
+    return range(start, stop)
+
+
+report("make1 int", lambda: make1(4))
+report("make1 index", lambda: list(make1(Index(3, "make"))))
+report("make1 float", lambda: make1(2.5))
+report("make1 none", lambda: make1(None))
+report("make2", lambda: list(make2(Sub(2), 5)))
+report("make2 order", lambda: make2(Index(1, "start"), "x"))
+
+
+# Signature errors: CPython checks keywords first, then the arity.
+def arity0():
+    return range()
+
+
+def arity4():
+    return range(1, 2, 3, 4)
+
+
+def keyword_stop():
+    return range(stop=3)
+
+
+def keyword_extra():
+    return range(1, 2, 3, 4, x=1)
+
+
+def star_empty():
+    return range(*[])
+
+
+def kwargs_empty():
+    return range(**{})
+
+
+for thunk in (arity0, arity4, keyword_stop, keyword_extra, star_empty, kwargs_empty):
+    report(thunk.__name__, thunk)
+try:
+    range(1, 2, 3, 4, 5)
+except TypeError as exc:
+    print("module arity5", exc)
+try:
+    range(step=1)
+except TypeError as exc:
+    print("module keyword", exc)
+print("slice", slice(3), slice(1, 4), slice(1, 4, 2))
+for args in ((), (1, 2, 3, 4)):
+    try:
+        slice(*args)
+    except TypeError as exc:
+        print("slice arity", len(args), exc)

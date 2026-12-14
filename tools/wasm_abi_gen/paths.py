@@ -22,6 +22,9 @@ OUT_RUNTIME_CALLABLE_ABI_RS = (
     ROOT / "runtime/molt-ir/src/runtime_callable_abi_generated.rs"
 )
 OUT_RUNTIME_FN_RS = ROOT / "runtime/molt-ir/src/runtime_fn_generated.rs"
+OUT_CLASS_SIGNATURES_RS = (
+    ROOT / "runtime/molt-runtime/src/call/class_signatures_generated.rs"
+)
 OUT_WASM_FACTS_EXECUTION_MANIFEST_RS = (
     ROOT / "runtime/molt-wasm-facts/src/execution_manifest_generated.rs"
 )
