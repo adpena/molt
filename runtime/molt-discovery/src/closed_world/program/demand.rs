@@ -1324,6 +1324,20 @@ impl SourceDemands {
                     self.read.insert(origin);
                 }
                 DemandPhase::Call if declaration.kind != FunctionKind::Sync => {}
+                // Advancing a generator or awaiting a coroutine resumes its
+                // body: a for statement, yield from or await turns the
+                // call's Resume row into the protocol's own phase.
+                DemandPhase::Iterate | DemandPhase::AsyncIterate | DemandPhase::Await
+                    if declaration.kind != FunctionKind::Sync =>
+                {
+                    self.scheduled.insert((
+                        module,
+                        DemandOwner {
+                            source,
+                            arguments: Vec::new(),
+                        },
+                    ));
+                }
                 DemandPhase::Call
                 | DemandPhase::Escape
                 | DemandPhase::Expose
