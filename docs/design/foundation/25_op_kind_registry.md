@@ -1467,6 +1467,19 @@ comes from `list_new`, not `BuildList`. No test noticed, because each
 pass test builds the shape the pass expects. The table and reasons are
 in [04_L4-loops.md section 10.1](04_L4-loops.md).
 
+**The loop-pass builders became fixtures.** The 36 builder tests of the
+three passes are now 46 cases in `loop_fixtures.json`, each run through
+the pass's default pipeline slot. A fired case stores the slot's output
+text as `after`; an unfired case must leave its input unchanged. The
+slot and the direct pass call agreed on the fired bit in all 41 printed
+inputs. Printing found three builders that the verifier refuses: a value
+returned from a void function, a three-value return, and an exception
+check with no label or source kind. The fixtures use the nearest
+verifier-admitted shape. Two helper tests stay as Rust: the iterator-source
+walk on cyclic operands, and its 100,000-operand chain on a 2 MiB stack.
+The golden `after` text is an implementation pin; executed observations
+replace it when the runtime host lands (step 2 below).
+
 **Research, 2026-12-13.** This adds to the prior-art table below, and the
 queries were generic. Wasm SpecTec generates its meta-level interpreter
 from one definition. That interpreter passes all applicable Wasm 2.0

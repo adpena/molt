@@ -83,6 +83,3 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
 
     stats
 }
-
-#[cfg(test)]
-mod tests;
