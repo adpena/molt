@@ -356,12 +356,12 @@ class ClassOverload:
 @dataclass(frozen=True)
 class BuiltinClassSignature:
     """The call signature of a builtin class whose construction is one
-    operation per arity. ``keywords="none"``: the class takes no keyword.
-    Every row drives the runtime's class call. The generator checks arities
-    are contiguous and each argument appears once, in call order."""
+    operation per arity. Every row drives the runtime's class call, whose
+    generated dispatch applies each argument's declared conversion. The
+    generator checks arities are contiguous and each argument appears once,
+    in call order."""
 
     python_name: str
-    keywords: Literal["none"]
     overloads: tuple[ClassOverload, ...]
 
 
@@ -376,7 +376,6 @@ def _object(position: int) -> OverloadArgument:
 BUILTIN_CLASS_SIGNATURES: tuple[BuiltinClassSignature, ...] = (
     BuiltinClassSignature(
         "range",
-        "none",
         (
             ClassOverload(
                 1, "range_new", (OverloadConstant(0), _index(0), OverloadConstant(1))
@@ -387,7 +386,6 @@ BUILTIN_CLASS_SIGNATURES: tuple[BuiltinClassSignature, ...] = (
     ),
     BuiltinClassSignature(
         "slice",
-        "none",
         (
             ClassOverload(
                 1,

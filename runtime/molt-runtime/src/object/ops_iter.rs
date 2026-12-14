@@ -53,21 +53,22 @@ pub(crate) fn molt_range_new_attached_body(
                 MoltObject::from_ptr(ptr).bits()
             };
         }
-        let start_type = class_name_for_error(type_of_bits(_py, start_bits));
-        let start_err = format!("'{start_type}' object cannot be interpreted as an integer");
-        let Some(start) = index_bigint_from_obj(_py, start_bits, &start_err) else {
-            return MoltObject::none().bits();
+        // Every producer converts the bounds with `operator.index` first
+        // (the catalog row's `"index"` conversion), so each one is an exact
+        // int, inline or big. No bool, subclass or `__index__` object
+        // reaches here.
+        let bound = |bits: u64, operand: &'static str| match obj_from_bits(bits).as_int() {
+            Some(value) => BigInt::from(value),
+            None => match bigint_ptr_from_bits(bits) {
+                Some(ptr) => unsafe { bigint_ref(ptr) }.clone(),
+                None => fatal_range_operand_contract(operand),
+            },
         };
-        let stop_type = class_name_for_error(type_of_bits(_py, stop_bits));
-        let stop_err = format!("'{stop_type}' object cannot be interpreted as an integer");
-        let Some(stop) = index_bigint_from_obj(_py, stop_bits, &stop_err) else {
-            return MoltObject::none().bits();
-        };
-        let step_type = class_name_for_error(type_of_bits(_py, step_bits));
-        let step_err = format!("'{step_type}' object cannot be interpreted as an integer");
-        let Some(step) = index_bigint_from_obj(_py, step_bits, &step_err) else {
-            return MoltObject::none().bits();
-        };
+        let (start, stop, step) = (
+            bound(start_bits, "start"),
+            bound(stop_bits, "stop"),
+            bound(step_bits, "step"),
+        );
         if step.is_zero() {
             return raise_exception::<_>(
                 _py,
@@ -77,6 +78,19 @@ pub(crate) fn molt_range_new_attached_body(
         }
         alloc_range_from_bigints(_py, start, stop, step)
     })
+}
+
+/// A `range_new` operand that is not an exact int: a producer skipped the
+/// catalog row's `operator.index` conversion. No Python program can reach
+/// this, so it is an internal contract failure, not a `TypeError`.
+#[cold]
+#[inline(never)]
+fn fatal_range_operand_contract(operand: &str) -> ! {
+    eprintln!(
+        "molt fatal: molt_range_new received a {operand} operand that is not an exact int; \
+         its producer must convert it with operator.index"
+    );
+    std::process::abort()
 }
 
 /// The step of a `range` whose three bounds are all inline ints, else None.
