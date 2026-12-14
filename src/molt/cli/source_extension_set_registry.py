@@ -735,9 +735,12 @@ def verify_source_extension_abi_headers(
     if variant.abi_tier != "cpython-abi":
         return
     from molt.cli.source_extension_toolchain import cpython_abi_header_version
+    from molt.target_python import _parse_target_python_version
 
     source_root = repo_root if repo_root is not None else compiler_source_root()
-    header, actual = cpython_abi_header_version(source_root)
+    header, actual = cpython_abi_header_version(
+        source_root, _parse_target_python_version(variant.cpython)
+    )
     if actual != variant.cpython:
         raise ValueError(
             f"source-extension variant requires CPython {variant.cpython}, but "

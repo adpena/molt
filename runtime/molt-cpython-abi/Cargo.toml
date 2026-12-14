@@ -16,6 +16,7 @@ build-inputs = [
   "../build_support",
   "../../src/molt/wasi_c_abi_protocol.txt",
   "../../include/molt/shared",
+  "../../include/molt/python-versions/runtime",
 ]
 
 [lib]

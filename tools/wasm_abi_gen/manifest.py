@@ -475,7 +475,7 @@ def _cpython_abi_link_header_closure() -> tuple[Path, ...]:
     """Follow the linked SDK's local includes from its public Python.h."""
 
     include_dirs = _source_extension_include_dirs_for_abi_tier(
-        molt_root=ROOT, abi_tier="cpython-abi"
+        molt_root=ROOT, abi_tier="cpython-abi", target=None
     )
     header = _source_extension_python_header_for_abi_tier(
         molt_root=ROOT, abi_tier="cpython-abi"

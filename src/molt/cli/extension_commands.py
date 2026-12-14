@@ -763,6 +763,7 @@ def extension_build(
     abi_include_roots = _source_extension_include_dirs_for_abi_tier(
         molt_root=molt_root,
         abi_tier=normalized_abi_tier,
+        target=extension_target_python,
     )
     missing_abi_include_roots = [
         include_root for include_root in abi_include_roots if not include_root.exists()

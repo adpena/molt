@@ -86,6 +86,13 @@ ROOT = Path(__file__).resolve().parents[2]
 CPYTHON_ABI_PYTHON = target_python_policy.DEFAULT_TARGET_PYTHON_SHORT_VERSION
 
 
+def _c_include_flags(abi_tier: str) -> list[str]:
+    roots = cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
+        molt_root=ROOT, abi_tier=abi_tier, target=None
+    )
+    return [f"-I{root}" for root in roots]
+
+
 def _source_extension_target_plan(
     requested: str,
 ) -> cli_source_extension_target.SourceExtensionTargetPlan:
@@ -6507,7 +6514,7 @@ def test_python_header_parse_tuple_and_keywords_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6689,7 +6696,7 @@ def test_python_header_buffer_descriptor_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6813,7 +6820,7 @@ def test_python_header_type_module_declarations_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -6870,6 +6877,7 @@ def test_source_compat_tier_does_not_ship_numpy_overlay() -> None:
             cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
                 molt_root=ROOT,
                 abi_tier="source-compat",
+                target=None,
             )
         )
     )
@@ -6940,7 +6948,7 @@ def test_source_compat_tier_does_not_shadow_package_numpy_headers(
             clang,
             "-std=c11",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-I",
             str(package_include),
             "-fsyntax-only",
@@ -6984,7 +6992,7 @@ def test_datetime_header_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -7086,7 +7094,7 @@ def test_datetime_header_overlay_capi_struct_and_checks_compile(tmp_path: Path) 
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'include'}",
+            *_c_include_flags("source-compat"),
             "-fsyntax-only",
             str(source),
         ],
@@ -7135,8 +7143,7 @@ def test_datetime_header_cpython_abi_tier_smoke(tmp_path: Path) -> None:
             "-Wall",
             "-Wextra",
             "-Werror",
-            f"-I{ROOT / 'runtime' / 'molt-cpython-abi' / 'include'}",
-            f"-I{ROOT / 'include' / 'molt' / 'shared'}",
+            *_c_include_flags("cpython-abi"),
             "-fsyntax-only",
             str(source),
         ],
@@ -7163,6 +7170,7 @@ def test_source_extension_cpython_abi_tier_is_single_self_complete_authority() -
             cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
                 molt_root=ROOT,
                 abi_tier="cpython-abi",
+                target=None,
             )
         )
     )
@@ -7183,6 +7191,7 @@ def test_source_extension_cpython_abi_tier_is_single_self_complete_authority() -
             cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
                 molt_root=ROOT,
                 abi_tier="source-compat",
+                target=None,
             )
         )
     )
@@ -7506,6 +7515,7 @@ def test_cpython_abi_tier_does_not_shadow_package_numpy_headers(
         cli_source_extension_toolchain._source_extension_include_dirs_for_abi_tier(
             molt_root=ROOT,
             abi_tier="cpython-abi",
+            target=None,
         )
     )
     # The tier must expose no numpy/* header of its own.

@@ -63,7 +63,7 @@ def test_runtime_python_default_follows_the_target_authority(
         ("releaselevel", "PythonReleaseLevel::Candidate"),
         ("serial", "2"),
     ]
-    c_source = gen.render_c_python_policy()
+    c_source = gen.render_c_python_policy(target)
     assert "\n#define PY_MINOR_VERSION 14\n" in c_source
     assert "\n#define PY_MICRO_VERSION 7\n" in c_source
     assert "\n#define PY_RELEASE_LEVEL 0xc\n" in c_source

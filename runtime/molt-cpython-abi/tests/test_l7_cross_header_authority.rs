@@ -28,11 +28,14 @@ fn header_with_shared_exports(root: &std::path::Path, relative: &str) -> String 
                     .trim_matches(['"', '<', '>']);
                 (include.starts_with("shared/") || include.starts_with('_')).then(|| {
                     let sibling = path.parent().expect("header directory").join(include);
+                    let name = include.strip_prefix("shared/").unwrap_or(include);
+                    let shared = root.join("include/molt/shared").join(name);
                     if sibling.is_file() {
                         sibling
+                    } else if shared.is_file() {
+                        shared
                     } else {
-                        root.join("include/molt/shared")
-                            .join(include.strip_prefix("shared/").unwrap_or(include))
+                        root.join("include/molt/python-versions/runtime").join(name)
                     }
                 })
             })

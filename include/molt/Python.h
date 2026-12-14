@@ -208,7 +208,7 @@ extern PyObject *PySys_GetObject(const char *name);
 #define Py_SUCCESS 0
 #define Py_FAILURE -1
 
-#include "shared/_molt_python_version.generated.h"
+#include <_molt_python_version.generated.h>
 #define Py_USING_UNICODE 1
 
 #define PyOS_snprintf snprintf

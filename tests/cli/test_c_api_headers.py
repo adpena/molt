@@ -98,7 +98,10 @@ def test_c_entry_helpers_publish_access_only_after_success(
     executable = tmp_path / (
         "initialize.exe" if sys.platform == "win32" else "initialize"
     )
-    command = [tools.clang, "-std=c11", f"-I{root / 'include'}"]
+    includes = _source_extension_include_dirs_for_abi_tier(
+        molt_root=root, abi_tier="source-compat", target=None
+    )
+    command = [tools.clang, "-std=c11", *(f"-I{path}" for path in includes)]
     if host_transport:
         command.append("-DMOLT_EXTENSION_HOST_ABI")
         if sys.platform == "darwin":
@@ -168,6 +171,7 @@ int probe(void) { return (int)sizeof(PyObject); }
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [clang, "-std=c11", *(f"-I{path}" for path in includes)]
     if transport == "source-host":
@@ -206,6 +210,7 @@ def test_unicode_inquiries_accept_concrete_extension_pointers(
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [clang, "-std=c11", "-Werror=incompatible-pointer-types"]
     command.extend(f"-I{path}" for path in includes)
@@ -243,6 +248,7 @@ def test_headers_reject_unsupported_object_layout_before_compilation(
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [clang, "-std=c11", *(f"-I{path}" for path in includes)]
     if transport == "source-host":
@@ -377,6 +383,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -580,6 +587,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -665,6 +673,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -917,6 +926,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -1009,7 +1019,7 @@ def test_abi_tier_admits_only_the_two_canonical_spellings(
         )
     with pytest.raises(ValueError, match="must be source-compat or cpython-abi"):
         _source_extension_include_dirs_for_abi_tier(
-            molt_root=tmp_path, abi_tier=spelling
+            molt_root=tmp_path, abi_tier=spelling, target=None
         )
 
 
@@ -1022,7 +1032,7 @@ def test_scan_surface_follows_selected_tier_private_declarations(
         molt_root=tmp_path, abi_tier=abi_tier
     )
     roots = _source_extension_include_dirs_for_abi_tier(
-        molt_root=tmp_path, abi_tier=abi_tier
+        molt_root=tmp_path, abi_tier=abi_tier, target=None
     )
     header.parent.mkdir(parents=True, exist_ok=True)
     shared = tmp_path / "include" / "molt" / "shared"
@@ -1186,6 +1196,7 @@ int main(void) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     output = tmp_path / ("probe.exe" if sys.platform == "win32" else "probe")
     command = [clang, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
@@ -1238,7 +1249,7 @@ def test_optimize_flag_headers_share_data_across_translation_units(
     root = Path(__file__).resolve().parents[2]
     tier = "cpython-abi" if transport == "abi-linked" else "source-compat"
     includes = _source_extension_include_dirs_for_abi_tier(
-        molt_root=root, abi_tier=tier
+        molt_root=root, abi_tier=tier, target=None
     )
     header = _source_extension_python_header_for_abi_tier(molt_root=root, abi_tier=tier)
     if private_copy:
@@ -1400,6 +1411,7 @@ EXPORT void *PyMarshal_ReadObjectFromString(const char *data, intptr_t length) {
     includes = _source_extension_include_dirs_for_abi_tier(
         molt_root=root,
         abi_tier="cpython-abi" if transport == "abi-linked" else "source-compat",
+        target=None,
     )
     command = [compiler, "-O2", "-std=c11", *(f"-I{path}" for path in includes)]
     if transport == "source-host":

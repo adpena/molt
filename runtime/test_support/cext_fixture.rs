@@ -152,6 +152,7 @@ pub fn build_extension(
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let abi_include = manifest.join("../molt-cpython-abi/include");
     let shared_include = manifest.join("../../include/molt/shared");
+    let version_include = manifest.join("../../include/molt/python-versions/runtime");
     let target = env!("MOLT_CARGO_TARGET");
     let mut compiler = cc::Build::new();
     // Outside a build script cc has no OPT_LEVEL/DEBUG environment; fix both.
@@ -188,6 +189,7 @@ pub fn build_extension(
             .arg("/DMOLT_CPYTHON_ABI_SHARED=1")
             .arg(format!("/I{}", abi_include.display()))
             .arg(format!("/I{}", shared_include.display()))
+            .arg(format!("/I{}", version_include.display()))
             .arg(artifacts.argument("", &source_copy).expect("owned C input"))
             .arg("/link")
             .arg(
@@ -212,6 +214,8 @@ pub fn build_extension(
             .arg(&abi_include)
             .arg("-I")
             .arg(&shared_include)
+            .arg("-I")
+            .arg(&version_include)
             .arg(artifacts.argument("", &source_copy).expect("owned C input"))
             .arg("-L")
             .arg(&host.examples_dir)
