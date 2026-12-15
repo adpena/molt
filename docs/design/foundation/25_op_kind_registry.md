@@ -1019,6 +1019,11 @@ The `CallMethod` row owns the seven exact bound builtin method hints.
 Ingestion and wire emission read the generated mapping. Verification
 and replay use the same typed target and arity. The first word is the
 bound method object. Only the runtime helper extracts its receiver.
+Without a selected helper the same generated bound method role names
+a positional call. The binder receives the callable followed by the
+arguments. The shared classification also identifies temporary call
+results before final drop placement. A selected helper without an
+executable ABI remains a refusal.
 The ABI manifest owns each helper's borrowed object operands and
 owned result. The judge uses the generated attached entry, so agreement
 cannot rule out a defect in the helper. A different target, arity or
