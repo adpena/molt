@@ -724,7 +724,24 @@ lexical planner releases it:
 A move, an explicit release or an adoption ends custody by itself, and a
 check's landing releases what its handler abandons. The return boundary, the
 explicit `del` and rebind boundaries and loop rebinding all read this one
-authority. Regression pins:
+authority.
+
+**Custody ends.** A front states where Python's reference ends and never
+places a release. It emits a custody end (`DelBoundary`) for a `del`, a
+rebinding, a loop's `END_FOR` and region exits, a protected return value at its
+region's end, an awaiter after its await and a saved comprehension cell. Drop
+insertion is the one consumer: it turns each into a `DecRef` when the root is
+pass-owned and deletes it otherwise. The reason is HF-492: a loop iterator must
+live until the loop exits even when the body always breaks, so its release
+point is lexical, not its last use, and only drop insertion may place it.
+Three checks hold the rule at its edges. `lower_from_simple` refuses a `DecRef`
+in a body that is not drop-complete. The verifier refuses a custody end in a
+drop-complete body, and code generation runs that check at entry. Before drop
+insertion, a custody end is not a reader (`TirOp::is_custody_end`, generated
+from `custody_end_opcodes`): a value that only its custody ends name is
+unobserved, and a pass that retires the value retires them with it.
+
+Regression pins:
 
 - `collections.namedtuple`: `_field_getter` looked dead at a loop exit through
   a `copy_var` alias, while scope cleanup still owned it until `return cls`
