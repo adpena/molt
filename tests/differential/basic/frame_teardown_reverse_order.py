@@ -514,6 +514,42 @@ def cell_and_local():
 
 cell_and_local()
 
+section("all-short")
+all(x.name != "b" for x in (T("a"), T("b")))
+
+section("in-genexpr")
+"b" in (x.name for x in (T("a"), T("b")))
+
+section("next-then-drop")
+drained = (x for x in (T("a"), T("b")))
+next(drained)
+next(drained)
+del drained
+
+section("for-break-genexpr")
+for kept in (x for x in (T("a"), T("b"))):
+    if kept.name == "b":
+        break
+del kept
+
+section("for-break-generator-function")
+
+
+def produce_pair():
+    for x in (T("a"), T("b")):
+        yield x
+
+
+for kept in produce_pair():
+    if kept.name == "b":
+        break
+del kept
+
+section("map-early-break")
+for label in map(lambda x: x.name, (T("a"), T("b"))):
+    if label == "b":
+        break
+
 section("module-end")
 module_a = T("ma")
 module_b = T("mb")
