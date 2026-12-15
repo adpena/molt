@@ -7458,3 +7458,26 @@ toolchains = ["python", "rustfmt"]
 globs = ["tools/gen_runtime_names.py", "runtime/molt-ir/src/tir/runtime_names.toml", "runtime/molt-runtime/src/**/*.rs", "tests/test_gen_runtime_names.py"]
 gates = []
 pytest = ["tests/test_gen_runtime_names.py"]
+
+[[scheduled_family]]
+name = "tir_reference"
+executor = "farm"
+description = "Execute final TIR and compare the same native corpus with pinned CPython."
+tiers = ["scheduled"]
+timeout_minutes = 160
+resource_class = "compiler-build-resource"
+
+[[command]]
+id = "tir.reference.corpus"
+cargo_native_units = { target = ["c", "c++"] }
+family = "tir_reference"
+cell = "linux-x86_64-py312-native-dev"
+tiers = ["scheduled"]
+resource_class = "compiler-build-resource"
+timeout_budget = "shipping"
+cache_domain = "cargo-workspace"
+dependencies = []
+evidence_outputs = ["proof-receipts/evidence/tir-corpus.json"]
+env = { MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
+argv = ["python", "tests/molt_diff.py", "--tir-reference", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-corpus.json", "tests/differential/basic", "tests/differential/int_loop_modulo", "tests/differential/loop_overflow_peel", "tests/differential/memory", "tests/differential/memory_safety", "tests/differential/moltlib", "tests/differential/overflow_scalar", "tests/differential/pyperformance", "tests/differential/stdlib"]
+toolchains = ["python", "uv", "rustc", "cargo", "clang"]

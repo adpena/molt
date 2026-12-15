@@ -9022,6 +9022,65 @@
         "clang",
         "ld.lld"
       ]
+    },
+    {
+      "argv": [
+        "python",
+        "tests/molt_diff.py",
+        "--tir-reference",
+        "--tir-scope",
+        "final",
+        "--jobs",
+        "10",
+        "--target",
+        "native",
+        "--build-profile",
+        "dev",
+        "--deadline-s",
+        "8400",
+        "--json-output",
+        "proof-receipts/evidence/tir-corpus.json",
+        "tests/differential/basic",
+        "tests/differential/int_loop_modulo",
+        "tests/differential/loop_overflow_peel",
+        "tests/differential/memory",
+        "tests/differential/memory_safety",
+        "tests/differential/moltlib",
+        "tests/differential/overflow_scalar",
+        "tests/differential/pyperformance",
+        "tests/differential/stdlib"
+      ],
+      "cache_domain": "cargo-workspace",
+      "cargo_native_units": {
+        "target": [
+          "c",
+          "c++"
+        ]
+      },
+      "cell": "linux-x86_64-py312-native-dev",
+      "dependencies": [],
+      "env": {
+        "MOLT_DIFF_BUILD_TIMEOUT": "900",
+        "MOLT_DIFF_TIMEOUT": "300"
+      },
+      "evidence_outputs": [
+        "proof-receipts/evidence/tir-corpus.json"
+      ],
+      "family": "tir_reference",
+      "id": "tir.reference.corpus",
+      "resource_class": "compiler-build-resource",
+      "tiers": [
+        "scheduled"
+      ],
+      "timeout_budget": "shipping",
+      "timeout_seconds": 9000,
+      "toolchains": [
+        "python",
+        "uv",
+        "rustc",
+        "cargo",
+        "clang"
+      ]
     }
   ],
   "executor": {
@@ -9398,6 +9457,17 @@
         "job_reserve_seconds": 1800,
         "projected_makespan_seconds": 9000,
         "required_job_seconds": 10800,
+        "resource_capacity_floor_seconds": {
+          "compiler-build-resource": 9000
+        }
+      },
+      "tir_reference": {
+        "budget_seconds": 9600,
+        "critical_path_seconds": 9000,
+        "headroom_seconds": 600,
+        "job_reserve_seconds": 0,
+        "projected_makespan_seconds": 9000,
+        "required_job_seconds": 9000,
         "resource_capacity_floor_seconds": {
           "compiler-build-resource": 9000
         }
@@ -14706,6 +14776,16 @@
       ],
       "timeout_minutes": 180,
       "workflow": ".github/workflows/perf-gate.yml"
+    },
+    {
+      "description": "Execute final TIR and compare the same native corpus with pinned CPython.",
+      "executor": "farm",
+      "name": "tir_reference",
+      "resource_class": "compiler-build-resource",
+      "tiers": [
+        "scheduled"
+      ],
+      "timeout_minutes": 160
     }
   ],
   "schema": "molt.proof-plan-projection.v8",
