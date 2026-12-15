@@ -7893,11 +7893,6 @@ import_name = "abs_builtin"
 args = ["local:0"]
 
 [[op_loop_runtime_call]]
-kind = "string_format"
-import_name = "format_builtin"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
 kind = "exception_finally_pending_observer"
 import_name = "exception_last_pending"
 # Marked observers branch between this passive projection and the cold service

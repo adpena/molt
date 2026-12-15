@@ -569,7 +569,7 @@ fn dedicated_runtime_results_preserve_borrowed_and_owned_custody() {
 
 #[test]
 fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
-    // Kinds whose runtime entry is exactly `molt_<kind>` with a generated row
+    // Kinds whose runtime entry is selected by a generated boxed ABI
     // have no dedicated arm: a raw integer operand is boxed once, owned through
     // the call and released after it, and an unavailable symbol fails closed.
     for (kind, arity) in [
@@ -581,6 +581,7 @@ fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
         (OpKind::IntFromObj, 3),
         (OpKind::Ord, 1),
         (OpKind::StringJoin, 2),
+        (OpKind::StringFormat, 2),
         (OpKind::ModuleSetAttr, 3),
         (OpKind::CallargsPushPos, 2),
         (OpKind::CallargsExpandStar, 2),
@@ -590,7 +591,10 @@ fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
         (OpKind::VecMin, 3),
         (OpKind::VecMax, 3),
     ] {
-        let symbol = format!("molt_{kind}");
+        let symbol = molt_ir::runtime_calls::RuntimeCall::from_op(kind).map_or_else(
+            || format!("molt_{kind}"),
+            |call| call.function().symbol().to_owned(),
+        );
         for admitted in [false, true] {
             let ctx = Context::create();
             let mut backend = make_backend(&ctx);
@@ -697,13 +701,6 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
             None,
             "molt_exception_stack_exit",
             "(i64 %boxed_int)",
-        ),
-        (
-            OpKind::StringFormat,
-            2,
-            None,
-            "molt_format_builtin",
-            "(i64 %boxed_int, i64 %boxed_int)",
         ),
         (
             OpKind::ExceptionMatchBuiltin,

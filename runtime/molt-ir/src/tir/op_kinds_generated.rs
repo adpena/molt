@@ -51002,6 +51002,7 @@ pub mod runtime_calls {
         ModuleGetName,
         ModuleImportFrom,
         ModuleSetAttr,
+        StringFormat,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCallRealization {
@@ -51030,6 +51031,7 @@ pub mod runtime_calls {
             Self::ModuleGetName,
             Self::ModuleImportFrom,
             Self::ModuleSetAttr,
+            Self::StringFormat,
         ];
         pub const fn from_op(kind: OpKind) -> Option<Self> {
             match kind {
@@ -51045,6 +51047,7 @@ pub mod runtime_calls {
                 OpKind::ModuleGetName => Some(Self::ModuleGetName),
                 OpKind::ModuleImportFrom => Some(Self::ModuleImportFrom),
                 OpKind::ModuleSetAttr => Some(Self::ModuleSetAttr),
+                OpKind::StringFormat => Some(Self::StringFormat),
                 _ => None,
             }
         }
@@ -51099,6 +51102,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => &[OpKind::ModuleGetName],
                 Self::ModuleImportFrom => &[OpKind::ModuleImportFrom],
                 Self::ModuleSetAttr => &[OpKind::ModuleSetAttr],
+                Self::StringFormat => &[OpKind::StringFormat],
             }
         }
         pub const fn op(self) -> OpKind {
@@ -51115,6 +51119,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => OpKind::ModuleGetName,
                 Self::ModuleImportFrom => OpKind::ModuleImportFrom,
                 Self::ModuleSetAttr => OpKind::ModuleSetAttr,
+                Self::StringFormat => OpKind::StringFormat,
             }
         }
         pub const fn function(self) -> RuntimeFn {
@@ -51131,6 +51136,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => RuntimeFn::ModuleGetName,
                 Self::ModuleImportFrom => RuntimeFn::ModuleImportFrom,
                 Self::ModuleSetAttr => RuntimeFn::ModuleSetAttr,
+                Self::StringFormat => RuntimeFn::FormatBuiltin,
             }
         }
         /// The boxed call this op lowers to; every runtime-call row names a boxed function.
@@ -51184,6 +51190,10 @@ pub mod runtime_calls {
                     function: RuntimeFn::ModuleSetAttr,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
+                Self::StringFormat => RuntimeBoxedAbi {
+                    function: RuntimeFn::FormatBuiltin,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
             }
         }
         /// Explicit references to the canonical effect matrix, never inert Copy.
@@ -51202,6 +51212,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => OpCode::ModuleGetName,
                 Self::ModuleImportFrom => OpCode::ModuleImportFrom,
                 Self::ModuleSetAttr => OpCode::ModuleSetAttr,
+                Self::StringFormat => OpCode::CallRuntime,
             })
             .definition()
             .effects
@@ -51220,6 +51231,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleImportFrom => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleSetAttr => RuntimeExceptionProtocol::PendingException,
+                Self::StringFormat => RuntimeExceptionProtocol::PendingException,
             }
         }
         /// Boxed entrypoints borrow operands; the result ABI owns its refinement.
@@ -51275,6 +51287,10 @@ pub mod runtime_calls {
                     RuntimeCallRealization::Runtime
                 }
                 (Self::ModuleSetAttr, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::StringFormat, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::StringFormat, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
             }
         }
         /// Whether the generic entrypoint realizes every staged call on `target`.
@@ -51310,6 +51326,7 @@ pub mod runtime_calls {
                 | $crate::OpKind::ModuleGetName
                 | $crate::OpKind::ModuleImportFrom
                 | $crate::OpKind::ModuleSetAttr
+                | $crate::OpKind::StringFormat
         };
     }
     /// Typed calls that terminal TIR must replace with CallRuntime.

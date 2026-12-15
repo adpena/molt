@@ -45,11 +45,6 @@ fn positional_runtime(kind: OpKind) -> Option<(RuntimeFn, usize, ResultCustody)>
             1,
             ResultCustody::canonical(RuntimeFn::AbsBuiltin, 1),
         ),
-        OpKind::StringFormat => (
-            RuntimeFn::FormatBuiltin,
-            2,
-            ResultCustody::canonical(RuntimeFn::FormatBuiltin, 2),
-        ),
         _ => return None,
     })
 }

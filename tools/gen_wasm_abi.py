@@ -881,6 +881,7 @@ def render_runtime_fn_rs(data: dict) -> str:
         )
     lines.extend(["        _ => None,\n", "    }\n", "}\n"])
     from tools.op_kinds.registration import registered_simpleir_kinds
+    from tools.op_kinds.runtime_calls import runtime_call_rows, runtime_call_wire_kinds
     from tools.wasm_abi_gen.paths import OP_KINDS_TABLE
 
     op_data = tomllib.loads(OP_KINDS_TABLE.read_text(encoding="utf-8"))
@@ -893,7 +894,14 @@ def render_runtime_fn_rs(data: dict) -> str:
             "    match kind {\n",
         ]
     )
-    for kind in sorted(registered_simpleir_kinds(op_data)):
+    # A named runtime contract already supplies both the function and
+    # argument custody. A same-spelling export may be a different helper.
+    contracted = {
+        kind
+        for row in runtime_call_rows(op_data)
+        for kind in runtime_call_wire_kinds(op_data, row)
+    }
+    for kind in sorted(set(registered_simpleir_kinds(op_data)) - contracted):
         symbol = f"molt_{kind}"
         if symbol in entries:
             variant = _wire_kind_variant(symbol.removeprefix("molt_"))

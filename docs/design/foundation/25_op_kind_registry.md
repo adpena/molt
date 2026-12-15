@@ -1652,10 +1652,11 @@ a missing reliance edge.
 
 One operation row selects a primitive or a late-TIR body. Generate the
 selection for execution, folding and lowering from `op_kinds.toml`.
-Start with formatting. The table groups the two format operations but
-the positional ABI lookup rejects StringFormat. Use the declared operand
-roles, result custody, effects and exception edge to select the existing
-entry. Remove each duplicate dispatch when its generated selection lands.
+StringFormat now uses a runtime_call row. The two borrowed arguments
+go to FormatBuiltin with an owned result and a pending exception edge.
+The generated contract takes precedence over export spelling in both
+the judge and the shared backend walker. The old spelling lookup picked
+a different helper and stopped 119 corpus programs.
 
 * The scalar judge currently calls SCCP's evaluator. The boxed judge has
   separate dispatch. Keep only pure primitives on explicit state with
