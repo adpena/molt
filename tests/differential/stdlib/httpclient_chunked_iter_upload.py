@@ -22,18 +22,14 @@ def server() -> None:
 
     conn, _addr = srv.accept()
     conn.settimeout(1.0)
-    chunks: list[bytes] = []
-    while True:
-        try:
-            part = conn.recv(4096)
-        except Exception:
-            break
+    # A TCP read may split the final chunk at any byte.
+    request = b""
+    while not request.endswith(b"\r\n0\r\n\r\n"):
+        part = conn.recv(4096)
         if not part:
-            break
-        chunks.append(part)
-        if b"\r\n0\r\n\r\n" in part:
-            break
-    data = b"".join(chunks).decode("latin-1")
+            raise EOFError("incomplete chunked request")
+        request += part
+    data = request.decode("latin-1")
     parts = data.split("\r\n\r\n", 1)
     if len(parts) == 2:
         body_seen.append(parts[1])
@@ -52,7 +48,9 @@ if not ready.wait(timeout=5.0):
     raise TimeoutError("listener did not start")
 
 conn = http.client.HTTPConnection("127.0.0.1", port_holder[0], timeout=1.0)
-conn.request("POST", "/", body=gen(), headers={"Transfer-Encoding": "chunked"})
+# Let the client frame the iterable. Supplying Transfer-Encoding would
+# tell it the caller has already encoded the chunks.
+conn.request("POST", "/", body=gen())
 resp = conn.getresponse()
 resp.read()
 conn.close()
