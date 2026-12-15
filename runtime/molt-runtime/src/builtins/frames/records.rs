@@ -9,8 +9,8 @@
 //! CPython's `tstate->current_frame` and `_PyInterpreterFrame.previous` do.
 //!
 //! Three kinds of record share the layout.
-//! * a **compiled** record, pushed and popped inline by a synchronous
-//!   function's generated code
+//! * a **compiled** record for a synchronous invocation, linked by the
+//!   runtime at a chunk boundary or inline by generated code
 //!   (`molt_codegen_abi::frame_record::generate_frame_push`). It owns one
 //!   reference to its function and one to its code object; globals and
 //!   builtins are read from the function;
@@ -469,21 +469,27 @@ pub(crate) fn at(index: usize) -> Option<FrameRecord> {
     innermost_first().nth(skip)
 }
 
-/// Link an owned record with `homes` unbound homes as the executing frame,
-/// in one arena transaction. `entry` receives the record's base and returns
-/// the frame's facts, whose edges the record takes; a payload in its bindings
-/// becomes the record's observer. `None`: the arena could not grow or the
-/// thread's storage is being destroyed; nothing was linked and `entry` did
-/// not run.
-pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Option<FrameRecord> {
+struct RecordHeader {
+    function: u64,
+    code: u64,
+    payload: u64,
+    flags: u64,
+}
+
+/// The arena allocation and header publication are one transaction. A
+/// slot-checked invocation has the same record on either side of a chunk
+/// boundary. Only frames without a function need a private namespace block.
+fn link(
+    homes: usize,
+    prefix: usize,
+    initialize: impl FnOnce(*mut u64, usize) -> RecordHeader,
+) -> Option<FrameRecord> {
     let home_words = homes.checked_mul(FRAME_HOME_WORDS)?;
-    let words = OWNED_WORDS
-        .checked_add(HEADER_WORDS)?
-        .checked_add(home_words)?;
+    let words = prefix.checked_add(HEADER_WORDS)?.checked_add(home_words)?;
     let (start, chunk_first) = arena_take(words)?;
     let tls = tls();
     let record = unsafe {
-        let header = start.add(OWNED_WORDS);
+        let header = start.add(prefix);
         let base = header.add(HEADER_WORDS);
         let record = FrameRecord(NonNull::new_unchecked(base));
         // The entry builder may restore a resumed activation's location.
@@ -491,25 +497,66 @@ pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Opt
             .header(FrameHeaderField::Location)
             .write(LocationId::ABSENT.word());
         std::ptr::write_bytes(base, 0, home_words);
-        let mut entry = entry(base as usize);
-        let payload = std::mem::take(&mut entry.bindings.payload_bits);
-        let mut flags = FRAME_RECORD_OWNED;
+        let RecordHeader {
+            function,
+            code,
+            payload,
+            mut flags,
+        } = initialize(start, base as usize);
         if chunk_first {
             flags |= FRAME_RECORD_CHUNK_FIRST;
         }
-        if payload != 0 {
-            flags |= FRAME_RECORD_OBSERVED;
-        }
         *record.header(FrameHeaderField::Prev) = tls.frame_top.get();
-        *record.header(FrameHeaderField::Function) = start as usize as u64;
-        *record.header(FrameHeaderField::Code) = entry.code_bits;
+        *record.header(FrameHeaderField::Function) = function;
+        *record.header(FrameHeaderField::Code) = code;
         *record.header(FrameHeaderField::Flags) = flags;
         *record.header(FrameHeaderField::Observer) = payload;
-        start.cast::<FrameEntry>().write(entry);
         record
     };
     tls.frame_top.set(record.base() as u64);
     Some(record)
+}
+
+pub(super) fn push_invocation(
+    homes: usize,
+    namespace: &mut super::OwnedFrameNamespace<'_, '_>,
+) -> Option<FrameRecord> {
+    link(homes, 0, |_, _| {
+        let (function, code) = namespace
+            .take_function_and_code()
+            .expect("checked invocation");
+        RecordHeader {
+            function,
+            code,
+            payload: 0,
+            flags: 0,
+        }
+    })
+}
+
+/// Link an owned record with `homes` unbound homes as the executing frame,
+/// in one arena transaction. `entry` receives the record's base and returns
+/// the frame's facts, whose edges the record takes; a payload in its bindings
+/// becomes the record's observer. `None`: the arena could not grow or the
+/// thread's storage is being destroyed; nothing was linked and `entry` did
+/// not run.
+pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Option<FrameRecord> {
+    link(homes, OWNED_WORDS, |start, base| {
+        let mut entry = entry(base);
+        let payload = std::mem::take(&mut entry.bindings.payload_bits);
+        let mut flags = FRAME_RECORD_OWNED;
+        if payload != 0 {
+            flags |= FRAME_RECORD_OBSERVED;
+        }
+        // SAFETY: link reserved the private block immediately below this header.
+        unsafe { start.cast::<FrameEntry>().write(entry) };
+        RecordHeader {
+            function: start as usize as u64,
+            code: entry.code_bits,
+            payload,
+            flags,
+        }
+    })
 }
 
 /// Write a stateful activation's persistent record once, with its task's

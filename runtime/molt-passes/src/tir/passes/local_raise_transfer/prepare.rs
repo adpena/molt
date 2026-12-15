@@ -73,11 +73,7 @@ fn omitted_preparation(block: &TirBlock) -> Option<(usize, ValueId, ValueId)> {
     .then_some((index, exception, cause))
 }
 
-pub(super) fn specialize(
-    func: &mut TirFunction,
-    target: &crate::tir::target_info::TargetInfo,
-    stats: &mut PassStats,
-) {
+pub(super) fn specialize(func: &mut TirFunction, poll_returns: bool, stats: &mut PassStats) {
     let mut sites = Vec::new();
     for from in func.blocks() {
         let Terminator::Branch { target, .. } = &from.terminator else {
@@ -132,11 +128,7 @@ pub(super) fn specialize(
         // authored transfer beside each producer so the fallback's call-return
         // service and the original service on the fast arm stay identifiable.
         let mut check = ops.remove(index + 1);
-        if target.supports_pending_call_eval_breaker_poll()
-            && super::super::async_work_poll::is_call_return_poll(&call)
-        {
-            check.mark_async_work_poll();
-        }
+        super::observe_call_return(&call, &mut check, poll_returns);
         ops[index] = alias;
         ops.insert(index, constant);
         select_guarded_result(func, block, index + 1, guards, call, ty, Some(check));

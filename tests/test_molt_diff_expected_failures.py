@@ -1158,20 +1158,19 @@ def test_run_batch_compile_build_preserves_first_startup_error(
 
     monkeypatch.setattr(module, "_batch_compile_server_client", _fake_client_factory)
 
+    context = _native_context(module, "tests/differential/basic/arith.py")
     result = module._run_batch_compile_build(
-        execution_context=None,
+        execution_context=context,
         env=environment,
         file_path="tests/differential/basic/arith.py",
         output_root=tmp_path,
         output_binary=tmp_path / "arith_molt",
         build_profile="dev",
-        target_python=module.TargetPythonVersion(3, 13, 0),
+        target_python=context.target_python,
         no_cache=False,
         rebuild=False,
         request_timeout=12.0,
-        budget=module.compat_backends.ItemBudget(
-            module.compat_backends.TimeoutPolicy.from_environment({}), None
-        ),
+        budget=context.budget,
     )
 
     assert result.build_failed and result.returncode == 127
@@ -1210,20 +1209,19 @@ def test_run_batch_compile_build_timeout_is_terminal_and_force_closes_server(
     monkeypatch.setattr(module, "_batch_compile_server_client", _fake_client_factory)
     monkeypatch.setattr(module, "_shutdown_batch_compile_server", _fake_shutdown)
 
+    context = _native_context(module, "tests/differential/basic/arith.py")
     result = module._run_batch_compile_build(
-        execution_context=None,
+        execution_context=context,
         env={},
         file_path="tests/differential/basic/arith.py",
         output_root=tmp_path,
         output_binary=tmp_path / "arith_molt",
         build_profile="dev",
-        target_python=module.TargetPythonVersion(3, 13, 0),
+        target_python=context.target_python,
         no_cache=False,
         rebuild=False,
         request_timeout=8.0,
-        budget=module.compat_backends.ItemBudget(
-            module.compat_backends.TimeoutPolicy.from_environment({}), None
-        ),
+        budget=context.budget,
     )
 
     assert result.timed_out and result.build_failed

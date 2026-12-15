@@ -242,9 +242,10 @@ The cost is one large Cranelift change; its proof is the differential suite, not
     thread-record handoff in LLVM around the walker's call.
   - Moved, slice 15 (round 6): the direct ops (`codegen_ssa::direct`): `DeleteVar`, the `Copy`
     no preserved-op lowering claimed (an SSA copy passes operand 0 through in its carrier; a
-    preserved origin is refused, as `alias_analysis::CopyLowering` requires), `Alloc`, `OrdAt`,
+    preserved origin is refused, as `alias_analysis::CopyLowering` requires), `Alloc`,
     `Raise`, `WarnStderr`, `FunctionDefaultsVersion`. `StackAlloc` (refused) and `Free` (no
-    code) move with the dispatch.
+    code) move with the dispatch. `OrdAt` now uses the generated positional runtime
+    contract and lowers to `CallRuntime` before the walker.
   - Moved, slice 16 (round 6): the callable family's runtime calls (`codegen_ssa::callable`):
     `function_closure_bits`, `asyncgen_new`, `code_slot_set`, `code_slots_init`,
     `callargs_new`, `line`. Function construction (`func_new`, `func_new_closure`,

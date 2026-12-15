@@ -9,7 +9,7 @@ use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_has_local_only_operands_table;
 use crate::tir::ops::TirOp;
-use crate::tir::passes::value_identity::{copy_value_source, no_heap_alias_source};
+use crate::tir::passes::value_identity::no_heap_alias_source;
 use crate::tir::value_edges::ValueEdges;
 use crate::tir::values::ValueId;
 
@@ -240,7 +240,7 @@ fn analyze_roots(
     let mut retained = ValueEdges::default();
     for block in func.blocks() {
         for op in &block.ops {
-            if copy_value_source(op).is_some() || opcode_has_local_only_operands_table(op.opcode) {
+            if op.copy_value_source().is_some() || opcode_has_local_only_operands_table(op.opcode) {
                 continue;
             }
             if let Some((target, _offset)) = op.plain_typed_slot_store() {

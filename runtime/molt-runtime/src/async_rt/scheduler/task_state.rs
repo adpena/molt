@@ -125,18 +125,12 @@ pub(crate) fn task_visit_owned_edges(
     }
 }
 
-fn await_waiter_detach_owned_edge(
-    _py: &PyToken<'_>,
-    waiter_ptr: *mut u8,
-    sink: &mut DetachedEdgeSink,
+fn remove_awaiter(
+    awaiters: &mut HashMap<PtrSlot, Vec<PtrSlot>>,
+    indices: &mut HashMap<PtrSlot, AwaitWaiterIndex>,
+    waiter: PtrSlot,
+    awaited: PtrSlot,
 ) {
-    let waiter = PtrSlot(waiter_ptr);
-    let awaited = task_waiting_on(_py).lock().unwrap().remove(&waiter);
-    let Some(awaited) = awaited else {
-        return;
-    };
-    let mut awaiters = await_waiters(_py).lock().unwrap();
-    let mut indices = await_waiter_index_map(_py).lock().unwrap();
     if let Some(waiters) = awaiters.get_mut(&awaited) {
         let index = indices.entry(awaited).or_default();
         if index.positions.len() != waiters.len() {
@@ -150,10 +144,17 @@ fn await_waiter_detach_owned_edge(
     } else {
         indices.remove(&awaited);
     }
-    drop(indices);
-    drop(awaiters);
-    sink.detach(MoltObject::from_ptr(waiter_ptr).bits());
-    sink.detach(MoltObject::from_ptr(awaited.0).bits());
+}
+
+/// The forward map serializes updates to all three indices. Transfer both
+/// references together so no finalizer can observe a half-removed edge.
+fn take_wait_edge(py: &PyToken<'_>, waiter: PtrSlot) -> Option<AwaitWaiterEdge> {
+    let mut waiting = task_waiting_on(py).lock().unwrap();
+    let awaited = waiting.remove(&waiter)?;
+    let mut awaiters = await_waiters(py).lock().unwrap();
+    let mut indices = await_waiter_index_map(py).lock().unwrap();
+    remove_awaiter(&mut awaiters, &mut indices, waiter, awaited);
+    Some(AwaitWaiterEdge { waiter, awaited })
 }
 
 /// Detach every scheduler-owned Python edge for one task while publishing all
@@ -174,7 +175,10 @@ pub(crate) fn task_detach_owned_edges(
     }
     crate::task_cancellation_detach(_py, task_ptr, sink);
     crate::builtins::exceptions::task_exception_detach_owned_edges(_py, task_ptr, sink);
-    await_waiter_detach_owned_edge(_py, task_ptr, sink);
+    if let Some(edge) = take_wait_edge(_py, PtrSlot(task_ptr)) {
+        sink.detach(MoltObject::from_ptr(edge.waiter.0).bits());
+        sink.detach(MoltObject::from_ptr(edge.awaited.0).bits());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(state) = runtime_state(_py)
@@ -237,25 +241,9 @@ pub(crate) fn await_waiter_register(_py: &PyToken<'_>, waiter_ptr: *mut u8, awai
             inc_ref_ptr(_py, awaited_ptr);
         }
     }
-    if let Some(prev_key) = prev
-        && prev_key != awaited_key
-    {
-        if let Some(waiters) = awaiters_map.get_mut(&prev_key) {
-            let waiter_index = awaiter_index_map.entry(prev_key).or_default();
-            if waiter_index.positions.len() != waiters.len() {
-                waiter_index.positions = rebuild_unique_index(waiters.as_slice());
-            }
-            indexed_unique_vec_swap_remove(waiters, &mut waiter_index.positions, waiter_key);
-            if waiters.is_empty() {
-                awaiters_map.remove(&prev_key);
-                awaiter_index_map.remove(&prev_key);
-            }
-        } else {
-            awaiter_index_map.remove(&prev_key);
-        }
-        unsafe {
-            dec_ref_ptr(_py, prev_key.0);
-        }
+    let replaced = prev.filter(|key| *key != awaited_key);
+    if let Some(old) = replaced {
+        remove_awaiter(&mut awaiters_map, &mut awaiter_index_map, waiter_key, old);
     }
     let waiters = awaiters_map.entry(awaited_key).or_default();
     let waiter_index = awaiter_index_map.entry(awaited_key).or_default();
@@ -263,6 +251,13 @@ pub(crate) fn await_waiter_register(_py: &PyToken<'_>, waiter_ptr: *mut u8, awai
         waiter_index.positions = rebuild_unique_index(waiters.as_slice());
     }
     indexed_unique_vec_insert(waiters, &mut waiter_index.positions, waiter_key);
+    drop(awaiter_index_map);
+    drop(awaiters_map);
+    drop(waiting_map);
+    if let Some(old) = replaced {
+        // The new edge keeps the waiter. Only the old destination retires.
+        unsafe { dec_ref_ptr(_py, old.0) };
+    }
 }
 
 pub(crate) fn await_waiter_clear(_py: &PyToken<'_>, waiter_ptr: *mut u8) {
@@ -275,46 +270,34 @@ pub(crate) fn await_waiter_clear(_py: &PyToken<'_>, waiter_ptr: *mut u8) {
             waiter_ptr as usize
         );
     }
-    let waiter_key = PtrSlot(waiter_ptr);
-    let mut waiting_map = task_waiting_on(_py).lock().unwrap();
-    let awaited_key = waiting_map.remove(&waiter_key);
-    if awaited_key.is_none() {
+    let Some(edge) = take_wait_edge(_py, PtrSlot(waiter_ptr)) else {
         return;
-    }
-    let awaited_key = awaited_key.unwrap();
-    unsafe {
-        dec_ref_ptr(_py, awaited_key.0);
-        dec_ref_ptr(_py, waiter_ptr);
-    }
+    };
     if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_PROMISE) {
-        let poll_fn = crate::object::object_poll_fn(awaited_key.0);
+        let poll_fn = crate::object::object_poll_fn(edge.awaited.0);
         if poll_fn == promise_poll_fn_addr() {
             eprintln!(
                 "molt async trace: await_clear_promise waiter=0x{:x} awaited=0x{:x}",
-                waiter_ptr as usize, awaited_key.0 as usize
+                waiter_ptr as usize, edge.awaited.0 as usize
             );
         }
     }
-    let mut awaiters_map = await_waiters(_py).lock().unwrap();
-    let mut awaiter_index_map = await_waiter_index_map(_py).lock().unwrap();
-    if let Some(waiters) = awaiters_map.get_mut(&awaited_key) {
-        let waiter_index = awaiter_index_map.entry(awaited_key).or_default();
-        if waiter_index.positions.len() != waiters.len() {
-            waiter_index.positions = rebuild_unique_index(waiters.as_slice());
-        }
-        indexed_unique_vec_swap_remove(waiters, &mut waiter_index.positions, waiter_key);
-        if waiters.is_empty() {
-            awaiters_map.remove(&awaited_key);
-            awaiter_index_map.remove(&awaited_key);
-        }
-    } else {
-        awaiter_index_map.remove(&awaited_key);
-    }
+    edge.release(_py);
 }
 
 struct AwaitWaiterEdge {
     waiter: PtrSlot,
     awaited: PtrSlot,
+}
+
+impl AwaitWaiterEdge {
+    fn release(self, py: &PyToken<'_>) {
+        // SAFETY: the detached edge still owns both registered references.
+        unsafe {
+            dec_ref_ptr(py, self.awaited.0);
+            dec_ref_ptr(py, self.waiter.0);
+        }
+    }
 }
 
 fn await_waiter_edges_take(_py: &PyToken<'_>, awaited_ptr: *mut u8) -> Vec<AwaitWaiterEdge> {
@@ -350,10 +333,7 @@ pub(crate) fn wake_await_waiters(_py: &PyToken<'_>, awaited_ptr: *mut u8) -> usi
     let count = edges.len();
     for edge in edges {
         wake_task_ptr(_py, edge.waiter.0);
-        unsafe {
-            dec_ref_ptr(_py, edge.awaited.0);
-            dec_ref_ptr(_py, edge.waiter.0);
-        }
+        edge.release(_py);
     }
     count
 }
@@ -470,6 +450,20 @@ mod tests {
             assert_eq!(ref_count(waiter_ptr), 2);
             assert_eq!(ref_count(awaited_ptr), 2);
 
+            // Replacement and clearing may retire the last external owner.
+            let promise = crate::molt_promise_new_attached_body(_py);
+            let destination = ptr_from_bits(promise);
+            await_waiter_register(_py, waiter_ptr, destination);
+            assert_eq!(ref_count(waiter_ptr), 2);
+            assert_eq!(ref_count(awaited_ptr), 1);
+            assert_eq!(wake_await_waiters(_py, awaited_ptr), 0);
+            dec_ref_bits(_py, promise);
+            await_waiter_clear(_py, waiter_ptr);
+            assert_eq!(ref_count(waiter_ptr), 1);
+            assert!(await_waiters(_py).lock().unwrap().is_empty());
+            assert!(await_waiter_index_map(_py).lock().unwrap().is_empty());
+
+            await_waiter_register(_py, waiter_ptr, awaited_ptr);
             assert_eq!(wake_await_waiters(_py, awaited_ptr), 1);
             assert_eq!(ref_count(waiter_ptr), 1);
             assert_eq!(ref_count(awaited_ptr), 1);

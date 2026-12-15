@@ -27,6 +27,8 @@ from .schema import (
     _CANONICALIZE_BINARY_TYPE_GUARDS,
     _CANONICALIZE_COMMUTATIVE_DOMAINS,
     _CHECKED_DEMOTION_RULES,
+    _WORD_OPERATIONS,
+    _RUNTIME_ARGUMENT_RULES,
     _METHOD_LOOKUP_RULES,
     _METHOD_PAIR_USES,
     _CHECKED_INT_LOOP_RULES,
@@ -362,6 +364,31 @@ def load_table(table_path: Path = TABLE) -> dict:
         if not isinstance(selected_owner, bool):
             raise OpKindTableError(
                 f"opcode {name}: 'result_mints_owned_selected_operand' must be a bool"
+            )
+        if "activation_slot" in row:
+            shape = (
+                row.get("operand_arity"),
+                row.get("operand_independent_result_types"),
+            )
+            if (
+                (row["activation_slot"], shape)
+                not in (("reserve", (0, ["i64"])), ("occupied", (1, ["bool"])))
+                or row["result_arity"] != "one"
+                or row["operand_ownership"] != "all_borrowed"
+                or row["may_throw"]
+            ):
+                raise OpKindTableError(
+                    f"opcode {name}: invalid activation slot contract"
+                )
+        selection = "select_right_when_truthy"
+        if selected_owner and row.get("operand_arity") == 2:
+            if not isinstance(row.get(selection), bool):
+                raise OpKindTableError(
+                    f"opcode {name}: a binary selection requires a bool {selection}"
+                )
+        elif selection in row:
+            raise OpKindTableError(
+                f"opcode {name}: {selection} requires an owned binary selection"
             )
         if selected_owner and row["result_absorbs_operands"]:
             raise OpKindTableError(
@@ -890,6 +917,20 @@ def load_table(table_path: Path = TABLE) -> dict:
         seen_opcodes,
         _CHECKED_DEMOTION_RULES,
         "checked demotion rule",
+    )
+    _validate_opcode_rule_rows(
+        data,
+        "word_operations",
+        seen_opcodes,
+        _WORD_OPERATIONS,
+        "word operation",
+    )
+    _validate_opcode_rule_rows(
+        data,
+        "runtime_argument_rules",
+        seen_opcodes,
+        _RUNTIME_ARGUMENT_RULES,
+        "runtime argument rule",
     )
     _validate_opcode_rule_rows(
         data,

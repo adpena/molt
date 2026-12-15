@@ -144,7 +144,7 @@ pub fn with_builtin_scalar_joins(func: &TirFunction, exact: &mut HashMap<ValueId
     let handlers = handler_entry_blocks(func);
     let mut sources: HashMap<ValueId, ValueId> = HashMap::default();
     for op in func.blocks().flat_map(|block| &block.ops) {
-        if let Some(source) = crate::tir::passes::value_identity::copy_value_source(op) {
+        if let Some(source) = op.copy_value_source() {
             sources.insert(op.results[0], source);
         }
     }

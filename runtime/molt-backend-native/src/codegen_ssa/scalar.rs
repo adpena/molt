@@ -974,19 +974,16 @@ pub(crate) mod tests {
                 // Fills the literal's cell with the word its kind's
                 // constructor would build, and answers it.
                 RuntimeFn::LiteralCellFill => {
-                    let constructor =
-                        match molt_codegen_abi::literal_cell::LiteralKind::from_bits(args[2]) {
-                            Some(molt_codegen_abi::literal_cell::LiteralKind::Str) => {
-                                RuntimeFn::StringFromBytes
-                            }
-                            Some(molt_codegen_abi::literal_cell::LiteralKind::Bytes) => {
-                                RuntimeFn::BytesFromBytes
-                            }
-                            Some(molt_codegen_abi::literal_cell::LiteralKind::BigInt) => {
-                                RuntimeFn::BigintFromBytes
-                            }
-                            None => panic!("a literal cell names no kind: {}", args[2]),
-                        };
+                    let constructor = match molt_ir::literal_cell::LiteralKind::from_bits(args[2]) {
+                        Some(molt_ir::literal_cell::LiteralKind::Str) => RuntimeFn::StringFromBytes,
+                        Some(molt_ir::literal_cell::LiteralKind::Bytes) => {
+                            RuntimeFn::BytesFromBytes
+                        }
+                        Some(molt_ir::literal_cell::LiteralKind::BigInt) => {
+                            RuntimeFn::BigintFromBytes
+                        }
+                        None => panic!("a literal cell names no kind: {}", args[2]),
+                    };
                     let word = literal_word(constructor, &memory.bytes(args[1], args[3] as usize));
                     memory.store(args[0], word);
                     word

@@ -6,9 +6,8 @@ use crate::BuiltinExc;
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
 use molt_obj_model::MoltObject;
-use molt_runtime_core::numeric_error_policy_generated::{
-    NumericErrorContext, python_float_divmod, python_integer_divmod,
-};
+use molt_runtime_core::divmod::{python_float_divmod, python_integer_divmod};
+use molt_runtime_core::numeric_error_policy_generated::NumericErrorContext;
 use molt_runtime_core::numeric_ratio::{RatioFloatError, ratio_to_f64, u64_is_exact_binary64};
 use molt_scalar::{Arithmetic, Bitwise};
 use num_bigint::{BigInt, BigUint};

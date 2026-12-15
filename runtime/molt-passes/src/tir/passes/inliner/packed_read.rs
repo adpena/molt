@@ -16,8 +16,8 @@ use crate::tir::dominators::{checked_exception_observer, exception_label_to_bloc
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::OpCode;
+use crate::tir::passes::async_work_poll;
 use crate::tir::passes::fast_path_expansion::{PackedAccess, packed_access};
-use crate::tir::passes::{async_work_poll, value_identity};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -242,7 +242,7 @@ pub(super) fn extract<'a>(
                 && op.results.is_empty()
             {
                 // SyncFrame assigns the reaching location to each cut.
-            } else if let Some(value) = value_identity::copy_value_source(op) {
+            } else if let Some(value) = op.copy_value_source() {
                 let source = *sources.get(&value)?;
                 sources.insert(op.results[0], source);
             } else if write && op.opcode == OpCode::StaticCellLoad && op.operands.is_empty() {

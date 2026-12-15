@@ -38,6 +38,7 @@ law or the real backends' codegen.
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 import os
 import math
 import time
@@ -51,10 +52,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tools.memory_guard_core import harness_outcomes
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Callable, Literal, Protocol
+from typing import TYPE_CHECKING, Callable, Literal, Protocol, TypedDict
 
 if TYPE_CHECKING:
     import ctypes
+
+    from tools.compat.comparison import Outputs
 
     from tools.memory_guard_core.process_custody import GuardInfrastructureFailure
 
@@ -109,6 +112,156 @@ _ALLOCATION_FAILURE_LINE = re.compile(
 )
 
 
+# Both LLVM targets enter the same pass pipeline with their own document.
+TIR_PIPELINES = {"native": "native", "llvm": "llvm", "wasm": "llvm"}
+
+
+class ReplayScope(StrEnum):
+    FINAL = "final"
+    PASSES = "passes"
+
+
+class TirOutcome(StrEnum):
+    AGREED = "agreed"
+    DIFFERENCE = "difference"
+    REFUSED = "refused"
+    LIMIT = "limit"
+
+
+class TirRoute(StrEnum):
+    TIR_WRONG = "tir_wrong"
+    BELOW_TIR = "tir_right_compiled_wrong"
+    SHARED = "judge_and_compiled_agree_but_cpython_differs"
+    UNRESOLVED = "unresolved"
+    AGREED = "agreed"
+
+
+class TirRow(TypedDict):
+    routes: dict[str, TirRoute]
+    fingerprints: dict[str, str]
+    outcome: str
+    checks: int
+    unchecked: int
+    agreed: bool
+    first_difference: str | None
+    observations: int
+    opcodes: tuple[str, ...]
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TirObservation:
+    """A refusal cannot identify a wrong pass or establish agreement."""
+
+    observations: int
+    opcodes: tuple[str, ...]
+    difference: str | None
+    error: str | None
+
+    limited: bool = False
+    checks: int = 0
+    unchecked: int = 0
+    routes: tuple[tuple[str, TirRoute], ...] = ()
+    fingerprints: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def outcome(self) -> TirOutcome:
+        if self.difference is not None:
+            return TirOutcome.DIFFERENCE
+        if self.limited:
+            return TirOutcome.LIMIT
+        if self.error is not None or not self.observations:
+            return TirOutcome.REFUSED
+        return TirOutcome.AGREED
+
+    def row(self) -> TirRow:
+        return {
+            "outcome": self.outcome.value,
+            "routes": dict(self.routes),
+            "fingerprints": dict(self.fingerprints),
+            "checks": self.checks,
+            "unchecked": self.unchecked,
+            "agreed": self.outcome is TirOutcome.AGREED,
+            "first_difference": self.difference,
+            "observations": self.observations,
+            "opcodes": self.opcodes,
+            "error": self.error,
+        }
+
+    @classmethod
+    def compare_targets(
+        cls,
+        targets: Sequence[str],
+        results: Mapping[str, BackendResult],
+        differing: Sequence[str],
+    ) -> TirObservation:
+        """Name the earliest observed difference independently on each route."""
+        fingerprints: dict[str, str] = {}
+        routes: dict[str, TirRoute] = dict.fromkeys(targets, TirRoute.UNRESOLVED)
+        stages: list[str] = []
+        reasons: list[str] = []
+        reached: set[str] = set()
+        count = 0
+        limited = False
+        checks = unchecked = 0
+        for name in targets:
+            result = results.get(name)
+            if result is None:
+                reasons.append(f"{name}: missing backend result")
+                continue
+            if result.timed_out:
+                limited = True
+                phase = "compiler" if result.build_failed else "compiled program"
+                reasons.append(f"{name}: {phase} deadline exceeded")
+            elif result.tir is None:
+                reasons.append(f"{name}: missing TIR execution")
+            elif result.stdout is None or result.build_failed:
+                reasons.append(f"{name}: missing compiled execution")
+            if result.tir is None:
+                continue
+            trace = result.tir
+            if (
+                not result.build_failed
+                and not result.timed_out
+                and result.stdout is not None
+            ):
+                routes.update(trace.routes)
+            fingerprints.update(trace.fingerprints)
+            limited |= trace.limited
+            checks += trace.checks
+            unchecked += trace.unchecked
+            reached.update(trace.opcodes)
+            count += trace.observations
+            if trace.error is not None:
+                reasons.append(f"{name}: {trace.error}")
+            if trace.difference is not None:
+                stages.append(f"{name}: {trace.difference}")
+            elif (
+                trace.error is None
+                and trace.observations
+                and name in differing
+                and result.stdout is not None
+                and not result.timed_out
+                and not result.build_failed
+            ):
+                stages.append(f"backend {name}")
+        return cls(
+            count,
+            tuple(sorted(reached)),
+            ", ".join(stages) or None,
+            "\n".join(reasons) or None,
+            limited,
+            checks,
+            unchecked,
+            tuple(routes.items()),
+            tuple(fingerprints.items()),
+        )
+
+    @classmethod
+    def refused(cls, reason: str) -> TirObservation:
+        return cls(0, (), None, reason)
+
+
 @dataclass(frozen=True)
 class BackendResult:
     """One backend's outcome for a single test.
@@ -132,6 +285,8 @@ class BackendResult:
     child_stderr: str | None = None
     # The build identity a keyed result row carries (tools/keyed_results.py).
     build_identity: tuple[tuple[str, str], ...] | None = None
+
+    tir: TirObservation | None = None
 
     def __post_init__(self) -> None:
         # Preserve the child stream before adapters append build stdout,
@@ -433,6 +588,20 @@ class CompilerFrontend:
 
 
 @dataclass(frozen=True, slots=True)
+class TirCorpus:
+    exchange: Callable[[bytes, float | None], dict[str, object]]
+    scope: ReplayScope = ReplayScope.PASSES
+
+
+@dataclass(frozen=True, slots=True)
+class TirReplay:
+    """Consume the emitted document while the guest output lease is live."""
+
+    document: Path
+    observe: Callable[[BackendResult, str], TirObservation]
+
+
+@dataclass(frozen=True, slots=True)
 class BackendExecutionContext:
     """One immutable compiler/runtime policy shared by every backend."""
 
@@ -443,7 +612,34 @@ class BackendExecutionContext:
     environment: Mapping[str, str]
     budget: ItemBudget
     compiler_environment_root: Path | None = None
+    reference: tuple[TirCorpus, Outputs] | None = None
+    replay: TirReplay | None = None
+    batch_build: (
+        Callable[
+            [str, str, Path, Path | None, BackendExecutionContext, dict[str, str]],
+            BackendResult,
+        ]
+        | None
+    ) = None
     stdlib_profile: Literal["micro", "full"] | None = field(init=False)
+
+    def observe_guest(self, result: BackendResult, argv0: str) -> BackendResult:
+        if (
+            self.replay is None
+            or result.timed_out
+            or result.infrastructure_failure
+            or result.resource_failure
+            or result.guard_signal
+        ):
+            return result
+        return replace(result, tir=self.replay.observe(result, argv0))
+
+    def runtime_grants(self) -> str:
+        """Supply the same expanded grants to the runtime and its test image."""
+        grants, _profiles = expand_capabilities(
+            split_capability_tokens(self.capabilities)
+        )
+        return ",".join(grants)
 
     def __post_init__(self) -> None:
         if not isinstance(self.target_python, TargetPythonVersion):
@@ -768,10 +964,7 @@ def _cross_build_env(context: BackendExecutionContext) -> dict[str, str]:
     env["PYTHONHASHSEED"] = "0"
     # CLI profiles are development input; runtimes consume only atomic grants.
     # An explicit empty selection must also replace inherited permissions.
-    grants, _profiles = expand_capabilities(
-        split_capability_tokens(context.capabilities)
-    )
-    env["MOLT_CAPABILITIES"] = ",".join(grants)
+    env["MOLT_CAPABILITIES"] = context.runtime_grants()
     return env
 
 
@@ -951,32 +1144,45 @@ class WasmAdapter:
         self, file_path: str, *, context: BackendExecutionContext, out_dir: Path
     ) -> BackendResult:
         env = _cross_build_env(context)
+        # wasm/run_wasm.js gives WASI this program name even for a custom manifest.
+        argv0 = "molt"
         # Build a linked module so the canonical node shim can run it directly.
         env.setdefault("MOLT_WASM_LINKED", "1")
-        cmd = _build_cmd(
-            file_path,
-            "wasm",
-            out_dir,
-            context,
-            extra_build_args=["--linked", "--require-linked"],
-        )
-        build = _guarded_run(
-            cmd,
-            prefix="MOLT_COMPAT_WASM_BUILD",
-            env=compiler_environment(context, env),
-            budget=context.budget,
-            backend=self.name,
-            phase="build",
-            cwd=str(_REPO_ROOT),
-        )
+        if context.batch_build is not None:
+            build = context.batch_build(
+                self.name,
+                file_path,
+                out_dir,
+                None,
+                context,
+                compiler_environment(context, env),
+            )
+        else:
+            cmd = _build_cmd(
+                file_path,
+                "wasm",
+                out_dir,
+                context,
+                extra_build_args=["--linked", "--require-linked"],
+            )
+            build = _guarded_run(
+                cmd,
+                prefix="MOLT_COMPAT_WASM_BUILD",
+                env=compiler_environment(context, env),
+                budget=context.budget,
+                backend=self.name,
+                phase="build",
+                cwd=str(_REPO_ROOT),
+            )
         linked = out_dir / "output_linked.wasm"
         if not linked.exists():
             linked = out_dir / "output.wasm"
         if build.returncode != 0 or not linked.exists():
-            return build.as_build_failure(
+            failure = build.as_build_failure(
                 detail="wasm build produced no linked module",
                 fallback="wasm build failed",
             )
+            return context.observe_guest(failure, argv0)
         run_env = dict(env)
         manifest = wasm_runtime_manifest_path(linked)
         warnings_path = out_dir / "node-warnings.log"
@@ -1020,6 +1226,7 @@ class WasmAdapter:
                 ),
                 detail="\n".join(part for part in (result.detail, diagnostic) if part),
             )
+        result = context.observe_guest(result, argv0)
         # Preserve every guest byte and Node failure; process warnings remain
         # inspectable diagnostics without becoming the program's stderr oracle.
         if host_warnings:
@@ -1078,31 +1285,42 @@ class LlvmAdapter:
 
         stem = Path(file_path).stem
         output_binary = out_dir / f"{stem}_molt"
-        cmd = _build_cmd(
-            file_path,
-            "llvm",
-            out_dir,
-            context,
-            extra_build_args=["--emit", "bin", "--output", str(output_binary)],
-        )
-        build = _guarded_run(
-            cmd,
-            prefix="MOLT_COMPAT_LLVM_BUILD",
-            env=compiler_environment(context, env),
-            budget=context.budget,
-            backend=self.name,
-            phase="build",
-            cwd=str(_REPO_ROOT),
-        )
+        if context.batch_build is not None:
+            build = context.batch_build(
+                self.name,
+                file_path,
+                out_dir,
+                output_binary,
+                context,
+                compiler_environment(context, env),
+            )
+        else:
+            cmd = _build_cmd(
+                file_path,
+                "llvm",
+                out_dir,
+                context,
+                extra_build_args=["--emit", "bin", "--output", str(output_binary)],
+            )
+            build = _guarded_run(
+                cmd,
+                prefix="MOLT_COMPAT_LLVM_BUILD",
+                env=compiler_environment(context, env),
+                budget=context.budget,
+                backend=self.name,
+                phase="build",
+                cwd=str(_REPO_ROOT),
+            )
         binary = output_binary
         if not binary.exists() and (out_dir / f"{stem}_molt.exe").exists():
             binary = out_dir / f"{stem}_molt.exe"
         if build.returncode != 0 or not binary.exists():
-            return build.as_build_failure(
+            failure = build.as_build_failure(
                 detail="llvm build produced no binary",
                 fallback="llvm build failed",
             )
-        return _guarded_run(
+            return context.observe_guest(failure, str(binary))
+        result = _guarded_run(
             [str(binary)],
             prefix="MOLT_COMPAT_LLVM_RUN",
             env=env,
@@ -1111,6 +1329,7 @@ class LlvmAdapter:
             phase="first_run",
             cwd=str(_REPO_ROOT),
         )
+        return context.observe_guest(result, str(binary))
 
 
 # ---------------------------------------------------------------------------

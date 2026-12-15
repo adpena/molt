@@ -1161,8 +1161,12 @@ frame's homes; its base is the homes base compiled code already addressed.
 - A **stateful activation** (generator, coroutine, async generator) keeps one persistent record
   in its task's sidecar, written once when the task is built; each resume links it and each
   suspension unlinks it inline (slice 2 below).
+- When the arena chunk fills, the runtime links the same function and code as the
+  inline push. Caller metadata such as a reassigned `__module__` remains visible.
+  A source definition captures the current `__name__` from its globals each time
+  it runs, including when its code slot already holds a code object.
 - **Every other frame** (a module or class body, a runtime-implemented Python body, an entry
-  with no handed function or no room in the chunk) is linked by the runtime
+  with no handed function) is linked by the runtime
   (`molt_frame_record_enter`) as an owned record whose namespace block sits below its header.
 - A pop enters the runtime (`molt_frame_record_exit`) only when the record's flags word is not
   zero: an observer attached a frame payload, the runtime owns the record, or it opened an arena
@@ -1728,9 +1732,12 @@ non-dunder names its own code reads, writes or deletes as globals; the module re
 (schema 6) carries it. The namespace dictionary owns every value; its slot table mirrors
 them inside the dictionary's commit primitives (insert, replace, remove, compaction,
 reset), with a row-to-slot inverse so a replacement needs no probe. A non-exact-`str` key
-degrades the table for good. Compiled reads: `GlobalSlotBase` (one runtime call per
+degrades the table for good. It clears the values and row indices in place.
+A base already held by a caller remains valid and all reads and stores take
+their by-name paths. Compiled reads: `GlobalSlotBase` (one runtime call per
 activation, merged by GVN and hoisted by LICM; the frame's globals table when it uses the
-site's layout, else an all-unbound array) and `GlobalSlotGet`, whose meaning is the shared
+site's layout, else an all-unbound array sized to the widest layout in the active
+registry) and `GlobalSlotGet`, whose meaning is the shared
 `molt_codegen_abi::global_slot` generator. Stores replace the dictionary row by slot
 index (`molt_global_slot_set`). A cell-eligible module has no slot table: its globals are static
 cells (section 4.5a). Free-threaded runtimes take the by-name path. The base

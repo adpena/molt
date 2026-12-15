@@ -181,6 +181,18 @@ pub fn required_simple_literal_bytes(op: &OpIR) -> &[u8] {
         .as_bytes()
 }
 
+/// The runtime fill tag and the exact bytes share the registry's
+/// owned-literal classification. No text round trip for surrogatepass.
+pub fn literal_cell_operand(op: &TirOp) -> Option<(crate::literal_cell::LiteralKind, &[u8])> {
+    use crate::literal_cell::LiteralKind;
+    let kind = match opcode_owned_literal_payload_kind_table(op.opcode)? {
+        OwnedLiteralPayloadKind::String => LiteralKind::Str,
+        OwnedLiteralPayloadKind::Bytes => LiteralKind::Bytes,
+        OwnedLiteralPayloadKind::BigintBytes => LiteralKind::BigInt,
+    };
+    Some((kind, required_tir_literal_bytes(op)))
+}
+
 pub fn required_tir_literal_bytes(op: &TirOp) -> &[u8] {
     LiteralPayload::from_tir(op)
         .unwrap_or_else(|error| panic!("{error}"))

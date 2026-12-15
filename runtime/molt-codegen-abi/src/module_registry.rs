@@ -166,7 +166,7 @@ impl RegistryLayout {
         let (rows, _) = image[RegistryWireHeader::BYTES..self.phf_displacements.start].as_chunks();
         let (displacements, _) = image[self.phf_displacements.clone()].as_chunks();
         let (slots, _) = image[self.phf_slots.clone()].as_chunks();
-        let image = RegistryImage {
+        let mut image = RegistryImage {
             rows,
             displacements,
             slots,
@@ -174,6 +174,7 @@ impl RegistryLayout {
             origins: &image[self.origins.clone()],
             portions: &image[self.portions.clone()],
             globals: &image[self.globals.clone()],
+            unbound_words: 1,
         };
         let mut previous = None;
         for id in 0..self.count {
@@ -182,7 +183,8 @@ impl RegistryLayout {
                 return Err(RegistryLayoutError::NameOrder(id));
             }
             previous = Some(name);
-            image.global_names(id)?.validate(id)?;
+            let width = image.global_names(id)?.validate(id)?;
+            image.unbound_words = image.unbound_words.max(width);
         }
         Ok(image)
     }
@@ -197,6 +199,7 @@ pub struct RegistryImage<'a> {
     origins: &'a [u8],
     portions: &'a [u8],
     globals: &'a [u8],
+    unbound_words: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -212,6 +215,12 @@ pub struct AdmittedRegistryRow {
 impl<'a> RegistryImage<'a> {
     pub fn parse(image: &'a [u8]) -> Result<Self, RegistryLayoutError> {
         RegistryLayout::read(image)?.bind(image)
+    }
+
+    /// One word per slot in the widest layout. An empty image still needs
+    /// a stable, aligned base when no activation matches the requested slot.
+    pub fn unbound_words(&self) -> usize {
+        self.unbound_words
     }
 
     pub fn len(&self) -> usize {
@@ -330,8 +339,9 @@ pub fn split_name(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 pub struct GlobalNames<'a>(&'a [u8]);
 
 impl<'a> GlobalNames<'a> {
-    fn validate(self, id: u32) -> Result<(), RegistryLayoutError> {
+    fn validate(self, id: u32) -> Result<usize, RegistryLayoutError> {
         let mut remaining = self.0;
+        let mut width = 0;
         let mut previous = None;
         while !remaining.is_empty() {
             let (name, rest) =
@@ -344,10 +354,11 @@ impl<'a> GlobalNames<'a> {
             {
                 return Err(RegistryLayoutError::InvalidGlobalLayout(id));
             }
+            width += 1;
             previous = Some(name);
             remaining = rest;
         }
-        Ok(())
+        Ok(width)
     }
 
     pub fn iter(self) -> impl Iterator<Item = &'a [u8]> {

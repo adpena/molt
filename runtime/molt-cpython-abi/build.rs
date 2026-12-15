@@ -113,7 +113,7 @@ fn main() {
                 // explicit CPython-ABI provider needs the one SDK C ABI for
                 // FILE, allocation and errno even on the unknown Rust target.
                 let provider = wasi_plan.as_ref().expect("selected WASI C ABI");
-                build.compiler(&provider.driver);
+                build.target(provider.c_target()).compiler(&provider.driver);
                 build
                     .flag("--no-default-config")
                     .flag("--sysroot")

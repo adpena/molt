@@ -197,7 +197,8 @@ fn code_slot_acquire(_py: &PyToken<'_>, code_id: u64) -> Option<CodeNamespace> {
 /// function for its slot or no room in the arena chunk
 /// (`molt_codegen_abi::frame_record::generate_frame_push`), and a stateful
 /// poll whose task has no Python code (`generate_stateful_frame_link`). Links
-/// an owned record for code slot `code_id` and returns its base, raw; the
+/// the invocation's function and code when handed, otherwise an owned
+/// namespace record for `code_id`. Returns its base as a raw word. The
 /// compiled exit passes that base to `molt_frame_record_exit`. Zero: nothing
 /// was linked and an exception is pending. A nonzero base with an exception
 /// pending is a frame whose homes could not be reserved: it is linked without
@@ -1865,11 +1866,8 @@ pub(crate) fn molt_divmod_builtin_attached_body(
                 return super::ops_arith::raise_numeric_error(_py, molt_runtime_core::numeric_error_policy_generated::NumericErrorContext::IntegerDivmod);
             }
             let (quot, rem) =
-                molt_runtime_core::numeric_error_policy_generated::python_integer_divmod(
-                    i128::from(li),
-                    i128::from(ri),
-                )
-                .expect("nonzero i64 operands fit i128 division");
+                molt_runtime_core::divmod::python_integer_divmod(i128::from(li), i128::from(ri))
+                    .expect("nonzero i64 operands fit i128 division");
             let q_bits = int_bits_from_i128(_py, quot);
             if exception_pending(_py) {
                 return MoltObject::none().bits();
@@ -1929,9 +1927,8 @@ pub(crate) fn molt_divmod_builtin_attached_body(
                         molt_runtime_core::numeric_error_policy_generated::NumericErrorContext::FloatDivmod,
                     );
                 }
-                let (quot, rem) =
-                    molt_runtime_core::numeric_error_policy_generated::python_float_divmod(lf, rf)
-                        .expect("nonzero divisor checked");
+                let (quot, rem) = molt_runtime_core::divmod::python_float_divmod(lf, rf)
+                    .expect("nonzero divisor checked");
                 let q_bits = float_result_bits(_py, quot);
                 if exception_pending(_py) {
                     return MoltObject::none().bits();

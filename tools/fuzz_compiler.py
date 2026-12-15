@@ -9,7 +9,7 @@ Three modes:
     sub-expressions, ordering comparisons only use same-type operands, string
     methods only touch strings, and variables are never referenced before
     definition.  Primary differential testing mode: generate -> CPython ->
-    Molt compile -> Molt run -> compare stdout.
+    Molt compile -> Molt run -> compare stdout, stderr and exit status.
 
   --mode reject
     Generates programs using Python dynamic features Molt explicitly rejects
