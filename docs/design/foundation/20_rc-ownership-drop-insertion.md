@@ -619,12 +619,25 @@ The 3.14-to-3.15 difference on an exhausted tuple therefore needs no row
 of its own: it is the `.0` row. `tests/differential/basic/frame_teardown_reverse_order.py`
 holds each row as a section.
 
-Gaps. A counted `range` sum has no observable frame (its items are ints
-and the range has no finalizer). An exception leaving the rewritten loop
-does not replay the clear: drop insertion releases those values on the
-exception edge in its own order. Generator fusion (`generator_fusion`, a
-TIR pass) removes real generator frames in the version-free middle and
-does not call this builder.
+Measured exits (target 3.15, native, LLVM and WASM; the census sections
+in parentheses). Short-circuit and exhausted exits of `any()`, `all()` and
+`sum()` match (`any-short`, `all-short`, `any-exhausted`, `all-exhausted`,
+`sum-exhausted`, the keeping-iterator rows). An exception out of the
+predicate under `sum()` matches (`sum-raise`). A generator function's frame
+consumed by a `for` loop in a function matches early and exhausted
+(`fused-early-exit`, `fused-exhausted`); `generator_fusion` refused that
+poll in every cell ("the consumer's IterNextUnboxed use of the iterator
+has no accepting role"), so the real frame ran and no measured program
+reaches a fused exit. A counted `range` sum has no observable frame (its
+items are ints and the range has no finalizer).
+
+Open. An exception out of the predicate under `any()` or `all()` does not
+replay the clear: drop insertion releases the frame's values on the
+exception edge, before the handler runs, while CPython keeps the frame
+with the traceback until the except clause ends
+(`genexpr_exception_exit_teardown.py`, HF-1204). On targets 3.13 and 3.14
+the short-circuit rows print a, b although the builder releases the item
+before the iterator (HF-1206).
 
 ---
 
