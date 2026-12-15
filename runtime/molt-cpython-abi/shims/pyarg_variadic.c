@@ -20,6 +20,9 @@
 #include <string.h>
 #include <wchar.h>
 
+/* Relative heap-type data follows the C provider's alignment contract. */
+const ptrdiff_t molt_cpython_type_data_alignment = _Alignof(max_align_t);
+
 /*
  * FILE is target-libc-owned and intentionally opaque to Rust.  Keep all FILE
  * operations in the C translation unit compiled against the target headers so

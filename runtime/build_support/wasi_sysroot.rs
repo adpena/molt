@@ -280,13 +280,19 @@ impl WasiCAbiPlan {
         paths
     }
 
+    /// The provider compiles against the declared SDK ABI even when the
+    /// Rust consumer uses a freestanding target.
+    pub fn c_target(&self) -> &'static str {
+        declaration("target")
+    }
+
     pub fn validate_cargo_mode(
         &self,
         target: &str,
         linker: &str,
         flags: &str,
     ) -> Result<(), String> {
-        if (target != "wasm32-unknown-unknown" && target != declaration("target"))
+        if (target != "wasm32-unknown-unknown" && target != self.c_target())
             || Path::new(linker) != self.linker
         {
             return Err("WASI Cargo target/linker differs from the selected SDK raw linker".into());
