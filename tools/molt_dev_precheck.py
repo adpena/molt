@@ -339,7 +339,7 @@ class PrecheckResult:
     # Seconds per gate, keyed by its displayed command.
     seconds: tuple[tuple[str, float], ...] = ()
     # Selected gates the precheck does not run: the queue batch's.
-    waived: tuple[SelectedGate, ...] = ()
+    outside_precheck: tuple[SelectedGate, ...] = ()
     # Earlier passing records retained by the same admission used by queue replay.
     carried: tuple[dict, ...] = ()
     # Data readers of the change that presubmit leaves to postsubmit.
@@ -578,7 +578,7 @@ def precheck_landing(
         for gate in gates
         if (gate.precheck or red_landing) and (gate.static or not static_only)
     ]
-    waived = tuple(gate for gate in gates if gate not in selected)
+    outside_precheck = tuple(gate for gate in gates if gate not in selected)
     if run_only is not None:
         from tools.landing_receipt import LandingBackendCargoProfile
 
@@ -588,7 +588,7 @@ def precheck_landing(
             config=config,
             profile=profile,
         )
-        waived = ()
+        outside_precheck = ()
     skipped: tuple[SelectedGate, ...] = ()
     if proven is not None:
         skipped = tuple(gate for gate in selected if proven(gate))
@@ -616,7 +616,7 @@ def precheck_landing(
             (),
             None,
             budget,
-            waived=waived,
+            outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
         )
@@ -717,7 +717,7 @@ def precheck_landing(
             budget,
             tuple(runs),
             seconds(),
-            waived=waived,
+            outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
             deferred=tuple(prepared.deferred),
@@ -795,7 +795,7 @@ def precheck_landing(
                 budget,
                 tuple(runs),
                 seconds(),
-                waived=waived,
+                outside_precheck=outside_precheck,
                 carried=carried,
                 postsubmit_only=postsubmit_only,
                 deferred=tuple(prepared.deferred),
@@ -811,7 +811,7 @@ def precheck_landing(
             budget,
             tuple(runs),
             seconds(),
-            waived=waived,
+            outside_precheck=outside_precheck,
             carried=carried,
             postsubmit_only=postsubmit_only,
             deferred=tuple(prepared.deferred),
@@ -885,7 +885,7 @@ def precheck_landing(
         budget,
         tuple(runs),
         seconds(),
-        waived=waived,
+        outside_precheck=outside_precheck,
         carried=carried,
         postsubmit_only=postsubmit_only,
         deferred=tuple(prepared.deferred),

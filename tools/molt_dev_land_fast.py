@@ -281,7 +281,9 @@ def _receipt_for(
         controller=controller,
         started_at=started_at,
         gates=gates,
-        waived=[display(gate.command) for gate in precheck.waived],
+        deferred_to_postsubmit=[
+            display(gate.command) for gate in precheck.outside_precheck
+        ],
         postsubmit_only=precheck.postsubmit_only,
         deferred=[
             f"deferred: {item.owner or 'no proof cell'}: {display(item.command.command)}"
@@ -1132,7 +1134,13 @@ def _dry_run(git, repo: Path, *, head: str, base: str) -> int:
         for test in left_to_postsubmit(graph, gates):
             _say(f"    postsubmit  {test}  (data reader; presubmit runs importers)")
     for gate in gates:
-        role = "static" if gate.static else "try-run" if gate.try_run else "waived"
+        role = (
+            "static"
+            if gate.static
+            else "try-run"
+            if gate.try_run
+            else "deferred to postsubmit"
+        )
         _say(f"    {role:8} {display(gate.command)}")
     _ok("dry run: nothing merged, tested or published")
     return EXIT_OK

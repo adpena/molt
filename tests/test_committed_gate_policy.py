@@ -1228,7 +1228,7 @@ def test_transitive_cargo_metadata_availability_adds_no_build_requirement():
     gates, _ = cfg.select(["docs/agent/V1_HANDOFF_FINDINGS.md"])
     # This is the real ledger-only policy, including its generator dependency.
     assert ("python", "git", "generators") in [gate.toolchains for gate in gates]
-    from tools.molt_dev_policy import GateEnvironment
+    from tools.molt_dev_policy import GateEnvironment, _bind_cargo_reach
 
     environments = {
         gate.toolchains: GateEnvironment(ProcessEnvironment({}), None, False)
@@ -1242,6 +1242,27 @@ def test_transitive_cargo_metadata_availability_adds_no_build_requirement():
     for gate in gates:
         if gate.pytest and gate.cargo_target_access is not CargoTargetAccess.NONE:
             assert "cargo" in gate.toolchains
+
+    # A plan-only change selects both package selectors, but reaches no
+    # package. A real header input of the same rules still needs the target.
+    plan = ["tools/proof_plan.toml"]
+    selected, _ = cfg.select(
+        plan,
+        plan_changes=frozenset(
+            {("rule", name) for name in ("rust-clippy-changed", "rust-test-changed")}
+        ),
+    )
+    selectors = [
+        g for g in selected if g.cargo_target_access is CargoTargetAccess.SHARED_CHILD
+    ]
+    assert selectors
+    target_free = _bind_cargo_reach(selectors, REPO_ROOT, plan)
+    assert [g.command for g in target_free] == [g.command for g in selectors]
+    assert all(g.cargo_target_access is CargoTargetAccess.NONE for g in target_free)
+    assert (
+        _bind_cargo_reach(selectors, REPO_ROOT, [*plan, "include/molt/Python.h"])
+        == selectors
+    )
 
 
 def test_a_ci_command_edit_skips_the_driver_and_source_extension_suites():

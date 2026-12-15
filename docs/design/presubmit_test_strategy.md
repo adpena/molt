@@ -145,7 +145,7 @@ E. **Yield drives policy.** `tools/gate_yield.py` groups receipts by gate family
    | `wasm-host` | 13 | 0 | 69 |
    | `pending-call-source-authority` | 15 | 0 | 25 |
 
-   None of these is `precheck = true`, so `land --fast` already waived them; the saving is
+   None of these is `precheck = true`, so `land --fast` already deferred them. The saving is
    queue-batch time only. Kept at presubmit, with the reason:
 
    - `runtime-lib` (59 runs, 0 catches, 135 s): it is molt-runtime's own changed-crate lib

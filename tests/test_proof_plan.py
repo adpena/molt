@@ -293,7 +293,10 @@ def _classes(*paths: str) -> dict[str, bool]:
 def test_manifest_is_complete_and_single_authority() -> None:
     assert PLAN.path.name == "proof_plan.toml"
     assert len(PLAN.families) == 15
-    assert len(PLAN.scheduled_families) == 10
+    manifest = tomllib.loads(PLAN.path.read_text(encoding="utf-8"))
+    assert [family.name for family in PLAN.scheduled_families] == [
+        family["name"] for family in manifest["scheduled_family"]
+    ]
     assert len(PLAN.commands) >= 84
     assert len(PLAN.matrix_cells) >= 17
     assert len(PLAN.toolchain_policies) >= 15
@@ -4590,11 +4593,13 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
         "linux-x86_64-py312-queue-portability": [
             "portability.completion.linux",
             "portability.queue.linux",
+            "portability.supervisor-models.linux",
             "portability.cargo-link.linux",
             "portability.cargo-custody.linux",
         ],
         "macos-arm64-py312-queue-portability": [
             "portability.queue.macos",
+            "portability.supervisor-models.macos",
             "portability.cargo-link.macos",
             "portability.ir.macos",
             "portability.cargo-custody.macos",
@@ -4609,6 +4614,7 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
         "windows-x86_64-py312-queue-portability": [
             "portability.build.native-backend.windows",
             "portability.queue.windows",
+            "portability.supervisor-models.windows",
             "portability.cargo-link.windows",
             "portability.ir.windows",
             "portability.cargo-custody.windows",

@@ -1978,6 +1978,27 @@ def landing_gate_config(git: Git, repo: Path, commit: str) -> tuple[str, GateCon
     return policy, config
 
 
+def _bind_cargo_reach(
+    gates: list[SelectedGate], repo: Path, touched: Collection[str]
+) -> list[SelectedGate]:
+    """Keep the changed-package selectors, even when no child can write.
+
+    Use the conservative reach before Cargo.lock narrowing. A plan edit
+    alone can select the rules. It cannot create a package for them to build.
+    """
+    from tools.cargo_reach import Workspace, reach
+
+    change = reach(Workspace.load(repo), touched)
+    if change.packages or change.projects or change.whole_workspace or change.toolchain:
+        return gates
+    return [
+        replace(gate, cargo_target_access=CargoTargetAccess.NONE)
+        if gate.cargo_target_access is CargoTargetAccess.SHARED_CHILD
+        else gate
+        for gate in gates
+    ]
+
+
 def select_landing_gates(
     git: Git,
     repo: Path,
@@ -2072,6 +2093,16 @@ def select_landing_gates(
         mode=mode,
         recent_failures=recent_failures,
     )
+    # A synthetic trigger set or another checkout cannot prove the absence
+    # of writes at the selector's actual base and tip. Preserve its budget.
+    if (
+        upstream is not None
+        and trigger_paths is None
+        and diff_base in (None, upstream)
+        and any(g.cargo_target_access is CargoTargetAccess.SHARED_CHILD for g in gates)
+        and git.head_sha() == commit
+    ):
+        gates = _bind_cargo_reach(gates, repo, touched)
     if upstream is not None:
         programs = changed_differential_programs(
             touched,
