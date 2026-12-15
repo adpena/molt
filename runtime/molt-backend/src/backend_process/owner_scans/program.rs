@@ -92,6 +92,21 @@ impl Input {
 /// Phase intervals are disjoint subsets of the outer discovery interval.
 #[derive(Clone, Copy, Default, serde::Serialize)]
 pub(super) struct DiscoveryWork {
+    source_reads: usize,
+    read_us: u64,
+    parses: usize,
+    parse_us: u64,
+    bind_us: u64,
+    providers: usize,
+    provider_requests: usize,
+    demand_us: u64,
+    demand_rounds: usize,
+    unit_visits: usize,
+    distinct_units: usize,
+    propagation_us: u64,
+    local_solves: usize,
+    local_us: u64,
+    initializer_us: u64,
     settling_passes: usize,
     demand_solves: usize,
     provider_us: u64,

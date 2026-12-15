@@ -1088,6 +1088,9 @@ impl ProviderSelection {
 }
 
 struct DiscoveryStage<'prior> {
+    source_reads: usize,
+    read_us: u64,
+    provider_requests: usize,
     sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
@@ -1291,11 +1294,14 @@ impl DiscoveryStage<'_> {
             }
         }
 
+        let started = Instant::now();
         let (capture, mut bytes) = match sdk_root {
             Some(root) => SourceCapture::read_rooted(root, &path),
             None => SourceCapture::read(&path),
         }
         .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
+        self.source_reads += 1;
+        self.read_us += started.elapsed().as_micros() as u64;
         verify_source_digest(&capture, expected)?;
         let id = match prior {
             Some(prior) => prior.input.id,
@@ -1487,6 +1493,7 @@ impl DiscoveryStage<'_> {
         name: &str,
         usage: ProviderUse,
     ) -> Result<SourceAdmission, String> {
+        self.provider_requests += 1;
         // The filesystem search has one immutable ordered context for this
         // stage. A later direct entry import can admit a source already
         // located by another importer without asking the filesystem again.
@@ -3019,7 +3026,13 @@ pub(super) fn discover(
     let context = key.finish_hex();
     let next_slot = prior.map_or(0, |prior| prior.next_slot);
     let prior = prior.filter(|prior| prior.context == context);
+    let parses = session.revisions.parses;
+    let parse_us = session.revisions.parse_us;
+    let bind_us = session.revisions.bind_us;
     let mut stage = DiscoveryStage {
+        source_reads: 0,
+        read_us: 0,
+        provider_requests: 0,
         sources: BTreeMap::new(),
         refused: BTreeMap::new(),
         namespaces: BTreeMap::new(),
@@ -3204,6 +3217,8 @@ pub(super) fn discover(
     }
     let mut work = super::DiscoveryWork::default();
     let before = session.filesystem.scans.demand_solves();
+    let local_solves = session.filesystem.scans.local_solves();
+    let local_us = session.filesystem.scans.local_us();
     let mut reached_writes = namespace::ReachedWrites::default();
     // Provider discovery starts narrow even on edits. Reuse local answers
     // across all its catalogs, without seeding any prior reachability.
@@ -3426,6 +3441,22 @@ pub(super) fn discover(
             continue;
         }
         stage.validate_import_admission(&answer)?;
+        work.source_reads = stage.source_reads;
+        work.read_us = stage.read_us;
+        work.parses = session.revisions.parses - parses;
+        work.parse_us = session.revisions.parse_us - parse_us;
+        work.bind_us = session.revisions.bind_us - bind_us;
+        work.providers = stage.resolved.len();
+        work.provider_requests = stage.provider_requests;
+        let evaluation = &session.evaluation;
+        work.demand_us = evaluation.demand_us;
+        work.demand_rounds = evaluation.demand_rounds;
+        work.unit_visits = evaluation.unit_visits;
+        work.distinct_units = evaluation.distinct_units;
+        work.propagation_us = evaluation.propagation_us;
+        work.initializer_us = evaluation.initializer_us;
+        work.local_solves = session.filesystem.scans.local_solves() - local_solves;
+        work.local_us = session.filesystem.scans.local_us() - local_us;
         work.demand_solves = session.filesystem.scans.demand_solves() - before;
         session.program.work = work;
         return Ok(DiscoveredSources {

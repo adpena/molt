@@ -17,7 +17,7 @@ use std::sync::Arc;
 use molt_discovery::closed_world::premise::CallbackWritable;
 use molt_discovery::closed_world::program::{
     OwnerEvaluationCache, OwnerQuery, OwnerTransferKind, ProgramModule, ProgramSource,
-    ProgramSourceRefusal,
+    ProgramSourceRefusal, ProgramSyntax,
 };
 use molt_discovery::closed_world::scan::ModuleContext;
 use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
@@ -30,7 +30,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_python_identity::Bits;
 
 use super::protocol::schema_generated as wire;
-use super::syntax_facts::{admit_declared_source, is_sha256, source_text, text_key};
+use super::syntax_facts::{bind_declared_source, is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
 fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
@@ -207,6 +207,9 @@ impl SourceRevision {
 /// and owner queries share the tree that the initializer can lower.
 #[derive(Default)]
 struct SourceRevisions {
+    parses: usize,
+    parse_us: u64,
+    bind_us: u64,
     slots: HashMap<SourceView, SourceRevision>,
 }
 
@@ -271,8 +274,15 @@ impl SourceRevisions {
         let Some(text) = read() else {
             return Ok(None);
         };
-        let (source, declarations) =
-            admit_declared_source(&text, view.target, &view.support_roots)?;
+        let start = std::time::Instant::now();
+        let syntax = ProgramSyntax::admit(&text, view.target);
+        self.parses += 1;
+        self.parse_us += start.elapsed().as_micros() as u64;
+        let syntax = syntax?;
+        let start = std::time::Instant::now();
+        let bound = bind_declared_source(syntax, &view.support_roots);
+        self.bind_us += start.elapsed().as_micros() as u64;
+        let (source, declarations) = bound?;
         let revision = self.slots.entry(view).insert_entry(SourceRevision {
             products: SourceProducts::new(declarations),
             digest: digest.into(),

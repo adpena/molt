@@ -414,6 +414,7 @@ impl ProgramScanCache {
         }
         let mut catalog_reads = CatalogReads::new();
         self.settled.solves += 1;
+        let start = std::time::Instant::now();
         let demand = self.solve_catalog_demands(
             catalog,
             &entries,
@@ -421,6 +422,7 @@ impl ProgramScanCache {
             evaluation,
             prior_transfers,
         )?;
+        evaluation.demand_us += start.elapsed().as_micros() as u64;
         // Publication can also consult a provider's name table without
         // scheduling the provider. Retain its source lease with the answer.
         let touched: BTreeSet<_> = demand

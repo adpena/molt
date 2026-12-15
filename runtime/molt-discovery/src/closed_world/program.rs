@@ -1042,8 +1042,8 @@ pub struct ProgramScanCache {
     lowering: schedule::InventoryCache,
     demands: DemandTransfers,
     settled: settled::SettledOutputs,
-    #[cfg(test)]
     evaluations: usize,
+    local_us: u64,
 }
 
 impl ProgramScanCache {
@@ -1074,6 +1074,14 @@ impl ProgramScanCache {
         Ok(discovered)
     }
 
+    pub fn local_solves(&self) -> usize {
+        self.evaluations
+    }
+
+    pub fn local_us(&self) -> u64 {
+        self.local_us
+    }
+
     fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
         if let Some(prior) = self.modules.get(module.name)
             && prior.observation.holds(module)
@@ -1082,12 +1090,11 @@ impl ProgramScanCache {
             return prior.scans.clone();
         }
 
-        #[cfg(test)]
-        {
-            self.evaluations += 1;
-        }
+        self.evaluations += 1;
+        let start = std::time::Instant::now();
         let log = PolicyReadLog::default();
         let scans = LocalScans::evaluate(module, Some(&log));
+        self.local_us += start.elapsed().as_micros() as u64;
         let reads = log.finish();
         self.modules.insert(
             module.name.into(),

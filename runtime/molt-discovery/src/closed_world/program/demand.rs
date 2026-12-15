@@ -413,6 +413,7 @@ type Operand = (ModuleId, SourceKey, u32);
 
 #[derive(Default)]
 struct SourceDemands {
+    unit_visits: usize,
     flow: CallableFlow,
     /// Only projections that can mutate a mapping need joining after the
     /// positive source flow settles. The scan owns all receiver slices.
@@ -478,6 +479,7 @@ struct SourceDemands {
 
 impl SourceDemands {
     fn observe(&mut self, module: ModuleId, scan: &Arc<UnitScan>) {
+        self.unit_visits += 1;
         if !self.observed.insert((module, Arc::as_ptr(scan))) {
             return;
         }
@@ -2164,7 +2166,10 @@ impl ProgramScanCache {
         loop {
             program.initialize(modules, &mut |module| self.evaluate(module));
             let before = demands.imports.len();
+            let start = std::time::Instant::now();
             demands.collect(&program.discovered, modules, &program.publications);
+            evaluation.propagation_us += start.elapsed().as_micros() as u64;
+            evaluation.demand_rounds += 1;
             for &(index, row) in &demands.imports[before..] {
                 let site = &demands.sites[index];
                 let importer = site.module;
@@ -2191,6 +2196,8 @@ impl ProgramScanCache {
                     .insert(owner, unit);
             }
         }
+        evaluation.distinct_units += demands.observed.len();
+        evaluation.unit_visits += demands.unit_visits;
         self.demands.sources.retain(|id, views| {
             let Some(module) = modules.get(id) else {
                 return false;

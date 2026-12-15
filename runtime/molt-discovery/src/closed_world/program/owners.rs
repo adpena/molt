@@ -175,6 +175,14 @@ pub enum OwnerQueryError {
 /// No borrowed module views or contextual argument valuations survive.
 #[derive(Default)]
 pub struct OwnerEvaluationCache {
+    /// Nested demand intervals for this operation. A distinct unit is one
+    /// (source, transfer) observed in a single demand fixpoint.
+    pub demand_us: u64,
+    pub propagation_us: u64,
+    pub initializer_us: u64,
+    pub demand_rounds: usize,
+    pub unit_visits: usize,
+    pub distinct_units: usize,
     retained: HashMap<Option<ModuleId>, ResidentEvaluation>,
     contextual_solves: u64,
     contextual: HashMap<Option<ModuleId>, ResidentEvaluation>,
@@ -325,12 +333,15 @@ impl ProgramModule<'_, '_> {
             let unit = if query.arguments.is_empty() {
                 scan(shared.get_or_insert_with(|| {
                     cache.initializer_solves += 1;
-                    ModuleEvaluation::observing(
+                    let start = std::time::Instant::now();
+                    let evaluation = ModuleEvaluation::observing(
                         &source.tree,
                         source.table(),
                         self.policy,
                         Some(&log),
-                    )
+                    );
+                    cache.initializer_us += start.elapsed().as_micros() as u64;
+                    evaluation
                 }))
             } else {
                 let args = match *source.tree.node(owner) {
@@ -370,6 +381,7 @@ impl ProgramModule<'_, '_> {
                     cache.initializer_solves += 1;
                     cache.contextual_solves += 1;
                     let observations = PolicyReadLog::default();
+                    let start = std::time::Instant::now();
                     let solved = ModuleEvaluation::observing(
                         &source.tree,
                         source.table(),
@@ -377,6 +389,7 @@ impl ProgramModule<'_, '_> {
                         Some(&observations),
                     )
                     .retain();
+                    cache.initializer_us += start.elapsed().as_micros() as u64;
                     let independent = !observations.parameter_read();
                     let reads = observations.finish();
                     if independent {

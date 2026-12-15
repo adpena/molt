@@ -375,12 +375,10 @@ fn select_declarations(
     Ok(())
 }
 
-pub(super) fn admit_declared_source(
-    text: &str,
-    target: TargetMinor,
+pub(super) fn bind_declared_source(
+    syntax: ProgramSyntax,
     support_roots: &[String],
 ) -> Result<(ProgramSource, ModuleNamesFacts), ProgramSourceRefusal> {
-    let syntax = ProgramSyntax::admit(text, target)?;
     let names = syntax
         .declarations()
         .map_err(|error| ProgramSourceRefusal::SymbolTable(error.clone()))?;

@@ -86,7 +86,10 @@ struct Timings {
     discovery_work: super::program::DiscoveryWork,
     initializer_solves: u64,
     contextual_solves: u64,
+    lowering_calls: usize,
     lowering_us: u64,
+    verified_functions: usize,
+    verify_us: u64,
     tir_us: u64,
     optimization_us: u64,
     total_us: u64,
@@ -366,6 +369,7 @@ impl Compiler<'_> {
                 .map(|(document, _)| document.ir.functions)
                 .map_err(|error| invalid(format!("initializer dependencies: {error:?}")))
         };
+        timing.lowering_calls += 1;
         let bodies = lowering();
         timing.lowering_us += micros(start);
         let mut bodies = bodies?;
@@ -408,10 +412,15 @@ impl Compiler<'_> {
             functions = fragment.functions;
             timing.optimization_us += micros(start);
         }
+        let start = Instant::now();
         for function in &functions {
-            molt_ir::tir::verify::verify_function(function)
-                .map_err(|errors| invalid(format!("{}: {errors:?}", function.name)))?;
+            timing.verified_functions += 1;
+            if let Err(errors) = molt_ir::tir::verify::verify_function(function) {
+                timing.verify_us += micros(start);
+                return Err(invalid(format!("{}: {errors:?}", function.name)));
+            }
         }
+        timing.verify_us += micros(start);
         Ok(Module {
             name: row.name.clone(),
             functions,
@@ -565,13 +574,17 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     let through = request.through;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut failed = 0;
+    let mut serialization = std::time::Duration::ZERO;
     visit(request, environment, |index, selector, program| {
         let row = program.row(index, selector, through);
         failed += usize::from(matches!(row.outcome, Outcome::Failed));
+        let start = Instant::now();
         serde_json::to_writer(&mut out, &row)?;
+        serialization += start.elapsed();
         writeln!(out)?;
         out.flush()
     })?;
+    eprintln!("corpus serialization_us={}", serialization.as_micros());
     if failed > 0 {
         return Err(io::Error::other(format!(
             "{failed} programs failed internal compiler checks"
