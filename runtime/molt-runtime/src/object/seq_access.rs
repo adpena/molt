@@ -830,6 +830,22 @@ pub(crate) unsafe fn satellite_result_step(
     len: usize,
 ) -> u64 {
     let cached_bits = unsafe { *slot };
+    // A zero-width result has no writable slots. The canonical empty
+    // tuple can be shared by every owner, so it never takes a mutation claim.
+    if len == 0 {
+        if !obj_from_bits(cached_bits).is_none() {
+            inc_ref_bits(py, cached_bits);
+            return cached_bits;
+        }
+        let tuple = alloc_tuple(py, &[]);
+        if tuple.is_null() {
+            return MoltObject::none().bits();
+        }
+        let result = MoltObject::from_ptr(tuple).bits();
+        inc_ref_bits(py, result);
+        unsafe { *slot = result };
+        return result;
+    }
     let cached = obj_from_bits(cached_bits)
         .as_ptr()
         .unwrap_or(std::ptr::null_mut());

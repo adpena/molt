@@ -411,9 +411,6 @@ pub fn molt_itertools_permutations_next_attached_body(
         }
         if data.first {
             data.first = false;
-        } else if data.r == 0 {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
         } else {
             let mut advanced = false;
             for idx in (0..data.r).rev() {
@@ -431,14 +428,6 @@ pub fn molt_itertools_permutations_next_attached_body(
                 data.done = true;
                 return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
             }
-        }
-        if data.r == 0 {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
         }
         let pool_ptr = obj_from_bits(data.pool_bits).as_ptr().unwrap();
         data.row_buf.clear();
@@ -616,9 +605,6 @@ pub fn molt_itertools_combinations_next_attached_body(
         }
         if data.first {
             data.first = false;
-        } else if data.r == 0 {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
         } else {
             let mut pivot = None;
             for idx in (0..data.r).rev() {
@@ -635,14 +621,6 @@ pub fn molt_itertools_combinations_next_attached_body(
             for idx in pivot_idx + 1..data.r {
                 data.indices[idx] = data.indices[idx - 1] + 1;
             }
-        }
-        if data.r == 0 {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
         }
         let pool_ptr = obj_from_bits(data.pool_bits).as_ptr().unwrap();
         let pool = unsafe { seq_snapshot(_py, pool_ptr) };
@@ -677,9 +655,6 @@ pub fn molt_itertools_combinations_with_replacement_next_attached_body(
         }
         if data.first {
             data.first = false;
-        } else if data.r == 0 {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
         } else {
             let mut pivot = None;
             for idx in (0..data.r).rev() {
@@ -697,14 +672,6 @@ pub fn molt_itertools_combinations_with_replacement_next_attached_body(
             for idx in pivot_idx + 1..data.r {
                 data.indices[idx] = fill;
             }
-        }
-        if data.r == 0 {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
         }
         let pool_ptr = obj_from_bits(data.pool_bits).as_ptr().unwrap();
         let pool = unsafe { seq_snapshot(_py, pool_ptr) };
