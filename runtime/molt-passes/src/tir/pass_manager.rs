@@ -523,7 +523,8 @@ pub fn build_default_pipeline(target_info: TargetInfo) -> PassManager {
 /// * **Redundancy** (GVN, LICM) runs after canonicalization and type settling.
 /// * **Memory** (escape, refcount, dead-store) runs after redundancy.
 /// * **Value** specialization runs late so it sees the final type lattice.
-/// * **Cleanup** (check-exception elim, copy-prop, DCE) runs last. Block-arg
+/// * **Check-exception elim** runs before the loop rewrites (see its entry).
+/// * **Cleanup** (copy-prop, DCE) runs last. Block-arg
 ///   pruning deliberately runs only in the terminal drop pipeline, after RC
 ///   ownership transfer facts have been settled; pruning phi payloads before
 ///   drop insertion would delete ownership-only edge boundaries before the
@@ -555,6 +556,14 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         pass(PassId::TupleUnroll, Cfg, |environment, f, _am, _tti| {
             passes::tuple_unroll::run(environment, f)
         }),
+        // The exception checks of operations the effect oracle proves
+        // nothrow go first, so the loop rewrites see the loops without them.
+        // Drop preparation runs this pass again for later proofs.
+        pass(
+            PassId::CheckExceptionElim,
+            Cfg,
+            |_environment, f, _am, _tti| passes::check_exception_elim::run(f),
+        ),
         pass(PassId::RangeDevirt, Cfg, |_environment, f, _am, _tti| {
             passes::range_devirt::run(f)
         }),
@@ -674,11 +683,6 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
             PassId::FrameHomeForwarding,
             OpsOnly,
             |_environment, f, am, _tti| passes::frame_home_placement::forward_loads(f, am),
-        ),
-        pass(
-            PassId::CheckExceptionElim,
-            Cfg,
-            |_environment, f, _am, _tti| passes::check_exception_elim::run(f),
         ),
         // checked_int_loops versions accumulator loops after the value
         // optimizations have settled the loop body, and before copy_prop/dce
@@ -1262,6 +1266,7 @@ mod tests {
             names(&pm),
             vec![
                 "tuple_unroll",
+                "check_exception_elim",
                 "range_devirt",
                 "local_raise_transfer",
                 "iter_devirt",
@@ -1284,7 +1289,6 @@ mod tests {
                 "bce",
                 "async_work_poll",
                 "frame_home_forwarding",
-                "check_exception_elim",
                 "checked_int_loops",
                 "copy_prop",
                 "dce",
@@ -1409,6 +1413,7 @@ mod tests {
             cfg_passes,
             vec![
                 "tuple_unroll",
+                "check_exception_elim",
                 "range_devirt",
                 "local_raise_transfer",
                 "iter_devirt",
@@ -1419,7 +1424,6 @@ mod tests {
                 "slice_reverse",
                 "branchless_count",
                 "async_work_poll",
-                "check_exception_elim",
                 "checked_int_loops",
                 "dce",
             ],
