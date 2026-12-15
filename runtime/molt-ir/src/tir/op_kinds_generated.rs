@@ -509,8 +509,6 @@ pub enum OpKind {
     GetAttrNameDefault,
     #[serde(rename = "get_item")]
     GetItem,
-    #[serde(rename = "get_iter")]
-    GetIter,
     #[serde(rename = "getframe")]
     Getframe,
     #[serde(rename = "global_slot_get")]
@@ -1283,7 +1281,6 @@ impl OpKind {
         Self::GetAttrName,
         Self::GetAttrNameDefault,
         Self::GetItem,
-        Self::GetIter,
         Self::Getframe,
         Self::GlobalSlotGet,
         Self::Goto,
@@ -1795,7 +1792,6 @@ impl OpKind {
             Self::GetAttrName => "get_attr_name",
             Self::GetAttrNameDefault => "get_attr_name_default",
             Self::GetItem => "get_item",
-            Self::GetIter => "get_iter",
             Self::Getframe => "getframe",
             Self::GlobalSlotGet => "global_slot_get",
             Self::Goto => "goto",
@@ -2318,7 +2314,6 @@ impl std::str::FromStr for OpKind {
             "get_attr_name" => Ok(Self::GetAttrName),
             "get_attr_name_default" => Ok(Self::GetAttrNameDefault),
             "get_item" => Ok(Self::GetItem),
-            "get_iter" => Ok(Self::GetIter),
             "getframe" => Ok(Self::Getframe),
             "global_slot_get" => Ok(Self::GlobalSlotGet),
             "goto" => Ok(Self::Goto),
@@ -2853,7 +2848,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -3231,7 +3225,6 @@ pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
         | OpKind::Ge
         | OpKind::GetAttr
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::GlobalSlotGet
         | OpKind::Goto
         | OpKind::GpuThreadId
@@ -3256,6 +3249,7 @@ pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
         | OpKind::InstanceSetField
         | OpKind::Int
         | OpKind::IsPending
+        | OpKind::Iter
         | OpKind::IterNext
         | OpKind::IterNextUnboxed
         | OpKind::IterNextUnpack2
@@ -3480,7 +3474,6 @@ pub const fn binary_image_facts(kind: OpKind) -> BinaryImageFacts {
         | OpKind::IsNativeAwaitable
         | OpKind::Isinstance
         | OpKind::Issubclass
-        | OpKind::Iter
         | OpKind::Len
         | OpKind::ListAppend
         | OpKind::ListClear
@@ -3920,7 +3913,6 @@ pub fn kind_defers_source_exception_check(kind: OpKind) -> bool {
             | OpKind::ConstNone
             | OpKind::ConstNotImplemented
             | OpKind::ConstStr
-            | OpKind::DecRef
             | OpKind::DelBoundary
             | OpKind::DeleteVar
             | OpKind::Else
@@ -4338,7 +4330,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::GpuBarrier
@@ -4860,7 +4851,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::GpuBarrier
@@ -5377,7 +5367,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -5893,7 +5882,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -6408,7 +6396,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -6927,7 +6914,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -7443,7 +7429,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -7961,7 +7946,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -8477,7 +8461,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -8994,7 +8977,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -9507,7 +9489,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::GpuBarrier
@@ -10027,7 +10008,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -10544,7 +10524,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -11057,7 +11036,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::GpuBarrier
@@ -11576,7 +11554,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -12097,7 +12074,6 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -12617,7 +12593,6 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -13129,7 +13104,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::GpuBarrier
@@ -13646,7 +13620,6 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -14171,7 +14144,6 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -14683,7 +14655,6 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -15204,7 +15175,6 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -15886,7 +15856,6 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -16430,7 +16399,6 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -17381,7 +17349,6 @@ pub const fn simpleir_runtime_requirements_table(
         OpKind::ForIter
         | OpKind::ForIterEnd
         | OpKind::ForIterStart
-        | OpKind::GetIter
         | OpKind::Iter
         | OpKind::IterNext
         | OpKind::IterNextUnboxed
@@ -17786,7 +17753,6 @@ impl OpKind {
             | OpKind::GetAttr
             | OpKind::GetAttrGenericPtr
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -18313,7 +18279,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -18833,7 +18798,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -19349,7 +19313,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -19867,7 +19830,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -20361,7 +20323,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::IsNativeAwaitable
         | OpKind::Isinstance
         | OpKind::Issubclass
-        | OpKind::Iter
         | OpKind::Jump
         | OpKind::Label
         | OpKind::Len
@@ -20561,7 +20522,6 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         OpKind::Free => Some(OpCode::Free),
         OpKind::FunctionDefaultsVersion => Some(OpCode::FunctionDefaultsVersion),
         OpKind::Ge => Some(OpCode::Ge),
-        OpKind::GetIter => Some(OpCode::GetIter),
         OpKind::GlobalSlotGet => Some(OpCode::GlobalSlotGet),
         OpKind::Gt => Some(OpCode::Gt),
         OpKind::GuardedFieldSet
@@ -20581,6 +20541,7 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         OpKind::Is => Some(OpCode::Is),
         OpKind::IsNot => Some(OpCode::IsNot),
         OpKind::IsPending => Some(OpCode::IsPending),
+        OpKind::Iter => Some(OpCode::GetIter),
         OpKind::IterNext => Some(OpCode::IterNext),
         OpKind::IterNextUnboxed => Some(OpCode::IterNextUnboxed),
         OpKind::IterNextUnpack2 => Some(OpCode::IterNextUnpack2),
@@ -20750,7 +20711,7 @@ pub const fn opcode_canonical_kind_table(opcode: OpCode) -> Option<OpKind> {
         OpCode::BuildTuple => Some(OpKind::BuildTuple),
         OpCode::BuildSet => Some(OpKind::BuildSet),
         OpCode::BuildSlice => Some(OpKind::BuildSlice),
-        OpCode::GetIter => Some(OpKind::GetIter),
+        OpCode::GetIter => Some(OpKind::Iter),
         OpCode::IterNext => Some(OpKind::IterNext),
         OpCode::IterNextUnboxed => Some(OpKind::IterNextUnboxed),
         OpCode::IterNextUnpack2 => Some(OpKind::IterNextUnpack2),
@@ -21213,7 +21174,6 @@ impl OpKind {
             | OpKind::GetAttr
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -21727,7 +21687,6 @@ pub const fn numeric_immediate_for_kind_table(
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -22158,7 +22117,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::GetAttrGenericPtr
         | OpKind::GetAttrName
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::GlobalSlotGet
         | OpKind::Goto
         | OpKind::GpuBarrier
@@ -22196,6 +22154,7 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::Is
         | OpKind::IsNot
         | OpKind::IsPending
+        | OpKind::Iter
         | OpKind::IterNext
         | OpKind::IterNextUnboxed
         | OpKind::IterNextUnpack2
@@ -22445,7 +22404,6 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::IsNativeAwaitable
         | OpKind::Isinstance
         | OpKind::Issubclass
-        | OpKind::Iter
         | OpKind::Len
         | OpKind::ListAppend
         | OpKind::ListClear
@@ -22776,7 +22734,6 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -23287,7 +23244,6 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -23805,7 +23761,6 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -24312,7 +24267,6 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -24831,7 +24785,6 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -25343,7 +25296,6 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -25859,7 +25811,6 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -26752,7 +26703,6 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -27272,7 +27222,6 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -27783,7 +27732,6 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -28299,7 +28247,6 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -28814,7 +28761,6 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -29329,7 +29275,6 @@ pub const fn copy_kind_is_code_free_read_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -29833,7 +29778,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -30358,7 +30302,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -30875,7 +30818,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -31390,7 +31332,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -31906,7 +31847,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -32422,7 +32362,6 @@ impl OpKind {
             | OpKind::GetAttrName
             | OpKind::GetAttrNameDefault
             | OpKind::GetItem
-            | OpKind::GetIter
             | OpKind::Getframe
             | OpKind::GlobalSlotGet
             | OpKind::Goto
@@ -33831,6 +33770,29 @@ pub fn opcode_primitive_effects_table(
             TirType::I64 | TirType::BigInt | TirType::Bool,
         ) => Some(OPCODE_EFFECTS_PURE_MAY_THROW),
         (OpCode::BitNot, 1, TirType::I64 | TirType::BigInt, _) => Some(OPCODE_EFFECTS_PURE),
+        (OpCode::GetIter, 1, TirType::Range | TirType::Str | TirType::Bytes, _) => {
+            Some(OpcodeEffects {
+                consistent: false,
+                effect_free: true,
+                nothrow: true,
+                may_access_arbitrary_heap: false,
+                may_call_python: false,
+            })
+        }
+        (
+            OpCode::IterNextUnboxed,
+            1,
+            TirType::Iterator(crate::tir::types::IteratorClass::Range, _)
+            | TirType::Iterator(crate::tir::types::IteratorClass::Str, _)
+            | TirType::Iterator(crate::tir::types::IteratorClass::Bytes, _),
+            _,
+        ) => Some(OpcodeEffects {
+            consistent: false,
+            effect_free: false,
+            nothrow: true,
+            may_access_arbitrary_heap: true,
+            may_call_python: false,
+        }),
         (
             OpCode::Add
             | OpCode::BitAnd
@@ -33856,6 +33818,7 @@ pub fn opcode_primitive_effects_table(
             _,
             _,
         ) => Some(OPCODE_EFFECTS_IMPURE),
+        (OpCode::GetIter | OpCode::IterNextUnboxed, _, _, _) => Some(opcode.definition().effects),
         _ => None,
     }
 }
@@ -38614,7 +38577,6 @@ pub fn opcode_generator_fusion_poll_role_table(opcode: OpCode) -> GeneratorFusio
 pub enum GeneratorFusionIterUseRole {
     None,
     NextUse,
-    NoneGuard,
     ExitRelease,
 }
 
@@ -38647,7 +38609,7 @@ pub fn opcode_generator_fusion_iter_use_role_table(opcode: OpCode) -> GeneratorF
         OpCode::Le => GeneratorFusionIterUseRole::None,
         OpCode::Gt => GeneratorFusionIterUseRole::None,
         OpCode::Ge => GeneratorFusionIterUseRole::None,
-        OpCode::Is => GeneratorFusionIterUseRole::NoneGuard,
+        OpCode::Is => GeneratorFusionIterUseRole::None,
         OpCode::IsNot => GeneratorFusionIterUseRole::None,
         OpCode::In => GeneratorFusionIterUseRole::None,
         OpCode::NotIn => GeneratorFusionIterUseRole::None,
@@ -47473,7 +47435,6 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -47980,7 +47941,6 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -48496,7 +48456,6 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -49018,7 +48977,6 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -49710,7 +49668,6 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -50224,7 +50181,6 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -50744,7 +50700,6 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::GetAttrName
         | OpKind::GetAttrNameDefault
         | OpKind::GetItem
-        | OpKind::GetIter
         | OpKind::Getframe
         | OpKind::GlobalSlotGet
         | OpKind::Goto
@@ -51679,7 +51634,7 @@ pub mod runtime_calls {
         pub const fn from_op(kind: OpKind) -> Option<Self> {
             match kind {
                 OpKind::DictSet => Some(Self::DictSet),
-                OpKind::Iter | OpKind::GetIter => Some(Self::Iter),
+                OpKind::Iter => Some(Self::Iter),
                 OpKind::ModuleCacheDel => Some(Self::ModuleCacheDel),
                 OpKind::ModuleCacheGet => Some(Self::ModuleCacheGet),
                 OpKind::ModuleCacheSet => Some(Self::ModuleCacheSet),
@@ -51733,7 +51688,7 @@ pub mod runtime_calls {
         pub const fn op_kinds(self) -> &'static [OpKind] {
             match self {
                 Self::DictSet => &[OpKind::DictSet],
-                Self::Iter => &[OpKind::Iter, OpKind::GetIter],
+                Self::Iter => &[OpKind::Iter],
                 Self::ModuleCacheDel => &[OpKind::ModuleCacheDel],
                 Self::ModuleCacheGet => &[OpKind::ModuleCacheGet],
                 Self::ModuleCacheSet => &[OpKind::ModuleCacheSet],
@@ -51944,7 +51899,6 @@ pub mod runtime_calls {
         () => {
             $crate::OpKind::DictSet
                 | $crate::OpKind::Iter
-                | $crate::OpKind::GetIter
                 | $crate::OpKind::ModuleCacheDel
                 | $crate::OpKind::ModuleCacheGet
                 | $crate::OpKind::ModuleCacheSet

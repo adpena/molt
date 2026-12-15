@@ -327,9 +327,9 @@ fn split_block_at(
 
 /// Delete the frame-creation ops (`AllocTask`, `GetIter`/`iter`) and bind the
 /// promoted parameter slots at the top of the generator preheader. The
-/// `GetIter` result is replaced by a non-`None` sentinel const so the
-/// consumer's `is(iter, None)` not-iterable guard folds False (the iterator
-/// never escapes after fusion). The iteration itself retires with its block.
+/// `GetIter` result is replaced by a sentinel const: the accepted uses of the
+/// iterator retire with the splice, so nothing reads it. The iteration itself
+/// retires with its block.
 fn delete_frame_creation_ops(
     caller: &mut TirFunction,
     candidate: &FusionCandidate,

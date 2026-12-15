@@ -1940,7 +1940,6 @@ def _validate_generator_fusion_iter_use_roles(data: dict, opcodes: set[str]) -> 
     custody_ends = set(data.get("custody_end_opcodes", []))
     expected_opcode_by_role = {
         "next_use": "IterNextUnboxed",
-        "none_guard": "Is",
     }
     for row in rows:
         if not isinstance(row, dict):

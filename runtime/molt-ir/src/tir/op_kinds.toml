@@ -49,6 +49,22 @@ primitive_operator_effect_cases = [
     { opcodes = ["BitAnd","BitOr","BitXor"], operands = [["I64","BigInt","Bool"],["I64","BigInt","Bool"]], purity = "pure" },
     { opcodes = ["Shl","Shr"], operands = [["I64","BigInt","Bool"],["I64","BigInt","Bool"]], purity = "pure_may_throw" },
     { opcodes = ["BitNot"], operands = [["I64","BigInt"]], purity = "pure" },
+    # iter() of an exact range, str or bytes builds a fixed-size iterator and
+    # runs no Python: CPython v3.15.2 range_iter (rangeobject.c) falls back to
+    # longrangeiter on overflow and raises nothing else; unicode_iter and
+    # bytes_iter only PyObject_GC_New a fixed-size object. A fixed-size
+    # allocation raises nothing (verified-subset contract, "Allocation
+    # failure"). Observable: two iter() calls give two iterators.
+    { opcodes = ["GetIter"], operands = [["Range","Str","Bytes"]], purity = "fresh_nothrow" },
+    # next() of those iterators ends with NULL and no exception
+    # (rangeiter_next/longrangeiter_next, unicodeiter_next, striter_next) and
+    # allocates at most a fixed-size item. Releasing a str or bytes at
+    # exhaustion runs no finalizer. Observable: the iterator's position.
+    # list and tuple iterators also never raise (listiter_next,
+    # tupleiter_next), but releasing the sequence at exhaustion can run its
+    # items' finalizers, and no exact container fact reaches the effect
+    # oracle yet, so they have no row.
+    { opcodes = ["IterNextUnboxed"], operands = [["RangeIterator","StrIterator","BytesIterator"]], purity = "advance_nothrow" },
 ]
 
 # Op-kind registry (molt task #57, phase 2). See
@@ -581,7 +597,7 @@ simpleir_iterable_protocol_semantics_kinds = [
     "string_join", "unpack_sequence", "unpack_star", "list_fill_new",
     "for_iter", "iter_next", "iter_next_unboxed", "iter_next_unpack2",
     "callargs_expand_star",
-    "iter", "get_iter", "for_iter_start", "for_iter_end",
+    "iter", "for_iter_start", "for_iter_end",
 ]
 simpleir_object_model_semantics_kinds = [
     "const_none", "const_bytes",
@@ -990,7 +1006,6 @@ classifier_owned_value = [
     "is_native_awaitable",
     "isinstance",
     "issubclass",
-    "iter",
     "len",
     "list_append",
     "list_clear",
@@ -1296,7 +1311,7 @@ generator_fusion_poll_reject_opcodes = [
 
 # generator_fusion_iter_use_roles: allowed uses of the raw iterator value while
 # proving a generator poll can be fused. IterNextUnboxed is the required consuming next
-# use; Is is the tolerated not-iterable/None guard; DelBoundary is the loop
+# use; DelBoundary is the loop
 # exit's custody end of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
 # deletes because the elided frame has no object and its promoted slots are
 # released by their own SSA lifetimes. Any other use is a recorded refusal
@@ -1304,7 +1319,6 @@ generator_fusion_poll_reject_opcodes = [
 # and terminator non-use.
 generator_fusion_iter_use_roles = [
     { opcode = "IterNextUnboxed", role = "next_use" },
-    { opcode = "Is", role = "none_guard" },
     { opcode = "DelBoundary", role = "exit_release" },
 ]
 
@@ -5359,8 +5373,10 @@ canonical = "build_slice"
 aliases = []
 mapper_opcode = "BuildSlice"
 
+# Both fronts and the runtime call name unary iteration `iter`; it is the one
+# spelling of GetIter.
 [[kind]]
-canonical = "get_iter"
+canonical = "iter"
 aliases = []
 mapper_opcode = "GetIter"
 
@@ -6844,10 +6860,6 @@ opcode = "Is"
 kind = "IS_NOT"
 opcode = "IsNot"
 
-[[frontend_check_exception_skip]]
-kind = "DEC_REF"
-opcode = "DecRef"
-
 # A custody end never raises: its release runs a finalizer whose exception
 # CPython reports as unraisable.
 [[frontend_check_exception_skip]]
@@ -7233,6 +7245,9 @@ mapper_opcode = "TaskWait"
 # Stage-1 runtime-call meaning. Function signatures and result custody belong to
 # wasm_abi_manifest.toml. Native/JIT/LLVM use its generic entrypoint;
 # source backends must check their declared carrier specialization.
+# molt_iter_checked raises TypeError for a non-iterable and returns None only
+# with that exception pending, so the exception check that follows iteration
+# start, before any read of the result, is the only test a front emits.
 [[runtime_call]]
 kind = "iter"
 function = "molt_iter_checked"

@@ -142,7 +142,7 @@ impl ValueClass {
             Some(TirType::Dict(..)) => Self::Dict,
             Some(TirType::Set(_)) => Self::Set,
             Some(TirType::Tuple(_)) => Self::Tuple,
-            Some(TirType::Iterator(_)) => Self::Iterator,
+            Some(TirType::Iterator(..)) => Self::Iterator,
             Some(TirType::Class(_)) => Self::Class,
             Some(TirType::Union(_)) => Self::Union,
             Some(TirType::Box(inner)) => Self::of(Some(inner)),

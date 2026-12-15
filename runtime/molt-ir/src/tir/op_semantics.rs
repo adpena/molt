@@ -23,7 +23,7 @@ use super::op_kinds_generated::{
     opcode_type_refine_operand_type_rule_table,
 };
 use super::ops::{OpCode, TirOp};
-use super::types::TirType;
+use super::types::{IteratorClass, TirType};
 use super::values::ValueId;
 
 impl crate::OpKind {
@@ -325,6 +325,27 @@ fn operator_result_type<T: OperandTypes + ?Sized>(
     }
 }
 
+/// The iterator `iter()` returns for an exact builtin operand: its class
+/// (`IteratorClass`) and the type of each item.
+fn get_iter_result_type(operand: &TirType) -> Option<TirType> {
+    let (class, item) = match operand.semantic_type() {
+        TirType::Range => (IteratorClass::Range, TirType::I64),
+        TirType::List(item) => (IteratorClass::List, item.as_ref().clone()),
+        TirType::Tuple(items) if !items.is_empty() => (
+            IteratorClass::Tuple,
+            items
+                .iter()
+                .fold(TirType::Never, |acc, item| acc.meet(item)),
+        ),
+        TirType::Str => (IteratorClass::Str, TirType::Str),
+        TirType::Bytes => (IteratorClass::Bytes, TirType::I64),
+        TirType::Set(item) => (IteratorClass::Other, item.as_ref().clone()),
+        TirType::Dict(key, _) => (IteratorClass::Other, key.as_ref().clone()),
+        _ => return None,
+    };
+    Some(TirType::Iterator(class, Box::new(item)))
+}
+
 fn primitive_operator_effects<T: OperandTypes + ?Sized>(
     opcode: OpCode,
     operand_types: &T,
@@ -418,6 +439,15 @@ fn op_instance_facts_from_types<T: OperandTypes + ?Sized>(
         });
     }
     let primitive_effects = primitive_operator_effects(opcode, operand_types);
+    if rule == TypeRefineOperandTypeRule::GetIter {
+        // The iterator's class and item type follow from the exact operand;
+        // its effects are the class row's or the opcode floor.
+        let iterator = get_iter_result_type(unary_operand(operand_types)?)?;
+        return Some(facts(
+            Some(iterator),
+            primitive_effects.unwrap_or(opcode.definition().effects),
+        ));
+    }
     if !matches!(
         rule,
         TypeRefineOperandTypeRule::Add

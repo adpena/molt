@@ -1224,15 +1224,9 @@ impl<'t> Emitter<'t> {
         if is_async {
             return Ok(self.emit_value(OpKind::Aiter, [iterable.name], Some(pos)));
         }
-        let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
-        let none = self.literal(&Constant::None, Some(pos)).name;
-        let no_iterator = self.emit_value(OpKind::Is, [iterator.clone(), none], Some(pos));
-        self.begin_if(no_iterator, Some(pos));
-        let message = self.string("object is not iterable");
-        self.raise_builtin(BuiltinExc::TypeError, Some(message), Some(pos));
-        self.push(OpIR::new(OpKind::EndIf), Some(pos));
-
-        Ok(iterator)
+        // `iter` raises TypeError itself for a non-iterable; the check after
+        // it takes that exception, so the result is never None.
+        Ok(self.emit_value(OpKind::Iter, [iterable.name], Some(pos)))
     }
 
     fn begin_iteration(

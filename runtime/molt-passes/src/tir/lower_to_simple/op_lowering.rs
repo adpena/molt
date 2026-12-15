@@ -540,12 +540,7 @@ fn lower_op(
         }),
 
         // Iteration.
-        OpCode::GetIter => Some(operand_op(
-            molt_ir::OpKind::GetIter,
-            op,
-            out_var,
-            value_names,
-        )),
+        OpCode::GetIter => Some(operand_op(molt_ir::OpKind::Iter, op, out_var, value_names)),
         OpCode::IterNext => Some(operand_op(
             molt_ir::OpKind::IterNext,
             op,

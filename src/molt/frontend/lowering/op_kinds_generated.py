@@ -796,7 +796,6 @@ WireOpKind = Literal[
     'get_attr_name',
     'get_attr_name_default',
     'get_item',
-    'get_iter',
     'getframe',
     'global_slot_get',
     'goto',
@@ -1834,7 +1833,6 @@ class WireKinds:
     GET_ATTR_NAME: Final = 'get_attr_name'
     GET_ATTR_NAME_DEFAULT: Final = 'get_attr_name_default'
     GET_ITEM: Final = 'get_item'
-    GET_ITER: Final = 'get_iter'
     GETFRAME: Final = 'getframe'
     GLOBAL_SLOT_GET: Final = 'global_slot_get'
     GOTO: Final = 'goto'
@@ -2341,7 +2339,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'GET_ATTR_NAME': 'get_attr_name',
     'GET_ATTR_NAME_DEFAULT': 'get_attr_name_default',
     'GET_ITEM': 'get_item',
-    'GET_ITER': 'get_iter',
     'GLOBAL_SLOT_GET': 'global_slot_get',
     'GOTO': 'goto',
     'GPU_BARRIER': 'gpu_barrier',
@@ -2867,7 +2864,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "get_attr_name",
         "get_attr_name_default",
         "get_item",
-        "get_iter",
         "getframe",
         "global_slot_get",
         "goto",
@@ -3832,7 +3828,7 @@ CANONICAL_KIND: dict[str, str] = {
     "build_tuple": "build_tuple",
     "build_set": "build_set",
     "build_slice": "build_slice",
-    "get_iter": "get_iter",
+    "iter": "iter",
     "iter_next": "iter_next",
     "iter_next_unboxed": "iter_next_unboxed",
     "iter_next_unpack2": "iter_next_unpack2",
@@ -3968,7 +3964,7 @@ MAPPER_CANONICAL_KINDS: frozenset[str] = frozenset(
         "build_tuple",
         "build_set",
         "build_slice",
-        "get_iter",
+        "iter",
         "iter_next",
         "iter_next_unboxed",
         "iter_next_unpack2",
@@ -4116,7 +4112,6 @@ CHECK_EXCEPTION_SKIP_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CONST_FLOAT",
         "IS",
         "IS_NOT",
-        "DEC_REF",
         "DEL_BOUNDARY",
         "TUPLE_NEW",
         "LIST_NEW",
@@ -4358,6 +4353,7 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "ISINSTANCE": True,
     "IS_NOT": False,
     "IS_PENDING": False,
+    "ITER_NEW": True,
     "ITER_NEXT": True,
     "ITER_NEXT_UNBOXED": True,
     "ITER_NEXT_UNPACK2": True,
@@ -4791,7 +4787,6 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "get_attr_name": 64,
     "get_attr_name_default": 64,
     "get_item": 64,
-    "get_iter": 32,
     "getframe": 16384,
     "global_slot_get": 64,
     "goto": 2048,
@@ -5539,7 +5534,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "is_native_awaitable",
         "isinstance",
         "issubclass",
-        "iter",
         "len",
         "list_append",
         "list_clear",

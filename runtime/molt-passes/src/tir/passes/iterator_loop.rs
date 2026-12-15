@@ -52,7 +52,6 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{RangeDevirtRole, opcode_range_devirt_role_table};
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
-use molt_ir::OpKind;
 use molt_ir::tir::decline::{DeclineSite, IteratorReader, StepLoopRefusal};
 
 use super::value_identity::forwarded_python_value_source;
@@ -414,13 +413,9 @@ pub(super) fn exception_targets(func: &TirFunction) -> HashSet<BlockId> {
         .collect()
 }
 
-/// The iterator constructor: a `GetIter`, or its preserved frontend carrier
-/// (a `Copy` of kind `Iter`) that generator bodies keep.
+/// The iterator constructor: a `GetIter`.
 pub(super) fn is_iterator_constructor(op: &TirOp) -> bool {
-    match opcode_range_devirt_role_table(op.opcode) {
-        RangeDevirtRole::IteratorCandidate => true,
-        _ => op.opcode == OpCode::Copy && op.origin == Some(OpKind::Iter),
-    }
+    opcode_range_devirt_role_table(op.opcode) == RangeDevirtRole::IteratorCandidate
 }
 
 /// One `next` step and what [`StepLoopFacts::step_loop_outcomes`] found.

@@ -14,9 +14,16 @@ pub enum TirType {
     Dict(Box<TirType>, Box<TirType>),
     Set(Box<TirType>),
     Tuple(Vec<TirType>),
-    /// Iterator with a known yielded element type. This is a semantic iterator
+    /// An exact `range` object. Like `Str`, `Bytes`, `List` and `Tuple`, it is
+    /// a builtin class whose behaviour a whole-program fact can state: only the
+    /// `range` primitive (`range_new`) produces it, the class cannot be
+    /// subclassed, and its iterator cannot raise or run Python. `Class` is for
+    /// class statements only.
+    Range,
+    /// Iterator over an exact builtin class with a known yielded element type.
+    /// The class fixes what its `__next__` may do. This is a semantic iterator
     /// fact only; it does not prove any physical container storage layout.
-    Iterator(Box<TirType>),
+    Iterator(IteratorClass, Box<TirType>),
     // Boxed
     /// NaN-boxed with known inner type.
     Box(Box<TirType>),
@@ -38,6 +45,29 @@ pub enum TirType {
     Union(Vec<TirType>),
     /// Bottom type (unreachable).
     Never,
+}
+
+/// The exact builtin class an iterator came from. CPython's `__next__` for
+/// each named class returns NULL without an exception at exhaustion and
+/// allocates at most a fixed-size item (Objects/rangeobject.c `rangeiter_next`,
+/// listobject.c `listiter_next`, tupleobject.c `tupleiter_next`,
+/// unicodeobject.c `unicodeiter_next`, bytesobject.c `striter_next`; v3.15.2).
+/// `Other` states nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub enum IteratorClass {
+    Range,
+    List,
+    Tuple,
+    Str,
+    Bytes,
+    Other,
+}
+
+impl IteratorClass {
+    /// Two iterators of different classes meet in `Other`.
+    pub fn meet(self, other: Self) -> Self {
+        if self == other { self } else { Self::Other }
+    }
 }
 
 /// Function signature for `TirType::Func`.
@@ -109,9 +139,9 @@ impl TirType {
             return TirType::Tuple(merged);
         }
 
-        // Iterator(T) meet Iterator(U) = Iterator(meet(T, U)).
-        if let (TirType::Iterator(a), TirType::Iterator(b)) = (self, other) {
-            return TirType::Iterator(Box::new(a.meet(b)));
+        // Iterator(C, T) meet Iterator(D, U) = Iterator(meet(C, D), meet(T, U)).
+        if let (TirType::Iterator(c, a), TirType::Iterator(d, b)) = (self, other) {
+            return TirType::Iterator(c.meet(*d), Box::new(a.meet(b)));
         }
 
         // Flatten unions when building the join.
@@ -409,11 +439,14 @@ mod tests {
 
     #[test]
     fn meet_iterators_recurse() {
-        let a = TirType::Iterator(Box::new(TirType::I64));
-        let b = TirType::Iterator(Box::new(TirType::Str));
+        let a = TirType::Iterator(IteratorClass::List, Box::new(TirType::I64));
+        let b = TirType::Iterator(IteratorClass::Str, Box::new(TirType::Str));
         assert_eq!(
             a.meet(&b),
-            TirType::Iterator(Box::new(TirType::Union(vec![TirType::I64, TirType::Str])))
+            TirType::Iterator(
+                IteratorClass::Other,
+                Box::new(TirType::Union(vec![TirType::I64, TirType::Str]))
+            )
         );
     }
 

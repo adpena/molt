@@ -1508,11 +1508,9 @@ fn custom_container_calls_retire_discarded_owned_returns() {
     let unpacked = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(source));
-    for kind in [OpKind::Len, OpKind::Iter] {
-        entry
-            .ops
-            .push(TirOp::new(OpCode::Copy, vec![source], vec![]).with_origin(kind));
-    }
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Copy, vec![source], vec![]).with_origin(OpKind::Len));
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![source], vec![unpacked]).with_origin(OpKind::UnpackSequence),
     );
@@ -1523,7 +1521,7 @@ fn custom_container_calls_retire_discarded_owned_returns() {
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
     backend.module.verify().expect("custom container sinks");
     let ir = llvm_fn.print_to_string().to_string();
-    for result in ["molt_len", "molt_iter_checked", "unpack_sequence"] {
+    for result in ["molt_len", "unpack_sequence"] {
         assert!(
             ir.contains_execution(&format!("call void @__molt_inline_release(i64 %{result}")),
             "custom result {result} must be retired through its provider-backed ownership contract: {ir}"
@@ -1533,10 +1531,7 @@ fn custom_container_calls_retire_discarded_owned_returns() {
 
 #[test]
 fn custom_container_calls_box_and_retire_raw_inputs() {
-    for (kind, symbol) in [
-        (OpKind::Len, "molt_len"),
-        (OpKind::Iter, "molt_iter_checked"),
-    ] {
+    for (kind, symbol) in [(OpKind::Len, "molt_len")] {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
         admit_runtime_entry(&mut backend, symbol);

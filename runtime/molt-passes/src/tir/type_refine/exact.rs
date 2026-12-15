@@ -45,9 +45,14 @@ fn exact_or_bottom(ty: TirType) -> TirType {
     {
         return TirType::BigInt;
     }
+    // An exact range and an iterator of a known builtin class are exact
+    // identities too; the iterator's item type is exact for those classes.
     if ty == TirType::Never
         || comparison_scalar_domain(&ty).is_some()
-        || matches!(ty, TirType::Class(_))
+        || matches!(ty, TirType::Class(_) | TirType::Range)
+        || matches!(&ty, TirType::Iterator(class, item)
+            if *class != molt_ir::tir::IteratorClass::Other
+                && exact_or_bottom(item.as_ref().clone()) == **item)
     {
         ty
     } else {
@@ -710,6 +715,11 @@ impl<'a> ExactScalarPlan<'a> {
                 crate::tir::passes::value_identity::forwarded_python_value_source(op)
             {
                 vec![facts.get(&source).cloned().unwrap_or(TirType::DynBox)]
+            } else if crate::tir::ops::builtin_call_view(op, self.func.names(), &op.operands)
+                .is_some_and(|call| call.wire_kind == molt_ir::OpKind::RangeNew)
+            {
+                // The `range` primitive's result is an exact range.
+                vec![TirType::Range; op.results.len()]
             } else if let Some(class) = super::result_inference::exact_allocation_class(op) {
                 // An allocation's result is exactly its class statement's
                 // instance (I6, C1).

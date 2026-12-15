@@ -13,6 +13,32 @@ PRIMITIVE_SCALAR_TYPES = frozenset(
     {"I64", "BigInt", "F64", "Bool", "Str", "Bytes", "None"}
 )
 
+# Exact builtin class identities an effect case may key on, beyond the
+# scalars: an exact range and the iterators of exact builtin classes.
+_CLASS_TYPE_PATTERNS = {
+    "Range": "TirType::Range",
+    "RangeIterator": "TirType::Iterator(crate::tir::types::IteratorClass::Range, _)",
+    "StrIterator": "TirType::Iterator(crate::tir::types::IteratorClass::Str, _)",
+    "BytesIterator": "TirType::Iterator(crate::tir::types::IteratorClass::Bytes, _)",
+}
+EFFECT_CASE_TYPES = PRIMITIVE_SCALAR_TYPES | frozenset(_CLASS_TYPE_PATTERNS)
+
+# Effects by case purity. `fresh_nothrow` builds a new object (two results are
+# never one) and raises nothing; `advance_nothrow` advances its operand's own
+# state and raises nothing.
+_PURITY_EFFECTS = {
+    "pure": "OPCODE_EFFECTS_PURE",
+    "pure_may_throw": "OPCODE_EFFECTS_PURE_MAY_THROW",
+    "fresh_nothrow": (
+        "OpcodeEffects { consistent: false, effect_free: true, nothrow: true, "
+        "may_access_arbitrary_heap: false, may_call_python: false }"
+    ),
+    "advance_nothrow": (
+        "OpcodeEffects { consistent: false, effect_free: false, nothrow: true, "
+        "may_access_arbitrary_heap: true, may_call_python: false }"
+    ),
+}
+
 
 def comparison_warning_pairs(data: dict) -> tuple[tuple[str, str], ...]:
     rows = data.get("comparison_warning_pairs")
@@ -81,7 +107,7 @@ def primitive_effect_cases(data: dict) -> tuple[PrimitiveEffectCase, ...]:
                 not isinstance(group, list)
                 or not group
                 or any(
-                    not isinstance(ty, str) or ty not in PRIMITIVE_SCALAR_TYPES
+                    not isinstance(ty, str) or ty not in EFFECT_CASE_TYPES
                     for ty in group
                 )
             ):
@@ -92,13 +118,17 @@ def primitive_effect_cases(data: dict) -> tuple[PrimitiveEffectCase, ...]:
                 raise OpKindTableError(
                     "primitive operator effect case has duplicate operand type"
                 )
-        if purity not in ("pure", "pure_may_throw"):
+        if purity not in _PURITY_EFFECTS:
             raise OpKindTableError("primitive operator effect case has invalid purity")
         for name in names:
             opcode = opcodes[name]
+            # The coarse row must stay the conservative floor the case refines.
             if not (
                 opcode_raises(opcode)
-                and opcode["side_effecting"]
+                and (
+                    opcode["side_effecting"]
+                    or purity in ("fresh_nothrow", "advance_nothrow")
+                )
                 and opcode["purity"] == "impure"
             ):
                 raise OpKindTableError(
@@ -135,22 +165,28 @@ def render_primitive_effects_rs(data: dict) -> str:
     ]
     for case in cases:
         names = " | ".join(f"OpCode::{n}" for n in case.opcodes)
-        groups = [" | ".join(f"TirType::{ty}" for ty in g) for g in case.operands]
+        groups = [
+            " | ".join(_CLASS_TYPE_PATTERNS.get(ty, f"TirType::{ty}") for ty in g)
+            for g in case.operands
+        ]
         if len(groups) == 1:
             groups.append("_")
-        effect = (
-            "OPCODE_EFFECTS_PURE"
-            if case.purity == "pure"
-            else "OPCODE_EFFECTS_PURE_MAY_THROW"
-        )
+        effect = _PURITY_EFFECTS[case.purity]
         lines.append(
             f"        ({names}, {len(case.operands)}, {groups[0]}, {groups[1]}) => Some({effect}),\n"
         )
-    names = " | ".join(f"OpCode::{name}" for name in governed)
-    lines.extend(
-        [
-            f"        ({names}, _, _, _) => Some(OPCODE_EFFECTS_IMPURE),\n",
-            "        _ => None,\n    }\n}\n\n",
-        ]
-    )
+    # An operation outside every case keeps its own coarse row. For a
+    # side-effecting row that is the impure floor.
+    opcodes = {row["name"]: row for row in data["opcode"]}
+    impure = [name for name in governed if opcodes[name]["side_effecting"]]
+    coarse = [name for name in governed if not opcodes[name]["side_effecting"]]
+    if impure:
+        names = " | ".join(f"OpCode::{name}" for name in impure)
+        lines.append(f"        ({names}, _, _, _) => Some(OPCODE_EFFECTS_IMPURE),\n")
+    if coarse:
+        names = " | ".join(f"OpCode::{name}" for name in coarse)
+        lines.append(
+            f"        ({names}, _, _, _) => Some(opcode.definition().effects),\n"
+        )
+    lines.append("        _ => None,\n    }\n}\n\n")
     return "".join(lines)

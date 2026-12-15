@@ -2676,9 +2676,8 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     # 9ee9c7776f: the fused poll consumes the unboxed next.
     iter_use_roles = [
         {"opcode": "IterNextUnboxed", "role": "next_use"},
-        {"opcode": "Is", "role": "none_guard"},
-        # HF-492's loop-exit release of the iterator, deleted with the frame.
-        {"opcode": "DecRef", "role": "exit_release"},
+        # HF-492's loop-exit custody end of the iterator, deleted with the frame.
+        {"opcode": "DelBoundary", "role": "exit_release"},
     ]
     assert data["generator_fusion_iter_use_roles"] == iter_use_roles
 
@@ -2703,7 +2702,7 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
         in iter_use_block
     )
     assert "OpCode::IterNext => GeneratorFusionIterUseRole::None," in iter_use_block
-    assert "OpCode::Is => GeneratorFusionIterUseRole::NoneGuard," in iter_use_block
+    assert "OpCode::Is => GeneratorFusionIterUseRole::None," in iter_use_block
     assert (
         "OpCode::DelBoundary => GeneratorFusionIterUseRole::ExitRelease,"
         in iter_use_block
@@ -2729,7 +2728,6 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     )[0]
     assert "opcode_generator_fusion_iter_use_role_table(op.opcode)" in iter_body
     assert "GeneratorFusionIterUseRole::NextUse" in iter_body
-    assert "GeneratorFusionIterUseRole::NoneGuard" in iter_body
     assert "GeneratorFusionIterUseRole::ExitRelease" in iter_body
     # A use with no accepting role is a recorded refusal, never a silent skip.
     assert "PollRefusal::IteratorUse(op.opcode)" in iter_body
@@ -2744,13 +2742,13 @@ def test_generator_fusion_iter_use_role_validation_rejects_drift() -> None:
     opcodes = {row["name"] for row in data["opcode"]}
 
     bad_role = json.loads(json.dumps(data))
-    bad_role["generator_fusion_iter_use_roles"][0]["role"] = "none_guard"
+    bad_role["generator_fusion_iter_use_roles"][0]["role"] = "exit_release"
     try:
         gen._validate_generator_fusion_iter_use_roles(bad_role, opcodes)
     except gen.OpKindTableError as exc:
-        assert "reserved for OpCode::Is" in str(exc)
+        assert "requires a custody_end_opcodes member" in str(exc)
     else:
-        raise AssertionError("IterNext was accepted with the Is guard role")
+        raise AssertionError("IterNextUnboxed was accepted as a custody end")
 
     duplicate_role = json.loads(json.dumps(data))
     duplicate_role["generator_fusion_iter_use_roles"].append(

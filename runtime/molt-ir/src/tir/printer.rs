@@ -266,7 +266,8 @@ pub fn print_type(ty: &TirType) -> String {
             let inner = elems.iter().map(print_type).collect::<Vec<_>>().join(", ");
             format!("tuple<{}>", inner)
         }
-        TirType::Iterator(inner) => format!("iterator<{}>", print_type(inner)),
+        TirType::Range => "range".to_string(),
+        TirType::Iterator(class, inner) => format!("iterator<{class:?}, {}>", print_type(inner)),
         TirType::Box(inner) => format!("box<{}>", print_type(inner)),
         TirType::DynBox => "dynbox".to_string(),
         TirType::Class(class) => format!("class<{:016x}>", class.0),
@@ -457,10 +458,10 @@ mod tests {
         op.origin = Some(crate::OpKind::Len);
         let length = print_function(&function);
         function.blocks.get_mut(&function.entry_block).unwrap().ops[0].origin =
-            Some(crate::OpKind::Iter);
+            Some(crate::OpKind::Aiter);
         let iteration = print_function(&function);
         assert!(length.contains("origin=len"));
-        assert!(iteration.contains("origin=iter"));
+        assert!(iteration.contains("origin=aiter"));
         assert_ne!(length, iteration);
     }
 
@@ -538,8 +539,11 @@ mod tests {
             "list<i64>"
         );
         assert_eq!(
-            print_type(&TirType::Iterator(Box::new(TirType::Str))),
-            "iterator<str>"
+            print_type(&TirType::Iterator(
+                crate::tir::types::IteratorClass::Str,
+                Box::new(TirType::Str)
+            )),
+            "iterator<Str, str>"
         );
         assert_eq!(
             print_type(&TirType::Dict(

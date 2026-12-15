@@ -38,6 +38,6 @@ pub use self::function::{TirFunction, TirModule};
 pub use self::numeric_facts::{IntRange, ScevExpr, TripCount};
 pub use self::ops::{Dialect, OpCode, TirOp};
 pub use self::target_info::{BuildProfile, ProfileData, TargetInfo, TargetKind};
-pub use self::types::{FuncSignature, TirType};
+pub use self::types::{FuncSignature, IteratorClass, TirType};
 pub use self::value_range::{LengthWitness, ValueRangeResult};
 pub use self::values::{TirValue, ValueId};

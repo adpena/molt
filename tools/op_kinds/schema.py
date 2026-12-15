@@ -326,7 +326,6 @@ _EXCEPTION_REGION_NESTING_ROLES = {
 _GENERATOR_FUSION_ITER_USE_ROLES = {
     "none": "None",
     "next_use": "NextUse",
-    "none_guard": "NoneGuard",
     "exit_release": "ExitRelease",
 }
 _FUZZ_TIR_ATTR_PAYLOAD_RULES = {

@@ -19,9 +19,9 @@ use crate::tir::values::ValueId;
 use super::ownership_lattice_min::conditionally_valid_regions;
 use super::value_identity::forwarded_python_value_source;
 
-/// The iterator constructor survives as GetIter or its preserved frontend carrier.
+/// The iterator constructor.
 pub(super) fn is_get_iter_op(op: &TirOp) -> bool {
-    op.opcode == OpCode::GetIter || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::Iter))
+    op.opcode == OpCode::GetIter
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -526,7 +526,7 @@ mod tests {
             range_op,
             TirOp::new(OpCode::Copy, vec![range], vec![alias]).with_origin(OpKind::BindingAlias),
             TirOp::new(OpCode::BuildTuple, vec![range, range], vec![tuple]),
-            TirOp::new(OpCode::Copy, vec![alias], vec![of_range]).with_origin(OpKind::Iter),
+            TirOp::new(OpCode::GetIter, vec![alias], vec![of_range]),
             TirOp::new(OpCode::GetIter, vec![tuple], vec![of_tuple]),
             TirOp::new(OpCode::GetIter, vec![param], vec![of_param]),
         ];
