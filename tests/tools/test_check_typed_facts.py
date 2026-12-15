@@ -104,3 +104,25 @@ def test_the_hook_reports_the_edited_files_new_findings(repo: Path) -> None:
         is None
     )
     json.dumps({"additionalContext": context})  # serializable as hook output
+
+
+def test_abi_member_names_belong_to_their_implementing_type() -> None:
+    # The front-half merge reported two unrelated enumeration tables and
+    # a function-local field filter as copies of generated ABI members.
+    items = check_typed_facts._abi_declarations(
+        """impl Event { const ALL: [Self; 0] = []; }
+impl SpecialMethod { pub const ALL: [Self; 0] = []; }
+impl AnextDefaultPayload {
+    fn select() { const FIELDS: [&str; 0] = []; }
+    pub const FIELDS: [usize; 0] = [];
+}
+impl crate::ExceptionLayoutKind { const ALL: [Self; 0] = []; }
+impl<T> TrackedVecBox<T> { const VECTOR_OFFSET: usize = 0; }
+"""
+    )
+    generated = {
+        ("ExceptionLayoutKind", "ALL"),
+        ("AnextDefaultPayload", "FIELDS"),
+        ("TrackedVecBox", "VECTOR_OFFSET"),
+    }
+    assert {line for line, keys in items.items() if keys & generated} == {5, 7, 8}
