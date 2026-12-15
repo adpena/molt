@@ -581,6 +581,57 @@ any(x.name == "z" for x in Bag([T("a"), T("b")]))
 section("keeping-iterator-short")
 any(x.name == "b" for x in Bag([T("a"), T("b"), T("c")]))
 
+
+class Stop(Exception):
+    pass
+
+
+def stop_at_b(x):
+    if x.name == "b":
+        raise Stop
+    return x.name == "z"
+
+
+section("any-raise")
+try:
+    any(stop_at_b(x) for x in (T("a"), T("b")))
+except Stop:
+    print("caught")
+
+section("all-raise")
+try:
+    all(not stop_at_b(x) for x in (T("a"), T("b")))
+except Stop:
+    print("caught")
+
+section("sum-raise")
+try:
+    sum(stop_at_b(x) for x in (T("a"), T("b")))
+except Stop:
+    print("caught")
+
+
+def fusable_pair():
+    a = T("a")
+    b = T("b")
+    yield a.name
+    yield b.name
+
+
+def consume_fused_until(stop):
+    seen = 0
+    for label in fusable_pair():
+        seen += 1
+        if label == stop:
+            break
+    return seen
+
+
+section("fused-early-exit")
+consume_fused_until("a")
+section("fused-exhausted")
+consume_fused_until("z")
+
 section("module-end")
 module_a = T("ma")
 module_b = T("mb")
