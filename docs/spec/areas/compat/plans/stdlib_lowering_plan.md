@@ -202,6 +202,14 @@ migrated providers.
 | SQLGlot pipeline | 181 | 592.726 / 15.792 | 6,871,012 / 1,344,192 | 69,787,200 |
 | parity_modules | 47 | 31.396 / 3.763 | 2,313,920 / 399,408 | 834,600 |
 
+**Release index check, 2026-12-15.** On molt-linux, run `14ed5e38`
+compared `38a93059f7` with `ee5ef740c3` using LLVM dev, full stdlib
+and one batch process per arm. Both arms reproduced the five module
+counts and executable sizes above. Every executable SHA-256 agreed
+across arms and all ten executions matched pinned CPython 3.15.2.
+The comparison measures output equality. The times above belong to
+the earlier control. No rewrite changed custody in this check.
+
 **Pinned overlay measurement.** Run `d85b39bc` used the same base, host,
 flags, limits and five inputs. The probe selected pinned Python for ordinary
 discovery, bootstrap and runtime machinery, checked every selected path and

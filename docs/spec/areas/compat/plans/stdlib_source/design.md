@@ -427,6 +427,10 @@ exclusions, upstream receipts and runtime edges. Rust still verifies the
 selected path and SHA-256 before admission. The compiler asks for a candidate
 only after applying application and package precedence. Keep the origin
 conflict check that exposed two owners for importlib in run 448f737c.
+The first-slice control passed in `14ed5e38` at `ee5ef740c3` against
+`38a93059f7`. The [five control programs](../stdlib_lowering_plan.md#source-first-progress-hf-1166-2026-12-14)
+retained their reached and compiled counts, executable bytes and CPython
+output. The full-source overlay below remains unqualified.
 
 The generator subtracts SDK import identities and admitted receipts from
 each release's Python inventory. The four targets have 0, 0, 0 and 39
