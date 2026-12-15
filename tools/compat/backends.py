@@ -116,6 +116,11 @@ _ALLOCATION_FAILURE_LINE = re.compile(
 TIR_PIPELINES = {"native": "native", "llvm": "llvm", "wasm": "llvm"}
 
 
+class ReplayScope(StrEnum):
+    FINAL = "final"
+    PASSES = "passes"
+
+
 class TirOutcome(StrEnum):
     AGREED = "agreed"
     DIFFERENCE = "difference"
@@ -123,7 +128,17 @@ class TirOutcome(StrEnum):
     LIMIT = "limit"
 
 
+class TirRoute(StrEnum):
+    TIR_WRONG = "tir_wrong"
+    BELOW_TIR = "tir_right_compiled_wrong"
+    SHARED = "judge_and_compiled_agree_but_cpython_differs"
+    UNRESOLVED = "unresolved"
+    AGREED = "agreed"
+
+
 class TirRow(TypedDict):
+    routes: dict[str, TirRoute]
+    fingerprints: dict[str, str]
     outcome: str
     checks: int
     unchecked: int
@@ -146,6 +161,8 @@ class TirObservation:
     limited: bool = False
     checks: int = 0
     unchecked: int = 0
+    routes: tuple[tuple[str, TirRoute], ...] = ()
+    fingerprints: tuple[tuple[str, str], ...] = ()
 
     @property
     def outcome(self) -> TirOutcome:
@@ -160,6 +177,8 @@ class TirObservation:
     def row(self) -> TirRow:
         return {
             "outcome": self.outcome.value,
+            "routes": dict(self.routes),
+            "fingerprints": dict(self.fingerprints),
             "checks": self.checks,
             "unchecked": self.unchecked,
             "agreed": self.outcome is TirOutcome.AGREED,
@@ -177,6 +196,8 @@ class TirObservation:
         differing: Sequence[str],
     ) -> TirObservation:
         """Name the earliest observed difference independently on each route."""
+        fingerprints: dict[str, str] = {}
+        routes: dict[str, TirRoute] = dict.fromkeys(targets, TirRoute.UNRESOLVED)
         stages: list[str] = []
         reasons: list[str] = []
         reached: set[str] = set()
@@ -193,6 +214,13 @@ class TirObservation:
             if result.stdout is None or result.build_failed or result.timed_out:
                 reasons.append(f"{name}: missing compiled execution")
             trace = result.tir
+            if (
+                not result.build_failed
+                and not result.timed_out
+                and result.stdout is not None
+            ):
+                routes.update(trace.routes)
+            fingerprints.update(trace.fingerprints)
             limited |= trace.limited
             checks += trace.checks
             unchecked += trace.unchecked
@@ -219,6 +247,8 @@ class TirObservation:
             limited,
             checks,
             unchecked,
+            tuple(routes.items()),
+            tuple(fingerprints.items()),
         )
 
     @classmethod
@@ -554,6 +584,7 @@ class CompilerFrontend:
 @dataclass(frozen=True, slots=True)
 class TirCorpus:
     exchange: Callable[[bytes, float | None], dict[str, object]]
+    scope: ReplayScope = ReplayScope.PASSES
 
 
 @dataclass(frozen=True, slots=True)

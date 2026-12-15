@@ -256,6 +256,7 @@ impl ExecutionHost for Immutable {
     fn begin_step(&self, op: &TirOp, args: &[Value]) -> Result<(), String> {
         self.checked(check_arithmetic(op, args, |word| match word {
             Value::Int(n) => Some(*n),
+            Value::Bool(value) => Some(i64::from(*value)),
             _ => None,
         }))
         .map(|_| ())
@@ -950,6 +951,16 @@ impl ProgramView<'_> {
     }
 }
 
+/// Select the evidence needed. A final observation can route a backend
+/// discrepancy but cannot attribute a change to an intermediate pass.
+#[cfg(feature = "reference")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayScope {
+    Final,
+    Passes,
+}
+
 /// Observe the entry of a complete backend input. The caller supplies the
 /// independent oracle and creates a fresh host per observation. Stop at
 /// the first difference or refusal, never attribute through a missing step.
@@ -957,6 +968,7 @@ impl ProgramView<'_> {
 pub fn replay_document(
     document: molt_ir::BackendIrDocument,
     target: &TargetInfo,
+    scope: ReplayScope,
     mut compare: impl FnMut(
         ProgramStage,
         ProgramView<'_>,
@@ -1015,6 +1027,11 @@ pub fn replay_document(
     // and a module boundary may change other rows or the cell layout.
     let mut previous: Option<(FunctionId, TirFunction)> = None;
     let mut check = |stage: ProgramStage, view: ProgramView<'_>| {
+        if scope == ReplayScope::Final
+            && !matches!(stage, ProgramStage::Module(ModuleBoundary::FinalizeDrops))
+        {
+            return Ok(());
+        }
         let local = match stage {
             ProgramStage::RefineInput(_)
             | ProgramStage::Optimize(..)
@@ -1099,6 +1116,18 @@ pub fn replay_document(
         |step| {
             use crate::tir::module_phase::{Candidate, ReentryPoint};
             if result.is_err() {
+                return;
+            }
+            // The module owner publishes all accepted bodies after drops.
+            // A final-only reader never needs the speculative splice or
+            // the mutable terminal phase's mirror.
+            if scope == ReplayScope::Final
+                && !matches!(
+                    &step,
+                    ModuleStep::CellLayout(_)
+                        | ModuleStep::Module(ModuleBoundary::FinalizeDrops, _)
+                )
+            {
                 return;
             }
             if let ModuleStep::Candidate(decision) = step {

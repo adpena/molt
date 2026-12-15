@@ -1289,8 +1289,14 @@ impl ExecutionHost for Invocation<'_, '_> {
                 for &arg in args {
                     self.validate(arg)?;
                 }
-                let checked =
-                    molt_passes::tir::check_arithmetic(op, args, |arg| self.scalar(*arg).ok()?.1);
+                // Bool is an integer operand in Python arithmetic. Its
+                // numeric projection says nothing about the result's tag.
+                let checked = molt_passes::tir::check_arithmetic(op, args, |arg| {
+                    let word = MoltObject::from_bits(arg.0);
+                    word.as_bool()
+                        .map(i64::from)
+                        .or_else(|| self.scalar(*arg).ok()?.1)
+                });
                 match checked {
                     Ok(true) => image.checks.set(image.checks.get() + 1),
                     Ok(false) => image.unchecked.set(image.unchecked.get() + 1),
@@ -2852,51 +2858,68 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         Ok((file, start))
     }
 
+    use sha2::{Digest, Sha256};
+
+    // The same pass over the anonymous file checks the oracle, compares the
+    // compiled guest when available and fingerprints the full observation.
+    // A prefix mismatch must not hide a later difference between two runs.
     fn compare(
         (mut file, start): (File, u64),
         expected: &[u8],
         stream: &str,
-    ) -> Result<Option<String>, String> {
+        compiled: Option<&[u8]>,
+        mut digest: Option<&mut Sha256>,
+    ) -> Result<(Option<String>, bool), String> {
         let end = file.stream_position().map_err(|error| error.to_string())?;
         let len = end.checked_sub(start).ok_or("guest rewound output")?;
+        let mut matched = compiled.is_some_and(|b| b.len() as u64 == len);
+        let mut difference = None;
+        if let Some(hash) = &mut digest {
+            hash.update(len.to_be_bytes());
+        }
         let mut buf = [0; 8192];
         let mut pos = 0;
-        while pos < len.min(expected.len() as u64) {
-            let count = (len - pos)
-                .min(buf.len() as u64)
-                .min(expected.len() as u64 - pos) as usize;
+        while pos < len {
+            let count = (len - pos).min(buf.len() as u64) as usize;
             file.read_exact_at(&mut buf[..count], start + pos)
                 .map_err(|error| error.to_string())?;
-            if let Some(i) = buf[..count]
-                .iter()
-                .zip(&expected[pos as usize..])
-                .position(|(a, b)| a != b)
+            let chunk = &buf[..count];
+            let offset = pos as usize;
+            if let Some(hash) = &mut digest {
+                hash.update(chunk);
+            }
+            if let Some(guest) = compiled
+                && matched
             {
-                return Ok(Some(format!(
+                matched = guest[offset..offset + count] == *chunk;
+            }
+            if difference.is_none()
+                && let Some(rest) = expected.get(offset..)
+                && let Some(i) = chunk.iter().zip(rest).position(|(a, b)| a != b)
+            {
+                difference = Some(format!(
                     "{stream} differs at byte {}: expected {}, got {}",
-                    pos as usize + i,
-                    expected[pos as usize + i],
-                    buf[i]
-                )));
+                    offset + i,
+                    rest[i],
+                    chunk[i]
+                ));
             }
             pos += count as u64;
         }
-        if len != expected.len() as u64 {
-            return Ok(Some(format!(
-                "{stream} differs at byte {pos}: expected {} bytes, got {len}",
+        if difference.is_none() && len != expected.len() as u64 {
+            difference = Some(format!(
+                "{stream} differs at byte {}: expected {} bytes, got {len}",
+                len.min(expected.len() as u64),
                 expected.len()
-            )));
+            ));
         }
-        // Matching writes to the guard's private anonymous captures no
-        // longer carry evidence. Bound their size by the largest execution,
-        // leaving libtest output and any mismatching write intact.
         let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if len > 0 && metadata.is_file() && metadata.nlink() == 0 {
+        if difference.is_none() && len > 0 && metadata.is_file() && metadata.nlink() == 0 {
             file.set_len(start).map_err(|e| e.to_string())?;
             file.seek(io::SeekFrom::Start(start))
                 .map_err(|e| e.to_string())?;
         }
-        Ok(None)
+        Ok((difference, matched))
     }
 
     use std::os::unix::net::UnixStream;
@@ -2918,14 +2941,19 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         if stream.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
             return Ok(());
         }
-        let (path, pipeline, grants, exit, stdout_len, stderr_len): (
+        // One binary frame per observation: status and the lengths of
+        // stdout and stderr. The oracle always precedes the optional guest.
+        type ObservationHeader = (i32, usize, usize);
+        type Request = (
             String,
             String,
             String,
-            i32,
-            usize,
-            usize,
-        ) = serde_json::from_str(&header).map_err(|e| e.to_string())?;
+            ObservationHeader,
+            molt_passes::tir::ReplayScope,
+            Option<ObservationHeader>,
+        );
+        let (path, pipeline, grants, (exit, stdout_len, stderr_len), scope, compiled): Request =
+            serde_json::from_str(&header).map_err(|e| e.to_string())?;
         let mut expected = vec![
             0;
             stdout_len
@@ -2936,6 +2964,22 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             .read_exact(&mut expected)
             .map_err(|e| e.to_string())?;
         let (stdout, stderr) = expected.split_at(stdout_len);
+        let compiled = match compiled {
+            Some((status, out, err)) => {
+                let mut bytes = vec![
+                    0;
+                    out.checked_add(err)
+                        .ok_or("compiled output length overflow")?
+                ];
+                stream
+                    .read_exact(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                Some((status, out, bytes))
+            }
+            None => None,
+        };
+        let mut compiled_match = None;
+        let mut fingerprint = None;
         let mut reached = std::collections::HashSet::new();
         let mut observations = 0usize;
         let mut difference = None;
@@ -2973,7 +3017,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             }
             let initializers = crate::builtins::module_table::install_document(&document)?;
             let mut reads = molt_ir::deterministic_hash::HashSet::default();
-            replay_document(document, &target, |stage, program, slots, layout| {
+            replay_document(document, &target, scope, |stage, program, slots, layout| {
                 if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
                     // Until a previously read row changes, execution makes the
                     // same selections. Keep the last real observation's read set.
@@ -3063,13 +3107,28 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 // Include writes from finalizers and the runtime's atexit phase.
                 io::stdout().flush().map_err(|e| e.to_string())?;
                 io::stderr().flush().map_err(|e| e.to_string())?;
-                if let Some(reason) = compare(out, stdout, "stdout")?
-                    .or(compare(err, stderr, "stderr")?)
-                    .or_else(|| {
-                        (exit != actual_exit)
-                            .then(|| format!("expected exit {exit}, got {actual_exit}"))
-                    })
-                {
+                let guest = compiled.as_ref().map(|(_, n, bytes)| bytes.split_at(*n));
+                let mut digest = (scope == molt_passes::tir::ReplayScope::Final).then(Sha256::new);
+                let (first, out_equal) =
+                    compare(out, stdout, "stdout", guest.map(|g| g.0), digest.as_mut())?;
+                let (second, err_equal) =
+                    compare(err, stderr, "stderr", guest.map(|g| g.1), digest.as_mut())?;
+                compiled_match = compiled
+                    .as_ref()
+                    .map(|(status, _, _)| *status == actual_exit && out_equal && err_equal);
+                fingerprint = digest.map(|mut hash| {
+                    hash.update(actual_exit.to_be_bytes());
+                    use std::fmt::Write as _;
+                    let mut hex = String::with_capacity(64);
+                    for byte in hash.finalize() {
+                        write!(hex, "{byte:02x}").expect("writing to a string");
+                    }
+                    hex
+                });
+                if let Some(reason) = first.or(second).or_else(|| {
+                    (exit != actual_exit)
+                        .then(|| format!("expected exit {exit}, got {actual_exit}"))
+                }) {
                     difference = Some(format!("{stage:?}"));
                     return Err(reason);
                 }
@@ -3082,6 +3141,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         let report = serde_json::json!({
             "row": row, "limited": limited, "checks": checks, "unchecked": unchecked, "observations": observations, "opcodes": opcodes,
             "difference": difference, "error": verdict.as_ref().err(),
+            "compiled_match": compiled_match, "fingerprint": fingerprint,
         });
         writeln!(stream.get_mut(), "{report}").map_err(|e| e.to_string())?;
         row += 1;

@@ -1581,7 +1581,31 @@ each suite and merge by the fraction already sampled, up to 200 programs.
 This keeps discovery order and prior verdicts out of selection. Report the
 sample separately from the full run.
 
-The comparison unit is a program on one selected backend. The corpus owns
+Use the same differential entry for three questions on a file list.
+
+* Route with `--tir-reference --tir-scope final --json-output before.json`.
+  Execute the accepted module at FinalizeDrops. Compare stdout, stderr
+  and exit against both CPython and the compiled guest. Report a TIR
+  difference, disagreement below matching TIR, or a common wrong answer.
+  That last class includes shared runtime and stdlib faults. It cannot
+  locate the defect uniquely. Missing executions remain unresolved.
+* Name the first differing stage with `--tir-reference --tir-scope passes`
+  (the default scope). Replay accepted transformations in order. A final
+  observation alone cannot name the first differing pass.
+* Check the same corpus after a change with
+  `--tir-reference --tir-baseline before.json --json-output after.json`.
+  Compare the SHA-256 of each length-prefixed byte stream followed by the
+  exit status, per target. List changed and unresolved paths separately.
+  The comparison cannot see the order between stdout and stderr or an
+  unprinted finalizer.
+
+One serial stream is the default. With an explicit `--jobs N` the
+differential pool schedules the selected paths across up to N workers
+under the suite memory guard. The parent builds the reference executable
+once. Each worker owns a judge and a batch compiler for its lifetime.
+The parent checks worker closure and merges results by repository path.
+
+The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
 request carries the actual backend document, target pipeline, capabilities,
 exit status and both byte lengths. Replies use a separate channel so guest
