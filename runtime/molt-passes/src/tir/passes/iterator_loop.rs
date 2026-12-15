@@ -375,8 +375,11 @@ impl DefUse {
                         }
                         let op = &func.block(block).ops[index];
                         // An exception edge's payload moves the object into
-                        // a handler argument, itself one of the aliases.
-                        let observes = forwarded_python_value_source(op) == Some(value)
+                        // a handler argument, itself one of the aliases. A
+                        // custody end reads nothing; it retires with the
+                        // iterator.
+                        let observes = op.is_custody_end()
+                            || forwarded_python_value_source(op) == Some(value)
                             || op.opcode == OpCode::CheckException
                             || matches!(op.opcode, OpCode::Is | OpCode::IsNot)
                             || op.runtime == Some(RuntimeFn::SplicedFrameBindHome);

@@ -244,6 +244,8 @@ primitive_operator_effect_cases = [
 #   - temporary_release_opcodes - opcode-only callback-cause fact: the only
 #                  Python callback is finalizing a drop-inserted temporary.
 #                  Frame-location placement does not treat it as a read.
+#   - custody_end_opcodes - opcode-only def-use fact: the op ends Python's
+#                  custody of its operands and reads none of them.
 #   - inliner_numeric_raw_lane_consumer_opcodes - opcode-only fact for direct
 #                  call results that feed scalar numeric consumers. The inliner
 #                  owns call/result shape and safety gates; this registry owns
@@ -1294,8 +1296,8 @@ generator_fusion_poll_reject_opcodes = [
 
 # generator_fusion_iter_use_roles: allowed uses of the raw iterator value while
 # proving a generator poll can be fused. IterNextUnboxed is the required consuming next
-# use; Is is the tolerated not-iterable/None guard; DecRef is the loop exit's
-# release of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
+# use; Is is the tolerated not-iterable/None guard; DelBoundary is the loop
+# exit's custody end of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
 # deletes because the elided frame has no object and its promoted slots are
 # released by their own SSA lifetimes. Any other use is a recorded refusal
 # (PollRefusal::IteratorUse). generator_fusion still verifies operand position
@@ -1303,7 +1305,7 @@ generator_fusion_poll_reject_opcodes = [
 generator_fusion_iter_use_roles = [
     { opcode = "IterNextUnboxed", role = "next_use" },
     { opcode = "Is", role = "none_guard" },
-    { opcode = "DecRef", role = "exit_release" },
+    { opcode = "DelBoundary", role = "exit_release" },
 ]
 
 # state_machine_opcodes: generator/async/coroutine suspension machinery that
@@ -1321,6 +1323,15 @@ generator_fusion_iter_use_roles = [
 # finalizer as a location read (call_anatomy.md, "Location publication cost",
 # M2.1). Every member must have may_call_python = true.
 temporary_release_opcodes = ["DecRef"]
+
+# custody_end_opcodes: a custody end states that Python's reference to its
+# operand ends at this point (`del x`, a rebinding, a loop's END_FOR, a
+# protected region's exit). It is not a reader. A value that only its own
+# custody ends name is unobserved, and a pass that retires the value retires
+# its custody ends with it. Drop insertion is the one consumer that turns a
+# custody end into a release (DecRef when the root is pass-owned, nothing
+# otherwise); no custody end reaches codegen (HF-492).
+custody_end_opcodes = ["DelBoundary"]
 
 state_machine_opcodes = [
     "AllocTask",
@@ -1982,9 +1993,11 @@ alias_slot_typed_store_opcodes = [
     "StoreAttr",
 ]
 
+# A custody end becomes a DecRef or nothing, so it observes no slot either.
 alias_slot_never_observer_opcodes = [
     "CheckException",
     "DecRef",
+    "DelBoundary",
     "IncRef",
 ]
 
@@ -6834,6 +6847,12 @@ opcode = "IsNot"
 [[frontend_check_exception_skip]]
 kind = "DEC_REF"
 opcode = "DecRef"
+
+# A custody end never raises: its release runs a finalizer whose exception
+# CPython reports as unraisable.
+[[frontend_check_exception_skip]]
+kind = "DEL_BOUNDARY"
+opcode = "DelBoundary"
 
 [[frontend_check_exception_skip]]
 kind = "TUPLE_NEW"

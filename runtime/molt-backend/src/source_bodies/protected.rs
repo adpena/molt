@@ -266,7 +266,7 @@ impl<'t> Emitter<'t> {
                 } => {
                     self.exception_label = outer;
                     self.emit_label(OpKind::TryEnd, handler, pos);
-                    self.emit_effect(OpKind::DecRef, [value], pos);
+                    self.emit_effect(OpKind::DelBoundary, [value], pos);
                 }
                 Region::Try { handler, outer } => {
                     self.exception_label = outer;
@@ -300,7 +300,7 @@ impl<'t> Emitter<'t> {
                     for action in regions::region_exit(kind, exit).actions {
                         match action {
                             A::ReleaseIterator => self.emit_effect(
-                                OpKind::DecRef,
+                                OpKind::DelBoundary,
                                 [iterator.clone().expect("for iterator")],
                                 pos,
                             ),
@@ -373,7 +373,7 @@ impl<'t> Emitter<'t> {
         self.emit_label(OpKind::TryEnd, handler, pos);
         self.push(OpIR::new(OpKind::ExceptionPush), pos);
         self.push(OpIR::new(OpKind::ExceptionPop), pos);
-        let mut release = OpIR::new(OpKind::DecRef);
+        let mut release = OpIR::new(OpKind::DelBoundary);
         release.args = Some(vec![value.to_owned()]);
         release.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
         self.push(release, pos);

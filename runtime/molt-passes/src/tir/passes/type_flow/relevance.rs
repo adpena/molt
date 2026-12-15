@@ -70,7 +70,9 @@ pub(super) fn solve(
                             }
                         }
                     }
-                } else if !matches!(op.opcode, OpCode::IncRef | OpCode::DecRef) {
+                } else if !matches!(op.opcode, OpCode::IncRef | OpCode::DecRef)
+                    && !op.is_custody_end()
+                {
                     pending.extend(op.operands.iter().map(|&value| (body, value)));
                 }
             }

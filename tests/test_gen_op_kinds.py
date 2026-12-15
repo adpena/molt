@@ -2705,7 +2705,8 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     assert "OpCode::IterNext => GeneratorFusionIterUseRole::None," in iter_use_block
     assert "OpCode::Is => GeneratorFusionIterUseRole::NoneGuard," in iter_use_block
     assert (
-        "OpCode::DecRef => GeneratorFusionIterUseRole::ExitRelease," in iter_use_block
+        "OpCode::DelBoundary => GeneratorFusionIterUseRole::ExitRelease,"
+        in iter_use_block
     )
     assert "OpCode::Add => GeneratorFusionIterUseRole::None," in iter_use_block
 

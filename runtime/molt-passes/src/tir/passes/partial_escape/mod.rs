@@ -612,7 +612,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             // lifetime: the boundary goes like a copy.
             if super::value_identity::copy_value_source(op).is_some()
                 || super::value_identity::forwarded_python_value_source(op).is_some()
-                || op.opcode == OpCode::DelBoundary
+                || op.is_custody_end()
             {
                 uses.insert((bid, index), Use::Copy);
                 continue;

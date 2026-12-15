@@ -4117,6 +4117,7 @@ CHECK_EXCEPTION_SKIP_KINDS: frozenset[FrontendOpKind] = frozenset(
         "IS",
         "IS_NOT",
         "DEC_REF",
+        "DEL_BOUNDARY",
         "TUPLE_NEW",
         "LIST_NEW",
         "SLICE_NEW",

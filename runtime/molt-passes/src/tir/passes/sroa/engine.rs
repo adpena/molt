@@ -125,8 +125,9 @@ pub fn run(
 
             // Preserve candidate ownership until the entire allocation is
             // replaced. A heap realization needs these releases when any use
-            // blocks SROA; native scoped storage also owns its class edge.
-            if matches!(op.opcode, OpCode::IncRef | OpCode::DecRef)
+            // blocks SROA; native scoped storage also owns its class edge. A
+            // custody end reads nothing and retires with the allocation.
+            if (matches!(op.opcode, OpCode::IncRef | OpCode::DecRef) || op.is_custody_end())
                 && op.operands.len() == 1
                 && op.results.is_empty()
                 && touched.len() == 1

@@ -2200,6 +2200,15 @@ impl TirOp {
             && self.argument_custody.is_empty()
     }
 
+    /// Whether this op only ends Python's custody of its operands (generated
+    /// `custody_end_opcodes`). A custody end is not a reader: a value only its
+    /// own custody ends name is unobserved, and a pass that retires the value
+    /// retires its custody ends with it.
+    #[inline]
+    pub fn is_custody_end(&self) -> bool {
+        super::op_kinds_generated::opcode_is_custody_end_table(self.opcode)
+    }
+
     /// Admit operand and result counts using the same generated schema as
     /// verification and exact result inference. Payload-dependent shapes still
     /// require their instance-specific checks.

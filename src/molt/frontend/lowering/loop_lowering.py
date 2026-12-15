@@ -136,7 +136,7 @@ class LoopLoweringMixin(GeneratorMixinBase):
             # that always breaks does not end its life at the first step
             # (HF-492). A frame-owned iterator stays with its frame.
             if source is not IteratorSource.FRAME:
-                self._emit_drop_owned_value(iter_obj)
+                self._emit_custody_end(iter_obj)
 
         if guard_map:
             guard_cond = self._emit_guard_map_condition(guard_map)

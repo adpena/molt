@@ -1320,8 +1320,9 @@ impl<'t> Emitter<'t> {
         }
         self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
         if let Some(iterator) = iterator {
-            // END_FOR releases the iterator before entering the else suite.
-            self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
+            // END_FOR ends the iterator's custody before the else suite.
+            // Drop insertion places the release there (HF-492).
+            self.emit_effect(OpKind::DelBoundary, [iterator], Some(pos));
         }
         // The body need never run. In particular, a loop target with
         // no previous binding still contains the missing sentinel.

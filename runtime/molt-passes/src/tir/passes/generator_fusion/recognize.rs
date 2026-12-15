@@ -393,7 +393,7 @@ fn find_single_get_iter_use(
 /// `generator_fusion_iter_use_roles`. Accepted uses: the one
 /// `IterNextUnboxed` (`NextUse`), an `Is(iter, None)` not-iterable guard
 /// (`NoneGuard`, which folds False on the splice's non-None sentinel), and the
-/// loop exit's `DecRef(iter)` (`ExitRelease`, deleted with the frame).
+/// loop exit's custody end of `iter` (`ExitRelease`, deleted with the frame).
 /// `Ok(false)` means no next use: not a `for` consumer. Any use no role
 /// accepts is `Err`, naming the op.
 fn accepted_iter_uses(

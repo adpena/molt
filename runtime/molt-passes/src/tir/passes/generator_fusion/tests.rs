@@ -1185,9 +1185,9 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
 
 #[test]
 fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
-    // The frontend releases the loop's iterator at exit (HF-492, CPython's
-    // END_FOR). The role ExitRelease accepts that DecRef; the splice deletes
-    // it, because the elided frame has no object to release.
+    // The frontend ends the loop iterator's custody at exit (HF-492,
+    // CPython's END_FOR). The role ExitRelease accepts that custody end; the
+    // splice deletes it, because the elided frame has no object to release.
     let mut caller = consumer();
     let it = caller
         .blocks()
@@ -1199,7 +1199,7 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
         .blocks_mut()
         .find(|block| matches!(block.terminator, Terminator::Return { .. }))
         .unwrap();
-    exit.ops.push(op(OpCode::DecRef, vec![it], vec![]));
+    exit.ops.push(op(OpCode::DelBoundary, vec![it], vec![]));
     let mut module = TirModule::with_own_table("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(
@@ -1216,7 +1216,7 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
     let releases = module.functions[1]
         .blocks()
         .flat_map(|block| &block.ops)
-        .filter(|op| op.opcode == OpCode::DecRef && op.operands == [it])
+        .filter(|op| op.is_custody_end() && op.operands == [it])
         .count();
     assert_eq!(releases, 0);
 }

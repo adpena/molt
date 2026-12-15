@@ -4576,12 +4576,14 @@ def test_delete_nonlocal_cell_releases_previous_binding_after_missing_store() ->
     # independently owned sequence slot or a hand-emitted release protocol.
     assert old_def_idx < store_idx
     old_value = ops[old_def_idx]["out"]
+    # The front ends the old value's custody after the store; drop insertion
+    # places the release there.
     assert any(
-        op.get("kind") == "dec_ref" and op.get("args") == [old_value]
+        op.get("kind") == "del_boundary" and op.get("args") == [old_value]
         for op in ops[store_idx + 1 :]
     )
     assert not any(
-        op.get("kind") == "dec_ref" and op.get("args") == [old_value]
+        op.get("kind") in {"dec_ref", "del_boundary"} and op.get("args") == [old_value]
         for op in ops[old_def_idx + 1 : store_idx]
     )
     assert not any(

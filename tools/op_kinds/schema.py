@@ -481,6 +481,7 @@ _OPCODE_FACT_SETS = (
     "generator_fusion_poll_reject_opcodes",
     "state_machine_opcodes",
     "temporary_release_opcodes",
+    "custody_end_opcodes",
     "async_work_poll_after_opcodes",
     "inliner_numeric_raw_lane_consumer_opcodes",
     "ownership_held_view_opcodes",
