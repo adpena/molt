@@ -550,7 +550,9 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
             }
             OpKind::FrameHomeClear => {
                 let zero = b.constant(0);
-                write_home(b, home, abi::FrameHomeKind::Unbound, zero, false, previous);
+                let tag = crate::tir::passes::frame_home_placement::stored_kind(kind, false)
+                    .expect("frame clear");
+                write_home(b, home, tag, zero, false, previous);
             }
             _ => {
                 let Some(&input) = op.operands.first() else {
@@ -560,18 +562,15 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                 let operands = self.operands();
                 let value = operands.resolve(b, input);
                 let held = operands.held(input);
-                let (tag, bits) = match (kind, held) {
-                    (OpKind::FrameHomeStore, HeldCarrier::RawI64) => {
-                        (abi::FrameHomeKind::RawInt, b.expect_word(value))
-                    }
-                    (OpKind::FrameHomeCell, _) => {
-                        (abi::FrameHomeKind::Cell, operands.boxed_word(b, input))
-                    }
-                    (OpKind::FrameHomePrivateCell, _) => (
-                        abi::FrameHomeKind::PrivateCell,
-                        operands.boxed_word(b, input),
-                    ),
-                    _ => (abi::FrameHomeKind::Plain, operands.boxed_word(b, input)),
+                let tag = crate::tir::passes::frame_home_placement::stored_kind(
+                    kind,
+                    held == HeldCarrier::RawI64,
+                )
+                .expect("admitted frame write");
+                let bits = if tag == abi::FrameHomeKind::RawInt {
+                    b.expect_word(value)
+                } else {
+                    operands.boxed_word(b, input)
                 };
                 let boxed = tag == abi::FrameHomeKind::RawInt
                     && op

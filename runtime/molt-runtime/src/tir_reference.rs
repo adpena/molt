@@ -65,7 +65,20 @@ macro_rules! bind_targets {
 attached_word_targets!(bind_targets);
 
 #[derive(Clone, Copy)]
-struct Object(u64, usize);
+struct Object(u64, Source);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Stable,
+    Credit(usize),
+    /// Views never own the binding. A subsequent publication revokes
+    /// every outstanding view of this address, even for identical bits.
+    Home {
+        depth: usize,
+        address: u64,
+        publication: usize,
+    },
+}
 
 struct Credits {
     generation: usize,
@@ -215,12 +228,14 @@ extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) ->
 
 struct Activation<'py, 'scope> {
     linked: bool,
+    publications: HashMap<u64, usize>,
     _publication: Option<crate::builtins::frames::FrameInvocationGuard<'py, 'scope>>,
 }
 
 struct Invocation<'py, 'scope> {
     py: &'py PyToken<'scope>,
     slots: &'py molt_ir::code_slots::CodeSlotBindings,
+    next_publication: usize,
     owned: Vec<Object>,
     credits: HashMap<u64, Credits>,
     frames: Vec<Activation<'py, 'scope>>,
@@ -252,6 +267,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         Self {
             py,
             slots,
+            next_publication: 0,
             owned: Vec::new(),
             credits: HashMap::default(),
             frames: Vec::new(),
@@ -341,7 +357,7 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         }
         // Immortal after publication. The runtime, not an SSA owner,
         // retires the object when the isolated runtime shuts down.
-        Ok(Object(word, 0))
+        Ok(Object(word, Source::Stable))
     }
 
     fn load_method(
@@ -402,15 +418,26 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
         }) {
             return Err("owned call needs custody of every input".into());
         }
+        self.transfer(body, args)
+    }
+
+    /// Before drop placement the invocation retains its SSA credits and
+    /// lends a fresh reference to each owner. Afterwards every transfer
+    /// must be paid for by the explicit refcount operations in the body.
+    fn transfer(&mut self, body: &TirFunction, args: &[Object]) -> Result<(), String> {
         if body.drop_placement.complete {
             // Reject a repeated transfer before consuming any credit.
             let mut needed = HashMap::default();
             for &word in args {
-                if word.1 != 0 {
+                if word.1 != Source::Stable {
                     let count = needed.entry(word.0).or_insert(0usize);
                     *count += 1;
-                    if *count > self.credits[&word.0].count {
-                        return Err("insufficient credits for adopted call operands".into());
+                    if self
+                        .credits
+                        .get(&word.0)
+                        .is_none_or(|credit| *count > credit.count)
+                    {
+                        return Err("insufficient credits for ownership transfer".into());
                     }
                 }
             }
@@ -425,6 +452,93 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             }
         }
         Ok(())
+    }
+
+    fn binding_view(&mut self, depth: usize, address: u64, bits: u64) -> Result<Object, String> {
+        if !MoltObject::from_bits(bits).is_ptr() {
+            return Ok(Object(bits, Source::Stable));
+        }
+        let publication = *self.frames[depth]
+            .publications
+            .entry(address)
+            .or_insert_with(|| {
+                self.next_publication += 1;
+                self.next_publication
+            });
+        Ok(Object(
+            bits,
+            Source::Home {
+                depth,
+                address,
+                publication,
+            },
+        ))
+    }
+
+    fn home_op(
+        &mut self,
+        body: &TirFunction,
+        op: &TirOp,
+        kind: molt_ir::OpKind,
+        args: &[Object],
+    ) -> Result<Effect<Object, ()>, String> {
+        use crate::builtins::frames::compiled_entry;
+        use molt_codegen_abi::{FrameBindingHome, FrameHomeKind};
+        use molt_ir::OpKind;
+        let index = op
+            .frame_home_index()
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or("invalid frame home")?;
+        let address =
+            compiled_entry::home(index).ok_or_else(|| format!("unbound frame home {index}"))?;
+        let ptr = crate::provenance::abi::mut_ptr::<FrameBindingHome>(address)
+            .ok_or("missing frame home address")?;
+        let depth = self
+            .frames
+            .iter()
+            .rposition(|frame| frame.linked)
+            .ok_or("missing linked frame")?;
+        if kind == OpKind::FrameHomeLoad {
+            let bits = compiled_entry::molt_frame_home_load_attached_body(self.py, address);
+            if op.results.is_empty() {
+                return Ok(Effect::Done);
+            }
+            // SAFETY: home() checked the index against the live record.
+            let home = unsafe { ptr.read() };
+            if home.kind() == Some(FrameHomeKind::Unbound) {
+                // The runtime's missing sentinel has program lifetime.
+                return Ok(Effect::One(Object(bits, Source::Stable)));
+            }
+            return self.binding_view(depth, address, bits).map(Effect::One);
+        }
+        if kind == OpKind::FrameHomeTake {
+            self.frames[depth].publications.remove(&address);
+            let bits = compiled_entry::molt_frame_home_take_attached_body(self.py, address);
+            return self.finish_call(op, bits);
+        }
+        let tag = molt_passes::tir::passes::frame_home_placement::stored_kind(kind, false)
+            .ok_or("unsupported home operation")?;
+        let replacement = match (tag, args) {
+            (FrameHomeKind::Unbound, []) => FrameBindingHome::UNBOUND,
+            (_, [input]) if tag.holds_reference() => {
+                self.transfer(body, std::slice::from_ref(input))?;
+                FrameBindingHome::new(tag, input.0)
+            }
+            _ => return Err("invalid frame write operands".into()),
+        };
+        self.frames[depth].publications.remove(&address);
+        // SAFETY: home() admitted the address of this live binding. Publish
+        // the replacement before retiring the old value, which can reenter.
+        let old = unsafe { ptr.replace(replacement) };
+        let result = if op.results.is_empty() {
+            Effect::Done
+        } else {
+            Effect::One(self.binding_view(depth, address, replacement.bits)?)
+        };
+        if old.holds_reference() {
+            dec_ref_bits(self.py, old.bits);
+        }
+        Ok(result)
     }
 
     fn publish_location(index: i64) -> Result<(), String> {
@@ -447,14 +561,14 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
 
     fn adopt(&mut self, bits: u64) -> Object {
         if !MoltObject::from_bits(bits).is_ptr() {
-            return Object(bits, 0);
+            return Object(bits, Source::Stable);
         }
         let credit = self.credits.entry(bits).or_insert(Credits {
             generation: self.owned.len() + 1,
             count: 0,
         });
         credit.count += 1;
-        let word = Object(bits, credit.generation);
+        let word = Object(bits, Source::Credit(credit.generation));
         self.owned.push(word);
         word
     }
@@ -462,12 +576,37 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     // Never read the heap to check a retired register. A new allocation
     // at the same address receives a different invocation-local generation.
     fn validate(&self, word: Object) -> Result<(), String> {
-        if word.1 == 0
-            || self
+        let live = match word.1 {
+            Source::Stable => true,
+            Source::Credit(generation) => self
                 .credits
                 .get(&word.0)
-                .is_some_and(|c| c.generation == word.1)
-        {
+                .is_some_and(|c| c.generation == generation),
+            Source::Home {
+                depth,
+                address,
+                publication,
+            } => {
+                if self
+                    .frames
+                    .get(depth)
+                    .and_then(|active| active.publications.get(&address))
+                    != Some(&publication)
+                {
+                    return Err("expired frame binding view".into());
+                }
+                // SAFETY: this activation still holds the publication. A
+                // callback can replace the binding through a locals proxy.
+                // Inspect the slot first, never the possibly retired object.
+                let ptr = crate::provenance::abi::const_ptr::<molt_codegen_abi::FrameBindingHome>(
+                    address,
+                )
+                .ok_or("invalid borrowed home")?;
+                let current = unsafe { ptr.read() };
+                current.holds_reference() && current.bits == word.0
+            }
+        };
+        if live {
             Ok(())
         } else {
             Err("use after final release of a runtime object".into())
@@ -476,8 +615,11 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
 
     fn withdraw(&mut self, word: Object) -> Result<(), String> {
         self.validate(word)?;
-        if word.1 != 0 {
-            let credit = self.credits.get_mut(&word.0).expect("validated credit");
+        if word.1 != Source::Stable {
+            let credit = self
+                .credits
+                .get_mut(&word.0)
+                .ok_or("transfer of a borrowed binding without a retain")?;
             credit.count -= 1;
             if credit.count == 0 {
                 self.credits.remove(&word.0);
@@ -508,7 +650,7 @@ impl ExecutionHost for Invocation<'_, '_> {
 
     fn unwind(&self) -> Result<(Object, ()), String> {
         exception_pending(self.py)
-            .then(|| (Object(MoltObject::none().bits(), 0), ()))
+            .then(|| (Object(MoltObject::none().bits(), Source::Stable), ()))
             .ok_or_else(|| "unwind without an active exception".to_string())
     }
 
@@ -537,8 +679,27 @@ impl ExecutionHost for Invocation<'_, '_> {
         });
         self.frames.push(Activation {
             linked: false,
+            publications: Default::default(),
             _publication: publication,
         });
+        Ok(())
+    }
+
+    fn export_results(&mut self, body: &TirFunction, words: &mut [Object]) -> Result<(), String> {
+        for word in words {
+            self.validate(*word)?;
+            if matches!(word.1, Source::Home { .. }) {
+                if body.drop_placement.complete {
+                    let credit = self
+                        .credits
+                        .get(&word.0)
+                        .ok_or("returning an unretained home view")?;
+                    word.1 = Source::Credit(credit.generation);
+                } else {
+                    *word = self.retain(*word);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -575,10 +736,12 @@ impl ExecutionHost for Invocation<'_, '_> {
     }
 
     fn predicate(&self, value: &Object) -> Option<bool> {
+        self.validate(*value).ok()?;
         MoltObject::from_bits(value.0).as_bool()
     }
 
     fn switch_key(&self, value: &Object) -> Option<i64> {
+        self.validate(*value).ok()?;
         MoltObject::from_bits(value.0).as_int()
     }
 
@@ -620,7 +783,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             } else {
                 self.withdraw(*word)?;
                 dec_ref_bits(self.py, word.0);
-                Object(MoltObject::none().bits(), 0)
+                Object(MoltObject::none().bits(), Source::Stable)
             };
             return Ok(if op.results.is_empty() {
                 Effect::Done
@@ -647,15 +810,18 @@ impl ExecutionHost for Invocation<'_, '_> {
                         other => return Err(format!("unavailable frame capture {other:?}")),
                     }
                 }
-                return Ok(Effect::Taken(Object(pending, 0)));
+                return Ok(Effect::Taken(Object(pending, Source::Stable)));
             }
             return Ok(if op.results.is_empty() {
                 Effect::Done
             } else {
-                Effect::One(Object(pending, 0))
+                Effect::One(Object(pending, Source::Stable))
             });
         }
         match op.frame_dispatch_kind() {
+            Some(kind) if op.frame_home_index().is_some() => {
+                return self.home_op(body, op, kind, args);
+            }
             // As in lowering, the return owns the exit, even when a
             // function has several return sites or borrows its caller.
             Some(OpKind::TraceExit | OpKind::Line) => return Ok(Effect::Done),
@@ -773,7 +939,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             return Ok(if op.results.is_empty() {
                 Effect::Done
             } else {
-                Effect::One(Object(MoltObject::none().bits(), 0))
+                Effect::One(Object(MoltObject::none().bits(), Source::Stable))
             });
         }
         if let Some(shape) = Unpack::of(op) {

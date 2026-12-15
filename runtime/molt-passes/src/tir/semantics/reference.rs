@@ -76,6 +76,14 @@ pub trait ExecutionHost {
     fn copy_value(&mut self, _op: &TirOp, value: &Self::Word) -> Result<Self::Word, String> {
         Ok(value.clone())
     }
+    /// Transfer results before the owning activation retires its homes.
+    fn export_results(
+        &mut self,
+        _body: &TirFunction,
+        _words: &mut [Self::Word],
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn return_activation(&mut self) {}
 
     /// On an unwind the physical result is not the logical result. The
@@ -399,6 +407,12 @@ impl<'a, W: Clone> Verified<'a, W> {
                     } else {
                         host.materialize(op, seed).map(Effect::One)
                     }
+                } else if crate::tir::op_kinds_generated::opcode_is_exception_handler_region_table(
+                    op.opcode,
+                ) {
+                    // Checked exceptional edges, not nesting markers, carry
+                    // the transfer once the graph is in SSA form.
+                    Ok(Effect::Done)
                 } else if crate::tir::passes::value_identity::copy_value_source(op).is_some() {
                     host.copy_value(op, &args[0]).map(Effect::One)
                 } else {
@@ -463,7 +477,7 @@ impl<'a, W: Clone> Verified<'a, W> {
             }
             let (target, args) = match &block.terminator {
                 exit @ (Terminator::Return { .. } | Terminator::Unwind) => {
-                    let returned = if let Terminator::Return { values: ids } = exit {
+                    let mut returned = if let Terminator::Return { values: ids } = exit {
                         Completion::Return(read(values, ids)?)
                     } else {
                         let (word, fault) = host.unwind()?;
@@ -477,6 +491,9 @@ impl<'a, W: Clone> Verified<'a, W> {
                             })
                         }
                     };
+                    if let Completion::Return(words) = &mut returned {
+                        host.export_results(body, words)?;
+                    }
                     host.return_activation();
                     let Some(caller) = callers.pop() else {
                         return Ok(returned);

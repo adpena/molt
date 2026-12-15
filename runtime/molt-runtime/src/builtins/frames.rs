@@ -611,6 +611,21 @@ pub(crate) mod compiled_entry {
         MoltObject::none().bits()
     }
 
+    /// A test interpreter has no native slot for the base. Only lend a
+    /// home of this entry's linked record, using the code's actual plan.
+    pub(crate) fn home(index: usize) -> Option<u64> {
+        let base = BASES.with_borrow(|bases| bases.last().copied())?;
+        let top = super::records::top()?;
+        if base == 0 || base != top.base() as u64 || index >= top.bindings().writable_home_count() {
+            return None;
+        }
+        base.checked_add((index as u64).checked_mul(molt_codegen_abi::FRAME_HOME_BYTES as u64)?)
+    }
+
+    pub(crate) use super::bindings::{
+        molt_frame_home_load_attached_body, molt_frame_home_take_attached_body,
+    };
+
     /// The executing frame's homes base, as compiled code holds it.
     pub(crate) fn homes() -> u64 {
         super::records::top().map_or(0, |record| record.base() as u64)

@@ -126,6 +126,20 @@ pub(crate) fn is_home_store(op: &TirOp) -> bool {
     op.opcode == OpCode::Copy && op.origin == Some(OpKind::FrameHomeStore)
 }
 
+/// The tag published by a frame write. A full-range integer can stay
+/// unboxed only while the physical carrier still holds its raw bits.
+pub fn stored_kind(kind: OpKind, raw_integer: bool) -> Option<molt_codegen_abi::FrameHomeKind> {
+    use molt_codegen_abi::FrameHomeKind;
+    Some(match kind {
+        OpKind::FrameHomeStore if raw_integer => FrameHomeKind::RawInt,
+        OpKind::FrameHomeStore => FrameHomeKind::Plain,
+        OpKind::FrameHomeCell => FrameHomeKind::Cell,
+        OpKind::FrameHomePrivateCell => FrameHomeKind::PrivateCell,
+        OpKind::FrameHomeClear => FrameHomeKind::Unbound,
+        _ => return None,
+    })
+}
+
 /// Whether the store publishes a boxed view of a full-range raw int: the box
 /// may be a new heap int, allocated into the home (a fixed-size allocation,
 /// which raises nothing). Both lowerers choose the boxed view from the same
