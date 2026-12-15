@@ -18,9 +18,7 @@
 
 use std::borrow::Cow;
 
-use ruff_python_ast::{self as ast, Expr, Pattern, Stmt, StringFlags, TypeParam};
-use ruff_python_codegen::{Generator, Indentation, Mode};
-use ruff_source_file::LineEnding;
+use ruff_python_ast::{self as ast, Expr, Pattern, Stmt, TypeParam};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::{PythonString, TargetMinor, literal};
@@ -102,39 +100,95 @@ fn future_annotations(module: &ast::ModModule, target: TargetMinor) -> bool {
         .any(|alias| alias.name.as_str() == "annotations")
 }
 
-// Ruff's AST style deliberately preserves some literal prefixes and quoting
-// forms. Decline an annotation containing such a literal until its spelling is
-// verified against all pinned targets. Ordinary type expressions reuse Ruff.
-fn verified_annotation_expression(expr: &Expr) -> bool {
-    match expr {
-        Expr::Name(_)
-        | Expr::NoneLiteral(_)
-        | Expr::BooleanLiteral(_)
-        | Expr::EllipsisLiteral(_) => true,
-        Expr::Attribute(attr) => verified_annotation_expression(&attr.value),
-        Expr::Subscript(index) => {
-            verified_annotation_expression(&index.value)
-                && verified_annotation_expression(&index.slice)
-        }
-        Expr::Tuple(tuple) => tuple.elts.iter().all(verified_annotation_expression),
-        Expr::BinOp(value) if value.op == ast::Operator::BitOr => {
-            verified_annotation_expression(&value.left)
-                && verified_annotation_expression(&value.right)
-        }
-        Expr::StringLiteral(literal) => {
-            let flags = literal.value.first_literal_flags();
-            !literal.value.is_implicit_concatenated()
-                && !literal.value.is_unicode()
-                && !flags.prefix().is_raw()
-                && !flags.triple_quotes().is_yes()
-                && literal
-                    .value
-                    .to_str()
-                    .bytes()
-                    .all(|byte| byte.is_ascii_graphic() || byte == b' ')
-        }
-        _ => false,
+/// A stringized annotation is the compiler's spelling of the decoded tree.
+/// The enclosing expression sets a minimum precedence. Only a subscript
+/// accepts an ungrouped tuple, and union associates to the left.
+fn annotation_text(tree: &Tree, root: NodeId) -> Option<Box<str>> {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Level {
+        Tuple,
+        Union,
+        Primary,
     }
+    fn write(tree: &Tree, id: NodeId, level: Level, out: &mut String) -> Option<()> {
+        match tree.node(id) {
+            Node::Name { id, .. } => out.push_str(id),
+            Node::Constant { value } => match value {
+                Constant::None => out.push_str("None"),
+                Constant::True => out.push_str("True"),
+                Constant::False => out.push_str("False"),
+                Constant::Ellipsis => out.push_str("..."),
+                // Other code points require the target's printability table.
+                Constant::Str(s) if s.as_surrogatepass_bytes().is_ascii() => {
+                    out.push_str(&s.repr())
+                }
+                _ => return None,
+            },
+            Node::Attribute { value, attr, .. } => {
+                write(tree, *value, Level::Primary, out)?;
+                out.push('.');
+                out.push_str(attr);
+            }
+            Node::Subscript { value, slice, .. } => {
+                write(tree, *value, Level::Primary, out)?;
+                out.push('[');
+                write(tree, *slice, Level::Tuple, out)?;
+                out.push(']');
+            }
+            Node::BinOp {
+                left,
+                op: ast::Operator::BitOr,
+                right,
+            } => {
+                let group = level > Level::Union;
+                if group {
+                    out.push('(');
+                }
+                write(tree, *left, Level::Union, out)?;
+                out.push_str(" | ");
+                write(tree, *right, Level::Primary, out)?;
+                if group {
+                    out.push(')');
+                }
+            }
+            node @ (Node::Tuple { elts, .. } | Node::List { elts, .. } | Node::Set { elts }) => {
+                let (open, close) = match node {
+                    Node::List { .. } => ("[", "]"),
+                    Node::Set { .. } => ("{", "}"),
+                    _ if elts.is_empty() || level > Level::Tuple => ("(", ")"),
+                    _ => ("", ""),
+                };
+                out.push_str(open);
+                for (index, &item) in elts.iter().enumerate() {
+                    if index != 0 {
+                        out.push_str(", ");
+                    }
+                    write(tree, item, Level::Union, out)?;
+                }
+                if elts.len() == 1 && matches!(node, Node::Tuple { .. }) {
+                    out.push(',');
+                }
+                out.push_str(close);
+            }
+            Node::Dict { keys, values } => {
+                out.push('{');
+                for (index, (&key, &value)) in keys.iter().zip(values).enumerate() {
+                    if index != 0 {
+                        out.push_str(", ");
+                    }
+                    write(tree, key?, Level::Union, out)?;
+                    out.push_str(": ");
+                    write(tree, value, Level::Union, out)?;
+                }
+                out.push('}');
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut out = String::new();
+    write(tree, root, Level::Union, &mut out)?;
+    Some(out.into_boxed_str())
 }
 
 struct Lower<'a> {
@@ -262,12 +316,10 @@ impl<'a> Lower<'a> {
 
     fn annotation(&mut self, expr: &Expr, parent: NodeId) -> NodeId {
         let id = self.expr(expr, parent);
-        if self.tree.future_annotations && verified_annotation_expression(expr) {
-            let indentation = Indentation::default();
-            let text = Generator::new(&indentation, LineEnding::Lf)
-                .with_mode(Mode::AstUnparse)
-                .expr(expr);
-            self.tree.annotation_text.insert(id, text.into_boxed_str());
+        if self.tree.future_annotations
+            && let Some(text) = annotation_text(&self.tree, id)
+        {
+            self.tree.annotation_text.insert(id, text);
         }
         id
     }
@@ -1410,7 +1462,10 @@ mod tests {
         let source = concat!(
             "from __future__ import annotations as flag\n",
             "value: list [ Missing ] = 1\n",
-            "fallback: Literal[\"\"\"original\"\"\"]\n",
+            "alias: Literal[\"\"\"original\"\"\"]\n",
+            "proj: Callable [ [Missing, (A, B)], dict[str, T] | (U | V) ] = 1\n",
+            "shapes: [{A:B},{C,D},tuple[E,],tuple[()],\"a'b\"]\n",
+            "fallback: build_type()\n",
         );
         for target in TargetMinor::ALL {
             let parsed = crate::parse_module(source, target).unwrap();
@@ -1418,15 +1473,26 @@ mod tests {
             let Node::Module { body } = tree.node(Tree::ROOT) else {
                 unreachable!()
             };
-            let Node::AnnAssign { annotation, .. } = tree.node(body[1]) else {
-                unreachable!()
-            };
             assert!(tree.future_annotations());
-            assert_eq!(tree.annotation_text(*annotation), Some("list[Missing]"));
-            let Node::AnnAssign { annotation, .. } = tree.node(body[2]) else {
-                unreachable!()
-            };
-            assert_eq!(tree.annotation_text(*annotation), None);
+            let observed = body[1..]
+                .iter()
+                .map(|&statement| {
+                    let Node::AnnAssign { annotation, .. } = tree.node(statement) else {
+                        unreachable!()
+                    };
+                    tree.annotation_text(*annotation)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                observed,
+                [
+                    Some("list[Missing]"),
+                    Some("Literal['original']"),
+                    Some("Callable[[Missing, (A, B)], dict[str, T] | (U | V)]"),
+                    Some(r#"[{A: B}, {C, D}, tuple[E,], tuple[()], "a'b"]"#),
+                    None,
+                ]
+            );
         }
     }
 }

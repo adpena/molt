@@ -806,6 +806,21 @@ Programs overlap across rows.
 | statement / AsyncFunctionDef | 2 | 2 |
 | expression / If | 1 | 1 |
 
+The first function layout refusals include 1,522 occurrences at heapq:58
+and 1,388 at functools:92. Both use nested displays inside stringized
+annotations. Discovery now derives their spelling from the decoded tree in
+one traversal. A subscript takes a tuple without outer parentheses. A
+tuple used as one element retains them. The target's string representation
+owns quotes. An unverified child refuses the entire projection. No call
+is evaluated to recover a missing spelling. Recount after this change.
+
+The invariant is equality of published annotation text, stronger than
+round-trip parse equality ([Rendel and Ostermann, Haskell 2010](https://www.informatik.uni-marburg.de/~rendel/unparse/rendel10invertible.pdf), reference only).
+CPython 3.12.16 through 3.15.2 agree on the projection witness
+(PSF, Python/ast_unparse.c). Ruff a7ba68b (MIT) remains the parser.
+Its AstUnparse mode groups subscript tuples differently and its default
+mode preserves source quotes, so neither is a spelling authority.
+
 Three more programs fail source admission on unreachable patterns.
 After every module lowers, the corpus entry must join declarations and
 initializer symbols, verify the complete image, run the selected backend
