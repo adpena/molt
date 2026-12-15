@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -100,8 +101,14 @@ def test_keyed_rows_hold_the_landing_rule(
     stdout = json.dumps(
         json_payload("build", "ok", data={"observed_toolchain": observed})
     )
+    assert keyed_results.build_identity(stdout, program) is None
+    observed["link_fingerprint_sha256"] = "ef" * 32
+    stdout = json.dumps(
+        json_payload("build", "ok", data={"observed_toolchain": observed})
+    )
     identity = keyed_results.build_identity(stdout, program)
     assert identity is not None
+    assert identity["link_fingerprint_sha256"] == "ef" * 32
     assert keyed_results.build_identity("not json", program) is None
 
     def row(file: str, status: str, *, pin: bool = False) -> dict:
@@ -113,7 +120,7 @@ def test_keyed_rows_hold_the_landing_rule(
         }
         built = {"file": file, "raw_status": status, "expect_molt_fail": pin}
         built |= {**identity, **cell}
-        built["program_sha256"] = file  # one key per program
+        built["program_sha256"] = hashlib.sha256(file.encode()).hexdigest()
         return {**built, "key": keyed_results.row_key(built)}
 
     base = {r["key"]: r for r in (row("a.py", "pass"), row("b.py", "fail"))}
@@ -146,7 +153,10 @@ def test_keyed_rows_hold_the_landing_rule(
     path = gate_logs(gate, run.log(gate))["results.jsonl"]
     path.write_text(
         "".join(
-            json.dumps({"record_type": "backend", **r}) + "\n"
+            json.dumps({"record_type": "backend", **r})
+            + "\n"
+            + json.dumps(_test(r["file"], "pass", raw=r["raw_status"]))
+            + "\n"
             for r in candidate.values()
         ),
         encoding="utf-8",
@@ -165,6 +175,16 @@ def test_keyed_rows_hold_the_landing_rule(
         ),
         encoding="utf-8",
     )
+    rows = source.read_text().splitlines()
+    backend = json.loads(rows[0])
+    backend["key"] = None
+    source.write_text(json.dumps(backend) + "\n" + rows[1] + "\n")
+    with pytest.raises(ValueError, match="invalid native"):
+        keyed_results.native_results(source, {"a.py"})
+    backend["build_failed"] = True
+    source.write_text(json.dumps(backend) + "\n" + rows[1] + "\n")
+    assert keyed_results.native_results(source, {"a.py"}) == {}
+    source.write_text("\n".join(rows) + "\n")
     keyed_results.publish_base(
         source, paths.native_results, commit="upstream", programs={"a.py", "b.py"}
     )
@@ -178,3 +198,20 @@ def test_keyed_rows_hold_the_landing_rule(
     assert molt_dev_land_fast._differential_regressions(
         Git(tmp_path), "upstream", precheck
     ) == ["a.py [native]: passes on base, fail here"]
+    with pytest.raises(keyed_results.LostPass, match="a.py"):
+        keyed_results.publish_base(
+            path,
+            paths.native_results,
+            commit="regressed",
+            programs={"a.py", "b.py", "c.py"},
+        )
+    assert keyed_results.summary(keyed_results.load(paths.native_results).values()) == {
+        "keys": 2,
+        "must_pass": 1,
+        "failing": 1,
+    }
+    path.write_text(path.read_text().splitlines()[0] + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="incomplete"):
+        molt_dev_land_fast._differential_regressions(
+            Git(tmp_path), "upstream", precheck
+        )

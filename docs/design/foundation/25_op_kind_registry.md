@@ -1399,11 +1399,15 @@ reader; `tools/keyed_results.py` owns the key.
 - **Writer.** Whoever runs a program writes the row. The native lane
   builds with `--json`. The payload's `observed_toolchain` carries the
   emission origin's late-TIR digest, the runtime content identity and the
-  link-input observation. A build-record hit replays the same payload
+  native link fingerprint. The linker already binds its command, tools,
+  objects, runtime and extensions to that digest. The optional reproducer
+  was absent on 2,611 of 2,611 measured builds. Hashing its JSON null
+  gave every link the same identity. Those keys cannot authorize reuse.
+  A build-record hit replays the same payload
   from `result_json`. The key is the SHA-256 of the program's source
   bytes and root-relative path, the late-TIR digest, the runtime and link
   identities, the host class and the cell (backend, target Python, build
-  and stdlib profiles). A build that reports no late-TIR facts leaves its row
+  and stdlib profiles). A missing TIR, runtime or link digest leaves the row
   unkeyed, a named loss, never a guessed key.
 - **Reader.** The landing compares the candidate's keyed rows with the
   base's: no key that passes on base may fail on the candidate, and an

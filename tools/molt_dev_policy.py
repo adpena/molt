@@ -277,6 +277,13 @@ class SelectedGate:
         return self.commit and self.argv[:2] == DIFFERENTIAL_COMMAND
 
     @property
+    def differential_programs(self) -> tuple[str, ...]:
+        """The program arguments of changed_differential_gate."""
+        if not self.changed_differential:
+            raise ValueError("expected a changed-program comparison")
+        return self.argv[self.argv.index("--jobs") + 2 :]
+
+    @property
     def native_corpus(self) -> bool:
         return "native-differential-corpus" in self.rules
 
@@ -1624,7 +1631,7 @@ def changed_differential_gate(
             "--target",
             DIFFERENTIAL_TARGETS[mode],
             "--jobs",
-            "4",
+            "1" if mode is LandingMode.PRESUBMIT else "4",
             *programs,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,

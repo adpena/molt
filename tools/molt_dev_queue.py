@@ -1204,8 +1204,9 @@ def _run_postsubmit_farm_share(
         superseded=superseded,
     )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
-    for position, ordinal in enumerate(run.order or range(len(gates)), 1):
-        gate = gates[ordinal]
+    failure = run.failure
+    passed = set(run.passed)
+    for ordinal, gate in enumerate(gates):
         if not gate.native_corpus:
             continue
         from tools import keyed_results
@@ -1214,19 +1215,21 @@ def _run_postsubmit_farm_share(
 
         if ordinal in run.deferred:
             raise DriverError("farm deferred the native differential corpus")
-        source = gate_logs(gate, run.logs / f"gate-{position:03d}.stdout.log")[
-            "results.jsonl"
-        ]
+        source = gate_logs(gate, run.log(ordinal))["results.jsonl"]
         programs = test_policy.collect_test_files(
             (gate.argv[-1],), pattern="**/*.py", repo_root=repo
         )
-        counts = keyed_results.publish_base(
-            source,
-            queue_paths(repo).native_results,
-            commit=head,
-            programs={path.relative_to(repo).as_posix() for path in programs},
-        )
-        _step(f"postsubmit native differential {head} on {host} {counts}")
+        try:
+            counts = keyed_results.publish_base(
+                source,
+                queue_paths(repo).native_results,
+                commit=head,
+                programs={path.relative_to(repo).as_posix() for path in programs},
+            )
+            _step(f"postsubmit native differential {head} on {host} {counts}")
+        except keyed_results.LostPass as exc:
+            passed.discard(ordinal)
+            failure = f"{failure}; {exc}" if failure else str(exc)
     _step(gate_time_summary(run.seconds))
     if run.deferred:
         _step(f"postsubmit: {len(run.deferred)} gate(s) {host} cannot admit run here")
@@ -1237,9 +1240,9 @@ def _run_postsubmit_farm_share(
     failed = tuple(
         display(gate.command)
         for ordinal, gate in enumerate(gates)
-        if ordinal not in run.deferred and ordinal not in run.passed
+        if ordinal not in run.deferred and ordinal not in passed
     )
-    return _FarmShare(ran, run.failure, failed if run.failure is not None else ())
+    return _FarmShare(ran, failure, failed if failure is not None else ())
 
 
 def _latest_instruction_verdict(repo: Path) -> str | None:

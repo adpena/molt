@@ -707,6 +707,23 @@ class RemoteRun(NamedTuple):
     passed: tuple[int, ...] = ()
     order: tuple[int, ...] = ()
 
+    def log(self, ordinal: int) -> Path:
+        """Locate a request's stream after scheduling and toolchain deferral."""
+        from tools.molt_dev_gates import (
+            gate_evidence_directories,
+            last_gate_attempt_directory,
+        )
+
+        position = (self.order.index(ordinal) if self.order else ordinal) + 1
+        name = f"gate-{position:03d}.stdout.log"
+        for directory in reversed(gate_evidence_directories(self.logs)):
+            if directory.name.startswith("attempt-"):
+                continue
+            path = last_gate_attempt_directory(directory, position) / name
+            if path.is_file():
+                return path
+        raise DriverError(f"missing farm gate stream {self.logs / name}")
+
 
 class RemoteGateSuperseded(DriverError):
     """The collector closed its superseded farm run by record."""

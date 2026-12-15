@@ -401,9 +401,22 @@ def gate_result_environment(
     path = gate_logs(gate, stdout)["results.jsonl"]
     # The harness appends from its workers. Each attempt starts empty.
     path.touch(exist_ok=False)
-    outputs = {RESULTS_ENV: str(path)}
+    from tools.nightly_sharding import SHARD_ITEM_TIMEOUTS_S
+
+    timeout = SHARD_ITEM_TIMEOUTS_S["differential"]
+    if not timeout or timeout < 0:
+        raise DriverError("native comparison requires a positive item timeout")
+    # One compiler owns the batch and its stdio backend. No detached
+    # backend may outlive the batch or inherit its first guest's scratch.
+    outputs = {
+        RESULTS_ENV: str(path),
+        "MOLT_DIFF_BATCH_COMPILE_SERVER": "1",
+        "MOLT_DIFF_BACKEND_DAEMON": "0",
+        "MOLT_DIFF_TIMEOUT": str(timeout),
+    }
     if gate.native_corpus:
         outputs["MOLT_DIFF_GLOB"] = "**/*.py"
+        outputs["MOLT_DIFF_MAX_JOBS"] = "1"
     return environment.overlay(outputs)
 
 

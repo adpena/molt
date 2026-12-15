@@ -716,12 +716,17 @@ def precheck_landing(
                 for index in farm.order or range(len(remote))
                 if index not in farm.deferred
             )
-            runs.append(GateRun("try-run", farm.logs, ran, failure=farm.failure))
             remote_passed = (
                 tuple(remote[o] for o in farm.passed)
                 if farm.failure is not None
                 else ran
             )
+            logs = {
+                display(gate.command): farm.log(index)
+                for index, gate in enumerate(remote)
+                if gate.changed_differential and gate in remote_passed
+            }
+            runs.append(GateRun("try-run", farm.logs, ran, logs, failure=farm.failure))
             passed = (*passed, *remote_passed)
             # Gates whose toolchains the farm could not admit run here.
             trial = [*trial, *(remote[o] for o in farm.deferred)]

@@ -2433,6 +2433,7 @@ def _run_batch_compile_build(
         request = BuildRequest(
             file_path=file_path,
             profile=cast(BuildProfile, build_profile),
+            json_output=True,
             output=str(output_binary),
             out_dir=str(output_root),
             emit="bin",
@@ -4761,7 +4762,10 @@ def run_diff(
         return summary
     finally:
         try:
-            close_suite_sentinel()
+            try:
+                _shutdown_batch_compile_server(force=False)
+            finally:
+                close_suite_sentinel()
         finally:
             compat_backends.bind_suite_stop(None)
             for signum, handler in previous_handlers.items():

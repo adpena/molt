@@ -602,14 +602,9 @@ def _differential_regressions(
         for gate in run.gates:
             if gate.changed_differential and gate in precheck.passed:
                 path = gate_logs(gate, run.log(gate))["results.jsonl"]
-                if not path.stat().st_size:
-                    raise DriverError(f"empty differential evidence: {path}")
-                rows = keyed_results.load(path)
-                if any(row["file"] not in gate.argv for row in rows.values()):
-                    raise DriverError(
-                        f"unexpected program in differential evidence: {path}"
-                    )
-                candidate.update(rows)
+                candidate.update(
+                    keyed_results.native_results(path, set(gate.differential_programs))
+                )
     if not candidate:
         return []
     # Neither rule can reject an unpinned pass.

@@ -620,13 +620,23 @@ files.
 ### Implementation progress on 2026-12-14
 
 The first 62bbc7be56 farm sweep took 9,499.8 s on Linux arm64.
-Its 3,472 outcomes left 3,459 keyed, 6 successful without an identity and
+Its 3,472 outcomes left 3,459 keyed, 6 matching compile rejections without a link and
 7 skipped. Of the keyed results, 2,745 passed and 714 failed before pins.
 The nine top-level directories missed 16 of Nightly’s 3,399 programs
 among the keyed results. Physical recursion selects 3,538 programs and
 includes all 3,399. The farm post-submit uses its existing 43,200 s
 service deadline. The 5,400 s fast-landing deadline cannot cover this run.
 See [keyed results](foundation/25_op_kind_registry.md) for publication.
+
+At 291afbab35, molt-linux ran all 3,538 programs in 11,194 s. The old
+format reported 3,525 keys, 2,904 raw passes, 621 failures, 6 unkeyed
+passes and 7 skips. After policy, 2,939 passed, 587 mismatched and 5
+unexpectedly passed. One raw failure was an operator stop of the proxy
+tunnel after 4,436 s waiting for a client that never connected. Post-submit
+now takes the differential timeout from the same scheduled family as
+Nightly. The native harness uses its 300 s run allowance and 600 s build
+allowance to bound a cold first execution. The old keys hashed a missing
+link observation. They measure outcomes only and cannot seed the base.
 
 On 717d32d242, `consumer_gate` selects changed tests and first-hop readers,
 separates data readers, and records exact-tree evidence. The plan runs
@@ -646,11 +656,14 @@ p90 nor ten consecutive landings without idle waits. The backend prebuild
 is shared. Remaining work includes scheduling the whole selection,
 eliminating overlapping cohorts, moving tests with median ≥60 s to
 post-submit and proving complete toolchain coverage. Keep one witness per
-distinct defect. A 3,472-program native farm selection on 62bbc7be56
-returned 3,459 keys, 2,745 passing and 714 failing. Root discovery,
-coverage of the 13 unkeyed cases, durable base consumption and a monotone
-must-pass set still block hosted shard retirement.
-
+distinct defect. All 6 unkeyed passes were match-pattern inputs
+that both compilers rejected. The native row reported a failed build
+with exit 2 in each case. These outcomes have no link identity. Keep
+them in the full log and require a key on every executed program. The
+7 skips cover 4 Windows programs, 1 WASM program and 2 explicit skips. A candidate must supply a final outcome for
+every selected program. An unkeyed failure or expected-failure pin cannot
+prove a comparison. The next complete farm run must show the new selection
+and monotone publication in use before removing any shard.
 
 **Required behavior.** Every gate is a keyed action. Its receipt binds all
 declared inputs and reuse requires an exact match. Treat any undeclared input

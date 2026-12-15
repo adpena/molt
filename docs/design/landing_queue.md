@@ -1834,13 +1834,18 @@ from live records. Retiring an abandoned lane no longer creates a bundle.
 Adoption, harvest and removal of obsolete claim tools remain open. Hidden
 ref deletion still requires separate authority.
 
-Of 14 jobs reported on 14 December, 4 lost their result. The farm binds
-commit, tree and request digest in `admit_result`, then `_run_remote`
-checks the movable local HEAD again. Return the immutable result to its
-requester even after a lane moves. Only the publisher checks that HEAD is
-still the one it may publish. A lost collector must leave the result with
-the run owner described in [storage authority](storage_authority.md).
+Four of 14 jobs reported on 14 December lost their result. Since
+340b4c415b the starter hands collection to a detached owner on driver
+exit. The collector checks the submitted commit, tree and request digest.
+Moving a lane cannot invalidate that evidence. The publisher still checks
+its candidate before advancing main. A stopped farm service and an
+interrupted fetch still require a terminal record and acknowledgement
+before the host can free the result.
 
+For native comparisons both landing and post-submit check the complete
+selected program set before using its keys. A complete result that loses
+a required pass is red. An incomplete result cannot replace the base.
+Post-submit keeps the previous passing witnesses on either failure.
 
 HF-373 lands in this order, one slice per landing: the pinned controller;
 stable change ids; checkout provisioning and lane commands; the queue with
