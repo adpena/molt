@@ -145,7 +145,7 @@ E. **Yield drives policy.** `tools/gate_yield.py` groups receipts by gate family
    | `wasm-host` | 13 | 0 | 69 |
    | `pending-call-source-authority` | 15 | 0 | 25 |
 
-   None of these is `precheck = true`, so `land --fast` already waived them; the saving is
+   None of these is `precheck = true`, so `land --fast` already deferred them. The saving is
    queue-batch time only. Kept at presubmit, with the reason:
 
    - `runtime-lib` (59 runs, 0 catches, 135 s): it is molt-runtime's own changed-crate lib
@@ -636,6 +636,54 @@ files.
 6. **Batching (section 5):** about 15% fewer runs at today's failure rate.
 
 ## Approved landing design (owner 2026-12-08)
+
+### Implementation progress on 2026-12-14
+
+The first 62bbc7be56 farm sweep took 9,499.8 s on Linux arm64.
+Its 3,472 outcomes left 3,459 keyed, 6 matching compile rejections without a link and
+7 skipped. Of the keyed results, 2,745 passed and 714 failed before pins.
+The nine top-level directories missed 16 of Nightly’s 3,399 programs
+among the keyed results. Physical recursion selects 3,538 programs and
+includes all 3,399. The farm post-submit uses its existing 43,200 s
+service deadline. The 5,400 s fast-landing deadline cannot cover this run.
+See [keyed results](foundation/25_op_kind_registry.md) for publication.
+
+At 291afbab35, molt-linux ran all 3,538 programs in 11,194 s. The old
+format reported 3,525 keys, 2,904 raw passes, 621 failures, 6 unkeyed
+passes and 7 skips. After policy, 2,939 passed, 587 mismatched and 5
+unexpectedly passed. One raw failure was an operator stop of the proxy
+tunnel after 4,436 s waiting for a client that never connected. Post-submit
+now takes the differential timeout from the same scheduled family as
+Nightly. The native harness uses its 300 s run allowance and 600 s build
+allowance to bound a cold first execution. The old keys hashed a missing
+link observation. They measure outcomes only and cannot seed the base.
+
+On 717d32d242, `consumer_gate` selects changed tests and first-hop readers,
+separates data readers, and records exact-tree evidence. The plan runs
+`check_typed_facts` for changed lines. Signature checks block and identity
+annotations remain advisory. `gate_result_cache` hashes declared Git inputs
+and execution facts. Rebase reuse is possible for the same narrow key.
+`recorded_pass` checks schema, key and log existence. It cannot prove
+the log contents, undeclared reads or completeness of the selected set.
+Check the declared inputs and resulting artifacts independently before
+reuse. Whole-tree post-submit and changed-crate cells remain the oracle
+for narrower keys. Keep one checker for consumer, queue and replay.
+
+`PRECHECK_BUDGET` is 600 s and `FAST_LANDING_BUDGET` is 5,400 s.
+The 805 s repair of 717d32d242 included 507.5 s of LLVM replay and
+152.5 s for the critical stdlib audit. It establishes neither the compiler
+p90 nor ten consecutive landings without idle waits. The backend prebuild
+is shared. Remaining work includes scheduling the whole selection,
+eliminating overlapping cohorts, moving tests with median ≥60 s to
+post-submit and proving complete toolchain coverage. Keep one witness per
+distinct defect. All 6 unkeyed passes were match-pattern inputs
+that both compilers rejected. The native row reported a failed build
+with exit 2 in each case. These outcomes have no link identity. Keep
+them in the full log and require a key on every executed program. The
+7 skips cover 4 Windows programs, 1 WASM program and 2 explicit skips. A candidate must supply a final outcome for
+every selected program. An unkeyed failure or expected-failure pin cannot
+prove a comparison. The next complete farm run must show the new selection
+and monotone publication in use before removing any shard.
 
 **Required behavior.** Every gate is a keyed action. Its receipt binds all
 declared inputs and reuse requires an exact match. Treat any undeclared input

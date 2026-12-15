@@ -496,6 +496,7 @@ def is_cargo_command(command: Sequence[str]) -> bool:
 
 # Cargo subcommands that compile, so each one writes below a target directory.
 _CARGO_METADATA_ACTIONS = frozenset({"c", "check", "clippy"})
+_CARGO_TEST_ACTIONS = frozenset({"t", "test"})
 _CARGO_CODEGEN_ACTIONS = frozenset(
     {
         "b",
@@ -513,8 +514,6 @@ _CARGO_CODEGEN_ACTIONS = frozenset(
         "run",
         "rustc",
         "rustdoc",
-        "t",
-        "test",
     }
 )
 _CARGO_GLOBAL_OPTIONS_WITH_VALUE = frozenset({"-C", "-Z", "--color", "--config"})
@@ -523,19 +522,20 @@ _CARGO_INFORMATION_FLAGS = frozenset({"-V", "--version", "-h", "--help"})
 
 class CargoOutputKind(Enum):
     METADATA = auto()
+    TEST_IMAGES = auto()
     CODEGEN = auto()
 
     @property
     def growth_bytes(self) -> int | None:
         from .storage_settings import HOST_STORAGE
 
-        # Check still builds proc macros and build scripts. Code generation
-        # retains the unmeasured build floor until its outputs are declared.
-        return (
-            HOST_STORAGE.cargo_metadata.bytes
-            if self is CargoOutputKind.METADATA
-            else None
-        )
+        # A test build ending at link has no test-process writes. Keep
+        # execution and unknown compiler wrappers on the unmeasured floor.
+        if self is CargoOutputKind.METADATA:
+            return HOST_STORAGE.cargo_metadata.bytes
+        if self is CargoOutputKind.TEST_IMAGES:
+            return HOST_STORAGE.farm_proof_build.bytes
+        return None
 
 
 def cargo_compiles(command: Sequence[str]) -> bool:
@@ -566,6 +566,12 @@ def cargo_output_kind(command: Sequence[str]) -> CargoOutputKind | None:
                 return None
             if part in _CARGO_METADATA_ACTIONS:
                 return CargoOutputKind.METADATA
+            if part in _CARGO_TEST_ACTIONS:
+                return (
+                    CargoOutputKind.TEST_IMAGES
+                    if "--no-run" in options
+                    else CargoOutputKind.CODEGEN
+                )
             if part in _CARGO_CODEGEN_ACTIONS:
                 return CargoOutputKind.CODEGEN
             return None

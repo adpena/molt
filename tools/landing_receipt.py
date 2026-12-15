@@ -3,7 +3,7 @@
 
 `molt_dev.py land --fast` and `molt_dev.py integrate` write a receipt after
 every selected gate passed on a tree, for the main it was tested on. The
-landing commit's verification and waiver text is projected from it
+landing commit's verification and deferral text is projected from it
 (`commit_message`), and the managed pre-push hook refuses a main update
 without one (`check-push`). A receipt is an unsigned local file: it guards
 against mistakes, not against an adversary. See docs/design/landing_queue.md,
@@ -128,13 +128,13 @@ def gate_record(
 
 def _selection_digest(
     gates: Sequence[Mapping[str, object]],
-    waived: Sequence[str],
+    deferred_to_postsubmit: Sequence[str],
     postsubmit_only: Sequence[str],
 ) -> str:
     selection = json.dumps(
         {
             "gates": [(gate["command"], gate.get("backend_profile")) for gate in gates],
-            "waived": list(waived),
+            "deferred_to_postsubmit": list(deferred_to_postsubmit),
             "postsubmit_only": list(postsubmit_only),
         },
         sort_keys=True,
@@ -151,13 +151,15 @@ def build_receipt(
     controller: str | None,
     started_at: str,
     gates: Sequence[Mapping[str, object]],
-    waived: Sequence[str] = (),
+    deferred_to_postsubmit: Sequence[str] = (),
     postsubmit_only: Sequence[str] = (),
     status: ReceiptStatus = ReceiptStatus.PASSED,
     failures: Sequence[str] = (),
     deferred: Sequence[str] = (),
 ) -> dict[str, object]:
-    """``postsubmit_only`` names the data readers presubmit did not run; they
+    """``deferred_to_postsubmit`` lists selected commands outside fast precheck.
+    Postsubmit selects independently. Its own result establishes coverage.
+    ``postsubmit_only`` names the data readers presubmit did not run; they
     passed nothing here, and postsubmit runs them. ``deferred`` names each
     selected gate this host cannot prove as ``deferred: <cell>: <command>``;
     a deferral is not a failure."""
@@ -176,9 +178,11 @@ def build_receipt(
         "controller": controller,
         "started_at": started_at,
         "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "selection_sha256": _selection_digest(gates, waived, postsubmit_only),
+        "selection_sha256": _selection_digest(
+            gates, deferred_to_postsubmit, postsubmit_only
+        ),
         "gates": [dict(gate) for gate in gates],
-        "waived": list(waived),
+        "deferred_to_postsubmit": list(deferred_to_postsubmit),
         "postsubmit_only": list(postsubmit_only),
         "deferred": list(deferred),
     }
@@ -265,7 +269,9 @@ def read_receipt(
         return None
     try:
         digest = _selection_digest(
-            payload["gates"], payload["waived"], payload["postsubmit_only"]
+            payload["gates"],
+            payload["deferred_to_postsubmit"],
+            payload["postsubmit_only"],
         )
     except (KeyError, TypeError, AttributeError):
         return None
@@ -340,11 +346,13 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
             + str(gate["command"])
             + (f": {_counts_text(counts)}." if counts else ": exit 0.")
         )
-    # A fast landing pushes directly: no queue batch runs what it waived, so
+    # A fast landing pushes directly: no queue batch runs what it deferred, so
     # postsubmit on main is the only run left (HF-937).
-    waived = list(receipt.get("waived", ()))
+    deferred_to_postsubmit = list(receipt["deferred_to_postsubmit"])
     lines.append(
-        "Waived to postsubmit: " + ("; ".join(waived) if waived else "none") + "."
+        "Deferred to postsubmit: "
+        + ("; ".join(deferred_to_postsubmit) if deferred_to_postsubmit else "none")
+        + "."
     )
     lines += [
         f"{entry[:1].upper()}{entry[1:]}." for entry in receipt.get("deferred", ())

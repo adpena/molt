@@ -1,16 +1,14 @@
-"""Purpose: `_intrinsics.require_intrinsic` should work without relying on print/sys.stdout."""
+"""Purpose: resolve stdout without calling print or writing to the stream."""
 
-import _intrinsics
+import sys
 
+if sys.implementation.name == "molt":
+    import _intrinsics
 
-resolve = _intrinsics.require_intrinsic
-if not callable(resolve):
-    raise RuntimeError("require_intrinsic not callable")
+    resolve = _intrinsics.require_intrinsic
+    stream = resolve("molt_sys_stdout", globals())()
+else:
+    stream = sys.stdout
 
-resolved = resolve("molt_sys_stdout", globals())
-if not callable(resolved):
-    raise RuntimeError("resolved intrinsic not callable")
-
-stream = resolved()
-if type(stream).__name__ != "TextIOWrapper":
-    raise RuntimeError("resolved intrinsic returned wrong object")
+if stream is not sys.stdout or type(stream).__name__ != "TextIOWrapper":
+    raise RuntimeError("wrong stdout stream")

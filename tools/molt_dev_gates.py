@@ -383,6 +383,43 @@ class TryRunClock:
         return self.elapsed() >= self.seconds
 
 
+def gate_logs(gate: SelectedGate, stdout: Path) -> dict[str, Path]:
+    """The pass cache carries the differential writer's rows with its log."""
+    logs = {"stdout.log": stdout}
+    if gate.changed_differential or gate.native_corpus:
+        logs["results.jsonl"] = stdout.with_suffix(".jsonl")
+    return logs
+
+
+def gate_result_environment(
+    gate: SelectedGate, environment: GateEnvironment, stdout: Path
+) -> GateEnvironment:
+    if not (gate.changed_differential or gate.native_corpus):
+        return environment
+    from tools.compat.diff_results import RESULTS_ENV
+
+    path = gate_logs(gate, stdout)["results.jsonl"]
+    # The harness appends from its workers. Each attempt starts empty.
+    path.touch(exist_ok=False)
+    from tools.nightly_sharding import SHARD_ITEM_TIMEOUTS_S
+
+    timeout = SHARD_ITEM_TIMEOUTS_S["differential"]
+    if not timeout or timeout < 0:
+        raise DriverError("native comparison requires a positive item timeout")
+    # One compiler owns the batch and its stdio backend. No detached
+    # backend may outlive the batch or inherit its first guest's scratch.
+    outputs = {
+        RESULTS_ENV: str(path),
+        "MOLT_DIFF_BATCH_COMPILE_SERVER": "1",
+        "MOLT_DIFF_BACKEND_DAEMON": "0",
+        "MOLT_DIFF_TIMEOUT": str(timeout),
+    }
+    if gate.native_corpus:
+        outputs["MOLT_DIFF_GLOB"] = "**/*.py"
+        outputs["MOLT_DIFF_MAX_JOBS"] = "1"
+    return environment.overlay(outputs)
+
+
 def gate_environment(
     environment: GateEnvironment, profile: LandingBackendCargoProfile | None
 ) -> GateEnvironment:
@@ -2113,6 +2150,8 @@ def _run_serial_gate(
         ordinal,
     )
     record = stream_record(streams, stream_error)
+    if streams is not None:
+        environment = gate_result_environment(gate, environment, streams[0])
     try:
         outcome = runtime.run_captured_gate(
             cmd,
@@ -2375,8 +2414,11 @@ def _reuse_pass(
     if record is None:
         return False
     stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
+    logs = gate_logs(gate, stdout)
+    if not logs.keys() <= set(record.get("logs", ())):
+        return False
     gate_result_cache.restore_logs(
-        record, {"stdout.log": stdout, "junit.xml": junit_path(log_dir, ordinal)}
+        record, {**logs, "junit.xml": junit_path(log_dir, ordinal)}
     )
     shown = display(gate.command)
     runtime.passed.append(gate)
@@ -2405,7 +2447,7 @@ def _record_gate_pass(
         seconds,
         runtime.source_identity(),
         {
-            "stdout.log": stdout,
+            **gate_logs(command.gate, stdout),
             "junit.xml": junit_path(stdout.parent, command.ordinal),
         },
         runtime.result_cache,
@@ -2610,6 +2652,10 @@ def _run_executor_block(
             environment = runtime.environment_for(command.gate, profile).overlay(
                 overrides
             )
+            if streams is not None:
+                environment = gate_result_environment(
+                    command.gate, environment, streams[0]
+                )
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE

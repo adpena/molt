@@ -83,6 +83,8 @@ from tools.driver_errors import (
 from tools.molt_dev_common import _COMMANDS, _fail, _ok, _step, _warn  # noqa: E402
 
 if TYPE_CHECKING:
+    from tools.cross_run import HostOS
+
     # Imported for types only: tools.molt_dev imports this module.
     from tools.molt_dev import Git
     from tools.harness_memory_guard import GuardedCompletedProcess
@@ -910,8 +912,12 @@ def _run_postsubmit_gates(
     from tools.molt_dev_policy import select_landing_gates
     from tools.molt_dev_gates import display
 
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import farm_platform
+
     drv = _driver()
     repo = git.repo
+    host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     policy, config, _touched, gates, _rules = select_landing_gates(
         git,
         repo,
@@ -919,11 +925,12 @@ def _run_postsubmit_gates(
         green,
         extra=[],
         mode=LandingMode.POSTSUBMIT,
+        execution_os=host,
     )
     drv._assert_integration_source(git, head)
     try:
         return _run_postsubmit_shares(
-            git, head, gates, policy, config, output, moved=moved
+            git, head, gates, policy, config, output, host=host, moved=moved
         )
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
@@ -941,6 +948,7 @@ def _run_postsubmit_shares(
     config: GateConfig,
     output: Path,
     *,
+    host: HostOS | None,
     moved: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm.
@@ -953,8 +961,7 @@ def _run_postsubmit_shares(
         POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
         GateCancellation,
     )
-    from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import RemoteGateSuperseded, farm_platform
+    from tools.trunk_landing import RemoteGateSuperseded
 
     red: list[CandidateFailure] = []
     checked_at = 0.0  # last check of ``moved``
@@ -970,8 +977,9 @@ def _run_postsubmit_shares(
 
     run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
     repo = git.repo
-    host = farm_platform(repo, FarmPurpose.POSTSUBMIT)
     if not host:
+        if any(gate.native_corpus for gate in gates):
+            raise DriverError("the native differential corpus requires a farm host")
         return run_local(git, head, gates, policy, config, output)
     foreign = config.foreign_cells(host)
     remote = [gate for gate in gates if config.runs_on(gate, foreign)]
@@ -1177,6 +1185,32 @@ def _run_postsubmit_farm_share(
         superseded=superseded,
     )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
+    failure = run.failure
+    passed = set(run.passed)
+    for ordinal, gate in enumerate(gates):
+        if not gate.native_corpus:
+            continue
+        from tools import keyed_results
+        from tools.compat import test_policy
+        from tools.molt_dev_gates import gate_logs
+
+        if ordinal in run.deferred:
+            raise DriverError("farm deferred the native differential corpus")
+        source = gate_logs(gate, run.log(ordinal))["results.jsonl"]
+        programs = test_policy.collect_test_files(
+            (gate.argv[-1],), pattern="**/*.py", repo_root=repo
+        )
+        try:
+            counts = keyed_results.publish_base(
+                source,
+                queue_paths(repo).native_results,
+                commit=head,
+                programs={path.relative_to(repo).as_posix() for path in programs},
+            )
+            _step(f"postsubmit native differential {head} on {host} {counts}")
+        except keyed_results.LostPass as exc:
+            passed.discard(ordinal)
+            failure = f"{failure}; {exc}" if failure else str(exc)
     _step(gate_time_summary(run.seconds))
     if run.deferred:
         _step(f"postsubmit: {len(run.deferred)} gate(s) {host} cannot admit run here")
@@ -1187,9 +1221,9 @@ def _run_postsubmit_farm_share(
     failed = tuple(
         display(gate.command)
         for ordinal, gate in enumerate(gates)
-        if ordinal not in run.deferred and ordinal not in run.passed
+        if ordinal not in run.deferred and ordinal not in passed
     )
-    return _FarmShare(ran, run.failure, failed if run.failure is not None else ())
+    return _FarmShare(ran, failure, failed if failure is not None else ())
 
 
 def _latest_instruction_verdict(repo: Path) -> str | None:
@@ -1566,6 +1600,10 @@ class QueuePaths:
                 primary_checkout, "integration-receipts", common_dir=common_dir
             ),
         )
+
+    @property
+    def native_results(self) -> Path:
+        return self.evidence / "keyed-native.jsonl"
 
     @property
     def requests(self) -> Path:
@@ -2278,6 +2316,10 @@ def cmd_land(args: argparse.Namespace) -> int:
     managed = (branch or "").startswith("lane/")
     already_landed = git.is_ancestor(head, upstream)
     _warn_donors(git, head, upstream)
+    if not already_landed and not args.no_precheck:
+        from tools.molt_dev_precheck import merge_main
+
+        head = merge_main(git, repo, upstream)
     if managed:
         from tools.molt_dev_lanes import validate_lane_handoff
 
@@ -3116,7 +3158,7 @@ def add_queue_arguments(
     p_land.add_argument(
         "--dry-run",
         action="store_true",
-        help="land --fast: print the merge and the static, try-run and waived "
+        help="land --fast: print the merge and the static, try-run and deferred "
         "gates; land --direct: everything before the push",
     )
     add_pinned_controller_arguments(p_land)

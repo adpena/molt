@@ -326,6 +326,29 @@ def test_cargo_admission_measures_the_roots_the_cargo_build_writes(
             ).required_bytes
             == allowance
         )
+    # The same target admits a build of the test images. Passing --no-run
+    # through to a child must never reduce the execution charge.
+    images = (
+        HOST_STORAGE.farm_proof_build.bytes + HOST_STORAGE.declared_write_reserve.bytes
+    )
+    for action in ("test", "t"):
+        invocation = ["cargo", action, "--locked", "--lib"]
+        assert (
+            require_cargo_build_capacity(
+                [*invocation, "--no-run"],
+                cwd=workspace,
+                env=env,
+                measure_free_bytes=lambda _: images,
+            ).required_bytes
+            == images
+        )
+        with pytest.raises(DiskCapacityError):
+            require_cargo_build_capacity(
+                [*invocation, "--", "--no-run"],
+                cwd=workspace,
+                env=env,
+                measure_free_bytes=lambda _: images,
+            )
     measured: list[Path] = []
     with pytest.raises(DiskCapacityError):
         require_cargo_build_capacity(

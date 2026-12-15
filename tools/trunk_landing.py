@@ -753,6 +753,23 @@ class RemoteRun(NamedTuple):
     passed: tuple[int, ...] = ()
     order: tuple[int, ...] = ()
 
+    def log(self, ordinal: int) -> Path:
+        """Locate a request's stream after scheduling and toolchain deferral."""
+        from tools.molt_dev_gates import (
+            gate_evidence_directories,
+            last_gate_attempt_directory,
+        )
+
+        position = (self.order.index(ordinal) if self.order else ordinal) + 1
+        name = f"gate-{position:03d}.stdout.log"
+        for directory in reversed(gate_evidence_directories(self.logs)):
+            if directory.name.startswith("attempt-"):
+                continue
+            path = last_gate_attempt_directory(directory, position) / name
+            if path.is_file():
+                return path
+        raise DriverError(f"missing farm gate stream {self.logs / name}")
+
 
 class RemoteGateSuperseded(DriverError):
     """The collector closed its superseded farm run by record."""
@@ -1205,9 +1222,15 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 ),
                 toolchains=prepared.fingerprints,
                 mode=landing_mode(purpose),
-                gate_timeout=FAST_LANDING_BUDGET.seconds
-                if request["keep_going"]
-                else None,
+                # A post-submit corpus took 9499.8 s. Its service's
+                # deadline bounds the whole job, including each command.
+                gate_timeout=(
+                    trunk_loop.ORPHANED_RUN_AGE.total_seconds()
+                    if purpose is FarmPurpose.POSTSUBMIT
+                    else FAST_LANDING_BUDGET.seconds
+                    if request["keep_going"]
+                    else None
+                ),
                 capture_limit_bytes=256 * 1024,
             )
             # Farm exec accepts arbitrary commands, including scripts outside the

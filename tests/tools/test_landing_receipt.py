@@ -121,7 +121,9 @@ def test_a_matching_receipt_admits_the_exact_commit(pushed) -> None:
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["schema"] == "molt.landing-receipt.v1"
     record["gates"] = [{"command": "build"}]
-    selection = b'{"gates": ["build"], "postsubmit_only": [], "waived": []}'
+    selection = (
+        b'{"deferred_to_postsubmit": [], "gates": ["build"], "postsubmit_only": []}'
+    )
     record["selection_sha256"] = hashlib.sha256(selection).hexdigest()
     path.write_text(json.dumps(record), encoding="utf-8")
     assert lr.read_receipt(repo / ".git", tree=record["tree"], base=base) is None
@@ -299,7 +301,9 @@ def test_commit_message_is_projected_from_the_receipt_alone() -> None:
                 "log": None,
             },
         ],
-        waived=["cargo test --locked --profile release-fast -p molt-backend --lib"],
+        deferred_to_postsubmit=[
+            "cargo test --locked --profile release-fast -p molt-backend --lib"
+        ],
     )
     message = lr.commit_message("Land the thing (HF-1)", receipt)
     assert message == (
@@ -310,7 +314,7 @@ def test_commit_message_is_projected_from_the_receipt_alone() -> None:
         "Static gates: 1 passed.\n"
         "Ran python tools/check_changed_crate_tests.py --base\n"
         "  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: 618 passed, 4 skipped.\n"
-        "Waived to postsubmit: cargo test --locked --profile release-fast -p\n"
+        "Deferred to postsubmit: cargo test --locked --profile release-fast -p\n"
         "  molt-backend --lib.\n"
         "Receipt: landing-receipts/" + "a" * 40 + "." + "b" * 40 + ".json\n"
     )

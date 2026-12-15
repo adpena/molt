@@ -327,6 +327,8 @@ def run_commit_gates(
         display,
         gate_environment,
         gate_key,
+        gate_logs,
+        gate_result_environment,
     )
 
     if not gates:
@@ -386,9 +388,13 @@ def run_commit_gates(
             returncode = _COMMANDS.run(
                 argv,
                 cwd=root,
-                env=gate_environment(
-                    prepared.environments[gate.toolchains],
-                    backend_cargo_profile(gate, LandingMode.PRESUBMIT),
+                env=gate_result_environment(
+                    gate,
+                    gate_environment(
+                        prepared.environments[gate.toolchains],
+                        backend_cargo_profile(gate, LandingMode.PRESUBMIT),
+                    ),
+                    stdout,
                 ).environment,
                 capture_output=True,
                 stdout_capture_path=stdout,
@@ -407,7 +413,7 @@ def run_commit_gates(
                     shown,
                     time.monotonic() - started,
                     {"tree": tree},
-                    {"stdout.log": stdout},
+                    gate_logs(gate, stdout),
                     results,
                 )
     return []

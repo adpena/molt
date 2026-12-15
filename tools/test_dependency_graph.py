@@ -2474,6 +2474,7 @@ def landing_envelopes(
                 if (
                     mode is LandingMode.PRESUBMIT
                     and cell_selector(command) == ("-m", "slow")
+                    and command.get("cell") not in foreign_cells
                     and str(command["id"]) not in build_bound
                 ):
                     if separator:
@@ -2566,6 +2567,7 @@ def graph_selection(
     mode: LandingMode = LandingMode.PRESUBMIT,
     recent_failures: Iterable[str] = (),
     foreign_cells: frozenset[str] = frozenset(),
+    controller_foreign: frozenset[str] = frozenset(),
     observations: ObservedTestInputs | None = None,
     base: str | None = None,
 ) -> GraphSelection:
@@ -2663,9 +2665,12 @@ def graph_selection(
         else:
             other = _owned_by(test.partition("::")[0], others)
             deferred[test] = others[other] if other is not None else ()
+    # A hosted-only obligation stays with its proof cell. Only a controller
+    # that can execute it may take it out of the deferred inventory.
+    controller_cells = foreign_cells - controller_foreign
     foreign = []
     for command in commands:
-        if command.get("cell") not in foreign_cells:
+        if command.get("cell") not in controller_cells:
             continue
         # Apply exactly the same tier/build eligibility as ordinary envelopes.
         eligible, _ = landing_envelopes((command,), mode=mode, build_bound=build_bound)
