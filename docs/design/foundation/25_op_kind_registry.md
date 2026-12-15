@@ -1677,6 +1677,8 @@ rule. A generator returns the allocated task. A coroutine or future
 registers the current cancellation token. An async generator returns
 a wrapper and releases the constructor's reference to its inner task.
 The interpreter records the poll owner before completion can re-enter.
+Retire observations only at committed death. Generator finalization can
+resume the poll and a resurrected object still owns its original frame.
 On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
 establishes success even when an earlier exception remains pending.

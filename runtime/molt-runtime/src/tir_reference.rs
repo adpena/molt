@@ -1179,8 +1179,9 @@ impl Image<'_> {
     }
 }
 
-/// Test-only observation before either the inline leaf free or the general
-/// terminal release. No guest call, new reference or class lookup by name.
+/// Test-only observation at committed death, before storage teardown.
+/// A suspended task may still poll or resurrect in its finalizer. Removing
+/// its owner at the first zero count would make that poll unresolvable.
 /// SAFETY: the runtime holds the terminal storage and class edges.
 pub(crate) unsafe fn observe_death(py: &PyToken<'_>, ptr: *mut u8, flags: u32) {
     if CURRENT.get().is_null() {
