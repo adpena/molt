@@ -1,10 +1,157 @@
 //! product, permutations, combinations and combinations_with_replacement.
 //!
-//! Each holds its input pool and an index state, and yields rows through the
-//! rule S result tuple (`ResultCacheKind::policy` is `StateTuple`).
+//! Each holds its input pool and an index state behind a boxed payload, and
+//! yields rows through the rule S result tuple (`ResultCacheKind::policy` is
+//! `StateTuple`). The module owns the four kinds: payloads, classes,
+//! constructors and steps. The shape-wide visit and detach tables and the
+//! reduction recipes in the parent read the payloads.
 
 use super::*;
 use crate::bridge::{seq_read_item_gil_borrowed, tuple_from_iter_bits};
+
+pub(super) unsafe fn combinations_data_ptr(ptr: *mut u8) -> *mut CombinationsData {
+    unsafe { *(ptr as *const *mut CombinationsData) }
+}
+
+pub(super) unsafe fn combinations_set_data_ptr(ptr: *mut u8, data: *mut CombinationsData) {
+    unsafe {
+        *(ptr as *mut *mut CombinationsData) = data;
+    }
+}
+
+pub(super) unsafe fn combinations_with_replacement_data_ptr(
+    ptr: *mut u8,
+) -> *mut CombinationsWithReplacementData {
+    unsafe { *(ptr as *const *mut CombinationsWithReplacementData) }
+}
+
+pub(super) unsafe fn combinations_with_replacement_set_data_ptr(
+    ptr: *mut u8,
+    data: *mut CombinationsWithReplacementData,
+) {
+    unsafe {
+        *(ptr as *mut *mut CombinationsWithReplacementData) = data;
+    }
+}
+
+pub(super) unsafe fn product_data_ptr(ptr: *mut u8) -> *mut ProductData {
+    unsafe { *(ptr as *const *mut ProductData) }
+}
+
+pub(super) unsafe fn product_set_data_ptr(ptr: *mut u8, data: *mut ProductData) {
+    unsafe {
+        *(ptr as *mut *mut ProductData) = data;
+    }
+}
+
+pub(super) unsafe fn permutations_data_ptr(ptr: *mut u8) -> *mut PermutationsData {
+    unsafe { *(ptr as *const *mut PermutationsData) }
+}
+
+pub(super) unsafe fn permutations_set_data_ptr(ptr: *mut u8, data: *mut PermutationsData) {
+    unsafe {
+        *(ptr as *mut *mut PermutationsData) = data;
+    }
+}
+
+pub(super) struct CombinationsData {
+    pub(super) pool_bits: u64,
+    pub(super) indices: Vec<usize>,
+    pub(super) n: usize,
+    pub(super) r: usize,
+    pub(super) row_buf: Vec<u64>,
+    pub(super) first: bool,
+    pub(super) done: bool,
+    /// The result tuple (rule S, HF-1210).
+    pub(super) result_bits: u64,
+}
+
+pub(super) struct CombinationsWithReplacementData {
+    pub(super) pool_bits: u64,
+    pub(super) indices: Vec<usize>,
+    pub(super) n: usize,
+    pub(super) r: usize,
+    pub(super) row_buf: Vec<u64>,
+    pub(super) first: bool,
+    pub(super) done: bool,
+    /// The result tuple (rule S, HF-1210).
+    pub(super) result_bits: u64,
+}
+
+pub(super) struct ProductData {
+    pub(super) pools_bits: Vec<u64>,
+    pub(super) indices: Vec<usize>,
+    pub(super) row_buf: Vec<u64>,
+    pub(super) first: bool,
+    pub(super) done: bool,
+    /// The result tuple (rule S, HF-1210).
+    pub(super) result_bits: u64,
+}
+
+pub(super) struct PermutationsData {
+    pub(super) pool_bits: u64,
+    pub(super) indices: Vec<usize>,
+    pub(super) cycles: Vec<usize>,
+    pub(super) n: usize,
+    pub(super) r: usize,
+    pub(super) row_buf: Vec<u64>,
+    pub(super) first: bool,
+    pub(super) done: bool,
+    /// The result tuple (rule S, HF-1210).
+    pub(super) result_bits: u64,
+}
+
+fn combinations_class(_py: &PyToken) -> u64 {
+    let state = itertools_state(_py);
+    itertools_class(
+        _py,
+        &state.combinations_class,
+        "",
+        16,
+        molt_runtime_core::runtime_callable_ref!(molt_itertools_combinations_next),
+        ObjectShapeId::ItertoolsCombinations,
+        None,
+    )
+}
+
+fn combinations_with_replacement_class(_py: &PyToken) -> u64 {
+    let state = itertools_state(_py);
+    itertools_class(
+        _py,
+        &state.combinations_with_replacement_class,
+        "",
+        16,
+        molt_runtime_core::runtime_callable_ref!(molt_itertools_combinations_with_replacement_next),
+        ObjectShapeId::ItertoolsCombinationsWithReplacement,
+        None,
+    )
+}
+
+fn product_class(_py: &PyToken) -> u64 {
+    let state = itertools_state(_py);
+    itertools_class(
+        _py,
+        &state.product_class,
+        "",
+        16,
+        molt_runtime_core::runtime_callable_ref!(molt_itertools_product_next),
+        ObjectShapeId::ItertoolsProduct,
+        None,
+    )
+}
+
+fn permutations_class(_py: &PyToken) -> u64 {
+    let state = itertools_state(_py);
+    itertools_class(
+        _py,
+        &state.permutations_class,
+        "",
+        16,
+        molt_runtime_core::runtime_callable_ref!(molt_itertools_permutations_next),
+        ObjectShapeId::ItertoolsPermutations,
+        None,
+    )
+}
 
 /// A rule S step's result (HF-1210): the kind's cached tuple, or its copy
 /// when another owner holds it, filled with the borrowed `row`. The pool

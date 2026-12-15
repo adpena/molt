@@ -458,51 +458,6 @@ unsafe fn batched_set_done(ptr: *mut u8, val: i64) {
     }
 }
 
-unsafe fn combinations_data_ptr(ptr: *mut u8) -> *mut CombinationsData {
-    unsafe { *(ptr as *const *mut CombinationsData) }
-}
-
-unsafe fn combinations_set_data_ptr(ptr: *mut u8, data: *mut CombinationsData) {
-    unsafe {
-        *(ptr as *mut *mut CombinationsData) = data;
-    }
-}
-
-unsafe fn combinations_with_replacement_data_ptr(
-    ptr: *mut u8,
-) -> *mut CombinationsWithReplacementData {
-    unsafe { *(ptr as *const *mut CombinationsWithReplacementData) }
-}
-
-unsafe fn combinations_with_replacement_set_data_ptr(
-    ptr: *mut u8,
-    data: *mut CombinationsWithReplacementData,
-) {
-    unsafe {
-        *(ptr as *mut *mut CombinationsWithReplacementData) = data;
-    }
-}
-
-unsafe fn product_data_ptr(ptr: *mut u8) -> *mut ProductData {
-    unsafe { *(ptr as *const *mut ProductData) }
-}
-
-unsafe fn product_set_data_ptr(ptr: *mut u8, data: *mut ProductData) {
-    unsafe {
-        *(ptr as *mut *mut ProductData) = data;
-    }
-}
-
-unsafe fn permutations_data_ptr(ptr: *mut u8) -> *mut PermutationsData {
-    unsafe { *(ptr as *const *mut PermutationsData) }
-}
-
-unsafe fn permutations_set_data_ptr(ptr: *mut u8, data: *mut PermutationsData) {
-    unsafe {
-        *(ptr as *mut *mut PermutationsData) = data;
-    }
-}
-
 unsafe fn compress_data_iter_bits(ptr: *mut u8) -> u64 {
     unsafe { *(ptr as *const u64) }
 }
@@ -763,53 +718,6 @@ unsafe fn zip_longest_set_data_ptr(ptr: *mut u8, data: *mut ZipLongestData) {
     }
 }
 
-struct CombinationsData {
-    pool_bits: u64,
-    indices: Vec<usize>,
-    n: usize,
-    r: usize,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-    /// The result tuple (rule S, HF-1210).
-    result_bits: u64,
-}
-
-struct CombinationsWithReplacementData {
-    pool_bits: u64,
-    indices: Vec<usize>,
-    n: usize,
-    r: usize,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-    /// The result tuple (rule S, HF-1210).
-    result_bits: u64,
-}
-
-struct ProductData {
-    pools_bits: Vec<u64>,
-    indices: Vec<usize>,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-    /// The result tuple (rule S, HF-1210).
-    result_bits: u64,
-}
-
-struct PermutationsData {
-    pool_bits: u64,
-    indices: Vec<usize>,
-    cycles: Vec<usize>,
-    n: usize,
-    r: usize,
-    row_buf: Vec<u64>,
-    first: bool,
-    done: bool,
-    /// The result tuple (rule S, HF-1210).
-    result_bits: u64,
-}
-
 struct ZipLongestData {
     iter_bits: Vec<u64>,
     active: usize,
@@ -909,32 +817,6 @@ fn batched_class(_py: &PyToken) -> u64 {
     )
 }
 
-fn combinations_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.combinations_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_combinations_next),
-        ObjectShapeId::ItertoolsCombinations,
-        None,
-    )
-}
-
-fn combinations_with_replacement_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.combinations_with_replacement_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_combinations_with_replacement_next),
-        ObjectShapeId::ItertoolsCombinationsWithReplacement,
-        None,
-    )
-}
-
 fn compress_class(_py: &PyToken) -> u64 {
     let state = itertools_state(_py);
     itertools_class(
@@ -1009,32 +891,6 @@ fn groupby_iter_class(_py: &PyToken) -> u64 {
         24,
         molt_runtime_core::runtime_callable_ref!(molt_itertools_groupby_iter_next),
         ObjectShapeId::ItertoolsGroupbyIter,
-        None,
-    )
-}
-
-fn product_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.product_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_product_next),
-        ObjectShapeId::ItertoolsProduct,
-        None,
-    )
-}
-
-fn permutations_class(_py: &PyToken) -> u64 {
-    let state = itertools_state(_py);
-    itertools_class(
-        _py,
-        &state.permutations_class,
-        "",
-        16,
-        molt_runtime_core::runtime_callable_ref!(molt_itertools_permutations_next),
-        ObjectShapeId::ItertoolsPermutations,
         None,
     )
 }
@@ -3035,8 +2891,10 @@ mod reduction;
 #[path = "itertools/combinatorics.rs"]
 mod combinatorics;
 use combinatorics::{
-    molt_itertools_combinations_next, molt_itertools_combinations_with_replacement_next,
-    molt_itertools_permutations_next, molt_itertools_product_next,
+    CombinationsData, CombinationsWithReplacementData, PermutationsData, ProductData,
+    combinations_data_ptr, combinations_set_data_ptr, combinations_with_replacement_data_ptr,
+    combinations_with_replacement_set_data_ptr, permutations_data_ptr, permutations_set_data_ptr,
+    product_data_ptr, product_set_data_ptr,
 };
 pub use reduction::{itertools_reduce, itertools_setstate};
 
