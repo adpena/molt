@@ -47,22 +47,17 @@ fn closed_refcount_cfg_emits_identical_object_bytes() {
         return_abi: molt_ir::FunctionReturnAbi::Value,
         params: vec!["value".into(), "condition".into()],
         ops: vec![
-            // An already-owned body: its releases are placed, not stated.
-            OpIR::new(OpKind::DropInserted),
+            // A front body: drop insertion places the releases on both arms.
             OpIR {
                 out: Some("alias".into()),
                 ..operand(OpKind::BindingAlias, "value")
             },
             operand(OpKind::If, "condition"),
-            operand(OpKind::IncRef, "alias"),
-            operand(OpKind::DecRef, "alias"),
             OpIR::new(OpKind::Else),
             OpIR {
                 out: Some("singleton".into()),
                 ..OpIR::new(OpKind::ConstNone)
             },
-            operand(OpKind::IncRef, "singleton"),
-            operand(OpKind::DecRef, "singleton"),
             OpIR::new(OpKind::EndIf),
             operand(OpKind::Ret, "alias"),
         ],

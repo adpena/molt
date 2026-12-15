@@ -553,10 +553,10 @@ fn native_preparation_streams_final_callbacks_for_module_and_batch_paths() {
         for skip_ir_passes in [false, true] {
             for callback in [false, true] {
                 let ops = if callback {
-                    // A placed release: the body is drop-complete.
+                    // The frame's custody of the parameter ends here; drop
+                    // insertion makes it a release that may run a finalizer.
                     vec![
-                        callback_op(OpKind::DropInserted, &[], None),
-                        callback_op(OpKind::DecRef, &["owned"], None),
+                        callback_op(OpKind::CustodyEnd, &["owned"], None),
                         callback_op(OpKind::RetVoid, &[], None),
                     ]
                 } else {
