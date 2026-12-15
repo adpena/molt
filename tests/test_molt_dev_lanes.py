@@ -879,6 +879,17 @@ def test_the_hand_removal_hint_reaches_only_a_branch_retire_cannot_take(
         land.func(land)
     assert "git branch -D" not in str(raised.value), raised.value
     assert _ref(main, "refs/heads/lane/hand") == tip
+    # Inherited work retains its checked out commit and can enter the queue.
+    adopt = _args(family, slug="hand", adopt="successor")
+    assert lanes.cmd_lane_dispatch(adopt) == EXIT_OK
+    record = _record(family, "hand")
+    assert record["agent"] == "successor"
+    assert record["lane"]["inherited_tip"] == tip
+    git = molt_dev.Git(main)
+    lanes.validate_lane_handoff(git, "lane/hand", hand, tip)
+    assert lanes._owned_open_lanes(git, main, "successor") == []
+    with pytest.raises(DriverError, match="already has custody"):
+        lanes.cmd_lane_dispatch(adopt)
 
     _start(family, "closed")
     assert lanes.cmd_lane_retire(_args(family, slug="closed")) == EXIT_OK
@@ -1002,6 +1013,10 @@ def test_lane_start_batches_an_owners_fixes_and_caps_a_worker(
     repair.reason = "Restore the failed landing gate"
     assert lanes.cmd_lane_start(repair) == EXIT_OK
     assert _record(family, "repair")["dispatch"]["reason"] == "landing_repair"
+    assert lanes._owned_open_lanes(molt_dev.Git(main), main, "worker-a") == [
+        "lane/one",
+        "lane/two",
+    ]
 
 
 def test_lane_start_refuses_past_the_work_in_progress_limit(

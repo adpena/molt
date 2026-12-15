@@ -667,7 +667,7 @@ _HEAVY_LOCK = "heavy.lock"
 _DEVELOPMENT_LOCK = "development.lock"
 # Held by a landing from the moment it queues for the slot until it releases
 # it, so landings take the integration slot in arrival order.
-_LANDING_LOCK = "landing.lock"
+LANDING_LOCK = "landing.lock"
 _POLL_SECONDS = 5.0
 _REPORT_SECONDS = 60.0
 # The slot directory the current process tree already holds. The holder
@@ -1184,7 +1184,7 @@ def host_work_slot(
         return
     integration = work is HostWorkClass.INTEGRATION
     heavy = state_dir / (_HEAVY_LOCK if integration else _DEVELOPMENT_LOCK)
-    landing_lock = state_dir / _LANDING_LOCK
+    landing_lock = state_dir / LANDING_LOCK
     started = clock()
     held: list[tuple[Path, BinaryIO]] = []
     share: tuple[Path, BinaryIO] | None = None

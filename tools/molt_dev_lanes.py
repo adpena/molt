@@ -214,7 +214,10 @@ def _managed_record(main: Path, slug: str) -> dict[str, Any]:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise DriverError(f"managed lane custody unavailable at {path}: {exc}") from exc
+        raise DriverError(
+            f"managed lane custody unavailable at {path}: {exc}. "
+            f"For committed work use lane dispatch {slug} --adopt OWNER with the dispatch rows."
+        ) from exc
     if (
         not isinstance(record, dict)
         or record.get("task") != lane_task(slug)
@@ -629,6 +632,9 @@ def _owned_open_lanes(git: molt_dev.Git, main: Path, owner: str) -> list[str]:
             isinstance(record, dict)
             and record.get("agent") == owner
             and record.get("status") in coordination_records.ACTIVE_STATUSES
+            and (record.get(dag_dispatch.RECORD_KEY) or {}).get("reason")
+            != dag_dispatch.DispatchReason.LANDING_REPAIR
+            and not (record.get("lane") or {}).get("inherited_tip")
         ):
             held.append(branch)
     return held
@@ -902,6 +908,89 @@ def _dispatch_argv(dispatch: dag_dispatch.Dispatch) -> str:
     return " ".join(words)
 
 
+def _record_lane(
+    main: Path,
+    worktree: Path,
+    slug: str,
+    owner: str,
+    base_ref: str,
+    base: str,
+    controller: str,
+    dispatch: dag_dispatch.Dispatch,
+    *,
+    inherited_tip: str | None = None,
+) -> dict[str, Any]:
+    from tools import agent_coordination
+
+    branch = lane_branch(slug)
+    lane = {
+        "slug": slug,
+        "branch": branch,
+        "base_ref": base_ref,
+        "base_commit": base,
+        "worktree": str(worktree),
+        "slot": lane_slot_index(worktree, worktree.parent) is not None,
+        "controller": controller,
+    }
+    if inherited_tip is not None:
+        lane["inherited_tip"] = inherited_tip
+    return agent_coordination.create_task(
+        registry_root=main,
+        source_root=worktree,
+        task=lane_task(slug),
+        lane=branch,
+        agent=owner,
+        extra={"lane": lane, dag_dispatch.RECORD_KEY: dispatch.record()},
+    )
+
+
+def _adopt_lane(
+    git: molt_dev.Git,
+    main: Path,
+    slug: str,
+    owner: str,
+    upstream: str,
+    dispatch: dag_dispatch.Dispatch,
+) -> None:
+    """Claim existing commits under the same slug and slot locks as start."""
+    branch = lane_branch(slug)
+    holders = [row for row in _worktrees(git) if row.branch == branch]
+    if len(holders) != 1 or holders[0].locked or holders[0].prunable:
+        raise DriverError(f"{branch} needs one unlocked registered worktree")
+    worktree = holders[0].path.resolve()
+    if not owner.strip() or worktree == main or not worktree.is_dir():
+        raise DriverError("adoption needs an owner and a separate live checkout")
+    checkout = _driver().Git(worktree)
+    tip = checkout.rev_parse("HEAD")
+    if _dirty_paths(checkout, tuple(_driver().DEFAULT_IGNORE_GLOBS)):
+        raise DriverError(f"commit the edits in {worktree} before adoption")
+    if git.is_ancestor(tip, upstream):
+        raise DriverError(f"{branch} has no commits outside {upstream}")
+    base = git._run(["merge-base", upstream, tip]).stdout.strip()
+    if _record_path(main, slug).exists():
+        record = _managed_record(main, slug)
+        if record["lane"].get("branch") != branch or record.get("branch") != branch:
+            raise DriverError(f"conflicting custody for {branch}")
+        if record["lane"].get("worktree") == str(worktree):
+            raise DriverError(f"{branch} already has custody at {worktree}")
+        if not git.is_ancestor(record["commit"], tip):
+            raise DriverError(f"{branch} does not contain its recorded checkout commit")
+    if _ref_sha(git, f"refs/heads/{branch}") != tip:
+        raise DriverError(f"{branch} moved during adoption")
+    _record_lane(
+        main,
+        worktree,
+        slug,
+        owner,
+        upstream,
+        base,
+        "candidate",
+        dispatch,
+        inherited_tip=tip,
+    )
+    _ok(f"adopted {branch} at {tip} in {worktree}")
+
+
 def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     """Record an existing lane's place in the work order (re-admission)."""
     from tools import agent_coordination, coordination_records
@@ -932,7 +1021,10 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
     # observe spare capacity and then publish conflicting family claims.
     with _lane_slug_lock(repo, slug), _lane_slots_lock(repo):
         status = _record_status(main, slug)
-        if status not in coordination_records.ACTIVE_STATUSES:
+        adopt = getattr(args, "adopt", None)
+        if status not in coordination_records.ACTIVE_STATUSES and (
+            adopt is None or _record_path(main, slug).exists()
+        ):
             raise DriverError(
                 f"{_record_path(main, slug)} is not an active lane record"
             )
@@ -940,6 +1032,9 @@ def cmd_lane_dispatch(args: argparse.Namespace) -> int:
         if not args.no_fetch:
             git.fetch(args.remote, args.branch)
         dispatch = _admit_dispatch(git, main, upstream, args, task=lane_task(slug))
+        if adopt is not None:
+            _adopt_lane(git, main, slug, adopt, upstream, dispatch)
+            return EXIT_OK
         agent_coordination.update_task(
             main,
             lane_task(slug),
@@ -1090,24 +1185,8 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
                     f"(exit {proc.returncode}): {proc.stderr.strip()}"
                 )
             _ok(f"{'switched' if reused else 'created'} {worktree}")
-            record = agent_coordination.create_task(
-                registry_root=main,
-                source_root=worktree,
-                task=lane_task(slug),
-                lane=branch,
-                agent=owner,
-                extra={
-                    "lane": {
-                        "slug": slug,
-                        "branch": branch,
-                        "base_ref": base_ref,
-                        "base_commit": base,
-                        "worktree": str(worktree),
-                        "slot": True,
-                        "controller": controller,
-                    },
-                    dag_dispatch.RECORD_KEY: dispatch.record(),
-                },
+            record = _record_lane(
+                main, worktree, slug, owner, base_ref, base, controller, dispatch
             )
         except BaseException as exc:
             # `git worktree add` can fail after it made the branch (a hook, the
@@ -1873,6 +1952,11 @@ def add_lane_arguments(
         help="read the selected checkout's ready and waiting v1 rows without recording a dispatch",
     )
     dispatching.add_argument("--json", action="store_true")
+    dispatching.add_argument(
+        "--adopt",
+        metavar="OWNER",
+        help="take custody of a committed lane whose record is missing or names a former slot",
+    )
     _add_dispatch_arguments(dispatching)
     dispatching.add_argument(
         "--no-fetch", action="store_true", help="judge against the current upstream ref"
