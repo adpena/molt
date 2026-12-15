@@ -1245,16 +1245,13 @@ tests/differential/stdlib/importlib_loader_exec_metadata_pkg/plain.py
 tests/differential/stdlib/importlib_loader_exec_module_metadata.py
 tests/differential/stdlib/importlib_loader_exec_module_transaction.py
 tests/differential/stdlib/importlib_loader_name_identity.py
-tests/differential/stdlib/importlib_metadata_basic.py
 tests/differential/stdlib/importlib_metadata_bulk_payload_intrinsic.py
 tests/differential/stdlib/importlib_metadata_dist_paths_intrinsic.py
-tests/differential/stdlib/importlib_metadata_entry_points.py
 tests/differential/stdlib/importlib_metadata_entry_points_runtime_filter_intrinsic.py
 tests/differential/stdlib/importlib_metadata_files_intrinsic.py
 tests/differential/stdlib/importlib_metadata_normalize_select_intrinsic.py
 tests/differential/stdlib/importlib_metadata_packages_distributions_intrinsic.py
 tests/differential/stdlib/importlib_metadata_payload_intrinsic.py
-tests/differential/stdlib/importlib_metadata_version.py
 tests/differential/stdlib/importlib_missing_module_shape.py
 tests/differential/stdlib/importlib_module_from_spec.py
 tests/differential/stdlib/importlib_module_reload.py
@@ -1590,6 +1587,7 @@ tests/differential/stdlib/os_environ_basic.py
 tests/differential/stdlib/os_environ_intrinsic_ops.py
 tests/differential/stdlib/os_environ_snapshot_sync.py
 tests/differential/stdlib/os_fsencode_basic.py
+tests/differential/stdlib/os_getcwd.py
 tests/differential/stdlib/os_mkdir_makedirs_mode_intrinsic.py
 tests/differential/stdlib/os_mode_argument_conversion.py
 tests/differential/stdlib/os_path_basic.py

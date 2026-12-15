@@ -6737,7 +6737,7 @@ def test_integrate_full_push_and_confirm(
         base=upstream,
     )
     assert receipt is not None and receipt["mode"] == "queue"
-    assert receipt["commits"] == [tip] and receipt["waived"] == []
+    assert receipt["commits"] == [tip] and receipt["deferred_to_postsubmit"] == []
 
 
 @pytest.mark.parametrize("needs_rebase", [False, True])
@@ -9124,11 +9124,11 @@ def test_land_commits_its_declared_repairs_before_the_precheck(
         # Idempotent, as every declared repair is: its own output is excluded.
         'repair = ["git diff --name-only {integration_upstream_commit} HEAD'
         " -- . ':(exclude)repaired.txt' > repaired.txt\"]\n"
-        f"always = [{json.dumps(f'git show HEAD:repaired.txt > {shlex.quote(str(seen))}')}]\n",
+        f"always = [{json.dumps(f'git show HEAD:repaired.txt HEAD:late.txt > {shlex.quote(str(seen))}')}]\n",
     )
     lane = work.parent / "lane-repair"
     _lane(work, "repair", {"a.py": "a = 1\n", "repaired.txt": "\n"})
-    # main moves on after the lane branched: the base is the merge base.
+    # Main moves after branching. The gate must see both the repair and main's file.
     _commit_file(work, "late.txt", "late\n", "main moves")
     _git(work, "push", "-q", "origin", "HEAD:main")
     before = _git(lane, "rev-parse", "HEAD").stdout.strip()
@@ -9136,14 +9136,18 @@ def test_land_commits_its_declared_repairs_before_the_precheck(
     assert _land_without_runner(drv, monkeypatch, lane, "--precheck-only") == (EXIT_OK)
 
     repaired = _git(lane, "rev-parse", "HEAD").stdout.strip()
-    assert _git(lane, "rev-parse", f"{repaired}^").stdout.strip() == before
+    upstream = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert _git(lane, "log", "-1", "--format=%P", f"{repaired}^").stdout.split() == [
+        before,
+        upstream,
+    ]
     assert _git(lane, "log", "-1", "--format=%s", repaired).stdout.strip() == (
         REPAIR_SUBJECT
     )
     assert _git(
         lane, "diff-tree", "--no-commit-id", "--name-only", "-r", repaired
     ).stdout.split() == ["repaired.txt"]
-    assert seen.read_text(encoding="utf-8").split() == ["a.py"]
+    assert seen.read_text(encoding="utf-8").split() == ["a.py", "late"]
     assert _git(lane, "status", "--porcelain").stdout == ""
     assert queue.pending(queue.queue_paths(lane)) == []
     # The landing finds nothing more to repair and queues the repaired tip.
@@ -9288,7 +9292,7 @@ def test_land_precheck_runs_precheck_rules_in_the_lane_and_leaves_builds(
 def test_land_static_only_runs_static_gates_and_skips_the_try_run(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
-    """The fast path's never-waived tier: static gates only, nothing queued."""
+    """The fast path's mandatory tier: static gates only, nothing queued."""
     from tools import molt_dev_queue as queue
 
     _, work = origin_and_clone
@@ -9433,12 +9437,12 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert [gate["phase"] for gate in receipt["gates"]] == ["static"] + ["try-run"] * (
         2 if red_main else 1
     )
-    assert receipt["waived"] == (
+    assert receipt["deferred_to_postsubmit"] == (
         [] if red_main else [f"echo batch >> {shlex.quote(str(counter))}"]
     )
     message = _git(work, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
-    assert ("Waived to postsubmit: echo batch >>" in message) is not red_main
+    assert ("Deferred to postsubmit: echo batch >>" in message) is not red_main
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -9704,7 +9708,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
             GateRun("try-run", tmp_path / "t", (crates, readers)),
         ),
         (("python -m ruff check .", 1.5),),
-        waived=(batch,),
+        outside_precheck=(batch,),
     )
     receipt = _receipt_for(
         precheck,
@@ -9724,7 +9728,7 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(
     assert [(g["phase"], g["counts"]) for g in receipt["gates"]] == expected
     assert receipt["status"] == ("failed" if collection_failed else "passed")
     assert receipt["gates"][0]["seconds"] == 1.5
-    assert receipt["waived"] == ["cargo test -p a"]
+    assert receipt["deferred_to_postsubmit"] == ["cargo test -p a"]
 
 
 @pytest.mark.parametrize("red_main", [False, True])
@@ -12708,6 +12712,21 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
 
     floor = minimum_headroom_bytes({})
     scratch = scratch_budget_bytes({})
+    # An occupied but viable peer must win over a launch that requires
+    # hypothetical reclamation on the other guest.
+    states["a"] = replace(room, free_bytes=floor - 1)
+    states["b"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))
+    with pytest.raises(trunk_landing.FarmHeld):
+        pick(cargo)
+    assert pick(python) == "a"
+    states["b"] = states["a"]
+    with pytest.raises(
+        trunk_landing.DriverError, match="guest below build floor"
+    ) as exc:
+        pick(cargo)
+    assert not isinstance(exc.value, trunk_landing.FarmHeld)
+    states["b"] = replace(room, free_bytes=floor)
+    assert pick(cargo) == "b"
     states["a"] = replace(room, free_bytes=floor + scratch - 1)
     states["b"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
@@ -16215,7 +16234,13 @@ def test_only_selected_shared_target_effects_admit_shared_output_capacity(tmp_pa
         ProcessEnvironment({"CARGO_TARGET_DIR": str(tmp_path / "shared")}), None, False
     )
     environments = {private.toolchains: context}
-    assert config.cargo_outputs(environments, [private]) == {}
+    selector = SelectedGate(
+        ("python", "tools/check_changed_crate_tests.py"),
+        private.toolchains,
+        cargo_target_access=CargoTargetAccess.SHARED_CHILD,
+    )
+    assert selector.shares_cargo_target
+    assert config.cargo_outputs(environments, [private, selector]) == {}
     writer = SelectedGate(("cargo", "build"), private.toolchains)
     assert config.cargo_outputs(environments, [private, writer])
 

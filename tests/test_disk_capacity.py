@@ -310,6 +310,45 @@ def test_cargo_admission_measures_the_roots_the_cargo_build_writes(
             env=env,
         )
 
+    # A full build cannot borrow the metadata allowance, even in the same
+    # existing target.
+    target.mkdir(parents=True)
+    allowance = (
+        HOST_STORAGE.cargo_metadata.bytes + HOST_STORAGE.declared_write_reserve.bytes
+    )
+    for action in ("check", "c", "clippy"):
+        assert (
+            require_cargo_build_capacity(
+                ["cargo", "--color", "never", action, "--locked"],
+                cwd=workspace,
+                env=env,
+                measure_free_bytes=lambda _: allowance,
+            ).required_bytes
+            == allowance
+        )
+    # The same target admits a build of the test images. Passing --no-run
+    # through to a child must never reduce the execution charge.
+    images = (
+        HOST_STORAGE.farm_proof_build.bytes + HOST_STORAGE.declared_write_reserve.bytes
+    )
+    for action in ("test", "t"):
+        invocation = ["cargo", action, "--locked", "--lib"]
+        assert (
+            require_cargo_build_capacity(
+                [*invocation, "--no-run"],
+                cwd=workspace,
+                env=env,
+                measure_free_bytes=lambda _: images,
+            ).required_bytes
+            == images
+        )
+        with pytest.raises(DiskCapacityError):
+            require_cargo_build_capacity(
+                [*invocation, "--", "--no-run"],
+                cwd=workspace,
+                env=env,
+                measure_free_bytes=lambda _: images,
+            )
     measured: list[Path] = []
     with pytest.raises(DiskCapacityError):
         require_cargo_build_capacity(
@@ -320,7 +359,7 @@ def test_cargo_admission_measures_the_roots_the_cargo_build_writes(
                 measured.append(path) or HOST_STORAGE.build_floor.bytes - 1
             ),
         )
-    assert set(measured) == {tmp_path}  # the nearest existing parent of each root
+    assert set(measured) == {target, build.parent}  # nearest existing parents
 
 
 # Modules whose literal Cargo argv starts no build without admission, and why.

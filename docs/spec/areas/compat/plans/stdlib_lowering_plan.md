@@ -130,9 +130,17 @@ counts by origin, without attributing all upstream lines to local authors.
 
 ### Source-first progress (HF-1166, 2026-12-14)
 
+The provider landing `85c2c792f837` admitted the selectors source. On
+`38a93059f7` the generator binds 70, 70, 71 and 71 upstream receipts to
+3.12.16, 3.13.18, 3.14.10 and 3.15.2 respectively. The release index
+unifies ordinary, core and runtime support selection without moving a
+provider. The five-program module and byte comparison remains required.
+The 39 unprovided Python identities on 3.15 are a separate measure from
+the SDK rewrites. HTTP still uses the SDK copy.
+
 At `6e6a9896a8`, the SDK contains 882 Python files. Of 654 paths shared
 with pinned Lib, five match byte for byte. The other 228 SDK paths require
-a C-provider or private-support decision. In the selectors candidate,
+a C-provider or private-support decision. In the selectors landing,
 `selectors` moves from intrinsic-backed to Python-compiled (39 to 38 and
 349 to 350 respectively). Partial, support and stub counts stay at 163,
 26 and 375. This audit classifies implementation shape. For example, the
@@ -193,6 +201,14 @@ migrated providers.
 | Import re and collections | 41 | 40.232 / 4.783 | 2,304,796 / 389,100 | 667,680 |
 | SQLGlot pipeline | 181 | 592.726 / 15.792 | 6,871,012 / 1,344,192 | 69,787,200 |
 | parity_modules | 47 | 31.396 / 3.763 | 2,313,920 / 399,408 | 834,600 |
+
+**Release index check, 2026-12-15.** On molt-linux, run `14ed5e38`
+compared `38a93059f7` with `ee5ef740c3` using LLVM dev, full stdlib
+and one batch process per arm. Both arms reproduced the five module
+counts and executable sizes above. Every executable SHA-256 agreed
+across arms and all ten executions matched pinned CPython 3.15.2.
+The comparison measures output equality. The times above belong to
+the earlier control. No rewrite changed custody in this check.
 
 **Pinned overlay measurement.** Run `d85b39bc` used the same base, host,
 flags, limits and five inputs. The probe selected pinned Python for ordinary

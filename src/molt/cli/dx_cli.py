@@ -45,8 +45,32 @@ def _handle_run(args: argparse.Namespace) -> int:
         _run_completed_command,
     )
 
+    from molt.cargo_execution_policy import cargo_command_options, cargo_compiles
+
     project = _dx_project_from_cwd()
     env = project.dx_env(os.environ, create_dirs=True)
+    if cargo_compiles(command):
+        from molt.wasi_sdk_identity import SDK_CARGO_TARGETS
+
+        target, _ = cargo_command_options(command)
+        target = target or env.get("CARGO_BUILD_TARGET")
+        if target in SDK_CARGO_TARGETS:
+            from molt.llvm_toolchain import apply_provisioned_wasm_toolchain
+            from molt.process_environment import (
+                ProcessEnvironment,
+                ProcessEnvironmentBuilder,
+            )
+
+            projected = ProcessEnvironmentBuilder(env)
+            if not apply_provisioned_wasm_toolchain(
+                project.root, projected, rust_target=target
+            ):
+                print(
+                    f"molt dx run: {target} requires the provisioned WASI SDK",
+                    file=sys.stderr,
+                )
+                return 2
+            env = ProcessEnvironment(projected)
     result = _run_completed_command(
         command,
         cwd=project.root,

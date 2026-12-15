@@ -70,6 +70,7 @@ def _observed_build_toolchain(
     output: Path,
     selected_profiles: Mapping[str, str] | None = None,
     emission_origin: BackendEmissionOrigin | None = None,
+    link_fingerprint: str | None = None,
     link_input_observation: CompilationInputRecord | None = None,
 ) -> dict[str, Any]:
     """Observe selected bytes; unknown or failed observations never become claims.
@@ -81,6 +82,8 @@ def _observed_build_toolchain(
         "kind": "molt-build-observation-v1",
         "compiled_with_verified": False,
     }
+    if link_fingerprint is not None:
+        facts["link_fingerprint_sha256"] = link_fingerprint
     if link_input_observation is not None:
         facts["link_input_observation"] = dict(link_input_observation)
     if emission_origin is not None:
@@ -790,6 +793,7 @@ def _emit_native_link_result(
                 output=output_binary,
                 selected_profiles=selected_profiles,
                 emission_origin=emission_origin,
+                link_fingerprint=link_fingerprint["hash"] if link_fingerprint else None,
                 link_input_observation=link_input_observation,
             )
             _attach_build_metadata(

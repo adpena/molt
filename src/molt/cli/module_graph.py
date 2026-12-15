@@ -19,7 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from molt._python_release_generated import CPYTHON_C_MODULES
-from molt._stdlib_members_generated import CPYTHON_SOURCE_MODULES
+from molt._stdlib_members_generated import STDLIB_INDEX
 from molt.backend_protocol_generated import (
     ProgramEntrySelector,
     ProgramFilesystemInputs,
@@ -272,14 +272,14 @@ class _UpstreamLib(NamedTuple):
 
 @typed_cache(maxsize=None)
 def _upstream_lib(target_python: TargetPythonVersion) -> _UpstreamLib:
-    from molt.python_interpreter import target_release_request
     from molt.uv_environment import managed_stdlib_root
 
-    release = target_release_request(target_python).selector
+    index = STDLIB_INDEX[target_python.short]
+    release = index.release
     return _UpstreamLib(
         release=release,
         lib=managed_stdlib_root(compiler_source_root(), release).resolve(),
-        modules=tuple(sorted(CPYTHON_SOURCE_MODULES[release])),
+        modules=tuple(sorted(index.upstream)),
     )
 
 

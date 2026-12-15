@@ -39,7 +39,7 @@ from molt.cli.syntax_facts import (
 )
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _stdlib_root_path
-from molt.stdlib_intrinsic_policy import UNAVAILABLE_STDLIB_MODULES
+from molt._stdlib_members_generated import STDLIB_INDEX
 from molt.target_python import TargetPythonVersion, _parse_target_python_version
 from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
 from tests.test_molt_discovery_syntax import _cpython
@@ -269,7 +269,9 @@ _STATED_ABSENT = {
 _STATED = {"E4", "E6", UNAVAILABLE, PACKAGE_DATA, *_STATED_ABSENT.values()}
 
 
-def _classify(name: str, expected: Row, actual: Row) -> str | None:
+def _classify(
+    name: str, expected: Row, actual: Row, target: TargetPythonVersion
+) -> str | None:
     """None for agreement, a stated class, or the defect class."""
     if expected == actual:
         return None
@@ -285,9 +287,9 @@ def _classify(name: str, expected: Row, actual: Row) -> str | None:
             return _STATED_ABSENT[name]
         parts = name.split(".")
         ancestry = {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
-        # The declared gap list is the one authority for owned absences; a
+        # The release index is the one authority for owned absences; a
         # data directory takes the class of its package.
-        if ancestry & UNAVAILABLE_STDLIB_MODULES:
+        if ancestry & STDLIB_INDEX[target.short].missing:
             return UNAVAILABLE
         if kind == "namespace" and all(p.startswith("stdlib:") for p in portions):
             return PACKAGE_DATA
@@ -332,7 +334,7 @@ def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     )
     classes: Counter[str] = Counter()
     for name, row in expected.items():
-        if verdict := _classify(name, row, actual[name]):
+        if verdict := _classify(name, row, actual[name], target):
             classes[verdict] += 1
             print(f"  {verdict} {name}: CPython {row} Molt {actual[name]}")
     label = "stdlib" if not roots else f"{len(roots)} program roots"

@@ -231,8 +231,28 @@ def test_leaf_change_selects_only_commands_that_lint_it(workspace) -> None:
     }
 
 
-def test_non_rust_paths_outside_members_reach_nothing(workspace) -> None:
-    assert _selected(workspace, "docs/README.md", "src/molt/cli.py") == {}
+def test_non_rust_paths_reach_only_their_declared_readers(
+    workspace: cargo_reach.Workspace,
+) -> None:
+    root = workspace.root
+    (root / "headers").mkdir()
+    for member in ("runtime", "tool"):
+        with (root / "crates" / member / "Cargo.toml").open(
+            "a", encoding="utf-8"
+        ) as stream:
+            stream.write(
+                '\n[package.metadata.molt]\nbuild-inputs = ["../../headers"]\n'
+            )
+    changed = cargo_reach.Workspace.load(root)
+    assert cargo_reach.reach(changed, ["headers/removed.h"]).packages == {
+        "runtime",
+        "backend",
+        "tool",
+    }
+    assert (
+        _selected(changed, "headers.old/file.h", "docs/README.md", "src/molt/cli.py")
+        == {}
+    )
 
 
 @pytest.mark.parametrize(

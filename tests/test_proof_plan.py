@@ -4587,11 +4587,13 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
         "linux-x86_64-py312-queue-portability": [
             "portability.completion.linux",
             "portability.queue.linux",
+            "portability.supervisor-models.linux",
             "portability.cargo-link.linux",
             "portability.cargo-custody.linux",
         ],
         "macos-arm64-py312-queue-portability": [
             "portability.queue.macos",
+            "portability.supervisor-models.macos",
             "portability.cargo-link.macos",
             "portability.ir.macos",
             "portability.cargo-custody.macos",
@@ -4606,6 +4608,7 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
         "windows-x86_64-py312-queue-portability": [
             "portability.build.native-backend.windows",
             "portability.queue.windows",
+            "portability.supervisor-models.windows",
             "portability.cargo-link.windows",
             "portability.ir.windows",
             "portability.cargo-custody.windows",
@@ -12312,6 +12315,13 @@ def test_local_cargo_target_effects_preserve_tools_commands_and_projection():
         == "isolated"
     )
     assert projection["cargo_target_access"]["local.frontend-ir-assembly.0"] == "shared"
+    for rule in ("rust-test-changed", "rust-clippy-changed"):
+        access = CargoTargetAccess(projection["cargo_target_access"][f"local.{rule}.0"])
+        assert access.shares_target and access is CargoTargetAccess.SHARED_CHILD
+        assert (
+            CargoTargetAccess.union([access, CargoTargetAccess.SHARED])
+            is CargoTargetAccess.SHARED
+        )
     assert (
         projection["cargo_target_access"]["local.frontend-ir-assembly.pytest-select-0"]
         == "none"

@@ -116,7 +116,10 @@ only the targets a BUILD-file edit changes for the same reason.
 
 1. **One selection authority.** `select_landing_gates` reads the candidate's
    committed plan, with typed `LandingMode` supplied by its caller.
-2. **One queue.** `land` prechecks and enrolls an exact commit. The runner
+2. **One queue.** Before repair and precheck, both landing paths merge
+   the fetched main tip into the lane. Prechecking a stale lane reproduced
+   a storage failure already fixed by 6905a5724b in farm run c07a246c.
+   `land` enrolls the resulting exact commit. The runner
    merges ready lanes onto main in its registered sandbox, invokes `integrate`
    for presubmit and confirmed publication, then finishes managed retirement.
 3. **One executor.** Both modes prepare toolchain closures and output capacity
@@ -1213,8 +1216,10 @@ Steps:
    every selected gate with `gate.precheck`: the static gates, and the try run
    (direct-reader pytest cohorts and `precheck = true` rule gates, which now
    include `rust-test-changed` and `runtime-lib`, 4.2). Every other selected
-   gate is **waived** to postsubmit and named in the receipt and the commit
-   message: a fast landing pushes directly, so no queue batch runs it. Before
+   gate is **deferred to postsubmit**. The receipt and commit list those
+   commands separately from portability deferrals and postsubmit-only data
+   readers. A fast landing has no queue batch. Postsubmit makes its own
+   selection, so only its result proves execution. Before
    HF-937 the commit message said "Waived to the queue batch", and
    `runtime-lib` was waived that way, so no molt-runtime lib test ran on any
    path to main. A rule with `modes = ["postsubmit"]` is not selected at
@@ -1279,7 +1284,7 @@ Steps:
 Idempotence: a re-run whose `HEAD` is a commit listed by the receipt for
 `(T, B)` with `B` still current goes straight to step 10. Same tree and same
 base, so no result crosses inputs. `--dry-run` fetches, prints the merge it
-would make and the affected and waived sets, and changes nothing.
+would make and the affected and deferred sets, and changes nothing.
 
 Lane retirement after a fast landing stays the integrator's `lane retire
 <slug>` (the lane is landed by ancestry); `land --fast` prints the command.
@@ -1290,6 +1295,45 @@ measures three recent lanes against their retained precheck receipts. The
 receipt's evidence is censored (the budget cut the cohort at 599 s), so the
 numbers come from the measurement, not from it. A miss is reported with its
 dominant gate; there is no waiver flag (section 10).
+
+#### Proposed Mac execution tier (2026-12-15, pending owner ruling)
+
+The 18-CPU, 128 GiB Mac can take pressure off the Linux queue. Select by
+the **executables the whole action can create and launch**, including child
+processes and dynamically loaded host code. Preserve host, ABI, toolchain
+and invocation in the action key. A Mac result cannot satisfy a Linux cell.
+
+| Work | Proposed placement |
+| --- | --- |
+| Static checks, generator verification and pure Python tests using installed tools only | Mac when declared dependencies exclude fresh executable code. A test launching a compiler or writing and running a script leaves this class. |
+| Cargo check | Already allowed on the Mac. A cold check executes build scripts and loads proc macros. Count their distinct new images. |
+| Links, native differentials, Rust tests, backend processes, unknown child behaviour | Linux. Reconsider bounded batches after measuring first launches. Keep platform-specific tests on their required host. |
+
+**Cost of first use.** On macOS 26.4 a tiny fresh image took 0.126, 0.126
+and 0.131 s, a 60.5 MB image 0.536 s, and second launches 0.005 s.
+16 concurrent fresh images took 2.024 s total and 4 scripts 0.454 s.
+Budget serial work at 0.13 s per new image plus 7 ms/MB. At 1, 10 and
+70 MB this predicts 0.137, 0.200 and 0.620 s. The 60.5 MB prediction is
+0.554 s. The timing alone cannot separate signature validation from scans.
+
+A partly warm check of runtime, itertools and collections (libraries and
+tests) took 33.98 s at 13:37:10 CST. Of 20 system-wide syspolicyd scan
+pairs matched by path hash, 3 proc macro filenames matched (0.488 s).
+3 launchers and 3 build scripts matched by time and nonunique names
+(0.705 s). Together these 9 candidates covered 16,900,576 bytes and
+1.193 s of scan work. Attribution of the 6 is uncertain and overlapping
+compilation prevents subtracting that sum from wall time.
+
+**Decision requested.** Start with installed tools and existing compile
+checks. Reuse exact content and toolchain identities, prefer one test
+image per crate and an in-process driver, and bound simultaneous cold
+launches before widening eligibility. See [shared runtime](dev_shared_runtime.md)
+for the cost of smaller images. Retain FirstLaunchCheck given HF-780,
+HF-1059 and the daemon bursts in HF-1006. No exemption is assumed.
+[nextest](https://www.nexte.st/docs/installation/macos/) and
+[Nethercote](https://nnethercote.github.io/2025/09/04/faster-rust-builds-on-mac.html)
+describe signer and parent attribution. Which process macOS attributes
+through the app's disclaimer helper remains unverified.
 
 #### 4.2 Changed-crate lib tests: `tools/check_changed_crate_tests.py`
 
@@ -1302,9 +1346,20 @@ postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
 (20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
 refusals. On 2026-12-10 that let the typed-callee and typed-payload chains
 (c841d407e9, 4cabf01713) land with 67 red lib tests, so it runs again before
-each commit and at landing, where a keyed pass of the exact tree is reused.
+each commit and at landing. As of 2026-12-15 the cell records the tree it
+actually ran against. Postsubmit can reuse a landing execution at the same
+tree even though it selects over a different range. It checks every cell
+independently and runs missing cells. See “Gate keys” in
+`presubmit_test_strategy.md` for the inputs and measurements.
 
-**Reach.** `paths = check_changed_clippy.changed_paths(base)`;
+**Reach (2026-12-15).** Both changed-crate rules use `paths_from` for
+the same manifest inputs that key a cell. A file may feed several crates.
+Follow each input to its member consumers, through excluded dependencies,
+then take the reverse closure. At `66a15a73e1`, `include/molt/Python.h`
+and `LICENSE` each reached 0 crates. Their declared closures contain 9
+and 2 respectively. The unrelated path `LICENSE.other` reaches 0.
+
+`paths = check_changed_clippy.changed_paths(base)` supplies the paths to
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with
 `read_base` reading `git show <merge-base>:<path>`, exactly as
 `check_changed_clippy.main` does. `reach.packages` are the reached members
@@ -1375,9 +1430,13 @@ crate as narrowed in that cell. CI still runs the source verbatim. HF-205 is rep
 The selector runs each cell as a child of its own process under the gate's
 environment, guard and Cargo target, as `check_changed_clippy` does (it also
 runs the registered `run_runtime_test_gate.py` wasi-clippy wrapper as a
-child). The rule's toolchains (`python`, `rustc`, `cargo`) resolve to
-shared Cargo target access, so the gate runtime admits output capacity for
-the gate as it does for `rust-clippy-changed`. The runtime gate cell (rule 1)
+child). Both changed-package selectors declare `shared-child`. A selection
+at the checked-out tip uses the same Cargo reach as the selectors. With
+no package or project reached, the commands still run and require no
+target reservation. Other selections retain shared ordering and backing
+protection, including replay against another base and synthetic triggers.
+Landing result readers use the development tool cohort without Cargo. Cargo output admission belongs to the
+actual writer after selection and reuse. The runtime gate cell (rule 1)
 is invoked as its declared argv.
 
 **Accounting.** Cargo runs with stderr joined into stdout on one pipe. Cargo
@@ -1445,20 +1504,21 @@ the push check.
 - **Schema** `molt.landing-receipt.v1`: `{schema, status: "passed", mode:
   "fast"|"queue", base, tree, tested_commit, commits, controller,
   started_at, finished_at, selection_sha256, gates: [{phase, command, backend_profile?, seconds,
-  counts, log}], waived: [command], unverified: [text], narrowed: [text]}`.
+  counts, log}], deferred_to_postsubmit: [command], deferred: [text], postsubmit_only: [file]}`.
   The pinned trunk writer and candidate hook share the push envelope. The hook
   requires a passed receipt naming the exact tree, base and commit. Reuse also
   requires a matching `selection_sha256` over command and backend Cargo profile
-  pairs, waivers and postsubmit files. A command-only digest cannot carry gates. `counts` is `{passed, failed,
+  pairs, deferred commands and postsubmit files. Earlier selections lack the
+  deferred command field and cannot supply replay evidence. `counts` is `{passed, failed,
   ignored}` or null.
 - **Counts** come from each gate's `gate-NNN.stdout.log`: libtest `test
   result:` lines summed, or the pytest terminal summary (`N passed, M skipped
   …`); null when neither appears (static gates) or when gates ran on the farm
   (no local logs).
-- Written only after every selected gate passed.
+- A passed receipt requires every gate in the executing selection to pass.
 - **Writers:** `land --fast` (mode `fast`) and `integrate` (mode `queue`,
   `base` = its captured upstream, `commits` = its selected commit, written
-  after gates and before its push; it runs every selected gate, so `waived` is
+  after gates and before its push; it runs every selected gate, so `deferred_to_postsubmit` is
   empty). `integrate` keeps its plain fast-forward push; the hook checks the
   remote value it replaces.
 - **Trust:** a receipt is an unsigned local file. It guards against mistakes,
@@ -1474,7 +1534,7 @@ Landed by molt_dev.py land --fast: tree <T> passed on base <B> (tested commit <H
 Static gates: <n> passed.
 Python readers: <k> pytest cohorts, <p> passed, <s> skipped.        (omitted when k = 0)
 Rust lib tests: <crate> [<cell>]: <p> passed; ...                   (omitted when none)
-Waived to postsubmit: <command>; ...                                ("none" when empty)
+Deferred to postsubmit: <command>; ...                                ("none" when empty)
 Unverified here: <text>; ...                                        (omitted when empty)
 Receipt: landing-receipts/<T>.<B>.json
 ```
@@ -1538,7 +1598,7 @@ and `lane start` provisions it for every later lane.
 - **I5.** `land --fast` pushes with `--force-with-lease=refs/heads/main:B`
   under the integration lock; a moved main is re-merged and re-tested; a
   published `L` is never reset.
-- **I6.** A landing commit's verification and waiver text is a projection of
+- **I6.** A landing commit's verification and deferral text is a projection of
   its receipt; only the `Change-Id` trailer follows it.
 
 ### 6. Consumers changed
@@ -1812,6 +1872,40 @@ incidents/current-test evidence are exported by one shared CI action; no
 additional profiler or per-test write is introduced by this handoff.
 
 ## Migration
+
+### Implementation progress on 2026-12-14
+
+At 717d32d242 the runner owns a lock, `next_batch` resumes a persisted
+split, `bisect` isolates failures, and the push hook checks a tree and base
+receipt. The pinned controller, checkout provisioning, Change-Id, managed
+slots, generated merges and ledger ordering are in use. Two callers still
+publish, `_land_one_batch` and `land_fast`. Move the latter's callers onto
+the same leased request and keep its synchronous result. Every published
+head needs its own post-submit result. Selecting the newest pending head
+can skip a publication. A passing landing cannot advance last green.
+
+Section 4a is partial. `_owned_open_lanes` counts active coordination records
+on existing lane branches and enforces two at lane start. The slug and slot
+locks serialize creation. They do not lease the workspace for its lifetime.
+There is no reference-transaction hook, owner index, probe creation path
+or generated Change custody model. Enforce these at creation, release the
+enrollment on failed and stale requests, and check overlap and staleness
+from live records. Retiring an abandoned lane no longer creates a bundle.
+Adoption, harvest and removal of obsolete claim tools remain open. Hidden
+ref deletion still requires separate authority.
+
+Four of 14 jobs reported on 14 December lost their result. Since
+340b4c415b the starter hands collection to a detached owner on driver
+exit. The collector checks the submitted commit, tree and request digest.
+Moving a lane cannot invalidate that evidence. The publisher still checks
+its candidate before advancing main. A stopped farm service and an
+interrupted fetch still require a terminal record and acknowledgement
+before the host can free the result.
+
+For native comparisons both landing and post-submit check the complete
+selected program set before using its keys. A complete result that loses
+a required pass is red. An incomplete result cannot replace the base.
+Post-submit keeps the previous passing witnesses on either failure.
 
 HF-373 lands in this order, one slice per landing: the pinned controller;
 stable change ids; checkout provisioning and lane commands; the queue with

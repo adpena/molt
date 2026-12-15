@@ -375,6 +375,15 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
+            # Reclamation has its own command-free admission. A build cannot
+            # count bytes that the collector has not actually returned.
+            if demand.builds and state.free_bytes < floor:
+                facts[host.name] = dict(
+                    asdict(state),
+                    refused="guest below build floor",
+                    below_floor=True,
+                )
+                continue
             growth = demand.backing_bytes(host)
             if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
                 if state.protects_postsubmit():
@@ -447,7 +456,8 @@ def place_run(
         candidates=facts,
     )
     if not scores:
-        held = bool(facts) and all(fact.get("held") for fact in facts.values())
+        eligible = [fact for fact in facts.values() if not fact.get("below_floor")]
+        held = bool(eligible) and all(fact.get("held") for fact in eligible)
         raise (FarmHeld if held else DriverError)(
             f"farm: no reachable eligible execution host: {json.dumps(report, sort_keys=True)}"
         )
@@ -752,6 +762,23 @@ class RemoteRun(NamedTuple):
     # the rest it ran as failed.
     passed: tuple[int, ...] = ()
     order: tuple[int, ...] = ()
+
+    def log(self, ordinal: int) -> Path:
+        """Locate a request's stream after scheduling and toolchain deferral."""
+        from tools.molt_dev_gates import (
+            gate_evidence_directories,
+            last_gate_attempt_directory,
+        )
+
+        position = (self.order.index(ordinal) if self.order else ordinal) + 1
+        name = f"gate-{position:03d}.stdout.log"
+        for directory in reversed(gate_evidence_directories(self.logs)):
+            if directory.name.startswith("attempt-"):
+                continue
+            path = last_gate_attempt_directory(directory, position) / name
+            if path.is_file():
+                return path
+        raise DriverError(f"missing farm gate stream {self.logs / name}")
 
 
 class RemoteGateSuperseded(DriverError):
@@ -1205,9 +1232,15 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 ),
                 toolchains=prepared.fingerprints,
                 mode=landing_mode(purpose),
-                gate_timeout=FAST_LANDING_BUDGET.seconds
-                if request["keep_going"]
-                else None,
+                # A post-submit corpus took 9499.8 s. Its service's
+                # deadline bounds the whole job, including each command.
+                gate_timeout=(
+                    trunk_loop.ORPHANED_RUN_AGE.total_seconds()
+                    if purpose is FarmPurpose.POSTSUBMIT
+                    else FAST_LANDING_BUDGET.seconds
+                    if request["keep_going"]
+                    else None
+                ),
                 capture_limit_bytes=256 * 1024,
             )
             # Farm exec accepts arbitrary commands, including scripts outside the

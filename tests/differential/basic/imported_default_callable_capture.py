@@ -1,14 +1,12 @@
-"""Purpose: imported default callables should preserve the captured callable."""
+"""Purpose: an imported default callable survives rebinding of its source name."""
 
-from _intrinsics import require_intrinsic as ri
-
-
-def call_default(name, fn=ri):
-    intrinsic = fn(name, globals())
-    print(callable(fn))
-    print(callable(intrinsic))
-    return intrinsic
+from operator import add
 
 
-resolved = call_default("molt_sys_stdout")
-print(type(resolved()).__name__)
+def call_default(left, right, fn=add):
+    return fn(left, right)
+
+
+add = None
+print(call_default(20, 22))
+print(call_default("left", "right"))

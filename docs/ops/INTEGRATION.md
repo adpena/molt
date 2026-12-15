@@ -351,7 +351,7 @@ collector stops the owned service.
 | Subcommand | Purpose |
 |---|---|
 | `integrate` | controller → fetch → rebase → verify-commits → cite → markers → gates → push → confirm → cleanup. `--dry-run`, `--no-push`, `--cleanup-worktree`, `--marker`, `--extra-gate`, `--expected-upstream`, `--candidate-controller`, `--ignore` (cleanup only). |
-| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (see [direct integration](#direct-integration-for-a-small-apparatus-fix) for small apparatus fixes): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; see the separate commit gates below; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
+| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (see [direct integration](#direct-integration-for-a-small-apparatus-fix) for small apparatus fixes): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; see the separate commit gates below; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and deferred gates ([design](../design/landing_queue.md), section 9). |
 | `land --direct` | Fast-forward main to this checkout's committed stack after the consumer gate passes on it against main; then follow main, start postsubmit and retire the branch ([direct integration](#direct-integration-for-a-small-apparatus-fix)). |
 | `queue run` | The runner (started by `land`) lands queued commits in batches through `integrate` and bisects candidate failures. When the farm refuses disk admission or closes the run with an infrastructure refusal, the runner records the selected requests as stopped and continues through the queue. `--candidate-controller` is for a controller repair. |
 | `queue postsubmit` | The postsubmit runner qualifies the newest published tree in its own sandbox using the diff from last green. A pass whose own gates (in either share) already failed with clean closure stops once main has moved past its commit, and publishes RED with the failures found so far and `failures_complete: false`; the health report and red-failure readers say the list is partial. Every other pass runs to its end, because only a finished pass can advance last green while main keeps moving; the runner then takes the newest pending tip. Direction: a pass reuses gate results keyed on their inputs, so a newer pass reruns only what changed. Explicit cancellation still closes the owned farm run by record, and local gates must close before the sandbox changes. A collector that loses transport leaves the farm run available for collection. A RED verdict is published before the first-parent culprit search. When closure is uncertain, `queue status` reports the custody hold and its recovery command. The hold blocks sandbox reuse until `queue postsubmit` verifies closure. The command exits 1 on a red tip, inconclusive run or custody hold. |
@@ -654,9 +654,10 @@ The rest of this section describes the queue that runs today.
 Before each commit, `tools/consumer_gate.py run -- PATHS` selects the plan's
 `commit = true` gates. These include reached Rust library tests
 (`rust-test-changed`) alongside Clippy and the separate runtime gate. A matching
-gate key permits reuse. The consumer receipt itself cannot prove a commit gate.
-A full landing runs missing selected gates and postsubmit runs the library
-tests again. A test deferred to another execution cell remains owed at landing
+gate key permits reuse. Both selectors follow the build inputs declared
+by every local crate, including dependencies outside workspace membership.
+The consumer receipt itself cannot prove a commit gate. Postsubmit selects
+again over its own range and checks the execution tree of each reused cell. A test deferred to another execution cell remains owed at landing
 and cannot prove a cohort containing it. The change's own tests (changed tests
 and tests that name a changed script) run first, then the importers, both
 without `slow` cases. Selected reader gates, which build at landing scale,
@@ -673,7 +674,9 @@ and binds the landing receipt through its request digest. HF-1095 tracks
 per-gate blob identity, environment and producer evidence needed for reuse
 across trees and execution environments.
 
-`land` checks that the checkout is clean, then repairs it: the lane's plan
+Before precheck, `land` checks that the checkout is clean and merges the
+fetched main tip into the lane. A pending request pins the lane against
+mutation. The merged lane's plan
 declares `repair` steps (encoding pins and formatting). Generators are not a
 landing repair; `tools/generators.py check` runs at postsubmit, and a lane
 renders its own generated outputs (`tools/generators.py write`). What they change becomes
@@ -683,7 +686,7 @@ diff since the merge base changed (another writer touched the checkout), and
 refuses to repair a branch
 that a pending landing request pins. Repairs have no deadline and sit outside
 the try-run budget. Then `land` runs
-the precheck in the lane against its merge base with main, through the same
+the precheck against that fetched main tip through the same
 selection, environment and executor as `integrate`: the static gates (linters,
 formatters, type checks, generators and policy audits) and the try run, which
 is the dependency graph's test cohorts (changed tests and their direct
@@ -975,14 +978,15 @@ rules have one closed field set; unknown or retired policy fields fail
 admission rather than becoming unused promises.
 
 Unfiltered pytest requests share a cohort when their toolchain prerequisites and
-Cargo target effects match. `cargo_target_access` declares `shared`, `isolated`
+Cargo target effects match. `cargo_target_access` declares `shared`, `shared-child` (the selected child admits its write),
+`isolated`
 (private fixture-owned targets), or `none` (no target mutation), independently of
 tool availability. A rule's `pytest_cargo_target_access` specializes its ordinary
 pytest requests; an explicit `pytest_select` may declare its own effect. Without
 an annotation, an explicit Cargo requirement remains `shared`; other commands
 are `none`. Unknown effects and target access without Cargo are rejected.
 Deduplicated commands and overlapping file/node requests retain the strongest
-contributing effect (`shared` before `isolated` before `none`). Literal requests,
+contributing effect (`shared` before `shared-child` before `isolated` before `none`). Literal requests,
 parameter IDs, filters and prerequisite admission remain unchanged. Each
 `-k`/`-m` selection stays separate. The largest owning target envelope still sizes
 each cohort's host-derived worker count.
@@ -1012,8 +1016,9 @@ The repository pytest configuration reports only the ten slowest durations
 above 0.25 seconds, including setup and teardown, to expose stragglers.
 
 After aggregate prerequisite admission, the driver checks current capacity on
-the shared output volumes of gates declaring shared Cargo target access before executing
-any gate. Transitive Cargo availability for read-only metadata is not a build
+the output volumes of `shared` writers. A `shared-child` selector keeps
+the shared-target order and host reservation. Only the Cargo children it
+actually launches admit output capacity. A cache hit has no child. Transitive Cargo availability for read-only metadata is not a build
 requirement. Python-only
 and dry-run plans acquire no new disk requirement. This is readiness against
 the existing floor: remaining campaign growth is unknown and no bytes are

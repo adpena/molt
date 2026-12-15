@@ -10,6 +10,7 @@ __molt_neutral_authority__ = True
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import Final, Literal
 
 import math
@@ -494,14 +495,13 @@ def is_cargo_command(command: Sequence[str]) -> bool:
 
 
 # Cargo subcommands that compile, so each one writes below a target directory.
-CARGO_COMPILING_SUBCOMMANDS = frozenset(
+_CARGO_METADATA_ACTIONS = frozenset({"c", "check", "clippy"})
+_CARGO_TEST_ACTIONS = frozenset({"t", "test"})
+_CARGO_CODEGEN_ACTIONS = frozenset(
     {
         "b",
         "bench",
         "build",
-        "c",
-        "check",
-        "clippy",
         "d",
         "doc",
         "fix",
@@ -514,20 +514,39 @@ CARGO_COMPILING_SUBCOMMANDS = frozenset(
         "run",
         "rustc",
         "rustdoc",
-        "t",
-        "test",
     }
 )
 _CARGO_GLOBAL_OPTIONS_WITH_VALUE = frozenset({"-C", "-Z", "--color", "--config"})
 _CARGO_INFORMATION_FLAGS = frozenset({"-V", "--version", "-h", "--help"})
 
 
-def cargo_compiles(command: Sequence[str]) -> bool:
-    """Return whether a Cargo invocation compiles, and so needs admission."""
+class CargoOutputKind(Enum):
+    METADATA = auto()
+    TEST_IMAGES = auto()
+    CODEGEN = auto()
 
+    @property
+    def growth_bytes(self) -> int | None:
+        from .storage_settings import HOST_STORAGE
+
+        # A test build ending at link has no test-process writes. Keep
+        # execution and unknown compiler wrappers on the unmeasured floor.
+        if self is CargoOutputKind.METADATA:
+            return HOST_STORAGE.cargo_metadata.bytes
+        if self is CargoOutputKind.TEST_IMAGES:
+            return HOST_STORAGE.farm_proof_build.bytes
+        return None
+
+
+def cargo_compiles(command: Sequence[str]) -> bool:
+    return cargo_output_kind(command) is not None
+
+
+def cargo_output_kind(command: Sequence[str]) -> CargoOutputKind | None:
+    """Classify the actual Cargo action, excluding help and passthrough args."""
     parts = [str(part) for part in command]
     if not is_cargo_command(parts):
-        return False
+        return None
     index = 1 + next(
         position
         for position, part in enumerate(parts)
@@ -543,10 +562,20 @@ def cargo_compiles(command: Sequence[str]) -> bool:
             options = parts[index + 1 :]
             if "--" in options:
                 options = options[: options.index("--")]
-            return part in CARGO_COMPILING_SUBCOMMANDS and not (
-                _CARGO_INFORMATION_FLAGS.intersection(options)
-            )
-    return False
+            if _CARGO_INFORMATION_FLAGS.intersection(options):
+                return None
+            if part in _CARGO_METADATA_ACTIONS:
+                return CargoOutputKind.METADATA
+            if part in _CARGO_TEST_ACTIONS:
+                return (
+                    CargoOutputKind.TEST_IMAGES
+                    if "--no-run" in options
+                    else CargoOutputKind.CODEGEN
+                )
+            if part in _CARGO_CODEGEN_ACTIONS:
+                return CargoOutputKind.CODEGEN
+            return None
+    return None
 
 
 def _cargo_output_path(raw: str, *, cwd: Path, label: str) -> Path:
@@ -631,29 +660,23 @@ def require_cargo_build_capacity(
     """
 
     from molt.artifact_index import hold_artifact_use
-    from molt.dx import checkout_cargo_target_roots, configured_artifact_root
+    from molt.dx import configured_artifact_root
 
+    # This caller already declares a build. An opaque compiler wrapper
+    # has no evidence for the smaller metadata charge.
+    kind = cargo_output_kind(command) or CargoOutputKind.CODEGEN
     outputs = cargo_output_paths(command, cwd=cwd, env=env)
     lease = cargo_target_checkout_lease(outputs[0], cwd)
     # Hold the target's record for this process before admission can reclaim:
     # the collector never retires a target a launched job still uses.
     hold_artifact_use(outputs[0], lease=lease)
     artifact = configured_artifact_root(env, relative_to=cwd)
-    target = (
-        outputs[0].parent.parent if outputs[0].parent.name == "sessions" else outputs[0]
-    )
     return require_build_capacity(
         outputs,
         env=env,
         artifact_root=artifact,
         measure_free_bytes=measure_free_bytes,
-        placement=()
-        if lease is None or artifact is None
-        else tuple(
-            root
-            for root in checkout_cargo_target_roots(artifact, source_root=lease)
-            if root != target
-        ),
+        growth_bytes=kind.growth_bytes,
     )
 
 

@@ -405,18 +405,6 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
         rows.append("            " + _format_tuple(names, indent=16))
         rows.append("        ),")
     rows.extend(("    }", ")", ""))
-    absent = absent_stdlib_roots(snapshots)
-    rows.extend(
-        (
-            "ABSENT_STDLIB_ROOTS_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
-            "    {",
-        )
-    )
-    for version, names in absent.items():
-        rows.append(f"        {json.dumps(version)}: frozenset(")
-        rows.append("            " + _format_tuple(names, indent=16))
-        rows.append("        ),")
-    rows.extend(("    }", ")", ""))
     return "\n".join(rows)
 
 

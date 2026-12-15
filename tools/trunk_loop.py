@@ -1552,9 +1552,7 @@ class FarmDemand:
 
     @property
     def shared(self) -> bool:
-        from tools.proof_plan import CargoTargetAccess
-
-        return self.access is CargoTargetAccess.SHARED
+        return self.access.shares_target
 
     @property
     def storage_kind(self) -> Literal["cargo-target", "integration-receipts"]:
