@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 from random import Random
 
+from tools.compat.backends import TirObservation
 from tools.compat.comparison import Outputs, compare_outputs
 from tools.fuzz_compiler_execution import compile_molt, run_fuzz_targets, run_guest
 from tools.fuzz_compiler_reject import RejectProgramGenerator
@@ -81,9 +82,9 @@ def evaluate_safe_source(
                 elapsed_sec=time.monotonic() - t0,
             )
 
-        if cp_rc != 0:
+        if cp_rc < 0:
             if verbose:
-                _log(f"  [#{program_id}] CPython error (rc={cp_rc}), skipping")
+                _log(f"  [#{program_id}] CPython terminated (rc={cp_rc}), skipping")
             return FuzzResult(
                 program_id=program_id,
                 seed=seed,
@@ -107,17 +108,7 @@ def evaluate_safe_source(
         observations: list[tuple[str, Outputs]] = []
         differences: list[str] = []
         incomplete: list[str] = []
-        trace = None
         differing_backends: list[str] = []
-        if tir_reference is not None:
-            native = results.get("native")
-            trace = native.tir if native is not None else None
-            if trace is None:
-                incomplete.append("TIR: missing native observation")
-            elif trace.difference is not None:
-                differences.append(f"TIR: {trace.error}")
-            elif trace.error is not None:
-                incomplete.append(f"TIR: {trace.error}")
         first = None
         for name, result in results.items():
             if result.timed_out or result.build_failed or result.stdout is None:
@@ -135,11 +126,15 @@ def evaluate_safe_source(
                 differences.append(
                     f"{name}: {verdict.detail} (exit {actual.returncode})"
                 )
-        if trace is not None and (
-            stage := trace.first_difference(tuple(differing_backends))
-        ):
-            differences.insert(0, f"first difference at {stage}")
-        if incomplete:
+        if tir_reference is not None:
+            trace = TirObservation.compare_targets(targets, results, differing_backends)
+            if trace.difference:
+                differences.insert(0, f"first difference at {trace.difference}")
+            if trace.error is not None:
+                (differences if trace.difference else incomplete).append(
+                    f"TIR: {trace.error}"
+                )
+        if incomplete and not differences:
             status = (
                 "timeout"
                 if any(r.timed_out for r in results.values())
@@ -160,6 +155,7 @@ def evaluate_safe_source(
             molt_stdout=(displayed.stdout or "") if displayed else "",
             molt_stderr=displayed.stderr if displayed else "",
             observations=tuple(observations),
+            cpython_returncode=cp_rc,
             error_detail="\n".join(differences + incomplete),
             elapsed_sec=time.monotonic() - t0,
         )

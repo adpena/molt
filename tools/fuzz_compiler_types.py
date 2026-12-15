@@ -56,6 +56,7 @@ class FuzzResult:
     elapsed_sec: float = 0.0
 
     observations: tuple[tuple[str, Outputs], ...] = ()
+    cpython_returncode: int | None = None
 
     @property
     def failure_identity(self) -> tuple[object, ...]:
@@ -64,6 +65,7 @@ class FuzzResult:
             self.status,
             self.observations,
             self.error_detail,
+            self.cpython_returncode,
             self.cpython_stdout,
             self.cpython_stderr,
             self.molt_stdout,

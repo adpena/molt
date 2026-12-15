@@ -23,6 +23,11 @@ def _save_failure(result: FuzzResult, output_dir: Path) -> Path:
         f"Fuzz ID: {result.program_id}",
         f"Seed: {result.seed}",
         f"Status: {result.status}",
+        *(
+            [f"CPython exit: {result.cpython_returncode}"]
+            if result.cpython_returncode is not None
+            else []
+        ),
         f"Elapsed: {result.elapsed_sec:.2f}s",
         "",
         "=== CPython stdout ===",

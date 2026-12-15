@@ -1247,7 +1247,7 @@ physical result of a checked invocation stays outside that payload.
 
 `tests/molt_diff.py --tir-reference` and safe generation in
 `tools/fuzz_compiler.py` select the runtime libtest artifact once through
-the runtime gate's Cargo metadata and image checks. The native build
+the runtime gate's Cargo metadata and image checks. Each build
 publishes its input through `--emit-ir`. Each observation starts a new
 runtime transaction, uses the program exit boundary and compares the
 output through shutdown. A matching run requires the exit status and both
@@ -1258,6 +1258,23 @@ An initial discrepancy identifies the frontend-to-TIR boundary. A shared
 runtime defect remains possible until a smaller independent witness
 separates it from the frontend.
 
+Cranelift selects native target facts. LLVM selects LLVM facts for native LLVM and WASM.
+Replay derives the callee signatures from the document as the production
+module driver does. The oracle supplies the byte count of stdout followed
+by both raw streams, so even a non-UTF-8 write survives the comparison.
+An unavailable build has no backend verdict. Counts cover only complete
+agreement across the selected targets, including all selected files in the
+denominator.
+
+A runtime-bound call enters through the existing trampoline after argument
+binding. The published function's code slot selects the body. A fresh
+activation borrows its own register file and shares the program's literal
+cells, method records and fuel. A row-local pass can reuse an observation
+only when execution read neither the changed row's signature nor its body.
+A module change always invalidates that observation. Finalization sees a
+snapshot of the module before the first leaf and updates it as each leaf
+and caller completes. The current row is borrowed at each boundary.
+
 The module driver exposes its actual mutating boundaries to a typed
 observer. Function passes carry their registry identity and occurrence,
 including the cleanup pipeline. Reduction retains the first differing
@@ -1267,8 +1284,8 @@ before the first pass still needs independent evidence to distinguish
 frontend translation from an incorrect shared operation definition.
 The runtime boundary must consume the actual `RuntimeFn` and its
 generated context, machine signature, ownership and exception contract.
-Keep mutable handles out of SCCP's immutable lattice. Missing closure
-environments, callbacks and exception continuations remain refusals.
+Keep mutable handles out of SCCP's immutable lattice. A missing code slot,
+an unsupported suspension or a missing exception continuation is a refusal.
 
 The existing compiler fuzzer admits the target's pinned CPython once per
 campaign. It uses the differential comparison law on losslessly decoded
@@ -1279,8 +1296,9 @@ rate counts completed comparisons and distinct mismatching output pairs
 over campaign wall time, excluding subsequent reduction. Two different
 defects can produce the same pair. This metric does not count root causes.
 
-The pass fuzzer uses the canonical text reader for generated graphs and
-saved witnesses. Local definitions and block arguments supply operands,
+The pass fuzzer compares a generated graph with its printed and reparsed
+form before checking passes through terminal lowering. It also accepts
+saved text witnesses through the canonical reader. Local definitions and block arguments supply operands,
 edges carry the target's argument count, and return keeps a computed
 value live. Verification and representation checks alone provide no
 output evidence. The scalar translation test pairs generated Python

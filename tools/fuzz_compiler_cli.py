@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from tools.compat.backends import normalize_targets
+from tools.compat.backends import TIR_PIPELINES, normalize_targets
 from tools.fuzz_compiler_compile_only import CompileOnlyFuzzer
 from tools.fuzz_compiler_driver import (
     run_generate_only,
@@ -259,8 +259,14 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
     if args.tir_reference:
-        if args.generate_only or args.mode != "safe" or "native" not in targets:
-            parser.error("--tir-reference requires a safe comparison including native")
+        if (
+            args.generate_only
+            or args.mode != "safe"
+            or set(targets).difference(TIR_PIPELINES)
+        ):
+            parser.error(
+                "--tir-reference requires safe comparison on native, llvm or wasm"
+            )
     if args.seed is None:
         args.seed = int(time.time()) % (2**31)
         _log(f"Using auto-generated seed: {args.seed}")

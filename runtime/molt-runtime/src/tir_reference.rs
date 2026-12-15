@@ -1352,8 +1352,15 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let mut stream = io::stdin().lock();
     let mut header = String::new();
     stream.read_line(&mut header).map_err(|e| e.to_string())?;
-    let (path, exit, stdout_len): (String, i32, usize) =
+    let (path, pipeline, grants, exit, stdout_len): (String, String, String, i32, usize) =
         serde_json::from_str(&header).map_err(|e| e.to_string())?;
+    let target = [
+        TargetInfo::native_release_fast(),
+        TargetInfo::llvm_release_fast(),
+    ]
+    .into_iter()
+    .find(|info| info.target.as_str() == pipeline)
+    .ok_or("unknown target pipeline")?;
     let mut expected = Vec::new();
     stream
         .read_to_end(&mut expected)
@@ -1369,64 +1376,59 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let mut observations = 0usize;
     let mut difference = None;
     let mut reads = molt_ir::deterministic_hash::HashSet::default();
-    let verdict = replay_document(
-        document,
-        &TargetInfo::native_release_fast(),
-        |stage, program, slots| {
-            if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
-                // Until a previously read row changes, execution makes the
-                // same selections. Keep the last real observation's read set.
-                return Ok(());
-            }
-            let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
-            let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
-            let mut result = Err("runtime transaction did not execute".to_string());
-            let image = Image {
-                program: Program::new(program)?,
-                slots,
-                cells: Default::default(),
-                methods: RefCell::default(),
-                functions: RefCell::default(),
-                reached: RefCell::default(),
-                fuel: Cell::new(1_000_000),
-                failure: RefCell::default(),
-            };
-            image.install(|| {
-                RuntimeTestTransaction::with_explicit_capabilities("", |py| {
-                    result = (|| {
-                        let mut host = Invocation::new(py, slots, &image.cells);
-                        let returned = image.invoke(&mut host, image.program.entry(), &[])?;
-                        dec_ref_bits(py, returned);
-                        drop(host);
-                        let status = crate::builtins::exceptions::molt_main_exit_status();
-                        Ok(status as u8 as i32)
-                    })();
-                });
+    let verdict = replay_document(document, &target, |stage, program, slots| {
+        if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
+            // Until a previously read row changes, execution makes the
+            // same selections. Keep the last real observation's read set.
+            return Ok(());
+        }
+        let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
+        let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
+        let mut result = Err("runtime transaction did not execute".to_string());
+        let image = Image {
+            program: Program::new(program)?,
+            slots,
+            cells: Default::default(),
+            methods: RefCell::default(),
+            functions: RefCell::default(),
+            reached: RefCell::default(),
+            fuel: Cell::new(1_000_000),
+            failure: RefCell::default(),
+        };
+        image.install(|| {
+            RuntimeTestTransaction::with_explicit_capabilities(&grants, |py| {
+                result = (|| {
+                    let mut host = Invocation::new(py, slots, &image.cells);
+                    let returned = image.invoke(&mut host, image.program.entry(), &[])?;
+                    dec_ref_bits(py, returned);
+                    drop(host);
+                    let status = crate::builtins::exceptions::molt_main_exit_status();
+                    Ok(status as u8 as i32)
+                })();
             });
-            reads.clear();
-            reads.extend(image.program.into_reads());
-            reached.extend(image.reached.into_inner());
-            if let Some(reason) = image.failure.into_inner() {
-                return Err(reason);
-            }
-            let actual_exit = result?;
-            // Include writes from finalizers and the runtime's atexit phase.
-            io::stdout().flush().map_err(|e| e.to_string())?;
-            io::stderr().flush().map_err(|e| e.to_string())?;
-            if let Some(reason) = compare(out, stdout, "stdout")?
-                .or(compare(err, stderr, "stderr")?)
-                .or_else(|| {
-                    (exit != actual_exit)
-                        .then(|| format!("expected exit {exit}, got {actual_exit}"))
-                })
-            {
-                difference = Some(format!("{stage:?}"));
-                return Err(reason);
-            }
-            observations += 1;
-            Ok(())
-        },
-    );
+        });
+        reads.clear();
+        reads.extend(image.program.into_reads());
+        reached.extend(image.reached.into_inner());
+        if let Some(reason) = image.failure.into_inner() {
+            return Err(reason);
+        }
+        let actual_exit = result?;
+        // Include writes from finalizers and the runtime's atexit phase.
+        io::stdout().flush().map_err(|e| e.to_string())?;
+        io::stderr().flush().map_err(|e| e.to_string())?;
+        if let Some(reason) = compare(out, stdout, "stdout")?
+            .or(compare(err, stderr, "stderr")?)
+            .or_else(|| {
+                (exit != actual_exit).then(|| format!("expected exit {exit}, got {actual_exit}"))
+            })
+        {
+            difference = Some(format!("{stage:?}"));
+            return Err(reason);
+        }
+        observations += 1;
+        Ok(())
+    });
     let mut opcodes: Vec<_> = reached.iter().map(|op| format!("{op:?}")).collect();
     opcodes.sort_unstable();
     let report = serde_json::json!({

@@ -3517,6 +3517,7 @@ def build_tir_reference() -> Path:
 
 
 def _replay_tir(
+    backend: str,
     binary: Path,
     document: Path,
     expected: compat_comparison.Outputs,
@@ -3533,7 +3534,13 @@ def _replay_tir(
     # escapes used by the differential adapters for non-UTF-8 output.
     out = expected.stdout.encode("utf-8", "surrogateescape")
     err = expected.stderr.encode("utf-8", "surrogateescape")
-    header = (str(document), expected.returncode, len(out))
+    header = (
+        str(document),
+        compat_backends.TIR_PIPELINES[backend],
+        context.runtime_grants(),
+        expected.returncode,
+        len(out),
+    )
     request = b"".join((json.dumps(header).encode("utf-8"), b"\n", out, err))
     try:
         process = harness_memory_guard.guarded_completed_process_to_tempfiles(
@@ -3551,7 +3558,7 @@ def _replay_tir(
             env=context.environment,
             limits=_diff_memory_guard_limits(context.environment),
             timeout=context.budget.limit(
-                context.budget.policy.phase("native", "first_run")
+                context.budget.policy.phase(backend, "first_run")
             ),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -3608,7 +3615,7 @@ def _run_backend_for_diff(
         if not availability.available:
             print(f"[UNCALIBRATED] {file_path} ({backend}: {availability.reason})")
             return availability
-        if backend == "native" and context.reference is not None:
+        if context.reference is not None:
             binary, expected = context.reference
             with tempfile.TemporaryDirectory(
                 dir=_diff_tmp_root(context.environment)
@@ -3624,7 +3631,8 @@ def _run_backend_for_diff(
                     or result.guard_signal
                 ):
                     result = replace(
-                        result, tir=_replay_tir(binary, document, expected, context)
+                        result,
+                        tir=_replay_tir(backend, binary, document, expected, context),
                     )
         else:
             result = adapter.build_and_run(file_path, context=context)
@@ -4210,52 +4218,45 @@ def diff_test(
             )
 
         if tir_reference is not None:
-            native = per_backend.get("native")
-            trace = native.tir if native is not None else None
-            if trace is None:
-                any_unavailable = True
-                print(f"[TIR] {file_path} missing native build observation")
-            else:
-                observed = tuple(
-                    name
-                    for name in differing_backends
-                    if not per_backend[name].timed_out
-                    and not per_backend[name].build_failed
-                    and per_backend[name].stdout is not None
-                )
-                first = trace.first_difference(observed)
-                record["tir"] = {
-                    "agreed": (
-                        trace.observations > 0
-                        and trace.error is None
-                        and trace.difference is None
-                        and not differing_backends
-                        and len(per_backend) == len(targets)
-                        and all(
-                            row.stdout is not None
-                            and not row.build_failed
-                            and not row.timed_out
-                            for row in per_backend.values()
-                        )
-                    ),
-                    "first_difference": first,
-                    "observations": trace.observations,
-                    "opcodes": trace.opcodes,
-                    "difference": trace.difference,
-                    "error": trace.error,
-                }
-                print(
-                    f"[TIR] {file_path} {trace.observations} matching observations {trace.error or ''}"
-                )
-                if first:
-                    print(f"[TIR] {file_path} first difference at {first}")
-                    record["raw_status"] = record["resolved_status"] = "fail"
-                    record["reason_tag"] = (
-                        "tir_difference" if trace.difference else "backend_difference"
+            trace = compat_backends.TirObservation.compare_targets(
+                targets, per_backend, differing_backends
+            )
+            record["tir"] = {
+                "agreed": (
+                    trace.observations > 0
+                    and trace.error is None
+                    and trace.difference is None
+                    and not differing_backends
+                    and len(per_backend) == len(targets)
+                    and all(
+                        row.stdout is not None
+                        and not row.build_failed
+                        and not row.timed_out
+                        for row in per_backend.values()
                     )
-                    return
-                if trace.error is not None:
-                    any_unavailable = True
+                ),
+                "first_difference": trace.difference,
+                "observations": trace.observations,
+                "opcodes": trace.opcodes,
+                "error": trace.error,
+            }
+            print(
+                f"[TIR] {file_path} {trace.observations} matching observations {trace.error or ''}"
+            )
+            if trace.difference:
+                print(f"[TIR] {file_path} first difference at {trace.difference}")
+                record["raw_status"] = record["resolved_status"] = "fail"
+                record["reason_tag"] = (
+                    "tir_difference"
+                    if any(
+                        row.tir is not None and row.tir.difference is not None
+                        for row in per_backend.values()
+                    )
+                    else "backend_difference"
+                )
+                return
+            if trace.error is not None:
+                any_unavailable = True
 
         # Infrastructure failures are not expected language divergences. Resolve
         # them before any semantic/xfail overlay, including cross-backend checks.
@@ -5068,7 +5069,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--tir-reference",
         action="store_true",
-        help="Replay the native compiler input with this checkout's runtime test image",
+        help="Replay each selected compiler input with this checkout's runtime test image",
     )
     parser.add_argument(
         "--target",
@@ -5169,8 +5170,8 @@ if __name__ == "__main__":
         sys.exit(2)
 
     if args.tir_reference:
-        if "native" not in backend_targets:
-            parser.error("--tir-reference requires native among --target")
+        if set(backend_targets).difference(compat_backends.TIR_PIPELINES):
+            parser.error("--tir-reference requires native, llvm or wasm targets")
         if (
             args.python_version
             != python_interpreter.parse_target_python_version(None).short

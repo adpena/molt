@@ -639,6 +639,7 @@ pub fn replay_document(
     let environment = BackendEnvironment::default();
     let mut registry = document.module_registry;
     let declarations = document.ir.functions;
+    let signatures = molt_ir::linkage_abi::document_signatures(&declarations);
     let table = molt_ir::FunctionTable::of(&declarations);
     let entry = table
         .ids()
@@ -725,7 +726,7 @@ pub fn replay_document(
             environment: &environment,
             tti: target,
             non_inlinable: &Default::default(),
-            linkage: None,
+            linkage: Some(&signatures),
         },
         &mut module,
         registry.as_mut(),

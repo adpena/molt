@@ -111,6 +111,10 @@ _ALLOCATION_FAILURE_LINE = re.compile(
 )
 
 
+# Both LLVM targets enter the same pass pipeline with their own document.
+TIR_PIPELINES = {"native": "native", "llvm": "llvm", "wasm": "llvm"}
+
+
 @dataclass(frozen=True, slots=True)
 class TirObservation:
     """A refusal cannot identify a wrong pass or establish agreement."""
@@ -120,13 +124,45 @@ class TirObservation:
     difference: str | None
     error: str | None
 
-    def first_difference(self, backends: tuple[str, ...]) -> str | None:
-        """Only attribute a backend after every TIR boundary agreed."""
-        if self.difference is not None:
-            return self.difference
-        if self.error is not None or not self.observations or not backends:
-            return None
-        return "backend " + ", ".join(backends)
+    @classmethod
+    def compare_targets(
+        cls,
+        targets: Sequence[str],
+        results: Mapping[str, BackendResult],
+        differing: Sequence[str],
+    ) -> TirObservation:
+        """Name the earliest observed difference independently on each route."""
+        stages: list[str] = []
+        reasons: list[str] = []
+        reached: set[str] = set()
+        count = 0
+        for name in targets:
+            result = results.get(name)
+            if result is None or result.tir is None:
+                reasons.append(f"{name}: missing TIR execution")
+                continue
+            trace = result.tir
+            reached.update(trace.opcodes)
+            count += trace.observations
+            if trace.error is not None:
+                reasons.append(f"{name}: {trace.error}")
+            if trace.difference is not None:
+                stages.append(f"{name}: {trace.difference}")
+            elif (
+                trace.error is None
+                and trace.observations
+                and name in differing
+                and result.stdout is not None
+                and not result.timed_out
+                and not result.build_failed
+            ):
+                stages.append(f"backend {name}")
+        return cls(
+            count,
+            tuple(sorted(reached)),
+            ", ".join(stages) or None,
+            "\n".join(reasons) or None,
+        )
 
     @classmethod
     def refused(cls, reason: str) -> TirObservation:
@@ -473,6 +509,13 @@ class BackendExecutionContext:
     tir_input: Path | None = None
     stdlib_profile: Literal["micro", "full"] | None = field(init=False)
 
+    def runtime_grants(self) -> str:
+        """Supply the same expanded grants to the runtime and its test image."""
+        grants, _profiles = expand_capabilities(
+            split_capability_tokens(self.capabilities)
+        )
+        return ",".join(grants)
+
     def __post_init__(self) -> None:
         if not isinstance(self.target_python, TargetPythonVersion):
             raise TypeError("backend target Python must use TargetPythonVersion")
@@ -796,10 +839,7 @@ def _cross_build_env(context: BackendExecutionContext) -> dict[str, str]:
     env["PYTHONHASHSEED"] = "0"
     # CLI profiles are development input; runtimes consume only atomic grants.
     # An explicit empty selection must also replace inherited permissions.
-    grants, _profiles = expand_capabilities(
-        split_capability_tokens(context.capabilities)
-    )
-    env["MOLT_CAPABILITIES"] = ",".join(grants)
+    env["MOLT_CAPABILITIES"] = context.runtime_grants()
     return env
 
 
@@ -827,6 +867,8 @@ def _build_cmd(
         "--out-dir",
         str(out_dir),
     ]
+    if context.tir_input is not None:
+        cmd.extend(["--emit-ir", str(context.tir_input)])
     if context.capabilities:
         cmd.extend(["--capabilities", context.capabilities])
     if context.stdlib_profile is not None:
