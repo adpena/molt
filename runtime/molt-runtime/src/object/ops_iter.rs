@@ -3470,7 +3470,10 @@ mod tests {
             for reverse in [false, true] {
                 unsafe {
                     let int = |value| MoltObject::from_int(value).bits();
-                    let dict = alloc_dict_with_pairs(py, &[int(0), int(10), int(1), int(11)]);
+                    let dict = alloc_dict_with_pairs(
+                        py,
+                        &[int(0), int(10), int(1), int(11), int(2), int(12)],
+                    );
                     let bits = MoltObject::from_ptr(dict).bits();
                     let view = molt_dict_items_attached_body(py, bits);
                     let iter = if reverse {
@@ -3478,6 +3481,9 @@ mod tests {
                     } else {
                         molt_iter_attached_body(py, view)
                     };
+                    // Keep the first row alive so the next step must allocate.
+                    let (done, held) = hash_test_next(iter);
+                    assert!(!done);
                     crate::resource::set_tracker(Box::new(crate::resource::LimitedTracker::new(
                         &crate::resource::ResourceLimits {
                             max_memory: Some(0),
@@ -3496,6 +3502,7 @@ mod tests {
                     crate::molt_exception_clear_attached_body(py);
                     dec_ref_bits(py, error);
                     dec_ref_bits(py, failed);
+                    dec_ref_bits(py, held);
                     assert_eq!(
                         super::hash_iterator_length_hint(py.attached_context(), iter),
                         int(1)
@@ -3509,7 +3516,7 @@ mod tests {
                         Some(if reverse {
                             vec![int(0), int(10)]
                         } else {
-                            vec![int(1), int(11)]
+                            vec![int(2), int(12)]
                         })
                     );
                     dec_ref_bits(py, pair);

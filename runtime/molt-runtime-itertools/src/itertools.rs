@@ -718,6 +718,12 @@ unsafe fn zip_longest_set_data_ptr(ptr: *mut u8, data: *mut ZipLongestData) {
     }
 }
 
+/// A flattened Python tuple still owns its elements in tuple_dealloc order
+/// (Objects/tupleobject.c). Empty the owner before a release can reenter.
+fn detach_tuple_edges(edges: &mut Vec<u64>, detach: impl FnMut(u64)) {
+    std::mem::take(edges).into_iter().rev().for_each(detach);
+}
+
 struct ZipLongestData {
     iter_bits: Vec<u64>,
     active: usize,
@@ -2566,9 +2572,7 @@ pub fn molt_itertools_zip_longest_new_attached_body(
         for &iterable_bits in iterables.iter() {
             let iter_bits = molt_iter(_py, iterable_bits);
             if obj_from_bits(iter_bits).is_none() {
-                for bits in iter_bits_vec.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
+                detach_tuple_edges(&mut iter_bits_vec, |bits| dec_ref_bits(_py, bits));
                 return raise_not_iterable(_py, iterable_bits);
             }
             iter_bits_vec.push(iter_bits);
@@ -2577,9 +2581,7 @@ pub fn molt_itertools_zip_longest_new_attached_body(
         let result_bits =
             bridge::result_cache_initial(_py, ResultCacheKind::ZipLongest, iter_bits_vec.len());
         if obj_from_bits(result_bits).is_none() {
-            for bits in iter_bits_vec.iter().copied() {
-                dec_ref_bits(_py, bits);
-            }
+            detach_tuple_edges(&mut iter_bits_vec, |bits| dec_ref_bits(_py, bits));
             return MoltObject::none().bits();
         }
         if fillvalue_bits != 0 && !obj_from_bits(fillvalue_bits).is_none() {
@@ -2591,36 +2593,17 @@ pub fn molt_itertools_zip_longest_new_attached_body(
             fillvalue_bits,
             result_bits,
         });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                for bits in (*data_ptr).iter_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                dec_ref_bits(_py, (*data_ptr).result_bits);
-                if fillvalue_bits != 0 && !obj_from_bits(fillvalue_bits).is_none() {
-                    dec_ref_bits(_py, fillvalue_bits);
-                }
-                drop(Box::from_raw(data_ptr));
+        let inst_bits = alloc_instance_for_class(_py, class_bits);
+        let Some(inst_ptr) = obj_from_bits(inst_bits).as_ptr() else {
+            let mut data = data;
+            detach_tuple_edges(&mut data.iter_bits, |bits| dec_ref_bits(_py, bits));
+            dec_ref_bits(_py, data.result_bits);
+            if data.fillvalue_bits != 0 && !obj_from_bits(data.fillvalue_bits).is_none() {
+                dec_ref_bits(_py, data.fillvalue_bits);
             }
             return MoltObject::none().bits();
         };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                for bits in (*data_ptr).iter_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                dec_ref_bits(_py, (*data_ptr).result_bits);
-                if fillvalue_bits != 0 && !obj_from_bits(fillvalue_bits).is_none() {
-                    dec_ref_bits(_py, fillvalue_bits);
-                }
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { zip_longest_set_data_ptr(inst_ptr, data_ptr) };
+        unsafe { zip_longest_set_data_ptr(inst_ptr, Box::into_raw(data)) };
         inst_bits
     })
 }
@@ -3165,8 +3148,7 @@ pub unsafe fn itertools_detach_owned_edges(
                 let data = product_data_ptr(ptr);
                 if !data.is_null() {
                     // product_dealloc order: pools, result.
-                    let detached = std::mem::take(&mut (*data).pools_bits);
-                    detached.into_iter().for_each(&mut detach);
+                    detach_tuple_edges(&mut (*data).pools_bits, &mut detach);
                     detach(std::mem::replace(&mut (*data).result_bits, none));
                 }
             }
@@ -3212,10 +3194,9 @@ pub unsafe fn itertools_detach_owned_edges(
                 let data = zip_longest_data_ptr(ptr);
                 if !data.is_null() {
                     // zip_longest_dealloc order: iterators, result, fillvalue.
-                    let iters = std::mem::take(&mut (*data).iter_bits);
                     let result = std::mem::replace(&mut (*data).result_bits, none);
                     let fill = std::mem::replace(&mut (*data).fillvalue_bits, none);
-                    iters.into_iter().for_each(&mut detach);
+                    detach_tuple_edges(&mut (*data).iter_bits, &mut detach);
                     detach(result);
                     detach(fill);
                 }

@@ -81,8 +81,6 @@ pub(super) struct CombinationsWithReplacementData {
 pub(super) struct ProductData {
     pub(super) pools_bits: Vec<u64>,
     pub(super) indices: Vec<usize>,
-    pub(super) row_buf: Vec<u64>,
-    pub(super) first: bool,
     pub(super) done: bool,
     /// The result tuple (rule S, HF-1210).
     pub(super) result_bits: u64,
@@ -153,6 +151,14 @@ pub(super) fn permutations_class(_py: &PyToken) -> u64 {
     )
 }
 
+/// The pool retains both the incoming and displaced items. The caller
+/// owns the step result and has checked that the index is in bounds.
+unsafe fn store_pool_item(py: &PyToken, result: u64, index: usize, item: u64) {
+    inc_ref_bits(py, item);
+    let old = unsafe { bridge::result_cache_store(py, result, index, item) };
+    dec_ref_bits(py, old);
+}
+
 /// A rule S step's result (HF-1210): the kind's cached tuple, or its copy
 /// when another owner holds it, filled with the borrowed `row`. The pool
 /// holds every displaced item, so no release here can run a finalizer.
@@ -167,9 +173,7 @@ unsafe fn state_tuple_result(
         return result;
     }
     for (index, &item) in row.iter().enumerate() {
-        inc_ref_bits(_py, item);
-        let old = unsafe { bridge::result_cache_store(_py, result, index, item) };
-        dec_ref_bits(_py, old);
+        unsafe { store_pool_item(_py, result, index, item) };
     }
     result
 }
@@ -208,9 +212,7 @@ pub fn molt_itertools_product_new_attached_body(
             let mut base_pools: Vec<u64> = Vec::with_capacity(iterables.len());
             for &iterable_bits in iterables.iter() {
                 let Some(tuple_bits) = tuple_from_iter_bits(_py, iterable_bits) else {
-                    for bits in base_pools.iter().copied() {
-                        dec_ref_bits(_py, bits);
-                    }
+                    detach_tuple_edges(&mut base_pools, |bits| dec_ref_bits(_py, bits));
                     return MoltObject::none().bits();
                 };
                 if !done {
@@ -228,43 +230,20 @@ pub fn molt_itertools_product_new_attached_body(
                     pools_bits.push(bits);
                 }
             }
-            for bits in base_pools.into_iter() {
-                dec_ref_bits(_py, bits);
-            }
+            detach_tuple_edges(&mut base_pools, |bits| dec_ref_bits(_py, bits));
         }
-        let indices = vec![0usize; pools_bits.len()];
-        let row_buf = Vec::with_capacity(pools_bits.len());
-        let data = Box::new(ProductData {
-            pools_bits,
-            indices,
-            row_buf,
-            first: true,
-            done,
-            // Rule S creates the cache at the first step, so this allocates nothing.
-            result_bits: bridge::result_cache_initial(_py, ResultCacheKind::Product, 0),
-        });
-        let data_ptr = Box::into_raw(data);
-        let Some(_class_ptr) = obj_from_bits(class_bits).as_ptr() else {
-            unsafe {
-                for bits in (*data_ptr).pools_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                drop(Box::from_raw(data_ptr));
-            }
+        let inst_bits = alloc_instance_for_class(_py, class_bits);
+        let Some(inst_ptr) = obj_from_bits(inst_bits).as_ptr() else {
+            detach_tuple_edges(&mut pools_bits, |bits| dec_ref_bits(_py, bits));
             return MoltObject::none().bits();
         };
-        let inst_bits = alloc_instance_for_class(_py, class_bits);
-        if obj_from_bits(inst_bits).is_none() {
-            unsafe {
-                for bits in (*data_ptr).pools_bits.iter().copied() {
-                    dec_ref_bits(_py, bits);
-                }
-                drop(Box::from_raw(data_ptr));
-            }
-            return MoltObject::none().bits();
-        }
-        let inst_ptr = obj_from_bits(inst_bits).as_ptr().unwrap();
-        unsafe { product_set_data_ptr(inst_ptr, data_ptr) };
+        let data = Box::new(ProductData {
+            indices: vec![0; pools_bits.len()],
+            pools_bits,
+            done,
+            result_bits: bridge::result_cache_initial(_py, ResultCacheKind::Product, 0),
+        });
+        unsafe { product_set_data_ptr(inst_ptr, Box::into_raw(data)) };
         inst_bits
     })
 }
@@ -283,62 +262,62 @@ pub fn molt_itertools_product_next_attached_body(
         if data.done {
             return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
         }
-        if data.first {
-            data.first = false;
-        } else if data.pools_bits.is_empty() {
-            data.done = true;
-            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-        } else {
-            let mut advanced = false;
-            for idx in (0..data.indices.len()).rev() {
-                let pool_bits = data.pools_bits[idx];
-                let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-                let pool_len = unsafe { seq_read_len(pool_ptr) };
-                if data.indices[idx] + 1 < pool_len {
-                    data.indices[idx] += 1;
-                    for j in idx + 1..data.indices.len() {
-                        data.indices[j] = 0;
-                    }
-                    advanced = true;
-                    break;
+        let advance = !obj_from_bits(data.result_bits).is_none();
+        data.row(_py, advance)
+    })
+}
+
+impl ProductData {
+    /// Both restoration and the first step fill a complete row. A subsequent
+    /// step updates exactly the suffix affected by the carry.
+    pub(super) fn row(&mut self, _py: &PyToken, advance: bool) -> u64 {
+        // The cached row is the state of the mixed-radix counter. Carry
+        // updates even the final rolled-over row before reporting exhaustion
+        // (Modules/itertoolsmodule.c, product_next_lock_held).
+        let result = unsafe {
+            bridge::result_cache_step(
+                _py,
+                ResultCacheKind::Product,
+                &raw mut self.result_bits,
+                self.indices.len(),
+            )
+        };
+        if obj_from_bits(result).is_none() {
+            self.done = true;
+            return result;
+        }
+        let mut carry = advance;
+        for idx in (0..self.indices.len()).rev() {
+            let pool = obj_from_bits(self.pools_bits[idx]).as_ptr().unwrap();
+            if advance {
+                self.indices[idx] += 1;
+                carry = self.indices[idx] == unsafe { seq_read_len(pool) };
+                if carry {
+                    self.indices[idx] = 0;
                 }
             }
-            if !advanced {
-                data.done = true;
-                return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
-            }
-        }
-        if data.pools_bits.is_empty() {
-            data.done = true;
-            let tuple_ptr = alloc_tuple(_py, &[]);
-            if tuple_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            return MoltObject::from_ptr(tuple_ptr).bits();
-        }
-        data.row_buf.clear();
-        for (idx, &pool_bits) in data.pools_bits.iter().enumerate() {
-            let pool_ptr = obj_from_bits(pool_bits).as_ptr().unwrap();
-            let Some(item_bits) =
-                (unsafe { seq_read_item_gil_borrowed(pool_ptr, data.indices[idx]) })
+            let Some(item) = (unsafe { seq_read_item_gil_borrowed(pool, self.indices[idx]) })
             else {
+                self.done = true;
+                dec_ref_bits(_py, result);
                 return raise_exception::<u64>(
                     _py,
                     BuiltinExc::RuntimeError,
                     "product pool changed",
                 );
             };
-            data.row_buf.push(item_bits);
+            unsafe { store_pool_item(_py, result, idx, item) };
+            if advance && !carry {
+                break;
+            }
         }
-        unsafe {
-            state_tuple_result(
-                _py,
-                ResultCacheKind::Product,
-                &raw mut data.result_bits,
-                &data.row_buf,
-            )
+        if carry {
+            self.done = true;
+            dec_ref_bits(_py, result);
+            return raise_exception::<u64>(_py, BuiltinExc::StopIteration, "");
         }
-    })
+        result
+    }
 }
 
 pub fn molt_itertools_permutations_new_attached_body(
