@@ -608,8 +608,7 @@ def precheck_landing(
         "no try run)"
         if static_only
         else f"precheck in the lane ({len(selected)} of {len(gates)} selected gate(s), "
-        f"{tried} of them the try run within {budget.seconds:.0f} s; "
-        "the queue's batch runs every gate)"
+        f"{tried} of them the try run within {budget.seconds:.0f} s)"
     )
     if not selected:
         return PrecheckResult(

@@ -756,8 +756,10 @@ Quint model, `formal/quint/molt_change_custody.qnt`, checked by
   absent before it checks the record.
 - **Cap.** DECIDED 2026-12-12 (owner, confirming the 2026-12-08 rule):
   a worker holds at most two `open` or `enrolled` Changes; the integrator
-  is exempt. This section is the one owner of the cap; other documents
-  link here. The same hook refuses a third. The live worktree limit
+  is exempt. On 2026-12-15 the integrator exempted `landing_repair`
+  admission from both this limit and the live worktree limit after they
+  blocked a red-main repair. Dispatch requires a reason and open rows.
+  Repairs still require a safe physical slot. The live worktree limit
   (`LIVE_WORKTREE_LIMIT`, 12, design 56 §2.9 item 5) is a separate,
   host-wide bound on workspaces and stays there.
 - **No scan.** An open-record index holds one entry per open Change,
@@ -870,8 +872,7 @@ approved."):
 2. Archive: superseded the same day by "Archive is debt" (above). No
    archive namespace and no term; the target count is zero. Deleting the
    older hidden refs (slice 5b) needs a separate approval.
-3. WIP cap: two `open` or `enrolled` Changes per worker, integrator
-   exempt (Limits and creation gate). This section owns it.
+3. Apply the WIP cap and exemptions in Limits and creation gate.
 
 ### 5. A queue with speculative batches and bisection
 
