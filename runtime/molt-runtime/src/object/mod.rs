@@ -546,9 +546,21 @@ fn fatal_refcount_overflow(label: &str, current: u32, count: usize) -> ! {
 
 #[cold]
 #[inline(never)]
+fn stop_invalid_decref() -> ! {
+    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_INVALID_DECREF) {
+        eprintln!(
+            "molt invalid dec_ref backtrace:\n{}",
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
+    std::process::abort()
+}
+
+#[cold]
+#[inline(never)]
 fn fatal_invalid_release(label: &str, previous: u32) -> ! {
     eprintln!("molt fatal: invalid refcount release in {label} (previous={previous})");
-    std::process::abort()
+    stop_invalid_decref()
 }
 
 /// Flags in this class directly coordinate cross-thread state or object
@@ -4346,13 +4358,7 @@ fn fatal_invalid_dec_ref_header(ptr: *mut u8, type_id: u32) -> ! {
          (use-after-free or corrupted header)",
         ptr as usize, type_id
     );
-    if runtime_flags::enabled(RuntimeFlag::MOLT_TRACE_INVALID_DECREF) {
-        eprintln!(
-            "molt invalid dec_ref backtrace:\n{}",
-            std::backtrace::Backtrace::force_capture()
-        );
-    }
-    std::process::abort()
+    stop_invalid_decref()
 }
 
 /// The rc->0 transaction of `dec_ref_ptr`: the finalizer and weakref revival
