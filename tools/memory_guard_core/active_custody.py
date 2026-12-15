@@ -863,6 +863,16 @@ def read_published_marker_record(path: Path) -> MarkerRecord:
         return MarkerRecord(path, error=str(exc))
 
 
+def _marker_bytes(payload: Mapping[str, object]) -> bytes:
+    """Reject an unreadable generation before touching its predecessor."""
+    data = encode_exact(payload, indent=None)
+    if len(data) > _MAX_MARKER_BYTES:
+        raise ActiveCustodyError(
+            f"guard marker needs {len(data)} bytes, limit {_MAX_MARKER_BYTES}"
+        )
+    return data
+
+
 def write_active_guard_marker(path: Path, payload: Mapping[str, object]) -> None:
     """Exclusively publish one launch; leave every prior evidence record intact."""
     record = _parse_payload(path, dict(payload))
@@ -877,7 +887,7 @@ def write_active_guard_marker(path: Path, payload: Mapping[str, object]) -> None
     with _marker_lock(path) as canonical:
         atomic_write_bytes(
             canonical,
-            encode_exact(payload),
+            _marker_bytes(payload),
             exclusive=True,
             durability=_RECORDS,
             purpose="guard-launch" if initial else "write",
@@ -911,6 +921,16 @@ def update_active_guard_marker(
             raise ActiveCustodyError(
                 "producer update changes immutable marker identity"
             )
+        # The guard result owns the census. The marker needs the same
+        # bounded closure evidence as the scratch receipt, once per update.
+        scratch = fields.get("temporary_artifacts")
+        if isinstance(scratch, Mapping) and isinstance(
+            closure := scratch.get("closure"), Mapping
+        ):
+            fields["temporary_artifacts"] = {
+                **scratch,
+                "closure": _scratch.closure_facts(closure),
+            }
         payload = {
             **record.payload,
             **fields,
@@ -938,7 +958,7 @@ def update_active_guard_marker(
             or (launch == "failed" and previous_launch != "pending")
         ):
             raise ActiveCustodyError("producer update reverses child launch boundary")
-        atomic_write_bytes(canonical, encode_exact(payload), durability=_RECORDS)
+        atomic_write_bytes(canonical, _marker_bytes(payload), durability=_RECORDS)
     return True
 
 
@@ -1232,7 +1252,7 @@ def _publish_reconciliation(
                 },
             }
             _parse_payload(canonical, payload)
-            atomic_write_bytes(canonical, encode_exact(payload), durability=_RECORDS)
+            atomic_write_bytes(canonical, _marker_bytes(payload), durability=_RECORDS)
             published = read_marker_record(canonical)
     except (OSError, ValueError, RuntimeError) as exc:
         return (

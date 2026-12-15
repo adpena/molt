@@ -139,7 +139,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -199,7 +199,7 @@ from molt.file_locks import (  # noqa: E402
     _release_file_lock,
     _try_acquire_file_lock,
 )
-from molt.dx import configured_artifact_root, project_cargo_target_dir  # noqa: E402
+from molt.dx import configured_artifact_root  # noqa: E402
 
 from tools.molt_dev_detached import (  # noqa: E402
     cmd_detached_run,
@@ -225,7 +225,6 @@ from tools.molt_dev_gates import (  # noqa: E402
 )
 from tools.molt_dev_policy import (  # noqa: E402
     GATES_CONFIG_NAME,
-    CargoTargetAccess,
     Deferred,
     GateConfig,
     GateEnvironment,
@@ -1352,16 +1351,12 @@ def gate_environment(
     *,
     session_id: str,
     create_dirs: bool = True,
-    gates: Collection[SelectedGate] = (),
 ) -> ProcessEnvironmentBuilder:
     """The one baseline environment every landing gate projects from."""
     from molt.memory_guard_paths import STATE_ROOT_ENV, memory_guard_state_root
     from tools.proof_queue_pkg.command_identity import CANONICAL_EXECUTION_ENV
 
     env = immutable_git_environment(os.environ)
-    writes_shared_cargo_target = any(
-        gate.cargo_target_access is CargoTargetAccess.SHARED for gate in gates
-    )
     from molt.dx import CargoTargetPlacement, RunContext
 
     # Gates receive the same caches, scratch and toolchain selection as every
@@ -1371,11 +1366,7 @@ def gate_environment(
             env,
             create_dirs=create_dirs,
             force_default_keys=("TMPDIR", "TMP", "TEMP"),
-            cargo_target_placement=(
-                CargoTargetPlacement.ARTIFACT
-                if writes_shared_cargo_target
-                else CargoTargetPlacement.DEVELOPMENT
-            ),
+            cargo_target_placement=CargoTargetPlacement.ARTIFACT,
         )
     )
     # Gates are proof executions: bytecode a gate writes under src/ changes the
@@ -1395,9 +1386,6 @@ def gate_environment(
     env["PYTHONPYCACHEPREFIX"] = str(_gate_pycache_prefix(repo, env))
     env["MOLT_SESSION_ID"] = session_id
     env["PYTHONPATH"] = os.pathsep.join((str(repo / "src"), str(repo)))
-    # Share the chosen checkout target with Cargo children. Bare Cargo would
-    # otherwise use the worktree's ./target and lose its reusable artifacts.
-    env.setdefault("CARGO_TARGET_DIR", str(project_cargo_target_dir(repo, env)))
     return env
 
 
@@ -1756,7 +1744,6 @@ def _integrate_exclusive(
         repo,
         session_id=args.session_id,
         create_dirs=False,
-        gates=gate_cmds if not dry and not farm_host else (),
     )
     progress.environments = {(): GateEnvironment(ProcessEnvironment(env), None, False)}
     cargo_outputs: dict[tuple[str, ...], tuple[Path, ...]] = {}

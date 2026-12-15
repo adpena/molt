@@ -240,8 +240,8 @@ and bytecode policy still come from the existing gate/image owner.
 Actual gate preparation materializes the admitted environment snapshot after
 capacity checks, including provider provenance, without reselecting its image
 or roots. A dry run and a capacity refusal do not create output directories.
-Managed campaigns with shared Cargo gates default to one persistent checkout
-target on the artifact volume. Dependent gates see earlier build outputs at
+Local proofs, consumer gates and landings default to the same persistent
+checkout target on the bound artifact volume. Dependent gates see earlier build outputs at
 that same path after the read-only checks and throughout the campaign. An
 explicit Cargo target wins. Interactive DX builds continue to use the hot
 target when its capacity permits.
@@ -536,20 +536,16 @@ had `max_bytes: null`, so nothing reacted to bytes or free space.
    namespace retains at most 3 failed generations and 2 GiB.
    `storage trim` uses the guard's terminal sweep on both managed roots.
    The integrator owns the Python build environments' placement.
-   Reusable checkout Cargo targets move the same way
-   (`dx.cargo_target_dir_for_artifact_root`), beside the kache store, so a
-   restore clones instead of copying: a full molt-runtime dev-fast restore
-   into a fresh target took 8.9-11.6 s on the internal disk and 73.8-200.1 s
-   on the data volume (kache's no-copy total rose 1.9 GiB for the two
-   internal restores). Explicitly pinned Cargo sessions stay on the artifact
-   volume. Generated run IDs keep the reusable target. A managed landing
-   batch with shared Cargo writers checks the default hot target first. When
-   headroom is short, the bounded pressure reclaimer protects the checkout's
-   warm target and reclaims eligible artifacts before capacity is measured
-   again. If space is still short, the batch selects its checkout target on
-   the artifact volume. Each batch makes a fresh selection and pins it for
-   its children. Explicit targets retain their placement. Gates without shared
-   Cargo writers project the path without a Cargo capacity check.
+   Interactive development keeps the hot checkout target beside kache.
+   A full molt-runtime dev-fast restore took 8.9–11.6 s internally and
+   73.8–200.1 s on the data volume. Local proofs choose the bound artifact
+   root before child creation, including gates with indirect Cargo users.
+   Proof scratch follows that target so isolated fixture builds use the
+   same volume. Explicit scratch, targets and farm workspaces retain their
+   placement. Admission
+   charges reservations separately on each actual output device. Private caches
+   share the host's volume lock directory. A scratch
+   directory on a different device cannot move a build's charge.
    Managed retirement and
    orphan-daemon cleanup see the checkout's targets on both volumes, including
    any previously placed sessions. Live stamps touch only the selected target,
@@ -1467,3 +1463,22 @@ inform the split. Concepts only. A single slot halves concurrency and
 cannot contain ENOSPC. kache lacks pins and byte eviction at insert.
 A universal archive needs compatible member definitions and dead stripping.
 The current native link forces every member.
+
+
+### Proof output placement (2026-12-15, S2)
+
+The checkout binding chooses the volume. On the integrator Mac the artifact
+root is `/Volumes/VertigoDataTier/MoltRoot`. The hot volume had 42,981,269,504
+raw bytes free and 20,819,001,344 reserved for Lima. The proof target had
+871,517,564,928 free and no Lima charge. With one 25 GiB reserve, that leaves
+room for 0 versus 19 cold writes of 42,270,760,960 bytes. This is disk
+arithmetic only. It grants no execution slots. The guest has no host mount.
+Its sparse image still charges the Mac's internal APFS pool. WSL has its
+own device. Neither host inherits capacity from the Mac's artifact root.
+
+A proof's guard result owns the nested generation census. Scratch and active
+markers share the scalar closure facts and count and digest of each collection.
+The writer checks the encoded bytes against the reader's 16 MiB bound before
+launch, update or reconciliation. An oversized update leaves the prior record
+intact. A 64,555-generation closure that blocked post-submit on 38a93059f7
+produced a 17,668,352-byte marker. Replaying its update took 798,766 bytes.

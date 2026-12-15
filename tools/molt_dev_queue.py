@@ -596,30 +596,17 @@ def _culprit_failures(
     }
 
 
-def _culprit_environment(
-    repo: Path, evidence: Path, gates: Sequence[SelectedGate] = ()
-) -> GateEnvironment:
+def _culprit_environment(repo: Path, evidence: Path) -> GateEnvironment:
     """Pin one local interpreter and disk provider before switching revisions."""
     from molt.cargo_execution_policy import cargo_output_paths
     from molt.disk_capacity import require_build_capacity
     from molt.dx import scratch_storage
     from molt.process_environment import ProcessEnvironment
     from molt.temporary_artifacts import scratch_roots
-    from tools.proof_plan import CargoTargetAccess
 
     driver = _driver()
     baseline = driver.gate_environment(
-        repo,
-        session_id="postsubmit-culprit",
-        create_dirs=False,
-        gates=(
-            SelectedGate(
-                "python -m pytest",
-                ("python", "cargo"),
-                cargo_target_access=CargoTargetAccess.SHARED,
-            ),
-            *gates,
-        ),
+        repo, session_id="postsubmit-culprit", create_dirs=False
     )
     storage = scratch_storage(baseline)
     if storage.mode != "disk":
@@ -847,11 +834,7 @@ def find_and_revert_culprit(
         return outcome
     try:
         sandbox._run(["switch", "--detach", "--quiet", head])
-        environment = _culprit_environment(
-            sandbox.repo,
-            evidence,
-            [failure.gate for failure in failing if failure.gate is not None],
-        )
+        environment = _culprit_environment(sandbox.repo, evidence)
 
         def fails(commit: str) -> bool:
             return _fails_at(sandbox, commit, failing, environment, evidence)
@@ -1103,9 +1086,7 @@ def _run_postsubmit_local_share(
     repo = git.repo
     prepared = config.prepare(
         gates,
-        baseline=drv.gate_environment(
-            repo, session_id="postsubmit", create_dirs=False, gates=gates
-        ),
+        baseline=drv.gate_environment(repo, session_id="postsubmit", create_dirs=False),
         prepare_python=lambda baseline, needed: drv.prepare_gate_environment(
             repo, baseline, requires_python=needed
         ),
