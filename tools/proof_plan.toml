@@ -7490,5 +7490,30 @@ evidence_outputs = ["proof-receipts/evidence/tir-corpus.json"]
 # One retained compiler and judge per shard plus the active build.
 # Account for both in the existing process-tree scheduler (design 25).
 env = { MOLT_DIFF_MEM_PER_JOB_GB = "8", MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
-argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-corpus.json", "tests/differential/basic", "tests/differential/int_loop_modulo", "tests/differential/loop_overflow_peel", "tests/differential/memory", "tests/differential/memory_safety", "tests/differential/moltlib", "tests/differential/overflow_scalar", "tests/differential/pyperformance", "tests/differential/stdlib"]
+argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "8400", "--json-output", "proof-receipts/evidence/tir-corpus.json", "--files-from", "tests/differential/tir_suites.txt"]
+toolchains = ["python", "uv", "rustc", "cargo", "clang"]
+
+[[scheduled_family]]
+name = "tir_reference_sample"
+executor = "farm"
+description = "Check the stratified development selection independently of the full TIR measurement."
+tiers = ["scheduled"]
+timeout_minutes = 160
+resource_class = "compiler-build-resource"
+
+[[command]]
+id = "tir.reference.sample"
+cargo_native_units = { target = ["c", "c++"] }
+family = "tir_reference_sample"
+cell = "linux-aarch64-py312-native-dev"
+tiers = ["scheduled"]
+resource_class = "compiler-build-resource"
+timeout_budget = "shipping"
+cache_domain = "cargo-workspace"
+dependencies = []
+evidence_outputs = ["proof-receipts/evidence/tir-sample.json"]
+# One retained compiler and judge per shard plus the active build.
+# Account for both in the existing process-tree scheduler (design 25).
+env = { MOLT_DIFF_MEM_PER_JOB_GB = "8", MOLT_DIFF_TIMEOUT = "300", MOLT_DIFF_BUILD_TIMEOUT = "900" }
+argv = ["python", "tests/molt_diff.py", "--compiler-profile", "dev", "--tir-reference", "--tir-sample", "--tir-scope", "final", "--jobs", "10", "--target", "native", "--build-profile", "dev", "--deadline-s", "3600", "--json-output", "proof-receipts/evidence/tir-sample.json", "--files-from", "tests/differential/tir_suites.txt"]
 toolchains = ["python", "uv", "rustc", "cargo", "clang"]

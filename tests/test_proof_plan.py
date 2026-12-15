@@ -9373,6 +9373,7 @@ def test_differential_proofs_select_their_host_compiler_profile_explicitly() -> 
 
     expected = {
         "tir.reference.corpus": "dev",
+        "tir.reference.sample": "dev",
         "wasm.test.runtime-import-conformance": "dev",
         "runtime.public-consumers.native": "release",
         "runtime.public-consumers.wasm": "release",
@@ -9558,6 +9559,7 @@ def test_native_c_obligation_is_declared_only_for_confirmed_c_builders():
                 "performance.instructions",
                 "performance.instructions-nightly",
                 "tir.reference.corpus",
+                "tir.reference.sample",
                 "nightly.determinism.checkout-independence",
                 "nightly.determinism.compiler-prewarm",
                 "nightly.determinism.runtime",

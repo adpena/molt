@@ -78,6 +78,7 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `instruction_signal` | `farm` | 3000 s | 3000 s | 0 s | 0 s | `compiler-build-resource` | 2 |
 | `runtime_candidate_costs` | `candidate-runtime-costs` | 10800 s | 9000 s | 1800 s | 0 s | `compiler-build-resource` | 1 |
 | `tir_reference` | `farm` | 9600 s | 9000 s | 0 s | 600 s | `compiler-build-resource` | 1 |
+| `tir_reference_sample` | `farm` | 9600 s | 9000 s | 0 s | 600 s | `compiler-build-resource` | 1 |
 
 ## Matrix cells
 
@@ -349,6 +350,7 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 | `portability.guard.windows` | `platform_portability` | `windows-x86_64-py312-queue-portability` | `explicit` | 900 s | `python-tests` | 0 |
 | `runtime.cost.candidate` | `runtime_candidate_costs` | `linux-x86_64-rust-native-release` | `shipping` | 9000 s | `compiler-build-resource` | 0 |
 | `tir.reference.corpus` | `tir_reference` | `linux-aarch64-py312-native-dev` | `shipping` | 9000 s | `compiler-build-resource` | 0 |
+| `tir.reference.sample` | `tir_reference_sample` | `linux-aarch64-py312-native-dev` | `shipping` | 9000 s | `compiler-build-resource` | 0 |
 
 ## Local integration families
 

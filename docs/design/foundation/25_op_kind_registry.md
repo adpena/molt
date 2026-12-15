@@ -1620,7 +1620,12 @@ For a repeatable development sample, pass
 After normal discovery, rank repository-relative paths by SHA-256 within
 each suite and merge by the fraction already sampled, up to 200 programs.
 This keeps discovery order and prior verdicts out of selection. Report the
-sample separately from the full run.
+sample separately from the full run. On molt-linux select the
+`tir.reference.sample` cell for a development change and
+`tir.reference.corpus` for background measurement. Both use
+`--files-from tests/differential/tir_suites.txt` and the suite-owned
+discovery rules. The original 3,472 programs and the HF-829 witness
+give 3,473 at `231eedf46e`. Report the selected count on each revision.
 
 In debug builds the pass manager checks structural validity and async
 work coverage against the last checked body under the same target and
