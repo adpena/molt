@@ -1931,7 +1931,7 @@
     "case": "range_no_devirt_when_a_second_step_reads_the_iterator",
     "pass": "range_devirt",
     "fired": false,
-    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":"NotInLoop"}}},{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"IteratorShared":{"Op":"IterNextUnboxed"}}}}}],
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"iterable":"RangeConstructor","refusal":"NotInLoop"}}}},{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"iterable":"RangeConstructor","refusal":{"IteratorShared":{"Op":"IterNextUnboxed"}}}}}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"BuildTuple","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[5],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"IterNextUnboxed","operands":[5],"results":[11,12],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[5],"target":1}}}],
@@ -1965,7 +1965,7 @@
     "case": "range_no_devirt_when_the_iterator_has_another_use",
     "pass": "range_devirt",
     "fired": false,
-    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"IteratorShared":{"Op":"BuildTuple"}}}}}],
+    "declines": [{"RangeLoop":{"site":"FunctionDeclaration","reason":{"Step":{"iterable":"RangeConstructor","refusal":{"IteratorShared":{"Op":"BuildTuple"}}}}}}],
     "function": {
       "blocks": [
         [0,{"args":[],"id":0,"ops":[{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":0},"results":[0],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":10},"results":[1],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"ConstInt","operands":[],"payload":{"Int":1},"results":[2],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","name":"range","opcode":"CallBuiltin","operands":[0,1,2],"origin":"range_new","results":[3],"source_op_index":null,"source_site":null,"source_span":null},{"dialect":"Molt","opcode":"GetIter","operands":[3],"results":[4],"source_op_index":null,"source_site":null,"source_span":null}],"terminator":{"Branch":{"args":[],"target":1}}}],
