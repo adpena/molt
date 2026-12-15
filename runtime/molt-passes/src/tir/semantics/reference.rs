@@ -647,6 +647,7 @@ pub fn replay_document(
         ProgramStage,
         ProgramView<'_>,
         &molt_ir::code_slots::CodeSlotBindings,
+        &[Option<u32>],
     ) -> Result<(), String>,
 ) -> Result<(), String> {
     use crate::tir::module_phase::{ModuleBoundary, ModuleInputs, ModuleStep, run_module_observed};
@@ -684,8 +685,19 @@ pub fn replay_document(
             .map(|(i, (_, body))| (FunctionId::from_index(i), body.clone()))
             .collect(),
     );
+    // Hold only the image layout between callbacks. The module driver owns
+    // the registry mutably during transformations.
+    let layout = |registry: &molt_ir::ModuleRegistryIR| {
+        registry
+            .rows
+            .iter()
+            .map(|row| row.static_cells)
+            .collect::<Vec<_>>()
+    };
+    let cells = std::cell::RefCell::new(registry.as_ref().map(layout).unwrap_or_default());
     let mut check = |stage: ProgramStage, view: ProgramView<'_>| {
-        compare(stage, view, &document.code_slots).map_err(|reason| format!("{stage:?}: {reason}"))
+        compare(stage, view, &document.code_slots, &cells.borrow())
+            .map_err(|reason| format!("{stage:?}: {reason}"))
     };
     check(
         ProgramStage::Frontend,
@@ -769,6 +781,7 @@ pub fn replay_document(
                 return;
             }
             match step {
+                ModuleStep::CellLayout(registry) => *cells.borrow_mut() = layout(registry),
                 ModuleStep::Candidate(_) => unreachable!(),
                 ModuleStep::Reentry(parent, id, point, rows) => {
                     // A transform can change adjacent rows and the table

@@ -269,6 +269,8 @@ pub enum Candidate {
 }
 
 pub enum ModuleStep<'a> {
+    /// Type flow may publish new cell blocks alongside its rewritten reads.
+    CellLayout(&'a molt_ir::ModuleRegistryIR),
     Candidate(Candidate),
     Reentry(ModuleBoundary, FunctionId, ReentryPoint, ModuleRows<'a>),
     Module(ModuleBoundary, &'a TirModule),
@@ -344,6 +346,9 @@ pub(super) fn run_module_observed(
         audit_start.elapsed().as_millis(),
     );
     coverage.check(environment, module, "type_flow");
+    if let Some(registry) = cell_registry.as_deref() {
+        observe(ModuleStep::CellLayout(registry));
+    }
     observe(ModuleStep::Module(ModuleBoundary::TypeFlow, module));
     if report_type_flow {
         let mut text = format!(

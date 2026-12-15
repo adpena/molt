@@ -780,6 +780,10 @@ pub(crate) fn molt_static_cells_bind_attached_body(
     };
     let names: Box<[&'static [u8]]> = registry.globals_of(id).iter().collect();
     debug_assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+    #[cfg(test)]
+    if !crate::tir_reference::admit_cell_binding(id, base_bits, names.len(), function_cells) {
+        return none;
+    }
     let Some(words) = crate::provenance::abi::mut_ptr::<NamespaceCellWord>(
         (shifted as u64) << GLOBAL_SLOT_BASE_SHIFT,
     ) else {
@@ -832,6 +836,24 @@ fn module_id(bits: u64) -> Option<u32> {
         .and_then(|id| u32::try_from(id).ok())
 }
 
+/// Lend the selected table for one operation. Do not re-enter the runtime
+/// with this borrow live, including for the by-name miss.
+#[inline]
+pub(crate) fn with_global_words<T>(
+    py: &PyToken<'_>,
+    module_id_bits: u64,
+    visit: impl FnOnce(&[NamespaceValueWord]) -> T,
+) -> T {
+    // Free-threaded execution has no safe unlocked slot read yet (a reader
+    // could retain a value a concurrent store just released): every site
+    // takes its by-name path there.
+    let words = module_id(module_id_bits)
+        .filter(|_| !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC)
+        .and_then(|layout| active_table(py, layout))
+        .map_or_else(|| unbound_slots(), |(_, table)| table.values.as_ref());
+    visit(words)
+}
+
 /// `GlobalSlotBase`: the slot words compiled reads of `module_id`'s globals
 /// use in this activation, as an inline int of the address shifted right by
 /// `GLOBAL_SLOT_BASE_SHIFT`. The executing frame's globals table when it uses
@@ -842,16 +864,7 @@ pub(crate) fn molt_global_slot_base_attached_body(
     _py: &crate::PyToken<'_>,
     module_id_bits: u64,
 ) -> u64 {
-    // Free-threaded execution has no safe unlocked slot read yet (a reader
-    // could retain a value a concurrent store just released): every site
-    // takes its by-name path there.
-    let words = module_id(module_id_bits)
-        .filter(|_| !molt_codegen_abi::MOLT_REFCOUNT_ATOMIC)
-        .and_then(|layout| active_table(_py, layout))
-        .map_or_else(
-            || unbound_slots().as_ptr(),
-            |(_, table)| table.values.as_ptr(),
-        );
+    let words = with_global_words(_py, module_id_bits, |words| words.as_ptr());
     let shifted = (words as usize as u64) >> GLOBAL_SLOT_BASE_SHIFT;
     MoltObject::from_int(shifted as i64).bits()
 }

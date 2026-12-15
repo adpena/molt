@@ -12,6 +12,9 @@ mod word;
 use crate::builtins::functions::attached_word_targets;
 use crate::test_support::RuntimeTestTransaction;
 use crate::{PyToken, dec_ref_bits, exception_pending};
+use molt_codegen_abi::{
+    GLOBAL_SLOT_BASE_SHIFT, NAMESPACE_SLOT_UNBOUND, NamespaceCellWord, NamespaceValueWord,
+};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use molt_ir::tir::call_targets::direct_boxed_runtime;
@@ -22,7 +25,8 @@ use molt_passes::tir::{
     Completion, ConstVal, Effect, ExecutionHost, OpCode, TirFunction, TirOp, TirType,
     execute_terminal,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 enum Returned {
     Object(u64),
@@ -78,6 +82,11 @@ struct Object(u64, Source);
 enum Source {
     Stable,
     Credit(usize),
+    /// An init-dominated read borrows its cell until namespace retirement.
+    StaticCell {
+        module: u32,
+        index: u32,
+    },
     /// Views never own the binding. A subsequent publication revokes
     /// every outstanding view of this address, even for identical bits.
     Home {
@@ -102,6 +111,8 @@ type Literals = RefCell<HashMap<u64, LiteralCells>>;
 struct Image<'doc> {
     program: Program<'doc>,
     initializers: &'doc [Option<molt_ir::FunctionId>],
+    layout: &'doc [Option<u32>],
+    blocks: Vec<OnceCell<Box<[AtomicU64]>>>,
     slots: &'doc molt_ir::code_slots::CodeSlotBindings,
     cells: Literals,
     // A frozen operation has one address throughout this observation. The
@@ -119,6 +130,41 @@ thread_local! {
 }
 
 impl Image<'_> {
+    /// A link-time cell block belongs to the whole observation, including
+    /// shutdown callbacks. Materialize it on its first relocation only.
+    fn block(&self, id: u32) -> Result<&[NamespaceCellWord], String> {
+        let index = id as usize;
+        let count = self
+            .layout
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("module {id} has no static cells"))?;
+        let words = self.blocks[index].get_or_init(|| {
+            (0..count)
+                .map(|_| AtomicU64::new(NAMESPACE_SLOT_UNBOUND))
+                .collect()
+        });
+        // SAFETY: NamespaceCellWord is repr(transparent) over AtomicU64.
+        // Only atomic operations access the words. The allocation is fixed
+        // until after the runtime retires every bound namespace.
+        Ok(unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len()) })
+    }
+
+    fn check_retired(&self) -> Result<(), String> {
+        for (id, row) in self.blocks.iter().enumerate() {
+            if let Some(words) = row.get()
+                && let Some(index) = words.iter().position(|word| {
+                    let bits = word.load(Ordering::Acquire);
+                    bits != NAMESPACE_SLOT_UNBOUND && bits != MoltObject::none().bits()
+                })
+            {
+                return Err(format!("module {id} cell {index} survived retirement"));
+            }
+        }
+        Ok(())
+    }
+
     /// The runtime ABI lends only a thread context to its trampoline.
     /// Pin the document borrow to this synchronous dynamic extent, through
     /// runtime shutdown (which may invoke Python finalizers).
@@ -263,6 +309,36 @@ extern "C" fn enter_tir(context: u64, closure: u64, address: u64, count: u64) ->
     }) as i64
 }
 
+fn slot_base<T>(words: &[T]) -> Result<u64, String> {
+    let address = crate::provenance::abi::expose_address(words.as_ptr());
+    let shifted = (address >> GLOBAL_SLOT_BASE_SHIFT) as i64;
+    if !molt_codegen_abi::fits_inline_int(shifted) {
+        return Err("slot address outside boxed range".into());
+    }
+    Ok(MoltObject::from_int(shifted).bits())
+}
+
+/// The runtime binding routine sees only ABI words. Check the relocation
+/// against the actual owner and layout before it can publish a pointer.
+pub(crate) fn admit_cell_binding(id: u32, base: u64, names: usize, functions: usize) -> bool {
+    if !executing_document() {
+        return true;
+    }
+    Image::current(|image| {
+        let admitted = image.block(id).is_ok_and(|block| {
+            names.checked_add(functions) == Some(block.len()) && slot_base(block).ok() == Some(base)
+        });
+        if !admitted {
+            image
+                .failure
+                .borrow_mut()
+                .get_or_insert_with(|| format!("invalid static cell binding for module {id}"));
+        }
+        Ok(admitted)
+    })
+    .unwrap_or(false)
+}
+
 /// The generator computes byte addresses. Limit its loads to the typed
 /// block borrowed by this operation. Never follow a guest-supplied address.
 struct SlotMemory<'a, 'py, T> {
@@ -324,6 +400,64 @@ impl molt_codegen_abi::module_ready::ReadyBuilder
     fn load_acquire(&mut self, address: u64, offset: i32) -> u64 {
         molt_codegen_abi::global_slot::SlotBuilder::load_word(self, address, offset)
     }
+}
+
+impl molt_codegen_abi::global_slot::SlotBuilder for SlotMemory<'_, '_, NamespaceValueWord> {
+    fn load_word(&mut self, address: u64, offset: i32) -> u64 {
+        self.at(address, offset).bits()
+    }
+    fn retain(&mut self, word: u64) {
+        crate::inc_ref_bits(self.py, word);
+    }
+}
+
+impl molt_codegen_abi::global_slot::SlotBuilder for SlotMemory<'_, '_, NamespaceCellWord> {
+    fn load_word(&mut self, address: u64, offset: i32) -> u64 {
+        self.at(address, offset).load(Ordering::Acquire)
+    }
+    fn retain(&mut self, word: u64) {
+        crate::inc_ref_bits(self.py, word);
+    }
+}
+
+impl molt_codegen_abi::static_cell::CellBuilder for SlotMemory<'_, '_, NamespaceCellWord> {
+    fn swap_word(&mut self, address: u64, offset: i32, value: u64, atomic: bool) -> u64 {
+        let order = if atomic {
+            Ordering::AcqRel
+        } else {
+            Ordering::Relaxed
+        };
+        self.at(address, offset).swap(value, order)
+    }
+    fn release(&mut self, word: u64) {
+        dec_ref_bits(self.py, word)
+    }
+}
+
+/// The shared body selects the cold continuation. Drop the borrow of
+/// the active dictionary before following it, since lookup may re-enter.
+fn read_global<T>(
+    py: &PyToken<'_>,
+    words: &[T],
+    base: u64,
+    index: u32,
+) -> Result<Option<u64>, String>
+where
+    for<'a, 'py> SlotMemory<'a, 'py, T>: molt_codegen_abi::global_slot::SlotBuilder<Word = u64>,
+{
+    if index as usize >= words.len() || slot_base(words)? != base {
+        return Err("invalid activation slot base or index".into());
+    }
+    let mut memory = SlotMemory {
+        py,
+        words,
+        machine: molt_codegen_abi::boxed_word::Evaluate,
+    };
+    let bits =
+        molt_codegen_abi::global_slot::generate_global_slot_read(&mut memory, base, index, |_| {
+            NAMESPACE_SLOT_UNBOUND
+        });
+    Ok((bits != NAMESPACE_SLOT_UNBOUND).then_some(bits))
 }
 
 struct Activation<'py, 'scope> {
@@ -676,6 +810,12 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
     fn validate(&self, word: Object) -> Result<(), String> {
         let live = match word.1 {
             Source::Stable => true,
+            Source::StaticCell { module, index } => Image::current(|image| {
+                Ok(image
+                    .block(module)?
+                    .get(index as usize)
+                    .is_some_and(|cell| cell.load(Ordering::Acquire) == word.0))
+            })?,
             Source::Credit(generation) => self
                 .credits
                 .get(&word.0)
@@ -786,12 +926,12 @@ impl ExecutionHost for Invocation<'_, '_> {
     fn export_results(&mut self, body: &TirFunction, words: &mut [Object]) -> Result<(), String> {
         for word in words {
             self.validate(*word)?;
-            if matches!(word.1, Source::Home { .. }) {
+            if matches!(word.1, Source::Home { .. } | Source::StaticCell { .. }) {
                 if body.drop_placement.complete {
                     let credit = self
                         .credits
                         .get(&word.0)
-                        .ok_or("returning an unretained home view")?;
+                        .ok_or("returning an unretained binding view")?;
                     word.1 = Source::Credit(credit.generation);
                 } else {
                     *word = self.retain(*word);
@@ -956,14 +1096,105 @@ impl ExecutionHost for Invocation<'_, '_> {
                 Effect::One(Object(pending, Source::Stable))
             });
         }
-        if op.opcode == OpCode::ModuleSlot {
-            let registry = crate::builtins::module_table::module_registry()
-                .ok_or("missing module registry")?;
-            let name = op.name(body.names()).ok_or("module slot without owner")?;
+        if op.opcode == OpCode::GlobalSlotBase {
+            let [layout] = args else {
+                return Err("expected global slot layout".into());
+            };
+            let bits = crate::builtins::namespace_slots::molt_global_slot_base_attached_body(
+                self.py, layout.0,
+            );
+            return self.finish_call(op, bits);
+        }
+        if matches!(
+            op.opcode,
+            OpCode::ModuleSlot
+                | OpCode::StaticCellBase
+                | OpCode::StaticCellLoad
+                | OpCode::StaticCellSet
+                | OpCode::GlobalSlotGet
+        ) {
+            use crate::builtins::{module_table, modules, namespace_slots};
+            use molt_codegen_abi::static_cell::{
+                generate_static_cell_load, generate_static_cell_store,
+            };
+            let registry = module_table::module_registry().ok_or("missing module registry")?;
+            let slot = op.global_slot();
+            let name = if let Some(slot) = slot {
+                body.names().resolve(slot.module)
+            } else {
+                op.name(body.names()).ok_or("module slot without owner")?
+            };
             let id = registry
                 .id_of(name)
                 .ok_or_else(|| format!("missing registry row {name}"))?;
-            return self.finish_call(op, MoltObject::from_int(i64::from(id)).bits());
+            if op.opcode == OpCode::ModuleSlot {
+                return self.finish_call(op, MoltObject::from_int(i64::from(id)).bits());
+            }
+            if op.opcode == OpCode::StaticCellBase {
+                let base = Image::current(|image| slot_base(image.block(id)?))?;
+                return self.finish_call(op, base);
+            }
+            let slot = slot.ok_or("absent global slot metadata")?;
+            let index = slot.index;
+            if op.opcode == OpCode::GlobalSlotGet {
+                let [base, module, key] = args else {
+                    return Err("expected global base, module and key".into());
+                };
+                let value = if slot.cell {
+                    Image::current(|image| read_global(self.py, image.block(id)?, base.0, index))?
+                } else {
+                    namespace_slots::with_global_words(
+                        self.py,
+                        MoltObject::from_int(i64::from(id)).bits(),
+                        |words| read_global(self.py, words, base.0, index),
+                    )?
+                };
+                let bits = value.unwrap_or_else(|| {
+                    modules::molt_module_get_global_attached_body(self.py, module.0, key.0)
+                });
+                return self.finish_call(op, bits);
+            }
+            return Image::current(|image| {
+                let words = image.block(id)?;
+                if index as usize >= words.len() {
+                    return Err("static cell outside module block".into());
+                }
+                let mut memory = SlotMemory {
+                    py: self.py,
+                    words,
+                    machine: molt_codegen_abi::boxed_word::Evaluate,
+                };
+                if op.opcode == OpCode::StaticCellLoad {
+                    let bits = generate_static_cell_load(index, |offset| {
+                        memory
+                            .at(words.as_ptr().addr() as u64, offset)
+                            .load(Ordering::Acquire)
+                    });
+                    if bits == NAMESPACE_SLOT_UNBOUND {
+                        return Err("static cell read before initialization".into());
+                    }
+                    let source = if MoltObject::from_bits(bits).is_ptr() {
+                        Source::StaticCell { module: id, index }
+                    } else {
+                        Source::Stable
+                    };
+                    return Ok(Effect::One(Object(bits, source)));
+                }
+                let [base, value] = args else {
+                    return Err("expected cell base and value".into());
+                };
+                if slot_base(words)? != base.0 {
+                    return Err("static cell base belongs to another module".into());
+                }
+                generate_static_cell_store(
+                    &mut memory,
+                    base.0,
+                    index,
+                    value.0,
+                    molt_codegen_abi::MOLT_REFCOUNT_ATOMIC,
+                );
+                self.finish_call(op, MoltObject::none().bits())
+            });
         }
         if op.opcode == OpCode::ModuleImportClosed {
             use crate::builtins::module_table;
@@ -1542,7 +1773,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
     let mut observations = 0usize;
     let mut difference = None;
     let mut reads = molt_ir::deterministic_hash::HashSet::default();
-    let verdict = replay_document(document, &target, |stage, program, slots| {
+    let verdict = replay_document(document, &target, |stage, program, slots, layout| {
         if program.changed_row().is_some_and(|id| !reads.contains(&id)) {
             // Until a previously read row changes, execution makes the
             // same selections. Keep the last real observation's read set.
@@ -1557,6 +1788,8 @@ fn guest_output_survives_optimization() -> Result<(), String> {
         let image = Image {
             program: Program::new(program)?,
             initializers: &initializers,
+            layout,
+            blocks: (0..layout.len()).map(|_| OnceCell::new()).collect(),
             slots,
             cells: Default::default(),
             methods: RefCell::default(),
@@ -1578,6 +1811,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             });
         });
         crate::builtins::module_table::check_document_retired()?;
+        image.check_retired()?;
         reads.clear();
         reads.extend(image.program.into_reads());
         reached.extend(image.reached.into_inner());
