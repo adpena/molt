@@ -2097,7 +2097,7 @@ owns dispatch capacity. The plan shows each engine family's instruction axes;
 | HF-1204 | tier2 |
 | HF-1205 | tier2 |
 | HF-1206 | post_v0_1 |
-| HF-1207 | tier2 |
+| HF-1207 | v0_1_blocking |
 | V1-01 | post_v0_1 |
 | V1-02 | tier2 |
 | V1-03 | post_v0_1 |
