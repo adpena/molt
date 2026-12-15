@@ -898,15 +898,14 @@ pub(crate) fn molt_select_selector_new_attached_body(
 fn new_registry(
     #[cfg(any(target_os = "linux", target_os = "android"))] epoll: Option<epoll::Handle>,
 ) -> u64 {
+    let allocate_id = || SELECTOR_FILENO_NEXT.fetch_add(1, AtomicOrdering::Relaxed);
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let fileno = epoll.as_ref().map(|handle| {
+    let fileno = epoll.as_ref().map_or_else(allocate_id, |handle| {
         use std::os::fd::AsRawFd;
         i64::from(handle.as_raw_fd())
     });
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let fileno: Option<i64> = None;
-    let fileno =
-        fileno.unwrap_or_else(|| SELECTOR_FILENO_NEXT.fetch_add(1, AtomicOrdering::Relaxed));
+    let fileno = allocate_id();
     let selector = Box::new(SelectorRegistry {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         epoll,
