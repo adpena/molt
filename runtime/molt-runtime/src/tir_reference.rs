@@ -1837,6 +1837,26 @@ impl ExecutionHost for Invocation<'_, '_> {
                 })?;
                 return self.finish_call(op, bits);
             }
+            (OpCode::TaskWait, _, [future]) => {
+                let task = self.poll.ok_or("no active poll")?;
+                let frame =
+                    crate::provenance::abi::mut_ptr::<u8>(task).ok_or("invalid poll frame")?;
+                let child = MoltObject::from_bits(future.0)
+                    .as_ptr()
+                    .ok_or("wait requires a future")?;
+                // SAFETY: poll_tir lends this frame through the invocation.
+                // The checked operand pins the child. Use the same admission
+                // as poll_future_value before lending it to the scheduler.
+                unsafe {
+                    if crate::object::object_poll_fn(child) == 0 {
+                        return Err("wait requires a pollable object".into());
+                    }
+                    crate::async_rt::generators_async::molt_sleep_register_attached_body(
+                        self.py, frame, child,
+                    );
+                }
+                return Ok(Effect::Done);
+            }
             (OpCode::StateSet | OpCode::StateYield, _, _) => {
                 crate::object::molt_obj_set_state_attached_body(
                     self.py,
