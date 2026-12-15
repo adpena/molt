@@ -1357,7 +1357,7 @@ def gate_environment(
     from tools.proof_queue_pkg.command_identity import CANONICAL_EXECUTION_ENV
 
     env = immutable_git_environment(os.environ)
-    from molt.dx import CargoTargetPlacement, RunContext
+    from molt.dx import RunContext
 
     # Gates receive the same caches, scratch and toolchain selection as every
     # DX child, including shells without a lane env.sh.
@@ -1366,7 +1366,6 @@ def gate_environment(
             env,
             create_dirs=create_dirs,
             force_default_keys=("TMPDIR", "TMP", "TEMP"),
-            cargo_target_placement=CargoTargetPlacement.ARTIFACT,
         )
     )
     # Gates are proof executions: bytecode a gate writes under src/ changes the

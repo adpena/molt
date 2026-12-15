@@ -694,11 +694,11 @@ def session_targets_dir(target_root: Path) -> Path:
     return target_root / "sessions"
 
 
-def _checkout_cargo_target(artifact: Path, source: Path, *, reusable: bool) -> Path:
+def _checkout_cargo_target(artifact: Path, source: Path, *, hot: bool) -> Path:
     if artifact == source:
         return artifact / "target"
     relative = ("target", "checkouts", checkout_component(source))
-    if reusable:
+    if hot:
         from molt.default_paths import hot_path
 
         return hot_path(artifact, *relative)
@@ -714,15 +714,9 @@ def checkout_cargo_target_roots(
     source = source_root.expanduser().resolve()
     return tuple(
         dict.fromkeys(
-            _checkout_cargo_target(artifact, source, reusable=reusable)
-            for reusable in (False, True)
+            _checkout_cargo_target(artifact, source, hot=hot) for hot in (False, True)
         )
     )
-
-
-class CargoTargetPlacement(StrEnum):
-    DEVELOPMENT = "development"
-    ARTIFACT = "artifact"
 
 
 def cargo_target_dir_for_artifact_root(
@@ -730,36 +724,17 @@ def cargo_target_dir_for_artifact_root(
     session_id: str | None,
     *,
     source_root: Path,
-    env: Mapping[str, str] | None = None,
-    placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
 ) -> Path:
-    """Select persistent Cargo intermediates for one source checkout.
+    """The binding, never a stale target on a previous volume, owns placement.
 
-    Local targets already belong to their checkout. Shared artifact roots need
-    the same stable checkout identity used by uv environments. Reusable
-    development targets benefit from the hot volume's compiler cache. Pinned
-    graphs and shared gate campaigns use the artifact volume. When
-    selecting for a build environment, an existing target stays where it is;
-    a new one takes the hot coordinate, or the same checkout coordinate on
-    the artifact volume when the hot volume could not admit it even after
-    its reclaim (``disk_capacity.place_cargo_target``, a dry run). Selection
-    writes, deletes and refuses nothing: the Cargo launch admits capacity and
-    applies the reclaim (HF-1047).
-    Inventory omits the environment to address the default regardless of
-    current capacity.
+    Retirement still inventories both coordinates. Cargo populates the selected
+    target itself, without relocating mutable state or invalidating live users.
     """
-    artifact = artifact_root.expanduser().resolve()
-    source = source_root.expanduser().resolve()
-    reusable = placement is CargoTargetPlacement.DEVELOPMENT and not session_id
-    target = _checkout_cargo_target(artifact, source, reusable=reusable)
-    if env is not None and reusable and not target.is_relative_to(artifact):
-        from molt.disk_capacity import place_cargo_target
-
-        target = place_cargo_target(
-            (target, _checkout_cargo_target(artifact, source, reusable=False)),
-            env=env,
-            artifact_root=artifact,
-        )
+    target = _checkout_cargo_target(
+        artifact_root.expanduser().resolve(),
+        source_root.expanduser().resolve(),
+        hot=False,
+    )
     return session_scoped_target_dir(target, session_id)
 
 
@@ -768,7 +743,6 @@ def cargo_target_dir_for_environment(
     env: Mapping[str, str],
     *,
     source_root: Path,
-    placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
 ) -> Path:
     """Resolve checkout targets with the canonical session provenance markers."""
 
@@ -776,7 +750,7 @@ def cargo_target_dir_for_environment(
     if not session_id or generated_session_id(env):
         session_id = None
     return cargo_target_dir_for_artifact_root(
-        artifact_root, session_id, source_root=source_root, env=env, placement=placement
+        artifact_root, session_id, source_root=source_root
     )
 
 
@@ -2364,7 +2338,6 @@ def project_cargo_target_dir(
     env: Mapping[str, str],
     *,
     session_scoped: bool = True,
-    placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
 ) -> Path:
     """Return the Cargo target a Molt command builds ``project_root`` into.
 
@@ -2390,13 +2363,9 @@ def project_cargo_target_dir(
     if target is None:
         root = project_cargo_target_base(project, env)
         target = (
-            cargo_target_dir_for_environment(
-                root, env, source_root=project, placement=placement
-            )
+            cargo_target_dir_for_environment(root, env, source_root=project)
             if session_scoped
-            else cargo_target_dir_for_artifact_root(
-                root, None, source_root=project, env=env, placement=placement
-            )
+            else cargo_target_dir_for_artifact_root(root, None, source_root=project)
         )
     _require_external_path("CARGO_TARGET_DIR", target, env, repo_root=project)
     return target
@@ -2762,7 +2731,6 @@ class RunContext:
         create_dirs: bool = True,
         force_default_keys: Collection[str] = (),
         admit_toolchain_root: bool = True,
-        cargo_target_placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
     ) -> ProcessEnvironment:
         env = ProcessEnvironmentBuilder(os.environ if base is None else base)
         try:
@@ -2847,8 +2815,6 @@ class RunContext:
                     ext_root,
                     target_session_id,
                     source_root=self.root,
-                    env=env,
-                    placement=cargo_target_placement,
                 )
             )
         install_default("MOLT_DIFF_CARGO_TARGET_DIR", env["CARGO_TARGET_DIR"])
