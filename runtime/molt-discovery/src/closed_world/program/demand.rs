@@ -2089,7 +2089,7 @@ impl DemandTransfers {
             {
                 self.evaluations += 1;
             }
-            let (mut scans, reads) = module.scan_owners_observed(&[query], evaluation)?;
+            let (mut scans, reads) = module.scan_owners_observed(Some(id), &[query], evaluation)?;
             DemandTransfer {
                 scan: Arc::new(scans.pop().expect("one scheduled body")),
                 reads,

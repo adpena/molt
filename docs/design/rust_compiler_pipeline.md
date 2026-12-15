@@ -582,6 +582,15 @@ Measure provider settling and actual demand solves separately. A replay
 still visits a catalog but avoids solving it. Namespace closure, lowering
 planning and graph projection are disjoint intervals inside discovery.
 
+Run `ce77ab92` at `bb1685a060` verified the previously panicking entry
+through lift. SQLGlot took 124.490 s to its partial result, including
+120.968 s in 16 catalog visits (14 actual solves), 0.361 s in namespace
+closure, 0.910 s planning and 0.018 s projecting the graph. There were
+5,555 initializer solves. The two runs do not isolate a speedup. Hello
+had seven solves in nine visits and 12 initializer solves. The benchmark
+optimizer reported 123 range refusals and zero activation-place joins
+on admitted fragments in 65 partial programs (17.010 s).
+
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
 This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
@@ -3277,7 +3286,16 @@ The public module-graph query can reuse a source and its binding result inside
 the build's Rust frontend process. Syntax admission retains the exact target and
 source generation in an `Arc<ProgramSource>`. A demanded body builds its immutable
 module tables on first access. Queued bodies from the same source can share the
-initializer solve. A changed file triggers digest validation against the caller's
+initializer solve even when the worklist alternates between modules.
+The previous single slot evicted a live fixpoint on every source switch.
+Each operation now owns at most one ordinary fixpoint per reached module.
+A module index selects a candidate. The source generation, policy inputs
+and observed callback reads must still agree. Contextual argument values
+remain separate solves. Compare [rustc queries](https://rustc-dev-guide.rust-lang.org/query.html)
+(MIT/Apache-2.0) and the hybrid incrementality paper above. Reordering
+the demand queue cannot prove that an earlier module is finished.
+
+A changed file triggers digest validation against the caller's
 snapshot. A weak reference allows a withdrawn or superseded source to be released.
 
 A transfer contains the owner’s declaration, result provenance, calls, argument

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use super::{ProgramModule, ProgramSource};
+use super::{ModuleId, ProgramModule, ProgramSource};
 use crate::TargetMinor;
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ScanUnit, UnitScan, scan_unit};
@@ -169,11 +169,14 @@ pub enum OwnerQueryError {
     },
 }
 
-/// Most recent context-free local evaluation. Bounded to one active source,
-/// and detached from the temporary views used by each request.
+/// One context-free fixpoint per reached module in this operation. A module
+/// id selects a candidate only. Source generation and observed policy reads
+/// establish equivalence. Standalone owner requests share one anonymous slot.
+/// No borrowed module views or contextual argument valuations survive.
 #[derive(Default)]
 pub struct OwnerEvaluationCache {
-    retained: Option<ResidentEvaluation>,
+    retained: HashMap<Option<ModuleId>, ResidentEvaluation>,
+    contextual_solves: u64,
     initializer_solves: u64,
     foreign_slots: Vec<Box<str>>,
     normal_result_reads: molt_python_identity::IdentityMask,
@@ -186,6 +189,10 @@ impl OwnerEvaluationCache {
 
     pub fn foreign_slots(&self) -> &[Box<str>] {
         &self.foreign_slots
+    }
+
+    pub fn contextual_solves(&self) -> u64 {
+        self.contextual_solves
     }
 
     pub fn initializer_solves(&self) -> u64 {
@@ -218,7 +225,7 @@ impl ProgramModule<'_, '_> {
         queries: &[OwnerQuery<'_>],
         cache: &mut OwnerEvaluationCache,
     ) -> Result<Vec<UnitScan>, OwnerQueryError> {
-        let (result, reads) = self.scan_owners_observed(queries, cache)?;
+        let (result, reads) = self.scan_owners_observed(None, queries, cache)?;
         if queries.is_empty() {
             cache.foreign_slots.clear();
             cache.normal_result_reads = Default::default();
@@ -242,6 +249,7 @@ impl ProgramModule<'_, '_> {
     /// Only an external scan request needs the spelling projection above.
     pub(super) fn scan_owners_observed(
         &self,
+        slot: Option<ModuleId>,
         queries: &[OwnerQuery<'_>],
         cache: &mut OwnerEvaluationCache,
     ) -> Result<(Vec<UnitScan>, PolicyReads), OwnerQueryError> {
@@ -262,7 +270,7 @@ impl ProgramModule<'_, '_> {
         // A contextual solve does not consume the previous ordinary
         // evaluator. Its dependencies must not include that unrelated work.
         let prior = if queries.iter().any(|query| query.arguments.is_empty()) {
-            cache.retained.take()
+            cache.retained.remove(&slot)
         } else {
             None
         };
@@ -343,6 +351,7 @@ impl ProgramModule<'_, '_> {
                     ..*self.policy
                 };
                 cache.initializer_solves += 1;
+                cache.contextual_solves += 1;
                 scan(&mut ModuleEvaluation::observing(
                     &source.tree,
                     source.table(),
@@ -355,12 +364,15 @@ impl ProgramModule<'_, '_> {
         let retained = shared.map(ModuleEvaluation::retain);
         let reads = log.finish();
         if let Some(solved) = retained {
-            cache.retained = Some(ResidentEvaluation {
-                source: Arc::downgrade(source),
-                inputs: UnitPolicyInputs::observed(self.policy, &reads),
-                reads: reads.clone(),
-                solved,
-            });
+            cache.retained.insert(
+                slot,
+                ResidentEvaluation {
+                    source: Arc::downgrade(source),
+                    inputs: UnitPolicyInputs::observed(self.policy, &reads),
+                    reads: reads.clone(),
+                    solved,
+                },
+            );
         }
         Ok((result, reads))
     }
