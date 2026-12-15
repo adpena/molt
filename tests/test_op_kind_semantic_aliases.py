@@ -88,7 +88,7 @@ def test_typed_runtime_spellings_require_their_actual_semantic_family():
         ],
         "EXCEPTION": ["exception_pending"],
         "DETERMINISTIC_LIFETIME": ["free", "custody_end", "delete_var"],
-        "ITERABLE_PROTOCOL": ["get_iter", "for_iter_start", "for_iter_end"],
+        "ITERABLE_PROTOCOL": ["iter", "for_iter_start", "for_iter_end"],
     }
     profiles = target_runtime_requirement_masks(data)
     for family, spellings in families.items():

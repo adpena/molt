@@ -3479,7 +3479,7 @@ def test_alias_slot_observation_delegates_to_generated_table() -> None:
     }
     expected_typed_store = {"StoreAttr"}
     expected_transparent = {"Copy"}
-    expected_never = {"CheckException", "DecRef", "IncRef"}
+    expected_never = {"CheckException", "CustodyEnd", "DecRef", "IncRef"}
     assert set(data["alias_slot_direct_observer_opcodes"]) == expected_direct
     assert set(data["alias_slot_typed_store_opcodes"]) == expected_typed_store
     assert set(data["alias_transparent_copy_opcodes"]) == {"Copy"}
@@ -4185,6 +4185,8 @@ def test_primitive_operator_cases_cover_rust_projection() -> None:
         "Shl",
         "Shr",
         "BitNot",
+        "GetIter",
+        "IterNextUnboxed",
     }
     rust = gen.render_rs(data)
     assert "fn scalar_type(" not in rust
@@ -6911,7 +6913,7 @@ def test_preserved_iterator_requires_the_generated_iterable_protocol():
     data = _gen().load_table()
     namespace = {}
     exec(_gen().render_py(data), namespace)
-    for kind in ("iter", "get_iter", "iter_next", "iter_next_unboxed", "for_iter"):
+    for kind in ("iter", "iter_next", "iter_next_unboxed", "for_iter"):
         assert kind in data["simpleir_iterable_protocol_semantics_kinds"]
         assert kind not in data["simpleir_runtime_neutral_semantics_kinds"]
         assert namespace["SIMPLEIR_RUNTIME_KIND_REQUIREMENTS"][kind] & (1 << 5)
