@@ -287,14 +287,16 @@ impl PassManager {
             capture_pass_facts.then(|| super::pass_delta::FactProfile::capture(func));
 
         let mut am = AnalysisManager::with_environment(environment);
-        // `None` in release builds; in debug builds, which post-pipeline
-        // contracts the IR met before the next pass. A contract the pipeline
-        // has not yet established blames no pass.
-        let mut held = cfg!(debug_assertions).then(|| {
-            self.contracts
+        // A contract is a function of the typed body under this pipeline's
+        // fixed environment and target. Start with the rollback snapshot.
+        // Keep only the last distinct body and its contract results.
+        let mut checked = cfg!(debug_assertions).then(|| {
+            let held = self
+                .contracts
                 .iter()
                 .map(|c| c.violation(environment, func, &self.target_info).is_none())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (std::borrow::Cow::Borrowed(&snapshot), held)
         });
 
         for (position, p) in self.passes.iter().enumerate() {
@@ -354,12 +356,10 @@ impl PassManager {
                 assert_analyses_fresh(func, &mut am, p.id());
             }
 
-            // Debug builds (the dev backend daemon and `cargo test`) check
-            // the IR contracts after every pass that may mutate: once the IR
-            // verifies, a pass that breaks it fails under its own name.
-            // Release builds keep the single post-pipeline check below.
-            if let Some(held) = held.as_mut()
-                && mutation_class != Mutates::ReadOnly
+            // A pass can misreport both its mutation class and its counts.
+            // Reuse the check only on equality of the actual contract input.
+            if let Some((previous, held)) = checked.as_mut()
+                && previous.as_ref() != func
             {
                 for (contract, held) in self.contracts.iter().zip(held.iter_mut()) {
                     match contract.violation(environment, func, &self.target_info) {
@@ -372,6 +372,7 @@ impl PassManager {
                         violation => *held = violation.is_none(),
                     }
                 }
+                *previous = std::borrow::Cow::Owned(func.clone());
                 if trace_this {
                     let held: Vec<_> = self.contracts.iter().zip(held.iter()).collect();
                     eprintln!("[TIR-CONTRACT] {} after {}: {held:?}", func.name, p.id());
@@ -1102,9 +1103,8 @@ fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pas
 // TIR dump artifact (moved verbatim from the legacy run_pipeline)
 // ---------------------------------------------------------------------------
 
-/// A post-pipeline contract that debug builds check after every pass that
-/// may mutate. Each is tracked on its own, so a contract the pipeline
-/// establishes late blames no earlier pass.
+/// Debug builds check each contract independently on changed bodies.
+/// A contract established late in the pipeline blames no earlier pass.
 #[derive(Clone, Copy, Debug)]
 enum Contract {
     /// `verify_function` and the exception-region verifier.
@@ -1662,7 +1662,9 @@ mod tests {
                 .iter()
                 .all(|c| c.violation(&Default::default(), &func, &tti).is_none())
         );
-        let breaks = pass(PassId::Dce, Mutates::OpsOnly, |_, func, _, _| {
+        // Both mutation metadata and counters lie. The actual body must
+        // still identify DCE after the unchanged GVN input.
+        let breaks = pass(PassId::Dce, Mutates::ReadOnly, |_, func, _, _| {
             let entry = func.entry_block;
             func.block_mut(entry).terminator = Terminator::Return {
                 values: vec![ValueId(9_999)],

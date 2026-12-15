@@ -1622,6 +1622,13 @@ each suite and merge by the fraction already sampled, up to 200 programs.
 This keeps discovery order and prior verdicts out of selection. Report the
 sample separately from the full run.
 
+In debug builds the pass manager checks structural validity and async
+work coverage against the last checked body under the same target and
+environment. Exact typed equality reuses those results. Even a pass
+declared read-only with zero counters must reestablish them if it changed
+the body. The observer still sees every pass boundary, including unchanged
+ones. The final pipeline checks remain independent.
+
 Use the same differential entry for three questions on a file list.
 
 * Route with `--tir-reference --tir-scope final --json-output before.json`.
