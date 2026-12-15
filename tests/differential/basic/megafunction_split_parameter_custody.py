@@ -3,9 +3,7 @@
 Witness for the custody end that `megafunction_split.rs` emits in the stub: the
 frame holds each transferred parameter, so the stub's own reference ends there.
 The body below is long enough at top level to cross the split threshold
-(2000 SimpleIR operations). It returns no value, so the split's status
-protocol covers its exit; a value return would keep the body whole
-("kept ... whole: InteriorReturn"). CPython oracle: the argument dies when the call
+(2000 SimpleIR operations). CPython oracle: the argument dies when the call
 returns and its last holder releases it.
 """
 
@@ -18,7 +16,7 @@ class Token:
         print("finalized", self.name)
 
 
-def long_body(token, a, b, c, d, out):
+def long_body(token, a, b, c, d):
     total = 0
     total = total + a * 1 + b - c + d * a - b + 0
     total = total + a * 2 + b - c + d * a - b + 1
@@ -321,10 +319,8 @@ def long_body(token, a, b, c, d, out):
     total = total + a * 5 + b - c + d * a - b + 298
     total = total + a * 6 + b - c + d * a - b + 299
     print("name", token.name)
-    out.append(total)
+    return total
 
 
-results = []
-long_body(Token("argument"), 1, 2, 3, 4, results)
-print("total", results[0])
+print("total", long_body(Token("argument"), 1, 2, 3, 4))
 print("after call")
