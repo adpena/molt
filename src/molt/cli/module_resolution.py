@@ -21,14 +21,8 @@ if TYPE_CHECKING:
     from molt.cli.python_import_resolution import LocalPythonModuleResolver
     from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
 
-from molt._python_release_generated import (
-    CPYTHON_C_MODULES,
-    ABSENT_STDLIB_ROOTS_BY_TARGET,
-)
-from molt._stdlib_members_generated import (
-    CPYTHON_RUNTIME_IMPORTS,
-    CPYTHON_SOURCE_MODULES,
-)
+from molt._python_release_generated import CPYTHON_C_MODULES
+from molt._stdlib_members_generated import STDLIB_INDEX
 from molt.backend_protocol_generated import StdlibMember
 from molt.cli import module_source as _module_source
 from molt.cli.python_import_topology import ExactEntryKind, PythonImportTopology
@@ -839,9 +833,7 @@ class _ModuleResolutionCache:
         return self.canonical_provider_exclusions[context]
 
     def __post_init__(self) -> None:
-        from molt.python_interpreter import target_release_request
-
-        self._source_release = target_release_request(self.target_python).selector
+        self._stdlib = STDLIB_INDEX[self.target_python.short]
         if self.module_root_aliases is None:
             self.module_root_aliases = _module_root_aliases_from_env(
                 import_topology=self.import_topology
@@ -927,30 +919,27 @@ class _ModuleResolutionCache:
         member = self.upstream_sources.get(path)
         if member is None:
             return ()
-        return CPYTHON_RUNTIME_IMPORTS.get((self._source_release, member), ())
+        return self._stdlib.upstream[member].runtime_imports
 
     def upstream_children(self, package: str) -> frozenset[str]:
-        release = self._source_release
         return frozenset(
             module.rpartition(".")[2]
-            for module in CPYTHON_SOURCE_MODULES[release]
+            for module in self._stdlib.upstream
             if module.rpartition(".")[0] == package
         )
 
     def _stdlib_source(self, module: str, root: Path) -> Path | None:
         from molt.uv_environment import managed_stdlib_root
 
-        release = self._source_release
-        if (
-            module.partition(".")[0]
-            in ABSENT_STDLIB_ROOTS_BY_TARGET[self.target_python.short]
-        ):
+        if module.partition(".")[0] in self._stdlib.absent_roots:
             return None
-        if module not in CPYTHON_SOURCE_MODULES[release]:
+        member = self._stdlib.upstream.get(module)
+        if member is None:
             return self._python_resolver([root]).source_for_module(module)
+        release = self._stdlib.release
         if self._managed_lib is None:
             self._managed_lib = managed_stdlib_root(compiler_source_root(), release)
-        path = self._managed_lib / CPYTHON_SOURCE_MODULES[release][module]
+        path = self._managed_lib / member.relative
         if path not in self.upstream_sources:
             digest = self.syntax_facts.admit_stdlib_member(
                 self.target_python.minor,
@@ -1021,8 +1010,7 @@ class _ModuleResolutionCache:
                     if (
                         source is None
                         and stdlib_root in candidate_roots
-                        and module_name
-                        in CPYTHON_SOURCE_MODULES.get(self._source_release, ())
+                        and module_name in self._stdlib.upstream
                     ):
                         parent = module_name.rpartition(".")[0]
                         if not parent or stdlib_root.joinpath(
@@ -1069,7 +1057,7 @@ class _ModuleResolutionCache:
         if module_name.startswith("molt.stdlib."):
             if (
                 module_name.removeprefix("molt.stdlib.").partition(".")[0]
-                in ABSENT_STDLIB_ROOTS_BY_TARGET[self.target_python.short]
+                in self._stdlib.absent_roots
             ):
                 return ()
             return self._python_resolver([stdlib_root]).package_locations(
@@ -1515,10 +1503,7 @@ def _roots_for_module(
 ) -> list[Path]:
     # A release difference removes only the SDK candidate. User sources and
     # explicitly mapped roots still resolve under normal Python precedence.
-    if (
-        module_name.partition(".")[0]
-        in ABSENT_STDLIB_ROOTS_BY_TARGET[target_python.short]
-    ):
+    if module_name.partition(".")[0] in STDLIB_INDEX[target_python.short].absent_roots:
         return [root for root in roots if root != stdlib_root]
     if _is_stdlib_module(module_name, stdlib_allowlist):
         if module_name == "test.tokenizedata" or module_name.startswith(

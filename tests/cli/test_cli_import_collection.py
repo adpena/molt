@@ -4555,7 +4555,7 @@ def test_unresolved_core_module_fails_naming_its_reason(tmp_path: Path) -> None:
         cli_module_stdlib_policy._ensure_core_stdlib_modules(
             {},
             empty_stdlib,
-            import_topology=cli_module_resolution.PythonImportTopology(),
+            resolver=cli_module_resolution._ModuleResolutionCache(),
         )
     assert excinfo.value.reason is cli_models.ModuleReason.CORE_REQUIRED
     assert excinfo.value.module == "builtins"
@@ -4643,7 +4643,7 @@ def test_every_stdlib_profile_resolves_its_whole_core_set(profile: str) -> None:
         module_graph,
         cli_module_resolution._stdlib_root_path(),
         profile,
-        import_topology=cli_module_resolution.PythonImportTopology(),
+        resolver=cli_module_resolution._ModuleResolutionCache(),
     )
     assert core
     assert set(core) <= module_graph.keys()
@@ -4952,7 +4952,7 @@ def _discover_with_core_modules(entry: Path) -> dict[str, Path]:
     cli_module_stdlib_policy._ensure_core_stdlib_modules(
         module_graph,
         stdlib_root,
-        import_topology=cli_module_resolution.PythonImportTopology(),
+        resolver=cli_module_resolution._ModuleResolutionCache(),
     )
     core_paths = [
         path
@@ -19695,7 +19695,7 @@ def test_spawn_entry_override_not_required_for_plain_script(tmp_path: Path) -> N
     cli_module_stdlib_policy._ensure_core_stdlib_modules(
         module_graph,
         stdlib_root,
-        import_topology=cli_module_resolution.PythonImportTopology(),
+        resolver=cli_module_resolution._ModuleResolutionCache(),
     )
     core_paths = [
         path
