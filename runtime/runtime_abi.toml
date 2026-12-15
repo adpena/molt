@@ -4222,7 +4222,6 @@ type = 3
 
 [[import]]
 name = "get_attr_name_default"
-return_contract = "owned_object"
 type = 4
 
 [[import]]
@@ -8032,7 +8031,6 @@ kinds = [
   "slice",
   "slice_new",
   "list_from_range",
-  "range_new",
   "list_insert",
   "dict_get",
   "dict_str_int_inc",

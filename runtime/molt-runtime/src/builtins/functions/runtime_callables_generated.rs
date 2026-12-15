@@ -2322,6 +2322,7 @@ macro_rules! attached_word_targets {
         GeneratorThrowMethod(a0, a1) -> u64 = "molt_generator_throw_method__molt_context_66fa900595616b00",
         GenericAliasNew(a0, a1) -> u64 = "molt_generic_alias_new__molt_context_66fa900595616b00",
         GetAttrName(a0, a1) -> u64 = "molt_get_attr_name__molt_context_66fa900595616b00",
+        GetAttrNameDefault(a0, a1, a2) -> u64 = "molt_get_attr_name_default__molt_context_66fa900595616b00",
         GetAwaitable(a0) -> u64 = "molt_get_awaitable__molt_context_66fa900595616b00",
         Getargv() -> u64 = "molt_getargv__molt_context_66fa900595616b00",
         GetattrBuiltin(a0, a1, a2) -> u64 = "molt_getattr_builtin__molt_context_66fa900595616b00",

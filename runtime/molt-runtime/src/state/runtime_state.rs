@@ -137,6 +137,15 @@ pub(crate) struct StatefulLocalSlot {
     pub(crate) cell: Option<usize>,
 }
 
+/// A native poll has a unique entry address. Interpreted bodies share
+/// a trampoline, so their identity is the document's function slot.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PollOwner {
+    Compiled(u64),
+    #[cfg(test)]
+    Interpreted(molt_ir::FunctionId),
+}
+
 /// Immutable public-locals layout registered for one stateful poll target:
 /// generators, coroutines, async generators and generator expressions alike.
 /// One shared layout owns one reference to every name until its final lease
@@ -465,7 +474,7 @@ pub(crate) struct RuntimeState {
     pub(crate) types: TypesRuntimeState,
     pub(crate) sys_ext: SysRuntimeState,
     pub(crate) c_api_module: Mutex<CApiModuleRuntimeState>,
-    pub(crate) stateful_locals: Mutex<HashMap<u64, Arc<StatefulLocalsLayout>>>,
+    pub(crate) stateful_locals: Mutex<HashMap<PollOwner, Arc<StatefulLocalsLayout>>>,
     pub(crate) weakrefs: Mutex<WeakRefRegistry>,
     pub(crate) exit_registry: Mutex<ExitRegistry>,
     pub(crate) abc_invalidation_counter: AtomicU64,

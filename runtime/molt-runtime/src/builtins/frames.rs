@@ -38,7 +38,7 @@ pub(crate) use activation::{
 #[cfg(test)]
 pub(crate) use activation::{
     molt_frame_cell_publish_attached_body, molt_frame_locals_begin_attached_body,
-    molt_stateful_locals_register_attached_body,
+    register_stateful_locals,
 };
 pub(crate) use bindings::{
     FramePlan, FrameRelease, frame_argument_zero, frame_bindings_detach, frame_bindings_visit,

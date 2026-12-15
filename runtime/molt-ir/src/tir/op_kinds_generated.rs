@@ -50991,6 +50991,7 @@ pub mod runtime_calls {
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum RuntimeCall {
         DictSet,
+        GetAttrNameDefault,
         Iter,
         ModuleCacheDel,
         ModuleCacheGet,
@@ -51002,6 +51003,7 @@ pub mod runtime_calls {
         ModuleGetName,
         ModuleImportFrom,
         ModuleSetAttr,
+        RangeNew,
         StringFormat,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51020,6 +51022,7 @@ pub mod runtime_calls {
     impl RuntimeCall {
         pub const ALL: &'static [Self] = &[
             Self::DictSet,
+            Self::GetAttrNameDefault,
             Self::Iter,
             Self::ModuleCacheDel,
             Self::ModuleCacheGet,
@@ -51031,11 +51034,13 @@ pub mod runtime_calls {
             Self::ModuleGetName,
             Self::ModuleImportFrom,
             Self::ModuleSetAttr,
+            Self::RangeNew,
             Self::StringFormat,
         ];
         pub const fn from_op(kind: OpKind) -> Option<Self> {
             match kind {
                 OpKind::DictSet => Some(Self::DictSet),
+                OpKind::GetAttrNameDefault => Some(Self::GetAttrNameDefault),
                 OpKind::Iter | OpKind::GetIter => Some(Self::Iter),
                 OpKind::ModuleCacheDel => Some(Self::ModuleCacheDel),
                 OpKind::ModuleCacheGet => Some(Self::ModuleCacheGet),
@@ -51047,6 +51052,7 @@ pub mod runtime_calls {
                 OpKind::ModuleGetName => Some(Self::ModuleGetName),
                 OpKind::ModuleImportFrom => Some(Self::ModuleImportFrom),
                 OpKind::ModuleSetAttr => Some(Self::ModuleSetAttr),
+                OpKind::RangeNew => Some(Self::RangeNew),
                 OpKind::StringFormat => Some(Self::StringFormat),
                 _ => None,
             }
@@ -51091,6 +51097,7 @@ pub mod runtime_calls {
         pub const fn op_kinds(self) -> &'static [OpKind] {
             match self {
                 Self::DictSet => &[OpKind::DictSet],
+                Self::GetAttrNameDefault => &[OpKind::GetAttrNameDefault],
                 Self::Iter => &[OpKind::Iter, OpKind::GetIter],
                 Self::ModuleCacheDel => &[OpKind::ModuleCacheDel],
                 Self::ModuleCacheGet => &[OpKind::ModuleCacheGet],
@@ -51102,12 +51109,14 @@ pub mod runtime_calls {
                 Self::ModuleGetName => &[OpKind::ModuleGetName],
                 Self::ModuleImportFrom => &[OpKind::ModuleImportFrom],
                 Self::ModuleSetAttr => &[OpKind::ModuleSetAttr],
+                Self::RangeNew => &[OpKind::RangeNew],
                 Self::StringFormat => &[OpKind::StringFormat],
             }
         }
         pub const fn op(self) -> OpKind {
             match self {
                 Self::DictSet => OpKind::DictSet,
+                Self::GetAttrNameDefault => OpKind::GetAttrNameDefault,
                 Self::Iter => OpKind::Iter,
                 Self::ModuleCacheDel => OpKind::ModuleCacheDel,
                 Self::ModuleCacheGet => OpKind::ModuleCacheGet,
@@ -51119,12 +51128,14 @@ pub mod runtime_calls {
                 Self::ModuleGetName => OpKind::ModuleGetName,
                 Self::ModuleImportFrom => OpKind::ModuleImportFrom,
                 Self::ModuleSetAttr => OpKind::ModuleSetAttr,
+                Self::RangeNew => OpKind::RangeNew,
                 Self::StringFormat => OpKind::StringFormat,
             }
         }
         pub const fn function(self) -> RuntimeFn {
             match self {
                 Self::DictSet => RuntimeFn::DictSet,
+                Self::GetAttrNameDefault => RuntimeFn::GetAttrNameDefault,
                 Self::Iter => RuntimeFn::IterChecked,
                 Self::ModuleCacheDel => RuntimeFn::ModuleCacheDel,
                 Self::ModuleCacheGet => RuntimeFn::ModuleCacheGet,
@@ -51136,6 +51147,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => RuntimeFn::ModuleGetName,
                 Self::ModuleImportFrom => RuntimeFn::ModuleImportFrom,
                 Self::ModuleSetAttr => RuntimeFn::ModuleSetAttr,
+                Self::RangeNew => RuntimeFn::RangeNew,
                 Self::StringFormat => RuntimeFn::FormatBuiltin,
             }
         }
@@ -51145,6 +51157,10 @@ pub mod runtime_calls {
                 Self::DictSet => RuntimeBoxedAbi {
                     function: RuntimeFn::DictSet,
                     result: RuntimeBoxedReturn::BorrowedValue,
+                },
+                Self::GetAttrNameDefault => RuntimeBoxedAbi {
+                    function: RuntimeFn::GetAttrNameDefault,
+                    result: RuntimeBoxedReturn::OwnedValue,
                 },
                 Self::Iter => RuntimeBoxedAbi {
                     function: RuntimeFn::IterChecked,
@@ -51190,6 +51206,10 @@ pub mod runtime_calls {
                     function: RuntimeFn::ModuleSetAttr,
                     result: RuntimeBoxedReturn::OwnedValue,
                 },
+                Self::RangeNew => RuntimeBoxedAbi {
+                    function: RuntimeFn::RangeNew,
+                    result: RuntimeBoxedReturn::OwnedValue,
+                },
                 Self::StringFormat => RuntimeBoxedAbi {
                     function: RuntimeFn::FormatBuiltin,
                     result: RuntimeBoxedReturn::OwnedValue,
@@ -51201,6 +51221,7 @@ pub mod runtime_calls {
             use crate::tir::ops::OpCode;
             (match self {
                 Self::DictSet => OpCode::StoreIndex,
+                Self::GetAttrNameDefault => OpCode::LoadAttr,
                 Self::Iter => OpCode::GetIter,
                 Self::ModuleCacheDel => OpCode::ModuleCacheDel,
                 Self::ModuleCacheGet => OpCode::ModuleCacheGet,
@@ -51212,6 +51233,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => OpCode::ModuleGetName,
                 Self::ModuleImportFrom => OpCode::ModuleImportFrom,
                 Self::ModuleSetAttr => OpCode::ModuleSetAttr,
+                Self::RangeNew => OpCode::CallBuiltin,
                 Self::StringFormat => OpCode::CallRuntime,
             })
             .definition()
@@ -51220,6 +51242,7 @@ pub mod runtime_calls {
         pub const fn exception_protocol(self) -> RuntimeExceptionProtocol {
             match self {
                 Self::DictSet => RuntimeExceptionProtocol::PendingException,
+                Self::GetAttrNameDefault => RuntimeExceptionProtocol::PendingException,
                 Self::Iter => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleCacheDel => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleCacheGet => RuntimeExceptionProtocol::PendingException,
@@ -51231,6 +51254,7 @@ pub mod runtime_calls {
                 Self::ModuleGetName => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleImportFrom => RuntimeExceptionProtocol::PendingException,
                 Self::ModuleSetAttr => RuntimeExceptionProtocol::PendingException,
+                Self::RangeNew => RuntimeExceptionProtocol::PendingException,
                 Self::StringFormat => RuntimeExceptionProtocol::PendingException,
             }
         }
@@ -51243,6 +51267,10 @@ pub mod runtime_calls {
             match (self, target) {
                 (Self::DictSet, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::DictSet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::GetAttrNameDefault, TargetKind::NativeCranelift) => {
+                    RuntimeCallRealization::Runtime
+                }
+                (Self::GetAttrNameDefault, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::ModuleCacheDel, TargetKind::NativeCranelift) => {
@@ -51287,6 +51315,8 @@ pub mod runtime_calls {
                     RuntimeCallRealization::Runtime
                 }
                 (Self::ModuleSetAttr, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
+                (Self::RangeNew, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
+                (Self::RangeNew, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
                 (Self::StringFormat, TargetKind::NativeCranelift) => {
                     RuntimeCallRealization::Runtime
                 }
@@ -51314,6 +51344,7 @@ pub mod runtime_calls {
     macro_rules! runtime_call_op_kinds {
         () => {
             $crate::OpKind::DictSet
+                | $crate::OpKind::GetAttrNameDefault
                 | $crate::OpKind::Iter
                 | $crate::OpKind::GetIter
                 | $crate::OpKind::ModuleCacheDel
@@ -51326,6 +51357,7 @@ pub mod runtime_calls {
                 | $crate::OpKind::ModuleGetName
                 | $crate::OpKind::ModuleImportFrom
                 | $crate::OpKind::ModuleSetAttr
+                | $crate::OpKind::RangeNew
                 | $crate::OpKind::StringFormat
         };
     }

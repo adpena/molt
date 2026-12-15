@@ -1665,6 +1665,16 @@ The generated contract takes precedence over export spelling in both
 the judge and the shared backend walker. The old spelling lookup picked
 a different helper and stopped 119 corpus programs.
 
+RangeNew and GetAttrNameDefault use the same generated call contract.
+A builtin with a dedicated wire kind selects that entry before generic
+builtin lookup. Method cache sites belong to the immutable execution
+image, so distinct cloned operations retain distinct sites. Stateful
+locals belong to a poll function, identified by its entry address in a
+compiled image and by its function slot when a trampoline is shared.
+On refusal unwind open class bodies before the activation that opened
+them. During exception cleanup, publication of the requested literal
+establishes success even when an earlier exception remains pending.
+
 * The scalar judge currently calls SCCP's evaluator. The boxed judge has
   separate dispatch. Keep only pure primitives on explicit state with
   typed failure. Isolate runtime calls at the execution boundary.

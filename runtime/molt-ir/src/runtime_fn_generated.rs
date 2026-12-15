@@ -24107,7 +24107,7 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         result_type: Some(RuntimeMachineType::Word),
         callable: None,
         result: RuntimeReturnContract::OwnedObject,
-        form: RuntimeCallForm::Helper,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
@@ -53810,7 +53810,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "73e6004de7d86ce1129ca5e548c05cd92d98c54916b09b628e10818dda5454b5";
+    "1fd507197cd161dfd3554aabd6ff834a6258d8e8590a5b9e341272324d64f80d";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {
@@ -54087,7 +54087,6 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::FunctionInitCompiled => Some(RuntimeFn::FunctionInitCompiled),
         crate::OpKind::Ge => Some(RuntimeFn::Ge),
         crate::OpKind::GetAttrName => Some(RuntimeFn::GetAttrName),
-        crate::OpKind::GetAttrNameDefault => Some(RuntimeFn::GetAttrNameDefault),
         crate::OpKind::Getframe => Some(RuntimeFn::Getframe),
         crate::OpKind::GpuBarrier => Some(RuntimeFn::GpuBarrier),
         crate::OpKind::GpuBlockDim => Some(RuntimeFn::GpuBlockDim),
@@ -54168,7 +54167,6 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::PrintNewline => Some(RuntimeFn::PrintNewline),
         crate::OpKind::PropertyNew => Some(RuntimeFn::PropertyNew),
         crate::OpKind::Raise => Some(RuntimeFn::Raise),
-        crate::OpKind::RangeNew => Some(RuntimeFn::RangeNew),
         crate::OpKind::ReprFromObj => Some(RuntimeFn::ReprFromObj),
         crate::OpKind::Round => Some(RuntimeFn::Round),
         crate::OpKind::Rshift => Some(RuntimeFn::Rshift),

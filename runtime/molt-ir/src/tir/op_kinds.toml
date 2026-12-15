@@ -7242,6 +7242,22 @@ mapper_opcode = "TaskWait"
 # runtime/runtime_abi.toml. Native/JIT/LLVM use its generic entrypoint;
 # source backends must check their declared carrier specialization.
 [[runtime_call]]
+kind = "get_attr_name_default"
+function = "molt_get_attr_name_default"
+effects_from = "LoadAttr"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "range_new"
+function = "molt_range_new"
+effects_from = "CallBuiltin"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
 kind = "string_format"
 function = "molt_format_builtin"
 effects_from = "CallRuntime"

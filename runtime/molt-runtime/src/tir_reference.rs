@@ -127,6 +127,7 @@ struct Image<'doc> {
     entries: Cell<u64>,
     callback_depth: Cell<usize>,
     last_step: Cell<Option<CallbackSite>>,
+    cache_sites: RefCell<HashMap<*const TirOp, usize>>,
     checks: Cell<usize>,
     unchecked: Cell<usize>,
     contradicted: Cell<bool>,
@@ -134,7 +135,6 @@ struct Image<'doc> {
     observed_objects: RefCell<HashMap<*mut u8, AllocationClaims>>,
     tasks: RefCell<HashMap<*mut u8, (molt_ir::FunctionId, usize)>>,
     constructors: RefCell<HashMap<molt_ir::FunctionId, i64>>,
-    locals_owner: OnceCell<molt_ir::FunctionId>,
     class_slots: OnceCell<HashMap<molt_ir::ClassId, u64>>,
     failure: RefCell<Option<String>>,
 }
@@ -418,6 +418,22 @@ fn poll_address() -> u64 {
     crate::provenance::abi::expose_function_address(poll_tir as *const ())
 }
 
+pub(crate) fn is_document_poll(address: u64) -> bool {
+    executing_document() && address == poll_address()
+}
+
+pub(crate) fn task_owner(ptr: *mut u8) -> Option<molt_ir::FunctionId> {
+    Image::current(|image| Ok(image.tasks.borrow().get(&ptr).map(|&(id, _)| id)))
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn code_owner(slot: u64) -> Option<molt_ir::FunctionId> {
+    Image::current(|image| Ok(image.functions.borrow().get(&slot).copied()))
+        .ok()
+        .flatten()
+}
+
 extern "C" fn poll_tir(context: u64, address: u64) -> i64 {
     // SAFETY: the attached runtime lends the token and pins the raw
     // task for the entire invocation, including nested calls.
@@ -606,6 +622,7 @@ where
 
 struct Activation<'py, 'scope> {
     linked: bool,
+    enclosing: Option<crate::builtins::frames::records::FrameRecord>,
     charge: Option<crate::state::recursion::RecursionGuard<'py>>,
     publications: HashMap<u64, usize>,
     _publication: Option<crate::builtins::frames::FrameInvocationGuard<'py, 'scope>>,
@@ -625,7 +642,19 @@ struct Invocation<'py, 'scope> {
 
 impl Drop for Invocation<'_, '_> {
     fn drop(&mut self) {
-        while !self.frames.is_empty() {
+        // A refusal bypasses the class statement's normal cleanup edge.
+        // Unwind only the class bodies opened by this activation. Its
+        // caller can itself be executing a class body.
+        while let Some(frame) = self.frames.last() {
+            while let Some(top) = crate::builtins::frames::records::top()
+                && Some(top) != frame.enclosing
+                && top.is_class_body()
+            {
+                crate::object::ops_builtins::molt_class_frame_exit_attached_body(
+                    self.py,
+                    top.code_bits(),
+                );
+            }
             self.return_activation();
         }
         // Before terminal drops are placed, or on a refusal, retire credits
@@ -752,12 +781,34 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
                 bytes.len() as u64,
             )
         };
-        if exception_pending(self.py) {
-            return Err(format!("pending exception filling {kind:?}"));
+        // A cleanup can load a literal with an earlier exception pending.
+        // Only publication of this exact word establishes a successful fill.
+        if cell.load(Ordering::Acquire) != word || word == 0 {
+            return Err(format!("unpublished literal cell for {kind:?}"));
         }
         // Immortal after publication. The runtime, not an SSA owner,
         // retires the object when the isolated runtime shuts down.
         Ok(Object(word, Source::Stable))
+    }
+
+    /// Cloned operations can share a source index. Give each live site
+    /// one identity for this immutable document, including nested calls.
+    fn cache_site(
+        &self,
+        body: &TirFunction,
+        op: &TirOp,
+        kind: molt_ir::OpKind,
+    ) -> Result<i64, String> {
+        Image::current(|image| {
+            let mut sites = image.cache_sites.borrow_mut();
+            let next = sites.len();
+            let index = *sites.entry(std::ptr::from_ref(op)).or_insert(next);
+            Ok(molt_codegen_abi::stable_ic_site_id(
+                &body.name,
+                index,
+                kind.as_str(),
+            ))
+        })
     }
 
     fn load_method(
@@ -786,12 +837,9 @@ impl<'py, 'scope> Invocation<'py, 'scope> {
             }
             [class, first] if op.opcode == OpCode::LoadSuperMethod => {
                 let name = op.name(body.names()).ok_or("missing super method name")?;
-                let index = op.source_op_index().ok_or("missing super method site")?;
-                let site = molt_codegen_abi::stable_ic_site_id(
-                    &body.name,
-                    index,
-                    op.origin.ok_or("missing super method origin")?.as_str(),
-                );
+                let kind = molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table(op.opcode)
+                    .ok_or("missing method identity")?;
+                let site = self.cache_site(body, op, kind)?;
                 bind::molt_load_super_method_attached_body(
                     self.py,
                     MoltObject::from_int(site).bits(),
@@ -1426,6 +1474,7 @@ impl ExecutionHost for Invocation<'_, '_> {
         });
         self.frames.push(Activation {
             linked: false,
+            enclosing: crate::builtins::frames::records::top(),
             charge: None,
             publications: Default::default(),
             _publication: publication,
@@ -1478,7 +1527,13 @@ impl ExecutionHost for Invocation<'_, '_> {
         let value =
             molt_passes::tir::literal(op, seed).ok_or("unsupported literal representation")?;
         let bits = match value {
-            ConstVal::Int(n) => crate::builtins::numbers::int_bits_from_i128(self.py, n.into()),
+            ConstVal::Int(n) => {
+                let word = crate::builtins::numbers::int_bits_from_i128(self.py, n.into());
+                if MoltObject::from_bits(word).is_none() {
+                    return Err("integer literal allocation failed".into());
+                }
+                word
+            }
             ConstVal::Float(n) => MoltObject::from_float(n).bits(),
             ConstVal::Bool(bit) => MoltObject::from_bool(bit).bits(),
             ConstVal::None => MoltObject::none().bits(),
@@ -1486,9 +1541,6 @@ impl ExecutionHost for Invocation<'_, '_> {
                 return Err("compound constant requires a constructor".into());
             }
         };
-        if exception_pending(self.py) {
-            return Err("pending exception after materializing a literal".into());
-        }
         Ok(self.adopt(bits))
     }
 
@@ -1640,16 +1692,9 @@ impl ExecutionHost for Invocation<'_, '_> {
             }
             (OpCode::Copy, Some(OpKind::StatefulLocalsRegister), [names, layout]) => {
                 let id = op.callee.ok_or("missing layout owner")?;
-                Image::current(|image| {
-                    if *image.locals_owner.get_or_init(|| id) == id {
-                        Ok(())
-                    } else {
-                        Err("multiple stateful layouts share a poll address".into())
-                    }
-                })?;
-                let bits = frames::molt_stateful_locals_register_attached_body(
+                let bits = frames::register_stateful_locals(
                     self.py,
-                    poll_address(),
+                    crate::state::runtime_state::PollOwner::Interpreted(id),
                     names.0,
                     layout.0,
                 );
@@ -2154,8 +2199,7 @@ impl ExecutionHost for Invocation<'_, '_> {
             let [callable, builder] = args else {
                 return Err("builder call needs callable and builder".into());
             };
-            let index = op.source_op_index().ok_or("missing builder call site")?;
-            let site = molt_codegen_abi::stable_ic_site_id(&body.name, index, kind.as_str());
+            let site = self.cache_site(body, op, kind)?;
             let site = MoltObject::from_int(site).bits();
             let invoke = match entry {
                 RuntimeFn::CallBindIc => bind::molt_call_bind_ic_attached_body,
@@ -2344,9 +2388,7 @@ impl ExecutionHost for Invocation<'_, '_> {
                     self.operands.insert(1, name.0);
                 }
                 AttributeName::Site(kind, text) => {
-                    let index = op.source_op_index().ok_or("missing attribute site")?;
-                    let site =
-                        molt_codegen_abi::stable_ic_site_id(&body.name, index, kind.as_str());
+                    let site = self.cache_site(body, op, kind)?;
                     let site = MoltObject::from_int(site).bits();
                     let ptr = text.as_ptr();
                     let len = text.len() as u64;
@@ -2537,6 +2579,9 @@ impl ExecutionHost for Invocation<'_, '_> {
                 function.boxed_abi()
             } else if let Some(call) = molt_ir::runtime_calls::RuntimeCall::from_opcode(op.opcode) {
                 Some(call.boxed_abi())
+            } else if let Some(call) = op.builtin_call(body.names()) {
+                molt_ir::runtime_calls::RuntimeCall::from_op(call.wire_kind)
+                    .map(|entry| entry.boxed_abi())
             } else if op.opcode == OpCode::Copy
                 && let Some(kind) = op.origin
             {
@@ -2925,13 +2970,13 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     entries: Cell::new(0),
                     callback_depth: Cell::new(0),
                     last_step: Cell::new(None),
+                    cache_sites: Default::default(),
                     checks: Cell::new(0),
                     unchecked: Cell::new(0),
                     contradicted: Cell::new(false),
                     observed_objects: RefCell::default(),
                     tasks: Default::default(),
                     constructors: Default::default(),
-                    locals_owner: OnceCell::new(),
                     class_slots: OnceCell::new(),
                     failure: RefCell::default(),
                 };

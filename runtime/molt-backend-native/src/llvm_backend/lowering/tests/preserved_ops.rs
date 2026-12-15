@@ -582,6 +582,7 @@ fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
         (OpKind::Ord, 1),
         (OpKind::StringJoin, 2),
         (OpKind::StringFormat, 2),
+        (OpKind::GetAttrNameDefault, 3),
         (OpKind::ModuleSetAttr, 3),
         (OpKind::CallargsPushPos, 2),
         (OpKind::CallargsExpandStar, 2),
@@ -665,13 +666,6 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
             None,
             "__molt_builtin_type",
             "(i64 %boxed_int, i64 %rc_admission)",
-        ),
-        (
-            OpKind::GetAttrNameDefault,
-            3,
-            None,
-            "molt_get_attr_name_default",
-            "(i64 %boxed_int, i64 %boxed_int, i64 %boxed_int)",
         ),
         (
             OpKind::GenSend,

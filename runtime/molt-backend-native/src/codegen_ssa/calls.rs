@@ -1233,27 +1233,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             view.finish(b, custody, none, "print_result", |_| {});
             self.bind_none(b, op);
-        } else if call.wire_kind == OpKind::RangeNew {
-            // `range(...)` is its own frontend op, never a builtin lookup:
-            // `molt_call_builtin` would reach the builtins module cache, which
-            // a call before its population fails. The frontend materializes
-            // all three bounds, which the constructor borrows (it copies
-            // their values).
-            let callee = b.runtime_callee(RuntimeFn::RangeNew);
-            let bounds: Vec<RuntimeArg<B::Value>> = call
-                .arguments
-                .iter()
-                .map(|&bound| RuntimeArg::Operand(bound))
-                .collect();
-            self.runtime_call(
-                b,
-                op,
-                CallTarget::Callee(callee),
-                &bounds,
-                ResultCustody::canonical(RuntimeFn::RangeNew, 3),
-                "range_new",
-                "range_new",
-            );
+        } else if let Some(entry) = molt_ir::runtime_calls::RuntimeCall::from_op(call.wire_kind) {
+            self.boxed_runtime_call(b, op, entry.boxed_abi());
         } else {
             // Build arguments only after a synthesized name is admitted. The
             // dynamic-name lane borrows its existing SSA operand instead.

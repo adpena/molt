@@ -39,7 +39,6 @@ fn positional_runtime(kind: OpKind) -> Option<(RuntimeFn, usize, ResultCustody)>
         OpKind::GenSend => (RuntimeFn::GeneratorSend, 2, OWNED),
         OpKind::GenThrow => (RuntimeFn::GeneratorThrow, 2, OWNED),
         OpKind::GenClose => (RuntimeFn::GeneratorClose, 1, OWNED),
-        OpKind::GetAttrNameDefault => (RuntimeFn::GetAttrNameDefault, 3, OWNED),
         OpKind::Abs => (
             RuntimeFn::AbsBuiltin,
             1,
