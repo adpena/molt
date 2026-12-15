@@ -2,6 +2,7 @@
 
 mod application_entries;
 mod corpus;
+pub(super) use corpus::capture_request;
 pub(crate) use corpus::run_corpus;
 mod builtin_bindings;
 mod initializers;

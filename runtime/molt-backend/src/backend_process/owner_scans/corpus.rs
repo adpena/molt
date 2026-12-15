@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     target_minor: u8,
@@ -665,6 +665,29 @@ fn visit(
         consume(index, selector, &program)?;
     }
     Ok(())
+}
+
+/// Record the actual admission inputs of a local compiler session. The replay
+/// reads the sources again, so consumers compare their own input witnesses.
+pub(in crate::backend_process) fn capture_request(
+    destination: &mut Option<std::ffi::OsString>,
+    revision: &wire::ProgramRevisionRequest,
+) -> io::Result<()> {
+    let Some(filesystem) = &revision.filesystem else {
+        return Ok(());
+    };
+    let Some(path) = destination.take() else {
+        return Ok(());
+    };
+    let request = Request {
+        target_minor: revision.target_minor,
+        target_sys_platform: revision.target_sys_platform.clone(),
+        filesystem: filesystem.clone(),
+        through: Stage::Frontend,
+    };
+    let mut writer = io::BufWriter::new(std::fs::File::create_new(path)?);
+    serde_json::to_writer(&mut writer, &request)?;
+    writer.flush()
 }
 
 pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {

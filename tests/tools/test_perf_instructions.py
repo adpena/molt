@@ -1173,6 +1173,17 @@ def test_compile_axes_arm_only_after_two_records() -> None:
     ]
 
 
+def test_a_smaller_verified_fragment_cannot_count_as_a_compiler_speedup() -> None:
+    name = "compile_etl_orders/compiler/frontend"
+    before = dict(_axis(name, (100,) * 5), compiler_scope={"lowered": 26})
+    after = dict(_axis(name, (40,) * 5), compiler_scope={"lowered": 10})
+    base = _record("a" * 40, [before])
+    head = _record("b" * 40, [after])
+    assert pi.compile_bounds([base, head]) == {}
+    verdict = pi.compare(base, head, {pi.axis_key(after): 0.0})
+    assert verdict["new"] == [{"axis": name}]
+
+
 def test_compile_cells_count_runs_after_the_first() -> None:
     """dx_build_timer's receipt: run 1 is kept as `first` (it may rebuild the
     host's shared caches); runs 2..N are the samples (CPU seconds)."""

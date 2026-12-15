@@ -714,13 +714,56 @@ The Python comparison is against main 7f170f2f96. Its measured demand
 interval was 185.461 s under cProfile (above). A shared loop shape alone
 does not prove identical repeated keys.
 
+**Compiler self-profile on molt-linux.** Run `b7b08592` at `07b106f904`
+emitted 2,493,855 events for 3,547 programs. First 2,750 in 1,628.504 s,
+all rows in 1,935.137 s (545.57 ms/program). SQLGlot took 143.748 s
+inside the compiler, 143.814 s through its newline. All 3,549 rows including
+hello and SQLGlot matched `d6043c34` after removing timing, scratch roots
+and the newly measured heap field. The unprofiled control above remains
+the throughput measurement. This run produced 752,619,191 bytes of corpus
+events. The time difference includes load and instrumentation.
+
+Durations in seconds are inclusive. Counts show successful computations
+over distinct keys. The three rejected parses and 88,209 rejected module
+lowerings are timed but excluded from computation counts. SQLGlot had
+73 lowering refusals. The last column counts work after a key's first
+successful computation in the corpus. It is an upper estimate of possible
+savings for that stage alone. Do not sum nested intervals.
+
+| Stage | Corpus s | Computed / keys | Factor | SQLGlot s | Computed / keys | Repeat s |
+|---|---:|---:|---:|---:|---:|---:|
+| Read | 0.966 | 12,517 / 4,304 | 2.91 | 0.011 | 185 / 185 | 0.360 |
+| Parse | 7.121 | 12,514 / 4,301 | 2.91 | 0.101 | 185 / 185 | 5.688 |
+| Bind | 2.844 | 12,514 / 4,301 | 2.91 | 0.053 | 185 / 185 | 2.279 |
+| Provider | 26.559 | 538,041 / 2,516 | 213.85 | 0.338 | 1,254 / 1,254 | 24.997 |
+| Settle | 1,671.845 | 3,547 / 3,547 | 1 | 139.781 | 1 / 1 | 0 |
+| Demand | 1,343.069 | 26,985 / 26,985 | 1 | 136.237 | 14 / 14 | 0 |
+| Initializer | 74.858 | 27,981 / 19,975 | 1.40 | 1.886 | 366 / 366 | 39.617 |
+| Lower | 76.331 | 8,597 / 2,667 | 3.22 | 0.335 | 108 / 108 | 11.270 |
+| Lift | 111.591 | 225,135 / 25,346 | 8.88 | 3.106 | 3,281 / 3,281 | 94.597 |
+| Verify | 12.809 | 225,135 / 25,346 | 8.88 | 0.322 | 3,281 / 3,281 | 11.007 |
+| Serialize | 0.084 | 3,547 / 3,547 | 1 | 0.00036 | 1 / 1 | 0 |
+
+The 1,252,186 reused provider decisions and 56,944 reused imports are
+separate from repeated computation. SQLGlot reused 4,839 decisions.
+Seven SQLGlot demand waves spent 31.015 s without parsing or evaluating
+an initializer. One spent 4.398 s without even consulting a provider.
+All 14 catalogs differed, so the profile does not establish that all
+those differences changed a consumed answer. The 366 initializer
+contexts span 141 module names. The largest measured repeated interval
+is lift. The corpus drops modules outside the current graph and retains
+one context per resident module. A returning context loses its verified
+body even when its dependencies match.
+
 | Stage | PORTED? | CONTRACT |
 |---|---|---|
-| Provider (4.86 requests per selected SQLGlot name) | Yes, `_discovery_pass` and `_ModuleResolutionCache.resolve_module` also query while growing the graph | One provider decision per ordered roots, importer context, target and spelling, including negative probes until observed files change |
-| Demand (14 solves/SQLGlot) | Yes, `drain_source_demands` calls `PythonSourceDemands.drain` during discovery | One least reachable closure per program over currently valid transfers, revisiting only dependencies that change |
-| Propagation (formerly 7.93 visits/SQLGlot transfer) | Python also drains activations via `PythonSourceDemands._activate`, identical duplicate rate unknown | One contribution per activation and context per fixed point. Revoke it when a premise ceases to hold |
-| Initializers (366 evaluations/181 reached SQLGlot modules) | Python also summarizes via `summarize_module_initializer`. Context multiplicity unknown | One transfer per admitted source, observed policy, argument lattice and read bindings. A different context may require another transfer |
-| Fragment emission and verification | Rust fragment verifier is new | One result per body, source generation and consumed declaration, writer and layout facts. Distinct keys not yet counted |
+| Read, parse, bind | Main's `_ModuleResolutionCache.read_module_source`, `parse_module_ast` and `source_publications` also scope work to an operation. The Python repetition rate is unknown | Observe each source location until invalidated. Parse and bind once per text, dialect and support roots. |
+| Provider | Yes, `_discovery_pass` and `_ModuleResolutionCache.resolve_module` also query while growing the graph | One decision per ordered roots, importer context, target and spelling until an observed file or missing candidate changes. |
+| Demand | Yes, `drain_source_demands` calls `PythonSourceDemands.drain` during discovery (185.461 s above) | One least reachable closure per program over valid transfers. Revisit only dependents of changed facts. |
+| Propagation | Python drains activations via `PythonSourceDemands._activate`. Equal duplication is unproved | One contribution per activation and context per fixed point. Revoke it when a premise ceases to hold. |
+| Initializer | Python summarizes via `summarize_module_initializer`. Context multiplicity unknown | One transfer per admitted source, observed policy, argument lattice and read bindings. |
+| Lower | Main's `_lower_module_serial_with_context` is also program-scoped. Keeping just the last context in `Compiler.shared` is specific to Rust | One result per source generation and consumed declaration, writer and layout facts. |
+| Lift and verify | The fragment verifier is specific to Rust | Verify each emitted function once per admitted binding context, preserving symbol resolution and the lifetime of referenced definitions. |
 
 Proposed session boundary, awaiting review. First give each admitted
 source generation one immutable summary of declarations, symbolic import
@@ -769,16 +812,16 @@ initializer symbols, verify the complete image, run the selected backend
 and compare execution with a valid CPython oracle. None of the 3,547 rows
 reached that comparison. A fragment alone cannot supply a pass.
 
-Live storage at first lift in `d6043c34` counts allocated buffers and
-boxes including nested allocations, excluding shared interners and churn.
-The differential mean includes shared references. Heap capacity bytes
-were absent from this record and cannot be inferred from allocation counts.
+Live storage at first lift in `b7b08592` counts owned vector capacities
+and boxes including nested allocations. It excludes allocator overhead,
+shared interners and churn. The differential mean includes references to
+reused imports. No layout change is implied by this measurement.
 
-| Cell | Ops/program | Inline bytes/op | Heap bytes/op | Live allocations/op |
-|---|---:|---:|---|---:|
-| Differential | 54,944 | 216 | unmeasured | 1.296 |
-| SQLGlot | 524,954 | 216 | unmeasured | 1.371 |
-| Hello after SQLGlot | 10,053 | 216 | unmeasured | 1.325 |
+| Cell | Ops/program | Inline bytes/op | Heap bytes/op | Total bytes/op | Live allocations/op |
+|---|---:|---:|---:|---:|---:|
+| Differential | 54,944 | 216 | 34.00 | 250.00 | 1.296 |
+| SQLGlot | 524,954 | 216 | 34.73 | 250.73 | 1.371 |
+| Hello after SQLGlot | 10,053 | 216 | 35.68 | 251.68 | 1.325 |
 
 | Field | SQLGlot | Hello |
 |---|---:|---:|
@@ -805,6 +848,12 @@ were absent from this record and cannot be inferred from allocation counts.
 | `result_buffers` | 251,563 | 4,449 |
 
 #### Measuring the compiler
+
+Set `MOLT_CORPUS_REQUEST_PATH` to a fresh absolute path on a local
+stdio compile for a directly replayable admission. It contains absolute
+paths, so retain it as local evidence. It refers to live sources. Compare
+input witnesses before interpreting a replay. For a revision already
+stored as JSON, the first command below projects the same request.
 
 Use an unused file under the run's evidence root. The compiler owns one
 JSONL writer for the session. Worker A can request the frontend stop for

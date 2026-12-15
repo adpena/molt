@@ -167,9 +167,10 @@ class Phase(StrEnum):
     COLD = "cold"
     WARM = "warm"
     EDIT = "edit"
+    FRONTEND = "frontend"
 
 
-COMPILE_PHASES = frozenset({Phase.COLD, Phase.WARM, Phase.EDIT})
+COMPILE_PHASES = frozenset({Phase.COLD, Phase.WARM, Phase.EDIT, Phase.FRONTEND})
 
 
 # The bench build statuses that are the compiler's own failure: a refused
@@ -230,6 +231,7 @@ DEFAULT_BACKENDS: tuple[Backend, ...] = ("cranelift", "llvm")
 class Subject(StrEnum):
     """What an axis counts: a Molt backend, or a reference program."""
 
+    COMPILER = "compiler"
     CRANELIFT = "cranelift"
     LLVM = "llvm"
     IMRE = "imre"
@@ -435,6 +437,7 @@ def _instruction_run(
     timeout: float,
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
+    stdin: str | None = None,
 ) -> GuardOutcome:
     """A short process may exit between RSS samples. All guard limits still apply."""
     result = harness_memory_guard.guarded_completed_process(
@@ -442,8 +445,9 @@ def _instruction_run(
         prefix="MOLT_BENCH",
         env=env,
         cwd=cwd or ROOT,
+        input=stdin,
         timeout=timeout,
-        text=False,
+        text=stdin is not None,
         errors="surrogateescape",
     )
     return observed_run_outcome(
@@ -459,6 +463,7 @@ def observe(
     timeout: float,
     *,
     cwd: Path | None = None,
+    stdin: str | None = None,
 ) -> RunOutcome:
     """Count one process.
 
@@ -495,7 +500,7 @@ def observe(
             f"--log-file={prefix.with_suffix('.tool.txt')}",
             *command,
         ]
-    completion = _instruction_run(argv, env=env, cwd=cwd, timeout=timeout)
+    completion = _instruction_run(argv, env=env, cwd=cwd, timeout=timeout, stdin=stdin)
     if completion.status in ("timeout", "oom", "nonzero"):
         timed_out = completion.status == "timeout"
         return ProgramFailed(
@@ -822,7 +827,11 @@ def calibrated_bound(samples: Sequence[float]) -> float:
 def axis_key(axis: Mapping[str, Any]) -> str:
     """The axis wire name with its admitted workload identity."""
     return json.dumps(
-        {"axis": axis["axis"], "workload": axis["workload"]},
+        {
+            "axis": axis["axis"],
+            "workload": axis["workload"],
+            **({"scope": axis["compiler_scope"]} if "compiler_scope" in axis else {}),
+        },
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -912,6 +921,7 @@ def compare(
         if (
             before is None
             or "samples" not in before
+            or before.get("compiler_scope") != axis.get("compiler_scope")
             or not workloads_comparable(before["workload"], axis["workload"])
         ):
             result[AxisVerdict.NEW].append({"axis": name})
@@ -1979,6 +1989,11 @@ def _compile_receipt(source: Path, edited: Path, out: Path, path: CompilePath) -
             str(source),
             "--molt-edited-source",
             str(edited),
+            *(
+                ["--molt-corpus-request", str(out / "frontend.json")]
+                if path is CompilePath.IN_PROCESS
+                else []
+            ),
             "--runs",
             str(COMPILE_RUNS),
             "--json-out",
@@ -2016,9 +2031,76 @@ def measure_compile(out: Path) -> list[dict[str, Any]]:
         )
         for path in CompilePath
     }
-    return compile_axes(
-        "compile_" + source.stem.removeprefix("bench_"), identity, receipts
-    )
+    stem = "compile_" + source.stem.removeprefix("bench_")
+    axes = compile_axes(stem, identity, receipts)
+    axes.append(_frontend_axis(stem, identity, out, edited))
+    return axes
+
+
+def _frontend_axis(
+    stem: str, identity: BenchmarkWorkloadRecord, out: Path, edited: Path
+) -> dict[str, Any]:
+    """Replay an admitted edit directly. A shell's ri_instructions excludes its children."""
+    from molt.cli.syntax_facts import _default_producer
+    from molt.native_target import resolve_native_target_spec
+
+    request = (out / "frontend.json").read_text(encoding="utf-8")
+    payload = json.loads(request)
+    (selector,) = payload["filesystem"]["selectors"]
+    entry = Path(selector["value"])
+    expected = edited.read_bytes()
+    if selector["kind"] != "file" or entry.read_bytes() != expected:
+        raise ValueError("captured compiler request does not admit the measured edit")
+    compiler = _default_producer().binary
+    counter = select_counter("auto")
+    samples = []
+    times = []
+    scope = None
+    for index in range(MIN_REPEATS):
+        counted = observe(
+            counter,
+            [str(compiler), "--corpus"],
+            out / f"frontend-{index}",
+            _run_env(),
+            COMPILE_TIMEOUT_S,
+            stdin=request,
+        )
+        if isinstance(counted, ProgramFailed):
+            raise RuntimeError(f"compiler measurement failed: {counted.detail}")
+        observation = counted.observation
+        row = json.loads(observation.stdout)
+        if (
+            row["selector"] != selector
+            or row["through"] != "frontend"
+            or row["outcome"] not in {"partial", "complete"}
+            or entry.read_bytes() != expected
+        ):
+            raise RuntimeError("compiler measurement lost the admitted program")
+        current = {
+            "host": resolve_native_target_spec(None).triple,
+            "counter": counter.value,
+            "target_minor": payload["target_minor"],
+            "input": hashlib.sha256(expected).hexdigest(),
+            "outcome": row["outcome"],
+            "reached": row["reached"],
+            "lowered": row["lowered"],
+            "functions": row["functions"],
+            "ops": row["footprint"]["ops"],
+            "refusals": row["diagnostics"],
+        }
+        if scope is not None and scope != current:
+            raise ValueError("compiler coverage changed between instruction samples")
+        scope = current
+        samples.append(observation.instructions)
+        times.append(observation.wall_s)
+    return {
+        "axis": AxisId(stem, Subject.COMPILER, Phase.FRONTEND).wire(),
+        "unit": "instructions",
+        "workload": identity,
+        "compiler_scope": scope,
+        "samples": samples,
+        "wall_s": times,
+    }
 
 
 def compile_axes(

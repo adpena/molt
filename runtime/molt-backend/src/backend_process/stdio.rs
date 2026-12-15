@@ -63,6 +63,7 @@ pub(super) fn serve_protocol_syntax_facts(
 
 #[derive(Default)]
 struct StdioSession {
+    capture_destination: Option<std::ffi::OsString>,
     resources: super::BackendResources,
     owners: OwnerSession,
     images: super::image::Observations,
@@ -230,6 +231,17 @@ fn handle_answer(
     }
     let owners = &mut session.owners;
     if let Some(batch) = &request.program_revision {
+        if let Err(error) =
+            super::owner_scans::capture_request(&mut session.capture_destination, batch)
+        {
+            return (
+                response(
+                    Some(format!("corpus request capture failed: {error}")),
+                    false,
+                ),
+                None,
+            );
+        }
         return (
             match owners.settle_program(batch) {
                 Ok(batch) => DaemonResponse {
@@ -288,6 +300,9 @@ fn handle_answer(
 pub(crate) fn run_stdio(resources: super::BackendResources) -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
     let mut session = StdioSession {
+        capture_destination: resources
+            .environment
+            .var_os(molt_ir::backend_environment::BackendEnv::MOLT_CORPUS_REQUEST_PATH),
         resources,
         ..Default::default()
     };

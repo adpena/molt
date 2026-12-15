@@ -130,6 +130,7 @@
       "diagnostic_bypass": false,
       "keys": [
         "MOLT_BACKEND_TIMING",
+        "MOLT_CORPUS_REQUEST_PATH",
         "MOLT_DEBUG_ARTIFACT_DIR"
       ],
       "request_reuse_only": false

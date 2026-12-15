@@ -1970,6 +1970,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_CORPUS_REQUEST_PATH",
+      "output_neutral": false,
+      "owner": "runtime/molt-backend/src/backend_process/stdio.rs",
+      "summary": "Capture one local stdio filesystem admission as a frontend corpus request at a fresh path. The request refers to live sources and includes absolute paths. Unset disables capture.",
+      "values": []
+    },
+    {
       "audience": "user",
       "default": "0",
       "kind": "bool",
