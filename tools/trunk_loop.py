@@ -1678,10 +1678,15 @@ def start(
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
             if backing is not None:
+                from tools.trunk_landing import wait_for_holder
+
                 _release_terminal_holds(backing, runs, host.name)
                 growth = demand.backing_bytes(host)
 
                 def reserve() -> None:
+                    wait_for_holder(try_reserve)
+
+                def try_reserve() -> None:
                     backing.reserve_lima(
                         subject,
                         run_id,
