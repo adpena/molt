@@ -951,6 +951,18 @@ impl ProgramView<'_> {
     }
 }
 
+/// Immutable process inputs for one program in a shared replay stream.
+/// Differential adapters invoke each guest with no trailing arguments.
+#[cfg(feature = "reference")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayInputs {
+    pub grants: String,
+    pub module_roots: String,
+    pub executable: String,
+    pub argv0: String,
+}
+
 /// Select the evidence needed. A final observation can route a backend
 /// discrepancy but cannot attribute a change to an intermediate pass.
 #[cfg(feature = "reference")]

@@ -1669,12 +1669,17 @@ filtering detailed worker output. Only a closed run establishes coverage.
 The comparison unit is a program on one selected backend. Each stream owns
 one guarded reference process and the differential batch compiler. A
 request carries the actual backend document, target pipeline, capabilities,
-module roots, exit status and both byte lengths. Each transaction installs
-the program's module roots at startup before publishing the runtime.
+module roots, guest command name, oracle executable, exit status and both
+byte lengths. Replay runs inside the adapter's output lease. Native and LLVM
+supply the path they launch and WASI supplies its program name. The
+differential adapters pass no trailing guest arguments. The runtime takes
+separate lists for sys.argv and sys.orig_argv from that invocation. Reading
+the test process arguments can change branches before the first pass.
+Each transaction installs the guest inputs before publishing the runtime.
 Empty roots explicitly clear the search input for that request. HF-954
 shows why inheriting the corpus process's roots can misroute a difference.
-Replies use a separate channel so guest
-bytes cannot impersonate an observation. Consume one reply before retiring
+Replies use a separate channel so guest bytes cannot impersonate an
+observation. Consume one reply before retiring
 that document. Report a refused execution separately from a differing
 observation. A matching prefix alone earns no agreement. A backend-only
 difference requires completed reference replay against pinned CPython 3.15.

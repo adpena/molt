@@ -1855,13 +1855,20 @@ fn initialize_runtime_state(
     trace_runtime_init("state_allocated");
     crate::builtins::platform::initialize_startup_encoding(state);
     #[cfg(test)]
-    let roots = match &fixture {
-        Some(InitFixture::ModuleRoots(roots)) => Some(*roots),
+    let startup = match &fixture {
+        Some(InitFixture::Program(inputs)) => {
+            state
+                .argv
+                .lock()
+                .unwrap()
+                .push(inputs.argv0.as_bytes().to_vec());
+            Some((inputs.module_roots.as_str(), inputs.executable.as_str()))
+        }
         _ => None,
     };
     #[cfg(not(test))]
-    let roots = None;
-    crate::builtins::platform::initialize_startup_environment(state, roots);
+    let startup = None;
+    crate::builtins::platform::initialize_startup_environment(state, startup);
     trace_runtime_init("startup_encoding");
     // Bootstrap constructs builtin classes and hashes their dictionary keys.
     // Hash-secret selection admits RandomEntropy, so the target and grants must
@@ -1963,7 +1970,7 @@ fn runtime_init() -> u64 {
 #[cfg(test)]
 pub(crate) enum InitFixture<'a> {
     Vfs(Option<Arc<crate::vfs::VfsState>>),
-    ModuleRoots(&'a str),
+    Program(&'a molt_passes::tir::ReplayInputs),
 }
 
 #[cfg(test)]

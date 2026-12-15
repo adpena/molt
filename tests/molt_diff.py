@@ -2518,8 +2518,8 @@ def _run_batch_compile_build(
             target=TargetKind.WASM if backend == "wasm" else TargetKind.NATIVE,
             linked=backend == "wasm",
             require_linked=backend == "wasm",
-            emit_ir=str(execution_context.tir_input)
-            if execution_context.tir_input is not None
+            emit_ir=str(execution_context.replay.document)
+            if execution_context.replay is not None
             else None,
             out_dir=str(output_root),
             emit=None if backend == "wasm" else "bin",
@@ -3206,9 +3206,10 @@ def _run_molt_owned(
             run_rc=None,
             status="build_failed",
         )
-        return build_outcome.as_build_failure(
+        failure = build_outcome.as_build_failure(
             detail=build_outcome.detail, fallback="build failed"
         )
+        return execution_context.observe_guest(failure, str(output_binary))
 
     if budget.expired():
         return budget.exhausted_result(build_failed=build_only)
@@ -3278,7 +3279,7 @@ def _run_molt_owned(
         run_rc=run_res.returncode,
         status=run_status,
     )
-    return outcome
+    return execution_context.observe_guest(outcome, str(output_binary))
 
 
 def _aggregate_rss_metrics(run_id: str) -> dict[str, object]:
@@ -3724,6 +3725,7 @@ def _replay_tir(
     expected: compat_comparison.Outputs,
     compiled: compat_backends.BackendResult,
     context: compat_backends.BackendExecutionContext,
+    argv0: str,
 ) -> compat_backends.TirObservation:
     """Run the sole runtime test in the same guarded capture used by the guest."""
     refuse = compat_backends.TirObservation.refused
@@ -3749,7 +3751,12 @@ def _replay_tir(
     header = (
         str(document),
         compat_backends.TIR_PIPELINES[backend],
-        (context.runtime_grants(), context.environment.get("MOLT_MODULE_ROOTS", "")),
+        {
+            "grants": context.runtime_grants(),
+            "module_roots": context.environment.get("MOLT_MODULE_ROOTS", ""),
+            "executable": context.environment["MOLT_SYS_EXECUTABLE"],
+            "argv0": argv0,
+        },
         (expected.returncode, len(out), len(err)),
         corpus.scope,
         guest,
@@ -3854,22 +3861,23 @@ def _run_backend_for_diff(
                 dir=_diff_tmp_root(context.environment)
             ) as root:
                 document = Path(root) / "input.json"
+                replay = compat_backends.TirReplay(
+                    document,
+                    lambda guest, argv0: _replay_tir(
+                        backend, corpus, document, expected, guest, context, argv0
+                    ),
+                )
                 result = adapter.build_and_run(
                     file_path,
                     context=replace(
-                        context, tir_input=document, batch_build=_cross_batch_build
+                        context, replay=replay, batch_build=_cross_batch_build
                     ),
                 )
-                if not (
-                    result.timed_out
-                    or result.infrastructure_failure
-                    or result.resource_failure
-                    or result.guard_signal
-                ):
+                if result.tir is None:
                     result = replace(
                         result,
-                        tir=_replay_tir(
-                            backend, corpus, document, expected, result, context
+                        tir=compat_backends.TirObservation.refused(
+                            "no guest invocation available for replay"
                         ),
                     )
         else:

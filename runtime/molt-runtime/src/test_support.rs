@@ -584,14 +584,13 @@ impl RuntimeTestTransaction {
     }
 
     pub(crate) fn with_program_inputs(
-        grants: &str,
-        module_roots: &str,
+        inputs: &molt_passes::tir::ReplayInputs,
         body: impl FnOnce(&crate::PyToken<'_>),
     ) {
         use crate::state::runtime_state::{InitFixture, runtime_init_with_fixture};
         Self::with_explicit_capabilities_using_init(
-            grants,
-            || runtime_init_with_fixture(InitFixture::ModuleRoots(module_roots)),
+            &inputs.grants,
+            || runtime_init_with_fixture(InitFixture::Program(inputs)),
             body,
         );
     }

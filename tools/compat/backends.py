@@ -588,6 +588,14 @@ class TirCorpus:
 
 
 @dataclass(frozen=True, slots=True)
+class TirReplay:
+    """Consume the emitted document while the guest output lease is live."""
+
+    document: Path
+    observe: Callable[[BackendResult, str], TirObservation]
+
+
+@dataclass(frozen=True, slots=True)
 class BackendExecutionContext:
     """One immutable compiler/runtime policy shared by every backend."""
 
@@ -599,7 +607,7 @@ class BackendExecutionContext:
     budget: ItemBudget
     compiler_environment_root: Path | None = None
     reference: tuple[TirCorpus, Outputs] | None = None
-    tir_input: Path | None = None
+    replay: TirReplay | None = None
     batch_build: (
         Callable[
             [str, str, Path, Path | None, BackendExecutionContext, dict[str, str]],
@@ -608,6 +616,17 @@ class BackendExecutionContext:
         | None
     ) = None
     stdlib_profile: Literal["micro", "full"] | None = field(init=False)
+
+    def observe_guest(self, result: BackendResult, argv0: str) -> BackendResult:
+        if (
+            self.replay is None
+            or result.timed_out
+            or result.infrastructure_failure
+            or result.resource_failure
+            or result.guard_signal
+        ):
+            return result
+        return replace(result, tir=self.replay.observe(result, argv0))
 
     def runtime_grants(self) -> str:
         """Supply the same expanded grants to the runtime and its test image."""
@@ -1119,6 +1138,8 @@ class WasmAdapter:
         self, file_path: str, *, context: BackendExecutionContext, out_dir: Path
     ) -> BackendResult:
         env = _cross_build_env(context)
+        # wasm/run_wasm.js gives WASI this program name even for a custom manifest.
+        argv0 = "molt"
         # Build a linked module so the canonical node shim can run it directly.
         env.setdefault("MOLT_WASM_LINKED", "1")
         if context.batch_build is not None:
@@ -1151,10 +1172,11 @@ class WasmAdapter:
         if not linked.exists():
             linked = out_dir / "output.wasm"
         if build.returncode != 0 or not linked.exists():
-            return build.as_build_failure(
+            failure = build.as_build_failure(
                 detail="wasm build produced no linked module",
                 fallback="wasm build failed",
             )
+            return context.observe_guest(failure, argv0)
         run_env = dict(env)
         manifest = wasm_runtime_manifest_path(linked)
         warnings_path = out_dir / "node-warnings.log"
@@ -1198,6 +1220,7 @@ class WasmAdapter:
                 ),
                 detail="\n".join(part for part in (result.detail, diagnostic) if part),
             )
+        result = context.observe_guest(result, argv0)
         # Preserve every guest byte and Node failure; process warnings remain
         # inspectable diagnostics without becoming the program's stderr oracle.
         if host_warnings:
@@ -1286,11 +1309,12 @@ class LlvmAdapter:
         if not binary.exists() and (out_dir / f"{stem}_molt.exe").exists():
             binary = out_dir / f"{stem}_molt.exe"
         if build.returncode != 0 or not binary.exists():
-            return build.as_build_failure(
+            failure = build.as_build_failure(
                 detail="llvm build produced no binary",
                 fallback="llvm build failed",
             )
-        return _guarded_run(
+            return context.observe_guest(failure, str(binary))
+        result = _guarded_run(
             [str(binary)],
             prefix="MOLT_COMPAT_LLVM_RUN",
             env=env,
@@ -1299,6 +1323,7 @@ class LlvmAdapter:
             phase="first_run",
             cwd=str(_REPO_ROOT),
         )
+        return context.observe_guest(result, str(binary))
 
 
 # ---------------------------------------------------------------------------
