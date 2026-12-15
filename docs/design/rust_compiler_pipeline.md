@@ -611,6 +611,28 @@ suspension rows agreed excluding selectors and timers. The suspended
 comprehension passed optimization. All other 39 reproduced panics came
 from generator fusion in one shared imported function.
 
+At `ed332abf18` on molt-linux, run `bc0e2ab2` reduced optimizer panics
+from 49 to zero. One compiler process per corpus, one release artifact,
+no link or product cache. The first 2,750 differential answers through
+optimization took 1,469.468 s and all 3,547 took 1,802.342 s. The 65
+benchmark answers took 20.518 s and matched `ce77ab92` outside timers
+and selectors. The benchmark baseline was 17.010 s. These are single
+observations, without a speedup claim for the benchmark corpus.
+
+| Corpus | Partial | Source refusals | Verified / reached module occurrences | Imported bodies reused | Discovery s | Optimization s |
+|---|---:|---:|---:|---:|---:|---:|
+| Differential | 3,544 | 3 | 27,571 / 153,750 | 22,390 | 1,545.720 | 194.517 |
+| Benchmark | 65 | 0 | 329 / 1,901 | 218 | 17.061 | 2.727 |
+
+All three source refusals concern unreachable patterns following a name
+capture. Of the differential module refusals, 113,944 are import decisions,
+6,781 statement lowering, 5,453 declaration layout and one expression.
+The next coverage boundary is the synthetic provider. Carry admitted
+callable identities through module writes and resolve literal requests
+against the catalog before removing the Python issuer. An absent runtime
+module cannot be substituted with an ordinary import. Differential
+execution and whole-program declines remain unproved.
+
 Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
 The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
 This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
