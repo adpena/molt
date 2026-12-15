@@ -1,6 +1,8 @@
 //! Admitted Python target identity, shared by bootstrap, C views and runtime.
 
-pub use crate::python_version_generated::{PythonReleaseLevel, PythonVersionInfo};
+pub use crate::python_version_generated::{
+    PythonReleaseLevel, PythonVersionInfo, TargetPythonFeature, target_has,
+};
 
 impl PythonVersionInfo {
     pub const fn major_minor(self) -> (i64, i64) {
