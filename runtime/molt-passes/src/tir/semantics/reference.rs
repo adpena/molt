@@ -5,6 +5,7 @@ use super::{ConstVal as Value, evaluate_builtin_call, evaluate_op, literal, trut
 #[cfg(test)]
 use crate::tir::PassId;
 use crate::tir::call_targets::static_call;
+use crate::tir::module_phase::ModuleRows;
 use crate::tir::op_kinds_generated::{
     ALL_OPCODES, SccpConstantSeedRule, opcode_canonical_kind_table,
     opcode_sccp_constant_seed_rule_table,
@@ -188,8 +189,8 @@ fn numeric_fault(code: OpCode, args: &[Value]) -> Option<NumericFault> {
 /// Resolve document rows, not vector positions. Extern rows may interleave
 /// bodies. Verify only the functions actually entered in this frozen module.
 pub struct Program<'a> {
-    view: ProgramView<'a>,
-    positions: Vec<Option<usize>>,
+    entry: FunctionId,
+    bodies: Vec<Option<&'a TirFunction>>,
     // A constructor reads the signature even when nobody enters the body.
     // Track both states so an edit to either dependency invalidates replay.
     reads: std::cell::RefCell<HashMap<FunctionId, Admission>>,
@@ -207,37 +208,43 @@ impl<'a> Program<'a> {
     }
 
     pub fn new(view: ProgramView<'a>) -> Result<Self, String> {
-        let module = view.module;
-        if module.ids.len() != module.functions.len()
-            || module.ids.iter().any(|id| id.index() >= module.table.len())
+        let rows = view.rows;
+        if rows.ids.len()
+            != rows.before.len() + usize::from(rows.active.is_some()) + rows.after.len()
         {
             return Err("invalid function table binding".into());
         }
-        let positions = module.body_index();
-        for (position, (&id, body)) in module.ids.iter().zip(&module.functions).enumerate() {
-            if positions[id.index()] != Some(position)
-                || !module.table.defines(id)
-                || module.table.symbol(id) != body.name
+        let mut bodies = vec![None; rows.table.len()];
+        let ordered = rows.before.iter().chain(rows.active).chain(rows.after);
+        for (&id, body) in rows.ids.iter().zip(ordered) {
+            let slot = bodies
+                .get_mut(id.index())
+                .ok_or("invalid function table row")?;
+            if slot.replace(body).is_some()
+                || !rows.table.defines(id)
+                || rows.table.symbol(id) != body.name
             {
                 return Err(format!("inconsistent function row {id:?}"));
             }
         }
-        if let Some((id, body)) = view.current
-            && (positions.get(id.index()).is_none_or(Option::is_none)
-                || module.table.symbol(id) != body.name)
-        {
-            return Err(format!("invalid observed row {id:?}"));
+        if let Some((id, body)) = view.current {
+            let slot = bodies
+                .get_mut(id.index())
+                .ok_or("unknown observed function")?;
+            if slot.replace(body).is_none() || rows.table.symbol(id) != body.name {
+                return Err(format!("invalid observed row {id:?}"));
+            }
         }
         Ok(Self {
-            view,
-            positions,
+            entry: view.entry,
+            bodies,
             reads: Default::default(),
         })
     }
 
     pub fn body(&self, id: FunctionId) -> Result<&'a TirFunction, String> {
-        let position = self
-            .positions
+        let body = self
+            .bodies
             .get(id.index())
             .copied()
             .flatten()
@@ -246,10 +253,6 @@ impl<'a> Program<'a> {
             .borrow_mut()
             .entry(id)
             .or_insert(Admission::Signature);
-        let body = match self.view.current {
-            Some((row, current)) if row == id => current,
-            _ => &self.view.module.functions[position],
-        };
         Ok(body)
     }
 
@@ -263,7 +266,7 @@ impl<'a> Program<'a> {
     }
 
     pub fn entry(&self) -> FunctionId {
-        self.view.entry
+        self.entry
     }
 
     /// Reentrant callbacks borrow this same row index, validation cache
@@ -583,6 +586,11 @@ pub enum ProgramStage {
     RefineOutput(FunctionId),
     BindCapturedCalls,
     Module(crate::tir::module_phase::ModuleBoundary),
+    Reentry(
+        crate::tir::module_phase::ModuleBoundary,
+        FunctionId,
+        crate::tir::module_phase::ReentryPoint,
+    ),
     Terminal(FunctionId, crate::tir::drop_phase::TerminalBoundary),
 }
 
@@ -590,7 +598,7 @@ pub enum ProgramStage {
 /// caller graph, including recursive calls, without copying a module per pass.
 #[derive(Clone, Copy)]
 pub struct ProgramView<'a> {
-    module: &'a TirModule,
+    rows: ModuleRows<'a>,
     entry: FunctionId,
     current: Option<(FunctionId, &'a TirFunction)>,
 }
@@ -673,7 +681,7 @@ pub fn replay_document(
     check(
         ProgramStage::Frontend,
         ProgramView {
-            module: &module,
+            rows: ModuleRows::from(&module),
             entry,
             current: None,
         },
@@ -686,7 +694,7 @@ pub fn replay_document(
             check(
                 stage,
                 ProgramView {
-                    module: &module,
+                    rows: ModuleRows::from(&module),
                     entry,
                     current: Some((id, body)),
                 },
@@ -721,6 +729,7 @@ pub fn replay_document(
     // Finalization borrows the row collection mutably, in leaf order.
     // Mirror it once, replacing each completed row as the pass returns.
     let mut terminal = None;
+    let mut candidate = None;
     run_module_observed(
         ModuleInputs {
             environment: &environment,
@@ -732,33 +741,66 @@ pub fn replay_document(
         registry.as_mut(),
         None,
         |step| {
+            use crate::tir::module_phase::{Candidate, ReentryPoint};
             if result.is_err() {
                 return;
             }
+            if let ModuleStep::Candidate(decision) = step {
+                match decision {
+                    Candidate::Begin => candidate = Some(Ok(())),
+                    Candidate::Commit => result = candidate.take().expect("begun splice"),
+                    Candidate::Discard => candidate = None,
+                }
+                return;
+            }
+            // A speculative failure suppresses only the remaining observations
+            // of this candidate. A refusal restores its original caller.
+            let outcome = candidate.as_mut().unwrap_or(&mut result);
+            if outcome.is_err() {
+                return;
+            }
             match step {
+                ModuleStep::Candidate(_) => unreachable!(),
+                ModuleStep::Reentry(parent, id, point, rows) => {
+                    // A transform can change adjacent rows and the table
+                    // before re-entry. Observe its first state unconditionally.
+                    let current = if point == ReentryPoint::Transformed {
+                        None
+                    } else {
+                        rows.active.map(|body| (id, body))
+                    };
+                    *outcome = check(
+                        ProgramStage::Reentry(parent, id, point),
+                        ProgramView {
+                            rows,
+                            entry,
+                            current,
+                        },
+                    );
+                }
                 ModuleStep::Module(boundary, current) => {
                     let stage = match boundary {
                         ModuleBoundary::Input => ProgramStage::BindCapturedCalls,
                         other => ProgramStage::Module(other),
                     };
-                    result = check(
+                    *outcome = check(
                         stage,
                         ProgramView {
-                            module: current,
+                            rows: ModuleRows::from(current),
                             entry,
                             current: None,
                         },
                     );
-                    if boundary == ModuleBoundary::ReadyAwait && result.is_ok() {
+                    if boundary == ModuleBoundary::ReadyAwait && outcome.is_ok() {
                         terminal = Some((current.clone(), current.body_index()));
                     }
                 }
                 ModuleStep::Terminal(id, phase, body) => {
                     let (module, positions) = terminal.as_mut().expect("terminal phase started");
-                    result = check(
+                    *outcome = check(
                         ProgramStage::Terminal(id, phase),
                         ProgramView {
-                            module,
+                            rows: ModuleRows::from(&*module),
                             entry,
                             current: Some((id, body)),
                         },
@@ -771,6 +813,7 @@ pub fn replay_document(
             }
         },
     );
+    assert!(candidate.is_none(), "unresolved splice");
     result
 }
 
@@ -785,7 +828,7 @@ pub fn execute_with<H: ExecutionHost>(
     observe: impl FnMut(OpCode),
 ) -> Result<Completion<H::Word, H::Exception>, String> {
     ProgramView {
-        module,
+        rows: ModuleRows::from(module),
         entry,
         current: None,
     }

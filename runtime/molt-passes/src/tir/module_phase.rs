@@ -11,7 +11,7 @@
 //! leaf set after its later lifetime and function-splitting transformations.
 
 use super::call_graph::CallGraph;
-use super::function::TirModule;
+use super::function::{TirFunction, TirModule};
 use super::passes::ip_summary::ModuleSummaries;
 use super::target_info::TargetInfo;
 use molt_ir::FunctionId;
@@ -181,7 +181,6 @@ pub enum ModuleBoundary {
     Inliner,
     GeneratorFusion,
     ModuleSlotPromotion,
-    Reoptimize(FunctionId),
     ReadyAwait,
     FinalizeDrops,
 }
@@ -227,7 +226,51 @@ pub fn run_module_pipeline(
     )
 }
 
+/// Ordered body slices while a pass has exclusive access to one row.
+/// Splitting the slice keeps recursion and references to neighbouring
+/// bodies valid without cloning a caller graph for each pass.
+#[derive(Clone, Copy)]
+pub struct ModuleRows<'a> {
+    pub table: &'a molt_ir::FunctionTable,
+    pub ids: &'a [FunctionId],
+    pub before: &'a [TirFunction],
+    pub active: Option<&'a TirFunction>,
+    pub after: &'a [TirFunction],
+}
+
+impl<'a> From<&'a TirModule> for ModuleRows<'a> {
+    fn from(module: &'a TirModule) -> Self {
+        Self {
+            table: &module.table,
+            ids: &module.ids,
+            before: &module.functions,
+            active: None,
+            after: &[],
+        }
+    }
+}
+
+/// The first observation sees the transform's output, before refinement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReentryPoint {
+    Transformed,
+    RefineInput,
+    Pass(super::pass_manager::PassBoundary),
+    RefineOutput,
+}
+
+/// Splicing can reject a caller after optimizing it. Only a committed
+/// candidate contributes a verdict to the program's history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Candidate {
+    Begin,
+    Commit,
+    Discard,
+}
+
 pub enum ModuleStep<'a> {
+    Candidate(Candidate),
+    Reentry(ModuleBoundary, FunctionId, ReentryPoint, ModuleRows<'a>),
     Module(ModuleBoundary, &'a TirModule),
     Terminal(
         FunctionId,
@@ -284,13 +327,14 @@ pub(super) fn run_module_observed(
     // call's callee per exact argument context before the call graph, so the
     // inliner and every later analysis see the clones as ordinary rows.
     let report_type_flow = environment.enabled(BackendEnv::MOLT_INLINE_STATS);
-    let flow = super::passes::type_flow::run_with_registry(
+    let flow = super::passes::type_flow::run_observed(
         environment,
         module,
         tti,
         non_inlinable,
         report_type_flow,
         cell_registry.as_deref_mut(),
+        &mut observe,
     );
     emit_module_stage_audit(
         environment,
@@ -381,7 +425,7 @@ pub(super) fn run_module_observed(
     // A body no observer can reach links no frame record (call_anatomy.md
     // 4.3): a clone the type flow made nothrow becomes an ordinary leaf the
     // inliner may splice.
-    let elided = super::passes::frame_elision::run_module(environment, module, tti);
+    let elided = super::passes::frame_elision::run_observed(environment, module, tti, &mut observe);
     emit_module_stage_audit(
         environment,
         "after-frame-elision",
@@ -438,13 +482,14 @@ pub(super) fn run_module_observed(
     // externally (shared-stdlib-partition symbols the native/wasm driver will
     // externalize): the inliner refuses them so the app keeps the external
     // reference instead of forking a private copy of a body it does not own.
-    let inline_stats = super::passes::inliner::run_inliner(
+    let inline_stats = super::passes::inliner::run_observed(
         environment,
         module,
         &call_graph,
         &summaries,
         tti,
         non_inlinable,
+        &mut observe,
     );
     emit_module_stage_audit(
         environment,
@@ -475,11 +520,12 @@ pub(super) fn run_module_observed(
     // The pass re-runs the per-function pipeline on each fused caller itself, so
     // its changed set is folded into `changed_functions` for the native
     // back-conversion + the LLVM/WASM direct lowering.
-    let fusion_stats = super::passes::generator_fusion::run_generator_fusion(
+    let fusion_stats = super::passes::generator_fusion::run_observed(
         environment,
         module,
         &call_graph,
         tti,
+        &mut observe,
     );
     observe(ModuleStep::Module(ModuleBoundary::GeneratorFusion, module));
     emit_module_stage_audit(
@@ -537,8 +583,14 @@ pub(super) fn run_module_observed(
         let body_indices = module.body_index();
         for id in &promo_changed {
             let index = body_indices[id.index()].expect("promotion has a function body");
-            let _ = super::passes::reoptimize(environment, &mut module.functions[index], tti);
-            observe(ModuleStep::Module(ModuleBoundary::Reoptimize(*id), module));
+            super::passes::reoptimize_row(
+                environment,
+                module,
+                index,
+                tti,
+                ModuleBoundary::ModuleSlotPromotion,
+                &mut observe,
+            );
         }
     }
     emit_module_stage_audit(

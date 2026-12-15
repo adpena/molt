@@ -1382,6 +1382,9 @@ fn guest_output_survives_optimization() -> Result<(), String> {
             // same selections. Keep the last real observation's read set.
             return Ok(());
         }
+        // A previous failed comparison may belong to a splice the driver
+        // discarded. An accepted difference stops the observer immediately.
+        difference = None;
         let out = mark(&mut io::stdout()).map_err(|e| e.to_string())?;
         let err = mark(&mut io::stderr()).map_err(|e| e.to_string())?;
         let mut result = Err("runtime transaction did not execute".to_string());
