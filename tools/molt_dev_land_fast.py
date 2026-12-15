@@ -219,46 +219,6 @@ def refuse_first_launch_stall(check: FirstLaunchCheck, interpreter: Path) -> Non
     _ok(f"first-launch probe: {seconds:.2f} s ({check.value})")
 
 
-def _merge_main(git, repo: Path, base: str) -> str:
-    """Merge ``base`` into the lane unless it is already an ancestor; a
-    conflict that only generated outputs own is regenerated, any other aborts."""
-    drv = _driver()
-    head = drv.require_git_object_id(git.head_sha(), label="lane head")
-    if git.is_ancestor(base, head):
-        _ok(f"lane already contains {git.short(base)}; no merge")
-        return head
-    _step(f"merge {git.short(base)} into the lane")
-    merged = git._run(["merge", "--no-ff", "--no-edit", base], check=False)
-    if merged.returncode != 0:
-        from tools.generated_merge import GeneratedMergeError, resolve_generated_merge
-
-        try:
-            resolved = resolve_generated_merge(
-                lambda arguments: git._run(arguments, check=False)
-            )
-        except (GeneratedMergeError, OSError, ValueError) as exc:
-            resolved = False
-            _warn(f"generated-merge resolution failed: {exc}")
-        if not resolved:
-            if (
-                git._run(
-                    ["rev-parse", "-q", "--verify", "MERGE_HEAD"], check=False
-                ).returncode
-                == 0
-            ):
-                git._run(["merge", "--abort"])
-            raise DriverError(
-                f"merging {git.short(base)} into the lane conflicts outside "
-                "generated outputs; the merge was aborted. Resolve it in the lane "
-                "(python -B tools/generated_merge.py merge origin/main), then land "
-                f"again.\n{merged.stdout.strip()}\n{merged.stderr.strip()}"
-            )
-    merged_head = drv.require_git_object_id(git.head_sha(), label="merged lane head")
-    drv._assert_integration_source(git, merged_head)
-    _ok(f"merged: {git.short(head)} -> {git.short(merged_head)}")
-    return merged_head
-
-
 def controller_repair_hint(git: Git, base: str, head: str, controller: str) -> str:
     """On a red main, name the controller bootstrap when main's pinned
     controller judged a change to its own sources: that controller cannot
@@ -634,6 +594,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import (
         keep_going_report,
+        merge_main,
         merge_precheck,
         precheck_landing,
         repair_landing,
@@ -717,7 +678,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             _warn_donors(git, git.head_sha(), base)
         if args.dry_run:
             return _dry_run(git, repo, head=git.head_sha(), base=base)
-        head = _merge_main(git, repo, base)
+        head = merge_main(git, repo, base)
         progress.stage = FastStage.REPAIR
         head = repair_landing(
             git, repo, head=head, upstream=base, session_id=session_id

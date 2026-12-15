@@ -9124,11 +9124,11 @@ def test_land_commits_its_declared_repairs_before_the_precheck(
         # Idempotent, as every declared repair is: its own output is excluded.
         'repair = ["git diff --name-only {integration_upstream_commit} HEAD'
         " -- . ':(exclude)repaired.txt' > repaired.txt\"]\n"
-        f"always = [{json.dumps(f'git show HEAD:repaired.txt > {shlex.quote(str(seen))}')}]\n",
+        f"always = [{json.dumps(f'git show HEAD:repaired.txt HEAD:late.txt > {shlex.quote(str(seen))}')}]\n",
     )
     lane = work.parent / "lane-repair"
     _lane(work, "repair", {"a.py": "a = 1\n", "repaired.txt": "\n"})
-    # main moves on after the lane branched: the base is the merge base.
+    # Main moves after branching. The gate must see both the repair and main's file.
     _commit_file(work, "late.txt", "late\n", "main moves")
     _git(work, "push", "-q", "origin", "HEAD:main")
     before = _git(lane, "rev-parse", "HEAD").stdout.strip()
@@ -9136,14 +9136,18 @@ def test_land_commits_its_declared_repairs_before_the_precheck(
     assert _land_without_runner(drv, monkeypatch, lane, "--precheck-only") == (EXIT_OK)
 
     repaired = _git(lane, "rev-parse", "HEAD").stdout.strip()
-    assert _git(lane, "rev-parse", f"{repaired}^").stdout.strip() == before
+    upstream = _git(work, "rev-parse", "HEAD").stdout.strip()
+    assert _git(lane, "log", "-1", "--format=%P", f"{repaired}^").stdout.split() == [
+        before,
+        upstream,
+    ]
     assert _git(lane, "log", "-1", "--format=%s", repaired).stdout.strip() == (
         REPAIR_SUBJECT
     )
     assert _git(
         lane, "diff-tree", "--no-commit-id", "--name-only", "-r", repaired
     ).stdout.split() == ["repaired.txt"]
-    assert seen.read_text(encoding="utf-8").split() == ["a.py"]
+    assert seen.read_text(encoding="utf-8").split() == ["a.py", "late"]
     assert _git(lane, "status", "--porcelain").stdout == ""
     assert queue.pending(queue.queue_paths(lane)) == []
     # The landing finds nothing more to repair and queues the repaired tip.

@@ -673,7 +673,9 @@ and binds the landing receipt through its request digest. HF-1095 tracks
 per-gate blob identity, environment and producer evidence needed for reuse
 across trees and execution environments.
 
-`land` checks that the checkout is clean, then repairs it: the lane's plan
+Before precheck, `land` checks that the checkout is clean and merges the
+fetched main tip into the lane. A pending request pins the lane against
+mutation. The merged lane's plan
 declares `repair` steps (encoding pins and formatting). Generators are not a
 landing repair; `tools/generators.py check` runs at postsubmit, and a lane
 renders its own generated outputs (`tools/generators.py write`). What they change becomes
@@ -683,7 +685,7 @@ diff since the merge base changed (another writer touched the checkout), and
 refuses to repair a branch
 that a pending landing request pins. Repairs have no deadline and sit outside
 the try-run budget. Then `land` runs
-the precheck in the lane against its merge base with main, through the same
+the precheck against that fetched main tip through the same
 selection, environment and executor as `integrate`: the static gates (linters,
 formatters, type checks, generators and policy audits) and the try run, which
 is the dependency graph's test cohorts (changed tests and their direct

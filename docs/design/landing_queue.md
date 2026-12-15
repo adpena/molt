@@ -116,7 +116,10 @@ only the targets a BUILD-file edit changes for the same reason.
 
 1. **One selection authority.** `select_landing_gates` reads the candidate's
    committed plan, with typed `LandingMode` supplied by its caller.
-2. **One queue.** `land` prechecks and enrolls an exact commit. The runner
+2. **One queue.** Before repair and precheck, both landing paths merge
+   the fetched main tip into the lane. Prechecking a stale lane reproduced
+   a storage failure already fixed by 6905a5724b in farm run c07a246c.
+   `land` enrolls the resulting exact commit. The runner
    merges ready lanes onto main in its registered sandbox, invokes `integrate`
    for presubmit and confirmed publication, then finishes managed retirement.
 3. **One executor.** Both modes prepare toolchain closures and output capacity

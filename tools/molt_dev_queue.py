@@ -2335,6 +2335,10 @@ def cmd_land(args: argparse.Namespace) -> int:
     managed = (branch or "").startswith("lane/")
     already_landed = git.is_ancestor(head, upstream)
     _warn_donors(git, head, upstream)
+    if not already_landed and not args.no_precheck:
+        from tools.molt_dev_precheck import merge_main
+
+        head = merge_main(git, repo, upstream)
     if managed:
         from tools.molt_dev_lanes import validate_lane_handoff
 

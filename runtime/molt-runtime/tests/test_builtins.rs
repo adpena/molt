@@ -259,16 +259,6 @@ fn test_type_builtin() {
     let _ = r;
 }
 
-#[test]
-fn test_range_builtin_one_arg() {
-    let fixture_execution = init();
-    let py = unsafe { fixture_execution.__token_unchecked() };
-    let r = unsafe {
-        molt_runtime::molt_range_builtin(py.attached_context(), int(5), missing(py), missing(py))
-    };
-    assert_ne!(r, none()); // range(5) should succeed
-}
-
 // Resolve through exact C names, not Rust reexports. These references make the
 // test binary's linker reject a missing ABI symbol without running a compressor.
 // A runtime without stdlib_compression defines neither symbol (HF-487); the

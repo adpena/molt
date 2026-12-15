@@ -14,17 +14,16 @@ STDLIB_ROOT = REPO_ROOT / "src" / "molt" / "stdlib"
 
 def _probe_source(module_name: str, module_path: Path) -> str:
     return f"""
-import importlib.util
-import sys
+from pathlib import Path
 from tests.stdlib_intrinsic_registry import install_registry
+from tools.import_file import load_module_from_path
 
 install_registry()
 
-spec = importlib.util.spec_from_file_location({module_name!r}, {str(module_path)!r})
-assert spec is not None and spec.loader is not None
-module = importlib.util.module_from_spec(spec)
-sys.modules[{module_name!r}] = module
-spec.loader.exec_module(module)
+# CPython also provides a built-in module with this import name.
+# Exercise the same provider that the compiled families import.
+load_module_from_path("_multibytecodec", Path({str(STDLIB_ROOT / "_multibytecodec.py")!r}))
+module = load_module_from_path({module_name!r}, Path({str(module_path)!r}))
 
 public_names = [
     name

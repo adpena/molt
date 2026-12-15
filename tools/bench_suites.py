@@ -34,6 +34,7 @@ BENCHMARKS: tuple[str, ...] = (
     "tests/benchmarks/bench_tuple_slice.py",
     "tests/benchmarks/bench_tuple_pack.py",
     "tests/benchmarks/bench_range_iter.py",
+    "tests/benchmarks/bench_range_slice_construct.py",
     "tests/benchmarks/bench_try_except.py",
     "tests/benchmarks/bench_generator_iter.py",
     "tests/benchmarks/bench_itertools_tee.py",

@@ -680,8 +680,18 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
             source,
             *(python_node_source_key(method) for method in class_body_functions(node)),
         )
-        definition_exposed = opaque is not None and any(
-            key in opaque for key in definition_sources
+        # Class construction can pass the new class to user code before
+        # its name is bound. Only the completed statement includes those
+        # effects. The body's facts alone cover namespace preparation.
+        publication = (
+            self.python_binding_index.statement_fact(node)
+            if self.python_binding_index is not None
+            else None
+        )
+        definition_exposed = (
+            publication is None
+            or bool(publication.effects & NO_PYTHON_CALLBACKS_FORBIDDEN_EFFECTS)
+            or (opaque is not None and any(key in opaque for key in definition_sources))
         )
         # The evaluators read the class's live mapping when they run, after the
         # class exists: a store on the class object (`C.x = v`, here or from
@@ -979,15 +989,10 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
             methods_in_body = [
                 item for item in method_nodes if isinstance(item, ast.FunctionDef)
             ]
-            if any(
-                method.name
-                in {
-                    "__getattr__",
-                    "__getattribute__",
-                    "__setattr__",
-                    "__delattr__",
-                }
-                for method in methods_in_body
+            # Attribute dispatch depends on the binding, however it was introduced.
+            bound = self._lexical_dependencies().declarations(node).bound
+            if not bound.isdisjoint(
+                {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
             ):
                 layout_refusal = layout_refusal or LayoutRefusal.ATTRIBUTE_HOOKS
 
