@@ -461,7 +461,7 @@ class LoopLoweringMixin(GeneratorMixinBase):
 
     def _emit_iter_new(self, iterable: MoltValue) -> MoltValue:
         # GET_ITER calls __iter__ on every value, an iterator included, so a
-        # value's "iter" hint never skips the call (HF-1056). A loop over an
+        # value's "iter" hint never skips the call (HF-492). A loop over an
         # iterator its caller already acquired says so with IteratorSource.
         res = MoltValue(self.next_var(), type_hint="iter")
         self.emit(MoltOp(kind="ITER_NEW", args=[iterable], result=res))
