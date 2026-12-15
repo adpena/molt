@@ -142,3 +142,39 @@ pub fn alloc_itertools_class(
 pub unsafe fn object_class_bits(ptr: *mut u8) -> u64 {
     unsafe { crate::object::object_class_bits(ptr) }
 }
+
+// Result-tuple reuse (HF-1210): the in-tree build calls the bodies that
+// back the exported entries, so both builds share one implementation.
+
+pub fn result_cache_initial(
+    _py: &molt_runtime_core::PyToken,
+    kind: molt_runtime_core::result_cache::ResultCacheKind,
+    len: usize,
+) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    crate::itertools_bridge::molt_result_cache_initial_attached_body(py, kind as u32, len)
+}
+
+/// # Safety
+/// As `molt-runtime-itertools`'s `bridge::result_cache_step`.
+pub unsafe fn result_cache_step(
+    _py: &molt_runtime_core::PyToken,
+    kind: molt_runtime_core::result_cache::ResultCacheKind,
+    slot: *mut u64,
+    len: usize,
+) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    crate::itertools_bridge::molt_result_cache_step_attached_body(py, kind as u32, slot, len)
+}
+
+/// # Safety
+/// As `molt-runtime-itertools`'s `bridge::result_cache_store`.
+pub unsafe fn result_cache_store(
+    _py: &molt_runtime_core::PyToken,
+    result_bits: u64,
+    index: usize,
+    value: u64,
+) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
+    crate::itertools_bridge::molt_result_cache_store_attached_body(py, result_bits, index, value)
+}
