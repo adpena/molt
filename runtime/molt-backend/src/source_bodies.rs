@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
+use molt_discovery::TargetPythonFeature;
 use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
 use molt_discovery::catalog_generated::{ContainerMethod, DictLookup, SyntaxMember};
 use molt_discovery::closed_world::program::ProgramSource;
@@ -742,7 +743,9 @@ impl<'t> Emitter<'t> {
         }
         let shape = FrameShape {
             homes,
-            descending: source.target().minor() >= 14,
+            descending: source
+                .target()
+                .has(TargetPythonFeature::FrameClearDescending),
         };
         emitter.ops[0].op.value = Some(shape.entry_value());
         Ok(CallableBody {

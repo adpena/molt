@@ -157,14 +157,8 @@ def _restore_process_environment() -> Iterator[None]:
     may still set variables directly; this keeps them from leaking into every
     later test on the same worker. Session-scoped fixtures run before this
     one, so their settings persist as intended.
-
-    Each test also starts with disk scratch: the operator's
-    ``MOLT_SCRATCH_STORAGE`` governs the guarded session, whose scratch the
-    memory guard allocated before pytest started. Tests assert projected
-    scratch paths; a test of memory storage sets the mode itself.
     """
     snapshot = dict(os.environ)
-    os.environ.pop("MOLT_SCRATCH_STORAGE", None)
     yield
     if os.environ != snapshot:
         os.environ.clear()
@@ -1006,6 +1000,7 @@ def _bind_test_storage_root(config: pytest.Config) -> None:
     from molt.dx import (
         ARTIFACT_ROOT_ENV,
         EXTERNAL_ARTIFACT_ROOTS_ENV,
+        SCRATCH_STORAGE_ENV,
         backend_daemon_socket_dir,
         project_cargo_target_dir,
     )
@@ -1021,6 +1016,10 @@ def _bind_test_storage_root(config: pytest.Config) -> None:
     artifacts.mkdir(exist_ok=True)
     os.environ[ARTIFACT_ROOT_ENV] = str(artifacts)
     os.environ.pop(EXTERNAL_ARTIFACT_ROOTS_ENV, None)
+    # The parent already used its storage selection to allocate this lease.
+    # Rebind before xdist starts children. Their bootstrap creates scratch
+    # before any per-test fixture runs.
+    os.environ.pop(SCRATCH_STORAGE_ENV, None)
     scratch = config._tmp_path_factory.getbasetemp() / "scratch"
     scratch.mkdir(exist_ok=True)
     for name in ("MOLT_DIFF_TMPDIR", "TMPDIR", "TMP", "TEMP"):

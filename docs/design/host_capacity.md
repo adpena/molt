@@ -632,6 +632,15 @@ measured on the controller and released by the terminal run record. The
 slot record charges the guest filesystem the worker measures, on WSL and
 in the Lima guest alike.
 
+The Mac's Cargo output and Lima image occupy separate APFS volumes in
+the same container. Local builds share its lock. Lima takes it exclusively
+to measure capacity and publish a reservation. A local build blocked
+admission with both farm slots idle on 14 December 2026. The farm now
+waits for a live holder under the same 3,600 s bound as placement, names
+the holder each minute and rechecks capacity under the lock. A shortfall,
+invalid reservation or changed device still goes to the capacity decision
+immediately.
+
 Rollout. Older controllers write no slot record and still admit a later
 peer by free space alone. A newer worker treats their held slots as
 unknown and waits. An older worker ignores the records. Ticket names changed with the bounded head start: a new name

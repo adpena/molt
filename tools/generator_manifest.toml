@@ -734,6 +734,7 @@ outputs = [
   "runtime/molt-codegen-abi/src/runtime_callables_generated.rs",
   "runtime/molt-wasm-facts/src/execution_manifest_generated.rs",
   "runtime/molt-ir/src/python_builtin_callables_generated.rs",
+  "runtime/molt-runtime/src/call/class_signatures_generated.rs",
   "runtime/molt-ir/src/runtime_callable_abi_generated.rs",
   "runtime/molt-ir/src/runtime_fn_generated.rs",
   "runtime/molt-ir/src/compiled_declaration_generated.rs",

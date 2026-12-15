@@ -5255,6 +5255,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_RUN_WORKSPACE",
+      "output_neutral": false,
+      "owner": "tools/trunk_loop.py",
+      "summary": "Private directory owned by the farm run. The worker removes program projections with the staged run after its readers close.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "kache",
       "kind": "enum",

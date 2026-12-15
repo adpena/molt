@@ -46,6 +46,7 @@ from molt.frontend.cfg_analysis import CFGGraph, ControlMaps, build_cfg
 from molt.frontend.exception_kinds_generated import BUILTIN_EXCEPTION_NAMES
 from molt.frontend.module_publication import SourceModulePublication
 from molt.type_facts import normalize_type_hint
+from molt.target_python_policy import TargetPythonFeature, target_python_has
 
 _LOADED_METHOD_SELF_NAME_KINDS_1: frozenset[FrontendOpKind] = frozenset(
     {
@@ -371,9 +372,12 @@ class CodeSlotDeclaration:
         return self._slots
 
     def release_order(self, target_python: tuple[int, int]) -> range:
-        """CPython clears upwards through 3.13, downwards from 3.14."""
+        """The order the target's frame clears these slots in (the
+        ``FRAME_CLEAR_DESCENDING`` row of the version feature table)."""
         count = len(self._slots)
-        return range(count - 1, -1, -1) if target_python >= (3, 14) else range(count)
+        if target_python_has(target_python, TargetPythonFeature.FRAME_CLEAR_DESCENDING):
+            return range(count - 1, -1, -1)
+        return range(count)
 
     def frame_entry_value(self, target_python: tuple[int, int]) -> int:
         """The ``trace_enter_slot`` value of a synchronous frame of this code:

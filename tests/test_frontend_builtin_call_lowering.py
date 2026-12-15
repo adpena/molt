@@ -5437,12 +5437,11 @@ def test_admitted_any_all_generator_expr_use_scalar_result_slots(name: str) -> N
     assert result.type_hint == "bool"
     assert sum(op.kind == "LOOP_START" for op in ops) == 1
     assert sum(op.kind == "LOOP_END" for op in ops) == 1
-    assert sum(op.kind == "LOOP_BREAK" for op in ops) == 1
-    assert (
-        ops.index(stores[1])
-        < next(i for i, op in enumerate(ops) if op.kind == "LOOP_BREAK")
-        < ops.index(load)
-    )
+    # Two exits leave the loop: exhaustion and the short-circuit, each after
+    # the removed frame's clear (design 20, 1.7).
+    breaks = [i for i, op in enumerate(ops) if op.kind == "LOOP_BREAK"]
+    assert len(breaks) == 2
+    assert breaks[0] < ops.index(stores[1]) < breaks[1] < ops.index(load)
     assert not any(
         op.kind in {"ALLOC_TASK", "LIST_NEW", "BUILTIN_FUNC"}
         or (op.metadata or {}).get("task_kind") == "generator"

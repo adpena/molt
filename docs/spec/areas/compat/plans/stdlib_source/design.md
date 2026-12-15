@@ -386,8 +386,11 @@ Python 3.15 is the default and the only Tier 1 (release-blocking) Python.
 Python 3.12, 3.13 and 3.14 remain buildable and tested as Tier 2, never
 release-blocking. Part 1 admits 3.15, changes the default and migrates its
 consumers; it lands before any source replacement. Part 2 builds version-keyed
-source selection but vendors only CPython 3.15 for v1, with asyncio first and
-then complete module families ranked by use. The 2026-12-03 decision above updates the delivery mechanism. Admission, source availability and
+source selection for the pinned 3.15 toolchain artifact. The 2026-12-14
+[blocker-first order](../stdlib_lowering_plan.md#blocker-first-execution-order)
+supersedes starting with asyncio. Resolve import blockers first, then the
+socket and selector substrate, threading and asyncio, followed by core and
+long-tail providers. Admission, source availability and
 qualified behavior are separate facts. These decisions supersede this draft's
 earlier four-minor vendoring proposal and pending-admission question.
 
@@ -402,6 +405,80 @@ copy of this committed design, not a second authority. Repository hygiene keeps
 raw evidence and review copies under ignored `logs/`; this maintained design
 and its architecture pointer are the exact commit scope. The integrator recorded the binding review in the dated Correction below;
 this worker launches no reviewer or other agent.
+
+### Source selection progress and rollback (2026-12-14)
+
+The [control and overlay](../stdlib_lowering_plan.md#source-first-progress-hf-1166-2026-12-14)
+measure different questions. At 6e6a9896a8, hello grew from 26 to 253
+planned modules. The entry reached only itself. Eight bootstrap roots
+reached 242 modules. The machinery closure reached 231, overlapping those
+roots. Time to refusal grew from a successful 31.467 seconds to 174.635
+seconds cold and from 4.813 to 51.193 on retry. The failed build has no
+executable and no successful ready time.
+
+**First change, zero custody movement.** Replace the selected-name test in
+`_ModuleResolutionCache._stdlib_source` and `UNAVAILABLE_STDLIB_MODULES`
+with one release index. Ordinary discovery, `_ensure_core_stdlib_modules`
+and `_finalize_runtime_import_closure` ask the same resolver, including on
+negative lookups. Rust discovery takes that contract where Python discovery
+has been retired. Run 448f737c found two owners for importlib when runtime
+machinery bypassed the resolver. Preserve the conflict check. The overlay
+was a measurement input only and must not survive as a product switch.
+
+An index row binds target release, qualified identity, package role, relative
+path, digest, owner and provider edges. Lookup respects admitted application
+precedence and package locations. Parent and children change custody as a
+closed package unit. Refuse conflicting origins or changed bytes. A migrated
+member cannot fall through to an SDK copy. Bind only the requested target's
+inventory, including its absences. An installed compiler uses the same
+receipts as a checkout. [PEP 451](https://peps.python.org/pep-0451/)
+distinguishes module identity, origin and search locations.
+
+**Provenance.** The pinned generator snapshot at CPython v3.15.2 revision
+`5e58eaad7c58df58dfa8ea549c87996e01dd1077` has 753 Python paths including
+54 package initializers. Comparing the actual release tree to that snapshot
+found no missing path. Of 2,060 Lib files, 693 lie outside test, tests and
+idle_test. The header admits 688 of those and 65 test-tree files. The five
+remaining files under __hello__ and __phello__ are frozen fixtures. There
+are 1,367 test-tree files in total. The 952-provider implementation audit
+counts SDK and extension providers as well. It is neither the source index
+nor a provenance test.
+
+**Demand.** Compute the least reachable set of observable bodies and bootstrap
+effects. A mandatory core name is available without compiling its whole
+dependency tree. Introduce a bootstrap edge only for a reached reader or
+observable effect. Let a sealed summary discharge a read at image construction
+when no reachable writer can change it. Reopen the dependency on a conflicting
+writer. A deferred import retains its target in the image and does not publish
+an initialized-module fact. Bootstrap and PEP 810 share the typed initialization
+obligation. The 27 syntax refusals are a compiler capability gap. The migration
+admits zero patches for them. A separately approved subset patch requires an
+upstream digest, a rule and an expiry witness, and retires when that rule closes.
+Share immutable body inputs across programs. Keep each program's roots, writers
+and live module state separate. See [PyCG](https://arxiv.org/abs/2103.00587)
+(ICSE 2021, paper) and [Native Image](https://www.graalvm.org/latest/reference-manual/native-image/)
+(Graal compiler, GPLv2 with Classpath Exception). Neither import spelling nor
+whole-Lib compilation proves a reached binding.
+
+**Release gates and rollback.** Reproduce 26/27/41/181/47 modules and identical
+output bytes on the five control programs before any custody move. Compare
+same-host release builds for startup, size, peak memory, cold and ready wall
+time. The 1,298 already retired encodings lines still need their matched cost
+pair. The hello ceiling is 26 modules. Other cells may add only dependencies
+justified by the program's own demand. A larger image or slower startup
+requires a named Python observable, and every measurement must meet the
+mandatory memory envelope. A refusal fails the gate.
+
+Track the 654 overlapping SDK paths at the control revision, including five
+identical copies, separately from the 228 SDK-only paths needing provider or
+private-support classification. A bucket is the package closures unblocked by
+one independently verified compiler rule, C provider or demand correction.
+Report remaining counts before and after each change. The integrator reviews
+the unifying diff before the first deletion. Migrate a bucket with its consumer
+deletions only after native and Wasm oracle equality and the cost gates pass.
+Revert dependent buckets newest first, each with its selection and deletions
+together. Finish at zero local Python replacements and zero unclassified SDK
+paths. No alternate provider or per-name fallback remains.
 
 ## Problem and evidence
 
@@ -441,12 +518,10 @@ deletes its Molt Python implementation and every consumer of retired interfaces.
 Installed compilers, repository builds, development and release use the same
 selection and bytes. No generated program uses a host Python interpreter.
 
-This design covers source acquisition, selection, packaging, provenance and the
-first asyncio migration. It does not redesign optimization passes, coroutine
-splitting, image heaps or whole-program summaries. Reserved frontend and compiler
-paths are excluded. A reproducer requiring their change is returned to its owner;
-the affected family cannot be labelled complete. Other independent families may
-proceed after the integrator settles this design.
+This design owns acquisition, selection, packaging, provenance, reachability,
+bootstrap demand, image initialization and sealed summaries. Coordinate changes
+to shared compiler owners with the Rust pipeline. A blocked dependency keeps
+the corresponding custody change open.
 
 There is an explicit admission discrepancy: `CPYTHON_RELEASES` contains all four
 pins, while `target_python_policy.py` admits only 3.12, 3.13 and 3.14 and defaults
@@ -1030,7 +1105,7 @@ implementation starts with Part 1.
    regenerated. They are bound by typed id and generated `NameId` only, never looked up by
    name.
 2. **Older semantic targets (Tier 2: 3.12, 3.13, 3.14) under 3.15-only vendored source.** A
-   family migrated to vendored source (asyncio first) is REFUSED for an older target, with a
+   module migrated to pinned source is REFUSED for an older target, with a
    diagnostic naming the family and stating that it is available for target 3.15 in this
    release (AGENTS: refuse unsupported cells early with useful diagnostics). No Molt Python
    rewrite is retained to serve older targets, because that would be a second semantics.

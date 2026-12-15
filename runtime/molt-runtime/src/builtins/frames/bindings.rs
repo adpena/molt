@@ -59,7 +59,7 @@ use molt_codegen_abi::{
     FramePolicyFlag,
 };
 use molt_obj_model::MoltObject;
-use molt_obj_model::python_version::PythonVersionInfo;
+use molt_obj_model::python_version::{PythonVersionInfo, TargetPythonFeature};
 
 use super::locations::LocationId;
 use super::records;
@@ -88,11 +88,17 @@ impl FramePolicy {
         if target.at_least(3, 13) {
             policy = policy.with(Pep667).with(UnlinksGeneratorCaller);
         }
-        if target.at_least(3, 14) {
-            policy = policy
-                .with(Descending)
-                .with(KeepsHistory)
-                .with(ReleasesUnstarted);
+        for (feature, flag) in [
+            (TargetPythonFeature::FrameClearDescending, Descending),
+            (TargetPythonFeature::FrameKeepsHistory, KeepsHistory),
+            (
+                TargetPythonFeature::FrameReleasesUnstarted,
+                ReleasesUnstarted,
+            ),
+        ] {
+            if target.has(feature) {
+                policy = policy.with(flag);
+            }
         }
         if target.at_least(3, 15) {
             policy = policy.with(ClearMessage315);

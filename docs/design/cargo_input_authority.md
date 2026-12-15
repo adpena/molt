@@ -399,7 +399,12 @@ directory](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 selects their combined generation, preserving the pinned upstream sources.
 
 The local invalidation digest includes the admitted bytes and the live file
-versions. This prevents the next attempt from reusing intermediate objects
+versions. The selected package also binds the path of its admission memo.
+On 2026-12-14 a pytest session and the next LLVM gate shared a target
+but had independent artifact roots. Cargo reported Fresh without a matching
+prior on all 53 programs in both attempts. Changing memo authority now
+rebuilds the selected package while its dependencies stay reusable.
+The path never enters the portable identity or authorizes an executable. This prevents the next attempt from reusing intermediate objects
 compiled during an observed A → B → A write that failed the first build's
 source fence. A vendor replacement can therefore cost an entire intermediate
 graph even across checkouts of identical content. These version tokens and

@@ -349,6 +349,18 @@ payload to their current homes, and unlink freezes the location and bindings. Th
 transfers the word to the runtime when the activation ends, so a repeated invocation of
 the same splice site starts with its own identity. HF-905 records backend qualification.
 
+The identity operand borrows its defining stack place directly (HF-1191).
+At a pruned dominance frontier, merging the addresses of two cloned places
+preserves the machine word but loses the unique activation owner. SSA repair
+refuses that join and the caller discards the candidate. Clones whose identities
+die before the join remain legal. Hoisting the zeroing store would instead
+let one iteration observe another's frame.
+
+[LLVM SSAUpdater](https://llvm.org/doxygen/SSAUpdater_8cpp_source.html)
+(Apache-2.0 with LLVM exceptions) motivates reaching-definition repair.
+[Static Python](https://arxiv.org/abs/2206.13831) motivates checking its proof
+boundary. Neither licenses treating a borrowed place as an ordinary integer.
+
 ## 6. Alternatives rejected
 
 1. **Keep one frame record linked around the spliced body** (the step-B sketch in the

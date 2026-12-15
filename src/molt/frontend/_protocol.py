@@ -1518,6 +1518,21 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_relative_import_error(self, kind: str | None) -> None: ...
 
+    def _emit_removed_frame_exit(
+        self,
+        *,
+        outer: MoltValue,
+        target_slots: Sequence[str],
+        stack: Sequence[MoltValue] = ...,
+        popped: Sequence[MoltValue] = ...,
+    ) -> None: ...
+
+    def _emit_removed_frame_slot_bind(self, slot: str, value: MoltValue) -> None: ...
+
+    def _emit_removed_frame_slot_load(self, slot: str) -> MoltValue: ...
+
+    def _emit_removed_frame_slot_open(self, slot: str) -> None: ...
+
     def _emit_repr_from_obj(self, value: MoltValue) -> MoltValue: ...
 
     def _emit_restore_exception_stack_depth(
