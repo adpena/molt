@@ -523,7 +523,7 @@ owner of the front-half integration row records which shape its code builds toda
 
 ### Daily compiler and driver inventory (2026-12-14)
 
-The corpus driver runs independent discovery operations in one source session. Unioning entry roots would leak writers between programs. A retained SDK body requires equality of source and initializer context within one target and phase, and publication must pass the source fence.
+The corpus driver runs independent discovery operations in one source session. Unioning entry roots would leak writers between programs. A retained imported body requires equality of source and initializer context within one target and phase, and publication must pass the source fence.
 Compare [hybrid incrementality](https://arxiv.org/abs/2002.06183), [Bazel workers](https://bazel.build/remote/persistent) (Apache-2.0) and [rustdoc](https://github.com/rust-lang/rust/blob/main/src/librustdoc/lib.rs) (MIT/Apache-2.0). No persistent result cache. Count direct live allocations separately from allocator churn and nested payloads.
 
 Baseline `41d9dfe873` has 197,063 authored Python lines in this boundary.
@@ -535,24 +535,75 @@ never the share attributable to a language.
 
 | Stage | Python lines | Rust lines | SQLGlot cold / ready % | Hello cold / ready % | Order and remaining dependency |
 |---|---:|---:|---:|---:|---|
-| Command and entry | 20,517 | 7,521 | 1.37 / 23.25 | pending | 4. Rust ready launcher delegates misses to Python build resolution |
-| Discovery and graph | 10,980 | 49,235 | 35.72 / 3.12 | pending | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
-| Module analysis | 27,713 | 192 | 0.04 / 0.61 | pending | 2. Transfer namespace and closure readers with remaining Python body owners |
-| Lowering and integration | 46,947 | 11,611 | 10.67 / 39.17 | pending | 2. The measured cold build still issued 102 Python initializers. Move complete modules into addressed bodies |
-| Backend preparation | 7,111 | 3,447 | 1.40 / 23.30 | pending | 3. Registry, code slots and cell proofs live in the driver |
-| Cache and dispatch | 9,902 | 13,597 | 0.44 / <0.01 | pending | 4. The driver still transports and identifies compiled artifacts |
-| Held compilation | 0 | 186,848 | 49.94 / 0 | pending | 3. Rust needs sealed bodies before global assembly for independent codegen |
-| Runtime toolchain | 26,227 | 0 | 0.08 / 2.01 | pending | 5. Python selects SDK inputs and invokes Cargo |
-| Link and seal | 11,926 | 204 | 0.34 / 8.55 | pending | 5. Python selects link members and publishes results |
+| Command and entry | 20,517 | 7,521 | 0.73 / 1.08 | 26.06 / 40.53 | 4. Rust ready launcher delegates misses to Python build resolution |
+| Discovery and graph | 10,980 | 49,235 | 42.71 / 94.81 | 4.58 / 17.14 | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
+| Module analysis | 27,713 | 192 | 0.04 / 0.02 | 0.05 / 0.14 | 2. Transfer namespace and closure readers with remaining Python body owners |
+| Lowering and integration | 46,947 | 11,611 | 8.20 / 2.54 | 16.38 / 8.22 | 2. The cold build missed all 109 lowering requests. Move complete modules into addressed bodies |
+| Backend preparation | 7,111 | 3,447 | 1.10 / 0.95 | 5.88 / 20.32 | 3. Registry, code slots and cell proofs live in the driver |
+| Cache and dispatch | 9,902 | 13,597 | 0.20 / <0.01 | 0.40 / <0.01 | 4. The driver still transports and identifies compiled artifacts |
+| Held compilation | 0 | 186,848 | 46.37 / 0 | 38.88 / 0 | 3. Rust needs sealed bodies before global assembly for independent codegen |
+| Runtime toolchain | 26,227 | 0 | 0.03 / 0.07 | 0.82 / 2.68 | 5. Python selects SDK inputs and invokes Cargo |
+| Link and seal | 11,926 | 204 | 0.18 / 0.12 | 1.88 / 0.75 | 5. Python selects link members and publishes results |
 | Other commands and targets | 35,740 | — | unisolated | unisolated | 6. Each command must request its own inputs |
 
-Provisional SQLGlot percentages divide disjoint `phase_sec` intervals by
-their sum on `6969f17fd0`, molt-linux run `6afa194c`, 256.725 / 5.874 s.
-External wall was 254.31 / 6.32 s. The discrepancy precludes treating
-the intervals as exact external shares. Hello on `6e6a9896a8`, `d7389c06`,
-measured 31.467 / 4.813 s without phase data. Replacement matched job
-`27be9bd2` is queued. Diagnostic ready forces the compiler path. The
-ordinary launcher hit has a separate receipt.
+Run `27be9bd2` at `41d9dfe873` on molt-linux aarch64 measured native
+LLVM dev, full stdlib, 3.15, fs.read after a separate toolchain preheat.
+Divide the phase intervals by external wall. SQLGlot (181 modules) took
+588.940 / 248.264 seconds and hello (26) took 23.023 / 5.224 seconds.
+The unassigned shares were 0.45 / 0.40% and 5.09 / 10.22% respectively.
+Both pairs matched the CPython oracle. The diagnostic ready build enters
+the compiler and differs from an ordinary launcher hit. SQLGlot discovery
+alone took 251.507 / 235.382 seconds, with zero assessment rounds and
+0 / 109 lowering hits out of 109 requests. Measure provider demand,
+binding closure and graph publication separately before changing reuse.
+
+The Rust corpus entry takes one filesystem policy and ordered entry selectors
+on stdin with `--corpus`. It emits one JSON line per program, distinguishing
+verified modules from partial and refused closures. The frontend stop is after
+the first lift. Optimization also runs each admitted fragment through the
+module pipeline. Neither constitutes a linked differential result. Compiler
+errors fail the run even when later programs finish. In `0e239b77` on
+molt-linux, TirOp occupied 216 bytes. The initial fragment lift missed callee
+resolution and measured only 18/181 and 2/26 modules. Exclude these samples
+from allocation and layout decisions. Count the live operand and result
+buffers, boxes and their nested storage, excluding shared interners and churn.
+
+Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
+The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
+This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
+are missing 105 and 22 refused initializers respectively. Neither denominator
+represents the complete program. These are counts at the first verified lift.
+A live allocation is a nonempty box or allocated vector buffer owned by an op.
+
+| Field | SQLGlot | Hello |
+|---|---:|---:|
+| `ops` | 340,574 | 1,056 |
+| `direct_allocations` | 436,149 | 1,288 |
+| `nested_allocations` | 42,253 | 181 |
+| `origin` | 65,204 | 181 |
+| `runtime` | 29,461 | 60 |
+| `callee` | 1,573 | 6 |
+| `definition_facts` | 0 | 0 |
+| `exact_result` | 0 | 0 |
+| `routing` | 8,907 | 56 |
+| `exception_frame` | 99,476 | 310 |
+| `name` | 14,394 | 66 |
+| `simple_ir_var` | 8,528 | 0 |
+| `simple_ir_out` | 158,459 | 466 |
+| `source_span` | 0 | 0 |
+| `source_site` | 315,150 | 867 |
+| `source_op_index` | 336,911 | 1,055 |
+| `boxed_payload` | 39,403 | 171 |
+| `argument_custody` | 4,380 | 15 |
+| `simple_ir_results` | 2,993 | 0 |
+| `operand_buffers` | 113,354 | 269 |
+| `result_buffers` | 167,636 | 467 |
+| Live allocations per op | 1.405 | 1.391 |
+
+The first 214 differential rows reused zero bodies. The SDK and package alias
+point at one physical root, and the location returned the alias. Use the held
+source and initializer context, restrict reuse to imports and retain only the
+current closure. A reported refusal never counts as a verified body.
 
 Count tracked physical lines including blanks. Exclude generator manifest
 outputs, generated Rust suffixes and dedicated Rust test modules. Count

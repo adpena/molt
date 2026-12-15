@@ -58,7 +58,7 @@ enum Diagnostic {
     Provider {
         module: String,
         diagnostic: Option<Box<wire::ProgramSyntaxDiagnostic>>,
-        refusal: Option<wire::SyntaxRefusal>,
+        refusal: Option<Box<wire::SyntaxRefusal>>,
     },
     Lowering {
         module: String,
@@ -247,9 +247,10 @@ impl Compiler<'_> {
             .and_then(|row| row.module)
             .and_then(|index| selection.module_names.get(index as usize))
             .ok_or("missing entry")?;
-        let providers: BTreeMap<_, _> = selection
+        let providers: BTreeMap<&str, _> = selection
             .module_names
             .iter()
+            .map(String::as_str)
             .zip(&selection.modules)
             .collect();
         for (name, provider) in &providers {
@@ -257,23 +258,19 @@ impl Compiler<'_> {
                 program.diagnostics.push(Diagnostic::Provider {
                     module: name.to_string(),
                     diagnostic: provider.diagnostic.clone().map(Box::new),
-                    refusal: provider.codegen_refusal.clone(),
+                    refusal: provider.codegen_refusal.clone().map(Box::new),
                 });
             }
         }
+        // The physical path's display root can be an alias of the SDK.
+        // Ownership follows the actual admitted source and the complete
+        // lowering input. Bound retention by the current closure, never by
+        // the number of programs. Never retain an entry as an import.
+        self.shared
+            .retain(|name, _| providers.contains_key(name.as_str()));
         program.reached = plan.modules.len();
         for row in plan.modules {
-            let provider = providers.get(&row.name).ok_or("missing provider")?;
-            let sdk = provider
-                .location
-                .as_ref()
-                .and_then(|location| policy.roots.get(location.root as usize))
-                .is_some_and(|root| {
-                    matches!(
-                        root.kind,
-                        wire::ProgramRootKind::Stdlib | wire::ProgramRootKind::Upstream
-                    )
-                });
+            let provider = providers.get(row.name.as_str()).ok_or("missing provider")?;
             let mode = if &row.name != entry {
                 wire::ProgramInitializerMode::Imported
             } else if policy.selectors[0].kind == wire::ProgramEntrySelectorKind::File {
@@ -282,7 +279,8 @@ impl Compiler<'_> {
                 wire::ProgramInitializerMode::Main
             };
             let context = context(&row, provider, mode)?;
-            if sdk
+            let imported = mode == wire::ProgramInitializerMode::Imported;
+            if imported
                 && let Some(prior) = self.shared.get(&row.name)
                 && prior.source == row.source
                 && prior.context == context
@@ -294,7 +292,7 @@ impl Compiler<'_> {
             match self.lower(&row, &context, &mut program.timings) {
                 Ok(module) => {
                     let module = Rc::new(module);
-                    if sdk {
+                    if imported {
                         self.shared.insert(
                             row.name,
                             Shared {
