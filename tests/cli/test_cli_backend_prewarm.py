@@ -897,10 +897,10 @@ def test_prewarm_fails_closed_when_admission_publishes_no_receipt(
     assert payload["status"] == "error"
     [message] = payload["errors"]
     assert "no store receipt selecting" in message
-    assert message in captured.err
+    assert message not in captured.err
 
 
-def test_prewarm_cargo_failure_keeps_json_framing_and_stderr_detail(
+def test_prewarm_cargo_failure_keeps_its_detail_in_the_json_envelope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -925,7 +925,7 @@ def test_prewarm_cargo_failure_keeps_json_framing_and_stderr_detail(
     assert payload["data"]["failure"]["returncode"] == 101
     [message] = payload["errors"]
     assert "linking with `cc` failed" in message
-    assert message in captured.err
+    assert message not in captured.err
 
 
 @pytest.mark.usefixtures("developer_host_context")
@@ -1028,9 +1028,8 @@ def test_prewarm_rejects_compiler_bytes_changed_after_admission(
     assert _dispatch(["internal-backend-build", "--target", "native", "--json"]) == 2
     # The admitted bytes live in the product store; changed bytes there are a
     # corrupt entry, which fails loud and names it.
-    assert "is corrupt: its executable differs from its receipt" in (
-        capsys.readouterr().err
-    )
+    [message] = json.loads(capsys.readouterr().out)["errors"]
+    assert "is corrupt: its executable differs from its receipt" in message
 
 
 def test_receipt_verification_renews_the_entry_before_it_reads_it(
