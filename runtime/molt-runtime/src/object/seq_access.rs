@@ -741,6 +741,91 @@ impl<'a, 'py> TupleCacheMutation<'a, 'py> {
     }
 }
 
+/// How an iterator kind reuses its result tuple. CPython decides each reuse
+/// with `_PyObject_IsUniquelyReferenced` and follows one of two rules; the
+/// census of the pinned 3.15.2 sources finds no third (HF-1210).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ResultCachePolicy {
+    /// Rule F. The constructor creates the cache as `(None,) * len`. A step
+    /// fills the cache only while the iterator is its sole owner; otherwise
+    /// the step fills a fresh tuple that it does not store. The cache never
+    /// changes after construction, so exhaustion and errors keep it, and only
+    /// the iterator's deallocation releases it.
+    FreshOnShared,
+}
+
+/// The iterator kinds whose result tuple CPython reuses, each with its policy
+/// and the pinned 3.15.2 source that decides it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ResultCacheKind {
+    /// `zip_next`, Python/bltinmodule.c:3281.
+    Zip,
+    /// `enum_next` and `enum_next_long`, Objects/enumobject.c:216 and 258.
+    Enumerate,
+    /// `dictiter_iternextitem`, Objects/dictobject.c:6138.
+    DictItems,
+    /// `dictreviter_iternext`, Objects/dictobject.c:6289.
+    DictItemsReversed,
+}
+
+impl ResultCacheKind {
+    pub(crate) const fn policy(self) -> ResultCachePolicy {
+        match self {
+            Self::Zip | Self::Enumerate | Self::DictItems | Self::DictItemsReversed => {
+                ResultCachePolicy::FreshOnShared
+            }
+        }
+    }
+
+    /// The cache that the kind's constructor stores, owned by the caller, or
+    /// null with an exception pending.
+    pub(crate) fn initial_cache(self, py: &PyToken<'_>, len: usize) -> *mut u8 {
+        match self.policy() {
+            ResultCachePolicy::FreshOnShared => {
+                alloc_tuple(py, &vec![MoltObject::none().bits(); len])
+            }
+        }
+    }
+
+    /// The tuple that one step fills, as an exclusive mutation. A cache that
+    /// another owner also holds stays unchanged: the step fills a fresh tuple
+    /// instead, and the iterator does not keep it. None with an exception
+    /// pending when the fresh tuple cannot be allocated.
+    ///
+    /// # Safety
+    /// `cached` is null or the iterator's live cache of this kind.
+    pub(crate) unsafe fn step_target<'a, 'py>(
+        self,
+        py: &'a PyToken<'py>,
+        cached: *mut u8,
+        len: usize,
+    ) -> Option<TupleCacheMutation<'a, 'py>> {
+        match self.policy() {
+            ResultCachePolicy::FreshOnShared => {
+                if let Some(result) = unsafe { TupleCacheMutation::claim(py, cached, len) } {
+                    return Some(result);
+                }
+                let fresh = super::builders::alloc_tuple_uninitialized(py, len);
+                if fresh.is_null() {
+                    return None;
+                }
+                // Complete traceable storage precedes every Python callback. The
+                // scoped owner protects it when an item or finalizer reenters
+                // the iterator.
+                super::gc::gc_publish_initialized(py, fresh);
+                let owner = molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
+                    py.core_token(),
+                    MoltObject::from_ptr(fresh).bits(),
+                );
+                Some(
+                    unsafe { TupleCacheMutation::from_owned(py, owner, len) }
+                        .expect("fresh tuple mutation"),
+                )
+            }
+        }
+    }
+}
+
 /// Always inlined: the terminal free releases a tuple's items through it, and
 /// an outlined copy cost bench_tuple_pack 1.6% instructions (2026-11-15).
 #[inline(always)]

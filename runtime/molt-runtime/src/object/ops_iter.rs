@@ -8,6 +8,7 @@ use crate::BuiltinExc;
 use crate::object::iterable::{IterationExhaustion, SpecialIterationKind, SpecialIterationStep};
 use crate::object::memoryview::memoryview_prepare_iter;
 use crate::object::molt_vec::MoltVec;
+use crate::object::seq_access::ResultCacheKind;
 use crate::object::{
     ObjectAuxPreselection, dec_ref_ptr, inc_ref_ptr, object_init_task_unpublished,
 };
@@ -16,7 +17,7 @@ use crate::*;
 use molt_codegen_abi::{
     AnextDefaultPayload, AnextDefaultPhase, CallIterPayload, DictionaryViewKind, EnumeratePayload,
     FilterPayload, HashIteratorState, ITER_EXHAUSTED, ITER_PAYLOAD_BYTES, MapPayload,
-    REVERSED_PAYLOAD_BYTES, WeakIteratorPhase, WeakIteratorState, WeakOrderCursor, ZipPayload,
+    WeakIteratorPhase, WeakIteratorState, WeakOrderCursor, ZipPayload,
 };
 use molt_obj_model::MoltObject;
 use num_bigint::BigInt;
@@ -535,8 +536,7 @@ pub(crate) unsafe fn zip_new_impl(_py: &PyToken<'_>, iterables: &[u64], strict: 
             }
             return MoltObject::none().bits();
         };
-        iters.fill(MoltObject::none().bits());
-        let result = alloc_tuple(_py, &iters);
+        let result = ResultCacheKind::Zip.initial_cache(_py, iters.len());
         if result.is_null() {
             for &bits in (&*iters_ptr).iter().rev() {
                 dec_ref_bits(_py, bits);
@@ -712,7 +712,7 @@ unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) ->
                 } else {
                     tuple_len(ptr)
                 };
-                let total = std::mem::size_of::<MoltHeader>() + REVERSED_PAYLOAD_BYTES;
+                let total = std::mem::size_of::<MoltHeader>() + ITER_PAYLOAD_BYTES;
                 let rev_ptr = super::alloc_object_zeroed_unpublished_with_aux(
                     _py,
                     total,
@@ -835,9 +835,16 @@ pub(crate) unsafe fn enumerate_new_impl(
             dec_ref_bits(_py, index_bits);
             return raise_not_iterable(_py, iterable_bits);
         }
+        let result = ResultCacheKind::Enumerate.initial_cache(_py, 2);
+        if result.is_null() {
+            dec_ref_bits(_py, iter_bits);
+            dec_ref_bits(_py, index_bits);
+            return MoltObject::none().bits();
+        }
         let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<EnumeratePayload>();
         let enum_ptr = alloc_object(_py, total, TYPE_ID_ENUMERATE);
         if enum_ptr.is_null() {
+            dec_ref_ptr(_py, result);
             dec_ref_bits(_py, iter_bits);
             dec_ref_bits(_py, index_bits);
             return MoltObject::none().bits();
@@ -845,7 +852,7 @@ pub(crate) unsafe fn enumerate_new_impl(
         enum_ptr.cast::<EnumeratePayload>().write(EnumeratePayload {
             iterator: iter_bits,
             index: index_bits,
-            item: std::ptr::null_mut(),
+            item: result,
             pair: std::ptr::null_mut(),
         });
         MoltObject::from_ptr(enum_ptr).bits()
@@ -1317,6 +1324,16 @@ impl HashIteratorKind {
         matches!(self, Self::Reverse(_))
     }
 
+    /// The result tuple an items iterator reuses, as `dictiter_new` creates it.
+    #[inline]
+    fn result_cache(self) -> Option<ResultCacheKind> {
+        match self {
+            Self::Forward(DictionaryViewKind::Items) => Some(ResultCacheKind::DictItems),
+            Self::Reverse(DictionaryViewKind::Items) => Some(ResultCacheKind::DictItemsReversed),
+            _ => None,
+        }
+    }
+
     #[inline]
     fn projection(self) -> DictionaryViewKind {
         match self {
@@ -1397,7 +1414,7 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
             HashIteratorKind::Forward(Items) => b.dict_itemiterator,
             HashIteratorKind::Set => b.set_iterator,
         };
-        let total = std::mem::size_of::<MoltHeader>() + HashIteratorState::payload_size(reverse);
+        let total = std::mem::size_of::<MoltHeader>() + HashIteratorState::payload_size();
         let ptr = super::alloc_object_zeroed_unpublished_with_aux(
             py,
             total,
@@ -1421,7 +1438,15 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
                 0
             },
         );
-        HashIteratorState::at_payload(ptr, reverse).write(HashIteratorState::new(expected));
+        HashIteratorState::at_payload(ptr).write(HashIteratorState::new(expected));
+        if let Some(cache) = kind.result_cache() {
+            let result = cache.initial_cache(py, 2);
+            if result.is_null() {
+                dec_ref_bits(py, MoltObject::from_ptr(ptr).bits());
+                return MoltObject::none().bits();
+            }
+            iter_set_cached_tuple(ptr, result);
+        }
         if !super::object_init_class_edge_unpublished(
             py,
             ptr,
@@ -1440,20 +1465,16 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
     }
 }
 
-unsafe fn hash_iterator_finish(py: &PyToken<'_>, ptr: *mut u8, reverse: bool) {
+unsafe fn hash_iterator_finish(py: &PyToken<'_>, ptr: *mut u8) {
     unsafe {
         let target = super::layout::iter_take_target_bits(ptr);
         iter_set_index(ptr, ITER_EXHAUSTED);
-        (*HashIteratorState::at_payload(ptr, reverse)).remaining = 0;
+        (*HashIteratorState::at_payload(ptr)).remaining = 0;
         // Only terminal retirement can release the last owner of these edges.
         // Its finalizers must not replace the original keys-changed error (or
         // manufacture an error when ordinary exhaustion entered cleanly).
-        molt_cpython_abi::api::errors::with_preserved_error(|| {
-            if !reverse {
-                cached_pair_clear(py, iter_pair_slot(ptr));
-            }
-            dec_ref_bits(py, target);
-        });
+        // An items iterator keeps its result tuple until deallocation (rule F).
+        molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, target));
     }
 }
 
@@ -1469,16 +1490,28 @@ impl Drop for HashIteratorRow<'_, '_> {
     }
 }
 impl HashIteratorRow<'_, '_> {
-    /// `items_slot` is a forward items iterator's result cache. As CPython's
-    /// `dictiter_iternextitem` does, the step reuses its last pair when only the
-    /// iterator still holds it, so an unpacking loop allocates no tuple per item.
-    fn value(mut self, projection: DictionaryViewKind, items_slot: Option<*mut *mut u8>) -> u64 {
+    /// `items_cache` is an items iterator's result cache. As CPython's
+    /// `dictiter_iternextitem` and `dictreviter_iternext` do, the step reuses
+    /// it when only the iterator holds it, so an unpacking loop allocates no
+    /// tuple per item.
+    fn value(
+        mut self,
+        projection: DictionaryViewKind,
+        items_cache: Option<(ResultCacheKind, *mut u8)>,
+    ) -> u64 {
         if projection == DictionaryViewKind::Items
-            && let Some(slot) = items_slot
+            && let Some((cache, cached)) = items_cache
         {
-            let key = std::mem::take(&mut self.key);
-            let value = std::mem::take(&mut self.value);
-            return unsafe { cached_pair_return(self.py, slot, key, value, true, true) };
+            let py = self.py;
+            let Some(mut result) = (unsafe { cache.step_target(py, cached, 2) }) else {
+                molt_cpython_abi::api::errors::with_preserved_error(|| drop(self));
+                return MoltObject::none().bits();
+            };
+            let old_key = result.replace_owned(0, std::mem::take(&mut self.key));
+            let old_value = result.replace_owned(1, std::mem::take(&mut self.value));
+            dec_ref_bits(py, old_key);
+            dec_ref_bits(py, old_value);
+            return result.into_bits();
         }
         if projection == DictionaryViewKind::Items {
             let tuple = alloc_tuple(self.py, &[self.key, self.value]);
@@ -1520,7 +1553,7 @@ unsafe fn hash_iterator_step<'a, 'py>(
         } else {
             dict_len(storage)
         };
-        let state = HashIteratorState::at_payload(ptr, reverse);
+        let state = HashIteratorState::at_payload(ptr);
         if !(*state).observe_size(len) {
             raise_exception::<()>(
                 py,
@@ -1542,7 +1575,7 @@ unsafe fn hash_iterator_step<'a, 'py>(
             let entries = dict_entries(storage);
             if cursor > entries.len() {
                 if super::ops_sys::runtime_target_at_least(py, 3, 15) {
-                    hash_iterator_finish(py, ptr, reverse);
+                    hash_iterator_finish(py, ptr);
                     return Ok(None);
                 }
                 cursor = entries.len();
@@ -1561,7 +1594,7 @@ unsafe fn hash_iterator_step<'a, 'py>(
             dict_next_entry(storage, &mut cursor).map(|row| (row.key, row.value))
         };
         let Some((key, value)) = selected else {
-            hash_iterator_finish(py, ptr, reverse);
+            hash_iterator_finish(py, ptr);
             return Ok(None);
         };
         let remaining = (*state).remaining;
@@ -1574,7 +1607,7 @@ unsafe fn hash_iterator_step<'a, 'py>(
                 BuiltinExc::RuntimeError,
                 "dictionary keys changed during iteration",
             );
-            hash_iterator_finish(py, ptr, reverse);
+            hash_iterator_finish(py, ptr);
             return Err(());
         }
         inc_ref_bits(py, key);
@@ -1710,7 +1743,7 @@ pub(crate) extern "C" fn hash_iterator_length_hint(__context: u64, bits: u64) ->
                 } else {
                     dict_len(target)
                 };
-                let state = &*HashIteratorState::at_payload(ptr, kind.is_reverse());
+                let state = &*HashIteratorState::at_payload(ptr);
                 if state.matches_size(len) {
                     state.remaining
                 } else {
@@ -1959,11 +1992,12 @@ unsafe fn hash_iterator_next(
             Ok(None) if exception_pending(py) => Err(()),
             Ok(None) => exhausted(),
             Ok(Some(row)) => {
-                // A forward hash iterator is a TYPE_ID_ITER whose pair slot the
-                // items projection owns (`pair_cache_slot` yields it to no one else).
-                let items_slot = (kind == HashIteratorKind::Forward(DictionaryViewKind::Items))
-                    .then(|| iter_pair_slot(ptr));
-                let value = row.value(kind.projection(), items_slot);
+                // An items iterator's cached tuple slot holds its result tuple
+                // (`pair_cache_slot` yields it to no one else).
+                let items_cache = kind
+                    .result_cache()
+                    .map(|cache| (cache, super::layout::iter_cached_tuple(ptr)));
+                let value = row.value(kind.projection(), items_cache);
                 if exception_pending(py) {
                     molt_cpython_abi::api::errors::with_preserved_error(|| {
                         dec_ref_bits(py, value);
@@ -1999,33 +2033,25 @@ unsafe fn enumerate_pair_slot(ptr: *mut u8) -> *mut *mut u8 {
 
 /// One enumerate step, as CPython's `enum_next`: the inner item, then the
 /// counter advance. `Ok(Ok((idx, val)))` owns both; `Ok(Err(payload))` is
-/// exhaustion with its owned payload. Exhaustion and errors clear the tuple
-/// cache. The tuple projection (`enumerate_next`) and the fused pair step
-/// (`molt_iter_next_unpack2`) share it.
+/// exhaustion with its owned payload. Exhaustion and errors keep the result
+/// cache, as rule F does. The tuple projection (`enumerate_next`) and the
+/// fused pair step (`molt_iter_next_unpack2`) share it.
 unsafe fn enumerate_advance(
     py: &PyToken<'_>,
     ptr: *mut u8,
     exhaustion: IterationExhaustion,
 ) -> Result<Result<(u64, u64), u64>, ()> {
     unsafe {
-        let inner_slot = enumerate_pair_slot(ptr);
         let value = match iteration_step(py, enumerate_target_bits(ptr), exhaustion) {
             Ok(SpecialIterationStep::Item(value)) => value,
             // CPython leaves the inner StopIteration set, so its value
             // reaches `yield from enumerate(gen)`.
-            Ok(SpecialIterationStep::Exhausted(payload)) => {
-                cached_pair_clear(py, inner_slot);
-                return Ok(Err(payload));
-            }
+            Ok(SpecialIterationStep::Exhausted(payload)) => return Ok(Err(payload)),
             Ok(SpecialIterationStep::Missing) => {
-                cached_pair_clear(py, inner_slot);
                 let _ = not_an_iterator(py);
                 return Err(());
             }
-            Err(()) => {
-                cached_pair_clear(py, inner_slot);
-                return Err(());
-            }
+            Err(()) => return Err(()),
         };
         let idx_bits = enumerate_index_bits(ptr);
         // The counter is an int; molt_add owns the BigInt promotion.
@@ -2035,7 +2061,6 @@ unsafe fn enumerate_advance(
         };
         if obj_from_bits(next_bits).is_none() {
             molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, value));
-            cached_pair_clear(py, inner_slot);
             return Err(());
         }
         // The counter's reference moves to the caller with its index.
@@ -2054,15 +2079,21 @@ unsafe fn enumerate_next(
             Ok(pair) => pair,
             Err(payload) => return Ok(SpecialIterationStep::Exhausted(payload)),
         };
-        let inner_slot = enumerate_pair_slot(ptr);
-        // Reuse the user-visible (idx, val) tuple once its last reader drops
-        // it, as CPython's enum_next does at refcount one.
-        let item_bits = cached_pair_return(py, inner_slot, idx_bits, value, true, true);
-        if obj_from_bits(item_bits).is_none() {
-            cached_pair_clear(py, inner_slot);
+        let Some(mut result) =
+            ResultCacheKind::Enumerate.step_target(py, *enumerate_pair_slot(ptr), 2)
+        else {
+            molt_cpython_abi::api::errors::with_preserved_error(|| {
+                dec_ref_bits(py, idx_bits);
+                dec_ref_bits(py, value);
+            });
             return Err(());
-        }
-        Ok(SpecialIterationStep::Item(item_bits))
+        };
+        // As enum_next: publish both items, then release the old ones.
+        let old_index = result.replace_owned(0, idx_bits);
+        let old_value = result.replace_owned(1, value);
+        dec_ref_bits(py, old_index);
+        dec_ref_bits(py, old_value);
+        Ok(SpecialIterationStep::Item(result.into_bits()))
     }
 }
 
@@ -2269,24 +2300,8 @@ unsafe fn zip_next(
         let cached = obj_from_bits(super::layout::zip_result_bits(ptr))
             .as_ptr()
             .unwrap_or(std::ptr::null_mut());
-        let mut result = if let Some(result) =
-            crate::object::seq_access::TupleCacheMutation::claim(py, cached, iters.len())
-        {
-            result
-        } else {
-            let fresh = super::builders::alloc_tuple_uninitialized(py, iters.len());
-            if fresh.is_null() {
-                return Err(());
-            }
-            // Complete traceable storage precedes every Python callback. The
-            // scoped owner protects it when an item or finalizer reenters zip.
-            super::gc::gc_publish_initialized(py, fresh);
-            let owner = molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
-                py.core_token(),
-                MoltObject::from_ptr(fresh).bits(),
-            );
-            crate::object::seq_access::TupleCacheMutation::from_owned(py, owner, iters.len())
-                .expect("fresh tuple mutation")
+        let Some(mut result) = ResultCacheKind::Zip.step_target(py, cached, iters.len()) else {
+            return Err(());
         };
         match zip_step_inputs(py, iters, zip_policy(strict, exhaustion), |index, value| {
             let old = result.replace_owned(index, value);
@@ -2995,12 +3010,8 @@ fn iter_next_pair(py: &PyToken<'_>, iter_bits: u64) -> Result<Option<(u64, u64)>
                     None => Ok(None),
                     Some(mut row) => {
                         let pair = (std::mem::take(&mut row.key), std::mem::take(&mut row.value));
-                        // As the tuple path, only a forward iterator owns a cache.
-                        if kind.is_reverse() {
-                            Ok(Some(pair))
-                        } else {
-                            retain_in_result_slot(py, iter_pair_slot(ptr), pair).map(Some)
-                        }
+                        let cached = super::layout::iter_cached_tuple(ptr);
+                        Ok(Some(retain_in_result_cache(py, cached, pair)))
                     }
                 };
             }
@@ -3009,7 +3020,7 @@ fn iter_next_pair(py: &PyToken<'_>, iter_bits: u64) -> Result<Option<(u64, u64)>
                     Ok(
                         match enumerate_advance(py, ptr, IterationExhaustion::Normalize)? {
                             Ok(pair) => {
-                                Ok(retain_in_result_slot(py, enumerate_pair_slot(ptr), pair)?)
+                                Ok(retain_in_result_cache(py, *enumerate_pair_slot(ptr), pair))
                             }
                             Err(payload) => Err(payload),
                         },
@@ -3091,36 +3102,24 @@ fn native_pair_step(
     }
 }
 
-/// Keep a fused step's two values alive in an iterator's result cache until
-/// its next step, as CPython's result-tuple reuse does (`dictiter_iternextitem`,
+/// Keep a fused step's two values in an iterator's rule F result cache until
+/// its next step, as the tuple step does (`dictiter_iternextitem`,
 /// `enum_next`): an exclusive cache takes a reference to each and retires its
-/// previous items, and a first step creates the cache. A cache another owner
-/// holds keeps its items: CPython then returns a fresh tuple it does not keep.
-/// On allocation failure both values are released and an exception is pending.
-unsafe fn retain_in_result_slot(
+/// previous items. A cache another owner holds keeps its items: CPython then
+/// fills a fresh tuple that it does not keep, and unpacking releases it.
+unsafe fn retain_in_result_cache(
     py: &PyToken<'_>,
-    slot: *mut *mut u8,
+    cached: *mut u8,
     pair: (u64, u64),
-) -> Result<(u64, u64), ()> {
+) -> (u64, u64) {
     unsafe {
-        let cached = *slot;
-        if cached.is_null() {
-            let tuple = alloc_tuple(py, &[pair.0, pair.1]);
-            if tuple.is_null() {
-                molt_cpython_abi::api::errors::with_preserved_error(|| {
-                    dec_ref_bits(py, pair.0);
-                    dec_ref_bits(py, pair.1);
-                });
-                return Err(());
-            }
-            *slot = tuple;
-        } else if let Some([old_first, old_second]) =
+        if let Some([old_first, old_second]) =
             crate::object::seq_access::refill_result_cache(py, cached, 2, 0, [pair.0, pair.1])
         {
             dec_ref_bits(py, old_first);
             dec_ref_bits(py, old_second);
         }
-        Ok(pair)
+        pair
     }
 }
 
@@ -3944,7 +3943,7 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_dict_items_iterator_releases_view_dict_and_last_pair() {
+    fn exhausted_dict_items_iterator_releases_view_and_keeps_its_result() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
             unsafe {
@@ -4036,7 +4035,15 @@ mod tests {
                                 MoltObject::none().bits()
                             );
                             assert_eq!(super::iter_index(iter_ptr), super::ITER_EXHAUSTED);
-                            assert!((*super::iter_pair_slot(iter_ptr)).is_null());
+                            // Rule F: the result tuple keeps the last item until
+                            // the iterator's teardown, as dictiter_iternextitem.
+                            assert_eq!(
+                                crate::object::seq_access::tuple_pair(*super::iter_pair_slot(
+                                    iter_ptr
+                                )),
+                                Some((key, value)),
+                                "{transport}: exhaustion keeps the result tuple",
+                            );
                             assert_eq!(
                                 refcount(dict),
                                 1,
@@ -4044,8 +4051,8 @@ mod tests {
                             );
                             assert_eq!(
                                 refcount(value),
-                                2,
-                                "{transport}: only dictionary and test owners remain",
+                                3,
+                                "{transport}: dictionary, result tuple and test owners remain",
                             );
                         }
                     }
@@ -4257,7 +4264,7 @@ mod tests {
                     MoltObject::from_int(3).bits(),
                     MoltObject::from_bool(true).bits(),
                 );
-                assert_eq!(super::retain_in_result_slot(_py, slot, pair), Ok(pair));
+                assert_eq!(super::retain_in_result_cache(_py, *slot, pair), pair);
                 assert_eq!(cached, second_ptr);
                 assert_eq!(crate::object::seq_access::tuple_pair(cached), Some(pair));
                 assert_eq!(
