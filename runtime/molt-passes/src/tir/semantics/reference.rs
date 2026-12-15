@@ -958,6 +958,7 @@ impl ProgramView<'_> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayInputs {
+    pub environment: std::collections::BTreeMap<String, String>,
     pub grants: String,
     pub module_roots: String,
     pub executable: String,

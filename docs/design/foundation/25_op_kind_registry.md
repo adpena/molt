@@ -1226,13 +1226,16 @@ phases execute when the op either has a body or a runtime entry. An op
 with neither (state-machine control, `ScfFor`, `ScfIf`, `ScfWhile` before
 lowering, frame splicing) refuses at that phase. A refusal is a typed
 value: phase, op, opcode and reason. It is never a pass. Two refusals
-never establish equivalence. Determinism: one isolate per execution,
-fixed hash seed, fixed fuel, no clock and no environment reads. The
-`fs,env,time,random` capabilities are absent, so a capability call
-refuses. Free threading: one thread per execution in the first slices.
-A program that starts a thread refuses. The oracle claims nothing about
-interleavings. The Quint models own that until the oracle can drive a
-schedule.
+never establish equivalence. Pure scalar execution needs no process inputs. Program
+replay starts a cold runtime per observation and admits the same explicit
+capability grants as the native guest. The differential entry supplies the
+hash seed, executable, arguments, module roots and declared environment
+changes. Only declared changes travel in the request. The runtime owns
+them through shutdown and restores prior values, including absence, before
+the next observation. Changing the time zone requires refreshing the
+platform's local time conversion state on both transitions. Wall time,
+entropy and external state can still affect a guest. A mismatch on an
+uncontrolled input requires investigation before attribution.
 
 **Client 1, pass-level text tests.** A fixture is a canonical function
 text (HF-1069), inputs and expected observations. The test runs one
@@ -1662,7 +1665,8 @@ sample separately from the full run. On molt-linux select the
 `tir.reference.corpus` for background measurement. Both use
 `--files-from tests/differential/tir_suites.txt` and the suite-owned
 discovery rules. The original 3,472 programs and the HF-829 witness
-give 3,473 at `231eedf46e`. Report the selected count on each revision.
+give 3,473 at `231eedf46e`. The same discovery selected 3,474 at
+`475212f792`. Report the selected count on each revision.
 
 In debug builds the pass manager checks structural validity and async
 work coverage against the last checked body under the same target and

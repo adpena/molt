@@ -1121,7 +1121,8 @@ def _backend_execution_context(
     # The same import path as the CPython oracle: `src`, unless the test's
     # MOLT_ENV names its own.
     env["PYTHONPATH"] = "src"
-    env.update(_collect_env_overrides(file_path))
+    overrides = _collect_env_overrides(file_path)
+    env.update(overrides)
     metadata_error = _apply_metadata_env_overrides(
         file_path,
         env,
@@ -1149,6 +1150,7 @@ def _backend_execution_context(
         target_python=resolved_target,
         molt_cli_python=compiler_frontend.python,
         build_profile=build_profile,
+        declared_environment=tuple(sorted(overrides)),
         capabilities=_diff_capabilities(env),
         environment=env,
         budget=budget,
@@ -2681,10 +2683,9 @@ def _run_cpython_owned(
 ) -> compat_backends.BackendResult:
     python_command = _resolve_python_command(python_exe, budget=budget)
     _apply_memory_limit()
-    env = dict(environment)
+    env = compat_backends.guest_environment(environment)
     # Keep CPython baseline path resolution aligned with the Molt build/run env.
     env["PYTHONPATH"] = "src"
-    env["PYTHONHASHSEED"] = "0"
     # Keep CPython tempfile roots aligned with Molt subprocess roots so path
     # semantics (especially macOS /var vs /private/var) are compared fairly.
     env["TMPDIR"] = str(cpython_tmp)
@@ -2995,9 +2996,8 @@ def _run_molt_owned(
     # Build
     if execution_context.build_profile != build_profile:
         raise ValueError("backend execution context build profile drifted")
-    env = dict(environment)
+    env = compat_backends.guest_environment(environment)
     layout = _diff_artifact_layout(environment=env)
-    env["PYTHONHASHSEED"] = "0"
     # Keep differential builds hermetic to the configured diff roots so host
     # ~/.molt state and inherited shell paths cannot destabilize runs.
     selected = diff_output_layout.selected_for_compat(env, repo_root=_repo_root())
@@ -3686,7 +3686,7 @@ def tir_corpus(
             prefix="MOLT_DIFF",
             input=endpoint + "\n",
             cwd=_repo_root(),
-            env=os.environ.copy(),
+            env=compat_backends.guest_environment(os.environ),
             limits=_diff_memory_guard_limits(os.environ),
             cancellation_requested=cancelled.is_set,
         )
@@ -3803,6 +3803,9 @@ def _replay_tir(
         str(document),
         compat_backends.TIR_PIPELINES[backend],
         {
+            "environment": {
+                name: context.environment[name] for name in context.declared_environment
+            },
             "grants": context.runtime_grants(),
             "module_roots": context.environment.get("MOLT_MODULE_ROOTS", ""),
             "executable": context.environment["MOLT_SYS_EXECUTABLE"],
