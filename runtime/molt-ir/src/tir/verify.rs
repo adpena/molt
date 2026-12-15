@@ -1597,8 +1597,7 @@ fn admits_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::Runti
         return false;
     }
     if op.opcode == OpCode::CallMethod {
-        return op.name_id().is_none()
-            && super::call_targets::admits_bound_builtin_runtime(runtime, op.operands.len());
+        return op.word_helper_target() == Some(runtime);
     }
     if op.opcode == OpCode::AllocTask {
         return runtime.poll_key().is_some();

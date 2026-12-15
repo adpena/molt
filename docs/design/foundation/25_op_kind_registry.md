@@ -1014,6 +1014,22 @@ An owned result follows the normal call protocol. A raw result requires
 Only borrowed objects and exact integer words are admissible. The generated
 binding checks arity and converts a zero or one predicate to a TIR integer
 without adopting a reference. Other raw helpers remain unavailable.
+
+The `CallMethod` row owns the seven exact bound builtin method hints.
+Ingestion and wire emission read the generated mapping. Verification
+and replay use the same typed target and arity. The first word is the
+bound method object. Only the runtime helper extracts its receiver.
+The ABI manifest owns each helper's borrowed object operands and
+owned result. The judge uses the generated attached entry, so agreement
+cannot rule out a defect in the helper. A different target, arity or
+ownership contract must fail admission.
+
+At 475212f792 the first five distinct stops across the sample, full
+run and earlier replay reached list append, dictionary get and string
+prefix testing. Examples are `stdlib/copy_protocol.py`,
+`stdlib/statistics_mean_stdev_basic.py` and `basic/find_attr.py`.
+These executions do not establish behavior for all seven members.
+
 The `CodeIs` primitive reads the live function entry. Document functions
 share a trampoline, so both this comparison and callback dispatch resolve
 the current code object's slot to a document function ID. A missing binding
