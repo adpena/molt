@@ -125,6 +125,8 @@ struct Image<'doc> {
     fuel: Cell<usize>,
     exhausted: Cell<bool>,
     entries: Cell<u64>,
+    callback_depth: Cell<usize>,
+    last_step: Cell<Option<CallbackSite>>,
     checks: Cell<usize>,
     unchecked: Cell<usize>,
     contradicted: Cell<bool>,
@@ -329,13 +331,51 @@ impl Image<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CallbackSite {
+    opcode: OpCode,
+    origin: Option<molt_ir::OpKind>,
+    runtime: Option<RuntimeFn>,
+}
+
+impl std::fmt::Display for CallbackSite {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "{:?} {:?} {:?}",
+            self.opcode, self.origin, self.runtime
+        )
+    }
+}
+
 /// Compiler callbacks and module loaders share the same failure channel.
 /// A missing body must stop this observation even if guest code catches
 /// the temporary exception used to unwind through the runtime.
 fn callback_result(py: &PyToken<'_>, run: impl FnOnce(&Image<'_>) -> Result<u64, String>) -> u64 {
     let result = Image::current(|image| {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(image)))
-            .unwrap_or_else(|_| Err("panic in interpreted callback".into()));
+        // Static calls use the stepper's explicit stack. Reentrant runtime
+        // callbacks, however, consume the libtest thread stack even if
+        // Python has raised its recursion limit. Bound these independently
+        // and unwind through the existing error channel before exhausting it.
+        const MAX_HOST_CALLBACKS: usize = 16;
+        let depth = image.callback_depth.get();
+        let caller = image.last_step.get();
+        let result = if depth >= MAX_HOST_CALLBACKS {
+            image.exhausted.set(true);
+            Err(format!("host callback depth limit ({MAX_HOST_CALLBACKS})"))
+        } else {
+            image.callback_depth.set(depth + 1);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(image)))
+                .unwrap_or_else(|_| {
+                    Err(match image.last_step.get() {
+                        Some(site) => format!("callback failed after entering {site}"),
+                        None => "callback failed before first operation".into(),
+                    })
+                });
+            image.last_step.set(caller);
+            image.callback_depth.set(depth);
+            result
+        };
         if let Err(reason) = &result {
             image
                 .failure
@@ -1153,14 +1193,21 @@ impl ExecutionHost for Invocation<'_, '_> {
     type Witness = Option<BeforeStep>;
 
     fn begin_step(&self, op: &TirOp, args: &[Object]) -> Result<Self::Witness, String> {
-        if CURRENT.get().is_null()
-            || (op.flags().is_empty()
-                && op.exact_result_proof().is_none()
-                && !op.definition_facts().stable_instance_class)
-        {
+        if CURRENT.get().is_null() {
             return Ok(None);
         }
         Image::current(|image| {
+            image.last_step.set(Some(CallbackSite {
+                opcode: op.opcode,
+                origin: op.origin,
+                runtime: op.runtime,
+            }));
+            if op.flags().is_empty()
+                && op.exact_result_proof().is_none()
+                && !op.definition_facts().stable_instance_class
+            {
+                return Ok(None);
+            }
             if op.has_proof(ProofKind::I64Exact) {
                 for &arg in args {
                     self.validate(arg)?;
@@ -2876,6 +2923,8 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                     fuel: Cell::new(1_000_000),
                     exhausted: Cell::new(false),
                     entries: Cell::new(0),
+                    callback_depth: Cell::new(0),
+                    last_step: Cell::new(None),
                     checks: Cell::new(0),
                     unchecked: Cell::new(0),
                     contradicted: Cell::new(false),
@@ -2898,6 +2947,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                         })();
                     });
                 });
+                limited = image.exhausted.get();
                 let retirement = crate::builtins::module_table::check_document_retired()
                     .and_then(|()| image.check_retired());
                 if let Err(retirement) = retirement {
@@ -2917,7 +2967,6 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                 ) {
                     reached.extend(image.reached.into_inner());
                 }
-                limited = image.exhausted.get();
                 checks += image.checks.get();
                 unchecked += image.unchecked.get()
                     + image
@@ -2928,7 +2977,7 @@ fn guest_output_survives_optimization() -> Result<(), String> {
                             usize::from(claim.release) + usize::from(claim.stable.is_some())
                         })
                         .sum::<usize>();
-                if image.contradicted.get() {
+                if image.contradicted.get() && !limited {
                     difference = Some(format!("{stage:?}"));
                 }
                 if let Some(reason) = image.failure.into_inner() {

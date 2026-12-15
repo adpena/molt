@@ -3638,8 +3638,8 @@ def tir_corpus() -> Generator[compat_backends.TirCorpus, None, None]:
                 try:
                     yield compat_backends.TirCorpus(exchange)
                 finally:
-                    channel.shutdown(socket.SHUT_WR)
                     if not cancelled.is_set():
+                        channel.shutdown(socket.SHUT_WR)
                         result = process.result(timeout=30)
                         if (
                             result.returncode
