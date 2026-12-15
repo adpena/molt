@@ -1648,6 +1648,39 @@ agree. A changed claim names the stage where execution first contradicts
 it. Neither the number of checks nor a matching final answer discharges
 a missing reliance edge.
 
+#### Judge boundaries and first migration
+
+One operation row selects a primitive or a late-TIR body. Generate the
+selection for execution, folding and lowering from `op_kinds.toml`.
+Start with formatting. The table groups the two format operations but
+the positional ABI lookup rejects StringFormat. Use the declared operand
+roles, result custody, effects and exception edge to select the existing
+entry. Remove each duplicate dispatch when its generated selection lands.
+
+* The scalar judge currently calls SCCP's evaluator. The boxed judge has
+  separate dispatch. Keep only pure primitives on explicit state with
+  typed failure. Isolate runtime calls at the execution boundary.
+* Today the verdict trusts the stepper, static call resolution, the
+  scalar folder, shared runtime and byte comparator. Pass scheduling,
+  guarded targets and lowering produce candidates. Remove shared
+  analysis from verdicts and check generated meanings against CPython.
+* Require equal ordered observable traces across stages. Keep permitted
+  differences in one data table, initially empty. Today separate stdout,
+  stderr and exit comparisons miss interleaving and unprinted effects.
+  Record compiler diagnostics separately. Shared runtime errors can make
+  compiled and interpreted traces agree while both differ from CPython.
+* Count refusals, missing meanings and never-fired rules separately.
+  A stop before execution supplies no verdict. Today's callback site
+  identifies the last entered operation and may precede the actual fault.
+
+Reuse the corpus entry, debug prefix bisect and pass deltas for routing,
+first difference and before/after comparisons. The SimpleIR solver tool
+has separate registered consumers and supplies no TIR verdict.
+
+Later work includes representation and exception coverage, independent
+boundary and metamorphic checks, historical mutations by family, stable
+site selection, ownership permissions and observable use of generated values.
+
 #### Additional prior art
 
 Reviewed as design sources only. No external source or dependency was
