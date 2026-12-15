@@ -1874,7 +1874,9 @@ stopped at reservation, including `basic/tuple_loop_unroll.py`. On
 9dc900f2e6 one of those ten agreed with CPython on final replay, one
 reached the step limit and eight reached a release of the place itself.
 The same run cleared all ten prior static cell binding refusals on final
-replay. This does not establish agreement at intermediate boundaries.
+replay. At 9fb09e04ec the eight invalid releases and the original
+`basic/call_result_ownership.py` all agreed across final TIR, native
+and CPython 3.15. Intermediate boundaries require separate checks.
 
 On refusal unwind open class bodies before the activation that opened
 them. During exception cleanup, publication of the requested literal
