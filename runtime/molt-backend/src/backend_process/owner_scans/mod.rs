@@ -28,7 +28,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_python_identity::Bits;
 
 use super::protocol::schema_generated as wire;
-use super::syntax_facts::{is_sha256, source_text, text_key};
+use super::syntax_facts::{admit_declared_source, is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
 fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
@@ -105,13 +105,19 @@ impl OwnerNamespace {
 /// A Q1 computation can hand its exact admitted syntax and namespace inputs
 /// to the same connection without building an SSA until an owner is requested.
 pub(super) struct PreparedSource {
+    declarations: wire::ModuleNamesFacts,
     program: ProgramSource,
     namespace: Arc<OwnerNamespace>,
 }
 
 impl PreparedSource {
-    pub(super) fn new(program: ProgramSource, summary: &NamespaceSummary) -> Self {
+    pub(super) fn new(
+        program: ProgramSource,
+        summary: &NamespaceSummary,
+        declarations: wire::ModuleNamesFacts,
+    ) -> Self {
         Self {
+            declarations,
             program,
             namespace: Arc::new(OwnerNamespace::collect(std::borrow::Cow::Borrowed(summary))),
         }
@@ -157,10 +163,20 @@ impl SourceView {
 /// The latest publication of each kind belongs to its parsed generation.
 /// The locks only exchange immutable publications. Readers retain their
 /// own references during I/O and while binding an output.
-#[derive(Default)]
 struct SourceProducts {
+    declarations: wire::ModuleNamesFacts,
     initializer: std::sync::Mutex<Option<initializers::InitializerOutcome>>,
     callables: std::sync::Mutex<Option<Arc<source_bodies::PublishedCallables>>>,
+}
+
+impl SourceProducts {
+    fn new(declarations: wire::ModuleNamesFacts) -> Arc<Self> {
+        Arc::new(Self {
+            declarations,
+            initializer: Default::default(),
+            callables: Default::default(),
+        })
+    }
 }
 
 struct SourceRevision {
@@ -197,27 +213,25 @@ impl SourceRevisions {
         &mut self,
         target: TargetMinor,
         source: &wire::SyntaxFactsSource,
-        program: ProgramSource,
-        namespace: Option<Arc<OwnerNamespace>>,
+        fresh: PreparedSource,
     ) {
         let slot = SourceView::of(source, target);
         if let Some(prior) = self.slots.get_mut(&slot)
             && prior.digest == source.key
         {
-            if let Some(namespace) = namespace {
-                prior.namespaces.insert(source.package.clone(), namespace);
-            }
+            prior
+                .namespaces
+                .insert(source.package.clone(), fresh.namespace);
             return;
         }
         self.slots.insert(
             slot,
             SourceRevision {
-                products: Arc::default(),
+                products: SourceProducts::new(fresh.declarations),
                 digest: source.key.clone(),
-                source: Arc::new(program),
+                source: Arc::new(fresh.program),
                 file_execution: None,
-                namespaces: namespace
-                    .map(|namespace| (source.package.clone(), namespace))
+                namespaces: [(source.package.clone(), fresh.namespace)]
                     .into_iter()
                     .collect(),
             },
@@ -255,18 +269,10 @@ impl SourceRevisions {
         let Some(text) = read() else {
             return Ok(None);
         };
-        let source = if view.support_roots.is_empty() {
-            ProgramSource::parse(&text, view.target)?
-        } else {
-            let roots = view
-                .support_roots
-                .iter()
-                .map(|root| root.as_str().into())
-                .collect::<Vec<_>>();
-            ProgramSource::parse_selected(&text, view.target, &roots)?
-        };
+        let (source, declarations) =
+            admit_declared_source(&text, view.target, &view.support_roots)?;
         let revision = self.slots.entry(view).insert_entry(SourceRevision {
-            products: Arc::default(),
+            products: SourceProducts::new(declarations),
             digest: digest.into(),
             source: Arc::new(source),
             file_execution: None,
@@ -476,8 +482,7 @@ impl OwnerSession {
         source: &wire::SyntaxFactsSource,
         fresh: PreparedSource,
     ) {
-        self.revisions
-            .install(target, source, fresh.program, Some(fresh.namespace));
+        self.revisions.install(target, source, fresh);
     }
 
     pub(super) fn answer(

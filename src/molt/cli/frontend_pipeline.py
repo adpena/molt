@@ -2,12 +2,6 @@ from __future__ import annotations
 
 from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
 
-from molt.compat import CompatibilityError, CompatibilityReporter
-from molt.frontend.diagnostics import (
-    FrontendDiagnostic,
-    FrontendRejection,
-    raise_compatibility_error,
-)
 from molt.backend_protocol_generated import SyntaxFactsSource
 from molt.compilation_target import (
     Target,
@@ -79,13 +73,11 @@ from molt.cli.runtime_features import runtime_normal_none_intrinsics
 from molt.cli.module_stdlib_policy import _build_stdlib_like_module_flags
 from molt.cli.module_source import (
     PythonSourceChangedError,
-    PythonSourceSnapshot,
     _ModuleSourceCatalog,
     _ModuleSourceLease,
 )
 from molt.compiler_analysis.python_namespace_writes import (
     PythonOwnNamespaceWrites,
-    python_package_name,
 )
 from molt.compiler_analysis.python_namespace_graph import (
     SourceModuleNames,
@@ -301,139 +293,38 @@ def _prepare_frontend_analysis(
     namespace_declarations: dict[str, SourceModuleNames] = {}
     namespace_own_writes: dict[str, PythonOwnNamespaceWrites] = {}
     module_functions: ModuleFunctionIndex = {}
-    snapshots: dict[str, PythonSourceSnapshot] = {}
     body_sources: dict[str, SyntaxFactsSource] = {}
-    literal_initializers: set[str] = set()
-    module_is_package = module_graph_metadata.module_is_package_by_module
-    for module_name, row in rows.items():
+    # Both refused and admitted inputs participate in the byte-generation fence.
+    # Only a remaining Python reader needs to decode or parse its source.
+    for module_name in (*rows, *syntax_error_modules):
         module_path = import_plan.module_graph[module_name]
         try:
-            snapshot = PythonSourceSnapshot.capture(module_path)
-            if snapshot.sha256 != import_plan.source_sha256[module_name]:
+            lease = _ModuleSourceLease.path_backed(module_path)
+            if lease.source_sha256 != import_plan.source_sha256[module_name]:
                 raise PythonSourceChangedError(
                     f"source changed after the compiler held it: {module_path}"
                 )
-            snapshots[module_name] = snapshot
-            # The lowered selection's raw namespace summary rides the same
-            # wave as the module's declarations.
-            syntax_facts.expect(
-                snapshot.text,
-                target_python,
-                snapshot.path,
-                utf8_file=snapshot.utf8_file,
-                package=python_package_name(
-                    module_name, is_package=module_is_package[module_name]
-                ),
-                support_roots=tuple(row.support_roots),
-            )
+            module_source_leases[module_name] = lease
         except (OSError, PythonSourceChangedError) as exc:
             return None, _fail(
                 f"Failed to read module {module_path}: {exc}",
                 json_output,
                 command="build",
             )
-    syntax_facts.flush()
     for module_name, row in rows.items():
-        module_path = import_plan.module_graph[module_name]
-        try:
-            snapshot = snapshots[module_name]
-            filename = module_graph_metadata.logical_source_path_by_module[module_name]
-            module_source_leases[module_name] = _ModuleSourceLease.path_backed(
-                module_path, snapshot=snapshot
-            )
-            source_text = snapshot.text_for_filename(filename)
-            support_roots = tuple(row.support_roots)
-            # The compiler holds every planned source, decoded by its codec
-            # authority; a body request names it and never substitutes text.
-            source_request = syntax_facts.source_request(
-                source_text,
-                snapshot.path,
-                package=python_package_name(
-                    module_name, is_package=module_is_package[module_name]
-                ),
-                support_roots=support_roots,
-            )
-            names = syntax_facts.names(
-                source_text,
-                target_python,
-                snapshot.path,
-                utf8_file=snapshot.utf8_file,
-            )
-            if names is not None:
-                namespace_declarations[module_name] = names
-                if not source_request.support_roots and names.initializer == "literal":
-                    literal_initializers.add(module_name)
-            namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
-                None if row.own_names is None else frozenset(row.own_names)
-            )
-            if support_roots:
-                functions = syntax_facts.selected_functions(
-                    source_text,
-                    target_python,
-                    snapshot.path,
-                    utf8_file=snapshot.utf8_file,
-                    package=source_request.package,
-                    support_roots=support_roots,
-                )
-                refusal = "native_support_selection_refused"
-            else:
-                functions = names.functions if names is not None else None
-                refusal = "source_declarations_refused"
-            if functions is None:
-                counts = syntax_facts.stats.module_declaration_refusals
-                counts[refusal] = counts.get(refusal, 0) + 1
-            else:
-                if names is not None and (
-                    names.needs_body_publication
-                    or not source_request.support_roots
-                    and names.initializer != "unsupported"
-                ):
-                    body_sources[module_name] = source_request
-                syntax_facts.stats.module_declaration_rows += len(functions)
-                module_functions[module_name] = {
-                    function.name: function for function in functions
-                }
-            if names is None or support_roots and functions is None:
-                refused = syntax_facts.source_refusal(source_text, target_python)
-                if refused is not None and refused.kind == "module_scope_nonlocal":
-                    raise_compatibility_error(
-                        CompatibilityReporter(source_path=filename),
-                        refused,
-                        FrontendRejection(
-                            FrontendDiagnostic.SYNTAX_FORM,
-                            "nonlocal declarations at module scope",
-                        ),
-                    )
-                raise SyntaxFactsError(
-                    f"the compiler refused the source inventory for {module_path}"
-                )
-        except CompatibilityError as exc:
-            return None, _fail(str(exc), json_output, command="build")
-        except (OSError, PythonSourceChangedError, SyntaxFactsError) as exc:
-            return None, _fail(
-                f"Failed to read module {module_path}: {exc}",
-                json_output,
-                command="build",
-            )
-    # A refused provider lowers to its diagnostic. Its lease binds that stub to
-    # the generation the compiler diagnosed.
-    for module_name in syntax_error_modules:
-        module_path = import_plan.module_graph[module_name]
-        try:
-            snapshot = PythonSourceSnapshot.capture(module_path)
-            if snapshot.sha256 != import_plan.source_sha256[module_name]:
-                raise PythonSourceChangedError(
-                    f"source changed after the compiler diagnosed it: {module_path}"
-                )
-        except (OSError, PythonSourceChangedError) as exc:
-            return None, _fail(
-                f"Failed to read module {module_path}: {exc}",
-                json_output,
-                command="build",
-            )
-        module_source_leases[module_name] = _ModuleSourceLease.path_backed(
-            module_path, snapshot=snapshot
+        names = syntax_facts.admitted_names(
+            target_python, row.source.key, row.declarations
         )
+        namespace_declarations[module_name] = names
+        namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
+            None if row.own_names is None else frozenset(row.own_names)
+        )
+        if row.can_publish:
+            body_sources[module_name] = row.source
+        syntax_facts.stats.module_declaration_rows += len(row.declarations.functions)
+        module_functions[module_name] = {
+            function.name: function for function in row.declarations.functions
+        }
     closures = tuple(
         frozenset(plan.closure_names[slot] for slot in row.modules)
         for row in plan.closures

@@ -1,14 +1,9 @@
 """Module-local syntax facts from the Rust compiler process (HF-938 R2, Q1).
 
-Discovery asks the backend binary (``molt-backend --stdio``) for each
-source's namespace declarations (the universe of names its code can spell,
-its initializer bindings, its isolate spawn line and its flat callable
-declarations) and its raw namespace-write summary (``PythonNamespaceSummary``,
-HF-226). One request carries one discovery wave: every source the operation
-expects and has not described yet. The Rust side parses each new source once,
-in parallel, and keeps a content-addressed record per producer, target minor,
-text, package and support selection, so a warm build reads records without
-parsing.
+The program plan already carries declarations for the selected revisions.
+Standalone clients can request a separate wave of declarations and namespace
+summaries. Those records belong to a producer, target minor, text, package
+and support selection.
 
 The child speaks the daemon protocol (one JSON line each way;
 ``runtime/backend_protocol.toml``) and exits when its stdin closes, so it
@@ -43,7 +38,6 @@ from molt.backend_protocol_generated import (
     OwnerScansRequest,
     OwnerScansResponse,
     OwnerScanPremise,
-    ModuleFunctionFacts,
     ModuleNamesFacts,
     ModulePublicationsFacts,
     ModuleSyntaxFacts,
@@ -74,7 +68,6 @@ from molt.backend_protocol_generated import (
     SyntaxFactsResponse,
     SyntaxFactsSource,
     SyntaxFactsStoreRead,
-    SyntaxRefusal,
 )
 from molt.compiler_analysis.python_namespace_graph import (
     SourceModuleNames,
@@ -506,7 +499,6 @@ class SyntaxFactsStats:
     request_bytes: int = 0
     response_bytes: int = 0
     module_declaration_rows: int = 0
-    module_declaration_refusals: dict[str, int] = field(default_factory=dict)
     round_trip_s: float = 0.0
     resent_text: int = 0
     owner_waves: int = 0
@@ -553,9 +545,6 @@ class SyntaxFactsStats:
             "request_bytes": self.request_bytes,
             "response_bytes": self.response_bytes,
             "module_declaration_rows": self.module_declaration_rows,
-            "module_declaration_refusals": dict(
-                sorted(self.module_declaration_refusals.items())
-            ),
             "round_trip_ms": round(self.round_trip_s * 1000, 3),
             "resent_text": self.resent_text,
             "builtin_refusals": [
@@ -655,7 +644,6 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
         names.needs_body_publication,
         names.initializer,
         _decode_publications(names.publications),
-        names.functions,
     )
 
 
@@ -701,14 +689,9 @@ class SyntaxFactsTable:
         self._owner_candidates: dict[_TextSlot, frozenset[PythonSourceKey]] = {}
         self._resolved: SyntaxFactsProducer | None = None
         self._fingerprint: str | None = None
-        self._selected_functions: dict[
-            _Slot, tuple[ModuleFunctionFacts, ...] | None
-        ] = {}
         self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
         # Declarations belong to the text, independent of its package or slice.
-        self._names: dict[
-            _TextSlot, SourceModuleNames | ModuleNamesFacts | SyntaxRefusal | None
-        ] = {}
+        self._names: dict[_TextSlot, SourceModuleNames | ModuleNamesFacts | None] = {}
         self._summaries: dict[_Slot, PythonNamespaceSummary | None] = {}
         self._keys: dict[str, str] = {}
         self._pending: dict[int, dict[_Record, _Pending]] = {}
@@ -809,32 +792,14 @@ class SyntaxFactsTable:
             names = self._names[slot] = _decode_names(names)
         return names if isinstance(names, SourceModuleNames) else None
 
-    def source_refusal(
-        self, text: str, target_python: TargetPythonVersion
-    ) -> SyntaxRefusal | None:
-        answer = self._names.get((target_python.feature_version[1], self._key(text)))
-        return answer if isinstance(answer, SyntaxRefusal) else None
-
-    def selected_functions(
-        self,
-        text: str,
-        target_python: TargetPythonVersion,
-        path: Path,
-        *,
-        utf8_file: bool,
-        package: str | None,
-        support_roots: tuple[str, ...],
-    ) -> tuple[ModuleFunctionFacts, ...] | None:
-        """The retained native support definitions for this exact source view."""
-        slot = self._record(
-            text,
-            target_python,
-            path,
-            utf8_file=utf8_file,
-            package=package,
-            support_roots=support_roots,
+    def admitted_names(
+        self, target: TargetPythonVersion, key: str, declarations: ModuleNamesFacts
+    ) -> SourceModuleNames:
+        """Consume the selected revision without issuing a separate syntax request."""
+        self._owner_candidates[target.feature_version[1], key] = frozenset(
+            map(_source_key, declarations.transfer_owners)
         )
-        return self._selected_functions.get(slot)
+        return _decode_names(declarations)
 
     def namespace_summary(
         self,
@@ -1344,8 +1309,6 @@ class SyntaxFactsTable:
                 slot = (minor, source.key, source.package, source.support_roots)
                 if not self._answered(slot):
                     self._wire_summaries[slot] = facts.namespace
-                    if source.support_roots:
-                        self._selected_functions[slot] = facts.selected_functions
                 text_slot = (minor, source.key)
                 if text_slot not in self._owner_candidates:
                     self._owner_candidates[text_slot] = (
@@ -1353,7 +1316,7 @@ class SyntaxFactsTable:
                         if facts.names is not None
                         else frozenset()
                     )
-                self._names.setdefault(text_slot, facts.refusal or facts.names)
+                self._names.setdefault(text_slot, facts.names)
             out.append(result.facts)
         return out
 

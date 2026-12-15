@@ -975,9 +975,9 @@ def _prepare_import_plan(
         import_redirects=_import_redirects(selection.import_redirects),
         native_support_function_roots_by_module=MappingProxyType(
             {
-                name: tuple(row.support_roots)
+                name: tuple(row.source.support_roots)
                 for name, row in rows.items()
-                if row.support_roots
+                if row.source.support_roots
             }
         ),
     )

@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
-    from molt.backend_protocol_generated import InitializerShape, ModuleFunctionFacts
+    from molt.backend_protocol_generated import InitializerShape
 
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
@@ -243,7 +243,6 @@ class SourceModuleNames:
     needs_body_publication: bool
     initializer: InitializerShape
     publications: SourceModulePublications
-    functions: tuple[ModuleFunctionFacts, ...] | None = None
 
 
 def python_namespace_binding_policy[P: PythonBindingFlowPolicy](

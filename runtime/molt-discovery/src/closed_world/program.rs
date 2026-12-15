@@ -185,6 +185,15 @@ pub struct ProgramSyntax {
 pub struct CanonicalProgramSyntax(ProgramSyntax);
 
 impl ProgramSyntax {
+    /// The shared entry to executable source, before canonical rewriting.
+    pub fn admit(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
+        let syntax = Self::parse(text, target).map_err(ProgramSourceRefusal::Parse)?;
+        if let Some(error) = syntax.codegen_refusal() {
+            return Err(ProgramSourceRefusal::Codegen(error));
+        }
+        Ok(syntax)
+    }
+
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
         let parsed = parse_module(text, target)?;
         let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
@@ -450,25 +459,8 @@ impl ProgramSource {
     }
 
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
-        Self::parse_selected(text, target, &[])
-    }
-
-    pub fn parse_selected(
-        text: &str,
-        target: TargetMinor,
-        roots: &[Box<str>],
-    ) -> Result<Self, ProgramSourceRefusal> {
-        let syntax = ProgramSyntax::parse(text, target).map_err(ProgramSourceRefusal::Parse)?;
-        if let Some(error) = syntax.codegen_refusal() {
-            return Err(ProgramSourceRefusal::Codegen(error));
-        }
-        let mut syntax = syntax.into_canonical();
-        if !roots.is_empty() {
-            syntax
-                .prune_support(roots)
-                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
-        }
-        syntax
+        ProgramSyntax::admit(text, target)?
+            .into_canonical()
             .into_program()
             .map_err(|refusal| ProgramSourceRefusal::SymbolTable(refusal.1))
     }

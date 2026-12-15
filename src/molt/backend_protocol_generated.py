@@ -441,8 +441,6 @@ class ModuleSyntaxFacts(
     support_roots: tuple[str, ...]
     # The declarations of an admitted source.
     names: ModuleNamesFacts | None
-    # Callable declarations issued by the requested native support selection, if any.
-    selected_functions: tuple[ModuleFunctionFacts, ...] | None
     # Present unless parsing failed or a support root names no top-level binding.
     namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table reason for a refused source.
@@ -1294,7 +1292,12 @@ class ProgramLoweringModule(
     """The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."""
 
     name: str
-    source_key: str
+    # Lexical declarations of the admitted revision with functions restricted to the selected support view.
+    declarations: ModuleNamesFacts
+    # The held revision and support view to use for body requests.
+    source: SyntaxFactsSource
+    # The selected view can issue a callable or module body.
+    can_publish: bool
     resolver_context: str | None
     dependencies: tuple[str, ...]
     # The shared premise closure of the module's component.
@@ -1306,8 +1309,6 @@ class ProgramLoweringModule(
     builtins: tuple[int, ...]
     # The builtin names this module reads that a writer reaches, each with its writer.
     builtin_refusals: tuple[ProgramBuiltinRefusal, ...]
-    # The native support functions the module lowers; empty selects its complete source.
-    support_roots: tuple[str, ...]
     # Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
     own_names: tuple[str, ...] | None
     # The first line whose code reaches the module's own namespace mapping by identity; 0 for none.

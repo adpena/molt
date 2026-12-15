@@ -88,12 +88,8 @@ impl DiscoveredSources {
                 .path
                 .as_deref()
                 .is_some_and(|path| selected.capture.path() != Path::new(path))
-            || input.package.as_deref()
-                != if selected.input.package {
-                    Some(module)
-                } else {
-                    module.rsplit_once('.').map(|(package, _)| package)
-                }
+            || input.package.as_deref() != selected.package()
+            || input.support_roots != selected.view.support_roots
         {
             return Err(format!(
                 "body request does not match held source for {module}"
@@ -370,9 +366,13 @@ impl DiscoveredSources {
                         .as_ref()
                         .map(|writes| writes.iter().map(ToString::to_string).collect()),
                     own_namespace_line: source.namespace.own_namespace_line,
-                    support_roots: admitted_source.view.support_roots.clone(),
+                    source: admitted_source.body_source(),
+                    can_publish: source.products.declarations.needs_body_publication
+                        || (admitted_source.view.support_roots.is_empty()
+                            && source.products.declarations.initializer
+                                != wire::InitializerShape::Unsupported),
                     demanded_callables: keys.into_iter().map(source_key).collect(),
-                    source_key: source.key.clone(),
+                    declarations: source.products.declarations.clone(),
                     resolver_context: source.resolver_context.clone(),
                     dependencies,
                     closure: closure_of.get(&id).copied(),
@@ -548,6 +548,32 @@ struct AdmittedSource {
     capture: Arc<SourceCapture>,
     view: SourceAcquisition,
     codec_authority: Option<[u8; 32]>,
+}
+
+impl AdmittedSource {
+    fn package(&self) -> Option<&str> {
+        if self.input.package {
+            Some(&self.input.name)
+        } else {
+            self.input.name.rsplit_once('.').map(|(package, _)| package)
+        }
+    }
+
+    fn body_source(&self) -> wire::SyntaxFactsSource {
+        wire::SyntaxFactsSource {
+            key: self.input.key.clone(),
+            path: Some(
+                self.capture
+                    .path()
+                    .to_str()
+                    .expect("UTF-8 path checked at admission")
+                    .to_owned(),
+            ),
+            text: None,
+            package: self.package().map(str::to_owned),
+            support_roots: self.view.support_roots.clone(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

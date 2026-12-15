@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::owner_scans::{OwnerSession, PreparedSource};
-use molt_discovery::closed_world::program::{CodegenRefusal, ProgramSyntax};
+use molt_discovery::closed_world::program::{
+    CanonicalProgramSyntax, CodegenRefusal, ProgramSource, ProgramSourceRefusal, ProgramSyntax,
+};
 use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
@@ -345,17 +347,62 @@ impl CapturedSource {
     }
 }
 
+/// Declarations read original lexical spellings. Publication reads the
+/// canonical module before native support pruning. Only the executable
+/// function index is restricted to the retained definitions.
+fn canonical_declarations(syntax: &CanonicalProgramSyntax, names: ModuleNames) -> ModuleNamesFacts {
+    let publications = ModulePublications::collect(syntax.tree(), names.has_star_import);
+    names_facts(names, publications)
+}
+
+fn select_declarations(
+    syntax: &mut CanonicalProgramSyntax,
+    support_roots: &[String],
+    names: Option<&mut ModuleNamesFacts>,
+) -> Result<(), ProgramSourceRefusal> {
+    if !support_roots.is_empty() {
+        let roots: Vec<Box<str>> = support_roots
+            .iter()
+            .map(|root| root.as_str().into())
+            .collect();
+        let functions = syntax
+            .select_support(&roots)
+            .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
+        if let (Some(names), Some(functions)) = (names, functions) {
+            names.functions = function_facts(functions);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn admit_declared_source(
+    text: &str,
+    target: TargetMinor,
+    support_roots: &[String],
+) -> Result<(ProgramSource, ModuleNamesFacts), ProgramSourceRefusal> {
+    let syntax = ProgramSyntax::admit(text, target)?;
+    let names = syntax
+        .declarations()
+        .map_err(|error| ProgramSourceRefusal::SymbolTable(error.clone()))?;
+    let mut syntax = syntax.into_canonical();
+    let mut names = canonical_declarations(&syntax, names);
+    select_declarations(&mut syntax, support_roots, Some(&mut names))?;
+    let program = syntax
+        .into_program()
+        .map_err(|e| ProgramSourceRefusal::SymbolTable(e.1))?;
+    Ok((program, names))
+}
+
 fn compute(
     source: &SyntaxFactsSource,
     text: &str,
     target: TargetMinor,
 ) -> (ModuleSyntaxFacts, Option<PreparedSource>) {
-    let record = |names, selected_functions, namespace, refusal| ModuleSyntaxFacts {
+    let record = |names, namespace, refusal| ModuleSyntaxFacts {
         key: source.key.clone(),
         package: source.package.clone(),
         support_roots: source.support_roots.clone(),
         names,
-        selected_functions,
         namespace,
         refusal,
     };
@@ -371,7 +418,7 @@ fn compute(
                 end_col_offset: 0,
                 encoding_error: None,
             };
-            return (record(None, None, None, Some(refusal)), None);
+            return (record(None, None, Some(refusal)), None);
         }
     };
     let (names, refusal) = match syntax.declarations() {
@@ -404,47 +451,28 @@ fn compute(
             || names.initializer != InitializerShape::Unsupported
     });
     let mut syntax = syntax.into_canonical();
-    let names = names.map(|names| {
-        let publications = ModulePublications::collect(syntax.tree(), names.has_star_import);
-        names_facts(names, publications)
-    });
-    if !source.support_roots.is_empty() {
-        let roots: Vec<Box<str>> = source
-            .support_roots
-            .iter()
-            .map(|root| root.as_str().into())
-            .collect();
-        let Ok(functions) = syntax.select_support(&roots) else {
-            return (record(names, None, None, refusal), None);
-        };
-        let summary = namespace_summary(syntax.tree(), source.package.as_deref(), target);
-        let program = refusal
-            .is_none()
-            .then(|| syntax.into_program().ok())
-            .flatten()
-            .map(|program| PreparedSource::new(program, &summary));
-        let facts = record(
-            names,
-            functions.filter(|_| refusal.is_none()).map(function_facts),
-            Some(namespace_facts(summary)),
-            refusal,
-        );
-        return (facts, program);
+    let names = names.map(|names| canonical_declarations(&syntax, names));
+    let mut selected = names
+        .as_ref()
+        .filter(|_| retain || !source.support_roots.is_empty())
+        .cloned();
+    if select_declarations(&mut syntax, &source.support_roots, selected.as_mut()).is_err() {
+        return (record(names, None, refusal), None);
     }
-    let tree = match syntax.into_program() {
-        Ok(program) if retain => {
+    let tree = match (syntax.into_program(), selected) {
+        (Ok(program), Some(declared)) => {
             let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
-            let prepared = PreparedSource::new(program, &summary);
+            let prepared = PreparedSource::new(program, &summary, declared);
             return (
-                record(names, None, Some(namespace_facts(summary)), refusal),
+                record(names, Some(namespace_facts(summary)), refusal),
                 Some(prepared),
             );
         }
-        Ok(program) => program.into_tree(),
-        Err(refusal) => refusal.0,
+        (Ok(program), None) => program.into_tree(),
+        (Err(refusal), _) => refusal.0,
     };
     let summary = namespace_facts(namespace_summary(&tree, source.package.as_deref(), target));
-    (record(names, None, Some(summary), refusal), None)
+    (record(names, Some(summary), refusal), None)
 }
 
 pub(super) fn source_key(key: molt_discovery::SourceKey) -> SourceKey {

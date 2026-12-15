@@ -521,6 +521,78 @@ owner of the front-half integration row records which shape its code builds toda
 
 ## Python producer burndown
 
+### Daily compiler and driver inventory (2026-12-14)
+
+Baseline `41d9dfe873` has 197,063 authored Python lines in this boundary.
+The December 20 cutover is slipping. Completion requires every production
+row to have zero Python producers and no Python invocation from the driver.
+The two native diagnostic cells do not cover packaging, extensions, JIT or
+Wasm. A percentage measures a timer interval, including nested Rust calls,
+never the share attributable to a language.
+
+| Stage | Python lines | Rust lines | SQLGlot cold / ready % | Hello cold / ready % | Order and remaining dependency |
+|---|---:|---:|---:|---:|---|
+| Command and entry | 20,517 | 7,521 | 1.37 / 23.25 | pending | 4. Rust ready launcher delegates misses to Python build resolution |
+| Discovery and graph | 10,980 | 49,235 | 35.72 / 3.12 | pending | 1. Reuse the admitted declarations, retire the diagnostic callback and Python graph projections |
+| Module analysis | 27,713 | 192 | 0.04 / 0.61 | pending | 2. Transfer namespace and closure readers with remaining Python body owners |
+| Lowering and integration | 46,947 | 11,611 | 10.67 / 39.17 | pending | 2. The measured cold build still issued 102 Python initializers. Move complete modules into addressed bodies |
+| Backend preparation | 7,111 | 3,447 | 1.40 / 23.30 | pending | 3. Registry, code slots and cell proofs live in the driver |
+| Cache and dispatch | 9,902 | 13,597 | 0.44 / <0.01 | pending | 4. The driver still transports and identifies compiled artifacts |
+| Held compilation | 0 | 186,848 | 49.94 / 0 | pending | 3. Rust needs sealed bodies before global assembly for independent codegen |
+| Runtime toolchain | 26,227 | 0 | 0.08 / 2.01 | pending | 5. Python selects SDK inputs and invokes Cargo |
+| Link and seal | 11,926 | 204 | 0.34 / 8.55 | pending | 5. Python selects link members and publishes results |
+| Other commands and targets | 35,740 | — | unisolated | unisolated | 6. Each command must request its own inputs |
+
+Provisional SQLGlot percentages divide disjoint `phase_sec` intervals by
+their sum on `6969f17fd0`, molt-linux run `6afa194c`, 256.725 / 5.874 s.
+External wall was 254.31 / 6.32 s. The discrepancy precludes treating
+the intervals as exact external shares. Hello on `6e6a9896a8`, `d7389c06`,
+measured 31.467 / 4.813 s without phase data. Replacement matched job
+`27be9bd2` is queued. Diagnostic ready forces the compiler path. The
+ordinary launcher hit has a separate receipt.
+
+Count tracked physical lines including blanks. Exclude generator manifest
+outputs, generated Rust suffixes and dedicated Rust test modules. Count
+inline tests. Each source belongs to one stage. The Python scope is the
+frontend, compiler analysis, type facts, callable source and CLI rows of
+`tools/frontend_burndown.py`. Charge mixed files to the primary owner.
+Discovery includes Rust discovery, capture and owner scans. Lowering includes
+the backend body and initializer emitters and CLI function records. Preparation
+includes addressed program, backend input, image and protocol. Held compilation
+includes IR, verification, passes, TIR, native backend, ABI and emit. Dispatch
+includes remaining backend process, artifact publish and build record. The
+launcher and host process belong to entry, LLVM link and prepared link to
+link. External LLVM, Cargo and the runtime library itself are outside the line
+count. In particular, zero Rust toolchain lines here says nothing about the
+implementation language of Cargo.
+
+#### Declaration ownership on the public graph
+
+Protocol 50 replaces the second syntax wave in module analysis. The
+selected revision issues its lexical inventory before canonicalization,
+its publication facts before support pruning and its executable function
+index after pruning. The body query carries that revision's target, path,
+normalized text key, package and support roots. The compiler checks these
+against its held source. Byte generation remains a separate build input.
+The CLI still captures raw bytes to bind its input record and Python leases.
+Only a remaining text reader decodes them. Standalone syntax clients retain
+a separate request for sources outside a held program.
+
+This removes 147 authored Python lines (146 net including the protocol
+projection). The old second request was in `module_analysis`, so attributing
+the whole graph time to it would be wrong. Count syntax waves, source rows,
+program response bytes and emitted bodies together. Moving declaration
+cost into discovery can increase ready projection cost. Check combined
+wall and memory before claiming a win.
+
+[Build systems à la carte](https://doi.org/10.1145/3236774) (ICFP 2018),
+[miniAdapton](https://arxiv.org/abs/1609.05337) and [rustc incremental queries](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation.html)
+(MIT or Apache-2.0 for rustc, papers consulted only) motivate one dependency per consumed answer.
+[Pyrefly steps](https://github.com/facebook/pyrefly/blob/main/pyrefly/lib/state/steps.rs) and [ty inference](https://github.com/astral-sh/ruff/blob/main/crates/ty_python_semantic/src/types/infer.rs) (MIT, no code copied) separate stages within a source revision.
+One admitted view determines one declaration result. A second text-keyed cache would alias support choices.
+
+### Historical Python counts
+
 Run `python3 tools/frontend_burndown.py <commit>` from the checkout to count the
 tracked Python at any migration revision. The counter reads Git blobs through
 Git's line-counting diff and uses that revision's generator manifest. Each

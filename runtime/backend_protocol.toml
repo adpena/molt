@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 49
+version = 50
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -364,7 +364,6 @@ fields = [
   { name = "package", type = "str?" },
   { name = "support_roots", type = "[str]" },
   { name = "names", type = "ModuleNamesFacts?", doc = "The declarations of an admitted source." },
-  { name = "selected_functions", type = "[ModuleFunctionFacts]?", doc = "Callable declarations issued by the requested native support selection, if any." },
   { name = "namespace", type = "NamespaceSummaryFacts?", doc = "Present unless parsing failed or a support root names no top-level binding." },
   { name = "refusal", type = "SyntaxRefusal?", doc = "The parser or symbol-table reason for a refused source." },
 
@@ -1171,7 +1170,9 @@ name = "ProgramLoweringModule"
 doc = "The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."
 fields = [
   { name = "name", type = "str" },
-  { name = "source_key", type = "str" },
+  { name = "declarations", type = "ModuleNamesFacts", doc = "Lexical declarations of the admitted revision with functions restricted to the selected support view." },
+  { name = "source", type = "SyntaxFactsSource", doc = "The held revision and support view to use for body requests." },
+  { name = "can_publish", type = "bool", doc = "The selected view can issue a callable or module body." },
   { name = "resolver_context", type = "str?" },
   { name = "dependencies", type = "[str]" },
   { name = "closure", type = "u32?", doc = "The shared premise closure of the module's component." },
@@ -1179,7 +1180,6 @@ fields = [
   { name = "provider_queries", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
   { name = "builtins", type = "[u64]", doc = "IdentityMask words: the builtins this module reads that no writer reaches." },
   { name = "builtin_refusals", type = "[ProgramBuiltinRefusal]", doc = "The builtin names this module reads that a writer reaches, each with its writer." },
-  { name = "support_roots", type = "[str]", doc = "The native support functions the module lowers; empty selects its complete source." },
   { name = "own_names", type = "[str]?", doc = "Globals the module's own deferred code may rebind; absent when it reflects its own namespace." },
   { name = "own_namespace_line", type = "u32", doc = "The first line whose code reaches the module's own namespace mapping by identity; 0 for none." },
   { name = "demanded_callables", type = "[SourceKey]", doc = "The module's callables whose values reached code reads or whose bodies it demands." },

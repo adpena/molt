@@ -499,8 +499,6 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) support_roots: Vec<String>,
     /// The declarations of an admitted source.
     pub(crate) names: Option<ModuleNamesFacts>,
-    /// Callable declarations issued by the requested native support selection, if any.
-    pub(crate) selected_functions: Option<Vec<ModuleFunctionFacts>>,
     /// Present unless parsing failed or a support root names no top-level binding.
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table reason for a refused source.
@@ -1285,7 +1283,12 @@ pub(crate) struct ProgramLoweringImport {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramLoweringModule {
     pub(crate) name: String,
-    pub(crate) source_key: String,
+    /// Lexical declarations of the admitted revision with functions restricted to the selected support view.
+    pub(crate) declarations: ModuleNamesFacts,
+    /// The held revision and support view to use for body requests.
+    pub(crate) source: SyntaxFactsSource,
+    /// The selected view can issue a callable or module body.
+    pub(crate) can_publish: bool,
     pub(crate) resolver_context: Option<String>,
     pub(crate) dependencies: Vec<String>,
     /// The shared premise closure of the module's component.
@@ -1297,8 +1300,6 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) builtins: Vec<u64>,
     /// The builtin names this module reads that a writer reaches, each with its writer.
     pub(crate) builtin_refusals: Vec<ProgramBuiltinRefusal>,
-    /// The native support functions the module lowers; empty selects its complete source.
-    pub(crate) support_roots: Vec<String>,
     /// Globals the module's own deferred code may rebind; absent when it reflects its own namespace.
     pub(crate) own_names: Option<Vec<String>>,
     /// The first line whose code reaches the module's own namespace mapping by identity; 0 for none.
