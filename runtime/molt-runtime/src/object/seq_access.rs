@@ -763,6 +763,12 @@ pub(crate) fn initial_result_cache(
     }
 }
 
+/// `initial_result_cache` for a satellite iterator: the cache's bits, or
+/// None bits with an exception pending.
+pub(crate) fn satellite_result_initial(py: &PyToken<'_>, kind: ResultCacheKind, len: usize) -> u64 {
+    initial_result_cache(py, kind, len).unwrap_or_else(|()| MoltObject::none().bits())
+}
+
 /// A fresh traceable tuple for a step to fill, as an exclusive mutation.
 fn fresh_step_tuple<'a, 'py>(
     py: &'a PyToken<'py>,
@@ -871,6 +877,24 @@ pub(crate) unsafe fn store_step_item(
         }
         old
     }
+}
+
+/// `store_step_item` for a satellite iterator, which holds the step's tuple
+/// as bits.
+///
+/// # Safety
+/// As `store_step_item`; `result_bits` is the tuple `satellite_result_step`
+/// returned.
+pub(crate) unsafe fn satellite_result_store(
+    py: &PyToken<'_>,
+    result_bits: u64,
+    index: usize,
+    value: u64,
+) -> u64 {
+    let ptr = obj_from_bits(result_bits)
+        .as_ptr()
+        .expect("result cache step tuple");
+    unsafe { store_step_item(py, ptr, index, value) }
 }
 
 /// Always inlined: the terminal free releases a tuple's items through it, and

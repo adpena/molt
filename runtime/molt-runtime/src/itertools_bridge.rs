@@ -290,9 +290,9 @@ pub(crate) fn molt_result_cache_initial_attached_body(
     kind: u32,
     len: usize,
 ) -> u64 {
-    result_cache_kind(_py, kind)
-        .and_then(|kind| crate::object::seq_access::initial_result_cache(_py, kind, len).ok())
-        .unwrap_or_else(|| MoltObject::none().bits())
+    result_cache_kind(_py, kind).map_or(MoltObject::none().bits(), |kind| {
+        crate::object::seq_access::satellite_result_initial(_py, kind, len)
+    })
 }
 
 /// The tuple one step of a result-cache kind fills, owned by the caller.
@@ -315,10 +315,7 @@ pub(crate) fn molt_result_cache_store_attached_body(
     index: usize,
     value: u64,
 ) -> u64 {
-    let ptr = obj_from_bits(result_bits)
-        .as_ptr()
-        .expect("result cache step tuple");
-    unsafe { crate::object::seq_access::store_step_item(_py, ptr, index, value) }
+    unsafe { crate::object::seq_access::satellite_result_store(_py, result_bits, index, value) }
 }
 
 /// intern_static_name — exposed for the itertools crate.

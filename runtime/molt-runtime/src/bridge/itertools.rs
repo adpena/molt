@@ -144,8 +144,9 @@ pub unsafe fn object_class_bits(ptr: *mut u8) -> u64 {
 }
 
 // Result-tuple reuse (HF-1210). This module serves the build without the
-// `stdlib_itertools` crate, where `itertools_bridge` does not exist, so these
-// call the seq_access authorities as the exported bodies do.
+// `stdlib_itertools` crate, where `itertools_bridge` does not exist. These
+// entries and the exported bodies there each make one call into the same
+// seq_access satellite functions; the exported side alone decodes the kind.
 
 pub fn result_cache_initial(
     _py: &molt_runtime_core::PyToken,
@@ -153,8 +154,7 @@ pub fn result_cache_initial(
     len: usize,
 ) -> u64 {
     let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
-    crate::object::seq_access::initial_result_cache(py, kind, len)
-        .unwrap_or_else(|()| MoltObject::none().bits())
+    crate::object::seq_access::satellite_result_initial(py, kind, len)
 }
 
 /// # Safety
@@ -178,8 +178,5 @@ pub unsafe fn result_cache_store(
     value: u64,
 ) -> u64 {
     let py = unsafe { crate::PyToken::from_attached_context(_py.attached_context()) };
-    let ptr = obj_from_bits(result_bits)
-        .as_ptr()
-        .expect("result cache step tuple");
-    unsafe { crate::object::seq_access::store_step_item(py, ptr, index, value) }
+    unsafe { crate::object::seq_access::satellite_result_store(py, result_bits, index, value) }
 }
