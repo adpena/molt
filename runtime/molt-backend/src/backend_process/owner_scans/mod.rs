@@ -207,6 +207,7 @@ impl SourceRevision {
 /// and owner queries share the tree that the initializer can lower.
 #[derive(Default)]
 struct SourceRevisions {
+    profile: Option<molt_ir::backend_environment::ProfileStream>,
     parses: usize,
     parse_us: u64,
     bind_us: u64,
@@ -277,11 +278,34 @@ impl SourceRevisions {
         let start = std::time::Instant::now();
         let syntax = ProgramSyntax::admit(&text, view.target);
         self.parses += 1;
-        self.parse_us += start.elapsed().as_micros() as u64;
+        let elapsed = start.elapsed();
+        self.parse_us += elapsed.as_micros() as u64;
+        use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
+        let record = |stage, elapsed, ok| {
+            if let Some(stream) = &self.profile {
+                CompilerEvent::new(
+                    stage,
+                    Unit::Source {
+                        digest,
+                        roots: &view.support_roots,
+                    },
+                    elapsed,
+                    if ok {
+                        WorkResult::Computed
+                    } else {
+                        WorkResult::Refused
+                    },
+                )
+                .emit(stream);
+            }
+        };
+        record(CompilerStage::Parse, elapsed, syntax.is_ok());
         let syntax = syntax?;
         let start = std::time::Instant::now();
         let bound = bind_declared_source(syntax, &view.support_roots);
-        self.bind_us += start.elapsed().as_micros() as u64;
+        let elapsed = start.elapsed();
+        self.bind_us += elapsed.as_micros() as u64;
+        record(CompilerStage::Bind, elapsed, bound.is_ok());
         let (source, declarations) = bound?;
         let revision = self.slots.entry(view).insert_entry(SourceRevision {
             products: SourceProducts::new(declarations),

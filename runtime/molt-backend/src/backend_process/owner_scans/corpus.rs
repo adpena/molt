@@ -7,7 +7,7 @@ use crate::backend_process::{
 };
 use molt_backend::source_bodies::{ImportHook, ModuleImportPolicy, lower_module_initializer};
 use molt_discovery::TargetMinor;
-use molt_ir::backend_environment::BackendEnvironment;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::function_table::{OutsideSymbols, resolve_function_references_in};
 use molt_ir::tir::{
     decline::Declines,
@@ -16,6 +16,7 @@ use molt_ir::tir::{
     ops::TirOp,
     target_info::TargetInfo,
 };
+use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_passes::tir::{
     lower_from_simple::lower_to_tir_for_target, module_phase::run_module_pipeline,
     passes::run_pipeline, type_refine::refine_types,
@@ -25,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 use std::time::Instant;
 
 #[derive(Deserialize)]
@@ -211,7 +213,29 @@ impl Compiler<'_> {
     fn compile(&mut self, request: &wire::ProgramRevisionRequest) -> Result<Program, String> {
         let mut program = Program::default();
         let started = Instant::now();
-        let answer = self.session.settle_program(request)?;
+        self.session.revisions.profile = self.environment.profile().cloned();
+        let answer = self.session.settle_program(request);
+        if let Some(stream) = self.environment.profile() {
+            let entry = &request
+                .filesystem
+                .as_ref()
+                .expect("filesystem input")
+                .selectors[0]
+                .value;
+            let result = if answer.is_ok() {
+                WorkResult::Computed
+            } else {
+                WorkResult::Refused
+            };
+            CompilerEvent::new(
+                CompilerStage::Settle,
+                Unit::Program { entry },
+                started.elapsed(),
+                result,
+            )
+            .emit(stream);
+        }
+        let answer = answer?;
         program.timings.discovery_us = micros(started);
         program.timings.discovery_work = self.session.program.work;
         program.timings.initializer_solves = self.session.evaluation.initializer_solves();
@@ -288,17 +312,45 @@ impl Compiler<'_> {
                 wire::ProgramInitializerMode::Main
             };
             let context = context(&row, provider, mode)?;
+            let profile = self.environment.profile().map(|stream| {
+                let mut key = molt_ir::content_digest::CompilationCacheKey::new(b"module-profile");
+                key.field(b"source", &serde_json::to_vec(&row.source).expect("source"));
+                key.field(
+                    b"context",
+                    &serde_json::to_vec(&context).expect("initializer"),
+                );
+                (stream, key.finish_hex())
+            });
             let imported = mode == wire::ProgramInitializerMode::Imported;
             if imported
                 && let Some(prior) = self.shared.get(&row.name)
                 && prior.source == row.source
                 && prior.context == context
             {
+                if let Some((stream, context)) = &profile {
+                    CompilerEvent::new(
+                        CompilerStage::Lower,
+                        Unit::Module {
+                            module: &row.name,
+                            context,
+                        },
+                        Duration::ZERO,
+                        WorkResult::Reused,
+                    )
+                    .emit(stream);
+                }
                 program.reused += 1;
                 program.modules.push(Rc::clone(&prior.module));
                 continue;
             }
-            match self.lower(&row, &context, &mut program.timings) {
+            match self.lower(
+                &row,
+                &context,
+                &mut program.timings,
+                profile
+                    .as_ref()
+                    .map(|(stream, key)| (*stream, key.as_str())),
+            ) {
                 Ok(module) => {
                     let module = Rc::new(module);
                     if imported {
@@ -324,6 +376,7 @@ impl Compiler<'_> {
         row: &wire::ProgramLoweringModule,
         context: &wire::ProgramInitializerContext,
         timing: &mut Timings,
+        profile: Option<(&molt_ir::backend_environment::ProfileStream, &str)>,
     ) -> Result<Module, Diagnostic> {
         let start = Instant::now();
         let invalid = |message| Diagnostic::InvalidBody {
@@ -372,6 +425,22 @@ impl Compiler<'_> {
         timing.lowering_calls += 1;
         let bodies = lowering();
         timing.lowering_us += micros(start);
+        if let Some((stream, context)) = profile {
+            CompilerEvent::new(
+                CompilerStage::Lower,
+                Unit::Module {
+                    module: &row.name,
+                    context,
+                },
+                start.elapsed(),
+                if bodies.is_ok() {
+                    WorkResult::Computed
+                } else {
+                    WorkResult::Refused
+                },
+            )
+            .emit(stream);
+        }
         let mut bodies = bodies?;
         let start = Instant::now();
         // The source issuer returns symbolic references. Bind them in the
@@ -388,6 +457,18 @@ impl Compiler<'_> {
                 .map_err(|err| invalid(format!("{err:?}")))?;
             let mut function = lower_to_tir_for_target(self.environment, &body, &target);
             timing.tir_us += micros(start);
+            if let Some((stream, context)) = profile {
+                CompilerEvent::new(
+                    CompilerStage::Lift,
+                    Unit::Function {
+                        function: &function.name,
+                        context,
+                    },
+                    start.elapsed(),
+                    WorkResult::Computed,
+                )
+                .emit(stream);
+            }
             if self.through == Stage::Optimization {
                 let start = Instant::now();
                 refine_types(&mut function);
@@ -415,7 +496,26 @@ impl Compiler<'_> {
         let start = Instant::now();
         for function in &functions {
             timing.verified_functions += 1;
-            if let Err(errors) = molt_ir::tir::verify::verify_function(function) {
+            let began = profile.map(|_| Instant::now());
+            let verified = molt_ir::tir::verify::verify_function(function);
+            if let (Some((stream, context)), Some(began)) = (profile, began) {
+                CompilerEvent::new(
+                    CompilerStage::Verify,
+                    Unit::Function {
+                        function: &function.name,
+                        context,
+                    },
+                    began.elapsed(),
+                    if verified.is_ok() {
+                        WorkResult::Computed
+                    } else {
+                        WorkResult::Refused
+                    },
+                )
+                .with_function(function)
+                .emit(stream);
+            }
+            if let Err(errors) = verified {
                 timing.verify_us += micros(start);
                 return Err(invalid(format!("{}: {errors:?}", function.name)));
             }
@@ -571,6 +671,11 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
     let raw =
         read_bounded_request_bytes(io::stdin().lock(), stdin_request_limit_bytes(), "corpus")?;
     let request: Request = serde_json::from_slice(&raw)?;
+    if environment.enabled(BackendEnv::MOLT_EMIT_PASS_DELTA)
+        && let Some(path) = environment.var_os(BackendEnv::MOLT_PASS_DELTA_PATH)
+    {
+        environment.begin_profile(Path::new(&path))?;
+    }
     let through = request.through;
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut failed = 0;
@@ -580,10 +685,25 @@ pub(crate) fn run_corpus(environment: &BackendEnvironment) -> io::Result<()> {
         failed += usize::from(matches!(row.outcome, Outcome::Failed));
         let start = Instant::now();
         serde_json::to_writer(&mut out, &row)?;
-        serialization += start.elapsed();
+        let elapsed = start.elapsed();
+        serialization += elapsed;
+        if let Some(stream) = environment.profile() {
+            CompilerEvent::new(
+                CompilerStage::Serialize,
+                Unit::Program {
+                    entry: &selector.value,
+                },
+                elapsed,
+                WorkResult::Computed,
+            )
+            .emit(stream);
+        }
         writeln!(out)?;
         out.flush()
     })?;
+    if let Some(stream) = environment.profile() {
+        stream.finish()?;
+    }
     eprintln!("corpus serialization_us={}", serialization.as_micros());
     if failed > 0 {
         return Err(io::Error::other(format!(

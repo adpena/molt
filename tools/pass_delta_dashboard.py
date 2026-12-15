@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,8 +115,7 @@ class PassAggregate:
         }
 
 
-def load_records(path: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
+def events(path: Path) -> Iterable[dict[str, Any]]:
     with path.open("r", encoding="utf-8") as handle:
         for line_no, raw_line in enumerate(handle, start=1):
             line = raw_line.strip()
@@ -130,9 +129,17 @@ def load_records(path: Path) -> list[dict[str, Any]]:
                 ) from exc
             if not isinstance(row, dict):
                 raise PassDeltaError(f"{path}:{line_no}: row must be a JSON object")
-            validate_record(row, source=f"{path}:{line_no}")
-            records.append(row)
-    return records
+            source = f"{path}:{line_no}"
+            if row.get("kind") == "molt_compiler_event":
+                if row.get("schema_version") != PASS_DELTA_SCHEMA_VERSION:
+                    raise PassDeltaError(f"{source}: unsupported compiler event")
+            else:
+                validate_record(row, source=source)
+            yield row
+
+
+def load_records(path: Path) -> list[dict[str, Any]]:
+    return [row for row in events(path) if row["kind"] == PASS_DELTA_KIND]
 
 
 def validate_record(record: Mapping[str, Any], *, source: str = "<record>") -> None:
@@ -383,6 +390,90 @@ def _format_text(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+@dataclass
+class StageWork:
+    ns: int = 0
+    computed: Counter[str] = field(default_factory=Counter)
+    reused: int = 0
+    refused: int = 0
+    ops: int = 0
+    allocations: int = 0
+    retained: int = 0
+
+    def factor(self) -> float:
+        return self.computed.total() / len(self.computed) if self.computed else 0.0
+
+
+def compiler_work(path: Path) -> dict[str, StageWork]:
+    stages: dict[str, StageWork] = defaultdict(StageWork)
+    for row in events(path):
+        stage = _str(row, "stage")
+        unit = _mapping(row, "unit")
+        if stage == "pass":
+            stage += "/" + _str(row, "pass")
+        work = stages[stage]
+        work.ns += _nonnegative_int(row, "elapsed_ns")
+        match row.get("result"):
+            case "computed":
+                work.computed[
+                    json.dumps(unit, sort_keys=True, separators=(",", ":"))
+                ] += 1
+            case "reused":
+                work.reused += 1
+            case "refused":
+                work.refused += 1
+            case _:
+                raise PassDeltaError(f"{path}: unknown compiler result")
+        if "footprint" in row:
+            facts = _mapping(row, "footprint")
+            ops = _nonnegative_int(facts, "ops")
+            work.ops += ops
+            work.allocations += _nonnegative_int(
+                facts, "direct_allocations"
+            ) + _nonnegative_int(facts, "nested_allocations")
+            work.retained += ops * _nonnegative_int(
+                row, "tir_op_bytes"
+            ) + _nonnegative_int(facts, "heap_bytes")
+    if not stages:
+        raise PassDeltaError(f"{path}: empty compiler profile")
+    return stages
+
+
+def render_work(
+    after: dict[str, StageWork], before: dict[str, StageWork] | None
+) -> str:
+    lines = [
+        "STAGE  inclusive_ms  computed  distinct  reused  refused  factor  ops  bytes/op  allocs/op"
+        + ("  delta_ms  delta_factor" if before is not None else "")
+    ]
+    repeats = [
+        "REPEATS  count  unit" if before is None else "REPEATS  before  after  unit"
+    ]
+    prior = before or {}
+    for stage in sorted(
+        after.keys() | prior.keys(), key=lambda k: (-after.get(k, StageWork()).ns, k)
+    ):
+        a, b = after.get(stage, StageWork()), prior.get(stage, StageWork())
+        storage = (
+            f"{a.retained / a.ops:.2f}  {a.allocations / a.ops:.3f}"
+            if a.ops
+            else "-  -"
+        )
+        change = (
+            f"  {(a.ns - b.ns) / 1e6:+.3f}  {a.factor() - b.factor():+.3f}"
+            if before is not None
+            else ""
+        )
+        lines.append(
+            f"{stage}  {a.ns / 1e6:.3f}  {a.computed.total()}  {len(a.computed)}  {a.reused}  {a.refused}  {a.factor():.3f}  {a.ops}  {storage}{change}"
+        )
+        for key in sorted(a.computed.keys() | b.computed.keys()):
+            if max(a.computed[key], b.computed[key]) > 1:
+                previous = f"{b.computed[key]}  " if before is not None else ""
+                repeats.append(f"{stage}  {previous}{a.computed[key]}  {key}")
+    return "\n".join([*lines, "", *repeats])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jsonl", type=Path, help="Pass-delta JSONL artifact")
@@ -391,7 +482,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--function", help="Filter by exact TIR function name")
     parser.add_argument("--json", action="store_true", help="Emit JSON dashboard")
+    parser.add_argument(
+        "--self-profile",
+        action="store_true",
+        help="Time by compiler stage and repeated work keys",
+    )
+    parser.add_argument(
+        "--before", type=Path, help="Compare with a prior compiler profile"
+    )
     args = parser.parse_args(argv)
+    if args.self_profile or args.before:
+        if args.json or args.benchmark or args.function:
+            parser.error("compiler profiles cover the whole session and print text")
+        print(
+            render_work(
+                compiler_work(args.jsonl),
+                compiler_work(args.before) if args.before else None,
+            )
+        )
+        return 0
 
     records = load_records(args.jsonl)
     summary = summarize_records(

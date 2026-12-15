@@ -169,12 +169,68 @@ pub enum OwnerQueryError {
     },
 }
 
+/// The observer cannot provide an answer or extend the lifetime of any tree.
+pub enum SolveEvent<'a> {
+    Initializer { module: &'a str, context: usize },
+    Demand { catalog: u64 },
+}
+
+type Observer = dyn Fn(SolveEvent<'_>, std::time::Duration) + Send + Sync;
+
+struct Inputs {
+    generation: Weak<ProgramSource>,
+    policy: UnitPolicyInputs,
+    callback: crate::closed_world::premise::CallbackWritable,
+    opaque: Option<Vec<SourceKey>>,
+    import: Option<Box<str>>,
+    package: bool,
+}
+
+pub(super) struct SolveProfile {
+    contexts: HashMap<Box<str>, Vec<Inputs>>,
+    pub(super) observe: Box<Observer>,
+}
+
+impl SolveProfile {
+    // IDs are session-local and only used for measurement. Distinguish even
+    // unobserved policy differences rather than claiming a spurious repeat.
+    pub(super) fn context(
+        &mut self,
+        module: &ProgramModule<'_, '_>,
+        policy: &UnitPolicy<'_>,
+    ) -> usize {
+        let rows = self.contexts.entry(module.name.into()).or_default();
+        let inputs = UnitPolicyInputs::from(policy);
+        let generation = Arc::downgrade(module.source);
+        if let Some(id) = rows.iter().position(|prior| {
+            prior.generation.ptr_eq(&generation)
+                && prior.policy == inputs
+                && &prior.callback == policy.callback
+                && prior.opaque.as_deref() == module.opaque_activation_sources
+                && prior.import.as_deref() == module.context.module_name
+                && prior.package == module.context.is_package
+        }) {
+            return id;
+        }
+        rows.push(Inputs {
+            generation,
+            policy: inputs,
+            callback: policy.callback.clone(),
+            opaque: module.opaque_activation_sources.map(<[_]>::to_vec),
+            import: module.context.module_name.map(Into::into),
+            package: module.context.is_package,
+        });
+        rows.len() - 1
+    }
+}
+
 /// One context-free fixpoint per reached module in this operation. A module
 /// id selects a candidate only. Source generation and observed policy reads
 /// establish equivalence. Standalone owner requests share one anonymous slot.
 /// No borrowed module views or contextual argument valuations survive.
 #[derive(Default)]
 pub struct OwnerEvaluationCache {
+    pub(super) profile: Option<Box<SolveProfile>>,
     /// Nested demand intervals for this operation. A distinct unit is one
     /// (source, transfer) observed in a single demand fixpoint.
     pub demand_us: u64,
@@ -192,6 +248,37 @@ pub struct OwnerEvaluationCache {
 }
 
 impl OwnerEvaluationCache {
+    pub fn observe_solves(
+        &mut self,
+        observe: impl Fn(SolveEvent<'_>, std::time::Duration) + Send + Sync + 'static,
+    ) {
+        self.profile.get_or_insert_with(|| {
+            Box::new(SolveProfile {
+                contexts: HashMap::new(),
+                observe: Box::new(observe),
+            })
+        });
+    }
+
+    fn record_initializer(
+        &mut self,
+        module: &ProgramModule<'_, '_>,
+        policy: &UnitPolicy<'_>,
+        elapsed: std::time::Duration,
+    ) {
+        self.initializer_us += elapsed.as_micros() as u64;
+        if let Some(profile) = &mut self.profile {
+            let context = profile.context(module, policy);
+            (profile.observe)(
+                SolveEvent::Initializer {
+                    module: module.name,
+                    context,
+                },
+                elapsed,
+            );
+        }
+    }
+
     /// Transfer only source-backed initializer solutions. A new operation
     /// owns fresh read logs, statistics and anonymous queries. Even a live
     /// generation must pass ResidentEvaluation::valid_for before resuming.
@@ -202,6 +289,7 @@ impl OwnerEvaluationCache {
             slots.retain(|slot, row| slot.is_some() && row.source.strong_count() != 0);
         }
         Self {
+            profile: self.profile.take(),
             retained,
             contextual,
             ..Self::default()
@@ -356,7 +444,7 @@ impl ProgramModule<'_, '_> {
                         self.policy,
                         Some(&log),
                     );
-                    cache.initializer_us += start.elapsed().as_micros() as u64;
+                    cache.record_initializer(self, self.policy, start.elapsed());
                     evaluation
                 }))
             } else {
@@ -405,7 +493,7 @@ impl ProgramModule<'_, '_> {
                         Some(&observations),
                     )
                     .retain();
-                    cache.initializer_us += start.elapsed().as_micros() as u64;
+                    cache.record_initializer(self, &policy, start.elapsed());
                     let independent = !observations.parameter_read();
                     let reads = observations.finish();
                     if independent {

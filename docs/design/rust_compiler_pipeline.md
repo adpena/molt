@@ -568,53 +568,16 @@ resolution and measured only 18/181 and 2/26 modules. Exclude these samples
 from allocation and layout decisions. Count the live operand and result
 buffers, boxes and their nested storage, excluding shared interners and churn.
 
-Cold measurements on molt-linux at `6f77d58139` (run `c4a9261b`) use one
-compiler process per corpus, no product cache or link. The first 2,750 of
-3,547 differential selectors took 1,712.668 s from launch to the last newline.
-They returned 2,746 partial answers, three source refusals and a compiler
-panic on nested async cleanup. Of 123,572 reached module occurrences,
-22,901 passed lift verification, including 18,854 shared imports. Discovery
-alone took 1,653.116 s (96.5% of wall, excluding the panicked row).
-SQLGlot took 178.148 s to its first row, 176.431 s in discovery. Hello
-reused three imports. These timings include lowering refusals and establish
-neither complete front-half throughput nor a cache or layout decision.
-Measure provider settling and actual demand solves separately. A replay
-still visits a catalog but avoids solving it. Namespace closure, lowering
-planning and graph projection are disjoint intervals inside discovery.
-
-Run `ce77ab92` at `bb1685a060` verified the previously panicking entry
-through lift. SQLGlot took 124.490 s to its partial result, including
-120.968 s in 16 catalog visits (14 actual solves), 0.361 s in namespace
-closure, 0.910 s planning and 0.018 s projecting the graph. There were
-5,555 initializer solves. The two runs do not isolate a speedup. Hello
-had seven solves in nine visits and 12 initializer solves. The benchmark
-optimizer reported 123 range refusals and zero activation-place joins
-on admitted fragments in 65 partial programs (17.010 s).
-
-On the same host `e423dca2` at `322fac8511` reduced the nested timeout
-initializer solves from 357 to 175. SQLGlot fell from 5,555 to 5,112
-solves but took 124.869 s. Of those solves 4,810 used contextual arguments.
-A contextual initializer has a different string witness lattice. Retain its
-pre-activation state separately only if it did not consult any parameter.
-The activation takes a private copy and contributes no facts to a later call.
-The full `ce77ab92` optimizer census took 2,159.854 s for 3,547 rows,
-3,495 partial, three refused and 49 panics. Its zero activation-place
-declines is a lower bound. One verifier failure exposed that restoring a
-comprehension home on unwind lost pending-event provenance in a suspended
-frame. Both storage forms must publish the same unwind fact.
-
-Run `2732e41b` at `973af5a70b` reduced the same SQLGlot partial row
-from 124.869 to 81.135 s. Initializer solves fell from 5,112 to 366,
-contextual solves from 4,810 to 64. Peak child RSS across the application
-pair rose from 2,938,568 to 2,971,672 KiB. The five application and
-suspension rows agreed excluding selectors and timers. The suspended
-comprehension passed optimization. All other 39 reproduced panics came
-from generator fusion in one shared imported function.
+Keep the optimization and frontend stops separate. Source activation depends
+on its literal argument lattice. Separating contextual arguments from the
+initial state reduced SQLGlot initializer evaluations from 5,112 to 366
+(4,810 to 64 contextual) in run `2732e41b`. The remaining 39 reproduced
+panics came from generator fusion in one shared function.
 
 At `ed332abf18` on molt-linux, run `bc0e2ab2` reduced optimizer panics
 from 49 to zero. One compiler process per corpus, one release artifact,
 no link or product cache. The first 2,750 differential answers through
-optimization took 1,469.468 s and all 3,547 took 1,802.342 s. The 65
+optimization took 1,469.468 s and all 3,547 took 1,802.342 s (0.51 s/program). The 65
 benchmark answers took 20.518 s and matched `ce77ab92` outside timers
 and selectors. The benchmark baseline was 17.010 s. These are single
 observations, without a speedup claim for the benchmark corpus.
@@ -736,42 +699,157 @@ A solution must distinguish new reads from withdrawals and check the
 contexts it carries across catalogs. The 99.681 s partial Linux result
 alone is 154.5 times the entire 0.645 s target in the Mac product cell.
 
-Run `051ce80a` at `fd9831c185` on the same host bound fragment callees.
-The first SQLGlot row arrived after 158.804 s, including 156.225 s of discovery.
-This is time to a partial answer. Its 76/181 verified modules and hello’s 4/26
-are missing 105 and 22 refused initializers respectively. Neither denominator
-represents the complete program. These are counts at the first verified lift.
-A live allocation is a nonempty box or allocated vector buffer owned by an op.
+#### Program completion and session ownership
+
+The extra 19.532 s between `dbadad6d` and `d6043c34` bought zero
+additional verified modules. Both lifted 108/181 and 524,954 ops. The
+earlier rise from 76 to 108 accompanied intrinsic admission. Provider
+settlement grew by 18.781 s including 6.452 s in propagation. The 14 solves
+across 16 visits took 141 rounds in each run. Existing counters cannot
+separate identical reads from changed writer premises between solves.
+
+Discovery still walks demand per program. `ProgramScanCache` shares local
+transfer facts but `discover_with` builds closure for the current roots.
+The Python comparison is against main 7f170f2f96. Its measured demand
+interval was 185.461 s under cProfile (above). A shared loop shape alone
+does not prove identical repeated keys.
+
+| Stage | PORTED? | CONTRACT |
+|---|---|---|
+| Provider (4.86 requests per selected SQLGlot name) | Yes, `_discovery_pass` and `_ModuleResolutionCache.resolve_module` also query while growing the graph | One provider decision per ordered roots, importer context, target and spelling, including negative probes until observed files change |
+| Demand (14 solves/SQLGlot) | Yes, `drain_source_demands` calls `PythonSourceDemands.drain` during discovery | One least reachable closure per program over currently valid transfers, revisiting only dependencies that change |
+| Propagation (formerly 7.93 visits/SQLGlot transfer) | Python also drains activations via `PythonSourceDemands._activate`, identical duplicate rate unknown | One contribution per activation and context per fixed point. Revoke it when a premise ceases to hold |
+| Initializers (366 evaluations/181 reached SQLGlot modules) | Python also summarizes via `summarize_module_initializer`. Context multiplicity unknown | One transfer per admitted source, observed policy, argument lattice and read bindings. A different context may require another transfer |
+| Fragment emission and verification | Rust fragment verifier is new | One result per body, source generation and consumed declaration, writer and layout facts. Distinct keys not yet counted |
+
+Proposed session boundary, awaiting review. First give each admitted
+source generation one immutable summary of declarations, symbolic import
+demands, namespace effects and parameterized transfers. Next give each
+provider and initializer result its actual read set, including misses.
+Invalidate dependents on a changed answer. Finally propagate deltas from
+each program's own roots. For withdrawals reset affected strongly connected
+components before growing the least fixed point again. Never share a
+program's live writers merely because another entry imports the same module.
+Require selector permutation, isolated closure and writer withdrawal to
+agree in diagnostics and verified IR before adopting the change.
+
+Hello verified 10/26. All 3,544 partial entries hit those same 16 refusals.
+Four assignments update attributes and two unpack a value. Five deletions
+require namespace deletion. Three conditionals and one try report their
+outer statement. One declaration rejects an inlined comprehension local
+(`_collections_abc`, CPython 3.15.2 gives `co_varnames == ('_name',)`).
+Inspect the first refusal per module before counting nested failures.
+Programs overlap across rows.
+
+| First refusal | Programs | Module occurrences |
+|---|---:|---:|
+| statement / Assign | 3,544 | 27,881 |
+| statement / Delete | 3,544 | 26,117 |
+| statement / If | 3,544 | 16,053 |
+| declaration_layout / Module | 3,544 | 4,612 |
+| statement / Try | 3,544 | 4,588 |
+| declaration_layout / FunctionDef | 1,526 | 3,194 |
+| declaration_layout / ClassDef | 1,203 | 2,593 |
+| statement / For | 642 | 1,229 |
+| statement / AnnAssign | 900 | 965 |
+| declaration_layout / AnnAssign | 480 | 480 |
+| statement / ClassDef | 276 | 277 |
+| statement / With | 152 | 152 |
+| statement / Assert | 40 | 40 |
+| statement / AugAssign | 10 | 10 |
+| statement / While | 6 | 6 |
+| statement / FunctionDef | 5 | 5 |
+| statement / Raise | 4 | 4 |
+| statement / AsyncFunctionDef | 2 | 2 |
+| expression / If | 1 | 1 |
+
+Three more programs fail source admission on unreachable patterns.
+After every module lowers, the corpus entry must join declarations and
+initializer symbols, verify the complete image, run the selected backend
+and compare execution with a valid CPython oracle. None of the 3,547 rows
+reached that comparison. A fragment alone cannot supply a pass.
+
+Live storage at first lift in `d6043c34` counts allocated buffers and
+boxes including nested allocations, excluding shared interners and churn.
+The differential mean includes shared references. Heap capacity bytes
+were absent from this record and cannot be inferred from allocation counts.
+
+| Cell | Ops/program | Inline bytes/op | Heap bytes/op | Live allocations/op |
+|---|---:|---:|---|---:|
+| Differential | 54,944 | 216 | unmeasured | 1.296 |
+| SQLGlot | 524,954 | 216 | unmeasured | 1.371 |
+| Hello after SQLGlot | 10,053 | 216 | unmeasured | 1.325 |
 
 | Field | SQLGlot | Hello |
 |---|---:|---:|
-| `ops` | 340,574 | 1,056 |
-| `direct_allocations` | 436,149 | 1,288 |
-| `nested_allocations` | 42,253 | 181 |
-| `origin` | 65,204 | 181 |
-| `runtime` | 29,461 | 60 |
-| `callee` | 1,573 | 6 |
+| `ops` | 524,954 | 10,053 |
+| `direct_allocations` | 654,723 | 11,863 |
+| `nested_allocations` | 64,989 | 1,460 |
+| `origin` | 111,341 | 2,413 |
+| `runtime` | 37,491 | 371 |
+| `callee` | 3,425 | 85 |
 | `definition_facts` | 0 | 0 |
 | `exact_result` | 0 | 0 |
-| `routing` | 8,907 | 56 |
-| `exception_frame` | 99,476 | 310 |
-| `name` | 14,394 | 66 |
-| `simple_ir_var` | 8,528 | 0 |
-| `simple_ir_out` | 158,459 | 466 |
+| `routing` | 13,888 | 430 |
+| `exception_frame` | 149,930 | 2,670 |
+| `name` | 23,586 | 481 |
+| `simple_ir_var` | 12,489 | 168 |
+| `simple_ir_out` | 238,905 | 4,364 |
 | `source_span` | 0 | 0 |
-| `source_site` | 315,150 | 867 |
-| `source_op_index` | 336,911 | 1,055 |
-| `boxed_payload` | 39,403 | 171 |
-| `argument_custody` | 4,380 | 15 |
-| `simple_ir_results` | 2,993 | 0 |
-| `operand_buffers` | 113,354 | 269 |
-| `result_buffers` | 167,636 | 467 |
-| Live allocations per op | 1.405 | 1.391 |
+| `source_site` | 479,365 | 8,806 |
+| `source_op_index` | 520,534 | 10,035 |
+| `boxed_payload` | 58,968 | 1,312 |
+| `argument_custody` | 7,987 | 224 |
+| `simple_ir_results` | 4,346 | 55 |
+| `operand_buffers` | 168,041 | 2,723 |
+| `result_buffers` | 251,563 | 4,449 |
 
-The first 214 differential rows reused zero bodies. The SDK and package alias
-point at one physical root, and the location returned the alias. Use the held
-source and initializer context, restrict reuse to imports and retain only the
-current closure. A reported refusal never counts as a verified body.
+#### Measuring the compiler
+
+Use an unused file under the run's evidence root. The compiler owns one
+JSONL writer for the session. Worker A can request the frontend stop for
+retained TIR bytes or optimization for the existing pass-delta records.
+
+```sh
+jq '{target_minor,target_sys_platform,filesystem,through:"frontend"}' revision.json > request.json
+MOLT_EMIT_PASS_DELTA=1 MOLT_PASS_DELTA_PATH="$PWD/events.jsonl" molt-backend --corpus < request.json > rows.jsonl
+python tools/pass_delta_dashboard.py events.jsonl --self-profile
+```
+
+For a diff add `--before prior.jsonl`. Repeats count computed events
+per distinct typed key, excluding reuse and refusal. Intervals nest and
+must not be summed. Source keys use text digest and support roots within
+one target session. Provider keys include the ordered resolver context
+and external admission policy. Initializer context IDs distinguish live
+source generations, callbacks, opaque activations and exact argument
+policies. Demand keys fingerprint the ordered catalog, provider answers
+and roots. These IDs are diagnostic, never proof of semantic equality.
+Compare repeat factors across runs, and individual keys only under
+matching context assignment. A changed input that was never read can
+still make two keys differ. Module emission includes source and initializer
+inputs. Per-function verification records op occupancy, owned vector
+capacities and box sizes. Exclude allocator metadata, shared interners,
+spare block slots and allocations already released. Use row footprints
+when counting references to reused imports.
+
+Use `through: "optimization"` and `MOLT_TIR_TRACE_FUNC` for a selected symbol.
+Read `tools/opt_explorer.py passes events.jsonl --function SYMBOL --tir`.
+The pass manager's `PassStats.elapsed` supplies the interval and the
+existing TIR printer supplies the body. A pass can intentionally occur
+more than once on a changing function. Inspect its deltas before claiming
+redundant work. The series is the ordered stream of managed pass boundaries,
+not a replay of inlining or a record of all module transformations.
+
+[measureme](https://github.com/rust-lang/measureme) (MIT/Apache-2.0),
+[pprof](https://github.com/google/pprof/blob/main/proto/profile.proto)
+(Apache-2.0) and [incremental computation with names](https://arxiv.org/abs/1503.07792)
+motivate one stream with stable work identities. Sampling alone cannot
+count exact duplicate solves. The translation validator now shares the
+pass reader. Existing `profile_hotspots` measures guard telemetry,
+`profile_source_extension_set` measures extension production and
+`profile_typing_lazy_once` measures lazy values. Python binding flow,
+source closure and frontend hot-pass scripts still measure live Python
+producers. Retire each with its producer. None read this Rust stream.
 
 Count tracked physical lines including blanks. Exclude generator manifest
 outputs, generated Rust suffixes and dedicated Rust test modules. Count

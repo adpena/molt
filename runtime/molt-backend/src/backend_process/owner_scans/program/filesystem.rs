@@ -22,6 +22,7 @@ use molt_discovery::filesystem::{
 };
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::deterministic_hash::HashSet;
+use molt_passes::tir::pass_delta::{CompilerEvent, CompilerStage, Unit, WorkResult};
 use molt_source_capture::SourceCapture;
 
 use crate::backend_process::syntax_facts::CapturedSource;
@@ -1301,7 +1302,20 @@ impl DiscoveryStage<'_> {
         }
         .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
         self.source_reads += 1;
-        self.read_us += started.elapsed().as_micros() as u64;
+        let elapsed = started.elapsed();
+        self.read_us += elapsed.as_micros() as u64;
+        if let Some(stream) = &session.revisions.profile {
+            CompilerEvent::new(
+                CompilerStage::Read,
+                Unit::Source {
+                    digest: &bytes_to_lower_hex(capture.sha256()),
+                    roots: &[],
+                },
+                elapsed,
+                WorkResult::Computed,
+            )
+            .emit(stream);
+        }
         verify_source_digest(&capture, expected)?;
         let id = match prior {
             Some(prior) => prior.input.id,
@@ -1504,13 +1518,29 @@ impl DiscoveryStage<'_> {
             }
             ProviderUse::Support => false,
         };
+        let profile = session.revisions.profile.as_ref().map(|_| Instant::now());
         let previous = match self.resolved.get(name) {
             Some(ProviderSelection::ExcludedSource { external: true, .. })
                 if may_admit_external =>
             {
                 self.resolved.remove(name)
             }
-            Some(selection) => return Ok(selection.admission()),
+            Some(selection) => {
+                if let (Some(start), Some(stream)) = (profile, &session.revisions.profile) {
+                    CompilerEvent::new(
+                        CompilerStage::Provider,
+                        Unit::Provider {
+                            name,
+                            context: &self.context,
+                            external: may_admit_external,
+                        },
+                        start.elapsed(),
+                        WorkResult::Reused,
+                    )
+                    .emit(stream);
+                }
+                return Ok(selection.admission());
+            }
             None => None,
         };
         let upgraded = previous.is_some();
@@ -1579,6 +1609,19 @@ impl DiscoveryStage<'_> {
             {
                 *old = answer;
             }
+        }
+        if let (Some(start), Some(stream)) = (profile, &session.revisions.profile) {
+            CompilerEvent::new(
+                CompilerStage::Provider,
+                Unit::Provider {
+                    name,
+                    context: &self.context,
+                    external: may_admit_external,
+                },
+                start.elapsed(),
+                WorkResult::Computed,
+            )
+            .emit(stream);
         }
         self.resolved.insert(name.into(), selection);
         Ok(answer)
@@ -2973,6 +3016,27 @@ pub(super) fn discover(
     mut source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
     mut diagnose: impl FnMut(&SourceCapture) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
+    if let Some(stream) = session.revisions.profile.clone() {
+        session.evaluation.observe_solves(move |solve, elapsed| {
+            use molt_discovery::closed_world::program::SolveEvent;
+            match solve {
+                SolveEvent::Initializer { module, context } => CompilerEvent::new(
+                    CompilerStage::Initializer,
+                    Unit::Initializer { module, context },
+                    elapsed,
+                    WorkResult::Computed,
+                )
+                .emit(&stream),
+                SolveEvent::Demand { catalog } => CompilerEvent::new(
+                    CompilerStage::Demand,
+                    Unit::Demand { catalog },
+                    elapsed,
+                    WorkResult::Computed,
+                )
+                .emit(&stream),
+            }
+        });
+    }
     let DiscoveryRequest {
         plan,
         entries,

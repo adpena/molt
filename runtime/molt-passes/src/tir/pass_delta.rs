@@ -515,9 +515,135 @@ impl FactDelta {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecordKind {
+    MoltCompilerEvent,
+    MoltTirPassDelta,
+}
+
+/// Work identity excludes invocation order. Timings of nested stages overlap.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompilerStage {
+    Read,
+    Parse,
+    Bind,
+    Provider,
+    Settle,
+    Demand,
+    Initializer,
+    Lower,
+    Lift,
+    Verify,
+    Pass,
+    Serialize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Unit<'a> {
+    Initializer {
+        module: &'a str,
+        context: usize,
+    },
+    Demand {
+        catalog: u64,
+    },
+    Source {
+        digest: &'a str,
+        roots: &'a [String],
+    },
+    Provider {
+        name: &'a str,
+        context: &'a str,
+        external: bool,
+    },
+    Program {
+        entry: &'a str,
+    },
+    Module {
+        module: &'a str,
+        context: &'a str,
+    },
+    Function {
+        function: &'a str,
+        context: &'a str,
+    },
+    Pass {
+        function: &'a str,
+        pass: &'a str,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkResult {
+    Computed,
+    Reused,
+    Refused,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompilerEvent<'a> {
+    stage: CompilerStage,
+    unit: Unit<'a>,
+    elapsed_ns: u64,
+    result: WorkResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    footprint: Option<molt_ir::tir::footprint::OpFootprint>,
+}
+
+impl<'a> CompilerEvent<'a> {
+    pub fn new(
+        stage: CompilerStage,
+        unit: Unit<'a>,
+        elapsed: std::time::Duration,
+        result: WorkResult,
+    ) -> Self {
+        Self {
+            stage,
+            unit,
+            elapsed_ns: elapsed.as_nanos().try_into().unwrap_or(u64::MAX),
+            result,
+            footprint: None,
+        }
+    }
+
+    pub fn with_function(mut self, func: &TirFunction) -> Self {
+        let mut footprint = molt_ir::tir::footprint::OpFootprint::default();
+        for op in func.blocks().flat_map(|block| &block.ops) {
+            footprint.observe(op);
+        }
+        self.footprint = Some(footprint);
+        self
+    }
+
+    pub fn emit(self, stream: &molt_ir::backend_environment::ProfileStream) {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            kind: RecordKind,
+            schema_version: u32,
+            tir_op_bytes: usize,
+            #[serde(flatten)]
+            event: CompilerEvent<'a>,
+        }
+        stream.record(&Row {
+            kind: RecordKind::MoltCompilerEvent,
+            schema_version: PASS_DELTA_SCHEMA_VERSION,
+            tir_op_bytes: size_of::<TirOp>(),
+            event: self,
+        });
+    }
+}
+
+#[derive(Debug, Serialize)]
 struct PassDeltaRecord<'a> {
+    #[serde(flatten)]
+    event: CompilerEvent<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tir_after: Option<String>,
     schema_version: u32,
-    kind: &'static str,
+    kind: RecordKind,
     function: &'a str,
     pass: &'a str,
     mutation_class: &'static str,
@@ -544,8 +670,19 @@ pub(crate) fn emit_pass_delta(
     translation_validation: &TranslationValidation,
 ) {
     let record = PassDeltaRecord {
+        event: CompilerEvent::new(
+            CompilerStage::Pass,
+            Unit::Pass {
+                function: &func.name,
+                pass: pass.as_str(),
+            },
+            stats.elapsed,
+            WorkResult::Computed,
+        ),
         schema_version: PASS_DELTA_SCHEMA_VERSION,
-        kind: "molt_tir_pass_delta",
+        tir_after: super::pass_manager::trace_func_enabled(environment, &func.name)
+            .then(|| super::printer::print_function(func)),
+        kind: RecordKind::MoltTirPassDelta,
         function: &func.name,
         pass: pass.as_str(),
         mutation_class: mutation_class_name(mutation_class),
@@ -563,6 +700,10 @@ pub(crate) fn emit_pass_delta(
             .unwrap_or_default(),
     };
 
+    if let Some(stream) = environment.profile() {
+        stream.record(&record);
+        return;
+    }
     match serde_json::to_vec(&record) {
         Ok(mut line) => {
             line.push(b'\n');
@@ -1013,8 +1154,18 @@ mod tests {
             );
         let stats = PassStats::default();
         let record = PassDeltaRecord {
+            event: CompilerEvent::new(
+                CompilerStage::Pass,
+                Unit::Pass {
+                    function: &func.name,
+                    pass: PassId::Dce.as_str(),
+                },
+                stats.elapsed,
+                WorkResult::Computed,
+            ),
             schema_version: PASS_DELTA_SCHEMA_VERSION,
-            kind: "molt_tir_pass_delta",
+            tir_after: None,
+            kind: RecordKind::MoltTirPassDelta,
             function: &func.name,
             pass: PassId::Dce.as_str(),
             mutation_class: mutation_class_name(Mutates::ReadOnly),

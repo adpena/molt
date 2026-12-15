@@ -422,7 +422,31 @@ impl ProgramScanCache {
             evaluation,
             prior_transfers,
         )?;
-        evaluation.demand_us += start.elapsed().as_micros() as u64;
+        let elapsed = start.elapsed();
+        evaluation.demand_us += elapsed.as_micros() as u64;
+        if let Some(profile) = &mut evaluation.profile {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut key = DefaultHasher::new();
+            entries.hash(&mut key);
+            catalog.require_provider_read.hash(&mut key);
+            catalog.providers.hash(&mut key);
+            catalog
+                .leaf_names
+                .iter()
+                .collect::<BTreeMap<_, _>>()
+                .hash(&mut key);
+            for (id, module) in catalog.modules.iter().collect::<BTreeMap<_, _>>() {
+                id.hash(&mut key);
+                module.name.hash(&mut key);
+                profile.context(module, module.policy).hash(&mut key);
+            }
+            (profile.observe)(
+                super::SolveEvent::Demand {
+                    catalog: key.finish(),
+                },
+                elapsed,
+            );
+        }
         // Publication can also consult a provider's name table without
         // scheduling the provider. Retain its source lease with the answer.
         let touched: BTreeSet<_> = demand

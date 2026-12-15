@@ -39,7 +39,9 @@ pub use settled::{
 
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
-pub use owners::{OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind};
+pub use owners::{
+    OwnerEvaluationCache, OwnerQuery, OwnerQueryError, OwnerTransferKind, SolveEvent,
+};
 
 mod publication;
 
@@ -797,7 +799,7 @@ pub enum ProgramInputError {
 
 /// Source admission of a projected import candidate. An unlisted candidate
 /// still needs source resolution, including when it names a possible member.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceAdmission {
     Admitted(ModuleId),
     Leaf(ModuleId, ProgramLeafKind),
@@ -807,7 +809,7 @@ pub enum SourceAdmission {
     PolicyExcluded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgramLeafKind {
     NativeArtifact,
     Namespace,

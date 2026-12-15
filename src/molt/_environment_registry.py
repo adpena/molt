@@ -3547,7 +3547,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_EMIT_PASS_DELTA",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/pass_delta.rs",
-      "summary": "Emits per-pass fact-profile deltas from the TIR pass manager as debug artifacts when set to exactly 1; default off.",
+      "summary": "Set to 1 to emit TIR pass deltas. With --corpus and MOLT_PASS_DELTA_PATH, include compiler stages and repeated work keys.",
       "values": []
     },
     {
@@ -4434,7 +4434,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_PASS_DELTA_PATH",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/pass_delta.rs",
-      "summary": "File that receives appended pass-delta JSON lines while MOLT_EMIT_PASS_DELTA=1 is active; missing parent directories are created; when unset the lines go to the tir/pass_delta.jsonl debug artifact.",
+      "summary": "With MOLT_EMIT_PASS_DELTA=1, append pass deltas here or use the tir/pass_delta.jsonl debug artifact when unset. For --corpus, supply a fresh path for one session of compiler events. Missing parent directories are created.",
       "values": []
     },
     {
@@ -5760,7 +5760,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TIR_TRACE_FUNC",
       "output_neutral": false,
       "owner": "runtime/molt-tir/src/tir/pipeline_cache.rs",
-      "summary": "Enables per-stage TIR pipeline trace lines on stderr; 1 traces every function and any other value traces the functions whose name contains it; unset traces nothing.",
+      "summary": "Trace TIR stages to stderr and include the post-pass TIR in emitted pass deltas. Use 1 for all functions or a function name substring. Unset traces nothing.",
       "values": []
     },
     {
