@@ -150,7 +150,7 @@ checkout = "/home/adpena/Molt/molt-src"
 remote_dir = "/home/adpena/Molt/tmp/trunk-loop"
 # The worker's own wsl.exe client holds the distro instance for its lifetime.
 launcher = "wsl-session"
-proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux", "rust.test.runtime-cold-lifecycle", "rust.clippy.wasi32", "performance.instructions", "performance.instructions-nightly", "tir.reference.corpus"]
+proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux", "rust.test.runtime-cold-lifecycle", "rust.clippy.wasi32", "performance.instructions", "performance.instructions-nightly"]
 wsl_distribution = "molt-gate"
 wsl_vhdx = 'C:\Molt\wsl\molt-gate\ext4.vhdx'
 wsl_disk_gb = 200
@@ -181,7 +181,7 @@ custody_root = "/home/adpena.guest/Molt"
 checkout = "/home/adpena.guest/Molt/molt-src"
 remote_dir = "/home/adpena.guest/Molt/tmp/trunk-loop"
 launcher = "posix-session"
-proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux"]
+proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux", "tir.reference.corpus"]
 # Prechecks returned on 2026-12-13: the guest now has the managed LLVM
 # (hosted clang) whose absence stopped one on 2026-12-08, and a precheck
 # waited 2,368 s on molt-gate behind a post-submit while this host idled.

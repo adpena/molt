@@ -9057,7 +9057,7 @@
           "c++"
         ]
       },
-      "cell": "linux-x86_64-py312-native-dev",
+      "cell": "linux-aarch64-py312-native-dev",
       "dependencies": [],
       "env": {
         "MOLT_DIFF_BUILD_TIMEOUT": "900",
@@ -14579,6 +14579,15 @@
       "python": "3.12",
       "runner": "ubuntu-latest",
       "target": "host"
+    },
+    {
+      "arch": "aarch64",
+      "backend": "native",
+      "id": "linux-aarch64-py312-native-dev",
+      "os": "linux",
+      "profile": "dev",
+      "python": "3.12",
+      "target": "aarch64-unknown-linux-gnu"
     },
     {
       "arch": "aarch64",
