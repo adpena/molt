@@ -169,23 +169,26 @@ impl Emitter<'_> {
     ) {
         // The saved word already owns its reference. Restoration must
         // preserve any pending exception while releasing the shadow.
-        if let Some(frame) = &self.stateful {
+        let mut store = if let Some(frame) = &self.stateful {
             let mut store = OpIR::new(OpKind::ClosureStore);
             store.value = Some(frame.lexical_offsets[slot]);
             store.args = Some(vec!["self".into(), value]);
-            self.push(store, Some(pos));
-            return;
-        }
-        let mut store = OpIR::new(kind);
+            store
+        } else {
+            let mut store = OpIR::new(kind);
+            store.value = Some(slot as i64);
+            store.args = Some(vec![value]);
+            store.out = Some(self.temp());
+            store
+        };
         if unwind {
             store.cold_mut().exception_source = Some(super::ExceptionEdgeKind::Unwind);
         }
-        store.value = Some(slot as i64);
-        store.args = Some(vec![value]);
-        let view = self.temp();
-        store.out = Some(view.clone());
+        let view = store.out.clone();
         self.push(store, Some(pos));
-        self.transport_view(slot, view, Some(pos));
+        if let Some(view) = view {
+            self.transport_view(slot, view, Some(pos));
+        }
     }
 
     pub(super) fn generate_expression(

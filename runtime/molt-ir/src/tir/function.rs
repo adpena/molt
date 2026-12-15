@@ -229,8 +229,12 @@ impl TirFunction {
         self.blocks.get_mut(&id)
     }
 
+    #[track_caller]
     pub fn block(&self, id: BlockId) -> &TirBlock {
-        &self.blocks[&id]
+        let Some(block) = self.get_block(id) else {
+            panic!("missing TIR block {id:?} in {}", self.name);
+        };
+        block
     }
 
     pub fn block_mut(&mut self, id: BlockId) -> &mut TirBlock {

@@ -422,7 +422,9 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             };
             block.terminator.for_each_edge(&mut check);
             for op in &block.ops {
-                check(block.id, op.exception_payload());
+                if dominators::exception_edge_binds_handler_arguments(op.opcode) {
+                    check(block.id, op.exception_payload());
+                }
             }
         }
     }
