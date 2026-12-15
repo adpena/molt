@@ -355,6 +355,8 @@ The stack word is a place even when its carrier is an i64. Its defining activati
 
 A fresh slot in each complete clone is sound. A mid-activation overflow transfer can reach the slow continuation after an observer published bindings. Rematerializing a zero word loses that identity, copying the pointer creates two owners, and moving it requires proving exactly one finish along ordinary and unwind exits. Keep the original loop for that transfer until the continuations can be kept disjoint through finish. Hoisting also changes lifetime. Method pairs can join in lockstep and checked invocations need their physical call result locally. Neither has this ownership rule.
 
+Main closed the verifier defect in 5ab3de01c1. Run 286ab4b2 on 76206b1937 printed 500000500000 and passed 16 native and LLVM cases. The separate specialization measurement remains incomplete. Run bc0e2ab2 at ed332abf18 saw zero distinct `JoinOfActivationPlaces` headers in 27,571 differential and 329 benchmark module occurrences. All 3,544 admitted differential programs and 65 benchmarks had partial closures and three differential entries refused. Lost call binding can prevent the splice itself (HF-1193). Measure again after binding and complete lowering.
+
 Compare [SSA data dependencies](https://arxiv.org/abs/2604.09961) and [LLVM stack scope](https://lists.llvm.org/pipermail/flang-commits/2026-March/072266.html) (Apache-2.0 with LLVM exceptions). The frontier restriction follows from observable frame identity.
 
 ## 6. Alternatives rejected
