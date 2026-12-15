@@ -113,7 +113,7 @@ fn print_decline(decline: &super::decline::Decline) -> String {
         } => {
             format!(
                 "decline checked_int_loop ^{header} @{} {reason:?}",
-                site(origin)
+                site(*origin)
             )
         }
         Decline::RangeLoop(range) => {
