@@ -12684,7 +12684,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     tools.mkdir()
     host = (
         '[[host]]\nname = "{}"\nhostname = "h"\nuser = "u"\ntarget = '
-        '"x86_64-unknown-linux-gnu"\nos = "linux"\ngate_purposes = ["exec"]\n'
+        '"x86_64-unknown-linux-gnu"\nos = "linux"\ngate_purposes = ["exec", "precheck", "landing"]\n'
     )
     (tools / "cross_hosts.toml").write_text(
         host.format("b") + host.format("a"), encoding="utf-8"
@@ -12692,7 +12692,8 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
     assert trunk_landing.farm_platform(tmp_path, FarmPurpose.EXEC) is HostOS.LINUX
-    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is None
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is HostOS.LINUX
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.POSTSUBMIT) is None
     room = trunk_landing.FarmState(50 << 30, 8, 100, 32 << 30, 24 << 30, (), 0)
     states = {"a": room, "b": room}
     monkeypatch.setattr(trunk_landing, "farm_state", lambda h: states[h.name])
@@ -12702,6 +12703,15 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     def pick(gate: SelectedGate) -> str:
         return trunk_landing.place_run(tmp_path, FarmPurpose.EXEC, [gate])[0]
 
+    # A target-free precheck still needs the same exclusive lock as a landing.
+    states["a"] = replace(room, integration_holder="farm landing busy")
+    states["b"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
+    for purpose in (FarmPurpose.PRECHECK, FarmPurpose.LANDING):
+        selected, report = trunk_landing.place_run(tmp_path, purpose, [python])
+        assert selected == "b"
+        assert report["candidates"]["a"]["wait_integration"]
+    assert pick(python) == "a"
+    states["a"] = states["b"] = room
     assert pick(cargo) == "a"
     states["a"] = replace(room, busy_slots=(0,), queued=1)
     assert pick(cargo) == "b"
@@ -12756,7 +12766,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(cargo) == "b"
     assert pick(python) == "a"
     states["b"] = room
-    # Both hosts now accept only exec. An older controller can still
+    # For exec placement, an older controller can still
     # own the service lock or an unlabelled slot on either host.
     states["a"] = replace(room, busy_slots=(0,), holders=(None,))
     assert pick(python) == "b"
@@ -12786,6 +12796,7 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
         host,
         replace(room, free_bytes=85_596_336_128, busy_slots=(0,)),
         numbered=True,
+        integration=False,
         floor=floor,
         scratch=scratch,
         memory=0,

@@ -581,8 +581,12 @@ Choose the lexicographic minimum in this order.
    each margin so a wait for the peer can be distinguished from a refusal.
 2. A CPU and enough memory for the largest one-worker phase beside existing
    grants and the host reserve.
-3. An available target without a writer queue, then fewer queued and held
-   writers. Ignore writer contention for runs independent of their targets.
+3. An available target without a writer queue, then a free integration lock
+   for precheck and landing, then fewer queued and held writers. Only the
+   live flock establishes occupancy. The holder file supplies its label.
+   A target-free job ignores writer contention but still requests the locks
+   its work class takes. On 2026-12-15 precheck `500219f3` needed no target
+   and queued behind `a623dc7c` while the other integration lock was free.
 4. Lower maximum of projected CPU and memory shares, then lower CPU share,
    then inventory name in lexical order. Use thousandths of usable capacity.
    CPU adds the requested workers to the greater of load and live grants.
