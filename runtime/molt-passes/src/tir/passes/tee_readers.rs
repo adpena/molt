@@ -26,7 +26,7 @@ use molt_ir::tir::op_flags::TirOpFlag;
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::value_identity::{
-    build_forwarding_map, copy_value_source, forwarded_python_value_source, resolve_copy,
+    build_forwarding_map, forwarded_python_value_source, resolve_copy,
 };
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -35,7 +35,8 @@ use crate::tir::values::ValueId;
 pub fn mark_function(func: &mut TirFunction) -> usize {
     // A reader keeps its identity through copies, frame homes and bindings.
     let copies = build_forwarding_map(func, |op| {
-        copy_value_source(op).or_else(|| forwarded_python_value_source(op))
+        op.copy_value_source()
+            .or_else(|| forwarded_python_value_source(op))
     });
     // Each reader, and whether its tee iterates a `range_new` result.
     let readers: HashMap<ValueId, bool> = {

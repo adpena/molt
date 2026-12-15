@@ -235,7 +235,10 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                     func.blocks
                         .values()
                         .flat_map(|block| &block.ops)
-                        .filter(|op| op.opcode == OpCode::SplicedFrameSlot)
+                        .filter(|op| {
+                            use super::op_kinds_generated::{ActivationSlot, activation_slot};
+                            activation_slot(op.opcode) == Some(ActivationSlot::Reserve)
+                        })
                         .flat_map(|op| op.results.iter().copied())
                         .collect::<HashSet<_>>()
                 });

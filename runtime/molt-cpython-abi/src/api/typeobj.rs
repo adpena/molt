@@ -2344,15 +2344,14 @@ unsafe fn preflight_spec_slots(
     }
 }
 
-// CPython's relative type-data contract uses the target C max_align_t.
-#[cfg(all(windows, target_env = "msvc"))]
-const TYPE_DATA_ALIGNMENT: Py_ssize_t = std::mem::align_of::<f64>() as Py_ssize_t;
-#[cfg(not(all(windows, target_env = "msvc")))]
-const TYPE_DATA_ALIGNMENT: Py_ssize_t = std::mem::align_of::<libc::max_align_t>() as Py_ssize_t;
-
 fn align_type_data(size: Py_ssize_t) -> Option<Py_ssize_t> {
-    size.checked_add(TYPE_DATA_ALIGNMENT - 1)
-        .map(|size| size & !(TYPE_DATA_ALIGNMENT - 1))
+    unsafe extern "C" {
+        static molt_cpython_type_data_alignment: Py_ssize_t;
+    }
+    // SAFETY: the linked C shim defines this immutable ptrdiff_t from its
+    // target headers, including when Rust itself has no target libc.
+    let mask = unsafe { molt_cpython_type_data_alignment } - 1;
+    size.checked_add(mask).map(|size| size & !mask)
 }
 
 /// Shared body for `PyType_FromSpec*` / `PyType_FromMetaclass`. Allocates a real

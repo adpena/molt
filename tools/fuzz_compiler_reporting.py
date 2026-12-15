@@ -23,6 +23,11 @@ def _save_failure(result: FuzzResult, output_dir: Path) -> Path:
         f"Fuzz ID: {result.program_id}",
         f"Seed: {result.seed}",
         f"Status: {result.status}",
+        *(
+            [f"CPython exit: {result.cpython_returncode}"]
+            if result.cpython_returncode is not None
+            else []
+        ),
         f"Elapsed: {result.elapsed_sec:.2f}s",
         "",
         "=== CPython stdout ===",
@@ -34,9 +39,18 @@ def _save_failure(result: FuzzResult, output_dir: Path) -> Path:
         "=== Molt stderr ===",
         result.molt_stderr,
     ]
+    for name, output in result.observations:
+        report_lines.extend(
+            [
+                f"=== {name} (exit {output.returncode}) stdout ===",
+                output.stdout or "",
+                f"=== {name} stderr ===",
+                output.stderr,
+            ]
+        )
     if result.error_detail:
         report_lines.extend(["", "=== Error Detail ===", result.error_detail])
-    report_file.write_text("\n".join(report_lines), encoding="utf-8")
+    report_file.write_bytes("\n".join(report_lines).encode("utf-8", "surrogateescape"))
     return source_file
 
 

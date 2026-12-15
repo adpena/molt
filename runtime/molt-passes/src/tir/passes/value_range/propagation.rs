@@ -6,7 +6,6 @@ use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
 use crate::tir::values::ValueId;
 
-use super::super::value_identity::copy_value_source;
 use super::ValueRangeResult;
 use super::transfer::transfer_op_range;
 use crate::tir::op_kinds_generated::{
@@ -70,7 +69,7 @@ pub(super) fn propagate_op_ranges(func: &TirFunction, result: &mut ValueRangeRes
                 let checked = opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode)
                     == ReprRawI64FullDeoptSeedRule::CheckedResultZero;
                 if !(op.results.len() == 1 || checked && op.results.len() == 2)
-                    || copy_value_source(op).is_some()
+                    || op.copy_value_source().is_some()
                 {
                     continue;
                 }

@@ -820,24 +820,31 @@ pub(crate) fn molt_weakref_refs_attached_body(_py: &crate::PyToken<'_>, target_b
     })
 }
 
+/// Count live registrations without allocating a Python result or retaining
+/// the target. The terminal release observer also needs this before clearing.
+pub(crate) fn live_registration_count(_py: &PyToken<'_>, target_ptr: *mut u8) -> usize {
+    let target_slot = PtrSlot(target_ptr);
+    let registry = runtime_state(_py).weakrefs.lock().unwrap();
+    let count = registry.by_target.get(&target_slot).map_or(0, |refs| {
+        refs.iter()
+            .filter(|slot| {
+                registry
+                    .by_ref
+                    .get(slot)
+                    .is_some_and(|entry| entry.target == target_slot)
+            })
+            .count()
+    });
+    drop(registry);
+    count
+}
+
 pub(crate) fn molt_weakref_count_attached_body(_py: &crate::PyToken<'_>, target_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(target_ptr) = obj_from_bits(target_bits).as_ptr() else {
             return int_bits_from_i64(_py, 0);
         };
-        let target_slot = PtrSlot(target_ptr);
-        let registry = runtime_state(_py).weakrefs.lock().unwrap();
-        let count = registry.by_target.get(&target_slot).map_or(0, |refs| {
-            refs.iter()
-                .filter(|slot| {
-                    registry
-                        .by_ref
-                        .get(slot)
-                        .is_some_and(|entry| entry.target == target_slot)
-                })
-                .count()
-        });
-        drop(registry);
+        let count = live_registration_count(_py, target_ptr);
         int_bits_from_i64(_py, count as i64)
     })
 }

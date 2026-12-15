@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tools.compat.backends import TirCorpus
+
 import ast
 
 from tools.fuzz_compiler_core import evaluate_safe_source
@@ -21,26 +23,25 @@ def _validate_syntax(source: str) -> bool:
 
 
 def _shrink_program(
+    oracle: tuple[str, ...],
     result: FuzzResult,
     profile: str,
     timeout: float,
     env: dict[str, str],
     tmpdir: str,
+    targets: tuple[str, ...] = ("native",),
+    tir_reference: TirCorpus | None = None,
 ) -> FuzzResult:
-    """Try to minimize a failing program by removing top-level blocks.
+    """Keep the last actual execution reproducing the original observations."""
+    best = result
 
-    Returns a new FuzzResult with the smallest source that still reproduces
-    the same failure category (mismatch, build_error, or molt_run_error).
-    """
-    source = result.source
-    target_status = result.status
-    best = source
-
-    def _still_fails(candidate: str) -> bool:
-        """Check if *candidate* still triggers the same failure category."""
+    def reproduce(candidate: str) -> FuzzResult | None:
         if not _validate_syntax(candidate):
-            return False
+            return None
         probe_result = evaluate_safe_source(
+            targets=targets,
+            tir_reference=tir_reference,
+            oracle=oracle,
             program_id=result.program_id,
             seed=result.seed,
             source=candidate,
@@ -50,13 +51,15 @@ def _shrink_program(
             verbose=False,
             tmpdir=tmpdir,
         )
-        return probe_result.status == target_status
+        if probe_result.failure_identity == result.failure_identity:
+            return probe_result
+        return None
 
     # Strategy 1: remove top-level statement blocks one at a time.
     improved = True
     while improved:
         improved = False
-        lines = best.splitlines()
+        lines = best.source.splitlines()
         # Identify top-level block start indices (non-empty, non-indented lines
         # that are not the final print).
         block_starts: list[int] = []
@@ -85,26 +88,9 @@ def _shrink_program(
             candidate = "\n".join(candidate_lines) + "\n"
             if not candidate.strip():
                 continue
-            if _still_fails(candidate):
-                best = candidate
+            if (probe := reproduce(candidate)) is not None:
+                best = probe
                 improved = True
                 break  # Restart the outer loop with the smaller program.
 
-    # Strategy 2: try simplifying individual lines by replacing complex
-    # expressions with simple literals.  (Lightweight — just try removing
-    # print args beyond the first.)
-    # This is intentionally conservative to avoid long shrink times.
-
-    shrunk = FuzzResult(
-        program_id=result.program_id,
-        seed=result.seed,
-        source=best,
-        status=result.status,
-        cpython_stdout=result.cpython_stdout,
-        cpython_stderr=result.cpython_stderr,
-        molt_stdout=result.molt_stdout,
-        molt_stderr=result.molt_stderr,
-        elapsed_sec=result.elapsed_sec,
-        error_detail=result.error_detail,
-    )
-    return shrunk
+    return best

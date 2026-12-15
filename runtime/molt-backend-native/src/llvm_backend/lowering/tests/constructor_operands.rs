@@ -2499,6 +2499,7 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
     let ctx = Context::create();
     let mut backend = make_backend(&ctx);
     for symbol in [
+        "molt_abs_builtin",
         "molt_isinstance",
         "molt_callargs_push_pos",
         "molt_dict_update_missing",

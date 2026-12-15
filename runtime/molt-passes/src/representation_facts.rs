@@ -729,7 +729,7 @@ struct IntegerOperandUse {
 }
 
 fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> IntegerOperandUse {
-    if crate::tir::passes::value_identity::copy_value_source(op).is_some()
+    if op.copy_value_source().is_some()
         || crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode)
     {
         return IntegerOperandUse {

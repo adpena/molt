@@ -71,6 +71,8 @@ pub(crate) use {
     arguments::molt_callargs_push_pos_attached_body,
 };
 
+#[cfg(all(test, not(feature = "molt_gpu_primitives")))]
+pub(crate) use arguments::molt_callargs_new_expanded_attached_body;
 mod inline_cache;
 use inline_cache::{
     LoadedMethod, call_bind_ic_entry_for_call, publish_loaded_method, try_call_bind_ic_fast,
@@ -81,6 +83,8 @@ pub(crate) use inline_cache::{
 mod method_site;
 #[allow(unused_imports)]
 pub use method_site::molt_method_site_load;
+#[cfg(test)]
+pub(crate) use method_site::{TestSite, molt_method_site_load_attached_body};
 pub(crate) use method_site::{forget_method_site_call_plans, release_method_site_records};
 
 #[cfg(test)]

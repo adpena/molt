@@ -56,8 +56,6 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_globals_builtin" => Some(crate::molt_globals_builtin as *const ()),
         "molt_locals_builtin" => Some(crate::molt_locals_builtin as *const ()),
         "molt_code_new" => Some(crate::molt_code_new as *const ()),
-        "molt_code_slots_init" => Some(crate::molt_code_slots_init as *const ()),
-        "molt_code_slot_set" => Some(crate::molt_code_slot_set as *const ()),
         "molt_module_new" => Some(crate::molt_module_new as *const ()),
         "molt_module_type_new" => Some(crate::molt_module_type_new as *const ()),
         "molt_module_init" => Some(crate::molt_module_init as *const ()),

@@ -4665,8 +4665,6 @@ WASM_RUNTIME_CALLABLE_ARITY_BY_IMPORT: dict[str, int] = {
     "cmath_tan": 2,
     "cmath_tanh": 2,
     "code_new": 9,
-    "code_slot_set": 3,
-    "code_slots_init": 1,
     "codecs_bom_utf16_be": 0,
     "codecs_bom_utf16_le": 0,
     "codecs_bom_utf32_be": 0,

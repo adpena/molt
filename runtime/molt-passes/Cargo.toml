@@ -9,7 +9,7 @@ license = "Apache-2.0"
 [package.metadata.molt]
 build-inputs = [
     "../../src/molt/backend_cache_layout.json",
-    "../molt-runtime-core/src/numeric_error_policy_generated.rs",
+    "../molt-runtime-core/src/divmod.rs",
 ]
 
 # Pass/fact/orchestration layer. This crate depends only on the immutable IR
@@ -34,6 +34,7 @@ molt-codegen-abi = { path = "../molt-codegen-abi" }
 
 [features]
 default = []
+reference = []
 native-backend = ["molt-ir/native-backend"]
 llvm = ["molt-ir/llvm"]
 test-util = ["molt-ir/test-util"]

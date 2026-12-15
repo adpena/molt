@@ -1,7 +1,14 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-use molt_ir::backend_environment::BackendEnvironment;
+#[path = "../../../molt-passes/src/tir/semantics/abi/concrete.rs"]
+mod concrete;
+#[path = "../../../molt-passes/src/tir/semantics/abi/immutable.rs"]
+mod immutable;
+#[path = "../../../molt-passes/src/tir/semantics/abi/word.rs"]
+mod word;
+
+use molt_passes::tir::{ConstVal, check_translation};
 
 use molt_backend::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use molt_backend::tir::function::TirFunction;
@@ -9,10 +16,10 @@ use molt_backend::tir::op_kinds_generated::{
     FUZZ_TIR_OPCODE_SHAPES, FuzzTirAttrPayloadRule, opcode_fixed_result_count_table,
 };
 use molt_backend::tir::ops::{OpPayload, TirOp};
-use molt_backend::tir::passes;
+use molt_backend::tir::serialize::{parse_function_text, print_function_text};
 use molt_backend::tir::target_info::TargetInfo;
 use molt_backend::tir::types::TirType;
-use molt_backend::tir::values::{TirValue, ValueId};
+use molt_backend::tir::values::TirValue;
 use molt_backend::tir::verify::verify_function;
 use molt_backend::tir::verify_exception_regions;
 
@@ -85,16 +92,14 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
     let mut block_ids: Vec<BlockId> = vec![func.entry_block];
 
     for _ in 0..num_extra_blocks {
-        let bid = BlockId(func.next_block);
-        func.next_block += 1;
+        let bid = func.fresh_block();
 
         // 0-2 block args
         let num_args = (eat(data).unwrap_or(0) & 0x03) as usize;
         let mut args = Vec::with_capacity(num_args);
         for _ in 0..num_args {
             let ty_idx = (eat(data).unwrap_or(0) as usize) % TYPES.len();
-            let vid = ValueId(func.next_value);
-            func.next_value += 1;
+            let vid = func.fresh_value();
             args.push(TirValue {
                 id: vid,
                 ty: TYPES[ty_idx].clone(),
@@ -111,16 +116,11 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
         block_ids.push(bid);
     }
 
-    // Collect all defined ValueIds so ops can reference them.
-    let mut all_values: Vec<ValueId> = Vec::new();
-    for block in func.blocks() {
-        for arg in &block.args {
-            all_values.push(arg.id);
-        }
-    }
-
-    // Populate ops in each block.
+    // Only block arguments and earlier definitions dominate every local
+    // use. Carry other values through the destination's parallel bindings.
+    let mut available = Vec::with_capacity(block_ids.len());
     for &bid in &block_ids {
+        let mut values: Vec<_> = func.block(bid).args.iter().map(|arg| arg.id).collect();
         let num_ops = (eat(data).unwrap_or(0) & 0x0F) as usize; // 0..=15
         let mut ops = Vec::with_capacity(num_ops);
 
@@ -130,22 +130,21 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             let opcode = shape.opcode;
             let num_operands = shape.operands;
 
+            if num_operands != 0 && values.is_empty() {
+                continue;
+            }
             let mut operands = Vec::with_capacity(num_operands);
             for _ in 0..num_operands {
-                if all_values.is_empty() {
-                    break;
-                }
-                let idx = (eat(data).unwrap_or(0) as usize) % all_values.len();
-                operands.push(all_values[idx]);
+                let idx = (eat(data).unwrap_or(0) as usize) % values.len();
+                operands.push(values[idx]);
             }
 
             let result_count = opcode_fixed_result_count_table(opcode)
                 .expect("fuzz TIR opcode palette must contain fixed-result opcodes");
             let mut results = Vec::with_capacity(result_count);
             for _ in 0..result_count {
-                let vid = ValueId(func.next_value);
-                func.next_value += 1;
-                all_values.push(vid);
+                let vid = func.fresh_value();
+                values.push(vid);
                 results.push(vid);
             }
 
@@ -154,82 +153,161 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             ops.push(TirOp::new(opcode, operands, results).with_payload(payload));
         }
 
-        if let Some(block) = func.get_block_mut(bid) {
-            block.ops = ops;
-        }
+        func.block_mut(bid).ops = ops;
+        available.push(values);
     }
 
-    // Set terminators.  The entry block must eventually return. Other blocks
-    // either branch to a random target or return.
-    for i in 0..block_ids.len() {
-        let bid = block_ids[i];
-        let term_byte = eat(data).unwrap_or(0);
-
-        let terminator = if i == 0 && block_ids.len() > 1 && (term_byte & 0x01) != 0 {
-            // Branch to a random successor.
-            let target_idx = (term_byte as usize >> 1) % (block_ids.len() - 1) + 1;
+    // In the structured variant, entry reaches a header with a real exit
+    // and a latch. Never label unrelated random blocks as loop boundaries.
+    let structured = block_ids.len() >= 4 && eat(data).unwrap_or(0) & 1 != 0;
+    if structured {
+        func.loop_roles.insert(block_ids[1], LoopRole::LoopHeader);
+        func.loop_roles.insert(block_ids[3], LoopRole::LoopEnd);
+    }
+    for (i, &bid) in block_ids.iter().enumerate() {
+        let values = &available[i];
+        let bits = eat(data).unwrap_or(0) as usize;
+        let mut edge = |target: BlockId| {
+            func.block(target)
+                .args
+                .iter()
+                .map(|_| {
+                    let choice = usize::from(eat(data).unwrap_or(0));
+                    values.get(choice.checked_rem(values.len())?).copied()
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        let terminator = if structured && (i == 0 || i == 2) {
+            let target = block_ids[1];
             Terminator::Branch {
-                target: block_ids[target_idx],
-                args: vec![],
+                target,
+                args: edge(target)?,
             }
-        } else if i > 0 && (term_byte & 0x02) != 0 && !all_values.is_empty() {
-            // Conditional branch between two blocks.
-            let cond_idx = (term_byte as usize >> 2) % all_values.len();
-            let then_idx = if block_ids.len() > 1 {
-                (term_byte as usize >> 4) % block_ids.len()
-            } else {
-                0
-            };
+        } else if structured && i == 1 {
+            let then_block = block_ids[2];
+            let else_block = block_ids[3];
             Terminator::CondBranch {
-                cond: all_values[cond_idx],
-                then_block: block_ids[then_idx],
-                then_args: vec![],
-                else_block: block_ids[0],
-                else_args: vec![],
+                cond: *values.get((bits >> 2).checked_rem(values.len())?)?,
+                then_block,
+                then_args: edge(then_block)?,
+                else_block,
+                else_args: edge(else_block)?,
+            }
+        } else if i == 0 && block_ids.len() > 1 && bits & 1 != 0 {
+            let target = block_ids[1 + (bits >> 1) % (block_ids.len() - 1)];
+            Terminator::Branch {
+                target,
+                args: edge(target)?,
+            }
+        } else if !structured && i > 0 && bits & 2 != 0 && !values.is_empty() {
+            let then_block = block_ids[(bits >> 4) % block_ids.len()];
+            let else_block = block_ids[0];
+            Terminator::CondBranch {
+                cond: values[(bits >> 2) % values.len()],
+                then_block,
+                then_args: edge(then_block)?,
+                else_block,
+                else_args: edge(else_block)?,
             }
         } else {
-            // Return with zero values (safe default).
-            Terminator::Return { values: vec![] }
-        };
-
-        if let Some(block) = func.get_block_mut(bid) {
-            block.terminator = terminator;
-        }
-    }
-
-    // Mark some blocks as loop headers/ends for loop-sensitive passes.
-    if block_ids.len() >= 3 {
-        let role_byte = eat(data).unwrap_or(0);
-        if (role_byte & 0x01) != 0 {
-            func.loop_roles.insert(block_ids[1], LoopRole::LoopHeader);
-            if block_ids.len() > 2 {
-                func.loop_roles
-                    .insert(block_ids[block_ids.len() - 1], LoopRole::LoopEnd);
+            // Keep the computed value live across the optimization pipeline.
+            let result = if values.is_empty() {
+                let result = func.fresh_value();
+                func.block_mut(bid).ops.push(TirOp::const_int(0, result));
+                result
+            } else {
+                values[(bits >> 2) % values.len()]
+            };
+            Terminator::Return {
+                values: vec![result],
             }
-        }
+        };
+        func.block_mut(bid).terminator = terminator;
     }
 
     Some(func)
 }
 
-fuzz_target!(|data: &[u8]| {
-    let mut cursor = data;
-    let Some(mut func) = build_function(&mut cursor) else {
-        return;
-    };
+// The fuzz engine counts every byte buffer, including ones the verifier
+// rejects. Report the semantic denominator separately. Each process stops
+// on its first counterexample; reproductions are not new disagreements.
+struct Progress {
+    started: Option<std::time::Instant>,
+    inputs: u64,
+    admitted: u64,
+    compared: u64,
+}
 
-    // The pipeline's precondition is verified TIR, which lowering produces,
-    // and it panics when its result fails verification. Random functions that
-    // fail verification before any pass runs are not pass defects.
-    if verify_function(&func).is_err() || verify_exception_regions(&func).is_err() {
-        return;
+thread_local! {
+    static PROGRESS: std::cell::RefCell<Progress> = const {
+        std::cell::RefCell::new(Progress {started:None,inputs:0,admitted:0,compared:0})
+    };
+}
+
+impl Progress {
+    fn begin(&mut self) {
+        self.started.get_or_insert_with(std::time::Instant::now);
+        self.inputs += 1;
     }
 
-    // Run the full optimization pipeline. A panic is a pass defect. No
-    // setting is present, so a fuzz run never reads the host environment.
-    let _ = passes::run_pipeline_with_translation_validation(
-        &BackendEnvironment::default(),
-        &mut func,
+    fn record(&mut self, compared: bool, difference: bool) {
+        self.admitted += 1;
+        self.compared += u64::from(compared);
+        if difference || self.admitted.is_power_of_two() {
+            let elapsed = self.started.unwrap().elapsed().as_secs_f64();
+            if elapsed > 0.0 {
+                let per_hour = 3600.0 / elapsed;
+                let distinct = u64::from(difference);
+                eprintln!(
+                    "TIR {} inputs, {} admitted, {} compared in {elapsed:.6}s ({:.2} comparisons/hour), {distinct} unique disagreements ({:.2}/hour)",
+                    self.inputs,
+                    self.admitted,
+                    self.compared,
+                    self.compared as f64 * per_hour,
+                    distinct as f64 * per_hour
+                );
+            }
+        }
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    PROGRESS.with_borrow_mut(Progress::begin);
+    // The same target accepts a saved text witness for direct replay.
+    // Other bytes generate a graph and exercise its editable representation.
+    let table = molt_ir::FunctionTable::default();
+    let original = if let Ok(text) = std::str::from_utf8(data)
+        && text.trim_start().starts_with('{')
+    {
+        let Ok(func) = parse_function_text(text, &|_| None) else {
+            return;
+        };
+        func
+    } else {
+        let mut cursor = data;
+        let Some(func) = build_function(&mut cursor) else {
+            return;
+        };
+        if verify_function(&func).is_err() {
+            return;
+        }
+        func
+    };
+    if verify_exception_regions(&original).is_err() {
+        return;
+    }
+    let text = print_function_text(&original, &table).unwrap();
+    let mut decoded = parse_function_text(&text, &|_| None)
+        .unwrap_or_else(|err| panic!("TIR text round trip failed: {err}\n{text}"));
+    assert_eq!(print_function_text(&decoded, &table).unwrap(), text);
+    verify_exception_regions(&decoded).expect("TIR text changed exception regions");
+    let result = check_translation(
+        &original,
+        &mut decoded,
         &TargetInfo::native_release_fast(),
+        data,
+        immutable::immutable_word,
+        || PROGRESS.with_borrow_mut(|progress| progress.record(true, true)),
     );
+    PROGRESS.with_borrow_mut(|progress| progress.record(result.is_ok(), false));
 });

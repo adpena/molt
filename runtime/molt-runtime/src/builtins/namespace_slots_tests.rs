@@ -121,15 +121,25 @@ fn a_key_that_is_not_an_exact_str_degrades_the_table_for_good() {
     crate::with_gil_entry_nopanic!(py, {
         let dict = slotted(py);
         set(py, dict, b"total", int(1));
-        assert!(unsafe { namespace_slots(dict) }.is_some());
+        crate::builtins::frames::frame_stack_push_owned(
+            py,
+            0,
+            MoltObject::from_ptr(dict).bits(),
+            0,
+        );
+        let base = molt_global_slot_base_attached_body(py, int(7));
         assert!(unsafe { dict_set_in_place(py, dict, int(3), int(1)) });
         assert!(unsafe { namespace_slots(dict) }.is_none());
-        let table = unsafe { &*(*dict_storage_ptr(dict)).slots.slots().unwrap() };
+        assert_eq!(base, molt_global_slot_base_attached_body(py, int(7)));
+        let (_, table) = active_table(py, 7).expect("the cleared table remains attached");
         assert!(table.degraded());
-        assert!((0..table.len()).all(|k| table.value(k) == NAMESPACE_SLOT_UNBOUND));
+        assert!(
+            (0..table.len())
+                .all(|k| table.value(k) == NAMESPACE_SLOT_UNBOUND && table.row(k).is_none())
+        );
         unsafe { dict_clear_in_place(py, dict) };
         assert!(unsafe { namespace_slots(dict) }.is_none(), "degraded stays");
-        dec_ref_bits(py, MoltObject::from_ptr(dict).bits());
+        crate::builtins::frames::frame_stack_pop(py);
     })
 }
 

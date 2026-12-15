@@ -156,24 +156,6 @@ pub(crate) fn copy_kind_raw_carrier_type(
     }
 }
 
-/// Returns whether an `OpCode::Copy` op is an EXPLICIT no-heap-footprint pure
-/// move: a bare `Copy` or one of the named SSA/var moves. These touch no heap memory
-/// (the result is operand 0; no allocation, no store), so they are
-/// [`MemRegion::ScalarRegister`] for MemGVN/SROA, and their result aliases operand
-/// 0 for the union-find. An UNKNOWN kind is NOT a pure move — its memory effects
-/// are unknown (an unmapped op like `list_append` mutates the heap) and its result
-/// is not provably operand 0, so it stays `GenericHeap` / its own alias root.
-pub(crate) fn copy_kind_is_explicit_no_heap_move(kind: Option<molt_ir::OpKind>) -> bool {
-    // The explicit no-heap-move set is the registry's `classifier_no_heap_move`
-    // (op_kinds.toml, generated into [`crate::tir::op_kinds_generated`];
-    // docs/design/foundation/25). A bare `Copy` with no `origin` is the
-    // SSA converter's pure value move and is likewise a no-heap move.
-    match kind {
-        None => true,
-        Some(k) => crate::tir::op_kinds_generated::copy_kind_is_explicit_no_heap_move_table(k),
-    }
-}
-
 /// The typed `origin` of an op, if present.
 #[inline]
 pub(super) fn copy_original_kind(op: &TirOp) -> Option<molt_ir::OpKind> {

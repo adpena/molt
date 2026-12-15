@@ -2232,6 +2232,7 @@ callable_arity = 2
 name = "cpython_abi_cext_call_trampoline_admitted"
 type = 4
 runtime_name = "molt_cpython_abi_cext_call_trampoline_admitted"
+return_contract = "owned_object"
 callable_arity = 3
 trampoline_abi = "call_frame"
 
@@ -2973,7 +2974,7 @@ callable_arity = 2
 
 [[import]]
 name = "raise"
-return_contract = "owned_object"
+boxed_call = true
 type = 2
 
 [[import]]
@@ -3158,6 +3159,7 @@ type = 2
 
 [[import]]
 name = "function_positional_default_or_callable"
+word_params = ["object", "i64"]
 type = 3
 # Retaining the returned default or callable writes its refcount.
 effects = "nothrow_write"
@@ -3165,6 +3167,7 @@ return_contract = "owned_object"
 
 [[import]]
 name = "function_keyword_default_or_callable"
+word_params = ["object", "i64"]
 type = 3
 effects = "nothrow_write"
 return_contract = "owned_object"
@@ -3187,6 +3190,7 @@ callable_arity = 4
 
 [[import]]
 name = "function_init_compiled"
+code_slot_prefix = "slot"
 type = 9
 return_contract = "owned_object"
 
@@ -3344,6 +3348,7 @@ callable_arity = 1
 
 [[import]]
 name = "namespace_code_compiled"
+code_slot_prefix = "slot"
 type = 4
 return_contract = "owned_object"
 
@@ -3471,6 +3476,9 @@ type = 2
 
 [[import]]
 name = "function_direct_call_eligible"
+# Borrowed callable, supplied argument count and call shape. Returns 0 or 1.
+word_params = ["object", "i64", "i64"]
+raw_result = "predicate"
 effects = "nothrow_read"
 return_contract = "raw_bits"
 type = 4
@@ -4018,17 +4026,19 @@ callable_arity = 9
 
 [[import]]
 name = "code_slot_set"
+code_slot_prefix = "slot"
 type = 4
-runtime_name = "molt_code_slot_set"
-callable_arity = 3
+return_contract = "owned_object"
 
 [[import]]
 name = "code_slots_init"
+code_slot_prefix = "count"
 type = 2
+return_contract = "owned_object"
 
 [[import]]
 name = "frame_locals_set"
-return_contract = "owned_object"
+boxed_call = true
 type = 2
 
 # The attached context is captured once by a real host execution boundary.
@@ -4089,6 +4099,7 @@ boxed_call = true
 
 [[import]]
 name = "print_obj"
+boxed_call = true
 type = 1
 
 [[import]]
@@ -4128,17 +4139,14 @@ type = 2
 
 [[import]]
 name = "generator_close"
-return_contract = "owned_object"
 type = 2
 
 [[import]]
 name = "generator_send"
-return_contract = "owned_object"
 type = 3
 
 [[import]]
 name = "generator_throw"
-return_contract = "owned_object"
 type = 3
 
 [[import]]
@@ -4180,6 +4188,8 @@ type = 4
 
 [[import]]
 name = "raise_recursion_error"
+word_params = []
+raw_result = "discard"
 return_contract = "raw_bits"
 type = 0
 
@@ -4216,7 +4226,6 @@ type = 3
 
 [[import]]
 name = "get_attr_name_default"
-return_contract = "owned_object"
 type = 4
 
 [[import]]
@@ -4721,12 +4730,14 @@ type = 2
 # length, never boxed operands.
 [[import]]
 name = "tuple_from_values"
+fixed_sequence_kinds = ["build_tuple", "tuple_new"]
 allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 3
 
 [[import]]
 name = "list_from_values"
+fixed_sequence_kinds = ["build_list", "list_new"]
 allocation_failure = "fixed"
 return_contract = "owned_object"
 type = 3
@@ -4841,6 +4852,7 @@ callable_arity = 1
 [[import]]
 name = "short_ascii_snapshot"
 type = 2
+boxed_call = true
 effects = "nothrow_read"
 return_contract = "borrowed_object"
 
@@ -5174,7 +5186,6 @@ type = 4
 return_contract = "owned_object"
 runtime_name = "molt_dataclasses_init_trampoline"
 callable_arity = 3
-callable_dispatch = "trampoline"
 trampoline_abi = "call_frame"
 
 [[import]]
@@ -7881,16 +7892,6 @@ import_name = "frame_context_set"
 args = ["local:0", "local:1", "local:2"]
 
 [[op_loop_runtime_call]]
-kind = "abs"
-import_name = "abs_builtin"
-args = ["local:0"]
-
-[[op_loop_runtime_call]]
-kind = "string_format"
-import_name = "format_builtin"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
 kind = "exception_finally_pending_observer"
 import_name = "exception_last_pending"
 # Marked observers branch between this passive projection and the cold service
@@ -7912,21 +7913,6 @@ args = ["op_value_i64:exception_new_builtin_empty missing tag value"]
 kind = "exception_new_builtin_one"
 import_name = "exception_new_builtin_one"
 args = ["op_value_i64:exception_new_builtin_one missing tag value", "local:0"]
-
-[[op_loop_runtime_call]]
-kind = "gen_send"
-import_name = "generator_send"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "gen_throw"
-import_name = "generator_throw"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "gen_close"
-import_name = "generator_close"
-args = ["local:0"]
 
 [[op_loop_runtime_call]]
 kind = "print_newline"
@@ -8030,7 +8016,6 @@ kinds = [
   "slice",
   "slice_new",
   "list_from_range",
-  "range_new",
   "list_insert",
   "dict_get",
   "dict_str_int_inc",
@@ -8079,7 +8064,6 @@ kinds = [
 arg_count = 2
 boxed_call = true
 kinds = [
-  "ord_at",
   "string_join",
   "string_split",
   "string_split_validate",
@@ -9670,6 +9654,7 @@ callable_arity = 0
 
 [[import]]
 name = "warn_stderr"
+boxed_call = true
 type = 1
 
 [[import]]
@@ -9729,22 +9714,22 @@ type = 3
 
 [[import]]
 name = "getitem_method"
-return_contract = "owned_object"
+boxed_call = true
 type = 3
 
 [[import]]
 name = "setitem_method"
-return_contract = "owned_object"
+boxed_call = true
 type = 4
 
 [[import]]
 name = "delitem_method"
-return_contract = "owned_object"
+boxed_call = true
 type = 3
 
 [[import]]
 name = "getitem_unchecked"
-return_contract = "owned_object"
+boxed_call = true
 type = 3
 
 [[import]]

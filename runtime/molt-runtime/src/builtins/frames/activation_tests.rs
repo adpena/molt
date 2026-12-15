@@ -1,6 +1,7 @@
 //! Activation locals and pre-entry frames project one registered layout.
 use super::*;
 use crate::BuiltinExc;
+use crate::state::runtime_state::PollOwner;
 use molt_codegen_abi::FrameState;
 
 const GEN_POLL: u64 = 0x5eed_0001;
@@ -71,7 +72,7 @@ fn unregister(py: &PyToken<'_>, poll: u64) {
         .stateful_locals
         .lock()
         .unwrap()
-        .remove(&poll);
+        .remove(&PollOwner::Compiled(poll));
     if let Some(layout) = layout {
         crate::state::runtime_state::release_stateful_locals_layout(py, layout);
     }
@@ -425,7 +426,7 @@ fn malformed_locals_layouts_fail_before_publication() {
                     .stateful_locals
                     .lock()
                     .unwrap()
-                    .contains_key(&REJECTED_POLL)
+                    .contains_key(&PollOwner::Compiled(REJECTED_POLL))
             );
         }
         let bare = tuple(py, &[x]);
@@ -783,14 +784,14 @@ fn shared_layout_names_remain_owned_until_the_last_reader_after_replacement() {
         register_name(old_name);
         let old_reader = {
             let registry = crate::runtime_state(py).stateful_locals.lock().unwrap();
-            StatefulLocalsLease::acquire(py, registry.get(&GEN_POLL).unwrap())
+            StatefulLocalsLease::acquire(py, registry.get(&PollOwner::Compiled(GEN_POLL)).unwrap())
         };
         register_name(new_name);
         assert_eq!(refs(old_name), baseline[0] + 1);
         assert_eq!(old_reader.slots[0].name.bits, old_name);
         let new_reader = {
             let registry = crate::runtime_state(py).stateful_locals.lock().unwrap();
-            StatefulLocalsLease::acquire(py, registry.get(&GEN_POLL).unwrap())
+            StatefulLocalsLease::acquire(py, registry.get(&PollOwner::Compiled(GEN_POLL)).unwrap())
         };
         unregister(py, GEN_POLL);
         assert_eq!(refs(new_name), baseline[1] + 1);

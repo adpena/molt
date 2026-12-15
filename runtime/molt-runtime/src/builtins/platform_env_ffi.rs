@@ -1,6 +1,7 @@
 use super::*;
 use crate::BuiltinExc;
 use crate::audit::AuditArgs;
+use crate::libc_compat as libc;
 use molt_runtime_platform::socket_constants::{errno_constants, socket_constants};
 
 pub(crate) fn molt_uuid_getnode_attached_body(_py: &crate::PyToken<'_>) -> u64 {

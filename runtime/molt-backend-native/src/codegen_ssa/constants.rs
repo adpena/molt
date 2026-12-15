@@ -6,13 +6,9 @@
 //! the object's private, writable word that the literal's first evaluation
 //! fills, through one cold runtime call, with the literal's immortal object.
 
-use molt_codegen_abi::literal_cell::LiteralKind;
 use molt_ir::code_slots::ProgramSlotKind;
-use molt_ir::literal_payload::required_tir_literal_bytes;
+use molt_ir::literal_cell::LiteralKind;
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::tir::op_kinds_generated::{
-    OwnedLiteralPayloadKind, opcode_owned_literal_payload_kind_table,
-};
 
 use super::builder::{CodegenBuilder, MachineKind, RichCompareOp};
 use super::function::FunctionCx;
@@ -100,13 +96,8 @@ pub(crate) fn lower<B: CodegenBuilder>(cx: &mut FunctionCx<'_, B>, b: &mut B, op
         // A discarded literal has no evaluation-time work.
         return;
     };
-    if let Some(payload) = opcode_owned_literal_payload_kind_table(op.opcode) {
-        let kind = match payload {
-            OwnedLiteralPayloadKind::String => LiteralKind::Str,
-            OwnedLiteralPayloadKind::Bytes => LiteralKind::Bytes,
-            OwnedLiteralPayloadKind::BigintBytes => LiteralKind::BigInt,
-        };
-        let value = literal(b, kind, required_tir_literal_bytes(op));
+    if let Some((kind, bytes)) = molt_ir::literal_payload::literal_cell_operand(op) {
+        let value = literal(b, kind, bytes);
         cx.bind(result, value, HeldCarrier::Boxed);
         return;
     }

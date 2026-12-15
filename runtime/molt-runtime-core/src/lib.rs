@@ -29,6 +29,7 @@ pub mod cached_handle;
 pub mod call_census;
 mod call_census_names_generated;
 pub mod crc32;
+pub mod divmod;
 pub mod float_repr;
 pub mod host_capabilities_generated;
 pub mod integer_decimal;

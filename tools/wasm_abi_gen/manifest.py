@@ -828,6 +828,14 @@ def runtime_boxed_call_specs(data: dict) -> list[dict]:
         # of the boxed-call set, so backends never call it by position.
         direct = entry.get("callable_dispatch", "direct") == "direct"
         compiler_boxed = explicit or op_loop_arity is not None
+        # A call frame contains an argument-vector address and count. Its
+        # machine words can never be supplied as positional Python objects.
+        if entry.get("trampoline_abi") == "call_frame":
+            if compiler_boxed:
+                raise WasmAbiManifestError(
+                    f"import {entry['name']!r} cannot box a call frame"
+                )
+            continue
         if not compiler_boxed and not (callable_arity is not None and direct):
             continue
         signature = data["static_type"][entry["type"]]
@@ -1130,6 +1138,25 @@ def runtime_fn_specs(data: dict) -> list[dict]:
             rows[symbol]["python_success_type"] = entry["python_success_type"]
         form = "raw_call" if symbol in raw else "helper"
         prior = rows.get(symbol)
+        if "word_params" in entry or "raw_result" in entry:
+            operands = entry.get("word_params")
+            raw_result = entry.get("raw_result")
+            if (
+                prior is not None
+                or form != "helper"
+                or not (
+                    (result == "owned_object" and raw_result is None)
+                    or (result == "raw_bits" and raw_result in ("predicate", "discard"))
+                )
+                or machine_result != "i64"
+                or machine_params != ["i64"] * params
+                or not isinstance(operands, list)
+                or len(operands) != params
+                or any(kind not in ("object", "i64") for kind in operands)
+            ):
+                raise WasmAbiManifestError(
+                    f"runtime helper {symbol!r} needs typed word operands and a result contract"
+                )
         if prior is None:
             rows[symbol] = {
                 "runtime_name": symbol,

@@ -7,18 +7,36 @@ import tempfile
 import textwrap
 import time
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
+from tools.compat.backends import TIR_PIPELINES, TirRow, normalize_targets
 from tools.fuzz_compiler_compile_only import CompileOnlyFuzzer
 from tools.fuzz_compiler_driver import (
     run_generate_only,
     run_reject_fuzzer,
     run_safe_fuzzer,
 )
-from tools.fuzz_compiler_execution import fuzz_build_env
+from tools.fuzz_compiler_execution import fuzz_build_env, resolve_fuzz_oracle
 from tools.fuzz_compiler_reporting import _log
 from tools.fuzz_compiler_shrink import _shrink_program
 from tools.fuzz_compiler_types import FuzzSummary
 from tools.proof_counts import fail_closed_proof_exit_code
+
+
+class FuzzReceipt(TypedDict):
+    schema: str
+    mode: str
+    status: str
+    selected: int
+    executed: int
+    passed: int
+    failed: int
+    errors: int
+    exit_code: int
+    error_detail: NotRequired[dict[str, int]]
+    timeouts: NotRequired[int]
+    generation_errors: NotRequired[int]
+    tir: NotRequired[dict[int, TirRow]]
 
 
 def safe_fuzz_exit_code(summary: FuzzSummary) -> int:
@@ -48,7 +66,7 @@ def safe_fuzz_exit_code(summary: FuzzSummary) -> int:
     )
 
 
-def safe_fuzz_receipt(summary: FuzzSummary) -> dict[str, object]:
+def safe_fuzz_receipt(summary: FuzzSummary) -> FuzzReceipt:
     exit_code = safe_fuzz_exit_code(summary)
     error_count = (
         summary.build_errors
@@ -59,6 +77,7 @@ def safe_fuzz_receipt(summary: FuzzSummary) -> dict[str, object]:
     return {
         "schema": "molt.fuzz-proof.v2",
         "mode": "safe",
+        **({"tir": summary.tir} if summary.tir else {}),
         "status": "success" if exit_code == 0 else "failure",
         "selected": summary.total,
         "executed": summary.passed + summary.mismatches,
@@ -75,7 +94,7 @@ def safe_fuzz_receipt(summary: FuzzSummary) -> dict[str, object]:
     }
 
 
-def classified_fuzz_receipt(summary: FuzzSummary, mode: str) -> dict[str, object]:
+def classified_fuzz_receipt(summary: FuzzSummary, mode: str) -> FuzzReceipt:
     """Produce one counted, fail-closed receipt shape for every fuzz mode."""
     if mode == "safe":
         return safe_fuzz_receipt(summary)
@@ -114,7 +133,7 @@ def classified_fuzz_receipt(summary: FuzzSummary, mode: str) -> dict[str, object
     }
 
 
-def _write_json_receipt(path: str | None, payload: dict[str, object]) -> None:
+def _write_json_receipt(path: str | None, payload: FuzzReceipt) -> None:
     if path is None:
         return
     output_path = Path(path)
@@ -201,6 +220,17 @@ def main() -> int:
         default="safe",
         help="Fuzzing mode (default: safe)",
     )
+    parser.add_argument(
+        "--target",
+        action="append",
+        default=[],
+        help="Safe-mode differential targets, as in molt_diff (e.g. native,llvm,wasm).",
+    )
+    parser.add_argument(
+        "--tir-reference",
+        action="store_true",
+        help="Replay the native compiler input with this checkout's runtime test image",
+    )
     parser.add_argument("--count", "-n", type=int, default=100)
     parser.add_argument("--seed", "-s", type=int, default=None)
     parser.add_argument("--output-dir", "--out-dir", "-o", type=str, default=None)
@@ -224,6 +254,21 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    if args.target and (args.mode != "safe" or args.generate_only):
+        parser.error("--target requires a safe-mode comparison")
+    try:
+        targets = tuple(normalize_targets(args.target))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.tir_reference:
+        if (
+            args.generate_only
+            or args.mode != "safe"
+            or set(targets).difference(TIR_PIPELINES)
+        ):
+            parser.error(
+                "--tir-reference requires safe comparison on native, llvm or wasm"
+            )
     if args.seed is None:
         args.seed = int(time.time()) % (2**31)
         _log(f"Using auto-generated seed: {args.seed}")
@@ -258,49 +303,88 @@ def main() -> int:
         return exit_code
 
     if args.mode == "safe":
-        summary = run_safe_fuzzer(
-            count=args.count,
-            seed=args.seed,
-            output_dir=output_dir,
-            profile=args.build_profile,
-            timeout=args.timeout,
-            verbose=args.verbose,
-        )
-        _print_summary(summary, "safe")
+        started = time.monotonic()
+        oracle = resolve_fuzz_oracle()
+        from contextlib import nullcontext
 
-        # Shrink failures if requested.
-        if args.shrink and summary.failures:
-            env = fuzz_build_env()
-            ext_tmp = os.environ.get("MOLT_DIFF_TMPDIR") or os.environ.get("TMPDIR")
-            tmpdir_base = (
-                ext_tmp if ext_tmp and Path(ext_tmp).is_dir() else tempfile.gettempdir()
+        if args.tir_reference:
+            from tests.molt_diff import tir_corpus
+
+            campaign = tir_corpus()
+        else:
+            campaign = nullcontext()
+        with campaign as tir_reference:
+            summary = run_safe_fuzzer(
+                targets=targets,
+                tir_reference=tir_reference,
+                oracle=oracle,
+                count=args.count,
+                seed=args.seed,
+                output_dir=output_dir,
+                profile=args.build_profile,
+                timeout=args.timeout,
+                verbose=args.verbose,
             )
-            _log("")
-            _log(f"Shrinking {len(summary.failures)} failure(s)...")
-            with tempfile.TemporaryDirectory(
-                prefix="molt_fuzz_shrink_", dir=tmpdir_base
-            ) as tmpdir:
-                for r in summary.failures:
-                    if r.status not in ("mismatch", "build_error", "molt_run_error"):
-                        continue
-                    original_lines = len(r.source.splitlines())
-                    shrunk = _shrink_program(
-                        result=r,
-                        profile=args.build_profile,
-                        timeout=args.timeout,
-                        env=env,
-                        tmpdir=tmpdir,
-                    )
-                    new_lines = len(shrunk.source.splitlines())
-                    _log(f"  seed={r.seed}: {original_lines} -> {new_lines} lines")
-                    if output_dir:
-                        min_path = output_dir / f"fuzz_{r.program_id:06d}_minimized.py"
-                        min_path.write_text(shrunk.source, encoding="utf-8")
-                        _log(f"    -> {min_path}")
+            elapsed = time.monotonic() - started
+            _print_summary(summary, "safe")
+            compared = summary.passed + summary.mismatches + summary.molt_run_errors
+            distinct = {
+                result.failure_identity
+                for result in summary.failures
+                if result.status in {"mismatch", "molt_run_error"}
+            }
+            if elapsed > 0:
+                _log(
+                    f"  Compared {compared} cases in {elapsed:.3f}s "
+                    f"({3600 * compared / elapsed:.2f} cases/hour), "
+                    f"{len(distinct)} unique output disagreements "
+                    f"({3600 * len(distinct) / elapsed:.2f}/hour)"
+                )
+
+            # Shrink failures if requested.
+            if args.shrink and summary.failures:
+                env = fuzz_build_env()
+                ext_tmp = os.environ.get("MOLT_DIFF_TMPDIR") or os.environ.get("TMPDIR")
+                tmpdir_base = (
+                    ext_tmp
+                    if ext_tmp and Path(ext_tmp).is_dir()
+                    else tempfile.gettempdir()
+                )
+                _log("")
+                _log(f"Shrinking {len(summary.failures)} failure(s)...")
+                with tempfile.TemporaryDirectory(
+                    prefix="molt_fuzz_shrink_", dir=tmpdir_base
+                ) as tmpdir:
+                    for r in summary.failures:
+                        if r.status not in (
+                            "mismatch",
+                            "build_error",
+                            "molt_run_error",
+                        ):
+                            continue
+                        original_lines = len(r.source.splitlines())
+                        shrunk = _shrink_program(
+                            targets=targets,
+                            tir_reference=tir_reference,
+                            oracle=oracle,
+                            result=r,
+                            profile=args.build_profile,
+                            timeout=args.timeout,
+                            env=env,
+                            tmpdir=tmpdir,
+                        )
+                        new_lines = len(shrunk.source.splitlines())
+                        _log(f"  seed={r.seed}: {original_lines} -> {new_lines} lines")
+                        if output_dir:
+                            min_path = (
+                                output_dir / f"fuzz_{r.program_id:06d}_minimized.py"
+                            )
+                            min_path.write_text(shrunk.source, encoding="utf-8")
+                            _log(f"    -> {min_path}")
 
         receipt = classified_fuzz_receipt(summary, "safe")
         _write_json_receipt(args.json_out, receipt)
-        return int(receipt["exit_code"])
+        return receipt["exit_code"]
 
     elif args.mode == "reject":
         summary = run_reject_fuzzer(
@@ -314,7 +398,7 @@ def main() -> int:
         _print_summary(summary, "reject")
         receipt = classified_fuzz_receipt(summary, "reject")
         _write_json_receipt(args.json_out, receipt)
-        return int(receipt["exit_code"])
+        return receipt["exit_code"]
 
     elif args.mode == "compile-only":
         fuzzer = CompileOnlyFuzzer()
@@ -329,6 +413,6 @@ def main() -> int:
         _print_summary(summary, "compile-only")
         receipt = classified_fuzz_receipt(summary, "compile-only")
         _write_json_receipt(args.json_out, receipt)
-        return int(receipt["exit_code"])
+        return receipt["exit_code"]
 
     return 0

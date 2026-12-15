@@ -1,6 +1,6 @@
 //! The walker's direct ops (design: `docs/design/foundation/codegen_walker.md`,
-//! W2): the SSA value copy and the local-slot deletion, raw allocation and
-//! the fused `ord(container[index])`, written once for every native backend.
+//! W2): the SSA value copy, local-slot deletion and raw
+//! allocation, written once for every native backend.
 
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -90,27 +90,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let object = b.word_value(object);
         self.bind(op.results[0], object, HeldCarrier::Boxed);
     }
-
-    /// `OrdAt`: the fused `ord(container[index])` over borrowed operands.
-    pub(crate) fn ord_at_op(&mut self, b: &mut B, op: &TirOp) {
-        if op.operands.len() < 2 {
-            return;
-        }
-        let callee = b.runtime_callee(RuntimeFn::OrdAt);
-        let args = [
-            RuntimeArg::Operand(op.operands[0]),
-            RuntimeArg::Operand(op.operands[1]),
-        ];
-        self.runtime_call(
-            b,
-            op,
-            CallTarget::Callee(callee),
-            &args,
-            ResultCustody::canonical(RuntimeFn::OrdAt, 2),
-            "ord_at",
-            "ord_at",
-        );
-    }
 }
 
 /// Call `function` with machine words, for its word.
@@ -129,18 +108,18 @@ fn call_word<B: CodegenBuilder>(
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
-    /// One borrowed runtime call over `op`'s first operand, bound by
-    /// `custody`.
-    fn unary_runtime_call(
-        &mut self,
-        b: &mut B,
-        op: &TirOp,
-        function: RuntimeFn,
-        custody: ResultCustody,
-        label: &str,
-        call_name: &str,
-    ) {
-        let callee = b.runtime_callee(function);
+    /// One borrowed operand. The entry declaration selects the result ABI.
+    fn unary_runtime_call(&mut self, b: &mut B, op: &TirOp, label: &str, call_name: &str) {
+        let binding = op
+            .unary_runtime_abi()
+            .expect("admitted unary runtime operation");
+        // Raising publishes through the exception channel. Its physical
+        // result is the immortal None, so emitting a release is redundant.
+        let custody = match binding.function {
+            RuntimeFn::Raise => ResultCustody::Unowned,
+            _ => ResultCustody::Boxed(binding.result),
+        };
+        let callee = b.runtime_callee(binding.function);
         let args = [RuntimeArg::Operand(op.operands[0])];
         self.runtime_call(
             b,
@@ -156,26 +135,12 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `Raise`: `molt_raise` borrows the exception object and returns the
     /// immortal None with that exception pending.
     pub(crate) fn raise_op(&mut self, b: &mut B, op: &TirOp) {
-        self.unary_runtime_call(
-            b,
-            op,
-            RuntimeFn::Raise,
-            ResultCustody::Unowned,
-            "raise",
-            "raise",
-        );
+        self.unary_runtime_call(b, op, "raise", "raise");
     }
 
     /// `WarnStderr`: a side-effecting diagnostic.
     pub(crate) fn warn_stderr_op(&mut self, b: &mut B, op: &TirOp) {
-        self.unary_runtime_call(
-            b,
-            op,
-            RuntimeFn::WarnStderr,
-            ResultCustody::Boxed(molt_ir::runtime_fn_generated::RuntimeBoxedReturn::Void),
-            "warn_stderr",
-            "warn_stderr",
-        );
+        self.unary_runtime_call(b, op, "warn_stderr", "warn_stderr");
     }
 
     /// `FunctionDefaultsVersion`: a function object's `__defaults__` /
@@ -186,14 +151,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             !op.operands.is_empty(),
             "FunctionDefaultsVersion requires a function operand"
         );
-        self.unary_runtime_call(
-            b,
-            op,
-            RuntimeFn::FunctionDefaultsVersion,
-            ResultCustody::canonical(RuntimeFn::FunctionDefaultsVersion, 1),
-            "function_defaults_version",
-            "func_defaults_version",
-        );
+        self.unary_runtime_call(b, op, "function_defaults_version", "func_defaults_version");
     }
 }
 
@@ -225,7 +183,6 @@ mod tests {
         Copy,
         DeleteVar,
         Alloc,
-        OrdAt,
     }
 
     fn op(opcode: OpCode, origin: Option<OpKind>, operands: &[u32], results: &[u32]) -> TirOp {
@@ -268,7 +225,6 @@ mod tests {
                 Family::Copy => cx.copy_op(b, op),
                 Family::DeleteVar => cx.delete_var_op(b, op),
                 Family::Alloc => cx.alloc_op(b, op),
-                Family::OrdAt => cx.ord_at_op(b, op),
             }
             let result = op.results.first().copied();
             let carrier = result.and_then(|id| cx.values.repr(id));
@@ -308,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn allocation_publishes_the_object_it_allocated_and_ord_at_borrows() {
+    fn allocation_publishes_the_object_it_allocated() {
         let run = lower(Family::Alloc, op(OpCode::Alloc, None, &[1], &[2]));
         let object = literal_word(RuntimeFn::Alloc, &7u64.to_le_bytes());
         assert_eq!(
@@ -322,13 +278,5 @@ mod tests {
             run.runtime_calls,
             [RuntimeFn::Alloc, RuntimeFn::ObjectPublishInitialized]
         );
-        let run = lower(Family::OrdAt, op(OpCode::OrdAt, None, &[0, 0], &[2]));
-        let mut key = OBJECT.to_le_bytes().to_vec();
-        key.extend(OBJECT.to_le_bytes());
-        assert_eq!(
-            run.results,
-            [Value::Word(literal_word(RuntimeFn::OrdAt, &key))]
-        );
-        assert_eq!(run.runtime_calls, [RuntimeFn::OrdAt]);
     }
 }

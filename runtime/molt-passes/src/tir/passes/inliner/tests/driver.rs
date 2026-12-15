@@ -1,4 +1,6 @@
 use super::*;
+use crate::tir::semantics::ConstVal::Int;
+use crate::tir::semantics::reference::{Outcome, execute};
 use crate::tir::values::TirValue;
 
 #[test]
@@ -64,6 +66,11 @@ fn run_inliner_inlines_const_call() {
     let callee = const_callee();
     let caller = caller_calling_const(molt_ir::FunctionId(1));
     let mut m = module(vec![caller, callee]);
+    let entry_id = m.ids[0];
+    assert_eq!(
+        execute(&m, entry_id, &[], 4096).unwrap(),
+        Outcome::Return(vec![Int(43)])
+    );
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
     let stats = run_inliner(
@@ -73,6 +80,10 @@ fn run_inliner_inlines_const_call() {
         &sm,
         &tti,
         &HashSet::default(),
+    );
+    assert_eq!(
+        execute(&m, entry_id, &[], 4096).unwrap(),
+        Outcome::Return(vec![Int(43)])
     );
     assert_eq!(stats.sites_inlined, 1, "one site inlined");
     assert_eq!(stats.functions_changed, 1, "g changed");
@@ -149,6 +160,12 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         let mut m = module(vec![g, callee]);
         for function in &m.functions {
             crate::tir::verify::verify_function(function).unwrap();
+        }
+        if !inlines {
+            assert_eq!(
+                execute(&m, m.ids[0], &[Int(11), Int(-4)], 4096).unwrap(),
+                Outcome::Return(vec![Int(7)])
+            );
         }
         let before: Vec<_> = m
             .functions
@@ -437,6 +454,24 @@ fn run_inliner_two_sites_same_block_both_inlined() {
     block.terminator = Terminator::Return { values: vec![sum] };
 
     let mut m = module(vec![g, callee]);
+    let entry_id = m.ids[0];
+    assert_eq!(
+        execute(&m, entry_id, &[], 4096).unwrap(),
+        Outcome::Return(vec![Int(84)])
+    );
+    // Reordering the document bodies must not redirect either call. A
+    // per-callee fuel reset would also let the second invocation escape.
+    m.functions.swap(0, 1);
+    m.ids.swap(0, 1);
+    assert_eq!(
+        execute(&m, entry_id, &[], 8).unwrap(),
+        Outcome::Return(vec![Int(84)])
+    );
+    assert!(
+        execute(&m, entry_id, &[], 7)
+            .unwrap_err()
+            .contains("fuel exhausted")
+    );
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
     let stats = run_inliner(
@@ -446,6 +481,10 @@ fn run_inliner_two_sites_same_block_both_inlined() {
         &sm,
         &tti,
         &HashSet::default(),
+    );
+    assert_eq!(
+        execute(&m, entry_id, &[], 4096).unwrap(),
+        Outcome::Return(vec![Int(84)])
     );
     assert_eq!(stats.sites_inlined, 2, "both call sites inlined");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();

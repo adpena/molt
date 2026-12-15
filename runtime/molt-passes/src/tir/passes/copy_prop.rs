@@ -28,7 +28,7 @@ use crate::tir::values::ValueId;
 /// become permission to erase it. Mutable-slot transport, owned bindings,
 /// runtime/context metadata and asynchronous observations stay intact.
 fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
-    let source = super::value_identity::copy_value_source(op)?;
+    let source = op.copy_value_source()?;
     if op.operands.len() != 1
         || op.argument_custody().is_some()
         || !op.origin.is_none_or(|kind| {
