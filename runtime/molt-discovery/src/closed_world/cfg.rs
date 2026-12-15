@@ -200,6 +200,8 @@ pub struct Cfg {
     pub returns: Vec<(NodeId, BlockId)>,
     /// Entry block of each top-level module statement, in source order.
     pub(super) module_statements: Vec<Option<BlockId>>,
+    /// Relative imports read this global without evaluating a name expression.
+    pub(super) package_binding: Option<Var>,
     /// The block the scope's code falls off the end from, when its last
     /// statement does not leave (`return`, `raise`, `break`, `continue`):
     /// the body completes normally exactly when this block is reachable.
@@ -351,6 +353,14 @@ pub fn build(tree: &Tree, scopes: &ScopeTree, scope: ScopeId, names: &mut Names)
         target_sources: builder.target_sources,
         returns: builder.returns,
         module_statements,
+        package_binding: builder
+            .names
+            .find(&Box::from("__package__"))
+            .map(|name| Var {
+                name,
+                storage: Storage::Global,
+                isolate: None,
+            }),
         exit,
     }
 }

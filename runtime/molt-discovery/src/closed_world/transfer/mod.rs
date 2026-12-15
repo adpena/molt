@@ -2648,11 +2648,16 @@ impl<'a> ModuleEvaluation<'a> {
     /// kind (invalid), or unknown.
     pub fn metadata_value(&mut self, node: NodeId) -> crate::closed_world::scan::MetadataValue {
         use crate::closed_world::scan::MetadataValue;
-        use crate::facts::result::{Kind, LiteralKey};
         let Some(fact) = self.fact(node) else {
             return MetadataValue::Unknown;
         };
-        let data = self.results.get(fact.result);
+        self.metadata_result(fact.result)
+    }
+
+    fn metadata_result(&self, result: ResultId) -> crate::closed_world::scan::MetadataValue {
+        use crate::closed_world::scan::MetadataValue;
+        use crate::facts::result::{Kind, LiteralKey};
+        let data = self.results.get(result);
         match data.kind {
             Kind::NoneType => MetadataValue::None,
             Kind::Str => match data.value.as_ref() {
@@ -2729,6 +2734,17 @@ impl<'a> ModuleEvaluation<'a> {
                     index: index as u32,
                 })
         })?;
+        let reads = &table.graphs[ScopeId::MODULE.index()].ssa().package_reads;
+        if let Ok(index) = reads.binary_search_by_key(&at, |&(site, _)| site) {
+            let value = evaluator.resolve(&self.results, reads[index].1);
+            if value.clean
+                && value.star_clean
+                && let crate::closed_world::scan::MetadataValue::Known(package) =
+                    self.metadata_result(value.result)
+            {
+                return Some(LoaderImportAnchor::ExplicitPackage(package));
+            }
+        }
         let tainted = evaluator.tainted_before(at);
         let loader_binding = |name: &str| {
             let Some(metadata) = table.names.find(&Box::from(name)) else {
@@ -2764,8 +2780,9 @@ impl<'a> ModuleEvaluation<'a> {
 /// Relative import metadata that can be borrowed from the loader. A known
 /// package can determine the target even when the spec still has to be
 /// checked at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LoaderImportAnchor {
+    ExplicitPackage(String),
     UnknownPackage,
     PackageOnly,
     PackageAndSpec,

@@ -959,6 +959,15 @@ its publication facts before support pruning and its executable function
 index after pruning. The body query carries that revision's target, path,
 normalized text key, package and support roots. The compiler checks these
 against its held source. Byte generation remains a separate build input.
+A relative import implicitly reads the module's package binding before its
+import effect. Discovery uses the same SSA reaching definition, exceptional
+edges and callback invalidation as a global read. An exact string takes
+precedence over the loader even when the entry has no lexical parent.
+Execution still checks the spec and runs the import protocol. See pinned
+CPython 3.15.2 `Python/import.c` (PSF), `resolve_name`, and
+`tests/differential/basic/rel_main_pkg/entry.py`. A module-wide last write
+would redirect earlier imports.
+
 The CLI still captures raw bytes to bind its input record and Python leases.
 Only a remaining text reader decodes them. Standalone syntax clients retain
 a separate request for sources outside a held program.

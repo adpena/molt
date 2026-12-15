@@ -1170,7 +1170,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
     use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
-    let cases: [(&str, CallbackWritable, &[&str]); 12] = [
+    let cases: [(&str, CallbackWritable, &[&str]); 13] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
             CallbackWritable::ALL,
@@ -1230,6 +1230,12 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             "try:\n    opaque()\nexcept (KeyError, IndexError):\n    import first\nexcept ValueError:\n    import second\n",
             CallbackWritable::ALL,
             &["first", "second"],
+        ),
+        // A later package write cannot retroactively redirect an earlier import.
+        (
+            "__package__ = 'first'\nfrom . import x\n__package__ = 'second'\nfrom . import y\n",
+            CallbackWritable::ALL,
+            &["first", "first.x", "second", "second.y"],
         ),
         // Before any callback the loader's `__package__` holds.
         ("from . import x\n", CallbackWritable::ALL, &["p", "p.x"]),

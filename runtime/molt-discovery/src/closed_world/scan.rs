@@ -2230,17 +2230,19 @@ impl Projector<'_, '_, '_> {
             return;
         }
         let members = import_members(tree, names);
-        let base = if level == 0 {
-            Some(module.unwrap_or("").to_owned())
-        } else {
-            relative_base(self.context, level, module)
+        // The reaching package binding takes precedence over the loader,
+        // even for a top-level entry with no lexical package.
+        let anchor = (level != 0).then(|| self.loader_anchor(statement));
+        let base = match &anchor {
+            None => Some(module.unwrap_or("").to_owned()),
+            Some(LoaderImportAnchor::ExplicitPackage(package)) => {
+                package_relative_name(package, level as usize, module.unwrap_or(""))
+            }
+            Some(_) => relative_base(self.context, level, module),
         };
         let Some(base) = base else {
             return;
         };
-        // A relative import resolves statically only while the loader's
-        // `__package__` is proven at the statement; otherwise the runtime
-        // package anchor resolves it and the binding keeps its lexical base.
         let source = tree.source_key(statement);
         let request = ImportRequest {
             kind: ImportRequestKind::Statement,
@@ -2251,12 +2253,11 @@ impl Projector<'_, '_, '_> {
             package_argument: None,
             level_is_invalid: false,
         };
-        let anchor = (level != 0).then(|| self.loader_anchor(statement));
         let mut site = match anchor {
             None | Some(LoaderImportAnchor::PackageAndSpec) => {
                 ImportSite::proven(source, request, &base)
             }
-            Some(LoaderImportAnchor::PackageOnly) => {
+            Some(LoaderImportAnchor::PackageOnly | LoaderImportAnchor::ExplicitPackage(_)) => {
                 let mut site = ImportSite::proven(source, request, &base);
                 site.plan.requires_runtime_execution = true;
                 site.owner_plan.requires_runtime_execution = true;
