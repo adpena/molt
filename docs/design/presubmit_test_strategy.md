@@ -682,6 +682,11 @@ adds (prior art: reviewdog `filter-mode=added`, Tricorder's diff-scoped analysis
 
 - **Blocking** (ruff): an unannotated parameter or return (ANN001, ANN002, ANN003, ANN201, ANN202),
   `Any` in a signature (ANN401), a `type: ignore` without a rule code (PGH003).
+- **Blocking** (`TYPED-BOX-ABI`) guards generated boxing and layout declarations.
+  Following the [Rust Reference on associated items](https://doc.rust-lang.org/reference/items/associated-items.html)
+  (MIT/Apache-2.0), inherent members are keyed by declaring type and name. A bare
+  member name would conflate independent tables. Free ABI names and wire values
+  remain protected in every scope.
 - **Advisory** (AST): an identity-shaped name (`kind`, `role`, `mode`, `state`, `status`, `tier`,
   `surface` and similar) annotated as plain `str`, and `Any` in a variable annotation.
 

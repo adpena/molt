@@ -7,11 +7,12 @@ on the lines a change adds, so new code meets the rule at once while the old
 backlog burns down through its own ratchet. Prior art: reviewdog's
 ``filter-mode=added`` and the diff-scoped analysis of Google's Tricorder.
 
-Two classes of finding:
+Classes of finding:
 
 * **Blocking** (``ruff``): a parameter or return without an annotation
   (ANN001, ANN002, ANN003, ANN201, ANN202), ``Any`` in a signature (ANN401),
   and a ``type: ignore`` without a rule code (PGH003).
+* **Blocking** (TYPED-BOX-ABI): a second definition of a generated ABI fact.
 * **Advisory** (AST): an identity-shaped name (``kind``, ``role``, ``mode``,
   ``state``, ``status``, ``tier``, ``surface`` ...) annotated as plain ``str``,
   and ``Any`` in a variable annotation. A closed type (a generated ``Literal``
@@ -288,6 +289,37 @@ def check(root: Path, base: str, paths: Sequence[Path]) -> tuple[Finding, ...]:
     return tuple(sorted(findings, key=lambda f: (f.path.as_posix(), f.line, f.rule)))
 
 
+_RUST_ABI_ITEM = re.compile(
+    r"\bimpl\b\s*(?:<[^{};]*?>\s*)?(?:\w+\s*::\s*)*"
+    r"(?P<owner>\w+)\s*(?:<[^{};]*>\s*)?\{"
+    r"|(?P<brace>[{}])"
+    r"|\b(?:const|struct|enum|type)\s+(?P<name>_?[A-Z][A-Za-z0-9_]*)\b"
+)
+
+
+def _abi_declarations(code: str) -> dict[int, set[tuple[str | None, str]]]:
+    """Index masked Rust by line and declaring type, including macro bodies.
+
+    Free ABI names are reserved even inside a consumer function. An inherent
+    member belongs only to its impl and a nested block ends that association.
+    """
+    scopes: list[str | None] = [None]
+    items: dict[int, set[tuple[str | None, str]]] = {}
+    line = 1
+    offset = 0
+    for match in _RUST_ABI_ITEM.finditer(code):
+        line += code.count("\n", offset, match.start())
+        offset = match.start()
+        if name := match["name"]:
+            items.setdefault(line, set()).add((scopes[-1], name))
+        elif match["brace"] == "}":
+            if len(scopes) > 1:
+                scopes.pop()
+        else:
+            scopes.append(match["owner"])
+    return items
+
+
 def boxed_abi_findings(
     root: Path, base: str, paths: Iterable[str]
 ) -> tuple[Finding, ...]:
@@ -309,9 +341,6 @@ def boxed_abi_findings(
     ]
     if not candidates:
         return ()
-    descriptor_abi = "runtime/molt-cpython-abi/src/descriptor_layout_generated.rs"
-    module_abi = "runtime/molt-cpython-abi/src/module_layout_generated.rs"
-    type_slots_abi = "runtime/molt-cpython-abi/src/type_slots.rs"
     abi_paths = {
         "runtime/molt-codegen-abi/src/exception_kinds_generated.rs",
         "runtime/molt-codegen-abi/src/object_layout_generated.rs",
@@ -331,9 +360,9 @@ def boxed_abi_findings(
         "runtime/molt-cpython-abi/src/type_layout_generated.rs",
         "runtime/molt-cpython-abi/src/dict_layout_generated.rs",
         "runtime/molt-cpython-abi/src/exception_layout_generated.rs",
-        descriptor_abi,
-        module_abi,
-        type_slots_abi,
+        "runtime/molt-cpython-abi/src/descriptor_layout_generated.rs",
+        "runtime/molt-cpython-abi/src/module_layout_generated.rs",
+        "runtime/molt-cpython-abi/src/type_slots.rs",
         "runtime/molt-cpython-abi/src/type_spec_layout_generated.rs",
     }
     c_inspection = "include/molt/shared/_molt_cpython_inspection.generated.h"
@@ -382,33 +411,28 @@ def boxed_abi_findings(
         c_type_spec,
         c_type_slots,
     }
-    declared = frozenset(
-        name
+    declared = {
+        key
         for abi_path in abi_paths
-        for name in re.findall(
-            (
-                r"^"
-                if abi_path in {descriptor_abi, module_abi, type_slots_abi}
-                else r"^[ \t]*"
+        for keys in _abi_declarations(
+            mask_rust_comments_and_strings(
+                (root / abi_path).read_text(encoding="utf-8")
             )
-            + r"(?:pub(?:\((?:crate|super|self)\))? )?"
-            r"(?:const|struct|enum|type) (_?[A-Z][A-Za-z0-9_]*)\b",
-            (root / abi_path).read_text(encoding="utf-8"),
-            re.M,
-        )
-    )
+        ).values()
+        for key in keys
+    }
     manifest = tomllib.loads(
         (root / "runtime/runtime_abi.toml").read_text(encoding="utf-8")
     )
-    declared |= frozenset(
+    free_names = {
         f"HEADER_AUX_KIND_{name.upper()}"
         for name in manifest["object_header"]["aux_kinds"]
-    )
-    declared |= {
+    } | {
         "SIDECAR_FRAME_RECORD_BASE_OFFSET",
         "SCOPE_ARENA_ALIGN",
         "HEADER_AUX_OFFSET",
     }
+    declared.update((None, name) for name in free_names)
     copied_header_aux_shift = re.compile(
         r"\bHeaderAuxKind::\w+\.code\(\).*?<<\s*(?:0[xX][0-9a-fA-F_]+|\d)"
     )
@@ -529,10 +553,6 @@ def boxed_abi_findings(
     shifted_literals = re.compile(
         r"(?<!\w)(0[xX][0-9a-fA-F_]+|[1-9][0-9_]*)(?:u64|i64)?\s*<<\s*(\d{1,2})"
     )
-    declaration = re.compile(
-        r"^\s*(?:pub(?:\([^)]*\))?\s+)?"
-        r"(?:const|struct|enum|type)\s+(_?[A-Z][A-Za-z0-9_]*)\b"
-    )
     c_define = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)")
     c_layout_macro = re.compile(r"^#define ([A-Za-z_]\w*)(?=[ (])", re.M)
     c_layout_enum = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*-?[0-9]+(?:,|$)", re.M)
@@ -609,13 +629,12 @@ def boxed_abi_findings(
         if path.as_posix() in generated or path.as_posix() in c_projections:
             continue
         added = added_lines(root, merge_base, path)
-        lines = mask_rust_comments_and_strings(
-            (root / path).read_text(encoding="utf-8")
-        ).splitlines()
+        code = mask_rust_comments_and_strings((root / path).read_text(encoding="utf-8"))
+        declarations = _abi_declarations(code)
+        lines = code.splitlines()
         for index in sorted(added):
             if index <= len(lines):
                 line = lines[index - 1]
-                names = declaration.findall(line)
                 c_symbol = (
                     (c_define.match(line) or c_layout_enum.match(line))
                     if path.suffix != ".rs"
@@ -738,7 +757,10 @@ def boxed_abi_findings(
                     )
                 )
                 if (
-                    any(name in declared for name in names)
+                    any(
+                        (owner, name) in declared or (None, name) in declared
+                        for owner, name in declarations.get(index, ())
+                    )
                     or (c_symbol is not None and c_symbol.group(1) in c_layout_symbols)
                     or (record is not None and record.group(1) in c_record_names)
                     or bool(wire_values & (values | shifts))
