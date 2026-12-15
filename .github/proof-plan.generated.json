@@ -9657,10 +9657,10 @@
       "local.runtime-vfs.pytest-select-0": "none",
       "local.runtime-wasm-signatures.0": "shared",
       "local.runtime-wasm-signatures.1": "shared",
-      "local.rust-clippy-changed.0": "shared",
+      "local.rust-clippy-changed.0": "shared-child",
       "local.rust-closed-domains.0": "none",
       "local.rust-source-scan-consumers.pytest": "none",
-      "local.rust-test-changed.0": "shared",
+      "local.rust-test-changed.0": "shared-child",
       "local.rust-toolchain.0": "none",
       "local.rust-toolchain.pytest": "none",
       "local.scoreboard-cargo-target-admission.0": "none",
@@ -12465,6 +12465,7 @@
         ]
       },
       {
+        "cargo_target_access": "shared-child",
         "command_ids": [
           "local.rust-clippy-changed.0"
         ],
@@ -12484,6 +12485,7 @@
           ".cargo/**"
         ],
         "name": "rust-clippy-changed",
+        "paths_from": "src/molt/cargo_workspace.py:workspace_build_input_paths",
         "precheck": true,
         "toolchains": [
           "python",
@@ -12492,6 +12494,7 @@
         ]
       },
       {
+        "cargo_target_access": "shared-child",
         "command_ids": [
           "local.rust-test-changed.0"
         ],
@@ -12509,6 +12512,7 @@
           ".cargo/**"
         ],
         "name": "rust-test-changed",
+        "paths_from": "src/molt/cargo_workspace.py:workspace_build_input_paths",
         "toolchains": [
           "python",
           "rustc",

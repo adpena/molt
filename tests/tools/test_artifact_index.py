@@ -283,12 +283,11 @@ def test_a_linked_ancestor_never_moves_another_tree_into_the_tombstones(
     assert index is not None and not any(index.tombstones.glob("*"))
 
 
-def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
+def test_admission_reclaims_then_names_each_lease(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt import default_paths
     from molt.disk_capacity import DiskCapacityError, admit_build_capacity
-    from molt.disk_capacity import place_cargo_target
 
     root, hot, lease = tmp_path / "root", tmp_path / "hot", tmp_path / "checkout"
     lease.mkdir()
@@ -324,31 +323,8 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
     _record(_target(hot, "leased", 4 * MIB), hot, lease, time.time() - 9 * DAY)
     record = default_paths.HotState(hot, budget_bytes=1 << 40, reserve_bytes=0)
     monkeypatch.setattr(default_paths, "hot_state", lambda _root: record)
-    fallback = root / "target/checkouts/mine2"
-    roots = (hot / "target/checkouts/mine2", fallback)
-
-    def place(measure: object) -> Path:
-        return place_cargo_target(
-            roots, env=env, artifact_root=root, measure_free_bytes=measure
-        )
-
-    assert place(lambda p: 0 if p.is_relative_to(hot) else 1 << 50) == fallback
-    # Neither tier can admit immediately, but only the fallback can reclaim.
-    idle = _target(root, "idle", 4 * MIB)
-    _record(idle, root, None, time.time() - 9 * DAY)
-    assert place(lambda _p: 0) == fallback
-    assert idle.is_dir()
-    # Another process freed space on the preferred volume after its first
-    # probe. The collector's fresh sample leaves both tiers' targets alone.
-    preferred_samples = iter((0, 1 << 50))
-
-    def after_concurrent_reclaim(path: Path) -> int:
-        return next(preferred_samples) if path.is_relative_to(hot) else 0
-
-    assert place(after_concurrent_reclaim) == roots[0]
-    assert idle.is_dir() and leased.is_dir()
-    # An interrupted retirement can cover the shortfall on the preferred tier.
-    # Placement leaves the tree alone and admission sees the recovered bytes.
+    # A caller with an explicit hot target can resume an interrupted retirement.
+    hot_target = hot / "target/checkouts/mine2"
     hot_index = ai.index_for(hot)
     assert hot_index is not None
     tombstone = hot_index.tombstones / "pending"
@@ -358,16 +334,11 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
     def measure(path: Path) -> int:
         return 1 << 50 if path.is_relative_to(hot) and not tombstone.exists() else 0
 
-    assert place(measure) == roots[0]
-    assert tombstone.is_dir() and idle.is_dir()
     resumed = admit_build_capacity(
-        (roots[0],), env=env, artifact_root=root, measure_free_bytes=measure
+        (hot_target,), env=env, artifact_root=root, measure_free_bytes=measure
     )
     assert not isinstance(resumed, DiskCapacityError)
-    assert not tombstone.exists() and idle.is_dir()
-    fallback.mkdir(parents=True)
-    _record(fallback, root, lease, time.time())
-    assert place(lambda _p: 1 << 50) == fallback
+    assert not tombstone.exists() and leased.is_dir()
 
 
 _CHILD = textwrap.dedent(

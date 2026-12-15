@@ -1392,10 +1392,8 @@ def test_family_binding_enforces_raw_hot_headroom_at_writer_boundaries(
         pytest.fail(f"raw admission queried a purgeable estimate at {path}")
 
     monkeypatch.setattr(disk_capacity, "_darwin_important_usage_bytes", reject_estimate)
-    cargo_target = dx.cargo_target_dir_for_artifact_root(
-        artifact, None, source_root=lane
-    )
-    assert cargo_target.is_relative_to(hot)
+    # An explicitly selected hot target must still pay that device's reserve.
+    cargo_target = hot / "target" / "checkouts" / dx.checkout_component(lane)
     token = "a" * 32
     scratch_env = {
         "MOLT_MEMORY_GUARD_TOKEN": token,

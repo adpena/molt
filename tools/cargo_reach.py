@@ -56,6 +56,8 @@ class Workspace:
     dependents: Mapping[str, frozenset[str]]  # package -> packages depending on it
     patched: frozenset[str]  # root-relative directories that replace a registry crate
 
+    inputs: Mapping[str, frozenset[str]]  # declared input -> all consuming members
+
     @classmethod
     def load(cls, root: Path) -> "Workspace":
         root = root.resolve()
@@ -66,11 +68,42 @@ class Workspace:
             for manifest, name in by_manifest.items()
         }
         dependents: dict[str, set[str]] = {name: set() for name in packages}
-        for edge in workspace_manifest_facts(root).dependencies:
-            source = by_manifest.get(edge.source_manifest.resolve())
-            target = by_manifest.get(edge.dependency_manifest.resolve())
-            if source is not None and target is not None:
-                dependents[target].add(source)
+        facts = workspace_manifest_facts(root)
+        readers: dict[Path, set[Path]] = {}
+        for edge in facts.dependencies:
+            readers.setdefault(edge.dependency_manifest, set()).add(
+                edge.source_manifest
+            )
+
+        def member_readers(manifest: Path) -> set[str]:
+            # An excluded path dependency can have several workspace consumers.
+            pending = [manifest]
+            seen: set[Path] = set()
+            reached: set[str] = set()
+            while pending:
+                current = pending.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                if current in by_manifest:
+                    reached.add(by_manifest[current])
+                else:
+                    pending.extend(readers.get(current, ()))
+            return reached
+
+        for manifest, name in by_manifest.items():
+            for reader in readers.get(manifest, ()):
+                dependents[name].update(member_readers(reader))
+        inputs: dict[str, set[str]] = {}
+        for manifest, paths in facts.build_inputs(
+            root, lambda path: (root / path).read_bytes()
+        ).items():
+            # Cargo patch consumers need not have a local path edge.
+            owners = member_readers(manifest) or set(packages)
+            for path in paths:
+                inputs.setdefault(path.relative_to(root).as_posix(), set()).update(
+                    owners
+                )
         with (root / "Cargo.toml").open("rb") as stream:
             patch_tables = tomllib.load(stream).get("patch", {})
         patched = frozenset(
@@ -84,6 +117,7 @@ class Workspace:
             members=members,
             dependents={name: frozenset(names) for name, names in dependents.items()},
             patched=patched,
+            inputs={path: frozenset(names) for path, names in inputs.items()},
         )
 
     def owner_of(self, path: str) -> tuple[Owner, str] | None:
@@ -133,6 +167,9 @@ def reach(workspace: Workspace, paths: Iterable[str]) -> Reach:
         if path in WORKSPACE_INPUTS:
             whole_workspace = True
             continue
+        for source, owners in workspace.inputs.items():
+            if path == source or path.startswith(source + "/"):
+                touched.update(owners)
         match workspace.owner_of(path):
             case (Owner.MEMBER, name):
                 touched.add(name)

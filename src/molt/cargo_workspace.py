@@ -212,6 +212,29 @@ class LocalCargoManifestFacts:
     input_manifests: tuple[Path, ...]
     dependencies: tuple[LocalCargoDependency, ...]
 
+    def build_inputs(
+        self, root: Path, read: Callable[[str], bytes]
+    ) -> dict[Path, tuple[Path, ...]]:
+        """Declared build inputs by manifest, including overlapping owners."""
+        inputs = {}
+        for manifest in self.input_manifests:
+            data = tomllib.loads(read(manifest.relative_to(root).as_posix()).decode())
+            paths = crate_build_inputs(manifest.parent, data, root)
+            if paths:
+                inputs[manifest] = paths
+        return inputs
+
+
+def workspace_build_input_paths(read: Callable[[str], bytes]) -> tuple[str, ...]:
+    """Literal paths for the proof plan's changed-crate rules."""
+    root = Path(__file__).resolve().parents[2]
+    inputs = workspace_manifest_facts(root).build_inputs(root, read)
+    return tuple(
+        sorted(
+            {p.relative_to(root).as_posix() for paths in inputs.values() for p in paths}
+        )
+    )
+
 
 def _table(value: object, field: str, manifest: Path) -> dict[str, Any]:
     if not isinstance(value, dict):

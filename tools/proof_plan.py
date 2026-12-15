@@ -1209,7 +1209,14 @@ class CargoTargetAccess(str, Enum):
 
     NONE = "none"
     ISOLATED = "isolated"
+    # A selector shares the target but only its admitted child writes.
+    # Keep the host reservation and dependency order even on a cold miss.
+    SHARED_CHILD = "shared-child"
     SHARED = "shared"
+
+    @property
+    def shares_target(self) -> bool:
+        return self in (self.SHARED_CHILD, self.SHARED)
 
     @classmethod
     def resolve(
@@ -1221,7 +1228,8 @@ class CargoTargetAccess(str, Enum):
             access = cls(value)
         except (ValueError, TypeError) as exc:
             raise ValueError(
-                "cargo_target_access must be none, isolated or shared"
+                "cargo_target_access must be one of "
+                + ", ".join(item.value for item in cls)
             ) from exc
         if access is not cls.NONE and "cargo" not in toolchains:
             raise ValueError("Cargo target access requires an explicit cargo toolchain")
@@ -1234,6 +1242,8 @@ class CargoTargetAccess(str, Enum):
             raise ValueError("Cargo target access union requires admitted effects")
         if cls.SHARED in values:
             return cls.SHARED
+        if cls.SHARED_CHILD in values:
+            return cls.SHARED_CHILD
         if cls.ISOLATED in values:
             return cls.ISOLATED
         return cls.NONE
