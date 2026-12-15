@@ -197,7 +197,17 @@ pub fn check_scalar_result(
     use crate::tir::op_kinds_generated::ProofKind;
     let mut checks = 0;
     if let Some(expected) = op.exact_result_proof() {
-        if expected != *actual {
+        // ExactResult witnesses a Python family (op_kinds.toml).
+        // Neither the machine projection nor its absence distinguishes
+        // two Python ints. Their magnitude is witnessed separately below.
+        let same_integer_family = matches!(
+            (&expected, actual),
+            (
+                TirType::I64 | TirType::BigInt,
+                TirType::I64 | TirType::BigInt
+            )
+        );
+        if expected != *actual && !same_integer_family {
             return Err(format!(
                 "false {:?} on {:?}: expected {expected:?}, got {actual:?}",
                 ProofKind::ExactResult,
@@ -444,9 +454,59 @@ fn verify(body: &TirFunction) -> Result<(), String> {
     crate::tir::verify_exception_regions(body).map_err(|e| format!("{e:?}"))
 }
 
+/// Before explicit drops, a discarded Python call still hands back one
+/// owner. A binding that takes that owner as its only use also ends the
+/// temporary. Count every use (including successor arguments) before
+/// retiring the SSA credit. After placement only explicit operations pay.
+#[derive(Default)]
+struct CallTemporaries {
+    unused: molt_ir::deterministic_hash::HashSet<ValueId>,
+    published: molt_ir::deterministic_hash::HashSet<ValueId>,
+}
+
+impl CallTemporaries {
+    fn in_body(body: &TirFunction) -> Self {
+        let mut plan = Self::default();
+        if body.drop_placement.complete {
+            return plan;
+        }
+        let uses = crate::tir::passes::dce::build_use_counts(body);
+        let mut single = molt_ir::deterministic_hash::HashSet::default();
+        for op in body.blocks().flat_map(|block| &block.ops) {
+            if let [value] = op.results.as_slice()
+                && (crate::tir::call_targets::is_compiled_invocation(op)
+                    || op.is_positional_source_call()
+                    || op.builder_call().is_some())
+            {
+                match uses.get(value) {
+                    None => {
+                        plan.unused.insert(*value);
+                    }
+                    Some(1) => {
+                        single.insert(*value);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !single.is_empty() {
+            for op in body.blocks().flat_map(|block| &block.ops) {
+                if op.frame_home_index().is_some()
+                    && let [input] = op.operands.as_slice()
+                    && single.contains(input)
+                {
+                    plan.published.insert(*input);
+                }
+            }
+        }
+        plan
+    }
+}
+
 /// A suspended call owns its register file. The shared fuel bounds both
 /// recursion and loops without consuming the host's call stack.
 struct Caller<'a, W, P> {
+    temporaries: CallTemporaries,
     witness: P,
     body: &'a TirFunction,
     block: BlockId,
@@ -493,6 +553,7 @@ impl<'a, W: Clone> Verified<'a, W> {
         // Keep capacity across invocations of the same graph. Never use
         // a serialized id or allocation counter to size a dense array.
         let mut body = self.body;
+        let mut temporaries = CallTemporaries::in_body(body);
         let values = &mut self.values;
         values.clear();
         let args = &mut self.arguments;
@@ -569,6 +630,10 @@ impl<'a, W: Clone> Verified<'a, W> {
                     host.prepare_call(body, callee, &mut incoming)?;
                     host.enter_activation(callable.as_ref(), &incoming)?;
                     callers.push(Caller {
+                        temporaries: std::mem::replace(
+                            &mut temporaries,
+                            CallTemporaries::in_body(callee),
+                        ),
                         witness,
                         body,
                         block: next,
@@ -620,6 +685,11 @@ impl<'a, W: Clone> Verified<'a, W> {
                     Effect::Done | Effect::Raised(_) | Effect::Taken(_) => None,
                 };
                 host.finish_step(op, witness, result, matches!(effect, Effect::Raised(_)))?;
+                if let [input] = op.operands.as_slice()
+                    && temporaries.published.contains(input)
+                {
+                    host.discard_result(args[0].clone())?;
+                }
                 match (&op.results[..], effect) {
                     (ids, Effect::Taken(pending)) => {
                         use molt_ir::tir::dominators::{
@@ -657,6 +727,9 @@ impl<'a, W: Clone> Verified<'a, W> {
                         return Ok(Completion::Raised(fault));
                     }
                     ([], Effect::Done) => {}
+                    ([id], Effect::One(result)) if temporaries.unused.contains(id) => {
+                        host.discard_result(result)?;
+                    }
                     ([id], Effect::One(result)) => {
                         values.insert(*id, result);
                     }
@@ -731,7 +804,12 @@ impl<'a, W: Clone> Verified<'a, W> {
                         returned.first(),
                         matches!(exit, Terminator::Unwind),
                     )?;
-                    if call.results.is_empty()
+                    temporaries = caller.temporaries;
+                    if (call.results.is_empty()
+                        || call
+                            .results
+                            .first()
+                            .is_some_and(|id| temporaries.unused.contains(id)))
                         && let [word] = returned.as_slice()
                     {
                         host.discard_result(word.clone())?;
@@ -1671,6 +1749,18 @@ fn judge_checks_the_claim_even_when_the_result_is_unchanged() {
     let (mut body, _) = binary(OpCode::Add, [TirType::I64, TirType::I64]);
     let op = &mut body.block_mut(body.entry_block).ops[0];
     op.mark_proof(ProofKind::I64Exact);
+    // HF-214: the exact result of an unbounded product remains int.
+    // The same value refutes an attached finite range. Bool is distinct.
+    assert!(op.mark_exact_result_proof(&TirType::I64));
+    assert_eq!(check_scalar_result(op, &TirType::BigInt, None), Ok(1));
+    assert!(check_scalar_result(op, &TirType::Bool, None).is_err());
+    assert!(op.set_exact_result_range(Some(IntRange::INLINE)));
+    assert!(
+        check_scalar_result(op, &TirType::BigInt, None)
+            .unwrap_err()
+            .contains("ExactResultRange")
+    );
+    assert!(op.clear_exact_result_proof());
     let inputs = [Value::Int(i64::MAX), Value::Int(1)];
     let mut judge = Verified::new(&body).unwrap();
     assert!(judge.run(&inputs, 4).unwrap_err().contains("I64Exact"));

@@ -102,9 +102,8 @@ pub use crate::native_backend::{
     SimpleBackend, TerminalObjectRow,
 };
 pub use crate::passes::{
-    apply_profile_order, build_const_int_map, compute_app_callable_manifest,
-    compute_app_callable_manifest_checked, eliminate_dead_functions,
-    eliminate_dead_functions_with_roots, split_megafunctions,
+    apply_profile_order, compute_app_callable_manifest, compute_app_callable_manifest_checked,
+    eliminate_dead_functions, eliminate_dead_functions_with_roots, split_megafunctions,
 };
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 #[allow(unused_imports)]

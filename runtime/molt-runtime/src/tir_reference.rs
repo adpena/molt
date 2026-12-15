@@ -1471,6 +1471,10 @@ impl ExecutionHost for Invocation<'_, '_> {
             (OpCode::FunctionClosure, _, [callable]) => {
                 return self.closure(callable).map(Effect::One);
             }
+            (OpCode::AsyncWorkPending, _, []) => {
+                let pending = crate::builtins::signal_ext::async_work_pending();
+                return self.finish_call(op, MoltObject::from_bool(pending).bits());
+            }
             (OpCode::RecursionAdmits, _, []) => {
                 use crate::state::recursion::{recursion_depth, recursion_limit_get};
                 let admitted = recursion_depth(self.py) < recursion_limit_get(self.py);
@@ -1497,16 +1501,42 @@ impl ExecutionHost for Invocation<'_, '_> {
                     .ok_or("missing recursion charge")?;
                 return Ok(Effect::Done);
             }
-            (OpCode::Copy, Some(OpKind::ExceptionMatchBuiltin), [exception]) => {
+            (
+                OpCode::Copy,
+                Some(
+                    kind @ (OpKind::ExceptionNewBuiltin
+                    | OpKind::ExceptionNewBuiltinEmpty
+                    | OpKind::ExceptionNewBuiltinOne
+                    | OpKind::ExceptionMatchBuiltin),
+                ),
+                _,
+            ) => {
                 let tag = op
                     .payload
                     .builtin_exception_tag()
-                    .ok_or("missing builtin exception tag")?;
-                let bits = exceptions::molt_exception_match_builtin_attached_body(
-                    self.py,
-                    exception.0,
-                    tag as u64,
-                );
+                    .and_then(|tag| u64::try_from(tag).ok())
+                    .ok_or("invalid builtin exception tag")?;
+                let bits = match (kind, args) {
+                    (OpKind::ExceptionNewBuiltin, [values]) => {
+                        exceptions::molt_exception_new_builtin_attached_body(self.py, tag, values.0)
+                    }
+                    (OpKind::ExceptionNewBuiltinOne, [arg]) => {
+                        exceptions::molt_exception_new_builtin_one_attached_body(
+                            self.py, tag, arg.0,
+                        )
+                    }
+                    (OpKind::ExceptionNewBuiltinEmpty, []) => {
+                        exceptions::molt_exception_new_builtin_empty_attached_body(self.py, tag)
+                    }
+                    (OpKind::ExceptionMatchBuiltin, [exception]) => {
+                        exceptions::molt_exception_match_builtin_attached_body(
+                            self.py,
+                            exception.0,
+                            tag,
+                        )
+                    }
+                    _ => return Err("invalid builtin exception operands".into()),
+                };
                 return self.finish_call(op, bits);
             }
             (OpCode::Copy, Some(OpKind::ExceptionPush | OpKind::ExceptionPop), []) => {
@@ -2483,11 +2513,12 @@ impl ExecutionHost for Invocation<'_, '_> {
             dec_ref_bits(self.py, result.0);
             return self.finish_call(op, MoltObject::from_bool(!truth).bits());
         }
-        Ok(if op.results.is_empty() {
-            Effect::Done
+        if op.results.is_empty() {
+            self.discard_result(result)?;
+            Ok(Effect::Done)
         } else {
-            Effect::One(result)
-        })
+            Ok(Effect::One(result))
+        }
     }
 }
 
