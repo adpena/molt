@@ -1,6 +1,6 @@
 //! The walker's direct ops (design: `docs/design/foundation/codegen_walker.md`,
-//! W2): the SSA value copy and the local-slot deletion, raw allocation and
-//! the fused `ord(container[index])`, written once for every native backend.
+//! W2): the SSA value copy, local-slot deletion and raw
+//! allocation, written once for every native backend.
 
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -89,27 +89,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         );
         let object = b.word_value(object);
         self.bind(op.results[0], object, HeldCarrier::Boxed);
-    }
-
-    /// `OrdAt`: the fused `ord(container[index])` over borrowed operands.
-    pub(crate) fn ord_at_op(&mut self, b: &mut B, op: &TirOp) {
-        if op.operands.len() < 2 {
-            return;
-        }
-        let callee = b.runtime_callee(RuntimeFn::OrdAt);
-        let args = [
-            RuntimeArg::Operand(op.operands[0]),
-            RuntimeArg::Operand(op.operands[1]),
-        ];
-        self.runtime_call(
-            b,
-            op,
-            CallTarget::Callee(callee),
-            &args,
-            ResultCustody::canonical(RuntimeFn::OrdAt, 2),
-            "ord_at",
-            "ord_at",
-        );
     }
 }
 
@@ -204,7 +183,6 @@ mod tests {
         Copy,
         DeleteVar,
         Alloc,
-        OrdAt,
     }
 
     fn op(opcode: OpCode, origin: Option<OpKind>, operands: &[u32], results: &[u32]) -> TirOp {
@@ -247,7 +225,6 @@ mod tests {
                 Family::Copy => cx.copy_op(b, op),
                 Family::DeleteVar => cx.delete_var_op(b, op),
                 Family::Alloc => cx.alloc_op(b, op),
-                Family::OrdAt => cx.ord_at_op(b, op),
             }
             let result = op.results.first().copied();
             let carrier = result.and_then(|id| cx.values.repr(id));
@@ -287,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn allocation_publishes_the_object_it_allocated_and_ord_at_borrows() {
+    fn allocation_publishes_the_object_it_allocated() {
         let run = lower(Family::Alloc, op(OpCode::Alloc, None, &[1], &[2]));
         let object = literal_word(RuntimeFn::Alloc, &7u64.to_le_bytes());
         assert_eq!(
@@ -301,13 +278,5 @@ mod tests {
             run.runtime_calls,
             [RuntimeFn::Alloc, RuntimeFn::ObjectPublishInitialized]
         );
-        let run = lower(Family::OrdAt, op(OpCode::OrdAt, None, &[0, 0], &[2]));
-        let mut key = OBJECT.to_le_bytes().to_vec();
-        key.extend(OBJECT.to_le_bytes());
-        assert_eq!(
-            run.results,
-            [Value::Word(literal_word(RuntimeFn::OrdAt, &key))]
-        );
-        assert_eq!(run.runtime_calls, [RuntimeFn::OrdAt]);
     }
 }

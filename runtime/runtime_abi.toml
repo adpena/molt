@@ -4139,17 +4139,14 @@ type = 2
 
 [[import]]
 name = "generator_close"
-return_contract = "owned_object"
 type = 2
 
 [[import]]
 name = "generator_send"
-return_contract = "owned_object"
 type = 3
 
 [[import]]
 name = "generator_throw"
-return_contract = "owned_object"
 type = 3
 
 [[import]]
@@ -7894,11 +7891,6 @@ import_name = "frame_context_set"
 args = ["local:0", "local:1", "local:2"]
 
 [[op_loop_runtime_call]]
-kind = "abs"
-import_name = "abs_builtin"
-args = ["local:0"]
-
-[[op_loop_runtime_call]]
 kind = "exception_finally_pending_observer"
 import_name = "exception_last_pending"
 # Marked observers branch between this passive projection and the cold service
@@ -7920,21 +7912,6 @@ args = ["op_value_i64:exception_new_builtin_empty missing tag value"]
 kind = "exception_new_builtin_one"
 import_name = "exception_new_builtin_one"
 args = ["op_value_i64:exception_new_builtin_one missing tag value", "local:0"]
-
-[[op_loop_runtime_call]]
-kind = "gen_send"
-import_name = "generator_send"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "gen_throw"
-import_name = "generator_throw"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "gen_close"
-import_name = "generator_close"
-args = ["local:0"]
 
 [[op_loop_runtime_call]]
 kind = "print_newline"
@@ -8086,7 +8063,6 @@ kinds = [
 arg_count = 2
 boxed_call = true
 kinds = [
-  "ord_at",
   "string_join",
   "string_split",
   "string_split_validate",

@@ -1743,7 +1743,12 @@ The generated contract takes precedence over export spelling in both
 the judge and the shared backend walker. The old spelling lookup picked
 a different helper and stopped 119 corpus programs.
 
-RangeNew and GetAttrNameDefault use the same generated call contract.
+RangeNew, GetAttrNameDefault, Abs, FrameLocals and generator send, throw
+and close use the same generated call contract. For these preserved
+operations the ABI supplies arity and custody. OrdAt uses its typed
+opcode until terminal expansion to CallRuntime. The judge uses the same
+entry on either side of expansion. All six previously stopped replay or
+required separate backend selection.
 A builtin with a dedicated wire kind selects that entry before generic
 builtin lookup. Method cache sites belong to the immutable execution
 image, so distinct cloned operations retain distinct sites. Stateful

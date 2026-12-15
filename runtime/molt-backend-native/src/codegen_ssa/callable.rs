@@ -88,16 +88,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 b.set_name(builder, "callargs_new");
                 self.bind_owned(b, op, builder);
             }
-            // `locals()`: the runtime is the one authority over the executing
-            // frame's bindings.
-            OpKind::FrameLocals if op.operands.is_empty() => self.borrowed_call(
-                b,
-                op,
-                RuntimeFn::LocalsBuiltin,
-                &[],
-                ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
-                "frame_locals",
-            ),
             OpKind::FrameLocalsSet if op.operands.len() == 1 => self.borrowed_call(
                 b,
                 op,
@@ -106,7 +96,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 ResultCustody::SideEffect,
                 "frame_locals_set",
             ),
-            OpKind::FrameLocals | OpKind::FrameLocalsSet => return false,
+            OpKind::FrameLocalsSet => return false,
             // A statement marker: it emits no code. Tracebacks read the
             // location `frame_set_location` publishes before each raising op.
             OpKind::Line => {}
@@ -660,26 +650,15 @@ mod tests {
     }
 
     #[test]
-    fn locals_reads_and_replaces_the_frame_bindings_through_the_runtime() {
-        let run = preserved(OpKind::FrameLocals, 0, true);
-        assert!(run.fact);
-        assert_eq!(run.runtime_calls, [RuntimeFn::LocalsBuiltin]);
-        assert_eq!(
-            run.results,
-            [Value::Word(literal_word(RuntimeFn::LocalsBuiltin, &[]))]
-        );
-        // The owned mapping binds as is: no retain.
-        assert!(run.refcounts.is_empty());
+    fn locals_replaces_the_frame_bindings_through_the_runtime() {
         let run = preserved(OpKind::FrameLocalsSet, 1, false);
         assert!(run.fact);
         assert_eq!(run.runtime_calls, [RuntimeFn::FrameLocalsSet]);
         assert!(run.results.is_empty());
         // A malformed op is refused before any code.
-        for (kind, operands) in [(OpKind::FrameLocals, 1), (OpKind::FrameLocalsSet, 0)] {
-            let run = preserved(kind, operands, false);
-            assert!(!run.fact, "{kind}");
-            assert!(run.runtime_calls.is_empty());
-        }
+        let run = preserved(OpKind::FrameLocalsSet, 0, false);
+        assert!(!run.fact);
+        assert!(run.runtime_calls.is_empty());
     }
 
     /// A function construction of `kind` (`value` =

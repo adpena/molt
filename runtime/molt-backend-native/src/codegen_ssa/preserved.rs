@@ -31,27 +31,10 @@ const fn nullary_runtime(kind: OpKind) -> Option<RuntimeFn> {
     })
 }
 
-/// A preserved kind whose runtime symbol differs from `molt_<kind>`, called
-/// over every operand at a fixed arity, with the result's custody.
-fn positional_runtime(kind: OpKind) -> Option<(RuntimeFn, usize, ResultCustody)> {
-    const OWNED: ResultCustody = ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue);
-    Some(match kind {
-        OpKind::GenSend => (RuntimeFn::GeneratorSend, 2, OWNED),
-        OpKind::GenThrow => (RuntimeFn::GeneratorThrow, 2, OWNED),
-        OpKind::GenClose => (RuntimeFn::GeneratorClose, 1, OWNED),
-        OpKind::Abs => (
-            RuntimeFn::AbsBuiltin,
-            1,
-            ResultCustody::canonical(RuntimeFn::AbsBuiltin, 1),
-        ),
-        _ => return None,
-    })
-}
-
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Lower a preserved `Copy` when a walker family owns its kind, and
-    /// answer whether it did. A malformed op (wrong arity, missing
-    /// attribute) is refused, as is a kind no family owns yet.
+    /// answer whether it did. A recognized ABI with malformed operands
+    /// claims the op and emits a diagnostic before emitting any call.
     pub(crate) fn preserved_op(&mut self, b: &mut B, op: &TirOp, record: Option<B::Slot>) -> bool {
         let Some(kind) = op.origin else {
             return false;
@@ -59,6 +42,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         self.direct_preserved_op(b, op, kind, record)
             || self.container_preserved_op(b, op, kind)
             || self.callable_preserved_op(b, op, kind)
+            || self.preserved_runtime_call(b, op, kind)
     }
 
     /// The direct family: operators carried as `Copy`, value forwarding,
@@ -103,14 +87,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 let word = b.word_value(word);
                 self.bind(result, word, HeldCarrier::Boxed);
             }
-            return true;
-        }
-        if let Some((function, arity, custody)) = positional_runtime(kind) {
-            if op.operands.len() != arity {
-                return false;
-            }
-            let callee = b.runtime_callee(function);
-            self.positional_runtime_call(b, op, callee, custody, kind.as_str(), kind.as_str());
             return true;
         }
         match kind {
@@ -494,7 +470,15 @@ mod tests {
     /// Lower `op` over boxed inputs %0..: whether a family claimed it, and
     /// its result's word and carrier when bound.
     fn lower(op: TirOp, inputs: &[u64]) -> Run<(bool, Option<HeldCarrier>)> {
-        let lowering = kernel!(op: TirOp = op; |b, inputs| -> (bool, Option<HeldCarrier>) {
+        lower_with_diagnostics(op, inputs, 0)
+    }
+
+    fn lower_with_diagnostics(
+        op: TirOp,
+        inputs: &[u64],
+        expected: usize,
+    ) -> Run<(bool, Option<HeldCarrier>)> {
+        let lowering = kernel!(op: TirOp = op, expected: usize = expected; |b, inputs| -> (bool, Option<HeldCarrier>) {
             let func = TirFunction::new(
                 "preserved".into(),
                 vec![],
@@ -521,7 +505,7 @@ mod tests {
                 call_sites: &sites,
             };
             let claimed = cx.preserved_op(b, op, None);
-            assert!(diagnostics.borrow().is_empty(), "{:?}", diagnostics.borrow());
+            assert_eq!(diagnostics.borrow().len(), *expected, "{:?}", diagnostics.borrow());
             let result = op.results[0];
             let carrier = values.repr(result);
             ((claimed, carrier), values.value(result).into_iter().collect())
@@ -588,10 +572,20 @@ mod tests {
             ))]
         );
         assert!(run.refcounts.is_empty(), "{:?}", run.refcounts);
-        // `send` takes two operands: one is refused before any call.
-        let run = lower(preserved(Some(OpKind::GenSend), 1), &[OBJECT]);
-        assert_eq!(run.fact, (false, None));
-        assert!(run.runtime_calls.is_empty());
+        let run = lower(preserved(Some(OpKind::FrameLocals), 0), &[]);
+        assert_eq!(run.fact, (true, Some(HeldCarrier::Boxed)));
+        assert_eq!(run.runtime_calls, [RuntimeFn::LocalsBuiltin]);
+        assert_eq!(
+            run.results,
+            [Value::Word(literal_word(RuntimeFn::LocalsBuiltin, &[]))]
+        );
+        assert!(run.refcounts.is_empty());
+        // Both malformed calls must be diagnosed before emitting code.
+        for kind in [OpKind::GenSend, OpKind::FrameLocals] {
+            let run = lower_with_diagnostics(preserved(Some(kind), 1), &[OBJECT], 1);
+            assert_eq!(run.fact, (true, None));
+            assert!(run.runtime_calls.is_empty());
+        }
     }
 
     #[test]
